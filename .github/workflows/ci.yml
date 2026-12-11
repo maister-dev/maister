@@ -629,6 +629,48 @@ jobs:
           name: stage-d-replica-evidence
           path: web/stage-d-replicas.log
 
+  execution-supervisor-native-install:
+    name: Native supervisor install (${{ matrix.target }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: darwin-arm64, runner: macos-15 }
+          - { target: darwin-x64, runner: macos-15-intel }
+          - { target: linux-x64, runner: ubuntu-24.04 }
+          - { target: linux-arm64, runner: ubuntu-24.04-arm }
+          - { target: win32-x64, runner: windows-2025 }
+          - { target: win32-arm64, runner: windows-11-arm }
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: 24.22.3
+          architecture: ${{ endsWith(matrix.target, '-arm64') && 'arm64' || 'x64' }}
+      - uses: actions/setup-go@v6
+        if: runner.os == 'Windows'
+        with:
+          go-version-file: deploy/windows/go.mod
+          cache-dependency-path: deploy/windows/go.sum
+      - uses: pnpm/action-setup@v6.1.1
+        with:
+          version: 11.3.0
+          cache: true
+          cache_dependency_path: pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - name: Verify signed native artifact and installed service boundary
+        shell: bash
+        run: |
+          set -o pipefail
+          pnpm qualify:supervisor:native-install "$GITHUB_SHA" "${{ matrix.target }}" | tee native-install.jsonl
+      - uses: actions/upload-artifact@v7.0.1
+        if: always()
+        with:
+          name: supervisor-native-install-${{ matrix.target }}
+          path: native-install.jsonl
+
   execution-stage-d-artifacts:
     name: Stage D signed supervisor artifacts
     runs-on: ubuntu-latest

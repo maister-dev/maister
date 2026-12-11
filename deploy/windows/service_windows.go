@@ -172,6 +172,7 @@ func (s serviceHandler) runWorkload(ctx context.Context, sid *windows.SID, ready
 	dir := s.paths.WorkloadState
 	child := childCommand(s.node, s.release, dir, "--service-gate", "--workload-pipe")
 	serviceEnv(dir, s.release, back, child)
+	child.Env = append(child.Env, "MAISTER_WORKLOAD_CREDENTIAL_ROOT="+dir)
 	owner, err := startOwned(child)
 	if err != nil {
 		return err

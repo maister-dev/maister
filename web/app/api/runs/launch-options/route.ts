@@ -846,7 +846,10 @@ async function readLaunchOptions(
     canManagePackages,
     canCutPackages,
     runners: flowIssue === "incompatible" ? [] : safeRunners,
-    selectedProjectRunnerId: versioned ? defaultResolution.runnerId : null,
+    selectedProjectRunnerIds: versioned ? [...new Set([
+      defaultResolution.runnerId, ...sessionResolutions.map(({ runnerId }) => runnerId),
+      ...(runnerInspection?.consensus.flatMap((slot) => slot.status === "resolved" ? [slot.resolution.runnerId] : []) ?? []),
+    ].filter((value): value is string => typeof value === "string"))] : [],
     // M42 (ADR-114): one entry per logical session of the selected flow, each
     // with its resolved runner; empty for a single-session flow (the single
     // `selectedRunnerId` selector covers it). `overridable` advertises the
@@ -965,9 +968,9 @@ async function finalizeLaunchOptions(
   // reads cannot hold a database snapshot open.
   const versionedPreview = versioned && options.selectedFlowId
     ? await taskLaunchV2Preview(db, versioned.selection.taskId, versioned.selection) : null;
-  const selectedHostRunner = versionedPreview?.placement.kind === "pinned" && options.selectedProjectRunnerId
+  const selectedHostRunner = versionedPreview?.placement.kind === "pinned" && options.selectedProjectRunnerIds.length > 0
     ? await enrolledLaunchRunnerPreview(db, projectId, versionedPreview.placement.executionHostId,
-      options.selectedProjectRunnerId, options.selectedFlowRevisionId ?? undefined)
+      options.selectedProjectRunnerIds, options.selectedFlowRevisionId ?? undefined)
     : null;
   const verifiedSource = versionedPreview && (await launchSourceHostIds(db, projectId, versionedPreview.placement))[0];
   const branchHostId = verifiedSource || placement?.selection.effectiveExecutionHostId;

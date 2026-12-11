@@ -151,32 +151,78 @@ describe("smoke ACP adapter CLI helpers", () => {
   });
 
   it("checks the approved named Claude runner over the private workload handler", async () => {
-    const binaryPath = await fixtureBinary(fixturePath, ["--named-runner-access"]);
+    const binaryPath = await fixtureBinary(fixturePath, [
+      "--named-runner-access",
+    ]);
     const runtimeRoot = dirname(binaryPath);
+
     cleanupDirs.push(runtimeRoot);
     vi.stubEnv("MAISTER_ADAPTER_BINARY_CLAUDE", binaryPath);
+    vi.stubEnv("MAISTER_WORKLOAD_CREDENTIAL_ROOT", runtimeRoot);
+    vi.stubEnv("ANTHROPIC_API_KEY", undefined);
+    vi.stubEnv("ANTHROPIC_AUTH_TOKEN", undefined);
+    const credentialPath = join(runtimeRoot, "anthropic-api-key");
+
+    await writeFile(credentialPath, "fixture-claude-key\n", { mode: 0o644 });
     const host = openHostState({ inMemory: true });
     const workload = Fastify();
+
     try {
       registerProjectRunnerCheck(workload, host, runtimeRoot);
       const runner = {
-        version: 1, runnerId: "named-claude", adapter: "claude", capabilityAgent: "claude",
-        model: "observed-model", provider: { kind: "anthropic" }, permissionPolicy: "default",
+        version: 1,
+        runnerId: "named-claude",
+        adapter: "claude",
+        capabilityAgent: "claude",
+        model: "observed-model",
+        provider: { kind: "anthropic" },
+        permissionPolicy: "default",
         env: { FIXTURE_SECRET: "private-test-value" },
       };
       const profileDigest = runnerSmokeProfileDigest(runner);
-      const payload = { repositoryId: "repo", grantRevision: "1", profileDigest, runner };
-      const check = () => workload.inject({ method: "POST", url: "/_workload/runner-checks", payload });
+      const payload = {
+        repositoryId: "repo",
+        grantRevision: "1",
+        profileDigest,
+        runner,
+      };
+      const check = () =>
+        workload.inject({
+          method: "POST",
+          url: "/_workload/runner-checks",
+          payload,
+        });
+
       expect((await check()).statusCode).toBe(409);
       host.applyProjectBinding({
-        kind: "install", projectId: "project", repositoryId: "repo", revision: "1",
-        sourceRevision: "1", digest: "a".repeat(64), locator: "git@example.test:repo.git", ref: "refs/heads/main",
+        kind: "install",
+        projectId: "project",
+        repositoryId: "repo",
+        revision: "1",
+        sourceRevision: "1",
+        digest: "a".repeat(64),
+        locator: "git@example.test:repo.git",
+        ref: "refs/heads/main",
       });
+      if (process.platform !== "win32") {
+        expect((await check()).json()).toMatchObject({
+          readiness: "runner_configuration_unavailable",
+        });
+        await chmod(credentialPath, 0o600);
+      }
       const response = await check();
-      expect(response.json()).toEqual({ runnerId: runner.runnerId, readiness: "ready",
-        runnerSmokeProfileDigest: profileDigest, checkedAt: expect.any(String) });
+
+      expect(response.json()).toEqual({
+        runnerId: runner.runnerId,
+        readiness: "ready",
+        runnerSmokeProfileDigest: profileDigest,
+        checkedAt: expect.any(String),
+      });
       const cache = adapterSmokeCachePath(runtimeRoot);
-      expect(await readFile(cache, "utf8")).not.toContain(runner.env.FIXTURE_SECRET);
+      const evidence = await readFile(cache, "utf8");
+
+      expect(evidence).not.toContain(runner.env.FIXTURE_SECRET);
+      expect(evidence).not.toContain("fixture-claude-key");
       expect((await stat(cache)).mode & 0o777).toBe(0o600);
     } finally {
       await workload.close();

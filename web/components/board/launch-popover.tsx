@@ -182,7 +182,7 @@ type LaunchOptions = {
   relaunch?: LaunchVerdict;
   flows: LaunchFlowOption[];
   runners: LaunchRunnerOption[];
-  selectedHostRunner?: { id: string; displayName: string; runnerId: string; readiness: ProjectDefaultRunnerReadiness } | null;
+  selectedHostRunner?: { id: string; displayName: string; readiness: ProjectDefaultRunnerReadiness } | null;
   sessions?: LaunchSessionOption[];
   runnerSlots?: FlowRunnerSlotPreview[];
   consensusRunnerSlots?: ConsensusRunnerSlotPreview[];

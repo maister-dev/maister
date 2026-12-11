@@ -153,7 +153,9 @@ async function install(args) {
 export async function runWindowsLauncher(command, args) {
   if (command === "install-service") return install(args);
   if (command === "status" && args.length === 0) {
-    process.stdout.write(JSON.stringify(await manager().status()) + "\n");
+    const services = { workload: serviceActive(workload), connector: serviceActive(connector) };
+    const status = services.connector ? await control("status") : { connection: "disconnected", enrollment: "unknown" };
+    process.stdout.write(JSON.stringify({ ...status, services }) + "\n");
     return;
   }
   const abort = new AbortController();

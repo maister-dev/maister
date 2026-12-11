@@ -176,7 +176,7 @@ paths:
     post:
       operationId: stageDHostRecoverEnrollment
       summary: Recover the committed enrollment receipt using the original key
-      x-implementation-status: Designed
+      x-implementation-status: Implemented
       security: []
       requestBody:
         required: true

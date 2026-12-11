@@ -1,6 +1,6 @@
 # Native execution-host onboarding
 
-**Status:** Designed under [ADR-242](../decisions/adr-242.md).
+**Status:** Implemented under [ADR-242](../decisions/adr-242.md). Native qualification and physical acceptance remain release gates.
 
 ## Purpose
 
@@ -92,6 +92,8 @@ Readiness requires the active binding, matching runner and current negotiated ca
 - **EDGE-ONB-10:** Upgrading an already-enrolled host (legacy/prepared-conversion or prior release build) preserves host identity, store ID, credential and single inventory row; stopping and rerunning `maister-supervisor start --web <origin>` reconnects with a fresh lease and zero invitation prompt.
 
 ## Linked artifacts
+
+The shared controller, disposable Web database and private workload fixture have local evidence. The Darwin arm64 build from the installer-phase revision was signed with a fixture key and verified before running its CLI help and release identity. The native Windows helper compiled for x64 and arm64. These checks establish source behavior or artifact identity. Each [native install matrix](../../.github/workflows/ci.yml) row needs an installed-service receipt. Physical acceptance begins with Apple Silicon and needs approval to use the designated Web environment.
 
 - [ADR-242](../decisions/adr-242.md)
 - [Requirement traceability](execution-host-onboarding-traceability.md)

@@ -143,6 +143,7 @@ export function darwinLaunchdDefinitions(current, node, workloadIdentity, connec
   const entry = current + "/supervisor/dist/main.js";
   const workloadEnv = {
     NODE_ENV: "production", HOME: workloadState, MAISTER_RUNTIME_ROOT: workloadState,
+    MAISTER_WORKLOAD_CREDENTIAL_ROOT: workloadState,
     PATH: "/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin",
   };
   const connectorEnv = {

@@ -1,0 +1,107 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { generateKeyPairSync, randomUUID } from "node:crypto";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { arch, release, tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { verifySupervisorArchive } from "../runtime/supervisor-release-verification.mjs";
+
+const repo = fileURLToPath(new URL("../", import.meta.url));
+const revision = process.argv[2];
+const expected = process.argv[3];
+const target = `${process.platform}-${arch()}`;
+assert.match(revision ?? "", /^[a-f0-9]{40}$/u);
+assert.equal(target, expected);
+assert.equal(process.env.GITHUB_ACTIONS, "true", "Use a disposable GitHub-hosted native runner");
+const manager = process.env.npm_execpath;
+assert.ok(manager, "Run the qualification through the root pnpm script");
+const scratch = mkdtempSync(join(tmpdir(), "maister-native-candidate-"));
+const windows = process.platform === "win32";
+const mac = process.platform === "darwin";
+const node = windows ? process.execPath : "/opt/maister-native-fixture/bin/node";
+const installedPath = windows ? join(process.env.ProgramFiles, "MAIster Supervisor") : "/usr/local/bin";
+const installDirectory = join(scratch, "verified");
+const publicKeyPath = join(scratch, "verification.pem");
+const candidates = join(scratch, "candidates");
+const env = { ...process.env, PATH: installedPath + (windows ? ";" : ":") + process.env.PATH };
+
+function run(command, args, { cwd = repo, admin = false, expectError, timeout = 180_000 } = {}) {
+  const result = spawnSync(admin && !windows ? "sudo" : command,
+    admin && !windows ? ["-n", command, ...args] : args,
+    { encoding: "utf8", input: "", cwd, env, timeout, maxBuffer: 4 * 1024 * 1024 });
+  if (result.error) throw result.error;
+  if (expectError) {
+    assert.notEqual(result.status, 0, `${command} unexpectedly succeeded`);
+    assert.match(result.stderr + result.stdout, expectError);
+  } else if (result.status !== 0) {
+    throw new Error(`${command} exited with ${result.status}\n${result.stderr}\n${result.stdout}`);
+  }
+  return result.stdout.trim();
+}
+
+let managedServices = false;
+const cli = windows ? "maister-supervisor.exe" : "maister-supervisor";
+try {
+  assert.equal(run("git", ["rev-parse", "HEAD"]), revision, "Build the checkout named by the receipt");
+  const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+  const privateKeyPath = join(scratch, "signing.pem");
+  writeFileSync(privateKeyPath, privateKey.export({ type: "pkcs8", format: "pem" }), { mode: 0o600 });
+  writeFileSync(publicKeyPath, publicKey.export({ type: "spki", format: "pem" }), { mode: 0o644 });
+  run(process.execPath, [manager, "--filter", "@maister/supervisor", "package:release", "--revision", revision,
+    "--release", `0.0.1-native.${randomUUID()}`, "--output-dir", candidates, "--signing-key-file", privateKeyPath],
+    { timeout: 25 * 60_000 });
+
+  const [buildId] = readdirSync(candidates);
+  assert.match(buildId ?? "", /^[a-f0-9-]{36}$/u);
+  const candidate = join(candidates, buildId);
+  const [archiveName] = readdirSync(candidate).filter((name) => name.endsWith(".tar.gz"));
+  const archive = join(candidate, archiveName);
+  const digest = await verifySupervisorArchive(archive, publicKeyPath);
+  const checksumPath = archive + ".sha256";
+  const originalChecksum = readFileSync(checksumPath);
+  writeFileSync(checksumPath, "tampered");
+  await assert.rejects(verifySupervisorArchive(archive, publicKeyPath));
+  writeFileSync(checksumPath, originalChecksum);
+  mkdirSync(installDirectory);
+  const tar = windows ? join(process.env.SystemRoot, "System32", "tar.exe") : "tar";
+  run(tar, ["-xzf", archive, "-C", installDirectory]);
+  const main = join(installDirectory, "supervisor", "dist", "main.js");
+  const manifest = JSON.parse(run(process.execPath, [main, "--release-info"], { cwd: scratch }));
+  assert.equal(manifest.target, target);
+  assert.equal(manifest.revision, revision);
+  assert.equal(manifest.buildId, buildId);
+
+  if (!windows) {
+    run("chown", ["root", "/opt"], { admin: true });
+    run("/bin/chmod", ["go-w", "/opt"], { admin: true });
+    run("/usr/bin/install", ["-d", "-m", "0755", "/opt/maister-native-fixture/bin"], { admin: true });
+    run("/usr/bin/install", ["-m", "0755", process.execPath, node], { admin: true });
+  }
+  const launcher = join(installDirectory, "deploy", "maister-supervisor.mjs");
+  const installation = [launcher, "install-service", "--release-dir", candidate, "--verification-key", publicKeyPath];
+  run(node, [...installation, "--build-id", randomUUID()], { admin: true, expectError: /does not match/u });
+  run(node, [...installation, "--build-id", buildId], { admin: true });
+  managedServices = true;
+
+  assert.match(run(cli, ["start", "--help"], { cwd: scratch }), /maister-supervisor start --web HTTPS_ORIGIN/u);
+  run(cli, ["start", "--web", "https://maister-native.invalid", "--invitation-stdin"], {
+    cwd: scratch, expectError: /Expected a versioned MAIster invitation/u,
+  });
+  assert.match(run(cli, ["status"], { cwd: scratch }), /"connection"\s*:\s*"disconnected"/u);
+  if (!windows) {
+    const connectorDir = mac ? "/var/db/maister-supervisor-connector" : "/var/lib/maister-supervisor-connector";
+    run("sudo", ["-u", mac ? "_maisterworkload" : "maister-workload", "test", "!", "-r", connectorDir]);
+  }
+  run(cli, ["service", "stop"], { cwd: scratch });
+  managedServices = false;
+  console.log(JSON.stringify({ revision, target, osRelease: release(), node: process.version, buildId, digest,
+    installed: true, privateWorkloadBootstrap: true, invitationReadReached: true, enrolled: false }));
+} finally {
+  try {
+    if (managedServices) run(cli, ["service", "stop"], { cwd: scratch });
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+}

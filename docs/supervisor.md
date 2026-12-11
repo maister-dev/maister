@@ -92,33 +92,27 @@ Configure the connector's `HTTPS_PROXY`, `NO_PROXY` or `NODE_EXTRA_CA_CERTS` in 
 
 To upgrade a systemd installation, pause admission and confirm that the workload has finished or been safely parked. Stop the services with `maister-supervisor service stop`, then run the existing install command with `--upgrade` and the new signed candidate. The installer refuses to replace a build while any of its units are active and switches the `current` link atomically. Start the services, verify the observed build and resume admission. The workload store and connector state directories stay in place.
 
-### Enroll and prepare the first project Run
+### Installed onboarding
 
-1. In **Settings → Execution hosts**, issue an invitation for this instance. Copy the installation and enrollment commands and transfer the short-lived invitation to the operator through a restricted credential file. For a clean systemd host, supply the signed build for its architecture, the independently trusted verification key, and the trusted installer. Supply the approved build UUID through `--build-id` to check it during installation.
-2. Run the command against the installed service. It reads the invitation from stdin and establishes a durable credential. The runtime service and connector have separate identities and storage. The connector opens outbound TLS on port 443. Let the proxy pass WebSocket Upgrade and ordinary authenticated HTTPS.
-3. Check the host's software build, execution backend, daemon environment, active transport and slots in the inventory. A certificate, credential or protocol refusal requires correction. If the proxy returns an observed Upgrade refusal while authenticated HTTPS works, the connector uses HTTPS polling and later probes for WSS after its cooldown.
-4. For a personal host, offer the project from **Settings → Personal execution hosts**. A project administrator approves the repository binding in the project’s **Settings → Execution hosts**. Configure Git credentials and the runner's sign-in under the workload account. The approval identifies the source and its revision. The workload service resolves it with its own Git configuration.
-5. Choose **Any eligible supervisor** as the project default or pin a granted supervisor. A queued request can wait for source verification and then for a slot. The displayed assigned host owns the Run and its retained workspace across reconnects.
+The instance administrator issues a short-lived, single-use invitation in **Settings → Execution hosts**. On an installed host, `maister-supervisor start --web <origin>` starts the workload and checks its durable store identity before asking for an invitation. The connector redeems the invitation. The native launcher passes input to the connector over its protected local boundary. The invitation never enters the command line or the service definition. Use `--invitation-stdin` for a controlled input stream.
 
-Run the named runner smoke under the workload service account with the same
-working environment, adapter and credential references as the service. Supply
-the approved `runner` launch descriptor with `permissionPolicy` set to
-`default`. The check sends one bounded model request and records the matching
-profile digest after a successful reply. The connector learns the proof through
-supervisor diagnostics while credentials and response text stay local.
-A failed named check removes that runner's proof. Other runners using the
-adapter keep their own proof, and adapter compatibility retains its own check.
+Web verifies possession of the connector key, the origin and the workload store. One Postgres transaction binds the invitation, stable host, credential generation and workload store. The connector saves its private key and a pending attempt before exchange. If the response is lost after Web commits, it requests a new recovery challenge and proves the original key, attempt, origin and store. Web returns the existing receipt while that credential remains active. Retry retains the same inventory row. Workload SQLite contains the workload store ID and receipts. The connector key lives in its separate state directory.
 
-```sh
-node "$MAISTER_SUPERVISOR_RELEASE/supervisor/dist/smoke-acp-adapter.mjs" \
-  --runner /path/to/approved-runner.json \
-  --cache "$MAISTER_RUNTIME_ROOT/adapter-smoke-cache.json" codex
-```
+The connector opens outbound TLS to Web on port 443. WSS carries the control and delivery frames. For a compatible Upgrade refusal, authenticated HTTPS long polling carries them under the same lease. A bounded local status witness matches the active connector process and boot with the enrolled store and current workload boot. Inspect the redacted connection state with `maister-supervisor status`.
 
-Repeat the check after changing the runner profile or when project readiness
-asks for current evidence. Replace `codex` with the adapter in that descriptor.
+| Platform | Service and native boundary | Private persistent state |
+| --- | --- | --- |
+| Linux | systemd starts separate `maister-workload` and `maister-connector` processes. Socket activation passes a listening descriptor to the workload. The connector owns the mode `0600` Unix socket. Retained sessions are fenced by process group and boot witnesses. | `/var/lib/maister-supervisor-workload` and `/var/lib/maister-supervisor-connector`. |
+| macOS | launchd starts two system jobs. A privileged bootstrap binds a mode `0600` Unix socket for `_maisterconnector`, passes the descriptor and drops to `_maisterworkload` before Node executes. Process-group and boot witnesses fence retained sessions. | `/var/db/maister-supervisor-workload` and `/var/db/maister-supervisor-connector`. |
+| Windows | SCM starts `NT SERVICE\MAIsterWorkload` and `NT SERVICE\MAIsterConnector`. Native relays accept local connections on exclusive named pipes with service SID and process checks. Job Objects own the service process tree and provide durable session retirement witnesses. | Service-specific DACLs protect the two MAIster state directories under ProgramData. Admin-owned Program Files contains verified release code and the pinned Node runtime. |
 
-Use drain before planned maintenance. Revoke when the host should lose access. Retained commands and artifacts still carry their original ownership evidence. See [enrollment](system-analytics/execution-host-enrollment.md), [placement](system-analytics/execution-host-placement.md) and the [Stage D qualification record](../.ai-factory/plans/feature-stage-d-supervisor-enrollment-placement.md#acceptance-matrix).
+The workload handles Git over its own account. A personal host owner offers the host to a project before an administrator approves its repository and tracked ref. Web sends the current grant to the connector, which installs it on the workload and returns a lease-scoped acknowledgment. With that grant in place, a project administrator can select **Check runner** in project settings and explicitly approve a short provider request. The Web gateway that owns the lease revalidates actor, grant, runner revision and claim, then sends the runner descriptor over the authenticated channel and private IPC. PostgreSQL stores the scoped IDs and claim or digest, and the workload keeps the model response local. The check preserves other runner evidence and records the approved profile digest in the workload smoke cache. The managed workload can feed a private `anthropic-api-key` file into the Claude child process without sending it to Web or the connector.
+
+Project readiness requires current evidence for the granted revision, effective operations and selected runner, plus successful Git source and authenticated HTTPS MCP façade checks. Connection alone is insufficient. The scheduler applies those same witnesses when admitting a pinned Run. The launch remains addressed to the selected host while queued. Web records the actual host and assignment epoch, and the workload records its command and result under that assignment.
+
+Use `maister-supervisor service stop` to pause admission and stop once it is safe. A same-origin restart preserves local state and reconnects with the enrolled identity. If a compatible Web instance confirms that an unused invitation expired or was cancelled, a new invitation is safe. Keep state after interrupted or ambiguous exchanges. Use **Check runner** again after changing the runner profile or fixing credentials.
+
+Follow the public walkthrough for [English](https://docs.imaister.dev/operations/execution-hosts) or [Russian](https://docs.imaister.dev/ru/operations/execution-hosts). The [enrollment contract](system-analytics/execution-host-enrollment.md), [onboarding evidence](system-analytics/execution-host-onboarding.md), and [placement contract](system-analytics/execution-host-placement.md) describe the protocol and release gates.
 
 ### Enrolled supervisor in Compose
 

@@ -2,11 +2,18 @@ import { createHash, randomUUID } from "node:crypto";
 
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 
+import { requiredProjectRunOperations } from "../../../../../../../../../runtime/execution-host-control";
+import { facadeHttpsProbeCapability } from "../../../../../../../../../runtime/execution-host-facade-probe";
+import { projectRunnerRevision } from "@/lib/acp-runners/readiness";
+import { enrolledLaunchRunnerPreview } from "@/lib/execution-host/project-placement";
+import { executionProfileDigest } from "@/lib/execution-host/project-run-readiness";
 import { closeDb } from "@/lib/db/client";
 import {
   executionHostEnrollments,
   executionHostCredentials,
   executionHostDelivery,
+  executionHostObservations,
+  executionHostProjectReadiness,
   platformAcpRunners,
   executionHostProjectGrants,
   executionHosts,
@@ -262,6 +269,7 @@ it("authorizes only the approved project source and rechecks the offer revision 
   });
   expect((await runCheck(checkRequest({ ...input, acknowledgeProviderCheck: false }), params)).status).toBe(400);
 
+  const observationId = randomUUID();
   await database.db.transaction(async (tx) => {
     await declareStageDHostRegistryWriter(tx);
     await tx.insert(executionHostCredentials).values({ id: randomUUID(), hostId, generation: 1n,
@@ -269,8 +277,11 @@ it("authorizes only the approved project source and rechecks the offer revision 
     await tx.insert(executionHostDelivery).values({ hostId, generation: 1n, credentialGeneration: 1n,
       sessionId: randomUUID(), bootId: randomUUID(), gatewayId: "gateway-fixture", mode: "httpsPoll",
       attemptId: randomUUID(), attemptDigest: "a".repeat(64), successorPublicKey: "fixture",
-      effectiveOperations: ["checkProjectRunner", "project.runner.smoke-check.v1"],
+      effectiveOperations: [...requiredProjectRunOperations, "checkpointSession", facadeHttpsProbeCapability,
+        "checkProjectRunner", "project.runner.smoke-check.v1"],
       expiresAt: new Date(Date.now() + 40_000), lastContactAt: new Date() });
+    await tx.insert(executionHostObservations).values({ hostId, observationId, observedAt: new Date(),
+      ownerSlots: 2, descriptor: { source: "enrolled" } });
   });
   const connected = await readSelected();
   expect(await connected.json()).toMatchObject({ bindings: [{ hostId, connectionState: "connected",
@@ -305,6 +316,36 @@ it("authorizes only the approved project source and rechecks the offer revision 
     kind: "rateExceeded", retryAfter: expect.any(Number),
   });
   expect(dispatch).toHaveBeenCalledTimes(1);
+  const lease = await readActiveDeliveryLease(database.db, hostId);
+  const [currentRunner] = await database.db.select().from(platformAcpRunners).where(eq(platformAcpRunners.id, runnerId));
+  if (!lease || !currentRunner) throw new Error("Fixture lost its runner or delivery lease");
+  const readiness = executionHostProjectReadiness;
+  const now = new Date();
+  await database.db.transaction(async (tx) => {
+    await declareStageDHostRegistryWriter(tx);
+    await tx.insert(readiness).values({ hostId, projectId: project.id, grantRevision: 1n, runnerId,
+      runnerRevision: projectRunnerRevision(currentRunner), observationId, effectiveProfileDigest: executionProfileDigest(lease),
+      reason: "git_source_unavailable", checkedAt: now, expiresAt: new Date(now.getTime() + 40_000) });
+  });
+  async function expectReadiness(reason: string) {
+    expect(await (await readSelected()).json()).toMatchObject({ bindings: [{
+      selectedRunnerReadiness: { readiness: reason },
+    }] });
+    expect(await enrolledLaunchRunnerPreview(database.db, project.id, hostId, [runnerId])).toMatchObject({ readiness: reason });
+  }
+  await expectReadiness("git_source_unavailable");
+  await database.db.transaction(async (tx) => {
+    await declareStageDHostRegistryWriter(tx);
+    await tx.update(readiness).set({ effectiveProfileDigest: "b".repeat(64) })
+      .where(and(eq(readiness.hostId, hostId), eq(readiness.runnerId, runnerId)));
+  });
+  await expectReadiness("probe_pending");
+  await database.db.transaction(async (tx) => {
+    await declareStageDHostRegistryWriter(tx);
+    await tx.update(readiness).set({ effectiveProfileDigest: executionProfileDigest(lease), runnerRevision: "c".repeat(64) })
+      .where(and(eq(readiness.hostId, hostId), eq(readiness.runnerId, runnerId)));
+  });
+  await expectReadiness("probe_pending");
   const credential = await issueOrchestratorRunToken({ projectId: project.id, runId });
   await expect(verifyToken(credential.secret)).resolves.toMatchObject({ boundRunId: runId });
   const approvedTag = (await settings()).headers.get("etag");

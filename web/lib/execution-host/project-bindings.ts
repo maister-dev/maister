@@ -25,6 +25,7 @@ import { declareStageDHostRegistryWriter } from "@/lib/db/stage-d-writer-capabil
 import { MaisterError } from "@/lib/errors";
 import { takeSchedulerLock } from "@/lib/scheduler";
 import { assertTaskLaunchUserAuthority } from "@/lib/tasks/launch-authority";
+import { missingProjectRunOperations } from "../../../runtime/execution-host-control";
 import { PROJECT_RUNNER_CHECK_CAPABILITY } from "../../../runtime/execution-host-runner-check";
 import { projectRunnerRevision } from "@/lib/acp-runners/readiness";
 import { matchesProjectRunnerEvidence } from "./project-readiness-predicate";
@@ -226,6 +227,7 @@ function runnerReadiness(row: HostBinding, runner: Runner): {
     return result("host_disconnected");
   if (!row.acknowledged) return result("binding_pending");
   if (!runner.enabled) return result("runner_disabled");
+  if (missingProjectRunOperations(row.operations).length) return result("host_transport_operations_unavailable");
   const profile = executionProfileDigest({
     generation: BigInt(row.delivery_generation), mode: row.delivery_mode, effectiveOperations: row.operations,
   });

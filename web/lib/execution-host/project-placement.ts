@@ -142,17 +142,17 @@ async function enrolledPlacementEvidence(db: Db, host: ExecutionHost, demand: Pl
 const runnerReadiness = z.enum(PROJECT_DEFAULT_RUNNER_READINESS);
 
 export async function enrolledLaunchRunnerPreview(
-  db: Db, projectId: string, hostId: string, runnerId: string, flowRevisionId?: string,
+  db: Db, projectId: string, hostId: string, runnerIds: readonly string[], flowRevisionId?: string,
 ) {
   const [host] = await db.select().from(executionHosts).where(eq(executionHosts.id, hostId));
   if (!host || host.retiredAt || host.kind !== "outbound") return null;
-  await noteInteractiveRunnerDemand(db, projectId, [runnerId]);
-  const result = await enrolledPlacementEvidence(db, host, { projectId, runnerIds: [runnerId], flowRevisionId });
+  await noteInteractiveRunnerDemand(db, projectId, runnerIds);
+  const result = await enrolledPlacementEvidence(db, host, { projectId, runnerIds, flowRevisionId });
   const reason = runnerReadiness.safeParse(result.reason);
   const readiness = result.total !== undefined ? "ready" : reason.success ? reason.data
     : result.reason === "project_binding_required" ? "binding_pending"
     : result.reason === "launch_execution_host_unavailable" ? "host_disconnected" : "probe_pending";
-  return { id: hostId, displayName: host.displayName, runnerId, readiness };
+  return { id: hostId, displayName: host.displayName, readiness };
 }
 
 const directRunnerEvidence = z.strictObject({ checkedAt: z.iso.datetime(), revisions: z.record(z.string(), z.string()) });

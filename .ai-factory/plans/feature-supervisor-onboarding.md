@@ -232,7 +232,7 @@ Phase 2 implementation checkpoint on the Darwin arm64 development checkout:
 
 - Validated managed launchd definitions with `plutil`, checked the native C bootstrap, and passed the launcher, connector status and retained-process regression suites.
 - Cross-compiled the native Windows helper as PE32+ for x64 and arm64. The source includes SCM setup and control, isolated named-pipe transport, protected state and v26 Job Object witnesses.
-- Installed systemd/launchd/SCM runs and per-target workload qualification remain open. An offline packaging attempt reached pnpm supply-chain registry verification and could not complete in the restricted network. No publication or stand acceptance was attempted.
+- The Darwin arm64 archive from the installer-phase revision was signed with a test key, verified after packaging, extracted, and checked from an unrelated directory. The reported build ID was `a0c11c67-10fd-44e5-8478-3006fe628f76`. Installed systemd, launchd and SCM runs remain open.
 
 ### Phase 3 — Project Readiness & Board Launch Journey (TDD)
 
@@ -267,11 +267,11 @@ Phase 3 implementation checkpoint:
 
 - Both catalogs passed the onboarding copy contract after reproducing eight missing-copy cases. Board interaction and namespace checks passed in the same 89-test batch.
 - Disposable PostgreSQL project settings and launch suites passed 39 tests. The selected runner was readable independently of the default. Two concurrent requests shared one scoped claim, the relay reference carried no profile environment, and a completed check enforced its cooldown. This fixture exercised the Web claim and lease revalidation without a deployed gateway or real provider.
-- Thirty supervisor smoke and cache regressions passed, including independent named-model evidence and concurrent cache writes. Actual named-provider and cross-gateway dispatch remain release-candidate checks.
+- Thirty-one supervisor smoke and cache regressions passed, including an approved named Claude check through the private workload route, independent named-model evidence and concurrent cache writes. Real provider and cross-gateway dispatch remain release-candidate checks.
 
 ### Phase 4 — As-Built Reconciliation, Release Candidate Qualification & Physical Acceptance
 
-- [ ] **T12 · Reconcile as-built SDD contracts/status flips and publish EN/RU walkthrough** (`T00`–`T11`).
+- [x] **T12 · Reconcile as-built SDD contracts/status flips and publish EN/RU walkthrough** (`T00`–`T11`).
   - **Requirements owned:** `ONB-12`.
   - **Scope:**
     1. Run `aif-docs` reconciliation: flip `Designed` → `Implemented` across `docs/system-analytics/execution-host-onboarding.md`, `execution-host-onboarding-traceability.md`, `docs/decisions/adr-242.md`, `docs/system-analytics/README.md`, and affected Stage D docs (only for behavior actually implemented and green; keep pending live/native rows explicitly labelled). Grep all changed docs for stale `Designed` labels, renamed anchors, and outdated doctrine sentences.
@@ -290,6 +290,12 @@ Phase 3 implementation checkpoint:
     1. Follow the published walkthrough on a clean unenrolled Apple Silicon MacBook behind ordinary outbound access. Explicitly select that MacBook on the board, complete one task with a real runner, and correlate the terminal result with its workload receipt (`web/scripts/stage-d-installed-run.ts` and `web/scripts/stage-d-run-proof.ts` patterns). Stop and rerun the identical `maister-supervisor start --web <origin>` command; verify same host/store ID, fresh lease, single inventory row and zero invitation prompt.
     2. Repeat the identical public command on Linux x64 systemd and Windows x64 SCM, including a real pinned board task on Windows proving service, isolation and workload execution together.
     3. Exercise remaining advertised rows (`darwin-x64`, `linux-arm64`, `win32-arm64`) against their required native isolation and workload gates before advertising each as supported. Record allowlisted, timestamped evidence with private inputs, paths and provider content redacted.
+
+Phase 4 implementation checkpoint:
+
+- The public EN/RU walkthroughs and internal native-service, enrollment and placement references are in the repository. The managed Claude workflow reads a private workload credential file, and the fixture rejects overly broad Unix permissions. Repo docs and contract validation, the public docs build, and anchor checks passed.
+- The PostgreSQL fixture verified settings and pinned placement reject the same stale runner revision and delivery profile. The board preview requests readiness for all runners resolved by the selected Flow.
+- The CI native-install matrix builds each archive on its target and checks the locally installed command from an unrelated directory using an empty invitation input and reserved test origin. The receipt records package and installed-boundary evidence only. Hosted execution, proxy qualification, publication and the physical stand gates remain open. Apple Silicon is the first physical acceptance target.
 
 ## Focused validation and release gates
 

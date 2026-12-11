@@ -17,6 +17,7 @@ import { dirname, join } from "node:path";
 import { safeErrorCauseChain } from "../../runtime/safe-error-cause";
 import { claudeContextWindow } from "../../runtime/acp-context";
 
+import { workloadAnthropicCredential } from "./workload-provider-credential";
 import { preparePackageSkillHome } from "./package-skill-home";
 import { prepareProducerFiles, type ProducerFiles } from "./producer-files";
 import { HostRuntimeEventError } from "./host-runtime-errors";
@@ -124,11 +125,34 @@ export function buildChildEnv(
       ? claudeModelOptions(request.executor.model)
       : {};
 
+  const hostEnv = opts.hostEnvironment ?? process.env;
+  const credentialRoot = process.env.MAISTER_WORKLOAD_CREDENTIAL_ROOT;
+  const anthropicKey =
+    request.executor.agent === "claude" &&
+    credentialRoot &&
+    !hostEnv.ANTHROPIC_API_KEY &&
+    !hostEnv.ANTHROPIC_AUTH_TOKEN &&
+    !request.executor.env?.ANTHROPIC_API_KEY &&
+    !request.executor.env?.ANTHROPIC_AUTH_TOKEN &&
+    !request.adapterLaunch?.env?.ANTHROPIC_API_KEY &&
+    !request.adapterLaunch?.env?.ANTHROPIC_AUTH_TOKEN &&
+    !hostEnv.ANTHROPIC_BASE_URL &&
+    !request.executor.env?.ANTHROPIC_BASE_URL &&
+    !request.adapterLaunch?.env?.ANTHROPIC_BASE_URL
+      ? workloadAnthropicCredential(credentialRoot)
+      : undefined;
+
   return {
-    ...Object.fromEntries(Object.entries(opts.hostEnvironment ?? process.env).filter(([name]) =>
-      !name.startsWith("MAISTER_MCP_SECRET_") &&
-      name !== "MAISTER_PROJECT_TOKEN" && name !== "MAISTER_ACCESS_TOKEN",
-    )),
+    ...Object.fromEntries(
+      Object.entries(hostEnv).filter(
+        ([name]) =>
+          name !== "MAISTER_WORKLOAD_CREDENTIAL_ROOT" &&
+          !name.startsWith("MAISTER_MCP_SECRET_") &&
+          name !== "MAISTER_PROJECT_TOKEN" &&
+          name !== "MAISTER_ACCESS_TOKEN",
+      ),
+    ),
+    ...(anthropicKey ? { ANTHROPIC_API_KEY: anthropicKey } : {}),
     ...(request.executor.env ?? {}),
     ...(request.adapterLaunch?.env ?? {}),
     ...(opts.capabilityProfilePath
