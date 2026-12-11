@@ -2,6 +2,7 @@ import type { HostState } from "./host-state";
 import type { RuntimeEventPublisher } from "./runtime-event-publisher";
 import type { Logger } from "pino";
 import type { WorkspaceResolution } from "./workspace-registry";
+import { nativeAdapterLaunch } from "./native-adapter-launch";
 import { workspaceAdapterEnvironment } from "./workspace-adapter-environment";
 import { protectWorkspaceProcess } from "./workspace-read-only-process";
 import type { Readable } from "node:stream";
@@ -213,10 +214,7 @@ export async function spawnSession(
       outputPaths: opts.runtimeObjectEnv?.outputPaths,
     });
     Object.assign(childEnv, await preparePackageSkillHome(request, workspace));
-    const nativeLaunch = await protectWorkspaceProcess(workspace, {
-      binary,
-      arguments: args,
-    });
+    const nativeLaunch = await protectWorkspaceProcess(workspace, nativeAdapterLaunch(binary, args));
 
     logger.info(
       {
@@ -321,7 +319,7 @@ export async function spawnSession(
         ? spawn(process.execPath, [SESSION_PROCESS_GATE_PATH], {
             cwd: workspace.cwd,
             env: sessionGateEnvironment(),
-            detached: true,
+            detached: process.platform !== "win32",
             stdio: ["pipe", "pipe", "inherit", "ipc"],
           })
         : spawn(nativeLaunch.binary, nativeLaunch.arguments, {

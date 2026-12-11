@@ -1,3 +1,4 @@
+import { bundledWindowsAdapter, windowsExecutableCandidates } from "../src/native-adapter-launch";
 import type {
   ReadableStream as NodeReadableStream,
   WritableStream as NodeWritableStream,
@@ -576,7 +577,8 @@ async function executablePath(binary: string): Promise<string | null> {
         .filter(Boolean)
         .map((part) => join(part, binary));
 
-  for (const candidate of candidates) {
+  const bundled = bundledWindowsAdapter(binary);
+  for (const candidate of bundled ? [bundled] : candidates.flatMap(windowsExecutableCandidates)) {
     try {
       const info = await stat(candidate);
 
@@ -713,6 +715,7 @@ export async function smokeAdapter(
   const runtime = getAdapterRuntime(adapter);
   const binaryResolution = resolveAdapterBinary({ adapter });
   const resolvedPath = await executablePath(binaryResolution.binary);
+  const installedWindowsScript = bundledWindowsAdapter(binaryResolution.binary);
 
   if (!resolvedPath) {
     return {
@@ -755,7 +758,9 @@ export async function smokeAdapter(
         }),
       );
     }
-    child = spawn(resolvedPath, runtime.defaultArgs, {
+    child = spawn(installedWindowsScript ? process.execPath : resolvedPath, [
+      ...(installedWindowsScript ? [installedWindowsScript] : []), ...runtime.defaultArgs,
+    ], {
       cwd,
       env: childEnv,
       stdio: ["pipe", "pipe", "pipe"],

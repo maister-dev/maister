@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
 
+import { signalWindowsJob } from "../../runtime/windows-process-job";
 import { inspectProcessGroup } from "../../runtime/process-group";
 
 import {
@@ -23,7 +24,7 @@ type WorkloadProcessResult = Readonly<{
 const OUTPUT_LIMIT = 4 * 1024 * 1024;
 const GROUP_RETIREMENT_GRACE_MS = 1_000;
 const HOST_ENVIRONMENT =
-  /^(?:HOME|LANG|LC_[A-Z_]+|LOGNAME|PATH|SHELL|TERM|TMPDIR|TZ|USER|NODE_ENV|SSH_AUTH_SOCK|MAISTER_(?:MAX_CONCURRENT_HEAVY_CHECKS|HEAVY_CHECK_DIR|BUILD_PROFILE|BUILD_MAX_WORKERS|TEST_MAX_WORKERS))$/u;
+  /^(?:HOME|USERPROFILE|APPDATA|LOCALAPPDATA|PATHEXT|SYSTEMROOT|SystemRoot|TEMP|TMP|LANG|LC_[A-Z_]+|LOGNAME|PATH|SHELL|TERM|TMPDIR|TZ|USER|NODE_ENV|SSH_AUTH_SOCK|MAISTER_(?:MAX_CONCURRENT_HEAVY_CHECKS|HEAVY_CHECK_DIR|BUILD_PROFILE|BUILD_MAX_WORKERS|TEST_MAX_WORKERS))$/u;
 
 function selectWorkloadEnvironment(): Record<string, string> {
   return Object.fromEntries(
@@ -37,11 +38,11 @@ function selectWorkloadEnvironment(): Record<string, string> {
 }
 
 /** Child close can precede the kernel retiring other members of the same group. */
-async function workloadGroupRetired(group: number): Promise<boolean> {
+async function workloadGroupRetired(group: number, ownerToken?: string): Promise<boolean> {
   const deadline = performance.now() + GROUP_RETIREMENT_GRACE_MS;
   let remaining = GROUP_RETIREMENT_GRACE_MS;
   while (remaining > 0) {
-    if ((await inspectProcessGroup(group, Math.ceil(remaining))).state === "retired")
+    if ((await inspectProcessGroup(group, Math.ceil(remaining), ownerToken)).state === "retired")
       return true;
     remaining = deadline - performance.now();
     if (remaining <= 0) break;
@@ -49,7 +50,7 @@ async function workloadGroupRetired(group: number): Promise<boolean> {
     remaining = deadline - performance.now();
   }
 
-  return (await inspectProcessGroup(group, 0)).state === "retired";
+  return (await inspectProcessGroup(group, process.platform === "win32" ? 100 : 0, ownerToken)).state === "retired";
 }
 
 /** Start a shell only after the process-group owner is durably recorded. */
@@ -59,7 +60,7 @@ export async function executeWorkspaceWorkloadProcess(
     launch: Readonly<{ binary: string; arguments: string[] }>;
     timeoutMs: number;
     signal: AbortSignal;
-    register: (group: number) => void;
+    register: (group: number, ownerToken?: string) => void;
     outputFile?: string;
     flowInstallPath?: string;
     answerFiles: Readonly<Record<string, string>>;
@@ -73,7 +74,7 @@ export async function executeWorkspaceWorkloadProcess(
       MAISTER_WORKLOAD_EXIT_ON_DISCONNECT: "1",
     },
     stdio: ["ignore", "pipe", "pipe", "ipc"],
-    detached: true,
+    detached: process.platform !== "win32",
   });
 
   const stdout: Buffer[] = [];
@@ -83,6 +84,7 @@ export async function executeWorkspaceWorkloadProcess(
   let cancelled = false;
   let truncated = false;
   let authorized = false;
+  let ownerToken: string | undefined;
   let started = false;
   let signalFailure: unknown;
   let processFailure: unknown;
@@ -90,7 +92,10 @@ export async function executeWorkspaceWorkloadProcess(
   const signalGroup = (signal: NodeJS.Signals): void => {
     if (child.pid === undefined) return;
     try {
-      process.kill(-child.pid, signal);
+      if (process.platform === "win32") {
+        if (ownerToken) signalWindowsJob(ownerToken);
+        else if (child.exitCode === null && child.signalCode === null) child.kill(signal);
+      } else process.kill(-child.pid, signal);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ESRCH")
         signalFailure = error;
@@ -146,7 +151,13 @@ export async function executeWorkspaceWorkloadProcess(
       return;
 
     try {
-      input.register(child.pid);
+      if (process.platform === "win32") {
+        const token = "processOwnerToken" in message ? message.processOwnerToken : undefined;
+        if (typeof token !== "string" || !/^[a-f0-9]{32}$/u.test(token))
+          throw new SupervisorError("SPAWN", "The Windows workload gate did not prove Job Object ownership");
+        ownerToken = token;
+      }
+      input.register(child.pid, ownerToken);
       authorized = true;
       child.send(
         {
@@ -189,7 +200,8 @@ export async function executeWorkspaceWorkloadProcess(
 
   const retired =
     child.pid === undefined ||
-    (await workloadGroupRetired(child.pid));
+    (process.platform === "win32" && !ownerToken && !authorized) ||
+    (await workloadGroupRetired(child.pid, ownerToken));
   if (processFailure instanceof SupervisorError && retired)
     throw processFailure;
 

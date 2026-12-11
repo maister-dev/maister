@@ -380,7 +380,7 @@ export async function runWorkspaceWorkload(
       outputFile,
       flowInstallPath,
       answerFiles,
-      register: (pid) => {
+      register: (pid, ownerToken) => {
         assertOwner();
         const physicalKey = createHash("sha256")
           .update(workspace.realPath)
@@ -390,6 +390,7 @@ export async function runWorkspaceWorkload(
             request.command.id,
             pid,
             physicalKey,
+            ownerToken,
           )
         )
           throw new SupervisorError(
@@ -512,6 +513,7 @@ export async function runWorkspaceWorkload(
 const persistedProcess = z
   .object({
     group: z.number().int().positive(),
+  processOwnerToken: z.string().regex(/^[a-f0-9]{32}$/u).optional(),
     physicalKey: z.string().regex(/^[a-f0-9]{64}$/),
     osBootIdentity: z.string().uuid(),
     pidNamespace: z.string().min(1).max(64),
@@ -539,7 +541,7 @@ export async function recoverWorkspaceWorkload(
       if (process.data.pidNamespace !== current.pidNamespace) {
         quiescence = "uncertain";
       } else {
-        const observed = await inspectProcessGroup(process.data.group);
+        const observed = await inspectProcessGroup(process.data.group, 5_000, process.data.processOwnerToken);
         // Keep the accepted receipt and its group fence while the same native
         // group is still visible. Replaying the command can later observe retirement.
         if (observed.state === "active") return null;

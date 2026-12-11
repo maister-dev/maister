@@ -1,0 +1,26 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+
+import { darwinLaunchdDefinitions } from "../deploy/maister-supervisor-darwin.mjs";
+
+test("IT-ONB-05 launchd and systemd service definitions retain distinct owners and private endpoints", () => {
+  const services = darwinLaunchdDefinitions("/opt/maister-supervisor/current", "/usr/local/bin/node",
+    { uid: 311, gid: 311 }, { uid: 312, gid: 312 });
+  const connector = services["dev.imaister.supervisor.connector"];
+  const workload = services["dev.imaister.supervisor.workload"];
+  assert.match(connector, /<key>UserName<\/key><string>_maisterconnector<\/string>/u);
+  assert.match(connector, /<key>KeepAlive<\/key><dict><key>Crashed<\/key><true\/><\/dict>/u);
+  assert.doesNotMatch(workload, /MAISTER_CONNECTOR_STATE_DIRECTORY/u);
+  assert.match(workload, /workload.sock<\/string><string>312<\/string><string>311<\/string><string>311<\/string>/u);
+  if (process.platform === "darwin") {
+    for (const body of Object.values(services))
+      execFileSync("/usr/bin/plutil", ["-lint", "--", "-"], { input: body });
+  }
+  const read = (file) => readFileSync(new URL(`../deploy/${file}`, import.meta.url), "utf8");
+  assert.match(read("maister-supervisor-connector.service"), /^RestartPreventExitStatus=78$/mu);
+  const socket = read("maister-supervisor-workload.socket");
+  assert.match(socket, /^SocketMode=0600$/mu);
+  assert.match(socket, /^SocketUser=maister-connector$/mu);
+});

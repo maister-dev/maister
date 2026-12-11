@@ -57,6 +57,16 @@ export function sessionGateEnvironment(): NodeJS.ProcessEnv {
     [
       "PATH",
       "HOME",
+      "USERPROFILE",
+      "APPDATA",
+      "LOCALAPPDATA",
+      "PATHEXT",
+      "SYSTEMROOT",
+      "SystemRoot",
+      "WINDIR",
+      "TEMP",
+      "TMP",
+      "MAISTER_WINDOWS_NATIVE",
       "TMPDIR",
       "LANG",
       "LC_ALL",
@@ -91,14 +101,17 @@ export function startGatedSessionProcess(
       "SPAWN",
       "The session gate has no registered native process group",
     );
-  state.registerSessionProcess({
+  const pid = child.pid;
+  const register = (processOwnerToken?: string): void => state.registerSessionProcess({
     commandId: record.createdByCommandId,
     runId: record.runId,
     assignmentId: record.assignmentId,
     epoch: record.assignmentEpoch,
     hostSessionId: record.sessionId,
-    processGroup: child.pid,
+    processGroup: pid,
+    processOwnerToken,
   });
+  if (process.platform !== "win32") register();
 
   return new Promise<void>((resolve, reject) => {
     let authorized = false;
@@ -179,6 +192,20 @@ export function startGatedSessionProcess(
             },
           ),
         );
+      }
+      if (process.platform === "win32") {
+        const token = "processOwnerToken" in message ? message.processOwnerToken : undefined;
+        if (typeof token !== "string" || !/^[a-f0-9]{32}$/u.test(token)) {
+          finish(new SupervisorError("SPAWN", "The Windows session gate did not prove Job Object ownership"));
+          return;
+        }
+        try {
+          register(token);
+          record.processOwnerToken = token;
+        } catch (error) {
+          finish(error);
+          return;
+        }
       }
       authorized = true;
       child.send(
@@ -273,7 +300,8 @@ export function retireExitedSessionProcess(
     obligation.pidNamespace !== context.pidNamespace ||
     record.processContext?.osBootIdentity !== context.osBootIdentity ||
     record.processContext?.pidNamespace !== context.pidNamespace ||
-    processGroupAbsent(record.processGroup) !== true
+    obligation.processOwnerToken !== (record.processOwnerToken ?? null) ||
+    processGroupAbsent(record.processGroup, record.processOwnerToken) !== true
   )
     return false;
 
@@ -311,7 +339,8 @@ export async function reconcileRunSessionProcesses(
       entry.record.runId === runId &&
       entry.record.assignmentId === obligation.assignmentId &&
       entry.record.assignmentEpoch === obligation.epoch &&
-      entry.record.processGroup === obligation.processGroup;
+      entry.record.processGroup === obligation.processGroup &&
+      (entry.record.processOwnerToken ?? null) === obligation.processOwnerToken;
 
     if (
       exact &&
@@ -321,7 +350,7 @@ export async function reconcileRunSessionProcesses(
       continue;
     if (exact && !(await waitForChildExit(entry, 0)))
       throw processOwnershipRefusal(obligation, context);
-    const observed = await inspectProcessGroup(obligation.processGroup);
+    const observed = await inspectProcessGroup(obligation.processGroup, 5_000, obligation.processOwnerToken ?? undefined);
 
     if (observed.state !== "retired")
       throw processOwnershipRefusal(obligation, context);

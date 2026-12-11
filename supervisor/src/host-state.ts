@@ -135,7 +135,7 @@ export type ReceiptRetirementOutcome =
     };
 export const EXECUTION_HOST_PROTOCOL_VERSION = 1;
 // `PRAGMA user_version` of the state file; bumped with every migration below.
-export const HOST_STATE_SCHEMA_VERSION = 25;
+export const HOST_STATE_SCHEMA_VERSION = 26;
 
 /** Native retirement survives registry loss. Released identities share the receipt tombstone's permanent retention and cannot reactivate. */
 export type SessionProcessObligation = Readonly<{
@@ -145,6 +145,7 @@ export type SessionProcessObligation = Readonly<{
   epoch: number;
   hostSessionId: string | null;
   processGroup: number | null;
+  processOwnerToken: string | null;
   phase: "registered" | "unproven" | "released";
   /** For unproven legacy owners this is first durable observation, not a claimed spawn time. */
   registeredAt: string;
@@ -161,6 +162,7 @@ export type RegisterSessionProcess = Readonly<{
   epoch: number;
   hostSessionId: string;
   processGroup: number;
+  processOwnerToken?: string;
 }>;
 const MAX_HOST_EVENT_SEQUENCE = (1n << 63n) - 1n;
 const HOST_EVENT_SEQUENCE_SORT_WIDTH = 20;
@@ -537,7 +539,7 @@ export type HostState = {
   getWorkspaceExecutionState(id: string): WorkspaceExecutionState | null;
   recordWorkspaceInput(id: string, generation: number, digest: string, mode: WorkspacePrepareInput["mode"]): void;
   recordWorkspaceMaterialization(id: string, generation: number, digest: string): void;
-  recordWorkspaceWorkloadProcess(commandId: string, group: number, physicalKey: string): boolean;
+  recordWorkspaceWorkloadProcess(commandId: string, group: number, physicalKey: string, ownerToken?: string): boolean;
   recordWorkspaceWorkloadRetirement(commandId: string, group: number): void;
   claimWorkspaceGitOperation(input: Readonly<{
     commandId: string;
@@ -719,6 +721,9 @@ CREATE TABLE IF NOT EXISTS session_process_obligations (
   epoch INTEGER NOT NULL CHECK (typeof(epoch)='integer' AND epoch > 0),
   host_session_id TEXT UNIQUE,
   process_group INTEGER CHECK (process_group IS NULL OR typeof(process_group)='integer' AND process_group > 0),
+  process_owner_kind TEXT NOT NULL DEFAULT 'posix_pgid' CHECK (process_owner_kind IN ('posix_pgid','win32_job')),
+  process_owner_token TEXT CHECK ((process_owner_kind='posix_pgid' AND process_owner_token IS NULL)
+    OR (process_owner_kind='win32_job' AND length(process_owner_token)=32 AND process_owner_token NOT GLOB '*[^0-9a-f]*')),
   os_boot_identity TEXT,
   pid_namespace TEXT,
   retired_os_boot_identity TEXT,
@@ -741,7 +746,7 @@ ${SESSION_PROCESS_RUN_INDEX}
 
 const SESSION_PROCESS_COLUMNS = `command_id AS commandId, run_id AS runId,
   assignment_id AS assignmentId, epoch, host_session_id AS hostSessionId,
-  process_group AS processGroup, phase, registered_at AS registeredAt, retired_at AS retiredAt,
+  process_group AS processGroup, process_owner_token AS processOwnerToken, phase, registered_at AS registeredAt, retired_at AS retiredAt,
   os_boot_identity AS osBootIdentity,pid_namespace AS pidNamespace,retired_os_boot_identity AS retiredOsBootIdentity`;
 
 const WORKSPACE_WAIT_SCHEMA = `CREATE TABLE IF NOT EXISTS workspace_wait_witnesses (
@@ -1332,6 +1337,23 @@ function applySchema(
   if (userVersion < 25) {
     db.exec(`BEGIN IMMEDIATE; ${HOST_PROJECT_BINDING_SCHEMA} PRAGMA user_version = 25; COMMIT;`);
   }
+  if (userVersion < 26) {
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      if (!db.prepare("SELECT 1 FROM pragma_table_info('session_process_obligations') WHERE name='process_owner_kind'").get()) {
+        db.exec(`ALTER TABLE session_process_obligations ADD COLUMN process_owner_kind TEXT NOT NULL DEFAULT 'posix_pgid'
+          CHECK (process_owner_kind IN ('posix_pgid','win32_job'));
+          ALTER TABLE session_process_obligations ADD COLUMN process_owner_token TEXT
+          CHECK ((process_owner_kind='posix_pgid' AND process_owner_token IS NULL)
+            OR (process_owner_kind='win32_job' AND length(process_owner_token)=32 AND process_owner_token NOT GLOB '*[^0-9a-f]*'));`);
+      }
+      db.exec("PRAGMA user_version = 26; COMMIT");
+    } catch (error) {
+      if (db.isTransaction) db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
 }
 
 type StoredProjectBinding = {
@@ -2156,7 +2178,9 @@ export function openHostState(opts: OpenHostStateOptions = {}): HostState {
             !admitted ||
             !input.hostSessionId ||
             !Number.isSafeInteger(input.processGroup) ||
-            input.processGroup <= 0
+            input.processGroup <= 0 ||
+            (process.platform === "win32") !== Boolean(input.processOwnerToken) ||
+            (input.processOwnerToken !== undefined && !/^[a-f0-9]{32}$/u.test(input.processOwnerToken))
           )
             throw new HostRuntimeEventError(
               "command_invariant_conflict",
@@ -2175,6 +2199,7 @@ export function openHostState(opts: OpenHostStateOptions = {}): HostState {
               existing.epoch !== input.epoch ||
               existing.hostSessionId !== input.hostSessionId ||
               existing.processGroup !== input.processGroup ||
+              existing.processOwnerToken !== (input.processOwnerToken ?? null) ||
               existing.osBootIdentity !== processContext.osBootIdentity ||
               existing.pidNamespace !== processContext.pidNamespace ||
               existing.phase !== "registered"
@@ -2186,8 +2211,8 @@ export function openHostState(opts: OpenHostStateOptions = {}): HostState {
           } else {
             db.prepare(
               `INSERT INTO session_process_obligations
-              (command_id,run_id,assignment_id,epoch,host_session_id,process_group,phase,registered_at,retired_at,os_boot_identity,pid_namespace)
-              VALUES (?,?,?,?,?,?,'registered',?,NULL,?,?)`,
+              (command_id,run_id,assignment_id,epoch,host_session_id,process_group,phase,registered_at,retired_at,os_boot_identity,pid_namespace,process_owner_kind,process_owner_token)
+              VALUES (?,?,?,?,?,?,'registered',?,NULL,?,?,?,?)`,
             ).run(
               input.commandId,
               input.runId,
@@ -2198,6 +2223,8 @@ export function openHostState(opts: OpenHostStateOptions = {}): HostState {
               now().toISOString(),
               processContext.osBootIdentity,
               processContext.pidNamespace,
+              input.processOwnerToken ? "win32_job" : "posix_pgid",
+              input.processOwnerToken ?? null,
             );
           }
           db.exec("COMMIT");
@@ -2738,12 +2765,14 @@ export function openHostState(opts: OpenHostStateOptions = {}): HostState {
           );
       });
     },
-    recordWorkspaceWorkloadProcess(commandId, group, physicalKey) {
+    recordWorkspaceWorkloadProcess(commandId, group, physicalKey, ownerToken) {
       return storage.write(() => {
-        if (!Number.isSafeInteger(group) || group <= 0)
+        if (!Number.isSafeInteger(group) || group <= 0 || (process.platform === "win32") !== Boolean(ownerToken) ||
+            (ownerToken !== undefined && !/^[a-f0-9]{32}$/u.test(ownerToken)))
           throw new HostRuntimeEventError("command_invariant_conflict", "Workload process group is invalid");
-        const process = {
+        const witness = {
           group, physicalKey, osBootIdentity: processContext.osBootIdentity, pidNamespace: processContext.pidNamespace,
+          ...(ownerToken ? { processOwnerToken: ownerToken } : {}),
         };
         const updated = db.prepare(`
           UPDATE command_receipts SET body_json=json_set(body_json, '$.workspaceProcess', json(?))
@@ -2766,7 +2795,7 @@ export function openHostState(opts: OpenHostStateOptions = {}): HostState {
               WHERE owned.id=json_extract(command_receipts.body_json, '$.workspaceTarget.handle')
                 AND operation.operation_claim_id IS NOT NULL
             )
-        `).run(JSON.stringify(process), commandId, physicalKey);
+        `).run(JSON.stringify(witness), commandId, physicalKey);
 
         return updated.changes === 1;
       });

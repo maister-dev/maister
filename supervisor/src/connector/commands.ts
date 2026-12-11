@@ -47,7 +47,7 @@ function processExists(pid: number): boolean {
 }
 
 export async function runConnectorCommand(args: string[]): Promise<void> {
-  process.umask(0o077);
+  if (process.platform !== "win32") process.umask(0o077);
   const [command, ...options] = args;
   const directory = await connectorDirectory();
   if (command === "prepare-start" && options.length === 1) {

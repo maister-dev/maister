@@ -228,6 +228,12 @@ Phase 1 evidence on the Darwin arm64 development checkout, Node 26.13.1:
     - **REFACTOR:** Keep POSIX process-group path intact and clean; isolate Win32 Job Object and env/path helpers in dedicated modules.
   - **Logging:** Workload and retirement state at `INFO`, job/timing details at `DEBUG`, unresolved ownership or refused operation at `WARN`/`ERROR`.
 
+Phase 2 implementation checkpoint on the Darwin arm64 development checkout:
+
+- Validated managed launchd definitions with `plutil`, checked the native C bootstrap, and passed the launcher, connector status and retained-process regression suites.
+- Cross-compiled the native Windows helper as PE32+ for x64 and arm64. The source includes SCM setup and control, isolated named-pipe transport, protected state and v26 Job Object witnesses.
+- Installed systemd/launchd/SCM runs and per-target workload qualification remain open. An offline packaging attempt reached pnpm supply-chain registry verification and could not complete in the restricted network. No publication or stand acceptance was attempted.
+
 ### Phase 3 — Project Readiness & Board Launch Journey (TDD)
 
 - [ ] **T09 · Ship the invitation panel, personal host status, and scoped remediation** (`T00`, `T01b`, `T02`; final verified install URLs reconciled in `T12`–`T13`).

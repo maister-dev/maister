@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { lstat, open, rename, rm, type FileHandle } from "node:fs/promises";
@@ -130,6 +131,10 @@ export async function connectorDirectory(): Promise<string> {
     throw new Error(
       "Set MAISTER_CONNECTOR_STATE_DIRECTORY to the installed connector state directory",
     );
+  if (process.platform === "win32") {
+    runProtectedWindowsState(["verify-state", directory]);
+    return directory;
+  }
   const info = await lstat(directory);
   if (
     !info.isDirectory() ||
@@ -142,10 +147,23 @@ export async function connectorDirectory(): Promise<string> {
   return directory;
 }
 
+function runProtectedWindowsState(args: readonly string[]): string {
+  const native = process.env.MAISTER_WINDOWS_NATIVE;
+  if (!native || !isAbsolute(native))
+    throw new Error("The Windows connector requires its installed native service");
+  return execFileSync(native, args, {
+    encoding: "utf8", windowsHide: true, maxBuffer: LOCAL_SLOT_PROOF_MAX_BYTES + 1024, timeout: 4000,
+  });
+}
+
 async function readConnectorRecord(
   directory: string,
   filename: ConnectorFile,
 ): Promise<unknown> {
+  if (process.platform === "win32") {
+    const data = runProtectedWindowsState(["read-state", directory, filename]);
+    return data.length === 0 ? undefined : JSON.parse(data) as unknown;
+  }
   let handle: FileHandle;
   try {
     handle = await open(
@@ -260,6 +278,10 @@ async function writeConnectorRecord(
       await handle.sync();
     } finally {
       await handle.close();
+    }
+    if (process.platform === "win32") {
+      runProtectedWindowsState(["replace", temp, join(directory, filename)]);
+      return;
     }
     await rename(temp, join(directory, filename));
     const parent = await open(directory, "r");

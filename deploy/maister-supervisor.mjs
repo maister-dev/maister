@@ -13,6 +13,7 @@ import {
   readdir,
   readFile,
   readlink,
+  realpath,
   rename,
   rm,
   symlink,
@@ -29,7 +30,12 @@ import {
 import { promptInvitation, readInvitationStdin } from "../runtime/supervisor-console.mjs";
 import { withInstallationTransition } from "../runtime/supervisor-install-lock.mjs";
 import { startSupervisor, stopSupervisor, supervisorWebOrigin } from "../runtime/supervisor-start-controller.mjs";
+import {
+  assertMacServicesStopped, darwinPaths, installDarwinLaunchers, macServiceStatus,
+  macStartConnector, macStartWorkload, macStopServices, macWorkloadRunning,
+} from "./maister-supervisor-darwin.mjs";
 
+const isMac = process.platform === "darwin";
 const installation = "/opt/maister-supervisor";
 const launcher = "/usr/local/bin/maister-supervisor";
 const startHelp = "Usage: maister-supervisor start --web HTTPS_ORIGIN [--invitation-stdin]";
@@ -42,8 +48,9 @@ const workloadSocket = "maister-supervisor-workload.socket";
 const connectorService = "maister-supervisor-connector.service";
 const managedUnits = [workloadService, workloadSocket, connectorService];
 const serviceAccounts = ["maister-connector", "maister-workload"];
-const connectorState = "/var/lib/maister-supervisor-connector";
-const workloadState = "/var/lib/maister-supervisor-workload";
+const connectorState = isMac ? darwinPaths.connectorState : "/var/lib/maister-supervisor-connector";
+const workloadState = isMac ? darwinPaths.workloadState : "/var/lib/maister-supervisor-workload";
+const workloadSocketPath = isMac ? darwinPaths.socket : "/run/maister-supervisor/workload.sock";
 const stateDirectories = [connectorState, workloadState];
 const connectorEnvironmentFile = "/etc/maister-supervisor/connector.env";
 const connectorTlsSettings = [
@@ -64,10 +71,10 @@ function systemctl(...args) {
   run("/usr/bin/systemctl", args, { stdio: "inherit" });
 }
 
-function requireLinuxAdministrator() {
-  if (process.platform !== "linux" || process.getuid?.() !== 0) {
+function requirePosixAdministrator() {
+  if ((!isMac && process.platform !== "linux") || process.getuid?.() !== 0) {
     throw new Error(
-      "Linux service management requires a root operator on a systemd host",
+      "Service management requires a macOS or systemd Linux administrator",
     );
   }
 }
@@ -169,11 +176,14 @@ async function connectorTlsEnvironment() {
 }
 
 async function connectorInvocation(args) {
-  requireLinuxAdministrator();
+  requirePosixAdministrator();
+  const node = await installedNode();
   return {
+    program: isMac ? "/usr/bin/sudo" : "/usr/sbin/runuser",
     args: [
-      "--preserve-environment", "-u", "maister-connector", "--",
-      process.execPath, "--use-system-ca", "--use-env-proxy",
+      ...(isMac ? ["-n", "-E", "-u", darwinPaths.connectorUser, "--"] :
+        ["--preserve-environment", "-u", "maister-connector", "--"]),
+      node, "--use-system-ca", "--use-env-proxy",
       join(current, "supervisor/dist/main.js"), "--connector-cli", ...args,
     ],
     options: {
@@ -183,7 +193,7 @@ async function connectorInvocation(args) {
         NODE_ENV: "production",
         HOME: connectorState,
         MAISTER_CONNECTOR_STATE_DIRECTORY: connectorState,
-        MAISTER_WORKLOAD_SOCKET: "/run/maister-supervisor/workload.sock",
+        MAISTER_WORKLOAD_SOCKET: workloadSocketPath,
         ...(await connectorTlsEnvironment()),
       },
     },
@@ -192,13 +202,13 @@ async function connectorInvocation(args) {
 
 async function connectorCommand(args) {
   const invocation = await connectorInvocation(args);
-  run("/usr/sbin/runuser", invocation.args, { ...invocation.options, stdio: "inherit" });
+  run(invocation.program, invocation.args, { ...invocation.options, stdio: "inherit" });
 }
 
 async function queryConnector(args, signal, input) {
   const invocation = await connectorInvocation(args);
   return new Promise((resolve, reject) => {
-    const child = spawn("/usr/sbin/runuser", invocation.args, {
+    const child = spawn(invocation.program, invocation.args, {
       ...invocation.options, signal, stdio: ["pipe", "pipe", "inherit"],
     });
     const chunks = [];
@@ -227,50 +237,63 @@ async function queryConnector(args, signal, input) {
   });
 }
 
-async function waitForLinuxWorkload(signal) {
+function workloadRunning() {
+  return isMac ? macWorkloadRunning() :
+    run("/usr/bin/systemctl", ["show", "--property=ActiveState", "--value", workloadService]).trim() === "active";
+}
+
+async function waitForWorkload(signal) {
   let previous;
   for (let attempt = 1; attempt <= 20; attempt++) {
     signal.throwIfAborted();
-    const active = run("/usr/bin/systemctl", ["show", "--property=ActiveState", "--value", workloadService]).trim();
-    const socket = await existingStat("/run/maister-supervisor/workload.sock");
-    if (active === "active" && socket?.isSocket()) return;
-    previous = active;
+    const active = workloadRunning();
+    const socket = await existingStat(workloadSocketPath);
+    if (active && socket?.isSocket()) return;
+    previous = active ? "active" : "inactive";
     await delay(250, undefined, { signal });
   }
   throw new Error(`The workload unit did not activate (${previous}). Check maister-supervisor status.`);
 }
 
-function linuxManager(signal) {
+function posixManager(signal) {
   return {
     transition: (operation) => withInstallationTransition(join(installation, "installation-transition.lock"), operation, signal),
     async startWorkload() {
-      systemctl("start", workloadSocket, workloadService);
-      await waitForLinuxWorkload(signal);
+      if (isMac) macStartWorkload();
+      else systemctl("start", workloadSocket, workloadService);
+      await waitForWorkload(signal);
     },
     prepareEnrollment: (origin, signal) => queryConnector(["prepare-start", origin], signal),
     async startConnector() {
-      systemctl("enable", "--now", workloadSocket);
-      systemctl("enable", "--now", connectorService);
+      if (isMac) macStartConnector();
+      else {
+        systemctl("enable", "--now", workloadSocket);
+        systemctl("enable", "--now", connectorService);
+      }
     },
     enroll: (origin, token, signal) => queryConnector(
       ["enroll", "--instance", origin, "--invitation-stdin", "--slots", "1"], signal, token + "\n",
     ),
     status: (signal) => queryConnector(["status"], signal),
-    workloadRunning: () => run("/usr/bin/systemctl", ["show", "--property=ActiveState", "--value", workloadService]).trim() === "active",
+    workloadRunning,
     pauseAdmission: (signal) => queryConnector(["pause"], signal),
     resumeAdmission: (signal) => queryConnector(["resume"], signal),
     stopEvidence: (signal) => queryConnector(["stop-evidence"], signal),
-    async stopServices() {
-      systemctl("disable", "--now", connectorService);
-      systemctl("disable", "--now", workloadSocket);
-      systemctl("stop", workloadService);
+    async stopServices(resumeAdmission = false) {
+      if (isMac) macStopServices();
+      else {
+        systemctl("disable", "--now", connectorService);
+        systemctl("disable", "--now", workloadSocket);
+        systemctl("stop", workloadService);
+      }
+      if (resumeAdmission) await queryConnector(["resume"], signal);
     },
   };
 }
 
 function runWithNativeAuthorization(args) {
   if (process.getuid?.() === 0) return false;
-  if (process.platform !== "linux") requireLinuxAdministrator();
+  if (!isMac && process.platform !== "linux") requirePosixAdministrator();
   run("/usr/bin/sudo", ["--", launcher, ...args], { stdio: "inherit" });
   return true;
 }
@@ -282,14 +305,14 @@ async function startInstalled(args) {
   if (!values.web) throw new Error(startHelp);
   const origin = supervisorWebOrigin(values.web);
   if (runWithNativeAuthorization(["start", ...args])) return;
-  requireLinuxAdministrator();
+  requirePosixAdministrator();
   await assertProtectedReleaseDirectory(installation);
   const controller = new AbortController();
   const abort = () => controller.abort(Object.assign(new Error("Start interrupted"), { code: "ABORT_ERR" }));
   process.once("SIGINT", abort);
   process.once("SIGTERM", abort);
   try {
-    const result = await startSupervisor(linuxManager(controller.signal), {
+    const result = await startSupervisor(posixManager(controller.signal), {
       origin, signal: controller.signal,
       invitation: values["invitation-stdin"] ? readInvitationStdin : () => promptInvitation(controller.signal),
     });
@@ -301,6 +324,7 @@ async function startInstalled(args) {
 }
 
 function requireStoppedSupervisor() {
+  if (isMac) return assertMacServicesStopped();
   const states = run("/usr/bin/systemctl", [
     "show",
     "--property=ActiveState",
@@ -329,15 +353,46 @@ async function assertProtectedReleaseDirectory(directory) {
   }
 }
 
+async function protectedNode(path) {
+  const resolved = await realpath(path);
+  if (!/^\/[A-Za-z0-9/_.-]+$/u.test(resolved))
+    throw new Error("Install Node to a protected absolute system path");
+  const info = await lstat(resolved);
+  if (!info.isFile() || info.uid !== 0 || (info.mode & 0o022) || (info.mode & 0o005) !== 0o005)
+    throw new Error("Node must be root-owned and executable by the isolated workload and connector accounts");
+  let directory = dirname(resolved);
+  while (directory !== "/") {
+    await assertProtectedReleaseDirectory(directory);
+    directory = dirname(directory);
+  }
+  return resolved;
+}
+
+async function installedNode() {
+  try {
+    return await protectedNode((await readFile(join(current, "node.path"), "utf8")).trim());
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+    return protectedNode(process.execPath);
+  }
+}
+
 async function installService(releaseDir, verificationKey, upgrade, expectedBuild) {
-  requireLinuxAdministrator();
+  requirePosixAdministrator();
   process.umask(0o022);
+  const node = await protectedNode(process.execPath);
+  await mkdir(dirname(installation), { mode: 0o755, recursive: true });
   await assertProtectedReleaseDirectory(dirname(installation));
   for (const directory of [installation, releases]) {
     // Explicit modes also cap access inherited from a Linux default ACL.
     await mkdir(directory, { recursive: true, mode: 0o755 });
     await assertProtectedReleaseDirectory(directory);
   }
+  await withInstallationTransition(join(installation, "installation-transition.lock"),
+    () => installVerifiedService(releaseDir, verificationKey, upgrade, expectedBuild, node));
+}
+
+async function installVerifiedService(releaseDir, verificationKey, upgrade, expectedBuild, node) {
   const archives = (await readdir(releaseDir)).filter((name) =>
     supervisorArchiveName.test(name),
   );
@@ -371,7 +426,7 @@ async function installService(releaseDir, verificationKey, upgrade, expectedBuil
     ]);
     const { buildId, release, target } = JSON.parse(
       run(
-        process.execPath,
+        node,
         [join(contents, "supervisor/dist/main.js"), "--release-info"],
         {
           cwd: contents,
@@ -415,7 +470,7 @@ async function installService(releaseDir, verificationKey, upgrade, expectedBuil
       );
     }
     if (replacing) requireStoppedSupervisor();
-    await createAccounts();
+    if (!isMac) await createAccounts();
     if (await existingStat(version)) {
       if (
         (await readFile(join(version, "archive.sha256"), "utf8")) !==
@@ -431,10 +486,21 @@ async function installService(releaseDir, verificationKey, upgrade, expectedBuil
         mode: 0o644,
       });
       await chmod(join(contents, "deploy/maister-supervisor.mjs"), 0o755);
+      await writeFile(join(contents, "node.path"), node + "\n", { mode: 0o644, flag: "wx" });
+      await writeFile(join(contents, "deploy/maister-supervisor-cli"),
+        `#!/bin/sh\nexec /usr/bin/env -u NODE_OPTIONS -u NODE_PATH ${node} ${current}/deploy/maister-supervisor.mjs "$@"\n`,
+        { mode: 0o755, flag: "wx" });
       await rename(contents, version);
     }
-    for (const unit of managedUnits) {
-      await copyFile(join(version, "deploy", unit), join(unitDir, unit));
+    if (isMac) await installDarwinLaunchers(current, node, stage);
+    else {
+      for (const unit of managedUnits) {
+        const template = await readFile(join(version, "deploy", unit), "utf8");
+        const generated = template.replaceAll("@MAISTER_NODE@", node);
+        const stagedUnit = join(stage, unit);
+        await writeFile(stagedUnit, generated, { mode: 0o644, flag: "wx" });
+        await rename(stagedUnit, join(unitDir, unit));
+      }
     }
     if (!installed) await symlink(version, current);
     if (replacing) {
@@ -450,20 +516,28 @@ async function installService(releaseDir, verificationKey, upgrade, expectedBuil
     }
 
     const installedLauncher = await existingStat(launcher);
-    const launcherTarget = join(current, "deploy/maister-supervisor.mjs");
+    const launcherTarget = join(current, "deploy/maister-supervisor-cli");
     if (installedLauncher) {
-      if (
-        !installedLauncher.isSymbolicLink() ||
-        (await readlink(launcher)) !== launcherTarget
-      ) {
-        throw new Error(
-          `The supervisor launcher path is already in use: ${launcher}`,
-        );
+      if (!installedLauncher.isSymbolicLink())
+        throw new Error(`The supervisor launcher path is already in use: ${launcher}`);
+      const oldTarget = await readlink(launcher);
+      if (oldTarget !== launcherTarget) {
+        if (oldTarget !== join(current, "deploy/maister-supervisor.mjs"))
+          throw new Error(`The supervisor launcher path is already in use: ${launcher}`);
+        const next = join(dirname(launcher), `.maister-supervisor-${buildId}`);
+        await symlink(launcherTarget, next);
+        try {
+          await rename(next, launcher);
+        } finally {
+          await rm(next, { force: true });
+        }
       }
     } else {
+      await mkdir(dirname(launcher), { mode: 0o755, recursive: true });
+      await assertProtectedReleaseDirectory(dirname(launcher));
       await symlink(launcherTarget, launcher);
     }
-    systemctl("daemon-reload");
+    if (!isMac) systemctl("daemon-reload");
     process.stdout.write(
       JSON.stringify({
         buildId,
@@ -482,6 +556,11 @@ async function main() {
   const [command, ...args] = process.argv.slice(2);
   if (command === "--help" || (command === "start" && args.length === 1 && args[0] === "--help")) {
     process.stdout.write((command === "start" ? startHelp : help) + "\n");
+    return;
+  }
+  if (process.platform === "win32") {
+    const { runWindowsLauncher } = await import("./maister-supervisor-win32.mjs");
+    await runWindowsLauncher(command, args);
     return;
   }
   if (command === "start") {
@@ -517,22 +596,26 @@ async function main() {
   if (command === "service") {
     if (args.length === 1 && ["start", "stop"].includes(args[0]) &&
         runWithNativeAuthorization(["service", ...args])) return;
-    requireLinuxAdministrator();
+    requirePosixAdministrator();
     if (args.length === 1 && args[0] === "start") {
-      systemctl("enable", "--now", workloadSocket);
-      systemctl("enable", "--now", connectorService);
+      const manager = posixManager();
+      await manager.transition(async () => {
+        await manager.startWorkload();
+        await manager.startConnector();
+      });
       return;
     }
     if (args.length === 1 && args[0] === "stop") {
       await assertProtectedReleaseDirectory(installation);
-      await stopSupervisor(linuxManager(), {});
+      await stopSupervisor(posixManager(), {});
       return;
     }
     throw new Error("Usage: maister-supervisor service start|stop");
   }
   if (command === "status" && args.length === 0) {
     if (runWithNativeAuthorization(["status"])) return;
-    systemctl(
+    if (isMac) macServiceStatus();
+    else systemctl(
       "show",
       "--property=Id,ActiveState,SubState",
       workloadSocket,
@@ -543,9 +626,12 @@ async function main() {
     return;
   }
   if (command === "enroll" || command === "prepare-conversion") {
-    requireLinuxAdministrator();
-    systemctl("start", workloadSocket, workloadService);
-    await connectorCommand([command, ...args]);
+    requirePosixAdministrator();
+    const manager = posixManager();
+    await manager.transition(async () => {
+      await manager.startWorkload();
+      await connectorCommand([command, ...args]);
+    });
     return;
   }
   if (

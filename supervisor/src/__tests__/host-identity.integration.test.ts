@@ -918,6 +918,7 @@ describe("durable session process obligations", () => {
       expect(state.pendingSessionProcesses()).toEqual([
         {
           ...process,
+          processOwnerToken: null,
           ...readHostProcessContext(),
           retiredOsBootIdentity: null,
           phase: "registered",
@@ -956,6 +957,7 @@ describe("durable session process obligations", () => {
       expect(state.sessionProcessesForRun(receipt.runId)).toEqual([
         {
           ...process,
+          processOwnerToken: null,
           ...readHostProcessContext(),
           retiredOsBootIdentity: null,
           phase: "released",

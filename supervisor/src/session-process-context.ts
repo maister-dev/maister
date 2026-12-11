@@ -1,6 +1,8 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync, readlinkSync } from "node:fs";
 
+import { invokeWindowsSupervisorNative } from "../../runtime/windows-process-job";
+
 import { SupervisorError } from "./types";
 
 export type HostProcessContext = Readonly<{
@@ -11,6 +13,12 @@ export type HostProcessContext = Readonly<{
 /** Positive OS identity, independent of a Supervisor restart or its in-memory registry. */
 export function readHostProcessContext(): HostProcessContext {
   try {
+    if (process.platform === "win32") {
+      const id = invokeWindowsSupervisorNative(["boot-id"]);
+      if (!/^[a-f0-9]{32}$/u.test(id) || /^0+$/u.test(id))
+        throw new Error("Windows returned an invalid boot identity");
+      return { osBootIdentity: id, pidNamespace: "win32" };
+    }
     const boot =
       process.platform === "linux"
         ? readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim()

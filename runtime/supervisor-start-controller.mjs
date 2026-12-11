@@ -59,8 +59,7 @@ export async function stopSupervisor(manager, options) {
       signal?.throwIfAborted();
       evidence = await manager.stopEvidence(signal);
       if (evidence.quiescent) {
-        await manager.stopServices();
-        if (!before.paused) await manager.resumeAdmission(signal);
+        await manager.stopServices(!before.paused);
         return;
       }
       await delay(Math.min(1000, Math.max(0, deadline - performance.now())), undefined, { signal });

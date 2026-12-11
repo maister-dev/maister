@@ -1,3 +1,4 @@
+import { bundledWindowsAdapter, nativeAdapterLaunch, windowsExecutableCandidates } from "./native-adapter-launch";
 import type { ImmutableObjectReference } from "../../runtime/command-evidence";
 import type { ServerResponse } from "node:http";
 import type { ReceiptAdmission } from "./outbox-budget";
@@ -529,22 +530,14 @@ async function isExecutableFile(candidate: string): Promise<boolean> {
 }
 
 async function findExecutablePath(binary: string): Promise<string | null> {
-  if (binary.includes("/") || binary.includes("\\")) {
-    return (await isExecutableFile(binary)) ? binary : null;
+  const bundled = bundledWindowsAdapter(binary);
+  if (bundled) return await isExecutableFile(bundled) ? bundled : null;
+  const candidates = binary.includes("/") || binary.includes("\\")
+    ? [binary]
+    : (process.env.PATH ?? "").split(delimiter).filter(Boolean).map((entry) => join(entry, binary));
+  for (const candidate of candidates.flatMap(windowsExecutableCandidates)) {
+    if (await isExecutableFile(candidate)) return candidate;
   }
-
-  const pathEntries = (process.env.PATH ?? "")
-    .split(delimiter)
-    .filter((entry) => entry.length > 0);
-
-  for (const entry of pathEntries) {
-    const candidate = join(entry, binary);
-
-    if (await isExecutableFile(candidate)) {
-      return candidate;
-    }
-  }
-
   return null;
 }
 
@@ -605,6 +598,7 @@ function appendBounded(current: string, chunk: Buffer, limit: number): string {
 async function probeAdapterVersion(
   runtime: AdapterRuntime,
   binary: string,
+  configuredBinary: string,
 ): Promise<{ version: string | null; error: string | null }> {
   const args = versionProbeArgs(runtime);
 
@@ -617,7 +611,8 @@ async function probeAdapterVersion(
     let stderr = "";
     let timer: ReturnType<typeof setTimeout>;
     let killWaitTimer: ReturnType<typeof setTimeout> | undefined;
-    const child = spawn(binary, [...args], {
+    const launch = nativeAdapterLaunch(configuredBinary, args);
+    const child = spawn(launch.binary === configuredBinary ? binary : launch.binary, launch.arguments, {
       env: sanitizedProbeEnv(),
       stdio: ["ignore", "pipe", "pipe"],
       ...(process.platform !== "win32" ? { detached: true } : {}),
@@ -723,7 +718,7 @@ async function diagnoseAdapterBinary(
   const source: "path" | "override" = isOverride ? "override" : "path";
   const executablePath = await findExecutablePath(resolution.binary);
   const versionProbe = executablePath
-    ? await probeAdapterVersion(runtime, executablePath)
+    ? await probeAdapterVersion(runtime, executablePath, resolution.binary)
     : { version: null, error: null };
   const available =
     executablePath !== null && !versionProbe.error && smoke.status !== "error";

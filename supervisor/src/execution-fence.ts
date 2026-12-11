@@ -9,6 +9,7 @@ import type { ProcessGroupObservation } from "../../runtime/process-group";
 
 import { setTimeout as delay } from "node:timers/promises";
 
+import { signalWindowsJob } from "../../runtime/windows-process-job";
 import { inspectProcessGroup } from "../../runtime/process-group";
 import { safeErrorCauseChain } from "../../runtime/safe-error-cause";
 
@@ -240,7 +241,10 @@ export function signalOwnedSessionProcess(
     );
   }
   try {
-    process.kill(-group, signal);
+    if (process.platform === "win32") {
+      if (owner.record.processOwnerToken) signalWindowsJob(owner.record.processOwnerToken);
+      else owner.child.kill(signal);
+    } else process.kill(-group, signal);
   } catch (cause) {
     if ((cause as NodeJS.ErrnoException).code !== "ESRCH")
       throw new SupervisorError(
@@ -317,7 +321,7 @@ async function observeOwnedSessionProcessGroup(
   )
     return { state: "unavailable" };
 
-  return inspectProcessGroup(owner.record.processGroup, timeoutMs);
+  return inspectProcessGroup(owner.record.processGroup, timeoutMs, owner.record.processOwnerToken);
 }
 
 /** The leader's exit is only the start of descendant retirement. Retry the
