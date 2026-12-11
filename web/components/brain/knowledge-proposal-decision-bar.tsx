@@ -17,6 +17,7 @@ import { useFeedback } from "@/components/feedback/feedback-provider";
 import { Button } from "@/components/ui/button";
 import { TextField } from "@/components/ui/text-field";
 import { knowledgeMutationReceiptSchema } from "@/lib/brain/knowledge-write-types";
+import { isMaisterError } from "@/lib/errors-core";
 
 export interface KnowledgeProposalDecisionBarProps {
   canAccept: boolean;
@@ -217,6 +218,8 @@ function StandaloneKnowledgeProposalDecisionBar(
 
       setError(message);
       feedback.error({ message, mutationId: idempotencyKey });
+      if (isMaisterError(failure) && failure.code === "CONFLICT")
+        router.refresh();
     } finally {
       setBusy(false);
     }

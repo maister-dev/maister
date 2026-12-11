@@ -100,6 +100,12 @@ function wrappers(
 export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
   [
     ...classified(
+      "lib/memory-authoring/settings.ts",
+      "manager-flow-state",
+      "Read the application-bundled memory authoring guide from the control plane installation or checkout.",
+      [["readBundledFile", "node:fs/promises.readFile", "read"]],
+    ),
+    ...classified(
       "scripts/split-finalized-recording.ts",
       "build-tooling",
       "Split an explicit local finalized recording into exclusive files in a newly created producer directory. Web never invokes this CLI.",
@@ -3533,6 +3539,7 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
       [
         ["docker", "node:child_process.execFile", "spawn", "docker"],
         ["<module>", "node:child_process.execFile", "spawn", "docker"],
+        ["<module>", "node:fs/promises.readFile", "read"],
       ],
     ),
     ...classified(
@@ -4126,6 +4133,10 @@ export const filesystemWrapperInventory: readonly FilesystemWrapperEntry[] = [
   ...wrappers("lib/instance-config.ts", "manager-flow-state", [
     ["hostToolStatus", false],
     ["probeTool", false],
+  ]),
+  ...wrappers("lib/memory-authoring/settings.ts", "manager-flow-state", [
+    ["loadBundledMemoryAuthoring", false],
+    ["readMemoryAuthoringSettings", false],
   ]),
   ...wrappers("lib/local-packages/bom.ts", "repository-worktree", [
     ["getLocalPackageBom", false],

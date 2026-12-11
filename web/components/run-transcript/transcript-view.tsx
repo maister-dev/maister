@@ -659,6 +659,7 @@ export function TranscriptView({
   renderCustomMessage,
   renderFlowActionResult,
   renderMessageFooter,
+  renderMessageActions,
   structuredAskActor,
 }: {
   messages: TranscriptMessage[];
@@ -675,6 +676,7 @@ export function TranscriptView({
     payload: ScratchFlowActionResultPayload,
   ) => ReactElement | null;
   renderMessageFooter?: (message: TranscriptMessage) => ReactElement | null;
+  renderMessageActions?: (message: TranscriptMessage) => ReactElement | null;
   structuredAskActor?: {
     userId: string;
     runId: string;
@@ -754,23 +756,11 @@ export function TranscriptView({
     return null;
   }, [currentBlocks]);
 
-  function renderBlock(block: TranscriptBlock): ReactElement | null {
-    if (block.kind === "tools") {
-      return (
-        <ToolGroup
-          key={block.key}
-          autoOpen={
-            mode === "detailed" || (running && block.key === lastToolGroupKey)
-          }
-          compact={compact}
-          expansion={expansion}
-          labels={labels}
-          tools={block.tools}
-        />
-      );
-    }
-
-    const message = block.message;
+  function renderMessage(
+    message: TranscriptMessage,
+    parsed: ParsedScratchMessage,
+    customMessage: ReactElement | null | undefined,
+  ): ReactElement | null {
     const ask = message.structuredAsk;
 
     if (ask) {
@@ -809,10 +799,7 @@ export function TranscriptView({
         />
       );
     }
-    const customMessage = renderCustomMessage?.(message.id);
-
     if (customMessage) return <div key={message.id}>{customMessage}</div>;
-    const parsed = block.parsed;
     const attachments = renderAttachments?.(message.id) ?? null;
 
     if (parsed.kind === "thought") {
@@ -970,7 +957,30 @@ export function TranscriptView({
   }
 
   function renderAnchoredBlock(block: TranscriptBlock): ReactElement | null {
-    if (block.kind === "tools") return renderBlock(block);
+    if (block.kind === "tools")
+      return (
+        <ToolGroup
+          key={block.key}
+          autoOpen={mode === "detailed" || (running && block.key === lastToolGroupKey)}
+          compact={compact}
+          expansion={expansion}
+          labels={labels}
+          tools={block.tools}
+        />
+      );
+    const { message } = block;
+    const parsed = block.parsed;
+    const customMessage = message.structuredAsk
+      ? undefined
+      : renderCustomMessage?.(message.id);
+    const row = renderMessage(message, parsed, customMessage);
+    const canRenderActions =
+      row &&
+      !message.structuredAsk &&
+      !customMessage &&
+      parsed.kind === "text" &&
+      (parsed.text.trim() || message.preview) &&
+      !isScratchTranscriptClearCommand(message.content);
 
     const footer =
       renderMessageFooter?.(block.message) ??
@@ -996,9 +1006,10 @@ export function TranscriptView({
         className="min-w-0"
         data-transcript-message-id={block.message.id}
       >
-        {renderBlock(block)}
+        {row}
         <PreviewNotice labels={labels} message={block.message} />
         {footer}
+        {canRenderActions ? renderMessageActions?.(message) : null}
       </div>
     );
   }

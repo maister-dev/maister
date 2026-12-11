@@ -1,0 +1,1 @@
+ALTER TABLE "platform_runtime_settings" ALTER COLUMN "default_runner_id" DROP NOT NULL;

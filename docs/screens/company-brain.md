@@ -175,3 +175,18 @@ Read authorized proposal and decision history here. Pending items link to the fi
 - **Record detail (`/knowledge/{recordId}`):** Add and Edit keep the dialog open while saving, including when Escape, Cancel or the backdrop is used. A failed save keeps the draft and its request key for retry. Editing starts with the current tags. Clearing the field removes the tags. Exact edited revisions expose the retained change reason. Authorized human editors see direct **Edit** (`PATCH /api/knowledge/{recordId}`) and one-click **Mark stale / Mark current** (`POST /api/knowledge/{recordId}/freshness`) without creating a proposal or breaking `Verified` receipts; cryptographic SHA-256 digests, policy versions, and `source_acl_key` sit inside a collapsed `<details>` **"Verification details"** disclosure (Implemented).
 - **Proposals & Reviews (`/knowledge/proposals/new`, `/knowledge/reviews`, `/knowledge/proposals/{proposalId}`):** `<KnowledgeProposalForm>` enforces visible `<label>`s and placeholders plus a **Witness Picker** that shows the newest matching evidence the author can read. Its limit counts eligible witnesses after checking the owner and all required source permissions; `<ProposalReviews>` and `/knowledge/proposals/{proposalId}` share `<KnowledgeProposalDecisionBar>` offering inline **"Accept & Confirm"** (`acceptAndConfirm: true` ONLY when `canAcceptAndConfirm === true`), "Accept without confirming", and "Reject". Both review surfaces submit the available supporting witness IDs for atomic confirmation.
 - **Agent & Personal Memory (`/knowledge/memory`):** Adds an **"Open Personal Memory"** CTA opening `<LibrarianMemoryDialog>` alongside vault browsing (Implemented).
+
+## Shared Knowledge workspace (Implemented)
+
+Browse folders or Unorganized, create a topic from selections and follow relations, contextual backlinks and tags. My Memory opens the same page controls for the current owner.
+
+Use **Attach sources** while editing a project note to inspect and select existing notes, indexed sections, Run overviews or exact Run results. The attachments publish with the note. If an indexed section changes before save, search again and select its current version. Search results with a verified vector match can expand the matching **Semantic passage**.
+
+The **Obsidian snapshot** dialog gives import conflicts and file diffs room to read. The import preview identifies missing, ambiguous and out-of-collection links before **Apply import**. If the preview expires, create a fresh preview from the selected archive before applying it. After a successful import, close the receipt to return to the refreshed folder tree.
+
+[Workspace contract](../system-analytics/shared-knowledge-workspace.md).
+
+
+## Personal memory and lesson evidence
+
+Open [My Memory](my-memory.md) to find [personal notes](my-memory-note.md) and inspect [private Scratch lesson cards](scratch-lesson-review.md). The [task decision](task-lesson-evidence.md) and [Scratch selection](scratch-lesson-evidence.md) pages open cited evidence under current source access.

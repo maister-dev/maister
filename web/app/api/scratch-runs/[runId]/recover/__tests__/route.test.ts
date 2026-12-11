@@ -76,7 +76,7 @@ type Tables = {
   flow_assistant_actions: Row[];
 };
 type FakeDb = {
-  execute: (query: unknown) => Promise<void>;
+  execute: (query: unknown) => Promise<{ rows: unknown[] }>;
   select: () => ReturnType<typeof selectChain>;
   update: (table: unknown) => ReturnType<typeof updateChain>;
   transaction: <T>(fn: (tx: FakeDb) => Promise<T>) => Promise<T>;
@@ -157,7 +157,7 @@ const updateChain = (table: unknown) => ({
 });
 
 const fakeDb: FakeDb = {
-  execute: async () => undefined,
+  execute: async () => ({ rows: [] }),
   select: selectChain,
   update: updateChain,
   transaction: async <T>(fn: (tx: FakeDb) => Promise<T>): Promise<T> =>
@@ -359,6 +359,9 @@ vi.mock(import("@/lib/execution-host/resolver"), async (importOriginal) => {
 // cannot model; record the rows instead. Recover persists its own text (A4).
 vi.mock("@/lib/scratch-runs/question-facade", () => ({
   scratchQuestionFacade: async () => null,
+}));
+vi.mock("@/lib/scratch-runs/knowledge-credential", () => ({
+  issueScratchKnowledgeFacade: async () => null,
 }));
 
 vi.mock("@/lib/scratch-runs/messages", () => ({

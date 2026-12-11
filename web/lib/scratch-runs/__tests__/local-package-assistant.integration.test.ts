@@ -28,7 +28,8 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { and, eq, isNull } from "drizzle-orm";
+import { NextRequest } from "next/server";
+import { and, eq, isNull, sql } from "drizzle-orm";
 import { type NodePgDatabase } from "drizzle-orm/node-postgres";
 import {
   afterAll,
@@ -71,7 +72,8 @@ import {
 // workbench-stop.integration.test.ts) so the service is importable under
 // vitest, then dynamic-import it in beforeAll after the mocks are installed.
 vi.mock("@/lib/db/client", () => ({ getDb: () => db }));
-vi.mock("@/lib/authz", () => ({
+vi.mock("@/lib/authz", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/authz")>()),
   requireActiveSession: vi.fn(async () => ({
     id: "lp-user",
     email: "lp@test",
@@ -625,6 +627,274 @@ describe("project-less rows are invisible to project-scoped queries (ADR-097)", 
 // --- T5.9: launch + turn at a real local-package working dir ----------------
 
 describe("launchLocalPackageAssistant + a turn (ADR-097 T5.7)", () => {
+  it("IT-KW-06 gives Studio Scratch an owner-only personal read credential for its active turn", async () => {
+    const { forgetPersonalMemory, rememberPersonalMemory } =
+      await import("@/lib/librarian/memory");
+    const { assertRunKnowledgeDisclosure } =
+      await import("@/lib/brain/knowledge-run-disclosure");
+    const { GET: personalSearch } =
+      await import("@/app/api/v1/ext/librarian/memory/route");
+    const { GET: personalRead } =
+      await import("@/app/api/v1/ext/librarian/memory/[itemId]/route");
+    const { GET: projectSearch } =
+      await import("@/app/api/v1/ext/knowledge/route");
+    const { GET: projectTasks } =
+      await import("@/app/api/v1/ext/projects/[slug]/tasks/route");
+    const { GET: projectRun } =
+      await import("@/app/api/v1/ext/runs/[runId]/route");
+    const projectId = randomUUID();
+    const projectSlug = `studio-recall-${projectId}`;
+    const existingRunId = randomUUID();
+
+    await db.insert(schemaModule.projects).values({
+      id: projectId,
+      slug: projectSlug,
+      name: "Studio recall disclosure fixture",
+      repoPath: "/tmp/studio-recall-fixture",
+      taskKey: `SR${projectId.slice(0, 7).toUpperCase()}`,
+    });
+    await db.insert(schemaModule.projectMembers).values({
+      id: randomUUID(),
+      projectId,
+      userId,
+      role: "owner",
+    });
+    await db.insert(runs).values({
+      id: existingRunId,
+      projectId,
+      runKind: "flow",
+      status: "Failed",
+      flowVersion: "v1",
+    });
+    const itemId = await rememberPersonalMemory(userId, {
+      kind: "preference",
+      scope: "project",
+      projectSlug,
+      content: "Always order Studio migrations by dependency.",
+    });
+
+    await db
+      .update(schemaModule.librarianConversations)
+      .set({ personalMemoryLanguage: "ru" })
+      .where(eq(schemaModule.librarianConversations.userId, userId));
+    const pkg = await createLocalPackage({
+      name: `memory-assistant-${randomUUID().slice(0, 8)}`,
+      createdBy: userId,
+      db: db as never,
+    });
+    const sessionId = await lockLocalPackage(pkg.id, "memory-assistant");
+    let profile: string | undefined;
+    let secret: string | undefined;
+    let personalResponse: Response | undefined;
+    let pageResponse: Response | undefined;
+    let projectResponse: Response | undefined;
+    const adjacentResponses: Response[] = [];
+
+    supervisorMock.sendPrompt.mockImplementationOnce(async () => {
+      const [create] = supervisorMock.createSession.mock.calls;
+      const payload = create?.[0] as {
+        mcpServers?: { name: string; env?: Record<string, string> }[];
+      };
+      const env = payload.mcpServers?.find(
+        ({ name }) => name === "maister-knowledge",
+      )?.env;
+
+      profile = env?.MAISTER_MCP_TOOLSET;
+      secret = env?.MAISTER_PROJECT_TOKEN;
+      if (secret) {
+        const headers = { Authorization: `Bearer ${secret}` };
+
+        personalResponse = await personalSearch(
+          new NextRequest(
+            "http://localhost/api/v1/ext/librarian/memory?q=migrations",
+            { headers },
+          ),
+        );
+        pageResponse = await personalRead(
+          new NextRequest(
+            `http://localhost/api/v1/ext/librarian/memory/${itemId}?revision=1`,
+            { headers },
+          ),
+          { params: Promise.resolve({ itemId }) },
+        );
+        projectResponse = await projectSearch(
+          new NextRequest(
+            "http://localhost/api/v1/ext/knowledge?q=migrations",
+            { headers },
+          ),
+        );
+        for (const slug of [projectSlug, `missing-${projectSlug}`]) {
+          adjacentResponses.push(
+            await projectTasks(
+              new NextRequest(
+                `http://localhost/api/v1/ext/projects/${slug}/tasks`,
+                { headers },
+              ),
+              { params: Promise.resolve({ slug }) },
+            ),
+          );
+        }
+        for (const runId of [existingRunId, randomUUID()]) {
+          adjacentResponses.push(
+            await projectRun(
+              new NextRequest(`http://localhost/api/v1/ext/runs/${runId}`, {
+                headers,
+              }),
+              { params: Promise.resolve({ runId }) },
+            ),
+          );
+        }
+      }
+
+      return { stopReason: "end_turn" };
+    });
+
+    const launched = await launchLocalPackageAssistant({
+      body: {
+        localPackageId: pkg.id,
+        sessionId,
+        prompt: "Review migration order",
+      },
+      userId,
+    });
+
+    expect(profile).toBe("scratch-personal-memory");
+    expect(
+      personalResponse?.status,
+      await personalResponse?.clone().text(),
+    ).toBe(200);
+    expect(await personalResponse?.json()).toMatchObject({
+      items: [{ ref: { id: itemId, revision: 1 } }],
+    });
+    expect(pageResponse?.status).toBe(200);
+    expect(await pageResponse?.json()).toMatchObject({ itemId, revision: 1 });
+    expect(projectResponse?.status).toBe(403);
+    expect(adjacentResponses.map((response) => response.status)).toEqual([
+      403, 403, 403, 403,
+    ]);
+    expect(
+      new Set(
+        await Promise.all(adjacentResponses.map((response) => response.text())),
+      ).size,
+    ).toBe(1);
+
+    const afterTurn = await personalSearch(
+      new NextRequest(
+        "http://localhost/api/v1/ext/librarian/memory?q=migrations",
+        { headers: { Authorization: `Bearer ${secret}` } },
+      ),
+    );
+
+    expect(afterTurn.status).toBe(403);
+    const messageId = randomUUID();
+
+    await db.execute(sql`
+      INSERT INTO run_messages(id,run_id,sequence,role,content)
+      SELECT ${messageId},${launched.runId},coalesce(max(sequence),0)+1,'assistant','Review schema changes in dependency order.'
+      FROM run_messages WHERE run_id=${launched.runId}
+    `);
+    const { readScratchEvidence } =
+      await import("@/lib/knowledge-learning/scratch-evidence");
+    const lessonEvidence = () =>
+      db.transaction((tx) =>
+        readScratchEvidence(tx, { runId: launched.runId, userId }, "personal", {
+          messageId,
+        }),
+      );
+
+    await expect(lessonEvidence()).resolves.toMatchObject([
+      {
+        personalSources: [{ itemId, revision: 1 }],
+        sourceProjectIds: [projectId],
+      },
+    ]);
+    const { GET: scratchDetail } =
+      await import("@/app/api/scratch-runs/[runId]/route");
+    const transcript = () =>
+      scratchDetail(
+        new NextRequest(`http://localhost/api/scratch-runs/${launched.runId}`),
+        { params: Promise.resolve({ runId: launched.runId }) },
+      );
+
+    expect(await (await transcript()).json()).toMatchObject({
+      messages: expect.arrayContaining([
+        expect.objectContaining({ id: messageId }),
+      ]),
+    });
+    const [receipt] = await db
+      .select()
+      .from(schemaModule.librarianMemoryReadReceipts)
+      .where(eq(schemaModule.librarianMemoryReadReceipts.itemId, itemId));
+
+    expect(receipt).toMatchObject({ consumerId: launched.runId, userId });
+    const replay = () =>
+      assertRunKnowledgeDisclosure(
+        db,
+        { kind: "user", userId },
+        launched.runId,
+      );
+    const unavailable = {
+      details: { reason: "knowledge_reference_unavailable" },
+    };
+
+    await expect(replay()).resolves.toBeUndefined();
+    await db
+      .delete(schemaModule.projectMembers)
+      .where(
+        and(
+          eq(schemaModule.projectMembers.projectId, projectId),
+          eq(schemaModule.projectMembers.userId, userId),
+        ),
+      );
+    await expect(replay()).rejects.toMatchObject(unavailable);
+    await expect(lessonEvidence()).rejects.toMatchObject(unavailable);
+    const deniedTranscript = await transcript();
+
+    expect(deniedTranscript.ok).toBe(false);
+    expect(await deniedTranscript.text()).not.toContain(
+      "Review schema changes in dependency order",
+    );
+    await db
+      .insert(schemaModule.projectMembers)
+      .values({ projectId, userId, role: "owner" });
+    await expect(replay()).resolves.toBeUndefined();
+    await forgetPersonalMemory(userId, itemId);
+    await expect(replay()).rejects.toMatchObject(unavailable);
+    await db
+      .delete(schemaModule.librarianMemoryItems)
+      .where(eq(schemaModule.librarianMemoryItems.id, itemId));
+    await expect(replay()).rejects.toMatchObject(unavailable);
+    await expect(lessonEvidence()).rejects.toMatchObject(unavailable);
+    await db
+      .update(schemaModule.scratchRuns)
+      .set({ dialogStatus: "Done" })
+      .where(eq(schemaModule.scratchRuns.runId, launched.runId));
+    const remaining = await db.transaction((tx) =>
+      readScratchEvidence(tx, { runId: launched.runId, userId }, "personal", {
+        selection: "completed_run",
+      }),
+    );
+
+    expect(remaining.map((entry) => entry.excerpt)).toEqual([
+      "Review migration order",
+    ]);
+
+    const [authoring] = await db
+      .select({
+        revision: runs.memoryAuthoringRevisionId,
+        delivery: runs.memoryAuthoringCommandId,
+        language: runs.knowledgeLanguage,
+      })
+      .from(runs)
+      .where(eq(runs.id, launched.runId));
+
+    expect(authoring).toMatchObject({
+      revision: expect.stringMatching(/^builtin:/),
+      delivery: expect.any(String),
+      language: "ru",
+    });
+  });
+
   it.each(["live", "revoked"] as const)(
     "retains package creation context and action identity under a %s edit lock",
     async (lockState) => {
@@ -727,9 +997,14 @@ describe("launchLocalPackageAssistant + a turn (ADR-097 T5.7)", () => {
         } else {
           expect(supervisorMock.createSession).toHaveBeenCalledTimes(1);
           expect(supervisorMock.sendPrompt).toHaveBeenCalledTimes(1);
-          expect(supervisorMock.sendPrompt.mock.calls[0][1]).toMatchObject({
-            prompt: frozen.continuation.payload.prompt,
-          });
+          const { prompt } = supervisorMock.sendPrompt.mock.calls[0][1] as {
+            prompt: string;
+          };
+
+          expect(prompt).toMatch(/^## MAIster memory-authoring \(builtin:/);
+          expect(
+            prompt.endsWith("\n\n" + frozen.continuation.payload.prompt),
+          ).toBe(true);
           const [scratch] = await db
             .select()
             .from(schemaModule.scratchRuns)
@@ -1857,12 +2132,15 @@ describe("launchLocalPackageAssistantStaged (staged-stream, ADR-110 addendum)", 
     });
 
     let step = await gen.next();
+
     while (!step.done) {
       step = await gen.next();
     }
     const launchResult = step.value;
 
-    const launchPromptCall = supervisorMock.sendPrompt.mock.calls.at(-1)?.[1] as {
+    const launchPromptCall = supervisorMock.sendPrompt.mock.calls.at(
+      -1,
+    )?.[1] as {
       contentBlocks?: Array<{
         type: string;
         objectId?: string;
@@ -1873,6 +2151,7 @@ describe("launchLocalPackageAssistantStaged (staged-stream, ADR-110 addendum)", 
     const launchObjectBlocks = (launchPromptCall?.contentBlocks ?? []).filter(
       (b) => b.type === "runtime_object",
     );
+
     expect(launchObjectBlocks).toHaveLength(1);
     expect(launchObjectBlocks[0]).toMatchObject({
       type: "runtime_object",
@@ -1884,6 +2163,7 @@ describe("launchLocalPackageAssistantStaged (staged-stream, ADR-110 addendum)", 
       .select()
       .from(schemaModule.scratchAttachments)
       .where(eq(schemaModule.scratchAttachments.runId, launchResult.runId));
+
     expect(launchRows).toHaveLength(1);
     expect(launchRows[0]).toMatchObject({
       kind: "uploaded_file",
@@ -1912,7 +2192,9 @@ describe("launchLocalPackageAssistantStaged (staged-stream, ADR-110 addendum)", 
       ],
     });
 
-    const followupPromptCall = supervisorMock.sendPrompt.mock.calls.at(-1)?.[1] as {
+    const followupPromptCall = supervisorMock.sendPrompt.mock.calls.at(
+      -1,
+    )?.[1] as {
       contentBlocks?: Array<{
         type: string;
         objectId?: string;
@@ -1920,9 +2202,10 @@ describe("launchLocalPackageAssistantStaged (staged-stream, ADR-110 addendum)", 
         mimeType?: string;
       }>;
     };
-    const followupObjectBlocks = (followupPromptCall?.contentBlocks ?? []).filter(
-      (b) => b.type === "runtime_object",
-    );
+    const followupObjectBlocks = (
+      followupPromptCall?.contentBlocks ?? []
+    ).filter((b) => b.type === "runtime_object");
+
     expect(followupObjectBlocks).toHaveLength(1);
     expect(followupObjectBlocks[0]).toMatchObject({
       type: "runtime_object",
@@ -1934,6 +2217,7 @@ describe("launchLocalPackageAssistantStaged (staged-stream, ADR-110 addendum)", 
       .select()
       .from(schemaModule.scratchAttachments)
       .where(eq(schemaModule.scratchAttachments.runId, launchResult.runId));
+
     expect(allRows).toHaveLength(2);
   });
 });

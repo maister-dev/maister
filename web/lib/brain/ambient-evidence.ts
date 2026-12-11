@@ -16,6 +16,7 @@ import { sql } from "drizzle-orm";
 
 import { isProjectBrainEnabled } from "./guard";
 import { authorizeKnowledge } from "./knowledge-access";
+import { assertScratchLessonRecordSources } from "./lesson-source-authority";
 import { BRAIN_POLICY } from "./policy";
 import {
   authorizeKnowledgeRevisionRead,
@@ -346,7 +347,8 @@ export async function retainedRestrictions(
       AND coalesce(i.source_restrictions,'[]'::jsonb)='[]'::jsonb
       AND i.confidence>=${BRAIN_POLICY.ambientMinConfidence}`
       : sql`i.company_id=${item.ownerId}`;
-  const eligible = await db.execute(sql`SELECT 1 FROM brain_items i
+  const eligible =
+    await db.execute(sql`SELECT i.current_revision FROM brain_items i
     JOIN brain_record_revisions rev ON rev.record_id=i.id AND rev.revision=${item.revision}
     WHERE i.id=${item.recordId} AND ${owner} AND i.status='active' AND (i.expires_at IS NULL OR i.expires_at>now())
     ${
@@ -359,7 +361,15 @@ export async function retainedRestrictions(
     FOR SHARE OF i,rev`);
 
   if (!eligible.rows.length) throw replayConflict();
-  if (!principal) return [{ kind: "record", recordId: item.recordId }];
+  if (!principal) {
+    await assertScratchLessonRecordSources(
+      db,
+      item.recordId,
+      Number(eligible.rows[0]!.current_revision),
+    );
+
+    return [{ kind: "record", recordId: item.recordId }];
+  }
   const access = await authorizeKnowledgeRevisionRead(
     db,
     principal,

@@ -1,3 +1,5 @@
+import type { SqlTransaction } from "@/lib/db/sql-types";
+
 import { NextRequest } from "next/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -16,18 +18,22 @@ import {
 import { MaisterError } from "@/lib/errors";
 import { assertEvidenceReady } from "@/lib/flows/graph/evidence-readiness";
 import { branchExists, promoteLocalMerge } from "@/lib/worktree";
+import {
+  executeScratchPublicationQuery,
+  type ScratchPublicationFixtureRow,
+} from "@/test-support/scratch-publication-query";
 
 type Row = Record<string, unknown>;
 type Tables = {
   runs: Row[];
-  scratch_runs: Row[];
+  scratch_runs: ScratchPublicationFixtureRow[];
   workspaces: Row[];
 };
 type FakeDb = {
   select: () => ReturnType<typeof selectChain>;
   update: (table: unknown) => ReturnType<typeof updateChain>;
   insert: () => { values: (row: unknown) => Promise<undefined> };
-  execute: () => Promise<undefined>;
+  execute: SqlTransaction["execute"];
   transaction: <T>(fn: (tx: FakeDb) => Promise<T>) => Promise<T>;
 };
 
@@ -73,7 +79,8 @@ const fakeDb: FakeDb = {
   select: selectChain,
   update: updateChain,
   insert: () => ({ values: async () => undefined }),
-  execute: async () => undefined,
+  execute: async (query) =>
+    executeScratchPublicationQuery(query, dbState.tables.scratch_runs),
   transaction: async <T>(fn: (tx: FakeDb) => Promise<T>): Promise<T> =>
     fn(fakeDb),
 };
@@ -171,6 +178,7 @@ function seedScratchRun(
       updatedAt: null,
       createdByUserId: "user-1",
       visibility: "project",
+      personalMemoryProtectedAt: null,
     });
   }
   dbState.tables.workspaces.push({
@@ -339,7 +347,9 @@ describe("POST /api/runs/[runId]/promote", () => {
     const runId = seedScratchRun();
 
     vi.mocked(promoteLocalMerge).mockRejectedValueOnce(
-      new MaisterError("CONFLICT", "merge conflict"),
+      new MaisterError("CONFLICT", "merge conflict", {
+        details: { reason: "merge_conflict" },
+      }),
     );
 
     const res = await invokePost(runId, {
@@ -379,7 +389,9 @@ describe("POST /api/runs/[runId]/promote", () => {
     const runId = seedScratchRun();
 
     vi.mocked(promoteLocalMerge).mockRejectedValueOnce(
-      new MaisterError("CONFLICT", "merge conflict"),
+      new MaisterError("CONFLICT", "merge conflict", {
+        details: { reason: "merge_conflict" },
+      }),
     );
     vi.mocked(findActiveAssignmentForRun).mockResolvedValueOnce({
       id: "assignment-existing",

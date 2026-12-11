@@ -13,7 +13,6 @@ import {
   flows,
   flowRevisions,
   platformAcpRunners,
-  platformRuntimeSettings,
   taskLaunchIntents,
   runs,
 } from "@/lib/db/schema";
@@ -151,13 +150,12 @@ export async function seedTaskLaunchFixture(
         "codex",
       ) as typeof platformAcpRunners.$inferInsert,
     );
-  await database.db
-    .insert(platformRuntimeSettings)
-    .values({ id: "singleton", defaultRunnerId: runnerId })
-    .onConflictDoUpdate({
-      target: platformRuntimeSettings.id,
-      set: { defaultRunnerId: runnerId },
-    });
+  // Upgrade fixtures also seed this runner before later settings columns exist.
+  await database.pool.query(
+    `INSERT INTO platform_runtime_settings(id, default_runner_id) VALUES ('singleton', $1)
+     ON CONFLICT (id) DO UPDATE SET default_runner_id = EXCLUDED.default_runner_id`,
+    [runnerId],
+  );
   const manifest = {
     schemaVersion: 1,
     name: "Launch fixture",

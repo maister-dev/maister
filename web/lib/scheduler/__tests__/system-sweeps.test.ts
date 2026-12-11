@@ -41,6 +41,10 @@ const runSyncRecoverySweepMock = vi.hoisted(() => vi.fn());
 const runBrainDecaySweepMock = vi.hoisted(() => vi.fn());
 const runBrainReindexSweepMock = vi.hoisted(() => vi.fn());
 const runMemoryIndexSweepMock = vi.hoisted(() => vi.fn());
+const runPrivateScratchLessonSweepMock = vi.hoisted(() => vi.fn(async () => 0));
+const runPersonalMemoryEmbeddingSweepMock = vi.hoisted(() =>
+  vi.fn(async () => ({ claimed: 0, ready: 0, errors: [] })),
+);
 const sweepEvaluationEvidenceMock = vi.hoisted(() => vi.fn());
 const runPlainAgentDirectoryGcSweepMock = vi.hoisted(() => vi.fn());
 const ensureLocalExecutionDataPlaneMock = vi.hoisted(() => vi.fn());
@@ -141,6 +145,12 @@ vi.mock("@/lib/librarian/turn-recovery", () => ({
 }));
 vi.mock("@/lib/librarian/retention", () => ({
   runLibrarianRetention: runLibrarianRetentionMock,
+}));
+vi.mock("@/lib/personal-memory/scratch-lessons", () => ({
+  runPrivateScratchLessonSweep: runPrivateScratchLessonSweepMock,
+}));
+vi.mock("@/lib/personal-memory/embeddings", () => ({
+  runPersonalMemoryEmbeddingSweep: runPersonalMemoryEmbeddingSweepMock,
 }));
 vi.mock("@/lib/specialist-assignments/controls", () => ({
   reconcileAssignmentCancellations: reconcileAssignmentCancellationsMock,
@@ -287,6 +297,8 @@ function emptyLagModel() {
 
 describe("scheduler system sweeps", () => {
   beforeEach(() => {
+    runPrivateScratchLessonSweepMock.mockClear();
+    runPersonalMemoryEmbeddingSweepMock.mockClear();
     vi.resetModules();
     runSweepTickMock.mockReset().mockResolvedValue({ idled: 0 });
     runLibrarianTurnSweepMock
@@ -863,6 +875,8 @@ describe("scheduler system sweeps", () => {
 
     expect(reconcileTerminalCostRollupsMock).toHaveBeenCalledTimes(1);
     expect(runMemoryIndexSweepMock).toHaveBeenCalledTimes(1);
+    expect(runPrivateScratchLessonSweepMock).toHaveBeenCalledTimes(1);
+    expect(runPersonalMemoryEmbeddingSweepMock).toHaveBeenCalledTimes(1);
   });
 
   it("ADR-231: invokes pruneExpiredOidcLogoutRows and reports oidcLogoutCleanup in summary", async () => {

@@ -10,7 +10,7 @@ import versionedTaskAskHumanInputSchema from "../../runtime/versioned-task-ask-h
 import scopedAskHumanInputSchema from "../../runtime/scoped-ask-human-input.schema.json";
 import askHumanInputSchema from "../../runtime/ask-human-input.schema.json";
 import agentMemorySchema from "../../runtime/agent-memory.schema.json";
-import { PERSONAL_KNOWLEDGE_TOOLS } from "../../runtime/knowledge-tool-effects";
+import { PERSONAL_KNOWLEDGE_TOOLS, PERSONAL_MEMORY_TOOLS } from "../../runtime/knowledge-tool-effects";
 import { isSpaceRepositoryTool } from "../../runtime/space-repository-tools";
 
 import { type AuthContext, resolveAuthHeader } from "./auth";
@@ -3293,7 +3293,7 @@ export function toolNamesForToolset(
     (mediaEnabled || !publicationTools.has(name)));
 
   if (!isToolsetName(toolset)) {
-    const personal = new Set<string>(PERSONAL_KNOWLEDGE_TOOLS);
+    const personal = new Set<string>([...PERSONAL_KNOWLEDGE_TOOLS, ...PERSONAL_MEMORY_TOOLS]);
 
     return names.filter(
       (name) => !personal.has(name) && name !== "product_artifact_publish",

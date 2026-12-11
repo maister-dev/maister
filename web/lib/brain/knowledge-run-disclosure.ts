@@ -4,6 +4,7 @@ import type { AnyColumn, SQL } from "drizzle-orm";
 import type { SqlDatabase, SqlTransaction } from "@/lib/db/sql-types";
 import type { KnowledgeAccessRestriction } from "@/lib/company/types";
 import type { KnowledgePrincipal } from "./knowledge-types";
+import type { PersonalMemoryReference } from "@/lib/personal-memory/scratch-read-sources";
 
 import { sql } from "drizzle-orm";
 import pino from "pino";
@@ -12,6 +13,7 @@ import { authorizeScratchAmbientSources } from "./scratch-ambient-sources";
 import { assertNativeWorkspaceMode } from "./knowledge-workspace-policy";
 import { resolveKnowledgePrincipal } from "./knowledge-access";
 import {
+  canonicalKnowledgeRestrictions,
   lockKnowledgeReadConsumer,
   recordKnowledgeDisclosure,
 } from "./knowledge-disclosure";
@@ -25,11 +27,20 @@ import { isMaisterError, MaisterError } from "@/lib/errors";
 import { knowledgeAccessCaptureSchema } from "@/lib/company/types";
 import { FINDINGS_CONTRACT } from "@/lib/run-results/findings-contract";
 import { scratchRunVisibleSql } from "@/lib/scratch-runs/visibility-sql";
+import {
+  scratchPersonalMemorySources,
+  scratchReadPersonalMemorySql,
+} from "@/lib/personal-memory/scratch-read-sources";
 
 export type KnowledgeRecipient = Exclude<
   KnowledgePrincipal,
   { kind: "execution" }
 >;
+
+type RunDisclosureGate = (
+  restrictions: readonly KnowledgeAccessRestriction[],
+  personalSources: readonly PersonalMemoryReference[],
+) => Promise<void>;
 
 const log = pino({
   name: "knowledge-run-disclosure",
@@ -57,7 +68,8 @@ export function runDisclosureGovernedSql(refs: {
 }): ReturnType<typeof sql<boolean>> {
   return sql<boolean>`COALESCE(${runKnowledgeEnrolledSql(refs.knowledgeAccess, refs.resultContract)} OR ${runHasPrivateMemorySql(refs.id)} OR EXISTS (
     SELECT 1 FROM scratch_runs product_followup WHERE product_followup.run_id=${refs.id}
-      AND (product_followup.product_source IS NOT NULL OR product_followup.ambient_sources IS NOT NULL OR product_followup.branch_source_run_id IS NOT NULL)), false)`;
+      AND (product_followup.product_source IS NOT NULL OR product_followup.ambient_sources IS NOT NULL
+        OR product_followup.branch_source_run_id IS NOT NULL OR product_followup.personal_memory_protected_at IS NOT NULL)), false)`;
 }
 
 async function vaultRunRestrictions(
@@ -98,8 +110,8 @@ export async function authorizeRunsKnowledgeDisclosure(
   tx: SqlTransaction,
   recipient: KnowledgePrincipal | undefined,
   runIds: readonly string[],
-  runLocks?: { noWait: true },
-): Promise<void> {
+  options?: { noWait?: true; beforeCapture?: RunDisclosureGate },
+): Promise<readonly KnowledgeAccessRestriction[]> {
   if (recipient?.kind === "execution")
     throw new MaisterError(
       "UNAUTHORIZED",
@@ -107,7 +119,7 @@ export async function authorizeRunsKnowledgeDisclosure(
     );
   const ids = [...new Set(runIds)].sort();
 
-  if (!ids.length) return;
+  if (!ids.length) return [];
   if (ids.length > 256) throw unavailableKnowledgeReference();
   const predicate = sql`id IN (${sql.join(
     ids.map((id) => sql`${id}`),
@@ -141,10 +153,11 @@ export async function authorizeRunsKnowledgeDisclosure(
         FROM product_sources
         GROUP BY id
       )
-      SELECT source.refused, runs.id, runs.project_id,
+      SELECT source.refused, source.is_source, runs.id, runs.project_id,
         ${runKnowledgeEnrolledSql(sql`runs.knowledge_access`, sql`runs.result_contract`)} AS enrolled,
         ${runHasPrivateMemorySql(sql`runs.id`)} AS has_vault,
         source_scratch.ambient_sources AS scratch_sources,
+        source_scratch.run_id AS scratch_id,
         (source.is_source AND
           ${scratchRunVisibleSql(scratchSourceViewerSql(recipient), { scratchRuns: "source_scratch" })} IS NOT TRUE) AS scratch_source_refused
         FROM classified_sources source LEFT JOIN runs ON runs.id=source.id
@@ -165,25 +178,87 @@ export async function authorizeRunsKnowledgeDisclosure(
     );
     throw unavailableKnowledgeReference();
   }
-  const governed = classifications
+  const scratchIds = classifications.flatMap((row) =>
+    typeof row.scratch_id === "string" ? [row.scratch_id] : [],
+  );
+  const initiallyGoverned = classifications.some(
+    (row) =>
+      row.enrolled === true ||
+      row.has_vault === true ||
+      row.scratch_sources != null,
+  );
+  let consumer =
+    recipient && initiallyGoverned
+      ? await lockKnowledgeReadConsumer(tx, recipient)
+      : null;
+  let locked = classifications;
+
+  if (scratchIds.length) {
+    // A first tool disclosure holds the Run lock until its source receipts commit.
+    // Re-read live captures and the audience after waiting for that writer.
+    const list = sql.join(
+      scratchIds.map((id) => sql`${id}`),
+      sql`, `,
+    );
+    const nowait = options?.noWait ? sql` NOWAIT` : sql.empty();
+
+    await tx.execute(
+      sql`SELECT id FROM runs WHERE id IN (${list}) ORDER BY id FOR SHARE${nowait}`,
+    );
+    const current = (
+      await tx.execute(sql`
+      SELECT r.id,${runKnowledgeEnrolledSql(sql`r.knowledge_access`, sql`r.result_contract`)} AS enrolled,
+        ${runHasPrivateMemorySql(sql`r.id`)} AS has_vault,s.ambient_sources AS scratch_sources,
+        CASE WHEN ${scratchReadPersonalMemorySql(sql`s.created_by_user_id`, sql`s.run_id`)}
+          THEN s.created_by_user_id END AS personal_owner,
+        ${scratchRunVisibleSql(scratchSourceViewerSql(recipient), { runs: "r", scratchRuns: "s" })} AS visible
+      FROM scratch_runs s JOIN runs r ON r.id=s.run_id WHERE s.run_id IN (${list}) ORDER BY s.run_id FOR SHARE OF s${nowait}
+    `)
+    ).rows;
+
+    if (current.length !== scratchIds.length)
+      throw unavailableKnowledgeReference();
+    const byId = new Map(current.map((row) => [row.id, row]));
+
+    locked = classifications.map((row) => ({ ...row, ...byId.get(row.id) }));
+    if (
+      locked.some(
+        (row) => row.scratch_id && row.is_source && row.visible !== true,
+      )
+    )
+      throw unavailableKnowledgeReference();
+  }
+  const governed = locked
     .filter((row) => row.enrolled === true)
     .map((row) => row.id);
-
-  const privateRuns = classifications.filter(
-    (row) => row.has_vault === true && row.enrolled !== true,
+  const privateRuns = locked.filter(
+    (row) =>
+      row.has_vault === true &&
+      (row.enrolled !== true || row.scratch_id != null),
+  );
+  const scratchRuns = locked.filter((row) => row.scratch_sources != null);
+  const personalRuns = locked.filter(
+    (row) => typeof row.personal_owner === "string",
   );
 
-  const scratchRuns = classifications.filter(
-    (row) => row.scratch_sources != null,
-  );
-  if (!governed.length && !privateRuns.length && !scratchRuns.length) return;
+  if (
+    !governed.length &&
+    !privateRuns.length &&
+    !scratchRuns.length &&
+    !personalRuns.length
+  ) {
+    await options?.beforeCapture?.([], []);
+
+    return [];
+  }
   if (!recipient)
     throw new MaisterError(
       "CONFIG",
       "Native execution material requires a current receiving principal",
       { details: { reason: "native_recipient_required" } },
     );
-  const consumer = await lockKnowledgeReadConsumer(tx, recipient);
+  if (!initiallyGoverned)
+    consumer = await lockKnowledgeReadConsumer(tx, recipient);
   const rows =
     governed.length === 0
       ? []
@@ -192,12 +267,16 @@ export async function authorizeRunsKnowledgeDisclosure(
             sql`SELECT knowledge_access,workspace_mode FROM runs WHERE id IN (${sql.join(
               governed.map((id) => sql`${id}`),
               sql`, `,
-            )}) ORDER BY id FOR SHARE${runLocks ? sql` NOWAIT` : sql.empty()}`,
+            )}) ORDER BY id FOR SHARE${options?.noWait ? sql` NOWAIT` : sql.empty()}`,
           )
         ).rows;
 
   if (rows.length !== governed.length) throw unavailableKnowledgeReference();
-  await resolveKnowledgePrincipal(tx, recipient, "knowledge:read");
+  const identity = await resolveKnowledgePrincipal(
+    tx,
+    recipient,
+    "knowledge:read",
+  );
   const baseline = await authorizeSourceRestrictions(
     tx,
     recipient,
@@ -205,6 +284,37 @@ export async function authorizeRunsKnowledgeDisclosure(
   );
   const disclosed: KnowledgeAccessRestriction[] = [];
   let sourceChecks = 0;
+
+  const personalSources: PersonalMemoryReference[] = [];
+
+  for (const row of personalRuns) {
+    // Only a direct owner read can consume private Scratch history. A shared consumer
+    // cannot retain these exact personal revisions in its native source envelope.
+    if (
+      row.is_source ||
+      identity.kind !== "user" ||
+      identity.user.id !== row.personal_owner ||
+      identity.boundProjectId !== null ||
+      consumer !== null
+    )
+      throw unavailableKnowledgeReference();
+    const sources = await scratchPersonalMemorySources(
+      tx,
+      identity.user.id,
+      String(row.id),
+    );
+
+    personalSources.push(...sources.references);
+    const access = await authorizeSourceRestrictions(
+      tx,
+      recipient,
+      sources.restrictions,
+      baseline,
+    );
+
+    sourceChecks += access.visited.length;
+    disclosed.push(...restrictionsForKnowledgeAccess(access));
+  }
 
   for (const row of scratchRuns) {
     const access = await authorizeScratchAmbientSources(
@@ -214,7 +324,7 @@ export async function authorizeRunsKnowledgeDisclosure(
       baseline,
     );
     sourceChecks += access.visited.length;
-    if (consumer) disclosed.push(...restrictionsForKnowledgeAccess(access));
+    disclosed.push(...restrictionsForKnowledgeAccess(access));
   }
 
   for (const row of privateRuns) {
@@ -226,7 +336,7 @@ export async function authorizeRunsKnowledgeDisclosure(
     );
 
     sourceChecks += access.visited.length;
-    if (consumer) disclosed.push(...restrictionsForKnowledgeAccess(access));
+    disclosed.push(...restrictionsForKnowledgeAccess(access));
   }
 
   for (const row of rows) {
@@ -245,9 +355,12 @@ export async function authorizeRunsKnowledgeDisclosure(
     );
 
     sourceChecks += access.visited.length;
-    if (consumer) disclosed.push(...restrictionsForKnowledgeAccess(access));
+    disclosed.push(...restrictionsForKnowledgeAccess(access));
   }
-  await recordKnowledgeDisclosure(tx, consumer, disclosed);
+  const restrictions = canonicalKnowledgeRestrictions(disclosed);
+
+  await options?.beforeCapture?.(restrictions, personalSources);
+  await recordKnowledgeDisclosure(tx, consumer, restrictions);
   log.debug(
     {
       runCount: governed.length + privateRuns.length,
@@ -256,6 +369,8 @@ export async function authorizeRunsKnowledgeDisclosure(
     },
     "execution source authority checked before derived disclosure",
   );
+
+  return restrictions;
 }
 
 /** Select authorized native Inbox rows without disclosing denied prompts or counts; legacy rows stay at their caller's project gate. */
@@ -285,7 +400,8 @@ export async function readableKnowledgeRunIds(
       const rows = (
         await tx.execute(sql`SELECT id,knowledge_access,workspace_mode,
         ${runHasPrivateMemorySql(sql`runs.id`)} AS has_vault,
-        EXISTS(SELECT 1 FROM scratch_runs follow WHERE follow.run_id=runs.id AND (follow.product_source IS NOT NULL OR follow.ambient_sources IS NOT NULL OR follow.branch_source_run_id IS NOT NULL)) AS product_followup FROM runs
+        EXISTS(SELECT 1 FROM scratch_runs follow WHERE follow.run_id=runs.id AND (follow.product_source IS NOT NULL
+          OR follow.ambient_sources IS NOT NULL OR follow.branch_source_run_id IS NOT NULL OR follow.personal_memory_protected_at IS NOT NULL)) AS product_followup FROM runs
         WHERE id IN (${sql.join(
           page.map((id) => sql`${id}`),
           sql`, `,
@@ -350,14 +466,17 @@ export async function authorizeRunKnowledgeDisclosure(
   tx: SqlTransaction,
   recipient: KnowledgePrincipal,
   runId: string,
-): Promise<void> {
-  await authorizeRunsKnowledgeDisclosure(tx, recipient, [runId]);
+  beforeCapture?: RunDisclosureGate,
+): Promise<readonly KnowledgeAccessRestriction[]> {
+  return authorizeRunsKnowledgeDisclosure(tx, recipient, [runId], {
+    beforeCapture,
+  });
 }
 
 /** Recheck a whole outward page without issuing one transaction per run. */
 export async function assertRunsKnowledgeDisclosure(
   db: SqlDatabase,
-  recipient: KnowledgeRecipient,
+  recipient: KnowledgeRecipient | undefined,
   runIds: readonly string[],
 ): Promise<void> {
   if (!runIds.length) return;
@@ -369,7 +488,7 @@ export async function assertRunsKnowledgeDisclosure(
 /** Use the same guard at HTTP/RSC boundaries and again before delayed/streamed content is emitted. */
 export async function assertRunKnowledgeDisclosure(
   db: SqlDatabase,
-  recipient: KnowledgeRecipient,
+  recipient: KnowledgeRecipient | undefined,
   runId: string,
 ): Promise<void> {
   await assertRunsKnowledgeDisclosure(db, recipient, [runId]);

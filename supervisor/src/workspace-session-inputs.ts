@@ -36,6 +36,9 @@ const addressedToolsets = new Set([
   "product-artifact",
   "product-flow",
   "scratch-ask",
+  "scratch-knowledge",
+  "scratch-private-knowledge",
+  "scratch-personal-memory",
 ]);
 
 export function resolveInstalledWorkspaceFacade(): ReturnType<typeof resolveFacadeLaunch> {

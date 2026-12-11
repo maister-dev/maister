@@ -46,6 +46,8 @@ reindexing rather than overwriting existing vectors in place.
 
 After the Brain migrations are applied, enable Brain in **Project → Settings → Brain**. Open **Project → Brain** to add sources and run keyword searches. An embedding provider adds vector search. A distillation model is needed to extract lessons automatically from Runs.
 
+Enable **Automatically suggest lessons from completed task runs** to receive evidence-backed proposals from eligible newly finished task Runs. A reviewer decides whether to publish each proposal. Authorized users can extract lessons manually from finished Runs with the setting on or off.
+
 Each source is a repository-relative file path or bounded glob. MAIster reads tracked files from the project’s default branch and indexes excerpts with links to the originals. Enabling embeddings later lets the scheduler add vectors for previously indexed content. Ignored, untracked, absolute and out-of-repository paths are refused.
 
 A plain path targets one tracked file. If a filename contains glob characters
@@ -57,6 +59,12 @@ Scheduler jobs run indexing in the background. Repository updates can queue a
 source for reindexing, and you can also trigger indexing by hand. Each source
 row shows its last indexed timestamp and a clear error if a path, glob, parser,
 or provider blocked indexing.
+
+## Set authoring guidance and knowledge language
+
+The control plane ships the `memory-authoring` guide. Installation administrators can compare the effective text with the current built-in, publish a full replacement or restore the built-in in Brain settings. An installation replacement survives upgrades. The page editor, eligible Runs and personal Librarian use the effective revision.
+
+Set the installation's **Default knowledge language** separately. Choose **Knowledge language** in the project's Brain settings to override it for generated project drafts. Existing pages, quoted evidence and manually written Markdown keep their original language.
 
 ## Search and ambient context
 

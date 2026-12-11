@@ -181,6 +181,12 @@ as a missing card. It cannot recreate the effect or reveal its payload.
 - **AV-08 (Implemented).** Tool and route admission MUST reject direct writes
   and projects or revisions beyond the owner's current visibility.
 
+### Shared Knowledge workspace (Implemented)
+
+The eligible owner turn and eligible private Scratch use owner-bound personal reads. Shared task Runs, project-visible Scratch and Space sessions cannot access an owner namespace. Current source access applies to every displayed reference.
+
+[Workspace contract](shared-knowledge-workspace.md).
+
 ## Expectations
 
 - **LAU-01:** The owner MUST come only from the authenticated session (`auth-context`), and no librarian route or tool may accept a user id, enforced by the ADR-186 route identifier table across `/api/librarian/*` and `/api/v1/ext/librarian/*` (Implemented).

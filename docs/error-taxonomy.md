@@ -1109,3 +1109,24 @@ Full login-error vocabulary (`pending`, `disabled`, `domain_not_allowed`, `group
 | `human_hitl_session_only` | HTTP 403 for a new personal-token Human answer when the instance requires a browser session. | Answer with an authorized browser session. |
 | `stale_source` | A pinned run reference or a schema continuation can no longer resolve its original authorized data. | Reopen the question and use the current context. |
 | `artifact_revision_unsealed` | HTTP 409 because retained file artifact text has no captured revision. | Inspect the available artifact metadata. |
+
+## Shared Knowledge workspace (Implemented)
+
+| Reason | Code and status | Meaning |
+| --- | --- | --- |
+| `knowledge_path_conflict` | `CONFLICT` 409 | The normalized path is occupied. |
+| `stale_record_revision` | `CONFLICT` 409 | The project page head changed. Authorized replies may include `currentRevision`. |
+| `knowledge_source_changed` | `CONFLICT` 409 | The indexed repository selection changed between inspection and save. Search again and inspect the current section. |
+| `stale_revision` | `CONFLICT` 409 | The personal page head changed. |
+| `idempotency_payload_mismatch` | `CONFLICT` 409 | The caller reused a delivery key with different input. |
+| `stale_lesson_preview` | `CONFLICT` 409 | The evidence, candidate version, or reviewed target changed. |
+| `lesson_source_ineligible` | `PRECONDITION` 409 | The authorized source is not eligible for the requested destination. |
+| `scratch_personal_memory_protected` | `CONFLICT` 409 | The Scratch audience is fenced to its owner. |
+| `stale_authoring_settings` | `CONFLICT` 409 | The installation revision changed before publish or restore. |
+| `stale_snapshot_preview` | `CONFLICT` 409 | The archive, resolution or reviewed head changed, or preview entries still need a decision. |
+| `duplicate_content_hash` | `CONFLICT` 409 | Another visible record in this owner scope already retains the same body. |
+| `search_head_changed` | `CONFLICT` 409 | A ranked page changed before its revision could be returned. Retry the search. |
+| `knowledge_capture_limit` | `PRECONDITION` 409 | The candidate or revision exceeded the source disclosure budget. Narrow the selection. |
+| `forgotten_memory` | `CONFLICT` 409 | The selected content matches a forgotten personal memory. |
+
+Concealed sources respond with the existing generic 404. The preview outcome `insufficient_evidence` is a successful read. See the [workspace contract](system-analytics/shared-knowledge-workspace.md#edge-cases).

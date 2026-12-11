@@ -284,3 +284,9 @@ refresh.
 - **Inline memory disclosure:** `authorKind === "librarian"` messages in the transcript render the shared collapsed-by-default `<InjectedMemoryDisclosure>` component (`Memory context · N facts`, scope chips `Personal`/`Project`/`Company`/`Vault`, `Hybrid`/`Lexical` badge, distinct `--memory-*` semantic tokens) joined via `brain_snapshots.librarian_turn_id` and suppressed when `options.masked === true`. The toggle’s accessible name includes the fact count, scopes, and retrieval mode. Forget opens the personal memory confirmation dialog. Cancel preserves the memory. Expanding via click or keyboard (`Enter`/`Space`) shows live-RBAC re-evaluated items (revoked items render strictly as `{ masked: true, maskReason }` placeholders without title, excerpt, or ID) and permission-gated **Mark stale**, **Edit**, **Forget**, and **Dismiss** (`POST /api/brain/snapshots/{snapshotId}/feedback`) controls (Implemented).
 - **Workspace knowledge toggle:** The composer exposes a subtle `"Include workspace knowledge"` toggle; when disabled, `librarian/retrieval.ts` skips governed Brain injection per the ADR-213 policy-axis guard (Implemented).
 - **Decision record:** [ADR-234](../../decisions.md#adr-234-invisible-by-default-ambient-memory-injection-adr-213-relevance-guard-and-live-rbac-inline-disclosure).
+
+## Shared Knowledge workspace (Implemented)
+
+The memory dialog supports direct memory editing, Forget, and control of memory use in the next conversation segment. Open [My Memory](../my-memory.md) in Knowledge to configure **Personal memory language** and **Suggest personal lessons after my private Scratch Runs**.
+
+[Workspace contract](../../system-analytics/shared-knowledge-workspace.md).

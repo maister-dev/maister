@@ -14,15 +14,27 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { readFile } from "node:fs/promises";
 
+import AdmZip from "adm-zip";
 import { Ajv } from "ajv";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
 import { NextRequest } from "next/server";
 import { parse } from "yaml";
-import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  expect,
+  it,
+  vi,
+} from "vitest";
 
 import knowledgeToolSchemas from "../../../../../runtime/knowledge-tool-input.schema.json";
-import { PERSONAL_KNOWLEDGE_TOOLS } from "../../../../../runtime/knowledge-tool-effects";
+import {
+  PERSONAL_KNOWLEDGE_TOOLS,
+  PERSONAL_MEMORY_TOOLS,
+} from "../../../../../runtime/knowledge-tool-effects";
 
 import { resolveKnowledgePrincipal } from "@/lib/brain/knowledge-access";
 import { lockKnowledgeReadConsumer } from "@/lib/brain/knowledge-disclosure";
@@ -34,9 +46,22 @@ import {
   reviewKnowledgeProposal,
   confirmKnowledgeRecord,
 } from "@/lib/brain/proposals";
+import { POST as snapshotExport } from "@/app/api/knowledge/snapshots/export/route";
+import { POST as snapshotPreview } from "@/app/api/knowledge/snapshots/import/preview/route";
+import { POST as snapshotApply } from "@/app/api/knowledge/snapshots/import/apply/route";
 import { GET as readEvidence } from "@/app/api/knowledge/[recordId]/evidence/route";
 import { GET as searchRecords } from "@/app/api/knowledge/route";
-import { GET as getRecord } from "@/app/api/knowledge/[recordId]/route";
+import { GET as browseFolders } from "@/app/api/knowledge/folders/route";
+import { GET as readConnections } from "@/app/api/knowledge/[recordId]/connections/route";
+import {
+  createDirectKnowledgeRecord,
+  updateDirectKnowledgeRecord,
+} from "@/lib/brain/knowledge-direct";
+import {
+  GET as getRecord,
+  PATCH as patchRecord,
+} from "@/app/api/knowledge/[recordId]/route";
+import { GET as unorganizedKnowledge } from "@/app/api/knowledge/unorganized/route";
 import { GET as browserRevisions } from "@/app/api/knowledge/[recordId]/revisions/route";
 import {
   createInvocation,
@@ -50,6 +75,7 @@ import { GET as extEvidence } from "@/app/api/v1/ext/knowledge/[recordId]/eviden
 import { GET as extConflicts } from "@/app/api/v1/ext/knowledge/[recordId]/conflicts/route";
 import { GET as extSearch } from "@/app/api/v1/ext/knowledge/route";
 import { GET as extRecord } from "@/app/api/v1/ext/knowledge/[recordId]/route";
+import { GET as extWorkspaceResult } from "@/app/api/v1/ext/knowledge/results/[runId]/[revision]/route";
 import { GET as personalRevisions } from "@/app/api/v1/ext/knowledge/[recordId]/revisions/route";
 import { GET as extWitness } from "@/app/api/v1/ext/knowledge/witnesses/[witnessId]/route";
 import { GET as extProposal } from "@/app/api/v1/ext/knowledge/proposals/[proposalId]/route";
@@ -68,11 +94,16 @@ import { getKnowledgeEvidencePage } from "@/lib/brain/knowledge-evidence-page";
 import { sha256 } from "@/lib/brain/codec";
 import { captureKnowledgeSource } from "@/lib/brain/knowledge-source-capture";
 import { searchKnowledge } from "@/lib/brain/knowledge-search";
+import { authorizeWorkspaceRun } from "@/lib/brain/knowledge-workspace-sources";
+import { readRunKnowledgeNavigation } from "@/lib/brain/knowledge-navigation-inspector";
 import { listKnowledgeProposals } from "@/lib/brain/knowledge-proposal-read";
 import { knowledgeSearchSchema } from "@/lib/brain/knowledge-read-types";
 import { issueAgentRunToken } from "@/lib/agents/tokens";
-import { seedRun } from "@/test-support/execution-host-seed";
-import { seedProjectRow } from "@/test-support/execution-host-seed";
+import {
+  seedProjectRow,
+  seedRun,
+  seedScratchRun,
+} from "@/test-support/execution-host-seed";
 import { GET as listProposals } from "@/app/api/knowledge/proposals/route";
 import { POST as decideInbox } from "@/app/api/inbox/reviews/[kind]/[proposalId]/decision/route";
 import { GET as getProposal } from "@/app/api/knowledge/proposals/[proposalId]/route";
@@ -297,6 +328,8 @@ beforeAll(async () => {
 afterAll(async () => {
   await database?.stop();
 });
+
+afterEach(() => vi.unstubAllEnvs());
 
 beforeEach(async () => {
   readerId = randomUUID();
@@ -1169,7 +1202,13 @@ it("IT-CBX-02 the built MCP publishes nested native schemas and calls the real H
 
     expect(result.tools.map((tool) => tool.name).sort()).toEqual(
       Object.keys(knowledgeToolSchemas)
-        .filter((name) => !new Set<string>(PERSONAL_KNOWLEDGE_TOOLS).has(name))
+        .filter(
+          (name) =>
+            !new Set<string>([
+              ...PERSONAL_KNOWLEDGE_TOOLS,
+              ...PERSONAL_MEMORY_TOOLS,
+            ]).has(name),
+        )
         .sort(),
     );
     for (const tool of result.tools)
@@ -1249,7 +1288,11 @@ it("IT-CBX-02 the built MCP publishes nested native schemas and calls the real H
       });
     }
     assertContract("CBKnowledgePage", workflow.revokedSearch);
-    expect(workflow.revokedSearch).toEqual({ items: [], nextCursor: null });
+    expect(workflow.revokedSearch).toEqual({
+      items: [],
+      nextCursor: null,
+      retrievalMode: "lexical-only",
+    });
     expect(result.malformed).toHaveLength(8);
     for (const [index, invalid] of result.malformed.entries()) {
       expect(invalid.isError).toBe(true);
@@ -1277,7 +1320,7 @@ it("IT-CBX-02 the built MCP publishes nested native schemas and calls the real H
   }
 }, 30000);
 
-it("IT-CBE-06 run-bound native reads bind current grants to the immutable role/package identity and retain disclosure restrictions", async () => {
+it("IT-CBE-06 run-bound native reads bind current grants to the immutable role/package identity and retain disclosure restrictions (IT-KW-04)", async () => {
   const project = await seedProjectRow(database.db);
   const installationId = randomUUID();
   const packageName = `native-${installationId}`;
@@ -1359,7 +1402,40 @@ it("IT-CBE-06 run-bound native reads bind current grants to the immutable role/p
       { params: Promise.resolve({ recordId }) },
     );
 
+  const search = await extSearch(
+    new NextRequest(
+      "http://localhost/api/v1/ext/knowledge?q=Granted%20company%20claim",
+      { headers: { Authorization: `Bearer ${token.secret}` } },
+    ),
+  );
+
+  expect(search.status, await search.clone().text()).toBe(200);
+  expect(await search.json()).toMatchObject({
+    items: [
+      expect.objectContaining({ id: recordId, revision: 1, position: 1 }),
+    ],
+  });
   expect((await read()).status).toBe(200);
+  const visited = (
+    await database.pool.query(
+      `SELECT operation,"references" FROM knowledge_navigation_receipts
+     WHERE run_id=$1 ORDER BY ordinal`,
+      [runId],
+    )
+  ).rows;
+
+  expect(visited).toEqual([
+    {
+      operation: "search",
+      references: [
+        expect.objectContaining({ id: recordId, revision: 1, position: 1 }),
+      ],
+    },
+    {
+      operation: "get",
+      references: [expect.objectContaining({ id: recordId, revision: 1 })],
+    },
+  ]);
   const capture = (
     await database.pool.query("SELECT knowledge_access FROM runs WHERE id=$1", [
       runId,
@@ -1465,6 +1541,113 @@ it("IT-CBE-06 run-bound native reads bind current grants to the immutable role/p
       )
     ).rows[0].source_restrictions,
   ).toEqual(inherited.source_restrictions);
+  await database.pool.query(
+    "UPDATE agent_project_links SET can_write_brain=true WHERE project_id=$1 AND agent_id=$2",
+    [project.id, agentId],
+  );
+  const corrected = await extPropose(
+    new NextRequest("http://localhost/api/v1/ext/knowledge/proposals", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token.secret}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        idempotencyKey: `${runId}_correct_project_note`,
+        content: {
+          change: "correct",
+          recordId: projectFindingId,
+          expectedRevision: 1,
+          title: "Project-restricted diagnostic",
+          kind: "observation",
+          assertion:
+            "Use the inspection receipt to establish diagnostic status.",
+          basis: "inferred",
+          evidence: [],
+          missingEvidence: [
+            {
+              state: "unknown",
+              reason: "The diagnostic has no retained result witness.",
+            },
+          ],
+          limitations: [],
+        },
+      }),
+    }),
+  );
+
+  expect(corrected.status, await corrected.clone().text()).toBe(201);
+  const correctionId = ((await corrected.json()) as { id: string }).id;
+  const reviewed = await reviewKnowledgeProposal(database.db, {
+    proposalId: correctionId,
+    principal: { kind: "user", userId: readerId },
+    expectedRevision: 1,
+    decision: "accept",
+    reason: "Review the correction against the diagnostic context",
+    idempotencyKey: `${runId}_review_correction`,
+  });
+
+  expect(reviewed).toMatchObject({
+    acceptedRecordId: projectFindingId,
+    acceptedRecordRevision: 2,
+  });
+  const followupId = await seedRun(database.db, {
+    projectId: project.id,
+    status: "Running",
+  });
+
+  await database.pool.query(
+    `UPDATE runs SET run_kind='agent',agent_id=$2,source_agent_id=$2,
+      launched_at=now(),activity_sort_at=now(),activity_timestamp_provenance='launch',
+      agent_activity_snapshot=$3::jsonb,knowledge_access=$4::jsonb WHERE id=$1`,
+    [
+      followupId,
+      agentId,
+      JSON.stringify(snapshot),
+      JSON.stringify({
+        schemaVersion: 1,
+        state: "complete",
+        generation: 1,
+        restrictions: [],
+      }),
+    ],
+  );
+  const nextToken = await issueAgentRunToken({
+    agentId,
+    projectId: project.id,
+    runId: followupId,
+    db: database.db,
+  });
+  const headers = { Authorization: `Bearer ${nextToken.secret}` };
+  const rediscovered = await extSearch(
+    new NextRequest(
+      "http://localhost/api/v1/ext/knowledge?q=diagnostic%20status",
+      { headers },
+    ),
+  );
+
+  expect(rediscovered.status, await rediscovered.clone().text()).toBe(200);
+  const hits = (
+    (await rediscovered.json()) as { items: { id: string; revision: number }[] }
+  ).items;
+  const current = hits.find(({ id }) => id === projectFindingId);
+
+  expect(current?.revision).toBe(2);
+  const exact = await extRecord(
+    new NextRequest(
+      `http://localhost/api/v1/ext/knowledge/${current!.id}?revision=${current!.revision}`,
+      { headers },
+    ),
+    { params: Promise.resolve({ recordId: current!.id }) },
+  );
+
+  expect(exact.status).toBe(200);
+  expect(await exact.json()).toMatchObject({
+    id: projectFindingId,
+    revision: 2,
+    assertion: "Use the inspection receipt to establish diagnostic status.",
+  });
+
   await expect(
     database.pool.query("UPDATE project_tokens SET agent_id=$2 WHERE id=$1", [
       token.tokenId,
@@ -2711,4 +2894,1948 @@ it("IT-CBK-06 a review page continues before its combined source footprint excee
 
   expect(second.items[0].id).toBe(proposals[0]);
   expect(second.items.map((item) => item.id)).not.toContain(proposals[1]);
+});
+
+it("KW-03 combines repeated tag filters and keeps an authorized cursor across reordered duplicates", async () => {
+  vi.stubEnv("AUTH_SECRET", "workspace-navigation-test-secret");
+  const { id: projectId } = await seedProjectRow(database.db);
+
+  await database.pool.query(
+    "UPDATE projects SET brain_enabled=true WHERE id=$1",
+    [projectId],
+  );
+  await database.pool.query(
+    "INSERT INTO project_members(id,project_id,user_id,role) VALUES($1,$2,$3,'member')",
+    [randomUUID(), projectId, readerId],
+  );
+  const expected = new Set<string>();
+
+  for (const [position, tags] of [
+    [1, ["review", "delivery"]],
+    [2, ["review", "delivery"]],
+    [3, ["review"]],
+  ] as const) {
+    const id = randomUUID();
+
+    if (position < 3) expected.add(id);
+    await database.pool.query(
+      `INSERT INTO brain_items(id,project_id,kind,title,content,confidence,content_hash,tags)
+       VALUES($1,$2,'lesson',$3,$3,1,$4,$5::jsonb)`,
+      [
+        id,
+        projectId,
+        `Note ${position}`,
+        sha256(`Note ${position}`),
+        JSON.stringify(tags),
+      ],
+    );
+  }
+  const url = new URL("http://localhost/api/knowledge");
+
+  url.search = new URLSearchParams({
+    ownerKind: "project",
+    ownerId: projectId,
+    limit: "1",
+  }).toString();
+  url.searchParams.append("tag", "Review");
+  url.searchParams.append("tag", "delivery");
+
+  const first = await searchRecords(new NextRequest(url));
+  const body = await first.json();
+
+  expect(first.status, JSON.stringify(body)).toBe(200);
+
+  expect(body.items).toHaveLength(1);
+  expect(expected.delete(body.items[0].id)).toBe(true);
+  expect(typeof body.nextCursor).toBe("string");
+  expect(body.retrievalMode).toBe("lexical-only");
+
+  url.searchParams.delete("tag");
+  url.searchParams.append("tag", "delivery");
+  url.searchParams.append("tag", "review");
+  url.searchParams.append("tag", "Review");
+  url.searchParams.set("cursor", body.nextCursor);
+  const second = await searchRecords(new NextRequest(url));
+
+  expect(second.status).toBe(200);
+  expect(await second.json()).toMatchObject({
+    items: [{ id: [...expected][0] }],
+    nextCursor: null,
+  });
+
+  url.searchParams.delete("cursor");
+  url.searchParams.append("tag", "unmatched");
+  const empty = await searchRecords(new NextRequest(url));
+
+  expect(await empty.json()).toEqual({
+    items: [],
+    nextCursor: null,
+    retrievalMode: "lexical-only",
+  });
+});
+
+it("IT-KW-03 traverses contextual links to the same note after a move and path reuse", async () => {
+  const { id: projectId } = await seedProjectRow(database.db);
+
+  await database.pool.query(
+    "UPDATE projects SET brain_enabled=true WHERE id=$1",
+    [projectId],
+  );
+  const membershipId = randomUUID();
+
+  await database.pool.query(
+    "INSERT INTO project_members(id,project_id,user_id,role) VALUES($1,$2,$3,'member')",
+    [membershipId, projectId, readerId],
+  );
+  const principal = { kind: "user" as const, userId: readerId };
+  const owner = { kind: "project" as const, projectId };
+  const { record: original } = await createDirectKnowledgeRecord(
+    database.db,
+    principal,
+    {
+      owner,
+      kind: "lesson",
+      title: "Review policy",
+      path: "Delivery/Review",
+      content: "Original project evidence.",
+      idempotencyKey: "original-review-note",
+    },
+  );
+  const { record: topic } = await createDirectKnowledgeRecord(
+    database.db,
+    principal,
+    {
+      owner,
+      kind: "lesson",
+      title: "Topic",
+      path: "Delivery/Topic",
+      content: "Use [[Delivery/Review|the review rules]].",
+      tags: ["review"],
+      frontmatter: 'depends_on: ["[[Delivery/Review]]"]',
+      idempotencyKey: "original-topic-note",
+    },
+  );
+
+  await updateDirectKnowledgeRecord(database.db, principal, original.id, {
+    expectedRevision: 1,
+    reason: "Move to rules",
+    path: "Rules/Review",
+    idempotencyKey: "relocate-review-note",
+  });
+  await createDirectKnowledgeRecord(database.db, principal, {
+    owner,
+    kind: "lesson",
+    title: "New occupant",
+    path: "Delivery/Review",
+    content: "A different project note.",
+    idempotencyKey: "path-reuse-occupant",
+  });
+  await updateDirectKnowledgeRecord(database.db, principal, topic.id, {
+    expectedRevision: 1,
+    reason: "Clarify audience",
+    content: "The reviewer must use [[Delivery/Review|the review rules]].",
+    idempotencyKey: "clarify-topic-note",
+  });
+  const legacyTagged = randomUUID();
+
+  await database.pool.query(
+    `INSERT INTO brain_items(id,project_id,kind,title,content,confidence,content_hash,tags)
+     VALUES($1,$2,'lesson','Earlier review note','Historical guidance.',0.99,$1,'["  # #ReVieW  "]')`,
+    [legacyTagged, projectId],
+  );
+
+  const root = await browseFolders(
+    new NextRequest(
+      `http://localhost/api/knowledge/folders?ownerKind=project&ownerId=${projectId}`,
+    ),
+  );
+
+  expect(root.status).toBe(200);
+  const rootBody = await root.json();
+
+  assertContract("CBWorkspaceFolderPage", rootBody);
+  expect(rootBody.folders.map((entry: { path: string }) => entry.path)).toEqual(
+    ["Delivery", "Rules"],
+  );
+
+  const navigate = (id: string, direction: "in" | "out") =>
+    readConnections(
+      new NextRequest(
+        `http://localhost/api/knowledge/${id}/connections?direction=${direction}`,
+      ),
+      { params: Promise.resolve({ recordId: id }) },
+    );
+  const outgoing = await navigate(topic.id, "out");
+
+  expect(outgoing.status).toBe(200);
+  const result = await outgoing.json();
+
+  assertContract("CBWorkspaceConnectionPage", result);
+  expect(result.items).toEqual([
+    expect.objectContaining({
+      kind: "mention",
+      source: expect.objectContaining({ id: topic.id, revision: 2 }),
+      target: expect.objectContaining({ id: original.id, revision: 2 }),
+      context: "The reviewer must use [[Delivery/Review|the review rules]].",
+    }),
+    expect.objectContaining({
+      kind: "relation",
+      target: expect.objectContaining({ id: original.id, revision: 2 }),
+      property: "depends_on",
+    }),
+    expect.objectContaining({
+      kind: "shared_tag",
+      target: expect.objectContaining({ id: legacyTagged, revision: 1 }),
+      tags: ["review"],
+    }),
+  ]);
+  expect((await (await navigate(original.id, "in")).json()).items).toEqual(
+    result.items.filter(({ kind }: { kind: string }) => kind !== "shared_tag"),
+  );
+
+  await database.pool.query("DELETE FROM project_members WHERE id=$1", [
+    membershipId,
+  ]);
+  expect((await navigate(topic.id, "out")).status).toBe(404);
+});
+
+it("KW-03 reads only the bound exact Run result and keeps captured repository bytes after reindex", async () => {
+  vi.stubEnv("AUTH_SECRET", "workspace-archive-evidence-test-secret");
+  vi.stubEnv("AUTH_URL", "http://localhost");
+  const { id: projectId } = await seedProjectRow(database.db);
+  const sourceId = randomUUID();
+  const chunkId = randomUUID();
+  const captured = "Original indexed file section.";
+
+  await database.pool.query(
+    "UPDATE projects SET brain_enabled=true WHERE id=$1",
+    [projectId],
+  );
+  await database.pool.query(
+    "INSERT INTO project_members(id,project_id,user_id,role) VALUES($1,$2,$3,'owner')",
+    [randomUUID(), projectId, readerId],
+  );
+  await database.pool.query(
+    `INSERT INTO brain_sources(id, project_id, kind, path, chunker_id, chunker_version, source_hash)
+     VALUES($1,$2,'repo_file','AGENTS.md','markdown','1',$3)`,
+    [sourceId, projectId, sha256(captured)],
+  );
+  await database.pool.query(
+    `INSERT INTO brain_chunks(id,source_id,project_id,stable_id,kind,title,path,content,metadata,source_range,content_hash)
+       VALUES($1,$2,$3,'heading','markdown_section','Find the owner','AGENTS.md',$4,'{}','{"startLine":42,"endLine":54}',$5)`,
+    [chunkId, sourceId, projectId, captured, sha256(captured)],
+  );
+  const runId = await seedRun(database.db, {
+    projectId,
+    runKind: "flow",
+    status: "Done",
+    createdByUserId: readerId,
+  });
+
+  for (const revision of [1, 2]) {
+    await database.pool.query(
+      `INSERT INTO run_results(id,run_id,revision,validity,schema_ref,schema_version,schema_sha256,value,value_bytes,producer_kind,producer_ref,engine_version)
+       VALUES($1,$2,$3,$6,'result',1,$4,$5::jsonb,22,'flow_node','work','3.15.0')`,
+      [
+        randomUUID(),
+        runId,
+        revision,
+        "a".repeat(64),
+        JSON.stringify({ result: revision }),
+        revision === 1 ? "valid" : "stale",
+      ],
+    );
+  }
+
+  const inventoryResponse = await unorganizedKnowledge(
+    new NextRequest(
+      `http://localhost/api/knowledge/unorganized?projectId=${projectId}&kind=repository_section`,
+    ),
+  );
+
+  expect(inventoryResponse.status).toBe(200);
+  const [{ source: repositorySelection }] = (await inventoryResponse.json())
+    .items;
+
+  const { record } = await createDirectKnowledgeRecord(
+    database.db,
+    {
+      kind: "user",
+      userId: readerId,
+    },
+    {
+      owner: { kind: "project", projectId },
+      kind: "lesson",
+      title: "Review notes",
+      path: "Delivery/Review notes",
+      content: "Read the indexed guide and accepted outcome.",
+      sourceSelections: [
+        repositorySelection,
+        { kind: "run_result", id: runId, revision: 1 },
+      ],
+      idempotencyKey: "topic-with-native-evidence",
+    },
+  );
+  const witness = record.evidence[0];
+
+  expect(witness).toMatchObject({
+    witness: { sourceId, sha256: sha256(captured), availability: "available" },
+  });
+  if (!witness || !("witness" in witness))
+    throw new Error("Missing repository witness");
+  await expect(
+    updateDirectKnowledgeRecord(
+      database.db,
+      { kind: "user", userId: readerId },
+      record.id,
+      {
+        expectedRevision: 1,
+        reason: "Confirm the same reviewed sources",
+        idempotencyKey: randomUUID(),
+        sourceSelections: [
+          repositorySelection,
+          { kind: "run_result", id: runId, revision: 1 },
+        ],
+      },
+    ),
+  ).resolves.toMatchObject({ record: { revision: 1, evidence: [witness] } });
+  const edited = await updateDirectKnowledgeRecord(
+    database.db,
+    { kind: "user", userId: readerId },
+    record.id,
+    {
+      expectedRevision: 1,
+      content: "Read the indexed guide before assessing the outcome.",
+      reason: "Clarify the order of review",
+      idempotencyKey: "edit-topic-with-native-evidence",
+    },
+  );
+
+  expect(edited.record).toMatchObject({ revision: 2, evidence: [witness] });
+
+  const principal = { kind: "user", userId: readerId } as const;
+  const proposal = await createBrainProposal(database.db, {
+    principal,
+    owner: { kind: "project", projectId },
+    expectedRecordRevision: 2,
+    targetRecordId: record.id,
+    kind: "knowledge_correct",
+    idempotencyKey: randomUUID(),
+    draft: {
+      title: record.title,
+      kind: "lesson",
+      basis: "observed",
+      assertion: "Use the indexed guide before verifying the retained outcome.",
+      evidence: [],
+      missingEvidence: [],
+      limitations: [],
+    },
+  });
+  const decision = await reviewKnowledgeProposal(database.db, {
+    proposalId: proposal.id,
+    principal,
+    expectedRevision: 1,
+    decision: "accept",
+    reason: "Clarify the evidence check",
+    idempotencyKey: randomUUID(),
+  });
+
+  expect(decision).toMatchObject({
+    acceptedRecordId: record.id,
+    acceptedRecordRevision: 3,
+  });
+  expect(await (await readRecord(record.id)).json()).toMatchObject({
+    revision: 3,
+    evidence: [witness],
+  });
+
+  const exported = await snapshotExport(
+    jsonRequest("/api/knowledge/snapshots/export", {
+      projectId,
+      recordIds: [record.id],
+    }),
+  );
+
+  expect(exported.status).toBe(200);
+  const archive = new AdmZip(Buffer.from(await exported.arrayBuffer()));
+  const notePath = "Delivery/Review notes.md";
+  const portable = archive.readAsText(notePath);
+
+  expect(portable).toContain("maister_sources:");
+  archive.updateFile(
+    notePath,
+    Buffer.from(
+      portable.replace("Use the indexed guide", "Open the indexed guide"),
+    ),
+  );
+  const bytes = archive.toBuffer();
+  const preview = await snapshotPreview(
+    uploadSnapshot("/api/knowledge/snapshots/import/preview", projectId, bytes),
+  );
+
+  expect(preview.status).toBe(200);
+  const { previewToken } = await preview.json();
+  const imported = await snapshotApply(
+    uploadSnapshot("/api/knowledge/snapshots/import/apply", projectId, bytes, {
+      previewToken,
+      idempotencyKey: randomUUID(),
+      resolutions: "{}",
+    }),
+  );
+
+  expect(imported.status).toBe(200);
+  expect(await (await readRecord(record.id)).json()).toMatchObject({
+    revision: 4,
+    evidence: [witness],
+  });
+  await database.pool.query(
+    "UPDATE brain_sources SET source_hash=$1 WHERE id=$2",
+    [sha256("Reindexed"), sourceId],
+  );
+  await database.pool.query("DELETE FROM brain_chunks WHERE id=$1", [chunkId]);
+  const readBack = await getRecord(
+    new NextRequest(`http://localhost/api/knowledge/${record.id}?revision=4`),
+    { params: Promise.resolve({ recordId: record.id }) },
+  );
+
+  expect(await readBack.json()).toMatchObject({
+    evidence: [
+      {
+        witness: { sourceId, sha256: sha256(captured), availability: "stale" },
+      },
+    ],
+  });
+  const historicalExport = await snapshotExport(
+    jsonRequest("/api/knowledge/snapshots/export", {
+      projectId,
+      recordIds: [record.id],
+    }),
+  );
+
+  expect(historicalExport.status).toBe(200);
+  expect(
+    new AdmZip(Buffer.from(await historicalExport.arrayBuffer())).readAsText(
+      notePath,
+    ),
+  ).toContain(`/knowledge/witnesses/${witness.witness.id}`);
+
+  const credential = await issueToken(
+    {
+      tokenKind: "user",
+      ownerUserId: readerId,
+      projectId,
+      name: "Read exact result",
+      scopes: normalizeTokenScopes(["knowledge:read"]),
+    },
+    database.db,
+  );
+  const open = (revision: string) =>
+    extWorkspaceResult(
+      new NextRequest(
+        `http://localhost/api/v1/ext/knowledge/results/${runId}/${revision}?recordId=${record.id}&recordRevision=1`,
+        {
+          headers: { Authorization: `Bearer ${credential.secret}` },
+        },
+      ),
+      { params: Promise.resolve({ runId, revision }) },
+    );
+  const result = await open("1");
+
+  expect(result.status).toBe(200);
+  expect(await result.json()).toMatchObject({
+    runId,
+    revision: 1,
+    value: { result: 1 },
+  });
+  expect((await open("2")).status).toBe(404);
+});
+
+it("KW-01 and KW-02 attach the inspected repository revision to an existing note and reject an intervening reindex", async () => {
+  const { id: projectId } = await seedProjectRow(database.db);
+  const sourceId = randomUUID();
+  const chunkId = randomUUID();
+  const firstBody = "First indexed section.";
+  const newBody = "Reviewed guidance for the corrected section.";
+  const actor = { kind: "user", userId: readerId } as const;
+
+  await database.pool.query(
+    "UPDATE projects SET brain_enabled=true WHERE id=$1",
+    [projectId],
+  );
+  await database.pool.query(
+    "INSERT INTO project_members(id,project_id,user_id,role) VALUES($1,$2,$3,'owner')",
+    [randomUUID(), projectId, readerId],
+  );
+  await database.pool.query(
+    `INSERT INTO brain_sources(id,project_id,kind,path,chunker_id,chunker_version,source_hash)
+     VALUES($1,$2,'repo_file','AGENTS.md','markdown','1',$3)`,
+    [sourceId, projectId, sha256(firstBody)],
+  );
+  await database.pool.query(
+    `INSERT INTO brain_chunks(id,source_id,project_id,stable_id,kind,title,path,content,content_hash)
+     VALUES($1,$2,$3,'rule','markdown_section','Review rule','AGENTS.md',$4,$5)`,
+    [chunkId, sourceId, projectId, firstBody, sha256(firstBody)],
+  );
+  const { record } = await createDirectKnowledgeRecord(database.db, actor, {
+    owner: { kind: "project", projectId },
+    kind: "lesson",
+    title: "Review rule",
+    path: "Delivery/Review rule",
+    content: "Check the result before review.",
+    idempotencyKey: randomUUID(),
+  });
+  const inventory = async () => {
+    const response = await unorganizedKnowledge(
+      new NextRequest(
+        `http://localhost/api/knowledge/unorganized?projectId=${projectId}&kind=repository_section`,
+      ),
+    );
+
+    expect(response.status).toBe(200);
+
+    return (await response.json()).items[0];
+  };
+  const original = await inventory();
+  const update = (source: unknown, idempotencyKey: string) =>
+    patchRecord(
+      new NextRequest(`http://localhost/api/knowledge/${record.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          expectedRevision: 1,
+          reason: "Attach the reviewed source",
+          idempotencyKey,
+          sourceSelections: [source],
+        }),
+      }),
+      { params: Promise.resolve({ recordId: record.id }) },
+    );
+
+  expect(original.excerpt).toBe(firstBody);
+  await database.pool.query(
+    "UPDATE brain_chunks SET content=$1,content_hash=$2 WHERE id=$3",
+    [newBody, sha256(newBody), chunkId],
+  );
+  const stale = await update(original.source, randomUUID());
+
+  expect(stale.status).toBe(409);
+  expect(await stale.json()).toMatchObject({
+    details: { reason: "knowledge_source_changed" },
+  });
+  const refreshed = await inventory();
+  const key = randomUUID();
+  const saved = await update(refreshed.source, key);
+
+  expect(saved.status).toBe(200);
+  const body = await saved.json();
+
+  expect(body).toMatchObject({
+    id: record.id,
+    revision: 2,
+    evidence: [{ witness: { sourceId, sha256: sha256(newBody) } }],
+  });
+  expect(await (await update(refreshed.source, key)).json()).toEqual(body);
+});
+
+function uploadSnapshot(
+  path: string,
+  projectId: string,
+  zip: Buffer,
+  options: Readonly<Record<string, string>> = {},
+): NextRequest {
+  const data = new FormData();
+
+  data.set("projectId", projectId);
+  data.set(
+    "archive",
+    new File([new Uint8Array(zip)], "workspace.zip", {
+      type: "application/zip",
+    }),
+  );
+  for (const [field, value] of Object.entries(options)) data.set(field, value);
+
+  return new NextRequest("http://localhost" + path, {
+    method: "POST",
+    headers: {
+      Origin: "http://localhost",
+      Host: "localhost",
+      "Sec-Fetch-Site": "same-origin",
+    },
+    body: data,
+  });
+}
+
+it("KW-08 rejects oversized inflated snapshot members and entry counts as HTTP 413", async () => {
+  vi.stubEnv("AUTH_URL", "http://localhost");
+  const { id: projectId } = await seedProjectRow(database.db);
+
+  await database.pool.query(
+    "UPDATE projects SET brain_enabled=true WHERE id=$1",
+    [projectId],
+  );
+  await database.pool.query(
+    "INSERT INTO project_members(id,project_id,user_id,role) VALUES($1,$2,$3,'member')",
+    [randomUUID(), projectId, readerId],
+  );
+  const sizeVariable = "MAISTER_IMPORT_MAX_FILE_BYTES";
+  const entriesVariable = "MAISTER_IMPORT_MAX_ENTRIES";
+  const totalVariable = "MAISTER_IMPORT_MAX_BYTES";
+  const initial = [sizeVariable, entriesVariable, totalVariable].map(
+    (key) => [key, process.env[key]] as const,
+  );
+  const zip = new AdmZip();
+
+  zip.addFile("A.md", Buffer.from("one ".repeat(500)));
+  zip.addFile("B.md", Buffer.from("two ".repeat(500)));
+  const bytes = zip.toBuffer();
+  const preview = () =>
+    snapshotPreview(
+      uploadSnapshot(
+        "/api/knowledge/snapshots/import/preview",
+        projectId,
+        bytes,
+      ),
+    );
+
+  try {
+    vi.stubEnv(sizeVariable, "128");
+    let response = await preview();
+
+    expect(response.status, await response.clone().text()).toBe(413);
+    expect(await response.json()).toMatchObject({
+      details: { reason: "payload_too_large" },
+    });
+
+    vi.stubEnv(sizeVariable, "4096");
+    vi.stubEnv(entriesVariable, "1");
+    response = await preview();
+    expect(response.status, await response.clone().text()).toBe(413);
+
+    vi.stubEnv(entriesVariable, "4");
+    vi.stubEnv(totalVariable, "3000");
+    expect(bytes.length).toBeLessThan(3000);
+    response = await preview();
+    expect(response.status, await response.clone().text()).toBe(413);
+  } finally {
+    for (const [key, value] of initial) vi.stubEnv(key, value);
+  }
+});
+
+it("KW-08 queues embeddings once after publishing a snapshot transaction", async () => {
+  vi.stubEnv("AUTH_SECRET", "workspace-archive-test-secret");
+  vi.stubEnv("AUTH_URL", "http://localhost");
+  const { id: projectId } = await seedProjectRow(database.db);
+
+  await database.pool.query(
+    "UPDATE projects SET brain_enabled=true WHERE id=$1",
+    [projectId],
+  );
+  await database.pool.query(
+    "INSERT INTO project_members(id,project_id,user_id,role) VALUES($1,$2,$3,'member')",
+    [randomUUID(), projectId, readerId],
+  );
+  const zip = new AdmZip();
+
+  zip.addFile("A.md", Buffer.from("# A\nThis is the first new page."));
+  zip.addFile("B.md", Buffer.from("# B\nThis is a second, different page."));
+  zip.addFile("Empty.md", Buffer.from("    \n"));
+  zip.addFile("Large.md", Buffer.from("word ".repeat(7000)));
+  const bytes = zip.toBuffer();
+  const previewed = await snapshotPreview(
+    uploadSnapshot("/api/knowledge/snapshots/import/preview", projectId, bytes),
+  );
+
+  expect(previewed.status, await previewed.clone().text()).toBe(200);
+  const plan = z
+    .object({
+      previewToken: z.string(),
+      entries: z.array(z.object({ outcome: z.string() })),
+    })
+    .parse(await previewed.json());
+
+  expect(plan.entries.map(({ outcome }) => outcome)).toEqual([
+    "create",
+    "create",
+    "unsupported",
+    "unsupported",
+  ]);
+  const apply = () =>
+    snapshotApply(
+      uploadSnapshot(
+        "/api/knowledge/snapshots/import/apply",
+        projectId,
+        bytes,
+        {
+          previewToken: plan.previewToken,
+          idempotencyKey: "snapshot-post-commit-embed",
+          resolutions: "{}",
+        },
+      ),
+    );
+
+  const applied = await apply();
+
+  expect(applied.status, await applied.clone().text()).toBe(200);
+  expect(await applied.json()).toMatchObject({ created: 2 });
+  const { rows } = await database.pool.query<{
+    page_transaction: string;
+    job_transaction: string;
+  }>(
+    `SELECT DISTINCT i.xmin::text AS page_transaction,j.xmin::text AS job_transaction
+     FROM brain_items i JOIN brain_index_jobs j ON j.project_id=i.project_id
+     WHERE i.project_id=$1 AND j.source_id IS NULL AND j.status='queued'`,
+    [projectId],
+  );
+
+  expect(rows).toHaveLength(1);
+  expect(rows[0]?.page_transaction).not.toBe(rows[0]?.job_transaction);
+  expect((await apply()).status).toBe(200);
+  const jobs = await database.pool.query(
+    "SELECT id FROM brain_index_jobs WHERE project_id=$1 AND source_id IS NULL",
+    [projectId],
+  );
+
+  expect(jobs.rowCount).toBe(1);
+});
+
+it("KW-08 invalidates a snapshot preview when record edit authority changes", async () => {
+  vi.stubEnv("AUTH_SECRET", "workspace-archive-test-secret");
+  vi.stubEnv("AUTH_URL", "http://localhost");
+  const { id: projectId } = await seedProjectRow(database.db);
+
+  await database.pool.query(
+    "UPDATE projects SET brain_enabled=true WHERE id=$1",
+    [projectId],
+  );
+  await database.pool.query(
+    "INSERT INTO project_members(id,project_id,user_id,role) VALUES($1,$2,$3,'admin')",
+    [randomUUID(), projectId, readerId],
+  );
+  const original = "Review the original policy before release.";
+  const { record } = await createDirectKnowledgeRecord(
+    database.db,
+    { kind: "user", userId: readerId },
+    {
+      owner: { kind: "project", projectId },
+      kind: "procedure",
+      title: "Policy",
+      path: "Policy",
+      content: original,
+      idempotencyKey: randomUUID(),
+    },
+  );
+  const zip = new AdmZip();
+
+  zip.addFile("Policy.md", Buffer.from("# Policy\nApply the revised policy."));
+  const bytes = zip.toBuffer();
+  const previewPath = "/api/knowledge/snapshots/import/preview";
+  const preview = () =>
+    snapshotPreview(uploadSnapshot(previewPath, projectId, bytes));
+  const response = await preview();
+
+  expect(response.status, await response.clone().text()).toBe(200);
+  const { previewToken } = z
+    .object({ previewToken: z.string() })
+    .parse(await response.json());
+
+  await database.pool.query(
+    "UPDATE project_members SET role='member' WHERE project_id=$1 AND user_id=$2",
+    [projectId, readerId],
+  );
+  const stale = await snapshotApply(
+    uploadSnapshot("/api/knowledge/snapshots/import/apply", projectId, bytes, {
+      previewToken,
+      idempotencyKey: "snapshot-edits-require-review",
+      resolutions: JSON.stringify({ Policy: "replace" }),
+    }),
+  );
+
+  expect(stale.status, await stale.clone().text()).toBe(409);
+  expect(await stale.json()).toMatchObject({
+    details: { reason: "stale_snapshot_preview" },
+  });
+  expect(await (await preview()).json()).toMatchObject({
+    entries: [
+      {
+        path: "Policy",
+        outcome: "unsupported",
+        problem: "insufficient_edit_access",
+      },
+    ],
+  });
+  const retained = await database.pool.query<{
+    content: string;
+    current_revision: number;
+  }>("SELECT content,current_revision FROM brain_items WHERE id=$1", [
+    record.id,
+  ]);
+
+  expect(retained.rows).toEqual([{ content: original, current_revision: 1 }]);
+});
+
+it("IT-KW-08 publishes an Obsidian edit under the same ID, preserves exact links and replays without a revision", async () => {
+  vi.stubEnv("AUTH_SECRET", "workspace-archive-test-secret");
+  vi.stubEnv("AUTH_URL", "http://localhost");
+  const { id: projectId } = await seedProjectRow(database.db);
+
+  await database.pool.query(
+    "UPDATE projects SET brain_enabled=true WHERE id=$1",
+    [projectId],
+  );
+  await database.pool.query(
+    "INSERT INTO project_members(id,project_id,user_id,role) VALUES($1,$2,$3,'member')",
+    [randomUUID(), projectId, readerId],
+  );
+  const actor = { kind: "user" as const, userId: readerId };
+  const owner = { kind: "project" as const, projectId };
+  const { record: source } = await createDirectKnowledgeRecord(
+    database.db,
+    actor,
+    {
+      owner,
+      kind: "lesson",
+      title: "Rule",
+      path: "Delivery/Rule",
+      content: "Show confirmed task status.",
+      tags: ["delivery"],
+      idempotencyKey: randomUUID(),
+    },
+  );
+  const { record: note } = await createDirectKnowledgeRecord(
+    database.db,
+    actor,
+    {
+      owner,
+      kind: "lesson",
+      title: "Topic",
+      path: "Delivery/Topic",
+      content: "Apply [[Delivery/Rule|the rule]].",
+      tags: ["delivery"],
+      frontmatter: "owner: Team\ndepends_on: ['[[Delivery/Rule]]']\n",
+      idempotencyKey: randomUUID(),
+    },
+  );
+
+  await updateDirectKnowledgeRecord(database.db, actor, source.id, {
+    expectedRevision: 1,
+    path: "Rules/Current",
+    reason: "Organize the delivery rule",
+    idempotencyKey: randomUUID(),
+  });
+  const exportPath = "/api/knowledge/snapshots/export";
+  const reviewExport = () => {
+    const request = jsonRequest(exportPath, {
+      projectId,
+      recordIds: [note.id],
+    });
+
+    request.headers.set("Accept", "application/json");
+
+    return snapshotExport(request);
+  };
+  const reviewed = await reviewExport();
+
+  expect(reviewed.headers.get("Content-Type")).toContain("application/json");
+  expect(await reviewed.json()).toEqual({
+    linkedPages: [{ id: source.id, title: "Rule" }],
+  });
+  const withoutLinkedPage = await snapshotExport(
+    jsonRequest(exportPath, { projectId, recordIds: [note.id] }),
+  );
+  const selectedZip = new AdmZip(
+    Buffer.from(await withoutLinkedPage.arrayBuffer()),
+  );
+
+  expect(selectedZip.getEntry("Rules/Current.md")).toBeNull();
+  expect(selectedZip.readAsText("Delivery/Topic.md")).toContain(
+    `/knowledge/${source.id}`,
+  );
+  const exported = await snapshotExport(
+    jsonRequest(exportPath, { projectId, recordIds: [note.id, source.id] }),
+  );
+
+  expect(exported.status).toBe(200);
+  const bytes = Buffer.from(await exported.arrayBuffer());
+  const zip = new AdmZip(bytes);
+
+  expect(zip.readAsText("Delivery/Topic.md")).toContain(
+    "[[Rules/Current|the rule]]",
+  );
+  expect(zip.readAsText("Delivery/Topic.md")).toContain("[[Rules/Current]]");
+
+  const previewPath = "/api/knowledge/snapshots/import/preview";
+  const applyPath = "/api/knowledge/snapshots/import/apply";
+  const unchanged = await snapshotPreview(
+    uploadSnapshot(previewPath, projectId, bytes),
+  );
+  const fresh = await unchanged.json();
+
+  expect(unchanged.status, JSON.stringify(fresh)).toBe(200);
+  expect(
+    fresh.entries.map(({ outcome }: { outcome: string }) => outcome),
+  ).toEqual(["unchanged", "unchanged"]);
+  const noChanges = await snapshotApply(
+    uploadSnapshot(applyPath, projectId, bytes, {
+      previewToken: fresh.previewToken,
+      idempotencyKey: randomUUID(),
+      resolutions: "{}",
+    }),
+  );
+
+  expect(await noChanges.json()).toMatchObject({
+    created: 0,
+    revised: 0,
+    unchanged: 2,
+  });
+
+  zip.updateFile(
+    "Delivery/Topic.md",
+    Buffer.from(
+      zip
+        .readAsText("Delivery/Topic.md")
+        .replace("Apply", "Review before applying"),
+    ),
+  );
+  const edited = zip.toBuffer();
+  const latest = await snapshotPreview(
+    uploadSnapshot(previewPath, projectId, edited),
+  );
+  const draft = await latest.json();
+
+  expect(
+    draft.entries.map(({ outcome }: { outcome: string }) => outcome),
+  ).toEqual(["edit", "unchanged"]);
+  const key = randomUUID();
+  const apply = (token: string, idempotencyKey: string, archive = edited) =>
+    snapshotApply(
+      uploadSnapshot(applyPath, projectId, archive, {
+        previewToken: token,
+        idempotencyKey,
+        resolutions: "{}",
+      }),
+    );
+  const accepted = await apply(draft.previewToken, key);
+  const receipt = await accepted.json();
+
+  expect(accepted.status, JSON.stringify(receipt)).toBe(200);
+  expect(receipt).toMatchObject({
+    created: 0,
+    revised: 1,
+    unchanged: 1,
+    items: [
+      { id: note.id, revision: 2 },
+      { id: source.id, revision: 2 },
+    ],
+  });
+  assertContract("WorkspaceSnapshotReceipt", receipt);
+  expect(await (await apply(draft.previewToken, key)).json()).toEqual(receipt);
+  expect((await apply(draft.previewToken, key, bytes)).status).toBe(409);
+
+  const repeated = await snapshotPreview(
+    uploadSnapshot(previewPath, projectId, edited),
+  );
+  const repeatedBody = await repeated.json();
+
+  expect(
+    await (await apply(repeatedBody.previewToken, randomUUID())).json(),
+  ).toMatchObject({ created: 0, revised: 0, unchanged: 2 });
+  expect(await (await readRecord(note.id)).json()).toMatchObject({
+    assertion: "Review before applying [[Delivery/Rule|the rule]].",
+    revision: 2,
+    tags: ["delivery"],
+  });
+  expect(
+    (
+      await database.pool.query(
+        "SELECT DISTINCT target_id FROM brain_workspace_link_occurrences WHERE record_id=$1 AND revision=2",
+        [note.id],
+      )
+    ).rows,
+  ).toEqual([{ target_id: source.id }]);
+
+  const outsideExport = await snapshotExport(
+    jsonRequest(exportPath, { projectId, recordIds: [note.id] }),
+  );
+  const outsideZip = new AdmZip(Buffer.from(await outsideExport.arrayBuffer()));
+  const member = "Delivery/Topic.md";
+
+  outsideZip.updateFile(
+    member,
+    Buffer.from(
+      outsideZip
+        .readAsText(member)
+        .replace("Review before applying", "Read closely before applying"),
+    ),
+  );
+  const outsideEdited = outsideZip.toBuffer();
+  const outsideDraft = await (
+    await snapshotPreview(uploadSnapshot(previewPath, projectId, outsideEdited))
+  ).json();
+
+  expect(
+    outsideDraft.entries.map(({ outcome }: { outcome: string }) => outcome),
+  ).toEqual(["edit"]);
+  expect(
+    await (
+      await apply(outsideDraft.previewToken, randomUUID(), outsideEdited)
+    ).json(),
+  ).toMatchObject({ created: 0, revised: 1 });
+  expect(
+    (
+      await database.pool.query(
+        "SELECT kind,target_id FROM brain_workspace_link_occurrences WHERE record_id=$1 AND revision=3 ORDER BY kind",
+        [note.id],
+      )
+    ).rows,
+  ).toEqual([
+    { kind: "mention", target_id: source.id },
+    { kind: "relation", target_id: source.id },
+  ]);
+  const outsideRepeat = await (
+    await snapshotPreview(uploadSnapshot(previewPath, projectId, outsideEdited))
+  ).json();
+
+  expect(
+    await (
+      await apply(outsideRepeat.previewToken, randomUUID(), outsideEdited)
+    ).json(),
+  ).toMatchObject({ created: 0, revised: 0, unchanged: 1 });
+
+  await updateDirectKnowledgeRecord(database.db, actor, source.id, {
+    expectedRevision: 2,
+    path: "Rules/Verified",
+    reason: "Move the canonical rule",
+    idempotencyKey: randomUUID(),
+  });
+  const collection = await snapshotExport(
+    jsonRequest(exportPath, { projectId, recordIds: [note.id, source.id] }),
+  );
+  const movedZip = new AdmZip(Buffer.from(await collection.arrayBuffer()));
+
+  await updateDirectKnowledgeRecord(database.db, actor, source.id, {
+    expectedRevision: 3,
+    path: "Rules/Approved",
+    reason: "Rename the rule after export",
+    idempotencyKey: randomUUID(),
+  });
+  await createDirectKnowledgeRecord(database.db, actor, {
+    owner,
+    kind: "lesson",
+    title: "Another rule",
+    path: "Rules/Verified",
+    content: "New occupant of the old path.",
+    idempotencyKey: randomUUID(),
+  });
+  movedZip.updateFile(
+    member,
+    Buffer.from(
+      movedZip.readAsText(member).replace("Read closely", "Read thoroughly"),
+    ),
+  );
+  const movedEdited = movedZip.toBuffer();
+  const movedDraft = await (
+    await snapshotPreview(uploadSnapshot(previewPath, projectId, movedEdited))
+  ).json();
+
+  expect(
+    await (
+      await apply(movedDraft.previewToken, randomUUID(), movedEdited)
+    ).json(),
+  ).toMatchObject({ created: 0, revised: 1, unchanged: 1 });
+  expect(
+    (
+      await database.pool.query(
+        "SELECT DISTINCT target_id FROM brain_workspace_link_occurrences WHERE record_id=$1 AND revision=4",
+        [note.id],
+      )
+    ).rows,
+  ).toEqual([{ target_id: source.id }]);
+
+  const swapExport = await snapshotExport(
+    jsonRequest(exportPath, { projectId, recordIds: [note.id, source.id] }),
+  );
+  const swapZip = new AdmZip(Buffer.from(await swapExport.arrayBuffer()));
+  const ruleMember = "Rules/Approved.md";
+  const originalTopic = swapZip.readFile(member)!;
+
+  swapZip.updateFile(member, swapZip.readFile(ruleMember)!);
+  swapZip.updateFile(ruleMember, originalTopic);
+  const swapped = swapZip.toBuffer();
+  const swapDraft = await (
+    await snapshotPreview(uploadSnapshot(previewPath, projectId, swapped))
+  ).json();
+
+  expect(
+    await (await apply(swapDraft.previewToken, randomUUID(), swapped)).json(),
+  ).toMatchObject({ created: 0, revised: 2, unchanged: 0 });
+  expect(
+    (
+      await database.pool.query(
+        "SELECT id,path FROM brain_items WHERE id = ANY($1::text[])",
+        [[note.id, source.id]],
+      )
+    ).rows,
+  ).toEqual(
+    expect.arrayContaining([
+      { id: note.id, path: "Rules/Approved" },
+      { id: source.id, path: "Delivery/Topic" },
+    ]),
+  );
+
+  const { record: reusedPath } = await createDirectKnowledgeRecord(
+    database.db,
+    actor,
+    {
+      owner,
+      kind: "lesson",
+      title: "Replacement policy",
+      path: "Delivery/Rule",
+      content: "A deliberately selected replacement for the inline link.",
+      idempotencyKey: randomUUID(),
+    },
+  );
+  const retargetExport = await snapshotExport(
+    jsonRequest(exportPath, { projectId, recordIds: [note.id, source.id] }),
+  );
+  const retargetZip = new AdmZip(
+    Buffer.from(await retargetExport.arrayBuffer()),
+  );
+
+  // The old spelling is a deliberate edit here. The untouched relation keeps the old target.
+  const exportedNote = retargetZip.readAsText(ruleMember);
+
+  expect(exportedNote).toContain("[[Delivery/Topic|the rule]]");
+  retargetZip.updateFile(
+    ruleMember,
+    Buffer.from(
+      exportedNote.replace(
+        "[[Delivery/Topic|the rule]]",
+        "[[Delivery/Rule|the rule]]",
+      ),
+    ),
+  );
+  const retargetArchive = retargetZip.toBuffer();
+  const retargetDraft = await (
+    await snapshotPreview(
+      uploadSnapshot(previewPath, projectId, retargetArchive),
+    )
+  ).json();
+
+  expect(
+    await (
+      await apply(retargetDraft.previewToken, randomUUID(), retargetArchive)
+    ).json(),
+  ).toMatchObject({ created: 0, revised: 1, unchanged: 1 });
+  expect(
+    (
+      await database.pool.query(
+        "SELECT kind,target_id FROM brain_workspace_link_occurrences WHERE record_id=$1 AND revision=6 ORDER BY kind",
+        [note.id],
+      )
+    ).rows,
+  ).toEqual([
+    { kind: "mention", target_id: reusedPath.id },
+    { kind: "relation", target_id: source.id },
+  ]);
+  const retargetRepeat = await (
+    await snapshotPreview(
+      uploadSnapshot(previewPath, projectId, retargetArchive),
+    )
+  ).json();
+
+  expect(
+    await (
+      await apply(retargetRepeat.previewToken, randomUUID(), retargetArchive)
+    ).json(),
+  ).toMatchObject({ created: 0, revised: 0, unchanged: 2 });
+
+  await database.pool.query(
+    "DELETE FROM project_members WHERE project_id=$1 AND user_id=$2",
+    [projectId, readerId],
+  );
+  const deniedApply = await apply(draft.previewToken, key);
+  const deniedExport = await reviewExport();
+
+  expect(deniedApply.status).toBe(403);
+  expect(await deniedApply.json()).toMatchObject({ code: "UNAUTHORIZED" });
+  expect(deniedExport.status).toBe(403);
+  expect(await deniedExport.json()).toMatchObject({ code: "UNAUTHORIZED" });
+}, 40000);
+
+it("KW-08 exports bracketed paths with operable links, preserves live paths on edits and imports an explicit move", async () => {
+  vi.stubEnv("AUTH_SECRET", "workspace-archive-path-test-secret");
+  const { id: projectId } = await seedProjectRow(database.db);
+  const actor = { kind: "user" as const, userId: readerId };
+  const owner = { kind: "project" as const, projectId };
+
+  await database.pool.query(
+    "UPDATE projects SET brain_enabled=true WHERE id=$1",
+    [projectId],
+  );
+  await database.pool.query(
+    "INSERT INTO project_members(id,project_id,user_id,role) VALUES($1,$2,$3,'member')",
+    [randomUUID(), projectId, readerId],
+  );
+  const create = async (path: string, content: string, frontmatter?: string) =>
+    (
+      await createDirectKnowledgeRecord(database.db, actor, {
+        owner,
+        path,
+        title: path,
+        content,
+        frontmatter,
+        kind: "lesson",
+        idempotencyKey: randomUUID(),
+      })
+    ).record;
+  const rule = await create("Rules/Status", "A rule.");
+  const topic = await create(
+    "Topics/Review",
+    "Apply [[Rules/Status|the rule]].",
+    "depends_on: ['[[Rules/Status]]']",
+  );
+  const reserved = await create("Rules/Status (draft)", "Another rule.");
+  const bracketed = "Rules/Status [draft]";
+
+  await updateDirectKnowledgeRecord(database.db, actor, rule.id, {
+    expectedRevision: rule.revision,
+    path: bracketed,
+    reason: "Organize the draft",
+    idempotencyKey: randomUUID(),
+  });
+  const exported = await snapshotExport(
+    jsonRequest("/api/knowledge/snapshots/export", {
+      projectId,
+      recordIds: [rule.id, topic.id, reserved.id],
+    }),
+  );
+
+  expect(exported.status, await exported.clone().text()).toBe(200);
+  let zip = new AdmZip(Buffer.from(await exported.arrayBuffer()));
+  const member = zip
+    .getEntries()
+    .find(
+      (entry) =>
+        entry.entryName.endsWith(".md") &&
+        zip.readAsText(entry).includes(rule.id),
+    )!.entryName;
+  const portablePath = member.slice(0, -3);
+
+  expect(portablePath).not.toMatch(/[[\]]/);
+  expect(zip.readAsText("Rules/Status (draft).md")).toContain(reserved.id);
+  expect(zip.readAsText("Topics/Review.md")).toContain(
+    `[[${portablePath}|the rule]]`,
+  );
+  expect(zip.readAsText("Topics/Review.md")).toContain(`[[${portablePath}]]`);
+  zip.updateFile(
+    member,
+    Buffer.from(zip.readAsText(member).replace("A rule.", "Updated rule.")),
+  );
+  async function importCollection() {
+    const bytes = zip.toBuffer();
+    const preview = await snapshotPreview(
+      uploadSnapshot(
+        "/api/knowledge/snapshots/import/preview",
+        projectId,
+        bytes,
+      ),
+    );
+    const result = await preview.json();
+    const applied = await snapshotApply(
+      uploadSnapshot(
+        "/api/knowledge/snapshots/import/apply",
+        projectId,
+        bytes,
+        {
+          previewToken: result.previewToken,
+          idempotencyKey: randomUUID(),
+          resolutions: "{}",
+        },
+      ),
+    );
+
+    expect(applied.status, await applied.clone().text()).toBe(200);
+
+    return applied.json();
+  }
+
+  expect(await importCollection()).toMatchObject({
+    revised: 1,
+    unchanged: 2,
+    created: 0,
+  });
+  expect(await (await readRecord(rule.id)).json()).toMatchObject({
+    path: bracketed,
+    assertion: "Updated rule.",
+    revision: 3,
+  });
+  expect(await importCollection()).toMatchObject({
+    revised: 0,
+    unchanged: 3,
+    created: 0,
+  });
+
+  const current = await snapshotExport(
+    jsonRequest("/api/knowledge/snapshots/export", {
+      projectId,
+      recordIds: [rule.id, topic.id, reserved.id],
+    }),
+  );
+
+  zip = new AdmZip(Buffer.from(await current.arrayBuffer()));
+  zip.addFile("Published/Status.md", zip.readFile(member)!);
+  zip.deleteFile(member);
+  zip.updateFile(
+    "Topics/Review.md",
+    Buffer.from(
+      zip
+        .readAsText("Topics/Review.md")
+        .replaceAll(portablePath, "Published/Status"),
+    ),
+  );
+  expect(await importCollection()).toMatchObject({
+    revised: 2,
+    unchanged: 1,
+    created: 0,
+  });
+  expect(await (await readRecord(rule.id)).json()).toMatchObject({
+    path: "Published/Status",
+  });
+  expect(
+    (
+      await database.pool.query(
+        "SELECT kind,target_id FROM brain_workspace_link_occurrences WHERE record_id=$1 AND revision=2 ORDER BY kind",
+        [topic.id],
+      )
+    ).rows,
+  ).toEqual([
+    { kind: "mention", target_id: rule.id },
+    { kind: "relation", target_id: rule.id },
+  ]);
+});
+
+it("KW-08 reviews unresolved ZIP links and binds the reviewed destinations", async () => {
+  vi.stubEnv("AUTH_SECRET", "workspace-archive-links-test-secret");
+  const { id: projectId } = await seedProjectRow(database.db);
+
+  await database.pool.query(
+    "UPDATE projects SET brain_enabled=true WHERE id=$1",
+    [projectId],
+  );
+  await database.pool.query(
+    "INSERT INTO project_members(id,project_id,user_id,role) VALUES($1,$2,$3,'member')",
+    [randomUUID(), projectId, readerId],
+  );
+  const actor = { kind: "user" as const, userId: readerId };
+  const owner = { kind: "project" as const, projectId };
+  const { record: outside } = await createDirectKnowledgeRecord(
+    database.db,
+    actor,
+    {
+      owner,
+      kind: "lesson",
+      title: "Outside",
+      path: "Archive/Outside",
+      content: "This existing note is outside the archive.",
+      idempotencyKey: randomUUID(),
+    },
+  );
+
+  for (const title of ["First policy", "Second policy"]) {
+    await createDirectKnowledgeRecord(database.db, actor, {
+      owner,
+      kind: "lesson",
+      title,
+      aliases: ["Shared policy"],
+      content: title,
+      idempotencyKey: randomUUID(),
+    });
+  }
+  const zip = new AdmZip();
+
+  const examples =
+    "A newly imported note.\n\n~~~md\n![[diagram]]\n~~~\n\n`![alt](diagram.png)` and ![remote](https://example.test/logo.png). <!-- ![[draft]] -->";
+
+  zip.addFile("Atlas/Other.md", Buffer.from(examples));
+  zip.addFile(
+    "Atlas/Diagram.md",
+    Buffer.from("A vault embed ![[diagram.png]]."),
+  );
+  zip.addFile(
+    "Atlas/Local.md",
+    Buffer.from("A local image ![diagram](diagram.png)."),
+  );
+  zip.addFile(
+    "Atlas/Allowed.md",
+    Buffer.from("Use [Peer](Other.md) and [[Archive/Outside]]."),
+  );
+  zip.addFile(
+    "Atlas/Dependent.md",
+    Buffer.from("Start at [[Atlas/Reviewed]]."),
+  );
+  zip.addFile(
+    "Atlas/Reviewed.md",
+    Buffer.from(
+      "Check [[Shared policy]], [[Missing/Note]] and [[Archive/Outside]].",
+    ),
+  );
+  const archive = zip.toBuffer();
+  const preview = await snapshotPreview(
+    uploadSnapshot(
+      "/api/knowledge/snapshots/import/preview",
+      projectId,
+      archive,
+    ),
+  );
+  const body = await preview.json();
+
+  expect(preview.status, JSON.stringify(body)).toBe(200);
+  expect(body.entries).toEqual([
+    {
+      path: "Atlas/Allowed",
+      outcome: "create",
+      linkIssues: [{ target: "Archive/Outside", status: "outside_selection" }],
+    },
+    {
+      path: "Atlas/Dependent",
+      outcome: "conflict",
+      problem: "missing_link",
+      linkIssues: [{ target: "Atlas/Reviewed", status: "missing" }],
+    },
+    {
+      path: "Atlas/Diagram",
+      outcome: "unsupported",
+      problem: "unsupported_embed",
+    },
+    {
+      path: "Atlas/Local",
+      outcome: "unsupported",
+      problem: "unsupported_embed",
+    },
+    { path: "Atlas/Other", outcome: "create" },
+    {
+      path: "Atlas/Reviewed",
+      outcome: "conflict",
+      problem: "ambiguous_link",
+      linkIssues: [
+        { target: "Shared policy", status: "ambiguous" },
+        { target: "Missing/Note", status: "missing" },
+        { target: "Archive/Outside", status: "outside_selection" },
+      ],
+    },
+  ]);
+  assertContract("WorkspaceSnapshotPreview", body);
+
+  const apply = (resolutions: Readonly<Record<string, string>>) =>
+    snapshotApply(
+      uploadSnapshot(
+        "/api/knowledge/snapshots/import/apply",
+        projectId,
+        archive,
+        {
+          previewToken: body.previewToken,
+          idempotencyKey: randomUUID(),
+          resolutions: JSON.stringify(resolutions),
+        },
+      ),
+    );
+
+  expect((await apply({})).status).toBe(409);
+  expect(
+    (
+      await apply({
+        "Atlas/Reviewed": "keep",
+        "Atlas/Dependent": "keep",
+        "Atlas/Allowed": "keep",
+      })
+    ).status,
+  ).toBe(409);
+  expect(
+    (await apply({ "Atlas/Reviewed": "replace", "Atlas/Dependent": "keep" }))
+      .status,
+  ).toBe(409);
+  const applied = await apply({
+    "Atlas/Reviewed": "keep",
+    "Atlas/Dependent": "keep",
+  });
+
+  expect(applied.status).toBe(200);
+  expect(await applied.json()).toMatchObject({ created: 2, revised: 0 });
+  const links = await database.pool.query(
+    `SELECT target.path, target.id FROM brain_workspace_link_occurrences edge
+     JOIN brain_items source ON source.id=edge.record_id
+     JOIN brain_items target ON target.id=edge.target_id
+     WHERE source.project_id=$1 AND source.path='Atlas/Allowed' ORDER BY target.path`,
+    [projectId],
+  );
+
+  expect(links.rows).toEqual([
+    { path: "Archive/Outside", id: outside.id },
+    { path: "Atlas/Other", id: expect.any(String) },
+  ]);
+
+  expect(
+    (
+      await database.pool.query(
+        "SELECT content FROM brain_items WHERE project_id=$1 AND path='Atlas/Other'",
+        [projectId],
+      )
+    ).rows,
+  ).toEqual([{ content: examples }]);
+
+  const anotherZip = new AdmZip();
+
+  anotherZip.addFile("Follow-up.md", Buffer.from("Read [[Archive/Outside]]."));
+  const anotherArchive = anotherZip.toBuffer();
+  const anotherPreview = await snapshotPreview(
+    uploadSnapshot(
+      "/api/knowledge/snapshots/import/preview",
+      projectId,
+      anotherArchive,
+    ),
+  );
+  const anotherBody = await anotherPreview.json();
+
+  await updateDirectKnowledgeRecord(database.db, actor, outside.id, {
+    expectedRevision: 1,
+    path: "Archive/Current",
+    reason: "Move the reviewed out-of-selection destination",
+    idempotencyKey: randomUUID(),
+  });
+  const stale = await snapshotApply(
+    uploadSnapshot(
+      "/api/knowledge/snapshots/import/apply",
+      projectId,
+      anotherArchive,
+      {
+        previewToken: anotherBody.previewToken,
+        idempotencyKey: randomUUID(),
+        resolutions: "{}",
+      },
+    ),
+  );
+
+  expect(stale.status).toBe(409);
+  expect(
+    (
+      await database.pool.query(
+        "SELECT id FROM brain_items WHERE project_id=$1 AND path='Follow-up'",
+        [projectId],
+      )
+    ).rows,
+  ).toEqual([]);
+});
+
+it("KW-08 replays a concurrent delivery of the same reviewed snapshot", async () => {
+  vi.stubEnv("AUTH_SECRET", "workspace-archive-test-secret");
+  vi.stubEnv("AUTH_URL", "http://localhost");
+  const { id: projectId } = await seedProjectRow(database.db);
+
+  await database.pool.query(
+    "UPDATE projects SET brain_enabled=true WHERE id=$1",
+    [projectId],
+  );
+  await database.pool.query(
+    "INSERT INTO project_members(id,project_id,user_id,role) VALUES($1,$2,$3,'member')",
+    [randomUUID(), projectId, readerId],
+  );
+  const path = "Delivery/Task review";
+  const original = "Show task status.";
+  const { record } = await createDirectKnowledgeRecord(
+    database.db,
+    { kind: "user", userId: readerId },
+    {
+      owner: { kind: "project", projectId },
+      kind: "lesson",
+      title: "Task review",
+      path,
+      content: original,
+      idempotencyKey: randomUUID(),
+    },
+  );
+  const exported = await snapshotExport(
+    jsonRequest("/api/knowledge/snapshots/export", {
+      projectId,
+      recordIds: [record.id],
+    }),
+  );
+
+  expect(exported.status).toBe(200);
+  const archive = new AdmZip(Buffer.from(await exported.arrayBuffer()));
+  const file = `${path}.md`;
+  const revised = "Show confirmed task status after review.";
+
+  archive.updateFile(
+    file,
+    Buffer.from(archive.readAsText(file).replace(original, revised)),
+  );
+  const bytes = archive.toBuffer();
+  const preview = await snapshotPreview(
+    uploadSnapshot("/api/knowledge/snapshots/import/preview", projectId, bytes),
+  );
+  const reviewed = await preview.json();
+
+  expect(preview.status, JSON.stringify(reviewed)).toBe(200);
+  expect(reviewed.entries).toMatchObject([{ path, outcome: "edit" }]);
+  const idempotencyKey = randomUUID();
+  const apply = () =>
+    snapshotApply(
+      uploadSnapshot(
+        "/api/knowledge/snapshots/import/apply",
+        projectId,
+        bytes,
+        {
+          previewToken: reviewed.previewToken,
+          idempotencyKey,
+          resolutions: "{}",
+        },
+      ),
+    );
+  const gate = await database.pool.connect();
+  let deliveries: Promise<PromiseSettledResult<Response>[]> | undefined;
+
+  try {
+    await gate.query("BEGIN");
+    const { rows } = await gate.query<{ pid: number }>(
+      "SELECT pg_backend_pid() AS pid",
+    );
+
+    await gate.query("SELECT id FROM brain_items WHERE id=$1 FOR UPDATE", [
+      record.id,
+    ]);
+    deliveries = Promise.allSettled([apply(), apply()]);
+
+    // The second delivery can queue behind the first transaction's write lock.
+    await expect
+      .poll(
+        async () => {
+          const {
+            rows: [waiting],
+          } = await database.pool.query<{ count: number }>(
+            `WITH RECURSIVE blocked(pid) AS (
+              SELECT $1::int
+              UNION
+              SELECT activity.pid FROM pg_stat_activity AS activity
+              JOIN blocked ON blocked.pid = ANY(pg_blocking_pids(activity.pid))
+            )
+            SELECT count(*)::int AS count FROM blocked WHERE pid <> $1`,
+            [rows[0]!.pid],
+          );
+
+          return waiting?.count;
+        },
+        { timeout: 5_000 },
+      )
+      .toBe(2);
+  } finally {
+    await gate.query("ROLLBACK");
+    gate.release();
+    await deliveries;
+  }
+
+  const responses = (await deliveries).map((delivery) => {
+    if (delivery.status === "rejected") throw delivery.reason;
+
+    return delivery.value;
+  });
+  const [first, second] = await Promise.all(
+    responses.map(async (response) => ({
+      status: response.status,
+      body: await response.json(),
+    })),
+  );
+
+  expect(first).toMatchObject({
+    status: 200,
+    body: {
+      created: 0,
+      revised: 1,
+      unchanged: 0,
+      items: [{ id: record.id, revision: 2 }],
+    },
+  });
+  expect(second).toEqual(first);
+  expect(await (await readRecord(record.id)).json()).toMatchObject({
+    assertion: revised,
+    revision: 2,
+  });
+  const revisions = await database.pool.query<{ revision: number }>(
+    "SELECT revision FROM brain_record_revisions WHERE record_id=$1 ORDER BY revision",
+    [record.id],
+  );
+
+  expect(revisions.rows).toEqual([{ revision: 1 }, { revision: 2 }]);
+  const storedReceipt = await database.pool.query<{ outcome: unknown }>(
+    `SELECT outcome FROM brain_workspace_snapshot_receipts
+      WHERE project_id=$1 AND actor_user_id=$2 AND delivery_key=$3`,
+    [projectId, readerId, idempotencyKey],
+  );
+
+  expect(storedReceipt.rows).toEqual([{ outcome: first?.body }]);
+});
+
+it("KW-08 links to oversized legacy notes without including them in the snapshot", async () => {
+  vi.stubEnv("AUTH_SECRET", "workspace-archive-legacy-test-secret");
+  vi.stubEnv("AUTH_URL", "http://localhost");
+  const { id: projectId } = await seedProjectRow(database.db);
+  const legacyId = randomUUID();
+
+  await database.pool.query(
+    "UPDATE projects SET brain_enabled=true WHERE id=$1",
+    [projectId],
+  );
+  await database.pool.query(
+    "INSERT INTO project_members(id,project_id,user_id,role) VALUES($1,$2,$3,'member')",
+    [randomUUID(), projectId, readerId],
+  );
+  await database.pool.query(
+    `INSERT INTO brain_items(id,project_id,kind,title,content,content_hash,confidence)
+     VALUES($1,$2,'state_fact','Legacy rule',$3,$4,0.99)`,
+    [legacyId, projectId, "Existing reference. ".repeat(2000), randomUUID()],
+  );
+  const { record: topic } = await createDirectKnowledgeRecord(
+    database.db,
+    { kind: "user", userId: readerId },
+    {
+      owner: { kind: "project", projectId },
+      kind: "lesson",
+      title: "Current topic",
+      path: "Policies/Current topic",
+      content: "Read the [[Legacy rule]] for the original decision.",
+      idempotencyKey: randomUUID(),
+    },
+  );
+  const exportPath = "/api/knowledge/snapshots/export";
+  const external = await snapshotExport(
+    jsonRequest(exportPath, { projectId, recordIds: [topic.id] }),
+  );
+
+  expect(external.status, await external.clone().text()).toBe(200);
+  const zip = new AdmZip(Buffer.from(await external.arrayBuffer()));
+
+  expect(zip.readAsText("Policies/Current topic.md")).toContain(
+    `/knowledge/${legacyId}`,
+  );
+  const included = await snapshotExport(
+    jsonRequest(exportPath, { projectId, recordIds: [topic.id, legacyId] }),
+  );
+
+  expect(included.status).toBe(413);
+});
+
+it("KW-08 recalculates blocked moves after link review and excludes elapsed notes from folder exports", async () => {
+  vi.stubEnv("AUTH_SECRET", "workspace-archive-expiry-test-secret");
+  vi.stubEnv("AUTH_URL", "http://localhost");
+  const { id: projectId } = await seedProjectRow(database.db);
+  const actor = { kind: "user", userId: readerId } as const;
+  const owner = { kind: "project", projectId } as const;
+
+  await database.pool.query(
+    "UPDATE projects SET brain_enabled=true WHERE id=$1",
+    [projectId],
+  );
+  await database.pool.query(
+    "INSERT INTO project_members(id,project_id,user_id,role) VALUES($1,$2,$3,'member')",
+    [randomUUID(), projectId, readerId],
+  );
+  const seed = async (title: string) =>
+    (
+      await createDirectKnowledgeRecord(database.db, actor, {
+        owner,
+        kind: "lesson",
+        title,
+        path: `Atlas/${title}`,
+        content: `# ${title}\n\nThis procedure is for ${title}.`,
+        idempotencyKey: randomUUID(),
+      })
+    ).record;
+  const [alpha, beta, expired] = await Promise.all([
+    seed("Alpha"),
+    seed("Beta"),
+    seed("Expired"),
+  ]);
+
+  await database.pool.query(
+    "UPDATE brain_items SET expires_at = now() - interval '1 hour' WHERE id=$1",
+    [expired.id],
+  );
+  const exported = await snapshotExport(
+    jsonRequest("/api/knowledge/snapshots/export", {
+      projectId,
+      folderPaths: ["Atlas"],
+    }),
+  );
+
+  expect(exported.status).toBe(200);
+  const zip = new AdmZip(Buffer.from(await exported.arrayBuffer()));
+  const alphaMd = zip.readAsText("Atlas/Alpha.md");
+  const betaMd = zip.readAsText("Atlas/Beta.md");
+
+  zip.deleteFile("Atlas/Alpha.md");
+  zip.updateFile("Atlas/Beta.md", Buffer.from(alphaMd));
+  zip.addFile("Atlas/Gamma.md", Buffer.from(`${betaMd}\n[[Missing/Link]]\n`));
+  const preview = await snapshotPreview(
+    uploadSnapshot(
+      "/api/knowledge/snapshots/import/preview",
+      projectId,
+      zip.toBuffer(),
+    ),
+  );
+
+  expect(preview.status).toBe(200);
+  expect(await preview.json()).toMatchObject({
+    entries: [
+      {
+        path: "Atlas/Beta",
+        outcome: "conflict",
+        problem: "path_exists",
+        current: { id: alpha.id },
+      },
+      {
+        path: "Atlas/Gamma",
+        outcome: "conflict",
+        problem: "missing_link",
+        current: { id: beta.id },
+      },
+    ],
+  });
+  expect(zip.getEntry("Atlas/Expired.md")).toBeNull();
+});
+
+it("conceals a topic created from a member-restricted project record", async () => {
+  const { id: projectId } = await seedProjectRow(database.db);
+  const otherId = randomUUID();
+  const recordId = randomUUID();
+  const principal = { kind: "user", userId: readerId } as const;
+  const owner = { kind: "project", projectId } as const;
+
+  await database.pool.query(
+    "UPDATE projects SET brain_enabled=true WHERE id=$1",
+    [projectId],
+  );
+  await database.pool.query(
+    "INSERT INTO users(id,email,role,account_status) VALUES($1,$2,'member','active')",
+    [otherId, `${otherId}@example.test`],
+  );
+  for (const userId of [readerId, otherId]) {
+    await database.pool.query(
+      "INSERT INTO project_members(id,project_id,user_id,role) VALUES($1,$2,$3,'member')",
+      [randomUUID(), projectId, userId],
+    );
+  }
+  await database.pool.query(
+    `INSERT INTO brain_items(id,project_id,title,kind,content,content_hash,confidence,visibility)
+     VALUES($1,$2,'Restricted review rule','lesson','Sensitive review instructions',$1,0.3,'restricted')`,
+    [recordId, projectId],
+  );
+  await database.pool.query(
+    `INSERT INTO brain_record_grants(record_id,principal_type,principal_id,action,created_by)
+     VALUES($1,'user',$2,'knowledge:read',$3)`,
+    [recordId, readerId, JSON.stringify({ kind: "user", id: readerId })],
+  );
+  const { record } = await createDirectKnowledgeRecord(database.db, principal, {
+    owner,
+    kind: "lesson",
+    title: "Topic from restricted review material",
+    content: "Use the sensitive review instructions.",
+    sourceSelections: [{ kind: "knowledge", id: recordId, revision: 1 }],
+    idempotencyKey: randomUUID(),
+  });
+
+  const page = await searchKnowledge(
+    database.db,
+    { kind: "user", userId: otherId },
+    {
+      owner,
+      q: "Sensitive review instructions",
+      limit: 10,
+    },
+  );
+
+  expect(page.items.map(({ id }) => id)).not.toContain(record.id);
+});
+
+it("fences a legacy Run's ambient sources to selected Space projects", async () => {
+  const host = await seedProjectRow(database.db);
+  const source = await seedProjectRow(database.db);
+  const sourceRecord = randomUUID();
+  const principal = { kind: "user", userId: readerId } as const;
+  const owner = { kind: "project", projectId: host.id } as const;
+
+  for (const projectId of [host.id, source.id]) {
+    await database.pool.query(
+      "UPDATE projects SET brain_enabled=true WHERE id=$1",
+      [projectId],
+    );
+    await database.pool.query(
+      "INSERT INTO project_members(id,project_id,user_id,role) VALUES($1,$2,$3,'member')",
+      [randomUUID(), projectId, readerId],
+    );
+  }
+  await database.pool.query(
+    `INSERT INTO brain_items(id,project_id,title,kind,content,content_hash,confidence)
+     VALUES($1,$2,'Other project procedure','lesson','Read the operational checklist',$1,0.3)`,
+    [sourceRecord, source.id],
+  );
+  const { runId } = await seedScratchRun(database.db, {
+    projectId: host.id,
+    createdByUserId: readerId,
+    visibility: "project",
+    status: "Done",
+    dialogStatus: "Done",
+  });
+
+  await database.pool.query(
+    "UPDATE scratch_runs SET ambient_sources=$2 WHERE run_id=$1",
+    [
+      runId,
+      JSON.stringify([{ tier: "owned", recordId: sourceRecord, revision: 1 }]),
+    ],
+  );
+
+  const read = (projects: readonly string[]) =>
+    database.db.transaction((tx) =>
+      authorizeWorkspaceRun(tx, principal, owner, runId, {
+        projects,
+        company: false,
+      }),
+    );
+
+  await expect(read([host.id])).rejects.toMatchObject({
+    details: { reason: "knowledge_reference_unavailable" },
+  });
+  await expect(read([host.id, source.id])).resolves.toMatchObject({
+    restrictions: expect.arrayContaining([
+      { kind: "project", projectId: source.id },
+    ]),
+  });
+
+  const { record: topic } = await createDirectKnowledgeRecord(
+    database.db,
+    principal,
+    {
+      owner,
+      kind: "lesson",
+      title: "Workspace result notes",
+      content: "Follow the retained operational checklist.",
+      sourceSelections: [{ kind: "run", id: runId }],
+      idempotencyKey: randomUUID(),
+    },
+  );
+
+  await database.pool.query(
+    "DELETE FROM project_members WHERE project_id=$1 AND user_id=$2",
+    [source.id, readerId],
+  );
+  const inaccessibleTopic = await getRecord(
+    new NextRequest(`http://localhost/api/knowledge/${topic.id}?revision=1`),
+    { params: Promise.resolve({ recordId: topic.id }) },
+  );
+
+  expect(inaccessibleTopic.status).toBe(404);
+  await expect(
+    readRunKnowledgeNavigation(database.db, readerId, runId, host.id),
+  ).rejects.toMatchObject({
+    details: { reason: "knowledge_reference_unavailable" },
+  });
 });

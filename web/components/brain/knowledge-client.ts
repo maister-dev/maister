@@ -38,6 +38,21 @@ export async function sendKnowledgeRequest<T>(
           body: JSON.stringify(body),
         };
   const response = await fetch(url, init);
+  const payload = await readKnowledgeResponse(response);
+  const parsed = schema.safeParse(payload);
+
+  if (!parsed.success)
+    throw new MaisterError(
+      "CRASH",
+      "The native knowledge response does not match its contract",
+    );
+
+  return parsed.data;
+}
+
+export async function readKnowledgeResponse(
+  response: Response,
+): Promise<unknown> {
   const payload: unknown = await response.json().catch(() => null);
 
   if (!response.ok) {
@@ -60,15 +75,8 @@ export async function sendKnowledgeRequest<T>(
         : undefined,
     );
   }
-  const parsed = schema.safeParse(payload);
 
-  if (!parsed.success)
-    throw new MaisterError(
-      "CRASH",
-      "The native knowledge response does not match its contract",
-    );
-
-  return parsed.data;
+  return payload;
 }
 
 export function knowledgeClientErrorKey(

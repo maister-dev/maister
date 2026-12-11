@@ -5,16 +5,28 @@ import type { LibrarianMemoryItemRow } from "@/lib/db/schema";
 
 import { createHash } from "node:crypto";
 
-import { and, eq, inArray, isNotNull, isNull, lt } from "drizzle-orm";
+import {
+  and,
+  eq,
+  getTableColumns,
+  inArray,
+  isNotNull,
+  isNull,
+  lt,
+  sql,
+} from "drizzle-orm";
 import pino from "pino";
 import { z } from "zod";
 
 import { knowledgeAccessCaptureSchema } from "@/lib/company/types";
 import { getDb } from "@/lib/db/client";
 import {
+  librarianCards,
   librarianContextSnapshots,
   librarianConversations,
   librarianMemoryItemRevisions,
+  librarianMemoryLinks,
+  librarianScratchLessonReceipts,
   librarianMemoryItems,
   librarianMemoryTombstones,
   librarianSegmentSummaries,
@@ -27,16 +39,56 @@ import {
 import { lockOwnerConversation } from "@/lib/librarian/conversation";
 import { MaisterError } from "@/lib/errors";
 import { getVisibleProjectIds } from "@/lib/queries/visible-projects";
+import { postgresTextSchema } from "@/lib/text-schema";
+import { normalizeKnowledgePath } from "@/lib/knowledge-markdown/codec";
+import {
+  knowledgePageAliasSchema,
+  knowledgePageTagSchema,
+} from "@/lib/knowledge-markdown/page-metadata-schema";
+import {
+  authoredPageFields,
+  samePageList,
+} from "@/lib/knowledge-markdown/page-fields";
+import { isUniqueViolation } from "@/lib/db/pg-error";
+import { bindPersonalMemoryLinks } from "@/lib/personal-memory/links";
+import {
+  personalMemoryDependenciesReadable,
+  personalMemoryHasGovernedSource,
+} from "@/lib/personal-memory/dependencies";
 
 const log = pino({
   name: "librarian.memory",
   level: process.env.LOG_LEVEL ?? "info",
 });
 
+const personalPageFields = {
+  title: postgresTextSchema.min(1).max(256).optional(),
+  path: postgresTextSchema.min(1).max(512).nullable().optional(),
+  tags: z.array(knowledgePageTagSchema).max(10).optional(),
+  aliases: z.array(knowledgePageAliasSchema).max(20).optional(),
+  frontmatter: postgresTextSchema.max(16000).optional(),
+};
+const memoryBody = postgresTextSchema.min(1).max(32000).regex(/\S/);
+
+type PersonalPageFields = z.infer<z.ZodObject<typeof personalPageFields>>;
+
+function handleMemoryPathConflict(error: unknown): never {
+  if (isUniqueViolation(error, "librarian_memory_items_user_path_uq"))
+    throw new MaisterError(
+      "CONFLICT",
+      "The personal page path is already in use",
+      {
+        details: { reason: "knowledge_path_conflict" },
+      },
+    );
+  throw error;
+}
+
 export const memoryDraftSchema = z
   .object({
     kind: z.enum(["preference", "goal", "commitment", "fact"]),
-    content: z.string().trim().min(1).max(2000),
+    content: memoryBody,
+    ...personalPageFields,
     scope: z.enum(["general", "project"]),
     projectSlug: z.string().min(1).optional(),
     validUntil: z.string().datetime().optional(),
@@ -55,7 +107,8 @@ export const memoryPatchSchema = z
   .object({
     expectedRevision: z.number().int().positive(),
     kind: z.enum(["preference", "goal", "commitment", "fact"]).optional(),
-    content: z.string().trim().min(1).max(2000).optional(),
+    content: memoryBody.optional(),
+    ...personalPageFields,
     validUntil: z.string().datetime().nullable().optional(),
   })
   .strict()
@@ -63,7 +116,10 @@ export const memoryPatchSchema = z
     (value) =>
       value.kind !== undefined ||
       value.content !== undefined ||
-      value.validUntil !== undefined,
+      value.validUntil !== undefined ||
+      Object.keys(personalPageFields).some(
+        (key) => value[key as keyof PersonalPageFields] !== undefined,
+      ),
     {
       message: "at least one memory field must change",
     },
@@ -84,6 +140,11 @@ export type MemoryItemView = {
   excludedReason: "expired" | "source_unavailable" | null;
   createdAt: string;
   updatedAt: string;
+  title?: string;
+  path?: string | null;
+  tags?: readonly string[];
+  aliases?: readonly string[];
+  frontmatter?: string;
 };
 
 export function memoryContentDigest(content: string): string {
@@ -204,10 +265,17 @@ export async function assertMemoryTurnFence(
   const capture = knowledgeAccessCaptureSchema
     .nullable()
     .safeParse(turn.knowledgeAccess);
+  const guarded = await tx.execute(sql`
+    SELECT FROM librarian_memory_read_receipts rr
+    LEFT JOIN librarian_memory_items i ON i.id=rr.item_id AND i.user_id=rr.user_id
+    WHERE rr.consumer_kind='librarian' AND rr.user_id=${ownerId} AND rr.turn_id=${turnId}
+      AND (i.id IS NULL OR ${personalMemoryHasGovernedSource(sql`i.source_refs`)}) LIMIT 1
+  `);
 
   // The conversation lock orders source capture and personal-memory writes.
   // Personal memory can retain project visibility only.
   if (
+    guarded.rows.length > 0 ||
     !capture.success ||
     (capture.data !== null &&
       (capture.data.state !== "complete" ||
@@ -239,11 +307,15 @@ async function insertMemory(
   },
 ): Promise<string> {
   const projectId = await projectForDraft(tx, ownerId, draft);
+  const page = authoredPageFields(draft);
+  const path = draft.path ? normalizeKnowledgePath(draft.path) : null;
   const [item] = await tx
     .insert(librarianMemoryItems)
     .values({
       userId: ownerId,
       kind: draft.kind,
+      path: path?.path ?? null,
+      pathKey: path?.key ?? null,
       content: draft.content,
       scope: draft.scope,
       projectId,
@@ -259,12 +331,26 @@ async function insertMemory(
       origin: input.origin,
       validUntil: draft.validUntil ? new Date(draft.validUntil) : null,
     })
-    .returning({ id: librarianMemoryItems.id });
+    .returning({ id: librarianMemoryItems.id })
+    .catch(handleMemoryPathConflict);
 
   await tx.insert(librarianMemoryItemRevisions).values({
     itemId: item.id,
     revision: 1,
     content: draft.content,
+    title: draft.title,
+    path: path?.path ?? null,
+    tags: page.tags,
+    aliases: page.aliases,
+    frontmatter: page.frontmatter,
+  });
+  await bindPersonalMemoryLinks(tx, {
+    ownerId,
+    itemId: item.id,
+    revision: 1,
+    path: path?.path ?? null,
+    snapshot: { content: draft.content, frontmatter: page.frontmatter ?? null },
+    projectIds: await visibleProjectIds(tx, ownerId),
   });
   log.info({ itemId: item.id, action: "remember" }, "librarian memory changed");
 
@@ -336,6 +422,7 @@ export async function rememberAcceptedSuggestion(
   ownerId: string,
   raw: MemoryDraft,
   expectedEpoch: number,
+  sourceProjectIds: string[] = [],
 ): Promise<string> {
   const draft = memoryDraftSchema.parse(raw);
   const { conversation } = await lockOwnerConversation(tx, ownerId);
@@ -356,16 +443,13 @@ export async function rememberAcceptedSuggestion(
   return insertMemory(tx, ownerId, draft, {
     origin: "accepted_suggestion",
     sourceMessageId: null,
-    sourceProjectIds: [],
+    sourceProjectIds,
   });
 }
 
-async function currentContent(
-  tx: Db,
-  item: LibrarianMemoryItemRow,
-): Promise<string> {
+async function currentMemoryRevision(tx: Db, item: LibrarianMemoryItemRow) {
   const [revision] = await tx
-    .select({ content: librarianMemoryItemRevisions.content })
+    .select()
     .from(librarianMemoryItemRevisions)
     .where(
       and(
@@ -377,7 +461,7 @@ async function currentContent(
   if (!revision)
     throw new Error(`memory revision ${item.id}:${item.revision} missing`);
 
-  return revision.content;
+  return revision;
 }
 
 export async function listPersonalMemory(
@@ -389,7 +473,13 @@ export async function listPersonalMemory(
   );
   const visible = new Set(await visibleProjectIds(db, ownerId));
   const items = await db
-    .select()
+    .select({
+      ...getTableColumns(librarianMemoryItems),
+      dependenciesReadable: personalMemoryDependenciesReadable(
+        librarianMemoryItems.sourceRefs,
+        librarianMemoryItems.userId,
+      ),
+    })
     .from(librarianMemoryItems)
     .where(
       and(
@@ -422,10 +512,10 @@ export async function listPersonalMemory(
             ),
           )
       : [];
-  const revisionContent = new Map(
+  const revisionsByKey = new Map(
     revisionRows.map((revision) => [
       `${revision.itemId}:${revision.revision}`,
-      revision.content,
+      revision,
     ]),
   );
   const now = new Date();
@@ -433,19 +523,26 @@ export async function listPersonalMemory(
   return {
     memoryEnabledNextSegment: conversation.memoryEnabledNextSegment,
     items: items.map((item) => {
-      const unavailableSource = item.sourceProjectIds.some(
-        (id) => !visible.has(id),
-      );
+      const unavailableSource =
+        !item.dependenciesReadable ||
+        item.sourceProjectIds.some((id) => !visible.has(id));
       const expired = item.validUntil !== null && item.validUntil <= now;
-      const content = revisionContent.get(`${item.id}:${item.revision}`);
+      const head = revisionsByKey.get(`${item.id}:${item.revision}`);
 
-      if (content === undefined)
+      if (!head)
         throw new Error(`memory revision ${item.id}:${item.revision} missing`);
 
       return {
         id: item.id,
         kind: item.kind,
-        content: unavailableSource ? "" : content,
+        content: unavailableSource ? "" : head.content,
+        ...(!unavailableSource && {
+          ...(head.title !== null && { title: head.title }),
+          path: head.path,
+          ...(head.tags !== null && { tags: head.tags }),
+          ...(head.aliases !== null && { aliases: head.aliases }),
+          ...(head.frontmatter !== null && { frontmatter: head.frontmatter }),
+        }),
         scope: item.scope,
         projectSlug:
           item.projectId && !unavailableSource
@@ -471,6 +568,7 @@ export async function editPersonalMemory(
   itemId: string,
   raw: MemoryPatch,
   db: Db = getDb() as unknown as Db,
+  publication?: Readonly<{ scratchRunId: string }>,
 ): Promise<void> {
   const patch = memoryPatchSchema.parse(raw);
 
@@ -484,6 +582,10 @@ export async function editPersonalMemory(
           eq(librarianMemoryItems.id, itemId),
           eq(librarianMemoryItems.userId, ownerId),
           isNull(librarianMemoryItems.forgottenAt),
+          personalMemoryDependenciesReadable(
+            librarianMemoryItems.sourceRefs,
+            librarianMemoryItems.userId,
+          ),
         ),
       )
       .for("update");
@@ -493,27 +595,93 @@ export async function editPersonalMemory(
       throw new MaisterError("CONFLICT", "memory revision changed", {
         details: { reason: "stale_revision" },
       });
-    const content = patch.content ?? (await currentContent(tx, item));
+    const visible = new Set(await visibleProjectIds(tx, ownerId));
+
+    if (
+      item.sourceProjectIds.some((projectId) => !visible.has(projectId)) ||
+      (item.projectId && !visible.has(item.projectId))
+    )
+      throw unavailable();
+    const previous = await currentMemoryRevision(tx, item);
+    const page = authoredPageFields(patch, previous);
+    const selectedPath =
+      patch.path == null ? patch.path : normalizeKnowledgePath(patch.path);
+    const path =
+      selectedPath === undefined ? previous.path : (selectedPath?.path ?? null);
     const revision = item.revision + 1;
 
-    await tx
-      .insert(librarianMemoryItemRevisions)
-      .values({ itemId, revision, content });
+    const next = {
+      itemId,
+      revision,
+      content: patch.content ?? previous.content,
+      title: patch.title ?? previous.title,
+      path,
+      tags: page.tags ?? previous.tags,
+      aliases: page.aliases ?? previous.aliases,
+      frontmatter: page.frontmatter ?? previous.frontmatter,
+    };
+
+    const validUntil =
+      patch.validUntil === undefined
+        ? item.validUntil
+        : patch.validUntil === null
+          ? null
+          : new Date(patch.validUntil);
+    const kind = patch.kind ?? item.kind;
+
+    if (
+      !publication &&
+      kind === item.kind &&
+      validUntil?.getTime() === item.validUntil?.getTime() &&
+      next.content === previous.content &&
+      next.title === previous.title &&
+      next.path === previous.path &&
+      samePageList(next.tags, previous.tags) &&
+      samePageList(next.aliases, previous.aliases) &&
+      (next.frontmatter ?? "") === (previous.frontmatter ?? "")
+    ) {
+      log.debug(
+        { itemId, revision: item.revision },
+        "[FIX] unchanged personal page kept its revision",
+      );
+
+      return;
+    }
+
+    await tx.insert(librarianMemoryItemRevisions).values(next);
     await tx
       .update(librarianMemoryItems)
       .set({
         revision,
-        kind: patch.kind ?? item.kind,
-        validUntil:
-          patch.validUntil === undefined
-            ? item.validUntil
-            : patch.validUntil === null
-              ? null
-              : new Date(patch.validUntil),
+        kind,
+        path,
+        pathKey:
+          selectedPath === undefined
+            ? item.pathKey
+            : (selectedPath?.key ?? null),
+        validUntil,
         updatedAt: new Date(),
       })
-      .where(eq(librarianMemoryItems.id, itemId));
-    log.info({ itemId, action: "edit" }, "librarian memory changed");
+      .where(eq(librarianMemoryItems.id, itemId))
+      .catch(handleMemoryPathConflict);
+    await bindPersonalMemoryLinks(tx, {
+      ownerId,
+      itemId,
+      revision,
+      path,
+      snapshot: next,
+      previous,
+      projectIds: [...visible],
+    });
+    log.info(
+      {
+        itemId,
+        revision,
+        action: "edit",
+        sourceRunId: publication?.scratchRunId,
+      },
+      "librarian memory changed",
+    );
   });
 }
 
@@ -555,6 +723,44 @@ export async function forgetPersonalMemory(
       .update(librarianMemoryItems)
       .set({ forgottenAt: new Date(), updatedAt: new Date() })
       .where(eq(librarianMemoryItems.id, itemId));
+    await tx.delete(librarianMemoryLinks).where(sql`
+      ${librarianMemoryLinks.itemId}=${itemId}
+      OR (${librarianMemoryLinks.targetKind}='personal' AND ${librarianMemoryLinks.targetId}=${itemId})
+    `);
+    await tx
+      .update(librarianScratchLessonReceipts)
+      .set({ suppressedAt: new Date(), candidate: null })
+      .where(
+        and(
+          eq(librarianScratchLessonReceipts.userId, ownerId),
+          eq(librarianScratchLessonReceipts.publishedItemId, itemId),
+        ),
+      );
+    const expiredCards = await tx
+      .update(librarianCards)
+      .set({ status: "expired", decidedAt: new Date() })
+      .where(
+        and(
+          eq(librarianCards.conversationId, conversation.id),
+          eq(librarianCards.targetMemoryItemId, itemId),
+          eq(librarianCards.status, "pending"),
+        ),
+      )
+      .returning({ id: librarianCards.id });
+
+    if (expiredCards.length)
+      await tx
+        .update(librarianScratchLessonReceipts)
+        .set({ cardId: null })
+        .where(
+          and(
+            eq(librarianScratchLessonReceipts.userId, ownerId),
+            inArray(
+              librarianScratchLessonReceipts.cardId,
+              expiredCards.map(({ id }) => id),
+            ),
+          ),
+        );
     await tx
       .update(librarianConversations)
       .set({

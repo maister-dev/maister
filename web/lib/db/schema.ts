@@ -692,6 +692,11 @@ export const projects = pgTable(
     // enabled into an unharvest-able state).
     brainEnabled: boolean("brain_enabled").notNull().default(false),
     ambientMemoryEnabled: boolean("ambient_memory_enabled"),
+    knowledgeLanguage: text("knowledge_language", { enum: ["en", "ru"] }),
+    lessonSuggestionGeneration: text("lesson_suggestion_generation"),
+    lessonSuggestionEnabledAt: timestamp("lesson_suggestion_enabled_at", {
+      withTimezone: true,
+    }),
     taskKey: text("task_key").notNull().unique(),
     nextTaskNumber: integer("next_task_number").notNull().default(1),
     createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
@@ -700,6 +705,14 @@ export const projects = pgTable(
     archivedAt: timestamp("archived_at", { withTimezone: true, mode: "date" }),
   },
   (t) => [
+    check(
+      "projects_knowledge_language_check",
+      sql`${t.knowledgeLanguage} IN ('en', 'ru')`,
+    ),
+    check(
+      "projects_lesson_suggestion_generation_check",
+      sql`(${t.lessonSuggestionGeneration} IS NULL) = (${t.lessonSuggestionEnabledAt} IS NULL)`,
+    ),
     check(
       "projects_execution_host_auto_placement_check",
       sql`NOT ${t.executionHostAutoPlacement} OR ${t.defaultExecutionHostId} IS NULL`,
@@ -791,13 +804,64 @@ export const platformAcpRunners = pgTable(
   }),
 );
 
+export const memoryAuthoringRevisions = pgTable(
+  "memory_authoring_revisions",
+  {
+    id: text("id").primaryKey(),
+    source: text("source", { enum: ["builtin", "override"] }).notNull(),
+    digest: text("digest").notNull(),
+    content: text("content").notNull(),
+    applicationVersion: text("application_version").notNull(),
+    builtinBaseId: text("builtin_base_id").references(
+      (): AnyPgColumn => memoryAuthoringRevisions.id,
+    ),
+    createdBy: text("created_by"),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => [
+    check(
+      "memory_authoring_revision_source_check",
+      sql`(${t.source} = 'builtin' AND ${t.builtinBaseId} IS NULL) OR (${t.source} = 'override' AND ${t.builtinBaseId} IS NOT NULL)`,
+    ),
+    check(
+      "memory_authoring_revision_payload_check",
+      sql`${t.digest} ~ '^[0-9a-f]{64}$' AND length(${t.content}) BETWEEN 1 AND 32000`,
+    ),
+  ],
+);
+
+export const memoryAuthoringDecisions = pgTable(
+  "memory_authoring_decisions",
+  {
+    installationRevision: integer("installation_revision").primaryKey(),
+    action: text("action", {
+      enum: ["activate_builtin", "publish", "restore"],
+    }).notNull(),
+    revisionId: text("revision_id")
+      .notNull()
+      .references(() => memoryAuthoringRevisions.id),
+    actorUserId: text("actor_user_id"),
+    decidedAt: timestamp("decided_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => [
+    check(
+      "memory_authoring_decision_action_check",
+      sql`${t.action} IN ('activate_builtin', 'publish', 'restore')`,
+    ),
+  ],
+);
+
 export const platformRuntimeSettings = pgTable(
   "platform_runtime_settings",
   {
     id: text("id").primaryKey().default("singleton"),
-    defaultRunnerId: text("default_runner_id")
-      .notNull()
-      .references(() => platformAcpRunners.id),
+    defaultRunnerId: text("default_runner_id").references(
+      () => platformAcpRunners.id,
+    ),
     webhooksEnabled: boolean("webhooks_enabled").notNull().default(true),
     autonomousCompletionEnabled: boolean("autonomous_completion_enabled")
       .notNull()
@@ -826,6 +890,18 @@ export const platformRuntimeSettings = pgTable(
     ambientMemoryEnabled: boolean("ambient_memory_enabled")
       .notNull()
       .default(true),
+    knowledgeLanguage: text("knowledge_language", { enum: ["en", "ru"] })
+      .notNull()
+      .default("en"),
+    authoringSettingsRevision: integer("authoring_settings_revision")
+      .notNull()
+      .default(1),
+    builtinMemoryAuthoringRevisionId: text(
+      "builtin_memory_authoring_revision_id",
+    ).references(() => memoryAuthoringRevisions.id),
+    overrideMemoryAuthoringRevisionId: text(
+      "override_memory_authoring_revision_id",
+    ).references(() => memoryAuthoringRevisions.id),
     workspaceIntegrityMaxSizeMiB: integer("workspace_integrity_max_size_mib"),
     workspaceIntegrityMaxDurationSeconds: integer(
       "workspace_integrity_max_duration_seconds",
@@ -836,6 +912,18 @@ export const platformRuntimeSettings = pgTable(
       .defaultNow(),
   },
   (t) => [
+    check(
+      "platform_knowledge_language_check",
+      sql`${t.knowledgeLanguage} IN ('en', 'ru')`,
+    ),
+    check(
+      "platform_authoring_settings_revision_check",
+      sql`${t.authoringSettingsRevision} > 0`,
+    ),
+    check(
+      "platform_memory_authoring_override_check",
+      sql`${t.overrideMemoryAuthoringRevisionId} IS NULL OR ${t.builtinMemoryAuthoringRevisionId} IS NOT NULL`,
+    ),
     check(
       "platform_workspace_integrity_size_range",
       sql`${t.workspaceIntegrityMaxSizeMiB} BETWEEN 1 AND 8192`,
@@ -2603,6 +2691,12 @@ export type TaskDelegationSpec =
 export const runs = pgTable(
   "runs",
   {
+    memoryAuthoringRevisionId: text("memory_authoring_revision_id").references(
+      () => memoryAuthoringRevisions.id,
+    ),
+    memoryAuthoringCommandId: text("memory_authoring_command_id"),
+    knowledgeLanguage: text("knowledge_language", { enum: ["en", "ru"] }),
+    lessonSuggestionGeneration: text("lesson_suggestion_generation"),
     id: text("id").primaryKey(),
     runKind: text("run_kind", { enum: RUN_KINDS }).notNull().default("flow"),
     companyId: text("company_id").references(() => companies.id, {
@@ -7474,10 +7568,23 @@ export const scratchRuns = pgTable(
       { onDelete: "cascade" },
     ),
     name: text("name"),
+    lessonSourcesFromLaunch: boolean("lesson_sources_from_launch")
+      .notNull()
+      .default(false),
     ambientSources:
       jsonb("ambient_sources").$type<
         readonly (ScratchAmbientSource | null)[]
       >(),
+    personalMemoryProtectedAt: timestamp("personal_memory_protected_at", {
+      withTimezone: true,
+    }),
+    personalLessonGeneration: text("personal_lesson_generation"),
+    personalLessonProcessedAt: timestamp("personal_lesson_processed_at", {
+      withTimezone: true,
+    }),
+    personalLessonRetryAt: timestamp("personal_lesson_retry_at", {
+      withTimezone: true,
+    }),
     initialPrompt: text("initial_prompt").notNull(),
     launchKey: text("launch_key"),
     launchDigest: text("launch_digest"),
@@ -7616,6 +7723,12 @@ export const scratchRuns = pgTable(
       "scratch_runs_visibility_check",
       sql`${t.visibility} IN ('private', 'project')`,
     ),
+    personalLessonDue: index("scratch_runs_personal_lesson_due_idx").on(
+      sql`coalesce(${t.personalLessonRetryAt},${t.updatedAt})`,
+      t.runId,
+    )
+      .where(sql`${t.visibility} = 'private' AND ${t.personalLessonGeneration} IS NOT NULL
+        AND ${t.personalLessonProcessedAt} IS NULL AND ${t.dialogStatus} IN ('Review','Done','Abandoned')`),
     linkedTaskVisibilityCheck: check(
       "scratch_runs_linked_task_visibility_check",
       sql`${t.linkedTaskId} IS NULL OR ${t.visibility} = 'project'`,
@@ -10867,7 +10980,14 @@ export const projectTokens = pgTable(
     // Machine INSERT-only opaque binding; retained independently of Run pruning.
     bound_run_id: text("bound_run_id"),
     origin_kind: text("origin_kind", {
-      enum: ["orchestrator_run", "agent_run", "product_scratch", "scratch_question"],
+      enum: [
+        "orchestrator_run",
+        "agent_run",
+        "product_scratch",
+        "scratch_question",
+        "scratch_knowledge",
+        "scratch_personal_memory",
+      ],
     }),
     revocation_reason: text("revocation_reason", {
       enum: ["rotation", "revoked"],
@@ -10926,15 +11046,21 @@ export const projectTokens = pgTable(
     originBindingCheck: check(
       "project_tokens_origin_binding_check",
       sql`((${t.origin_kind} IS NULL AND ${t.bound_run_id} IS NULL) OR (
-        ${t.bound_run_id} IS NOT NULL AND length(${t.bound_run_id}) > 0 AND ${t.project_id} IS NOT NULL
-        AND ((${t.origin_kind} = 'orchestrator_run' AND ${t.token_kind} = 'project' AND ${t.agent_id} IS NULL)
+        ${t.bound_run_id} IS NOT NULL AND length(${t.bound_run_id}) > 0
+        AND ((${t.project_id} IS NOT NULL AND ((${t.origin_kind} = 'orchestrator_run' AND ${t.token_kind} = 'project' AND ${t.agent_id} IS NULL)
           OR (${t.origin_kind} = 'agent_run' AND ${t.token_kind} = 'agent' AND ${t.agent_id} IS NOT NULL)
           OR (${t.origin_kind} = 'product_scratch' AND ${t.token_kind} = 'project' AND ${t.agent_id} IS NULL
             AND ${t.owner_user_id} IS NOT NULL AND ${t.expires_at} IS NOT NULL
             AND ${t.scopes} IN ('["product_artifact:publish"]'::jsonb, '["product_artifact:publish","run_attachment:publish"]'::jsonb))
           OR (${t.origin_kind} = 'scratch_question' AND ${t.token_kind} = 'project' AND ${t.agent_id} IS NULL
             AND ${t.owner_user_id} IS NOT NULL AND ${t.expires_at} IS NOT NULL
-            AND ${t.scopes} = '["hitl:scratch:request"]'::jsonb)))) IS TRUE`,
+            AND ${t.scopes} = '["hitl:scratch:request"]'::jsonb)
+          OR (${t.origin_kind} = 'scratch_knowledge' AND ${t.token_kind} = 'project' AND ${t.agent_id} IS NULL
+            AND ${t.owner_user_id} IS NOT NULL AND ${t.expires_at} IS NOT NULL
+            AND ${t.scopes} = '["scratch:knowledge:read"]'::jsonb)))
+          OR (${t.origin_kind} = 'scratch_personal_memory' AND ${t.project_id} IS NULL
+            AND ${t.token_kind} = 'user' AND ${t.agent_id} IS NULL AND ${t.owner_user_id} IS NOT NULL
+            AND ${t.expires_at} IS NOT NULL AND ${t.scopes} = '["scratch:personal-memory:read"]'::jsonb)))) IS TRUE`,
     ),
     revocationReasonCheck: check(
       "project_tokens_revocation_reason_check",
@@ -12103,6 +12229,13 @@ export const librarianConversations = pgTable(
     memoryEnabledNextSegment: boolean("memory_enabled_next_segment")
       .notNull()
       .default(true),
+    personalMemoryLanguage: text("personal_memory_language", {
+      enum: ["en", "ru"],
+    }),
+    personalLessonGeneration: text("personal_lesson_generation"),
+    personalLessonEnabledAt: timestamp("personal_lesson_enabled_at", {
+      withTimezone: true,
+    }),
     dailyTurnDate: date("daily_turn_date", { mode: "string" }),
     dailyTurnCount: integer("daily_turn_count").notNull().default(0),
     createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
@@ -12113,6 +12246,14 @@ export const librarianConversations = pgTable(
       .defaultNow(),
   },
   (t) => ({
+    personalMemoryLanguageCheck: check(
+      "librarian_personal_language_check",
+      sql`${t.personalMemoryLanguage} IN ('en', 'ru')`,
+    ),
+    personalLessonGenerationCheck: check(
+      "librarian_personal_lesson_generation_check",
+      sql`(${t.personalLessonGeneration} IS NULL) = (${t.personalLessonEnabledAt} IS NULL)`,
+    ),
     uniqUser: unique("librarian_conversations_user_uq").on(t.userId),
     uniqRun: unique("librarian_conversations_run_uq").on(t.runId),
     resetStateCheck: check(
@@ -12237,6 +12378,11 @@ export const librarianTurns = pgTable(
     failureReason: text("failure_reason"),
     // No FK: the snapshot references its turn.
     knowledgeAccess: jsonb("knowledge_access").$type<KnowledgeAccessCapture>(),
+    memoryAuthoringRevisionId: text("memory_authoring_revision_id").references(
+      () => memoryAuthoringRevisions.id,
+    ),
+    memoryAuthoringCommandId: text("memory_authoring_command_id"),
+    knowledgeLanguage: text("knowledge_language", { enum: ["en", "ru"] }),
     contextSnapshotId: text("context_snapshot_id"),
     runnerSnapshot: jsonb("runner_snapshot").$type<RunnerSnapshot>(),
     // No FK: the token references its turn.
@@ -12394,9 +12540,15 @@ export const librarianCards = pgTable(
     conversationId: text("conversation_id")
       .notNull()
       .references(() => librarianConversations.id, { onDelete: "cascade" }),
-    segmentId: text("segment_id")
-      .notNull()
-      .references(() => librarianSegments.id),
+    segmentId: text("segment_id").references(() => librarianSegments.id),
+    sourceScratchRunId: text("source_scratch_run_id").references(
+      () => scratchRuns.runId,
+      { onDelete: "cascade" },
+    ),
+    sourceEpisodeKey: text("source_episode_key"),
+    candidateVersion: integer("candidate_version"),
+    targetMemoryItemId: text("target_memory_item_id"),
+    targetMemoryRevision: integer("target_memory_revision"),
     messageId: text("message_id").references(() => librarianMessages.id, {
       onDelete: "set null",
     }),
@@ -12449,6 +12601,17 @@ export const librarianCards = pgTable(
       .defaultNow(),
   },
   (t) => ({
+    scratchSourceShape: check(
+      "librarian_cards_scratch_source_shape_check",
+      sql`(
+      (${t.sourceScratchRunId} IS NULL AND ${t.segmentId} IS NOT NULL AND ${t.sourceEpisodeKey} IS NULL AND ${t.candidateVersion} IS NULL
+        AND ${t.targetMemoryItemId} IS NULL AND ${t.targetMemoryRevision} IS NULL)
+      OR (${t.kind} = 'memory_suggestion' AND ${t.sourceScratchRunId} IS NOT NULL AND ${t.segmentId} IS NULL
+        AND ${t.sourceEpisodeKey} IS NOT NULL AND ${t.candidateVersion} IS NOT NULL AND ${t.candidateVersion} > 0
+        AND ((${t.targetMemoryItemId} IS NULL AND ${t.targetMemoryRevision} IS NULL)
+          OR (${t.targetMemoryItemId} IS NOT NULL AND ${t.targetMemoryRevision} IS NOT NULL AND ${t.targetMemoryRevision} > 0)))
+      ) IS TRUE`,
+    ),
     questionOwner: foreignKey({
       name: "librarian_cards_question_owner_fk",
       columns: [t.questionTurnId, t.conversationId, t.segmentId],
@@ -12691,9 +12854,15 @@ export const LIBRARIAN_MEMORY_ORIGINS = [
 ] as const;
 
 export type LibrarianMemorySourceRef = {
-  messageId: string;
   projectId: string | null;
-};
+} & (
+  | { messageId: string }
+  | { scratchRunId: string; evidenceKey: string; digest: string }
+  | { kind: "personal_revision"; itemId: string; revision: number }
+  | { kind: "unknown_scratch_lineage"; evidenceKey: string }
+  | { kind: "unknown_folder_sources"; turnId: string }
+  | { kind: "project_action"; action: "readRepoFiles" | "readBrain" }
+);
 
 export type LibrarianSummaryContent = {
   decisions: string[];
@@ -12727,6 +12896,8 @@ export const librarianMemoryItems = pgTable(
     origin: text("origin", { enum: LIBRARIAN_MEMORY_ORIGINS }).notNull(),
     validUntil: timestamp("valid_until", { withTimezone: true, mode: "date" }),
     revision: integer("revision").notNull().default(1),
+    path: text("path"),
+    pathKey: text("path_key"),
     forgottenAt: timestamp("forgotten_at", {
       withTimezone: true,
       mode: "date",
@@ -12739,6 +12910,13 @@ export const librarianMemoryItems = pgTable(
       .defaultNow(),
   },
   (t) => ({
+    userPathUnique: uniqueIndex("librarian_memory_items_user_path_uq")
+      .on(t.userId, t.pathKey)
+      .where(sql`${t.forgottenAt} IS NULL AND ${t.pathKey} IS NOT NULL`),
+    pathShape: check(
+      "librarian_memory_items_path_check",
+      sql`(${t.path} IS NULL AND ${t.pathKey} IS NULL) OR (${t.path} IS NOT NULL AND ${t.pathKey} IS NOT NULL AND octet_length(${t.path}) BETWEEN 1 AND 512 AND octet_length(${t.pathKey}) BETWEEN 1 AND 512)`,
+    ),
     userActiveIdx: index("librarian_memory_items_user_active_idx")
       .on(t.userId)
       .where(sql`${t.forgottenAt} IS NULL`),
@@ -12774,6 +12952,11 @@ export const librarianMemoryItemRevisions = pgTable(
       .references(() => librarianMemoryItems.id, { onDelete: "cascade" }),
     revision: integer("revision").notNull(),
     content: text("content").notNull(),
+    title: text("title"),
+    path: text("path"),
+    tags: jsonb("tags").$type<readonly string[]>(),
+    aliases: jsonb("aliases").$type<readonly string[]>(),
+    frontmatter: text("frontmatter"),
     createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
       .notNull()
       .defaultNow(),
@@ -12786,6 +12969,207 @@ export const librarianMemoryItemRevisions = pgTable(
     ),
   }),
 );
+export const librarianMemoryLinks = pgTable(
+  "librarian_memory_links",
+  {
+    itemId: text("item_id").notNull(),
+    revision: integer("revision").notNull(),
+    occurrence: integer("occurrence").notNull(),
+    kind: text("kind", { enum: ["mention", "relation"] }).notNull(),
+    targetKind: text("target_kind", {
+      enum: ["personal", "knowledge"],
+    }).notNull(),
+    targetId: text("target_id").notNull(),
+    targetRevision: integer("target_revision"),
+    startOffset: integer("start_offset"),
+    endOffset: integer("end_offset"),
+    property: text("property", { enum: ["depends_on", "related_to"] }),
+  },
+  (t) => ({
+    pk: primaryKey({ columns: [t.itemId, t.revision, t.occurrence] }),
+    item: foreignKey({
+      columns: [t.itemId, t.revision],
+      foreignColumns: [
+        librarianMemoryItemRevisions.itemId,
+        librarianMemoryItemRevisions.revision,
+      ],
+      name: "librarian_memory_links_revision_fk",
+    }).onDelete("cascade"),
+    incoming: index("librarian_memory_links_incoming_idx").on(
+      t.targetKind,
+      t.targetId,
+      t.targetRevision,
+    ),
+  }),
+);
+
+export const librarianMemoryReadReceipts = pgTable(
+  "librarian_memory_read_receipts",
+  {
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    consumerKind: text("consumer_kind", {
+      enum: ["librarian", "scratch"],
+    }).notNull(),
+    consumerId: text("consumer_id").notNull(),
+    turnId: text("turn_id").notNull(),
+    itemId: text("item_id").notNull(),
+    revision: integer("revision").notNull(),
+    forgetGeneration: integer("forget_generation").notNull(),
+    readAt: timestamp("read_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => ({
+    pk: primaryKey({
+      columns: [
+        t.userId,
+        t.consumerKind,
+        t.consumerId,
+        t.turnId,
+        t.itemId,
+        t.revision,
+        t.forgetGeneration,
+      ],
+    }),
+    // A deleted source must still be identifiable when a derived reply is read.
+    revisionCheck: check(
+      "librarian_memory_read_revision_check",
+      sql`${t.revision} >= 1`,
+    ),
+    consumerCheck: check(
+      "librarian_memory_read_consumer_check",
+      sql`${t.consumerKind} IN ('librarian','scratch') AND ${t.forgetGeneration} >= 0`,
+    ),
+  }),
+);
+
+export const librarianScratchLessonReceipts = pgTable(
+  "librarian_scratch_lesson_receipts",
+  {
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    episodeKey: text("episode_key").notNull(),
+    candidateSlot: integer("candidate_slot").notNull(),
+    sourceRunId: text("source_run_id").references(() => scratchRuns.runId, {
+      onDelete: "set null",
+    }),
+    cardId: text("card_id").references(() => librarianCards.id, {
+      onDelete: "set null",
+    }),
+    publishedItemId: text("published_item_id").references(
+      () => librarianMemoryItems.id,
+      { onDelete: "set null" },
+    ),
+    candidate: jsonb("candidate").$type<Readonly<Record<string, unknown>>>(),
+    leaseToken: text("lease_token"),
+    leaseUntil: timestamp("lease_until", { withTimezone: true }),
+    generatedAt: timestamp("generated_at", { withTimezone: true }),
+    suppressedAt: timestamp("suppressed_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => ({
+    pk: primaryKey({ columns: [t.userId, t.episodeKey, t.candidateSlot] }),
+    byPublishedItem: index("librarian_scratch_lessons_item_idx").on(
+      t.publishedItemId,
+    ),
+    identityCheck: check(
+      "librarian_scratch_lesson_receipt_identity_check",
+      sql`${t.episodeKey} ~ '^[0-9a-f]{64}$' AND ${t.candidateSlot} >= 0`,
+    ),
+  }),
+);
+
+export const librarianScratchLessonDeliveries = pgTable(
+  "librarian_scratch_lesson_deliveries",
+  {
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    sourceRunId: text("source_run_id")
+      .notNull()
+      .references(() => scratchRuns.runId, { onDelete: "cascade" }),
+    deliveryKey: text("delivery_key").notNull(),
+    requestDigest: text("request_digest").notNull(),
+  },
+  (t) => ({
+    pk: primaryKey({ columns: [t.userId, t.sourceRunId, t.deliveryKey] }),
+    byRun: index("librarian_scratch_lesson_deliveries_run_idx").on(
+      t.sourceRunId,
+    ),
+    digestShape: check(
+      "librarian_scratch_lesson_delivery_digest_check",
+      sql`${t.requestDigest} ~ '^[0-9a-f]{64}$'`,
+    ),
+  }),
+);
+
+export const knowledgeNavigationReceipts = pgTable(
+  "knowledge_navigation_receipts",
+  {
+    ordinal: bigint("ordinal", { mode: "number" })
+      .primaryKey()
+      .generatedAlwaysAsIdentity(),
+    runId: text("run_id").references(() => runs.id, { onDelete: "cascade" }),
+    librarianTurnId: text("librarian_turn_id").references(
+      () => librarianTurns.id,
+      { onDelete: "cascade" },
+    ),
+    nodeAttemptId: text("node_attempt_id").references(() => nodeAttempts.id, {
+      onDelete: "cascade",
+    }),
+    scratchTurnKey: text("scratch_turn_key"),
+    operation: text("operation", {
+      enum: ["search", "get", "folders", "connections", "result", "witness"],
+    }).notNull(),
+    selection: jsonb("selection")
+      .$type<Readonly<Record<string, unknown>>>()
+      .notNull(),
+    references: jsonb("references")
+      .$type<readonly Readonly<Record<string, unknown>>[]>()
+      .notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => ({
+    runOrder: index("knowledge_navigation_receipts_run_idx").on(
+      t.runId,
+      t.ordinal.desc(),
+    ),
+    librarianOrder: index("knowledge_navigation_receipts_librarian_idx").on(
+      t.librarianTurnId,
+      t.ordinal.desc(),
+    ),
+    consumerShape: check(
+      "knowledge_navigation_receipt_consumer_check",
+      sql`(${t.runId} IS NOT NULL) <> (${t.librarianTurnId} IS NOT NULL)`,
+    ),
+  }),
+);
+
+export const scratchLessonSourceAudiences = pgTable(
+  "scratch_lesson_source_audiences",
+  {
+    runId: text("run_id")
+      .notNull()
+      .references(() => scratchRuns.runId, { onDelete: "cascade" }),
+    sourceKind: text("source_kind", { enum: ["message", "result"] }).notNull(),
+    sourceId: text("source_id").notNull(),
+    digest: text("digest").notNull(),
+    visibility: text("visibility", { enum: ["private", "project"] }).notNull(),
+  },
+  (t) => ({
+    pk: primaryKey({ columns: [t.runId, t.sourceKind, t.sourceId] }),
+    shape: check(
+      "scratch_lesson_source_audience_shape",
+      sql`${t.sourceKind} IN ('message','result') AND ${t.visibility} IN ('private','project') AND ${t.digest} ~ '^[0-9a-f]{64}$'`,
+    ),
+  }),
+);
+
 export type LibrarianMemoryItemRevisionRow =
   typeof librarianMemoryItemRevisions.$inferSelect;
 

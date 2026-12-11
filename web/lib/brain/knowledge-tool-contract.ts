@@ -16,6 +16,8 @@ import {
 import { knowledgeRevisionSchema } from "./knowledge-types";
 
 import { postgresTextSchema } from "@/lib/text-schema";
+import { ownerSchema } from "@/lib/company/types";
+import { MAX_PATH_BYTES } from "@/lib/knowledge-markdown/paths";
 import {
   assignmentContextReadSchema,
   assignmentContextUpdateSchema,
@@ -62,12 +64,50 @@ export const knowledgeToolInputSchemas = {
   }),
   knowledge_search: knowledgeSearchSchema,
   knowledge_get: record,
+  knowledge_folders: knowledgePageInputSchema
+    .extend({
+      owner: ownerSchema.optional(),
+      path: postgresTextSchema.min(0).max(MAX_PATH_BYTES).optional(),
+    })
+    .strict(),
+  knowledge_connections: record
+    .extend({
+      ...knowledgePageInputSchema.shape,
+      direction: z.enum(["in", "out"]),
+    })
+    .strict(),
+  knowledge_result_get: z.strictObject({
+    runId: postgresTextSchema.min(1).max(128),
+    revision: knowledgeRevisionSchema,
+    recordId: record.shape.recordId,
+    recordRevision: knowledgeRevisionSchema,
+  }),
+  personal_memory_search: knowledgePageInputSchema
+    .extend({
+      q: knowledgeSearchSchema.shape.q,
+      tags: knowledgeSearchSchema.shape.tags,
+    })
+    .strict(),
+  personal_memory_get: z.strictObject({
+    itemId: postgresTextSchema.min(1).max(128),
+    revision: knowledgeRevisionSchema.optional(),
+  }),
   knowledge_evidence: record.extend(knowledgePageInputSchema.shape).strict(),
   knowledge_conflicts: record.extend(knowledgePageInputSchema.shape).strict(),
   knowledge_capture_source: knowledgeSourceCaptureSchema,
-  knowledge_witness_get: z
-    .object({ witnessId: postgresTextSchema.min(1).max(128) })
-    .strict(),
+  knowledge_witness_get: z.strictObject({
+    witnessId: postgresTextSchema.min(1).max(128),
+    recordId: record.shape.recordId
+      .optional()
+      .describe(
+        "Referring page ID. Supply both carrier fields together. Space Librarian reads require them.",
+      ),
+    recordRevision: knowledgeRevisionSchema
+      .optional()
+      .describe(
+        "Exact revision of the referring page. Supply both carrier fields together. Space Librarian reads require them.",
+      ),
+  }),
   knowledge_propose: knowledgeProposalInputSchema,
   knowledge_proposal_get: z
     .object({ proposalId: postgresTextSchema.min(1).max(128) })

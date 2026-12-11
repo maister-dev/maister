@@ -21,7 +21,10 @@ import {
   getBrainEmbeddingClient,
   type OpenAiCompatibleClient,
 } from "@/lib/brain/openai-compatible";
-import { createBrainProposal } from "@/lib/brain/proposals";
+import {
+  createBrainProposal,
+  lockProjectBrainEvidenceItems,
+} from "@/lib/brain/proposals";
 import {
   captureRecallResult,
   recall,
@@ -149,14 +152,13 @@ export async function proposeInstallationBrain(
         "CONFIG",
         "An installation Brain proposal can reference at most 64 evidence items",
       );
-    const evidence = await tx.execute(sql`
-      SELECT id FROM brain_items WHERE project_id=${projectId} AND id=ANY(ARRAY(
-        SELECT jsonb_array_elements_text(${JSON.stringify(draft.evidenceItemIds)}::jsonb)))
-        AND status='active' AND visibility='owner_grants' AND coalesce(source_restrictions,'[]'::jsonb)='[]'::jsonb
-        AND (expires_at IS NULL OR expires_at>transaction_timestamp()) FOR SHARE
-    `);
+    const evidence = await lockProjectBrainEvidenceItems(
+      tx,
+      projectId,
+      draft.evidenceItemIds,
+    );
 
-    if (evidence.rows.length !== new Set(draft.evidenceItemIds).size)
+    if (evidence.length !== new Set(draft.evidenceItemIds).size)
       throw new MaisterError(
         "PRECONDITION",
         "Proposal evidence is unavailable",

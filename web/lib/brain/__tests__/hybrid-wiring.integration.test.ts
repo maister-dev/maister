@@ -47,6 +47,7 @@ import {
 import { BRAIN_POLICY } from "@/lib/brain/policy";
 import { recall, writeBrainSnapshot } from "@/lib/brain/recall";
 import { RANKER_VERSION } from "@/lib/brain/recall-ranker";
+import { runBrainReindexSweep } from "@/lib/brain/reindex";
 import { updateBrainSettings } from "@/lib/brain/settings";
 import {
   loadBrainHealthStatus,
@@ -290,7 +291,7 @@ describe("Task 8 — hybrid retrieval wiring & Cursor v2", () => {
     expect(outageHits.map((h) => h.id)).toContain(ruId);
   });
 
-  it("searchKnowledge() runs hybrid RRF with pre-LIMIT authZ, excludes expired, coalesces freshness overrides, returns snippets, and enforces Cursor v2", async () => {
+  it("IT-KW-09 searchKnowledge() runs hybrid RRF with pre-LIMIT authZ, excludes expired, coalesces freshness overrides, returns snippets, and enforces Cursor v2", async () => {
     vi.stubEnv("AUTH_SECRET", "hybrid-wiring-cursor-v2-secret");
     await configureServer();
 
@@ -402,6 +403,11 @@ describe("Task 8 — hybrid retrieval wiring & Cursor v2", () => {
 
     expect(p1.retrievalMode).toBe("hybrid");
     expect(p1.items).toHaveLength(2);
+    expect(p1.items[0]).toMatchObject({
+      position: 1,
+      revision: 1,
+      matchedBy: expect.arrayContaining(["vector"]),
+    });
     expect(p1.items[0]?.snippet?.some((s) => s.match)).toBe(true);
     expect(p1.nextCursor).not.toBeNull();
 
@@ -447,7 +453,7 @@ describe("Task 8 — hybrid retrieval wiring & Cursor v2", () => {
       retrievalMode: "hybrid",
     });
     expect(clamped).toMatchObject({
-      items: p2.items,
+      items: p2.items.map((item) => ({ ...item, position: item.position + 2 })),
       total: 3,
       page: 2,
       pageCount: 2,
@@ -478,6 +484,73 @@ describe("Task 8 — hybrid retrieval wiring & Cursor v2", () => {
     expect(lexPage.items.map((i) => i.id)).toEqual(
       expect.arrayContaining([auth1, auth2, auth3]),
     );
+  });
+
+  it("IT-KW-09 returns the exact later embedding passage for a Russian vector-only query in both search surfaces", async () => {
+    await configureServer();
+    const projectId = await seedBrainProject(ctx.db);
+    const deniedProjectId = await seedBrainProject(ctx.db);
+    const userId = await seedActiveUser(ctx.db, { role: "member" });
+    const principal = { kind: "user" as const, userId };
+
+    await ctx.db.execute(sql`
+      INSERT INTO project_members (id, project_id, user_id, role)
+      VALUES (${randomUUID()}, ${projectId}, ${userId}, 'member')
+    `);
+
+    const opening = "Window inventory. ".repeat(429).trimEnd();
+    const passage = [
+      "The incident operator confirms the release was staged. "
+        .repeat(9)
+        .trimEnd(),
+      "Restart the worker only after its queue has drained.",
+    ].join("\n\n");
+    const id = await insertProjectItem({
+      projectId,
+      title: "Operations handbook",
+      content: `${opening}\n\n${passage}`,
+    });
+
+    await insertProjectItem({
+      projectId,
+      title: "Restricted operations handbook",
+      content: `${opening}\n\n${passage} This material belongs to a different project.`,
+      restrictions: [{ kind: "project", projectId: deniedProjectId }],
+    });
+    await runBrainReindexSweep({ db: ctx.db });
+
+    const filters = {
+      owner: { kind: "project" as const, projectId },
+      q: "Когда можно выполнить рестарт?",
+      limit: 10,
+    };
+
+    const cursorPage = await searchKnowledge(ctx.db, principal, filters);
+    const numberedPage = await searchKnowledgeNumberedPage(
+      ctx.db,
+      principal,
+      filters,
+      1,
+    );
+
+    expect(cursorPage.items).toHaveLength(1);
+    expect(cursorPage.items[0]).toMatchObject({
+      id,
+      revision: 1,
+      matchedBy: ["vector"],
+      semanticPassage: { ordinal: 1, text: passage },
+    });
+    expect(numberedPage.items).toEqual(cursorPage.items);
+
+    await ctx.db.execute(sql`
+      UPDATE brain_embeddings SET source_hash=${sha256("different passage")}
+      WHERE item_id=${id} AND split_ordinal=1
+    `);
+
+    const unverifiable = await searchKnowledge(ctx.db, principal, filters);
+
+    expect(unverifiable.items[0]).toMatchObject({ id, matchedBy: ["vector"] });
+    expect(unverifiable.items[0]).not.toHaveProperty("semanticPassage");
   });
 
   it("loadProjectBrainPanelData returns recent items when query is empty, snippets when searching, and loadBrainHealthStatus reports health", async () => {

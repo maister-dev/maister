@@ -384,7 +384,9 @@ function inferKnowledgeTab(pathname: string | null): string {
     return "reviews";
   }
   if (pathname.startsWith("/knowledge/memory")) {
-    return "memory";
+    return pathname.startsWith("/knowledge/memory/personal")
+      ? "personal"
+      : "memory";
   }
   if (pathname === "/knowledge") {
     return "browse";
@@ -396,7 +398,7 @@ function inferKnowledgeTab(pathname: string | null): string {
 export function KnowledgeNavTabs({
   activeTab,
 }: {
-  activeTab?: "browse" | "reviews" | "memory";
+  activeTab?: "browse" | "reviews" | "memory" | "personal";
 }): ReactElement {
   const t = useTranslations("knowledge");
   const pathname = usePathname();
@@ -421,6 +423,11 @@ export function KnowledgeNavTabs({
           key: "memory",
           href: "/knowledge/memory",
           label: t("agentMemory"),
+        },
+        {
+          key: "personal",
+          href: "/knowledge/memory/personal",
+          label: t("workspace.myMemory"),
         },
       ]}
       mode="nav"

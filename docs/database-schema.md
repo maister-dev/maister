@@ -6351,3 +6351,23 @@ Main migration `0441_ambient_memory_defaults` (following `0440_scratch_run_visib
 | Main `0442_scratch_ambient_sources` | `run_messages.sender_user_id`, `scratch_runs.ambient_sources` | Queued Scratch messages retain their sender. The user FK uses `ON DELETE SET NULL`. Source witnesses gate shared Scratch reads alongside the conversation visibility check. |
 | Brain `0016_snapshot_history_and_edit_reason` | `brain_snapshots.legacy_duplicate`, `brain_record_changes.edit_reason` | The first historical run snapshot in creation-time and ID order owns its deduplication key. Subsequent historical duplicates retain their original evidence. New snapshots use the partial unique index. Direct edits retain a bounded rationale. |
 | Brain `0017_snapshot_dispatches` | `brain_snapshot_dispatches(prompt_dispatch_key, snapshot_id)` | A primary key identifies one exact dispatch. The indexed snapshot FK cascades on deletion. Historical rows keep their existing provenance. |
+
+## Shared Knowledge workspace (Implemented)
+
+This workspace uses the main and Brain migration ledgers in the same PostgreSQL database. Main migrations `0490`–`0499` preserve personal memory, authoring decisions, Run navigation and source audiences. Brain migrations `0018`–`0019` preserve shared page and link revisions, lesson and snapshot receipts, and vectors.
+
+| Main migration | Changed storage |
+| --- | --- |
+| `0490_shared_knowledge_workspace` | Personal page metadata, links and lesson receipts. `librarian_conversations` retains personal language and opt-in generation and time. `librarian_turns` retains authoring revision, prompt command and knowledge language. `librarian_cards` retains source Scratch Run, episode, candidate version and the target item and revision. |
+| `0491_authoring_before_runner_setup` | Allows the runtime singleton to store authoring settings before a default runner is configured. |
+| `0492_scratch_knowledge_credentials`, `0496_scratch_knowledge_origin_guard`, `0497_studio_scratch_personal_memory` | Retain owner-only personal read receipts and validate the credential origins for project-bound Scratch and private Studio Scratch. |
+| `0493_lesson_intake`, `0494_scratch_lesson_evidence` | Capture the prospective task lesson generation, evidence audience, and private Scratch candidate lease and completion state. |
+| `0495_knowledge_navigation_receipts` | Orders exact retrieval references per Run or Librarian turn. |
+| `0498_knowledge_persistence_guards` | Validates Scratch card target pairs, schedules private lesson retries, binds submission keys to request digests, and avoids rewriting Runs with suggestions disabled. |
+| `0499_retained_personal_read_sources` | Keeps exact personal read identities after deletion of their source, retains Scratch lesson dependencies, and distinguishes new Scratch Runs with source tracking from launch. |
+
+- [Brain](db/brain-domain.md#shared-knowledge-workspace-implemented) owns link occurrences, candidate extraction leases and snapshot receipts.
+- [Company Brain](db/company-brain-domain.md#shared-knowledge-workspace-implemented) owns proposal and published revision identity.
+- [Librarian](db/librarian-domain.md#shared-knowledge-workspace-implemented) owns personal links, embedding jobs, read receipts and private Scratch lesson receipts.
+- [Projects](db/projects-domain.md#shared-knowledge-workspace-implemented) owns installation authoring revisions and decisions and the project's prospective task generation.
+- [Runs](db/runs-domain.md#shared-knowledge-workspace-implemented) owns navigation order and the immutable source audience witness for Scratch lessons.

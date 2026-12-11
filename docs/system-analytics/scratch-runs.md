@@ -504,13 +504,12 @@ permission. A predecessor's notification cannot change its successor's
 permission or deliver a stored answer to the old session.
 
 The shared scratch authority lock takes `runs FOR NO KEY UPDATE`, then
-`scratch_runs FOR UPDATE`. It serializes status/permission writers while
-allowing the canonical transcript's foreign-key `KEY SHARE` on `runs`;
-permission notices and canonical messages can then share the transcript
-allocator without a run-row/allocator deadlock. These operations never change
-the run's primary key. The real-Postgres permission-terminal suite proves
-concurrent canonical message projection and permission persistence both commit,
-without cancelling the host permission.
+`scratch_runs FOR UPDATE`. Canonical Scratch transcript writers take
+`runs FOR KEY SHARE` and `scratch_runs FOR NO KEY UPDATE` before the transcript
+allocator. This keeps the lesson audience stable while its trigger captures
+each message and gives permission, recovery and projection writers the same
+lock order. The PostgreSQL permission-terminal suite verifies that both
+writers commit, preserving the message sequence and the open permission.
 
 ### Scratch terminal consumer incarnation fence (Implemented — R9 S3)
 
@@ -906,6 +905,8 @@ Private launches use an opaque managed branch. Custom names require Project team
 
 A Git tag can retain a release commit after its branch is removed. The application can resolve such a source when every managed Scratch and archive ref is authorized for the current audience. Legacy shared clones with hidden or unclassified managed refs require a visible containing branch for those commits.
 
+After a Scratch retains personal memory, branch export, branch handoff, PR creation and PR finalization return `409 CONFLICT` with `scratch_personal_memory_protected`. Git action availability follows the same rule. The operator can start a fresh project-visible Scratch to share new work.
+
 Ordinary browser content refusals use `404 PRECONDITION` with `details.reason: run_unavailable`. External Run routes use generic `404 NOT_FOUND` with `message: resource not found`. Structured Ask option reads apply the same visibility policy and retain their unavailable-question or unavailable-resource body. Run-issued Product publication remains scoped to the current owner, assignment and producing turn.
 
 Point checks gate the initial read. Scratch detail checks again after assembling the response and uses the current visibility and linkage metadata. Diff, file lists, transcript pages, and external reads check again before returning content after I/O. Rename, message admission, recovery placement, permission acceptance, and interrupt command admission authorize under the Run and Scratch locks. Recovery admission retains the placement and prompt in one transaction. A permission denied at the lock leaves its answer and assignment untouched. An admitted recovery, answer, or cancel command proceeds through its existing durable delivery owner. A Product follow-up retains the pinned source’s current visibility in addition to its own. Transcript, artifact and runtime-object streams recheck visibility before returning the next chunk after a hide.
@@ -917,6 +918,18 @@ Point checks gate the initial read. Scratch detail checks again after assembling
 - **Project automation:** The domain outbox records whether a fact was emitted by a private Scratch Run. Project agent schedules, reviewed event appointments, and Brain consumers check both that retained restriction and current visibility before admitting a new effect. A later share leaves prior private facts restricted. Attention and system consumers still receive their authorized facts.
 - **Admin operational telemetry & stop:** Global admins see anonymized slot telemetry on `/admin/execution-host` (`loadRunTimings` + `run_cost_rollups`, `type: "private_scratch"`, `title: null`, `href: null`, `canOpen: false`, `canOperationalStop: true`) and anonymized aggregate counts/costs on `/observatory` (with `/runs` drill-down still omitting non-author private scratches), and can stop stuck slots via `POST /api/admin/execution-host/slots/{runId}/stop` (`stopOperationalSlotAsAdmin`, calling `promoteNextPending`, returning strictly `{ ok, runId, runStatus, supervisorStopped }`) while still getting `404` on all content routes. See [execution-hosts.md](execution-hosts.md).
 - **System sweeps:** `reconcile`, `keepalive-sweeper`, `workspace-gc`, `continuation-worker`, and `MAISTER_MAX_CONCURRENT_RUNS` continue operating system-wide over `private` scratches identically to `project` scratches.
+
+### Shared Knowledge workspace (Implemented)
+
+Both audiences use currently granted project read tools. Private Scratch can use personal recall when enabled. Personal disclosure or selection of private learning evidence fences the Run to the owner. Project sharing then requires a clean successor with independent session and workspace.
+
+[Workspace contract](shared-knowledge-workspace.md).
+
+Projectless Flow Studio Scratch uses the owner-only `scratch-personal-memory` tool profile when memory use is enabled. It admits personal search and exact read during an accepted turn and checks the current owner, assignment and preference before returning content. The first eligible prompt pins the effective guide and personal knowledge language.
+
+New project and Studio Scratch Runs record that lesson sources are tracked from launch. Assistant messages and results can support a lesson even when the agent never used a Knowledge tool. Extraction checks the recorded audience and source restrictions. A lesson from a checkpoint branch also depends on its source Runs. Project lessons require every ancestor to remain project-visible, and personal lessons require every ancestor to remain readable by the owner. For older Runs whose source history cannot be established, an independently attributed owner message can still be selected.
+
+An accepted private lesson retains the exact personal revisions and project grants used by its source. Reading, searching, or reusing a derived page, and replaying a dependent answer, require the owner to retain access to those sources. Forget, expiry, source deletion, and lost grants also apply through a chain of accepted lessons.
 
 ## Expectations
 

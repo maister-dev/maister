@@ -35,6 +35,7 @@ export function LibrarianMemoryDialog(input: {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
   const [pendingForgetId, setPendingForgetId] = useState<string | null>(null);
+  const [forgetError, setForgetError] = useState(false);
 
   const refresh = useCallback(
     (): Promise<void> =>
@@ -68,11 +69,11 @@ export function LibrarianMemoryDialog(input: {
               ? {
                   expectedRevision: editing.revision,
                   kind,
-                  content: content.trim(),
+                  content,
                 }
               : {
                   kind,
-                  content: content.trim(),
+                  content,
                   scope,
                   ...(scope === "project"
                     ? { projectSlug: projectSlug.trim() }
@@ -96,7 +97,7 @@ export function LibrarianMemoryDialog(input: {
   async function forget(itemId: string): Promise<void> {
     if (busy) return;
     setBusy(true);
-    setError(false);
+    setForgetError(false);
     try {
       const response = await fetch(
         `/api/librarian/memory/${encodeURIComponent(itemId)}`,
@@ -107,9 +108,9 @@ export function LibrarianMemoryDialog(input: {
 
       if (!response.ok) throw new Error("memory forget refused");
       setPendingForgetId(null);
-      await refresh();
+      await refresh().catch(() => setError(true));
     } catch {
-      setError(true);
+      setForgetError(true);
     } finally {
       setBusy(false);
     }
@@ -183,7 +184,10 @@ export function LibrarianMemoryDialog(input: {
                 size="sm"
                 type="button"
                 variant="secondary"
-                onClick={() => setPendingForgetId(item.id)}
+                onClick={() => {
+                  setForgetError(false);
+                  setPendingForgetId(item.id);
+                }}
               >
                 {t("memoryForget")}
               </Button>
@@ -204,7 +208,7 @@ export function LibrarianMemoryDialog(input: {
         <TextareaField
           aria-label={t("memoryContent")}
           font="sans"
-          maxLength={2000}
+          maxLength={32000}
           value={content}
           onChange={setContent}
         />
@@ -283,6 +287,11 @@ export function LibrarianMemoryDialog(input: {
           titleId="librarian-memory-forget-title"
           onClose={() => setPendingForgetId(null)}
         >
+          {forgetError && (
+            <p className="text-sm text-danger" role="alert">
+              {t("memoryError")}
+            </p>
+          )}
           <div className="flex justify-end gap-2">
             <Button
               disabled={busy}

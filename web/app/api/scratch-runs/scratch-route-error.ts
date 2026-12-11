@@ -1,9 +1,9 @@
 import "server-only";
 
 import type pino from "pino";
+import type { NextResponse } from "next/server";
 
-import { NextResponse } from "next/server";
-
+import { privateJson } from "@/lib/api/private-json";
 import { isMaisterError, type MaisterError } from "@/lib/errors";
 import { isRunUnavailableError } from "@/lib/scratch-runs/visibility";
 import { SCRATCH_SHARE_CONFIRMATION_REQUIRED } from "@/lib/scratch-runs/visibility-contract";
@@ -15,6 +15,13 @@ const FORWARDED_DETAILS: Readonly<Record<string, readonly string[]>> = {
   scratch_visibility_author_only: [],
   scratch_linked_to_task: [],
   scratch_already_linked: [],
+  scratch_personal_memory_protected: [],
+  stale_lesson_preview: [],
+  lesson_source_ineligible: [],
+  forgotten_memory: [],
+  idempotency_payload_mismatch: [],
+  knowledge_reference_unavailable: [],
+  not_found: [],
   [SCRATCH_SHARE_CONFIRMATION_REQUIRED]: [],
   linked_task_requires_project_visibility: [],
   private_scratch_managed_branch: [],
@@ -31,16 +38,24 @@ const FORWARDED_DETAILS: Readonly<Record<string, readonly string[]>> = {
   busy: [],
   payload_too_large: [],
   json_body_too_large: [],
+  knowledge_body_too_large: [],
   scratch_not_recoverable: ["status", "next"],
   scratch_checkpoint_unavailable: [],
   scratch_branch_attachment_unavailable: [],
 };
 
 function httpStatusForError(err: MaisterError): number {
-  if (isRunUnavailableError(err)) return 404;
+  if (
+    isRunUnavailableError(err) ||
+    (err.code === "PRECONDITION" &&
+      (err.details?.reason === "knowledge_reference_unavailable" ||
+        err.details?.reason === "not_found"))
+  )
+    return 404;
   if (
     err.details?.reason === "payload_too_large" ||
-    err.details?.reason === "json_body_too_large"
+    err.details?.reason === "json_body_too_large" ||
+    err.details?.reason === "knowledge_body_too_large"
   ) {
     return 413;
   }
@@ -85,7 +100,7 @@ export function scratchRouteErrorResponse(
           status,
           ...(reason ? { reason } : {}),
         },
-        "scratch route refused",
+        "[FIX] scratch route refused",
       );
     } else if (status >= 500) {
       ctx.log.error(
@@ -100,7 +115,7 @@ export function scratchRouteErrorResponse(
       );
     }
 
-    return NextResponse.json(
+    return privateJson(
       {
         code: err.code,
         message: err.message,
@@ -117,7 +132,7 @@ export function scratchRouteErrorResponse(
             }
           : {}),
       },
-      { status },
+      status,
     );
   }
 
@@ -132,8 +147,5 @@ export function scratchRouteErrorResponse(
     "scratch route unhandled error",
   );
 
-  return NextResponse.json(
-    { code: "CRASH", message: "internal error" },
-    { status: 500 },
-  );
+  return privateJson({ code: "CRASH", message: "internal error" }, 500);
 }

@@ -111,6 +111,12 @@ flowchart LR
 
 When `acceptAndConfirm: true` is submitted on `CBProposalDecision`, the single review transaction verifies live `knowledge:review` and `knowledge:confirm` plus at least one available `supports` witness in server state (`brain_proposals` + `brain_evidence_witnesses`); any missing or unavailable witness fails with `409 knowledge_evidence_unavailable` and rolls back both publication and confirmation atomically (`atomic-accept-confirm.integration.test.ts`). In search results, `CBKnowledgeSummary.snippet` returns bounded highlight tokens alongside `CBKnowledgePage.retrievalMode` without altering conflict disclosure or evidence-independence guarantees.
 
+### Shared Knowledge workspace (Implemented)
+
+Topic references bind the exact authorized witness. Candidate proposals also reference the native decisions, notes, and checks that establish their takeaway. A topical Run reference conveys no provenance claim.
+
+[Workspace contract](shared-knowledge-workspace.md).
+
 ## Expectations
 
 - **CBE-01:** Original witnesses survive source edits/reindex/deletion with explicit availability, enforced by immutable witness rows separate from current anchors (`IT-CBE-01`).

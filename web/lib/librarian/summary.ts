@@ -11,6 +11,10 @@ import pino from "pino";
 import { z } from "zod";
 
 import { librarianConfig } from "./config";
+import {
+  retainLibrarianSummaryMemory,
+  visibleLibrarianTurnSources,
+} from "./disclosed-context";
 import { memoryContentDigest } from "./memory";
 
 import {
@@ -148,6 +152,15 @@ export async function writeLibrarianSummary(
 
     return false;
   }
+  const sources = await visibleLibrarianTurnSources(tx, input.ownerId, [
+    input.turnId,
+  ]);
+
+  if (!sources.get(input.turnId)) {
+    log.warn({ turnId: input.turnId }, "librarian summary sources changed");
+
+    return false;
+  }
   const parsed = librarianSummarySchema.safeParse(JSON.parse(input.text));
 
   if (!parsed.success) return false;
@@ -182,19 +195,29 @@ export async function writeLibrarianSummary(
   const fromSeq = seqs.reduce((min, seq) => (seq < min ? seq : min));
   const toSeq = seqs.reduce((max, seq) => (seq > max ? seq : max));
 
-  await tx.insert(librarianSegmentSummaries).values({
-    segmentId: turn.segmentId,
-    revision,
-    fromSeq,
-    toSeq,
-    content,
-    knowledgeAccess: turn.knowledgeAccess,
-    sourceProjectIds: [
-      ...new Set(messages.flatMap((row) => row.sourceProjectIds)),
-    ],
-    forgetGeneration: conversation.forgetGeneration,
-    historyGeneration: conversation.historyGeneration,
-  });
+  const [summary] = await tx
+    .insert(librarianSegmentSummaries)
+    .values({
+      segmentId: turn.segmentId,
+      revision,
+      fromSeq,
+      toSeq,
+      content,
+      knowledgeAccess: turn.knowledgeAccess,
+      sourceProjectIds: [
+        ...new Set(messages.flatMap((row) => row.sourceProjectIds)),
+      ],
+      forgetGeneration: conversation.forgetGeneration,
+      historyGeneration: conversation.historyGeneration,
+    })
+    .returning({ id: librarianSegmentSummaries.id });
+
+  await retainLibrarianSummaryMemory(
+    tx,
+    input.ownerId,
+    summary.id,
+    input.turnId,
+  );
   log.info(
     {
       segmentId: turn.segmentId,

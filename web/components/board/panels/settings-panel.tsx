@@ -147,9 +147,7 @@ export async function SettingsPanel({
           projectSlug={project.slug}
         />
       ) : null}
-      {isAdmin ? (
-        <ProjectExecutionHostSettings slug={project.slug} />
-      ) : null}
+      {isAdmin ? <ProjectExecutionHostSettings slug={project.slug} /> : null}
       {isAdmin ? (
         <ProjectRunnerSettingsControl
           defaultRunnerId={defaultRunnerId}
@@ -217,8 +215,10 @@ export async function SettingsPanel({
           flows={flows}
           homeResolution={brainHomeResolution}
           indexingProfile={brainIndexingProfile}
+          knowledgeLanguage={project.knowledgeLanguage}
           projectionFlowId={brainProjectionFlowId}
           projectSlug={project.slug}
+          suggestLessonsFromTaskRuns={!!project.lessonSuggestionGeneration}
         />
       ) : null}
       <div className="flex flex-col gap-px overflow-hidden rounded-xl border border-line bg-line">

@@ -47,6 +47,18 @@ Each record separates four facts:
 
 A search match or confidence score does not confirm an assertion. Choose **Inspect evidence** to check the captured source version, content witness, availability, and original source group. Repeated references to one source do not count as independent observations. A missing or inaccessible reference never permits an invented citation.
 
+## Build a topic from existing knowledge
+
+Choose your project in **Memory & Knowledge** and open **Unorganized**. Select existing lessons, indexed file sections, or accessible Runs. Open the source before linking it, then choose **Create topic from selection**. Moving the topic preserves the linked sources and their revisions.
+
+On an existing project note, choose **Edit → Attach sources**. Review each selection before saving. If an indexed section changes, open the new preview and select it again.
+
+Use the folder tree, tag filters and backlinks to find related pages. While editing Markdown, type `[[` and part of the page title to pick a link. Use the relation editor when the connection has a specific meaning, such as a dependency. The **Authoring guide** explains how to organize a section and its glossary.
+
+To use a collection in Obsidian, select the notes or folders and review the ZIP export. Open the extracted folder in Obsidian. After editing, upload a ZIP of the collection and review the import, including conflicts and unresolved links, before applying it.
+
+On a finished task Run, choose **Extract lessons** to preview proposed changes and their evidence. Reviewers decide what to publish. The project option **Automatically suggest lessons from completed task runs** applies to future completions. Manual extraction remains available either way.
+
 ## Propose an addition or correction
 
 If you have direct editing rights for the owner and record kind, use **Add note** or open the record and choose **Edit**. The dialog stays open while saving. If the request fails, your draft stays available for retry.

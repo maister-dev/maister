@@ -136,3 +136,9 @@ Read authorized proposal and decision history here. Pending items link to the fi
 - **Lexical-first visibility:** `canShowProjectBrainTab` requires ONLY that Brain migrations are applied (no embedding provider or `distillModel` block). When `brainEnabled === false`, the tab renders an enable CTA calling `PATCH /api/projects/{slug}/settings` (which succeeds without embedding configuration) (Implemented).
 - **No search-only blank wall:** When `brain_query === ""`, `<ProjectBrainPanel>` renders recent/top project items by default rather than an instruction-only wall; when `brain_query !== ""`, hits render highlighted `<mark>` snippets from structured tokens (never `dangerouslySetInnerHTML`) (Implemented).
 - **Status strip & reindex feedback:** `<BrainStatusStrip>` displays `Hybrid Vector + FTS` vs `Lexical-only`, current authorized record and chunk counts, the most recent source indexing or record embedding time, and `Reindex now`. The action reports queued jobs when enabled sources produced work and an empty queue when no sources were eligible. Platform administrators can open the embedding configuration from the strip.
+
+## Shared Knowledge workspace (Implemented)
+
+In [Knowledge](../company-brain.md), select the project owner and open **Unorganized**. Selection carries across source previews when you create a topic with exact references. The Project Brain tab provides project-scoped search and indexing controls.
+
+[Workspace contract](../../system-analytics/shared-knowledge-workspace.md).

@@ -54,6 +54,7 @@ import { scratchBranchRequestDigest } from "./branch-request";
 import { assertScratchBranchAdmission } from "./branch-authorization";
 import { applyScratchCheckpointTree, resolveScratchCheckpointParent } from "./checkpoint-worktree";
 import { scratchQuestionFacade } from "./question-facade";
+import { issueScratchKnowledgeFacade } from "./knowledge-credential";
 
 import {
   resolveAmbientMemoryEnabled,
@@ -209,6 +210,7 @@ import {
 } from "@/lib/scratch-runs/prompt-owner";
 import {
   freezeScratchPromptIntent,
+  prepareScratchPromptAuthoring,
   scratchOwnerFromIntent,
 } from "@/lib/scratch-runs/prompt-intent";
 import {
@@ -1638,6 +1640,7 @@ export async function* launchScratchRunStaged(
       });
       await tx.insert(scratchRuns).values({
         runId,
+        lessonSourcesFromLaunch: true,
         projectId: project.id,
         name,
         initialPrompt: args.body.prompt,
@@ -2087,6 +2090,7 @@ export async function* launchScratchRunStaged(
           ? await productScratchFacade(db, client)
           : null;
         const questions = await scratchQuestionFacade(db, client, runnerResolution.runnerSnapshot);
+        const knowledge = await issueScratchKnowledgeFacade(db, client);
 
         return {
           stepId: scratchStepId(),
@@ -2104,6 +2108,7 @@ export async function* launchScratchRunStaged(
             ...gated.mcpServers,
             ...(facade ? [facade] : []),
             ...(questions ? [questions] : []),
+            ...(knowledge ? [knowledge] : []),
           ],
         };
       },
@@ -2179,7 +2184,7 @@ export async function* launchScratchRunStaged(
     const promptResult = await sendScratchPromptAndProjectEvents({
       runId,
       sessionId: session.sessionId,
-      ...launchPayload,
+      ...completedCreate.payload,
       execution: { client, admin },
       owner: { variant: "initial" },
     });
@@ -2781,6 +2786,7 @@ export async function* launchLocalPackageAssistantStaged(
       });
       await tx.insert(scratchRuns).values({
         runId,
+        lessonSourcesFromLaunch: true,
         projectId: null,
         localPackageId: pkg.id,
         name,
@@ -2991,21 +2997,28 @@ export async function* launchLocalPackageAssistantStaged(
     };
     const session = await client.createOwnedSession(
       createOwner,
-      async () => ({
-        readOnlySession: true,
-        stepId: scratchStepId(),
-        executor: runnerExecutorInput(runnerResolution.runnerSnapshot),
-        runner: runnerSupervisorInput({
-          snapshot: runnerResolution.runnerSnapshot,
-        }),
-        capabilityProfileObjectId: capabilityBundle.profileObjectId,
-        capabilityInstructionsObjectId: capabilityBundle.instructionsObjectId,
-        adapterLaunch: mergeRunnerAdapterLaunch(
-          runnerResolution.runnerSnapshot,
-          adapterLaunch,
-        ),
-        mcpServers: materialized.mcpServers,
-      }),
+      async () => {
+        const knowledge = await issueScratchKnowledgeFacade(db, client);
+
+        return {
+          readOnlySession: true,
+          stepId: scratchStepId(),
+          executor: runnerExecutorInput(runnerResolution.runnerSnapshot),
+          runner: runnerSupervisorInput({
+            snapshot: runnerResolution.runnerSnapshot,
+          }),
+          capabilityProfileObjectId: capabilityBundle.profileObjectId,
+          capabilityInstructionsObjectId: capabilityBundle.instructionsObjectId,
+          adapterLaunch: mergeRunnerAdapterLaunch(
+            runnerResolution.runnerSnapshot,
+            adapterLaunch,
+          ),
+          mcpServers: [
+            ...materialized.mcpServers,
+            ...(knowledge ? [knowledge] : []),
+          ],
+        };
+      },
       {
         prepareContinuation: async () => createContinuation,
         assertCommit: (tx) =>
@@ -3048,7 +3061,7 @@ export async function* launchLocalPackageAssistantStaged(
     const promptResult = await sendScratchPromptAndProjectEvents({
       runId,
       sessionId: session.sessionId,
-      ...launchPayload,
+      ...completedCreate.payload,
       execution: { client, admin },
       owner: launchOwner,
     });
@@ -3603,6 +3616,7 @@ export async function dispatchQueuedScratchMessages(
     persistSnapshot: false,
   });
 
+  await prepareScratchPromptAuthoring(db, runId);
   const claim = await db.transaction(async (tx: Db) => {
     await lockScratchRunRows(tx, runId);
     const [scratch] = await tx
@@ -3982,6 +3996,8 @@ async function appendScratchUserMessage(args: {
   });
 
   try {
+    await prepareScratchPromptAuthoring(args.db, args.runId);
+
     return await args.db.transaction(async (tx: Db) => {
       await lockScratchRunRows(tx, args.runId);
       if (args.ambientContext?.userId) {

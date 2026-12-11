@@ -12,7 +12,7 @@ import { sql } from "drizzle-orm";
 
 import { resolveKnowledgeRunIdentity } from "./knowledge-run-identity";
 import { lockCurrentNativeKnowledgeToken } from "./knowledge-token-lock";
-
+import { lockScratchKnowledgeContext } from "@/lib/scratch-runs/knowledge-credential";
 import {
   installationProjectAccess,
   requireInstallationCredential,
@@ -61,6 +61,7 @@ export type KnowledgePrincipalIdentity =
       user: SessionUser;
       boundProjectId: string | null;
       suppressVaultSources?: true;
+      ownerGrantsOnly?: true;
     }>
   | Readonly<{
       kind: "agent";
@@ -158,6 +159,28 @@ export async function resolveKnowledgePrincipal(
 ): Promise<KnowledgePrincipalIdentity> {
   if (principal.kind === "user")
     return currentKnowledgeUser(tx, principal.userId);
+  if (principal.kind === "scratch_read") {
+    if (action !== "knowledge:read")
+      throw new MaisterError(
+        "UNAUTHORIZED",
+        "Scratch knowledge access is read-only",
+      );
+    const scratch = await lockScratchKnowledgeContext(tx, principal.tokenId);
+
+    if (!scratch.project_id)
+      throw new MaisterError(
+        "UNAUTHORIZED",
+        "Scratch project knowledge requires a project grant",
+      );
+    const identity = await currentKnowledgeUser(tx, scratch.owner_id);
+
+    return {
+      ...identity,
+      boundProjectId: scratch.project_id,
+      suppressVaultSources: true,
+      ownerGrantsOnly: true,
+    };
+  }
   if (principal.kind === "personal_read") {
     if (action !== "knowledge:read")
       throw new MaisterError(

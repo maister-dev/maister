@@ -291,3 +291,9 @@ erDiagram
 | `0015` `brain_record_revisions` | Widens `brain_record_revisions_provenance_check` to admit `'human_direct'`, widens `brain_record_revisions_content_bounds`, and updates `brain_legacy_revision_write()` (`old_provenance IN ('submitted', 'human_direct')`) | `human_direct` writes require live session edit authority; new notes start with an empty source restriction set and edits preserve the record's dependencies; `brain_confirmations.idempotency_key` stays within 128 chars via `confirm:${sha256(proposalId:idempotencyKey).slice(0, 56)}` |
 | `0015` `brain_direct_write_deliveries` | Exclusive owner (`project_id` XOR `company_id`), `principal_key`, `delivery_key`, `request_digest`, `record_id`, `revision`, `received_at` | `UNIQUE` per owner + `principal_key` + `delivery_key`; immutable receipt; same-key mismatched digest returns `409 idempotency_payload_mismatch` |
 | `0015` `brain_freshness_overrides` | `override_sequence bigint GENERATED ALWAYS AS IDENTITY UNIQUE`, composite FK `(record_id, record_revision) -> brain_record_revisions`, `state IN ('stale', 'current')`, `reason`, `actor jsonb`, `idempotency_key`, `request_digest` | Immutability trigger rejects `UPDATE`/`DELETE` (allowing owning project delete cascade); latest row ordered by `override_sequence DESC` overlays `freshnessState` without bumping `current_revision` |
+
+## Shared Knowledge workspace (Implemented)
+
+Native proposal versions and evidence keep their existing identities. `brain_lesson_extractions.proposal_id` joins the destination and stable evidence episode to the existing proposal and its retained decision. See the [Brain lineage](brain-domain.md#shared-knowledge-workspace-implemented) for extraction and snapshot receipt ownership.
+
+[Workspace contract](../system-analytics/shared-knowledge-workspace.md).

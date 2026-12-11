@@ -484,3 +484,21 @@ erDiagram
 
 - **Main `0441` (`librarian_memory_item_revisions`):** Adds GIN `maister_build_multilingual_tsv('', content, '', '')` and GIN `gin_trgm_ops` (`left(content, 4000)`) indexes so Personal Librarian memory retrieval ranks RU/EN/code/typo queries alongside Brain facts without schema-changing `librarian_memory_item_revisions` columns.
 - **Brain `0015` (`brain_snapshots.librarian_turn_id`):** Links ambient librarian recall snapshots directly to `librarian_turns(id)` with `ON DELETE CASCADE` and partial unique dedup per turn, supporting live-RBAC inline `<InjectedMemoryDisclosure>` rendering on `authorKind === "librarian"` messages. See [ADR-236](../decisions.md#adr-236-universal-multilingual-hybrid-retrieval-quantized-cursor-v2-lexical-only-degradation-and-dual-owner-indexing) and [ADR-234](../decisions.md#adr-234-invisible-by-default-ambient-memory-injection-adr-213-relevance-guard-and-live-rbac-inline-disclosure).
+
+## Shared Knowledge workspace (Implemented)
+
+Personal metadata extends the existing head and immutable revision rows. Scratch-origin cards carry an exact source Run and evidence episode. Main migration `0498` requires each Scratch edit card to include both a target item and a positive base revision. Regular conversation cards retain their segment association.
+
+| Table | Durable key and role |
+| --- | --- |
+| `librarian_memory_links` | `(item_id, revision, occurrence)` retains personal revision links. A project relation does not change the owning user. |
+| `librarian_memory_embeddings` | `(user_id, item_id, revision, model, dimensions, generation)` isolates vectors by owner, revision and provider settings. Workers fence publication with the body hash and Forget generation. |
+| `librarian_memory_read_receipts` | `(user_id, consumer_kind, consumer_id, turn_id, item_id, revision, forget_generation)` records a Librarian or eligible private Scratch read of an exact personal revision. Migration `0499` retains this identity when the source disappears. A missing revision withholds dependent content on replay. Summary receipts use `summary:<summary ID>` as their consumer key and propagate to turns that reuse the summary. |
+| `librarian_scratch_lesson_receipts` | `(user_id, episode_key, candidate_slot)` owns deduplication, generation leases, the review card and the published item. Forget uses its suppression timestamp to deny replay. |
+| `librarian_scratch_lesson_deliveries` | `(user_id, source_run_id, delivery_key)` binds a submitted selection to its request digest. The delivery, review cards and receipt updates commit together. |
+
+Main migration `0498` adds the scheduled retry timestamp and an index over pending eligible Scratch Runs. Personal text search uses the main schema and remains available without the optional Brain vector table.
+
+Ordered project retrieval receipts for Librarian turns share `knowledge_navigation_receipts` with the [Run domain](runs-domain.md#shared-knowledge-workspace-implemented).
+
+[Workspace contract](../system-analytics/shared-knowledge-workspace.md).

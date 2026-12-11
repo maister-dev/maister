@@ -3,6 +3,7 @@ import "server-only";
 import type { KnowledgeDraft } from "./knowledge-types";
 import type { Owner, KnowledgeAccessRestriction } from "@/lib/company/types";
 import type { KnowledgeAttribution, KnowledgeFreshness } from "./record-types";
+import type { ScratchLessonWitnessOrigin } from "./lesson-source-authority";
 
 import { sql } from "drizzle-orm";
 import {
@@ -122,6 +123,11 @@ export const brainItems = pgTable("brain_items", {
   }),
   expiresAt: timestamp("expires_at", { withTimezone: true, mode: "date" }),
   contentHash: text("content_hash").notNull(),
+  path: text("path"),
+  pathKey: text("path_key"),
+  activePathKey: text("active_path_key").generatedAlwaysAs(
+    sql`CASE WHEN status = 'active' THEN path_key END`,
+  ),
   tags: jsonb("tags").$type<string[]>().notNull().default([]),
   sourceRunId: text("source_run_id"),
   sourceNodeAttemptId: text("source_node_attempt_id"),
@@ -515,11 +521,120 @@ export const brainRecordRevisions = pgTable(
     provenance: text("provenance", {
       enum: ["submitted", "human_direct", "legacy_migration", "legacy_writer"],
     }).notNull(),
+    path: text("path"),
+    tags: jsonb("tags").$type<readonly string[]>(),
+    aliases: jsonb("aliases").$type<readonly string[]>(),
+    frontmatter: text("frontmatter"),
     recordedAt: timestamp("recorded_at", { withTimezone: true, mode: "date" })
       .notNull()
       .defaultNow(),
   },
   (t) => ({ pk: primaryKey({ columns: [t.recordId, t.revision] }) }),
+);
+
+export const brainWorkspaceLinkOccurrences = pgTable(
+  "brain_workspace_link_occurrences",
+  {
+    recordId: text("record_id").notNull(),
+    revision: integer("revision").notNull(),
+    occurrence: integer("occurrence").notNull(),
+    kind: text("kind", { enum: ["relation", "mention", "source"] }).notNull(),
+    targetKind: text("target_kind", {
+      enum: ["knowledge", "repository_section", "run", "run_result", "witness"],
+    }).notNull(),
+    targetId: text("target_id").notNull(),
+    targetRevision: integer("target_revision"),
+    token: text("token"),
+    startOffset: integer("start_offset"),
+    endOffset: integer("end_offset"),
+    property: text("property", { enum: ["depends_on", "related_to"] }),
+  },
+  (t) => ({
+    pk: primaryKey({ columns: [t.recordId, t.revision, t.occurrence] }),
+  }),
+);
+
+export const brainLessonExtractions = pgTable(
+  "brain_lesson_extractions",
+  {
+    projectId: text("project_id").notNull(),
+    runId: text("run_id").notNull(),
+    episodeKey: text("episode_key").notNull(),
+    candidateSlot: integer("candidate_slot").notNull(),
+    candidateVersion: integer("candidate_version").notNull().default(1),
+    proposalId: text("proposal_id"),
+    state: text("state", {
+      enum: ["pending", "ready", "insufficient"],
+    }).notNull(),
+    candidate: jsonb("candidate").$type<Readonly<Record<string, unknown>>>(),
+    leaseToken: text("lease_token"),
+    leaseUntil: timestamp("lease_until", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => ({
+    pk: primaryKey({
+      columns: [t.projectId, t.runId, t.episodeKey, t.candidateSlot],
+    }),
+    byProposal: index("brain_lesson_extractions_proposal_idx").on(t.proposalId),
+    byRun: index("brain_lesson_extractions_run_idx").on(t.runId),
+  }),
+);
+
+export const brainWorkspaceSnapshotReceipts = pgTable(
+  "brain_workspace_snapshot_receipts",
+  {
+    projectId: text("project_id").notNull(),
+    actorUserId: text("actor_user_id").notNull(),
+    deliveryKey: text("delivery_key").notNull(),
+    requestDigest: text("request_digest").notNull(),
+    outcome: jsonb("outcome")
+      .$type<Readonly<Record<string, unknown>>>()
+      .notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => ({
+    pk: primaryKey({ columns: [t.projectId, t.actorUserId, t.deliveryKey] }),
+  }),
+);
+
+export const librarianMemoryEmbeddings = pgTable(
+  "librarian_memory_embeddings",
+  {
+    userId: text("user_id").notNull(),
+    itemId: text("item_id").notNull(),
+    revision: integer("revision").notNull(),
+    bodyHash: text("body_hash").notNull(),
+    model: text("model").notNull(),
+    dimensions: integer("dimensions").notNull(),
+    generation: text("generation").notNull(),
+    forgetGeneration: integer("forget_generation").notNull(),
+    state: text("state", { enum: ["pending", "ready", "poisoned"] })
+      .notNull()
+      .default("pending"),
+    vector: vector("vector"),
+    attempts: integer("attempts").notNull().default(0),
+    nextAttemptAt: timestamp("next_attempt_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    leaseToken: text("lease_token"),
+    leaseUntil: timestamp("lease_until", { withTimezone: true }),
+  },
+  (t) => ({
+    pk: primaryKey({
+      columns: [
+        t.userId,
+        t.itemId,
+        t.revision,
+        t.model,
+        t.dimensions,
+        t.generation,
+      ],
+    }),
+  }),
 );
 
 export const brainRecordGrants = pgTable("brain_record_grants", {
@@ -600,7 +715,11 @@ export const brainEvidenceWitnesses = pgTable("brain_evidence_witnesses", {
     .notNull(),
   captureLocator: jsonb("capture_locator")
     .$type<
-      | { kind: "inline"; content: string }
+      | {
+          kind: "inline";
+          content: string;
+          scratchLessonSource?: ScratchLessonWitnessOrigin;
+        }
       | { kind: "record"; recordId: string; revision: number; content: string }
       | { kind: "vault_revision"; revisionId: string }
     >()

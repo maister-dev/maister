@@ -339,18 +339,14 @@ describe("S2 terminal scratch permission ownership", () => {
   it.each([
     {
       writer: "a live permission",
-      consume: async (runId: string): Promise<void> => {
-        const consumer = await permissionConsumer(runId);
-
-        await consumer.consume();
-      },
+      prepare: async (runId: string) => (await permissionConsumer(runId)).consume,
       expectedStatus: "NeedsInput",
       expectedOpen: 1,
       expectedRole: "system",
     },
     {
       writer: "a queued recovery message",
-      consume: async (runId: string): Promise<void> => {
+      prepare: async (runId: string) => async (): Promise<void> => {
         const queued = await db.transaction((tx) =>
           queueScratchRecoverMessageBehind(tx, runId, "recover after queued"),
         );
@@ -407,6 +403,7 @@ describe("S2 terminal scratch permission ownership", () => {
           ingestDisposition: "accepted",
         })
         .returning();
+      const consume = await control.prepare(runId);
       const projector = await database.pool.connect();
       let consuming: Promise<unknown> | undefined;
 
@@ -420,23 +417,23 @@ describe("S2 terminal scratch permission ownership", () => {
         const projectorDb = drizzle(projector, { schema });
 
         await lockTranscriptState(projectorDb, runId, null);
-        consuming = control.consume(runId).then(
+        consuming = consume().then(
           () => null,
           (error: unknown) => error,
         );
-        // Prove the scratch writer reached its allocator behind the real
-        // projector, rather than relying on a delay to arrange the FK cycle.
+        // The projector owns the Scratch audience before its allocator. Wait
+        // for the other writer to reach that row before projecting the reply.
         await poll(
           async () => {
             const { rows } = await database.pool.query<{ blocked: boolean }>(
-              "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)) AND query LIKE '%run_transcript_states%') AS blocked",
+              "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)) AND query LIKE '%scratch_runs%FOR UPDATE%') AS blocked",
               [pid],
             );
 
             return rows[0].blocked ? true : null;
           },
           10_000,
-          "scratch writer blocked on the transcript allocator",
+          "scratch writer blocked on the audience protected by the projector",
         );
         await projectTranscriptEvent(projectorDb, event);
         await projector.query("COMMIT");
@@ -472,6 +469,12 @@ describe("S2 terminal scratch permission ownership", () => {
         control.expectedRole,
       ]);
       expect(messages[1].content).toBe("concurrent reply");
+      const audience = await database.pool.query(
+        "SELECT visibility FROM scratch_lesson_source_audiences WHERE run_id=$1 AND source_kind='message' AND source_id=$2 AND digest=encode(sha256(convert_to($3,'UTF8')),'hex')",
+        [runId, messages[1].id, messages[1].content],
+      );
+
+      expect(audience.rows).toEqual([{ visibility: "private" }]);
       expect(messages[0]).toMatchObject({
         content: "initial prompt",
         delivery: "queued",

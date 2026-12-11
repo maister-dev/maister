@@ -13,6 +13,10 @@ import {
 import { standEvidenceReadPolicy } from "./knowledge-stand-policy";
 import { knowledgeRecordGrant } from "./knowledge-record-grant";
 import {
+  scratchLessonProposalSourcePolicy,
+  scratchLessonWitnessReadPolicy,
+} from "./lesson-source-authority";
+import {
   knowledgeOwnerActionPolicy,
   knowledgeReadPolicyCte,
   knowledgeSourceReadPolicy,
@@ -105,6 +109,12 @@ export function knowledgeProposalReadPolicyCte(
         UNION ALL
         SELECT ref FROM jsonb_array_elements(p.draft->'evidence') proof JOIN brain_evidence_witnesses w ON proof->'reference'->>'kind'='witness' AND w.id=proof->'reference'->>'id' CROSS JOIN LATERAL native_knowledge_source_restrictions(w.restrictions) ref
       ) source_refs WHERE NOT (${sourceAllows(identity, sql`source_refs.ref`)})
+    )
+    AND ${scratchLessonProposalSourcePolicy(sql`p.id`)}
+    AND NOT EXISTS (
+      SELECT 1 FROM jsonb_array_elements(p.draft->'evidence') proof
+      JOIN brain_evidence_witnesses w ON proof->'reference'->>'kind'='witness' AND w.id=proof->'reference'->>'id'
+      WHERE NOT ${scratchLessonWitnessReadPolicy(sql`w.id`, sql`w.capture_locator`, sql`w.selector`)}
     )
     AND (p.published_record_id IS NULL OR EXISTS (${published} SELECT 1 FROM knowledge_readable_records))
     AND (p.source_restrictions IS NOT NULL OR NOT EXISTS (

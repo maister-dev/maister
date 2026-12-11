@@ -7,6 +7,7 @@ import { and, desc, eq, inArray, lt, sql } from "drizzle-orm";
 import pino from "pino";
 
 import {
+  inheritLibrarianMemoryReceipts,
   librarianMessageSources,
   recheckLibrarianProjects,
   visibleLibrarianTurnSources,
@@ -78,6 +79,10 @@ export async function searchLibrarianHistoryForTurn(
         { runId: null, librarianTurnId: turnId, capture },
         restrictions,
       );
+      await inheritLibrarianMemoryReceipts(tx, ownerId, turnId, {
+        messageIds: page.hits.map(({ messageId }) => messageId),
+        summaryIds: [],
+      });
       log.debug(
         { turnId, sourceCount: restrictions.length },
         "[FIX] Librarian history source capture checked",

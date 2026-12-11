@@ -1,3 +1,5 @@
+import type { SQL } from "drizzle-orm";
+
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -25,6 +27,10 @@ import {
   pushBranch,
   resolveBaseCommit,
 } from "@/lib/worktree";
+import {
+  executeScratchPublicationQuery,
+  type ScratchPublicationFixtureRow,
+} from "@/test-support/scratch-publication-query";
 
 // M18 Phase 2 — RED until `web/lib/runs/promote.ts` (the shared `promoteRun`
 // service) lands. This is a UNIT test: the DB is a minimal drizzle-like fake
@@ -40,7 +46,7 @@ import {
 type Row = Record<string, unknown>;
 type Tables = {
   runs: Row[];
-  scratch_runs: Row[];
+  scratch_runs: ScratchPublicationFixtureRow[];
   workspaces: Row[];
 };
 
@@ -91,7 +97,8 @@ const fakeDb: Record<string, unknown> = {
   select: selectChain,
   update: updateChain,
   insert: () => ({ values: async () => undefined }),
-  execute: async () => undefined,
+  execute: async (query: SQL) =>
+    executeScratchPublicationQuery(query, dbState.tables.scratch_runs),
   transaction: async <T>(fn: (tx: unknown) => Promise<T>): Promise<T> =>
     fn(fakeDb),
 };
@@ -270,6 +277,7 @@ function seedScratchRun(
     updatedAt: null,
     createdByUserId: "user-1",
     visibility: "project",
+    personalMemoryProtectedAt: null,
   });
   dbState.tables.workspaces.push({
     id: "workspace-2",
@@ -1029,6 +1037,29 @@ describe("promoteRun — happy path (flow local_merge)", () => {
 });
 
 describe("promoteRun — scratch dispatch (behavior preserved)", () => {
+  it("settles the claim without a merge assignment when private memory fences delivery", async () => {
+    const runId = seedScratchRun();
+
+    vi.mocked(branchExists).mockImplementationOnce(async () => {
+      expect(dbState.tables.workspaces[0].promotionState).toBe("claiming");
+      dbState.tables.scratch_runs[0].personalMemoryProtectedAt = new Date();
+
+      return true;
+    });
+
+    await expect(
+      callPromote(runId, { mode: "local_merge" }),
+    ).rejects.toMatchObject({
+      code: "CONFLICT",
+      details: { reason: "scratch_personal_memory_protected" },
+    });
+    expect(dbState.tables.workspaces[0].promotionState).toBe("failed");
+    expect(dbState.tables.scratch_runs[0].dialogStatus).toBe("Review");
+    expect(promoteLocalMerge).not.toHaveBeenCalled();
+    expect(findActiveAssignmentForRun).not.toHaveBeenCalled();
+    expect(createAssignment).not.toHaveBeenCalled();
+  });
+
   it("routes a scratch run through the scratch path: target locked to base, M15 merge-readiness gated, no drift", async () => {
     const runId = seedScratchRun();
 

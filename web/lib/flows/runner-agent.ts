@@ -28,8 +28,6 @@ import { randomUUID } from "node:crypto";
 import { eq, and, isNull, isNotNull, sql } from "drizzle-orm";
 import pino from "pino";
 
-import { assertRuntimeObjectsReferenceable } from "@/lib/execution-host/runtime-object-holds";
-import { materializeSpecialistInputAttachments } from "@/lib/specialist-assignments/attachments";
 
 import { acpContextFailureReason } from "../../../runtime/acp-context-failure";
 
@@ -76,7 +74,13 @@ import {
   replayAdmittedFlowPermissionInputs,
   type FlowPermissionOwner,
 } from "./graph/prompt-permission";
-
+import { materializeSpecialistInputAttachments } from "@/lib/specialist-assignments/attachments";
+import { assertRuntimeObjectsReferenceable } from "@/lib/execution-host/runtime-object-holds";
+import { formatMemoryAuthoringContext } from "@/lib/memory-authoring/settings";
+import {
+  retainRunMemoryAuthoring,
+  recordRunMemoryAuthoringDelivery,
+} from "@/lib/memory-authoring/run-context";
 import { isProjectionTransactionUnavailable } from "@/lib/execution-host/events/projection-transaction";
 import { requireFlowWorktree } from "@/lib/execution-host/legacy-workspace";
 import {
@@ -1650,11 +1654,23 @@ async function dispatchAgentStep(
         .filter((part): part is string => Boolean(part && part.length > 0))
         .join("\n\n");
 
+  const memoryCapable =
+    usesStructuredKnowledgeContext(ctx) ||
+    !!memory?.text ||
+    !!ambient?.promptBlock;
+  const authoring = memoryCapable
+    ? formatMemoryAuthoringContext(
+        await retainRunMemoryAuthoring(database, ctx.runId),
+      )
+    : null;
+  const contextual = authoring
+    ? `${authoring}\n\n${visiblePrompt}`
+    : visiblePrompt;
   const resolvedPrompt =
     ctx.waitContentNodes?.length && ctx.promptOwner.variant === "node"
-      ? visiblePrompt +
+      ? contextual +
         (await readWaitPromptBlocks(database, ctx.runId, ctx.waitContentNodes))
-      : visiblePrompt;
+      : contextual;
 
   log.info(
     {
@@ -2347,6 +2363,13 @@ async function runNewSession(
         },
       );
 
+      if (resolvedPrompt.includes("## MAIster memory-authoring ("))
+        await recordRunMemoryAuthoringDelivery(
+          ctx.db ?? getDb(),
+          ctx.runId,
+          handle.commandId,
+          resolvedPrompt,
+        );
       try {
         if (
           promptOwner?.variant === "node" ||

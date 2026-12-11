@@ -5,7 +5,8 @@ import type { SupervisorEvent } from "@/lib/supervisor-client";
 
 import { createHash, randomUUID } from "node:crypto";
 
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
+import { NextRequest } from "next/server";
 import {
   afterAll,
   afterEach,
@@ -38,8 +39,11 @@ import {
   appendConversationMessage,
   lockOwnerConversation,
 } from "@/lib/librarian/conversation";
+import { searchLibrarianHistory } from "@/lib/librarian/history-search";
 import {
+  forgetPersonalMemory,
   listPersonalMemory,
+  rememberAcceptedSuggestion,
   rememberPersonalMemory,
 } from "@/lib/librarian/memory";
 import { admitLibrarianOperation } from "@/lib/librarian/operations";
@@ -612,6 +616,193 @@ describe("IT-LCV-06: session/resume only under the same epoch and runner", () =>
     ]);
   });
 
+  it("starts a fresh session when an attached project's authoring language changes", async () => {
+    const ownerId = await seedActiveUser(db);
+    const project = await seedProjectRow(db);
+    const chooseProjectLanguage = (value: "en" | "ru") =>
+      db.execute(sql`
+      UPDATE projects SET knowledge_language=${value} WHERE id=${project.id}
+    `);
+    const sendInProject = (body: string) =>
+      submitOwnerMessage(
+        ownerId,
+        {
+          clientMessageId: randomUUID(),
+          body,
+          subject: {
+            projectSlug: project.slug,
+            includeWorkspaceKnowledge: false,
+          },
+        },
+        { db: db as unknown as Db, start },
+      );
+
+    await addProjectMember(db, {
+      projectId: project.id,
+      userId: ownerId,
+      role: "member",
+    });
+    await chooseProjectLanguage("en");
+    await sendInProject("Discuss the project rules.");
+    await settle();
+    expect(prompts.at(-1)).toContain(
+      "For drafts published to the active project, use English.",
+    );
+    await sendInProject("Ask about the project again.");
+    await settle();
+    expect(creates().at(-1)).toHaveProperty("resumeSessionId");
+
+    await chooseProjectLanguage("ru");
+    await sendInProject("Draft the updated project rule.");
+    await settle();
+    expect(creates().at(-1)).not.toHaveProperty("resumeSessionId");
+    expect(prompts.at(-1)).toContain(
+      "For drafts published to the active project, use Russian.",
+    );
+  });
+
+  it("redelivers the guide after a replacement session never received its first prompt", async () => {
+    const ownerId = await seedActiveUser(db);
+
+    await send(ownerId, "Use the project's operating rules.");
+    await settle();
+    await db.execute(sql`
+      UPDATE librarian_conversations SET context_epoch=context_epoch+1 WHERE user_id=${ownerId}
+    `);
+    const stopBeforePrompt: ExecutionHosts = {
+      ...hosts,
+      async executionFor(...args) {
+        const execution = await hosts.executionFor(...args);
+
+        return {
+          ...execution,
+          client: {
+            ...execution.client,
+            async prompt() {
+              throw new MaisterError(
+                "EXECUTOR_UNAVAILABLE",
+                "Prompt driver stopped before dispatch",
+              );
+            },
+          },
+        };
+      },
+    };
+    const interrupted = await submitOwnerMessage(
+      ownerId,
+      {
+        clientMessageId: randomUUID(),
+        body: "Start with fresh context.",
+        subject: null,
+      },
+      {
+        db: db as unknown as Db,
+        start: (turnId) =>
+          librarianRuntime.startLibrarianTurn(turnId, {
+            db: db as unknown as Db,
+            hosts: stopBeforePrompt,
+          }),
+      },
+    );
+
+    await settle();
+    expect(await turnRow(interrupted.turn!.id)).toMatchObject({
+      status: "failed",
+      failure_reason: "start_failed",
+    });
+    expect(prompts).toHaveLength(1);
+
+    await send(ownerId, "Follow the guide again.");
+    await settle();
+    expect(creates().at(-1)).not.toHaveProperty("resumeSessionId");
+    expect(prompts.at(-1)).toContain("## MAIster memory-authoring (");
+
+    await send(ownerId, "Continue.");
+    await settle();
+    expect(creates().at(-1)).toHaveProperty("resumeSessionId");
+    expect(prompts.at(-1)).not.toContain("## MAIster memory-authoring (");
+  });
+
+  it("IT-KW-07 delivers a published guide in the same conversation's next turn and restores the built-in", async () => {
+    const { applyMemoryAuthoringPatch, readMemoryAuthoringSettings } =
+      await import("@/lib/memory-authoring/settings");
+    const ownerId = await seedActiveUser(db);
+    const adminId = await seedActiveUser(db, { role: "admin" });
+    const installation = await readMemoryAuthoringSettings(db);
+    const publish = async (
+      change: { action: "restore" } | { action: "publish"; text: string },
+    ) => {
+      const current = await readMemoryAuthoringSettings(db);
+
+      await db.transaction((tx) =>
+        applyMemoryAuthoringPatch(
+          tx,
+          {
+            expectedInstallationRevision: current.installationRevision,
+            skillChange: change,
+          },
+          adminId,
+        ),
+      );
+
+      return readMemoryAuthoringSettings(db);
+    };
+
+    const first = await send(ownerId, "Keep this earlier conversation context");
+
+    await settle();
+    const replacement =
+      "Use the shared Delivery entry page for status presentation rules.";
+    const override = await publish({ action: "publish", text: replacement });
+
+    try {
+      const next = await send(ownerId, "Where does a new status rule belong?");
+
+      await settle();
+      expect(prompts.at(-1)).toContain(replacement);
+      expect(prompts.at(-1)).toContain(
+        "Keep this earlier conversation context",
+      );
+      expect(creates().at(-1)).not.toHaveProperty("resumeSessionId");
+      const restored = await publish({ action: "restore" });
+      const last = await send(ownerId, "Follow the authoring guide again");
+
+      await settle();
+      expect(prompts.at(-1)).toContain(restored.authoringGuide.text);
+      const receipts = rows<{
+        id: string;
+        conversation_id: string;
+        memory_authoring_revision_id: string;
+        memory_authoring_command_id: string;
+      }>(
+        await db.execute(sql`SELECT id,conversation_id,memory_authoring_revision_id,memory_authoring_command_id FROM librarian_turns
+          WHERE id IN (${first.turn!.id},${next.turn!.id},${last.turn!.id})`),
+      );
+
+      expect(
+        new Set(receipts.map(({ conversation_id }) => conversation_id)).size,
+      ).toBe(1);
+      const observed = Object.fromEntries(receipts.map((row) => [row.id, row]));
+
+      for (const [turnId, revision] of [
+        [first.turn!.id, installation.authoringGuide.revision],
+        [next.turn!.id, override.authoringGuide.revision],
+        [last.turn!.id, restored.authoringGuide.revision],
+      ] as const) {
+        expect(observed[turnId]).toMatchObject({
+          memory_authoring_revision_id: revision,
+          memory_authoring_command_id: expect.any(String),
+        });
+      }
+    } finally {
+      if (
+        (await readMemoryAuthoringSettings(db)).authoringGuide.source ===
+        "override"
+      )
+        await publish({ action: "restore" });
+    }
+  });
+
   it("AV-08 starts a fresh guarded context and masks a derivative reply after project access changes", async () => {
     const contextDb = database.db;
     const ownerId = await seedActiveUser(db);
@@ -717,6 +908,174 @@ describe("IT-LCV-06: session/resume only under the same epoch and runner", () =>
       await librarianMessageDtos(responses, ownerId, contextDb),
     ).toMatchObject([{ body: null, masked: true }]);
   });
+
+  it.each([
+    { method: "get", change: "revocation" },
+    { method: "search", change: "revocation" },
+    { method: "get", change: "Forget" },
+  ] as const)(
+    "rechecks My Memory $method sources after $change",
+    async ({ method, change }) => {
+      const contextDb: Db = database.db;
+      const ownerId = await seedActiveUser(db);
+      const project = await seedProjectRow(db);
+
+      await addProjectMember(db, {
+        projectId: project.id,
+        userId: ownerId,
+        role: "member",
+      });
+      const gate = gatedPrompt();
+      const secret = "Keep the anchored release witness beside its source.";
+
+      reply(secret);
+      const first = await send(ownerId, "Open a general discussion.");
+
+      await gate.entered;
+      let item: string;
+
+      try {
+        // Create the source after dispatch so only the MCP read can disclose it.
+        item =
+          method === "get"
+            ? await rememberPersonalMemory(
+                ownerId,
+                change === "Forget"
+                  ? { kind: "fact", scope: "general", content: secret }
+                  : {
+                      kind: "fact",
+                      scope: "project",
+                      projectSlug: project.slug,
+                      content: secret,
+                    },
+                contextDb,
+              )
+            : await contextDb.transaction(async (tx) => {
+                const { conversation } = await lockOwnerConversation(
+                  tx,
+                  ownerId,
+                );
+
+                return rememberAcceptedSuggestion(
+                  tx,
+                  ownerId,
+                  { kind: "fact", scope: "general", content: secret },
+                  conversation.contextEpoch,
+                  [project.id],
+                );
+              });
+        const servers = creates().at(-1)!.mcpServers as {
+          env: Record<string, string>;
+        }[];
+        const headers = {
+          authorization: `Bearer ${servers[0].env.MAISTER_PROJECT_TOKEN}`,
+        };
+        const baseUrl = "http://localhost/api/v1/ext/librarian/memory";
+        const response =
+          method === "get"
+            ? await (
+                await import("@/app/api/v1/ext/librarian/memory/[itemId]/route")
+              ).GET(new NextRequest(`${baseUrl}/${item}`, { headers }), {
+                params: Promise.resolve({ itemId: item }),
+              })
+            : await (
+                await import("@/app/api/v1/ext/librarian/memory/route")
+              ).GET(
+                new NextRequest(`${baseUrl}?q=anchored+release+witness`, {
+                  headers,
+                }),
+              );
+
+        expect(response.status, await response.clone().text()).toBe(200);
+        expect(await response.text()).toContain(secret);
+      } finally {
+        gate.release();
+        await settle();
+      }
+      expect(prompts[0]).not.toContain(secret);
+      const turnIds = [first.turn!.id];
+      const derivative = "Keep the witness with its release.";
+
+      if (change === "Forget") {
+        reply(derivative);
+        const followup = await send(ownerId, "Clarify your last answer.");
+
+        await settle();
+        expect(prompts.at(-1)).toContain(secret);
+        turnIds.push(followup.turn!.id);
+      }
+      const replies = await contextDb
+        .select()
+        .from(librarianMessages)
+        .where(
+          and(
+            inArray(librarianMessages.turnId, turnIds),
+            eq(librarianMessages.authorKind, "librarian"),
+          ),
+        )
+        .orderBy(librarianMessages.seq);
+      const [turn] = await contextDb
+        .select({ capture: librarianTurns.knowledgeAccess })
+        .from(librarianTurns)
+        .where(eq(librarianTurns.id, first.turn!.id));
+
+      expect(
+        await librarianMessageDtos(replies, ownerId, contextDb),
+      ).toMatchObject([
+        { body: secret, masked: false },
+        ...(change === "Forget" ? [{ body: derivative, masked: false }] : []),
+      ]);
+      expect(
+        await searchLibrarianHistory(
+          ownerId,
+          "anchored release witness",
+          contextDb,
+        ),
+      ).toMatchObject({ hits: [{ excerpt: secret }] });
+
+      if (change === "Forget")
+        await forgetPersonalMemory(ownerId, item!, contextDb);
+      else
+        await removeProjectMember(db, {
+          projectId: project.id,
+          userId: ownerId,
+        });
+      expect(
+        await librarianMessageDtos(replies, ownerId, contextDb),
+      ).toMatchObject([
+        { body: null, masked: true },
+        ...(change === "Forget" ? [{ body: null, masked: true }] : []),
+      ]);
+      expect(
+        await searchLibrarianHistory(
+          ownerId,
+          "anchored release witness",
+          contextDb,
+        ),
+      ).toMatchObject({ hits: [] });
+      if (change === "revocation")
+        expect(turn.capture?.restrictions).toContainEqual({
+          kind: "project_visibility",
+          projectId: project.id,
+        });
+      if (method === "search") {
+        // Turns completed before the fix have only the exact read receipt.
+        await contextDb
+          .update(librarianTurns)
+          .set({ knowledgeAccess: null })
+          .where(eq(librarianTurns.id, first.turn!.id));
+        expect(
+          await librarianMessageDtos(replies, ownerId, contextDb),
+        ).toMatchObject([{ body: null, masked: true }]);
+      }
+      reply("I can continue with the available context.");
+      await send(ownerId, "Continue the discussion.");
+      await settle();
+      expect(creates().at(-1)).not.toHaveProperty("resumeSessionId");
+      expect(prompts.at(-1)).not.toContain(secret);
+      expect(prompts.at(-1)).not.toContain(derivative);
+    },
+  );
 
   it("keeps the active response on A and starts its queued successor on saved B exactly once", async () => {
     const actorId = await seedActiveUser(db, { role: "admin" });

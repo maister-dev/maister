@@ -1193,6 +1193,87 @@ describe("MCP stdio wire contract", () => {
     }
   });
 
+  it.each([
+    { toolset: "scratch-knowledge", project: true, personal: false },
+    { toolset: "scratch-personal-memory", project: false, personal: true },
+    { toolset: "scratch-private-knowledge", project: true, personal: true },
+    { toolset: "librarian", project: true, personal: true },
+  ])("dispatches the allowed Knowledge and personal reads over $toolset", async ({ toolset, project, personal }) => {
+    const token = `mai_workspace_${toolset}`;
+    const connected = await connectClient({ token, toolset });
+    const scenarios = [
+      { name: "knowledge_folders", args: { path: "Review" }, pathname: "/api/v1/ext/knowledge/folders", query: { path: "Review" }, allowed: project },
+      { name: "knowledge_connections", args: { recordId: "note-a", direction: "out", revision: 2 }, pathname: "/api/v1/ext/knowledge/note-a/connections", query: { direction: "out", revision: "2" }, allowed: project },
+      { name: "knowledge_result_get", args: { runId: "run-a", revision: 3, recordId: "note-a", recordRevision: 2 }, pathname: "/api/v1/ext/knowledge/results/run-a/3", query: { recordId: "note-a", recordRevision: "2" }, allowed: project },
+      { name: "personal_memory_search", args: { q: "Review" }, pathname: "/api/v1/ext/librarian/memory", query: { q: "Review" }, allowed: personal },
+      { name: "personal_memory_get", args: { itemId: "page-a", revision: 3 }, pathname: "/api/v1/ext/librarian/memory/page-a", query: { revision: "3" }, allowed: personal },
+    ];
+
+    try {
+      for (const { name, args, pathname, query, allowed } of scenarios) {
+        const before = requests.length;
+        const result = await connected.callTool({ name, arguments: args });
+
+        if (!allowed) {
+          expect(result.isError).toBe(true);
+          expect(requests).toHaveLength(before);
+          continue;
+        }
+
+        expect(result.isError).not.toBe(true);
+        expect(requests).toHaveLength(before + 1);
+        const latest = requests.at(-1);
+
+        if (!latest?.url) throw new Error(`Missing endpoint for ${name}`);
+        const url = new URL(latest.url, baseUrl);
+
+        expect(latest).toMatchObject({ method: "GET", authorization: `Bearer ${token}` });
+        expect(url.pathname).toBe(pathname);
+        expect(Object.fromEntries(url.searchParams)).toMatchObject(query);
+      }
+    } finally {
+      await closeClient(connected);
+    }
+  });
+
+  it("lists and dispatches revision-bound evidence inspection for the Space Librarian", async () => {
+    const space = await connectClient({
+      token: "mai_space_witness",
+      toolset: "space-librarian",
+    });
+
+    try {
+      const listed = await space.listTools();
+
+      expect(
+        listed.tools.find(({ name }) => name === "knowledge_witness_get")
+          ?.annotations?.readOnlyHint,
+      ).toBe(true);
+      const before = requests.length;
+      const witnessId = "proof/one";
+      const incomplete = await space.callTool({
+        name: "knowledge_witness_get",
+        arguments: { witnessId, recordId: "page-a" },
+      });
+
+      expect(incomplete.isError).toBe(true);
+      expect(requests).toHaveLength(before);
+      const result = await space.callTool({
+        name: "knowledge_witness_get",
+        arguments: { witnessId, recordId: "page-a", recordRevision: 3 },
+      });
+
+      expect(result.isError).not.toBe(true);
+      expect(requests.at(-1)).toMatchObject({
+        method: "GET",
+        url: "/api/v1/ext/knowledge/witnesses/proof%2Fone?recordId=page-a&recordRevision=3",
+        authorization: "Bearer mai_space_witness",
+      });
+    } finally {
+      await closeClient(space);
+    }
+  });
+
   it("the bundled company facade lists the native knowledge and governed work tools and refuses unrelated operations before REST", async () => {
     const company = await connectClient({
       token: "mai_company_wire",
@@ -1206,6 +1287,9 @@ describe("MCP stdio wire contract", () => {
         [
           "knowledge_search",
           "knowledge_get",
+          "knowledge_folders",
+          "knowledge_connections",
+          "knowledge_result_get",
           "knowledge_evidence",
           "knowledge_conflicts",
           "knowledge_witness_get",
@@ -1240,6 +1324,18 @@ describe("MCP stdio wire contract", () => {
         url: "/api/v1/ext/knowledge/record-1?revision=1",
         authorization: "Bearer mai_company_wire",
       });
+      const tagPage = await company.callTool({ name: "knowledge_search", arguments: { tags: ["workflow", "task-status"] } });
+      expect(tagPage.isError).not.toBe(true);
+      const tags = new URL(requests.at(-1)!.url!, baseUrl).searchParams;
+      expect(tags.getAll("tag")).toEqual(["workflow", "task-status"]);
+      const connected = await company.callTool({ name: "knowledge_connections", arguments: { recordId: "record-1", revision: 1, direction: "out" } });
+      expect(connected.isError).not.toBe(true);
+      const selected = new URL(requests.at(-1)!.url!, baseUrl);
+      expect(selected.pathname).toBe("/api/v1/ext/knowledge/record-1/connections");
+      expect(selected.searchParams.get("direction")).toBe("out");
+      const source = await company.callTool({ name: "knowledge_result_get", arguments: { runId: "run-a", revision: 3, recordId: "record-1", recordRevision: 1 } });
+      expect(source.isError).not.toBe(true);
+      expect(requests.at(-1)?.url).toBe("/api/v1/ext/knowledge/results/run-a/3?recordId=record-1&recordRevision=1");
       const intent = {
         expectedRevision: 2,
         inputRevision: 1,

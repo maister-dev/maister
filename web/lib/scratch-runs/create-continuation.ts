@@ -14,9 +14,11 @@ import pino from "pino";
 import { lockScratchRunRows } from "./turn-completion";
 import {
   freezeScratchPromptIntent,
+  prepareScratchPromptAuthoring,
   readScratchPromptIntent,
 } from "./prompt-intent";
 import { sendScratchPromptAndProjectEvents } from "./events";
+import { scratchPromptOperationKey } from "./prompt-owner";
 
 import { hitlRequests, runMessages, runs, scratchRuns } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
@@ -193,6 +195,9 @@ async function completeScratchCreateHandoff(
       { details: { reason: "scratch_create_continuation_missing" } },
     );
 
+  if (continuation.payload)
+    await prepareScratchPromptAuthoring(db, owner.scratchRunId);
+
   return db.transaction(async (tx) => {
     await lockScratchRunRows(tx, owner.scratchRunId);
     const [run] = await tx
@@ -235,9 +240,13 @@ async function completeScratchCreateHandoff(
     });
     if (scratch.activePromptIntent) {
       const current = readScratchPromptIntent(scratch.activePromptIntent);
+      const key = scratchPromptOperationKey(
+        promptOwner(owner, continuation),
+        execution.client.assignment.id,
+      );
 
-      if (current.owner.ref.assignmentId === execution.client.assignment.id)
-        return continuation;
+      if (current.logicalOperationKey === key)
+        return { ...continuation, payload: current.payload };
     }
     // Only Starting owns the initial handoff. A Running row without an intent
     // can be a legacy turn; an old create must not reset it or erase diagnostics.
@@ -278,14 +287,16 @@ async function completeScratchCreateHandoff(
           ),
         );
     }
-    if (continuation.payload)
-      await freezeScratchPromptIntent(tx, {
-        client: execution.client,
-        hostSessionId: session.sessionId,
-        owner: promptOwner(owner, continuation),
-        sourceMessageId: continuation.sourceMessageId,
-        payload: continuation.payload,
-      });
+    const frozen = continuation.payload
+      ? await freezeScratchPromptIntent(tx, {
+          client: execution.client,
+          hostSessionId: session.sessionId,
+          owner: promptOwner(owner, continuation),
+          sourceMessageId: continuation.sourceMessageId,
+          payload: continuation.payload,
+        })
+      : null;
+
     log.info(
       {
         runId: run.id,
@@ -296,7 +307,7 @@ async function completeScratchCreateHandoff(
       "scratch-create-continuation-ready",
     );
 
-    return continuation;
+    return frozen ? { ...continuation, payload: frozen.payload } : continuation;
   });
 }
 

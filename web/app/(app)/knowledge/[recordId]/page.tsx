@@ -23,6 +23,10 @@ import {
   KnowledgeRecordActions,
 } from "@/components/brain/knowledge-decision-controls";
 import { buttonRecipe, FIELD_LABEL_CLASS } from "@/components/ui/primitives";
+import {
+  WorkspaceConnections,
+  WorkspaceNoteBody,
+} from "@/components/brain/workspace-note-body";
 import { requireActiveSession } from "@/lib/authz";
 import { parseBrowserPageCursor } from "@/lib/browser-page-cursor";
 import { getDb } from "@/lib/db/client";
@@ -30,6 +34,10 @@ import { readBrowserCursorPage } from "@/lib/keyset-cursor";
 import { getKnowledgeRecord } from "@/lib/brain/knowledge-records";
 import { directKnowledgeRequiresReview } from "@/lib/brain/knowledge-owner-selection";
 import { listKnowledgeRevisions } from "@/lib/brain/knowledge-revisions";
+import {
+  readKnowledgeInlineTargets,
+  traverseKnowledgeConnections,
+} from "@/lib/brain/knowledge-navigation";
 import { getKnowledgeConflictsPage } from "@/lib/brain/knowledge-conflicts";
 import {
   knowledgeRecordActions,
@@ -62,22 +70,36 @@ export default async function KnowledgeRecordPage({
   const query = knowledgePageParams(await searchParams, [
     "conflictCursor",
     "revisionCursor",
+    "inCursor",
+    "outCursor",
   ]);
 
   const filters = new URLSearchParams(query);
 
   filters.delete("conflictCursor");
   filters.delete("revisionCursor");
+  filters.delete("inCursor");
+  filters.delete("outCursor");
   requireKnowledgeQueryKeys(filters, ["revision", "history"]);
   const selector = knowledgeRecordSelector(recordId, query.get("revision"));
   const conflictCursor = parseBrowserPageCursor(query.getAll("conflictCursor"));
   const revisionCursor = parseBrowserPageCursor(query.getAll("revisionCursor"));
+  const inCursor = parseBrowserPageCursor(query.getAll("inCursor"));
+  const outCursor = parseBrowserPageCursor(query.getAll("outCursor"));
   const principal = { kind: "user" as const, userId: user.id };
   const db = getDb();
 
   const view = await knowledgeReferenceView(async () => {
     const record = await getKnowledgeRecord(db, principal, selector);
-    const [actions, conflicts, history, provenanceMap] = await Promise.all([
+    const [
+      actions,
+      conflicts,
+      history,
+      provenanceMap,
+      incoming,
+      outgoing,
+      inlineTargets,
+    ] = await Promise.all([
       knowledgeRecordActions(db, principal, record.owner, recordId),
       readBrowserCursorPage(conflictCursor, () =>
         getKnowledgeConflictsPage(
@@ -96,13 +118,54 @@ export default async function KnowledgeRecordPage({
       readKnowledgeProvenanceMap(db, [
         { id: record.id, revision: record.revision },
       ]),
+      readBrowserCursorPage(inCursor, () =>
+        traverseKnowledgeConnections(db, principal, {
+          recordId,
+          revision: record.revision,
+          direction: "in",
+          linksOnly: true,
+          limit: 50,
+          cursor: inCursor.value,
+        }),
+      ),
+      readBrowserCursorPage(outCursor, () =>
+        traverseKnowledgeConnections(db, principal, {
+          recordId,
+          revision: record.revision,
+          direction: "out",
+          limit: 50,
+          cursor: outCursor.value,
+        }),
+      ),
+      readKnowledgeInlineTargets(db, user.id, {
+        recordId,
+        revision: record.revision,
+      }),
     ]);
 
-    return { record, actions, conflicts, history, provenanceMap };
+    return {
+      record,
+      actions,
+      conflicts,
+      history,
+      provenanceMap,
+      incoming,
+      outgoing,
+      inlineTargets,
+    };
   });
 
   if (view.state === "unavailable") return <KnowledgeUnavailable />;
-  const { record, actions, conflicts, history, provenanceMap } = view.value;
+  const {
+    record,
+    actions,
+    conflicts,
+    history,
+    provenanceMap,
+    incoming,
+    outgoing,
+    inlineTargets,
+  } = view.value;
   const statusBadge = resolveKnowledgeStatusBadge({
     freshnessState: record.freshness.state,
     confirmationState: record.confirmation.state,
@@ -119,7 +182,7 @@ export default async function KnowledgeRecordPage({
     !isHistorical && (actions.propose || actions.review);
   const path = `/knowledge/${encodeURIComponent(recordId)}`;
   const cursorHref = (
-    key: "revisionCursor" | "conflictCursor",
+    key: "revisionCursor" | "conflictCursor" | "inCursor" | "outCursor",
     cursor?: string,
   ) => {
     const next = new URLSearchParams(query);
@@ -129,7 +192,13 @@ export default async function KnowledgeRecordPage({
     else next.delete(key);
     if (revisionHistory) next.set("history", "open");
 
-    return `${path}${next.size ? `?${next}` : ""}#${revisionHistory ? "revisions" : "conflicts"}`;
+    const section = revisionHistory
+      ? "revisions"
+      : key === "conflictCursor"
+        ? "conflicts"
+        : "connections";
+
+    return `${path}${next.size ? `?${next}` : ""}#${section}`;
   };
 
   return (
@@ -225,9 +294,30 @@ export default async function KnowledgeRecordPage({
                 status={statusBadge}
               />
             </div>
-            <p className="whitespace-pre-wrap break-words text-[13px] leading-6 text-ink">
-              {record.assertion}
-            </p>
+            {record.path && (
+              <p className="mb-3 font-mono text-xs text-mute">{record.path}</p>
+            )}
+            <WorkspaceNoteBody
+              markdown={record.assertion}
+              outgoing={inlineTargets}
+            />
+            {!!record.tags?.length && (
+              <ul className="mt-3 flex flex-wrap gap-1.5">
+                {record.tags.map((tag) => (
+                  <li key={tag}>
+                    <Link
+                      className={buttonRecipe({
+                        size: "sm",
+                        variant: "secondary",
+                      })}
+                      href={`/knowledge?${new URLSearchParams({ tag })}`}
+                    >
+                      #{tag}
+                    </Link>
+                  </li>
+                ))}
+              </ul>
+            )}
             {record.editReason ? (
               <dl className="mt-3 text-sm">
                 <dt className={FIELD_LABEL_CLASS}>
@@ -265,6 +355,44 @@ export default async function KnowledgeRecordPage({
               ))}
             </dl>
           </section>
+          <div id="connections">
+            <WorkspaceConnections
+              incoming={incoming?.items ?? []}
+              outgoing={outgoing?.items ?? []}
+              sources={outgoing?.sources}
+            />
+            {(
+              [
+                ["inCursor", incoming],
+                ["outCursor", outgoing],
+              ] as const
+            ).map(([key, result]) => {
+              if (!result?.nextCursor && !query.has(key)) return null;
+
+              return (
+                <CursorPager
+                  key={key}
+                  firstHref={query.has(key) ? cursorHref(key) : undefined}
+                  labels={{
+                    ariaLabel: t(
+                      key === "inCursor"
+                        ? "workspace.incoming"
+                        : "workspace.outgoing",
+                    ),
+                    first: common("firstPage"),
+                    next: common("nextPage"),
+                    pageExpired: common("pageExpired"),
+                  }}
+                  nextHref={
+                    result?.nextCursor
+                      ? cursorHref(key, result.nextCursor)
+                      : undefined
+                  }
+                  pageExpired={result === null}
+                />
+              );
+            })}
+          </div>
           <KnowledgeEvidence evidence={record.evidence} />
           <section className={knowledgePanelClass}>
             <h2 className="mb-3 text-[14px] font-semibold text-ink">

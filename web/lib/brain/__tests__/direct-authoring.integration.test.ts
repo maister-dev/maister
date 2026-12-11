@@ -216,7 +216,8 @@ it("creates and edits project knowledge directly with human_direct provenance, t
     draft: {
       title: "Direct project observation",
       kind: "observation",
-      assertion: "Initial supported assertion for confirmation reset check.",
+      assertion:
+        "---\ntags: [verified]\n---\nInitial supported assertion for confirmation reset check.",
       basis: "observed",
       evidence: [
         {
@@ -246,6 +247,13 @@ it("creates and edits project knowledge directly with human_direct provenance, t
     reason: "Attach witness before confirm",
     idempotencyKey: `${readerId}_accept_witness`,
   });
+  await expect(
+    getKnowledgeRecord(
+      database.db,
+      { kind: "user", userId: readerId },
+      { recordId: created.id, revision: 2 },
+    ),
+  ).resolves.toMatchObject({ tags: ["verified"] });
   await confirmKnowledgeRecord(database.db, {
     recordId: created.id,
     principal: { kind: "user", userId: readerId },
@@ -327,7 +335,7 @@ it("creates and edits project knowledge directly with human_direct provenance, t
   const historical = await historicalResponse.json();
 
   expect(historical.editReason).toBe(updateBody.reason);
-  expect(historical).not.toHaveProperty("tags");
+  expect(historical.tags).toEqual(updateBody.tags);
 
   const jobs = (
     await database.pool.query(
@@ -1181,4 +1189,167 @@ it("GET /api/knowledge/status returns authorized counts, retrievalMode, and reje
 
   expect(forbiddenStatusRes.status).toBe(403);
   assertContract("CBError", await forbiddenStatusRes.json());
+});
+
+it("organizes a legacy note without changing its body or provenance and rejects a normalized path collision", async () => {
+  const project = await seedProjectRow(database.db);
+  const legacyId = randomUUID();
+  const body = "Keep the original wording.  \n\n";
+
+  await database.pool.query(
+    "UPDATE projects SET brain_enabled=true WHERE id=$1",
+    [project.id],
+  );
+  await database.pool.query(
+    "INSERT INTO project_members(id,project_id,user_id,role) VALUES($1,$2,$3,'member')",
+    [randomUUID(), project.id, readerId],
+  );
+  await database.pool.query(
+    `INSERT INTO brain_items(id,project_id,kind,title,content,confidence,content_hash,tags)
+     VALUES($1,$2,'lesson','Task status',$3,1,encode(sha256(convert_to($3,'UTF8')),'hex'),'["legacy"]')`,
+    [legacyId, project.id, body],
+  );
+  const path = "/api/knowledge/" + legacyId;
+  const update = {
+    expectedRevision: 1,
+    path: "Delivery/Cafe\u0301",
+    tags: ["Legacy", "workflow"],
+    reason: "Organize with delivery guidance",
+    idempotencyKey: "organize-legacy-note",
+  };
+  const params = { params: Promise.resolve({ recordId: legacyId }) };
+  const updated = await updateDirectRoute(
+    jsonRequest(path, update, "PATCH"),
+    params,
+  );
+
+  expect(updated.status).toBe(200);
+  expect(await updated.json()).toMatchObject({
+    id: legacyId,
+    revision: 2,
+    path: "Delivery/Café",
+    assertion: body,
+    tags: ["legacy", "workflow"],
+    attribution: { kind: "legacy_unknown" },
+  });
+
+  const original = await getRecordRoute(
+    new NextRequest("http://localhost" + path + "?revision=1"),
+    params,
+  );
+
+  expect(await original.json()).toMatchObject({
+    id: legacyId,
+    revision: 1,
+    assertion: body,
+    tags: ["legacy"],
+    attribution: { kind: "legacy_unknown" },
+  });
+
+  const duplicate = await updateDirectRoute(
+    jsonRequest(path, update, "PATCH"),
+    params,
+  );
+
+  expect(await duplicate.json()).toMatchObject({ id: legacyId, revision: 2 });
+
+  const collision = await createDirectRoute(
+    jsonRequest("/api/knowledge/records", {
+      owner: { kind: "project", projectId: project.id },
+      kind: "lesson",
+      title: "Different note",
+      content: "Different lesson content.",
+      path: "delivery/café",
+      idempotencyKey: "attempt-duplicate-path",
+    }),
+  );
+
+  expect(collision.status).toBe(409);
+  expect(await collision.json()).toMatchObject({
+    code: "CONFLICT",
+    details: { reason: "knowledge_path_conflict" },
+  });
+});
+
+it("retains authored YAML and receipts for unchanged saves while adding each exact source once", async () => {
+  const project = await seedProjectRow(database.db);
+
+  await database.pool.query(
+    "UPDATE projects SET brain_enabled=true WHERE id=$1",
+    [project.id],
+  );
+  await database.pool.query(
+    "INSERT INTO project_members(id,project_id,user_id,role) VALUES($1,$2,$3,'member')",
+    [randomUUID(), project.id, readerId],
+  );
+  const owner = { kind: "project", projectId: project.id } as const;
+  const principal = { kind: "user", userId: readerId } as const;
+  const afterWrite = vi.fn();
+  const input = {
+    owner,
+    kind: "lesson" as const,
+    title: "Task presentation",
+    content:
+      "---\ntags: [workflow, task-status]\naliases: [State labels]\ncustom: keep\n---\nUse the project glossary.",
+    idempotencyKey: randomUUID(),
+  };
+  const { record } = await createDirectKnowledgeRecord(
+    database.db,
+    principal,
+    input,
+    afterWrite,
+  );
+
+  expect(record).toMatchObject({
+    tags: ["workflow", "task-status"],
+    aliases: ["State labels"],
+  });
+  const update = {
+    expectedRevision: 1,
+    title: input.title,
+    content: input.content,
+    reason: "Save the page",
+    idempotencyKey: randomUUID(),
+  };
+  const save = (patch: Parameters<typeof updateDirectKnowledgeRecord>[3]) =>
+    updateDirectKnowledgeRecord(
+      database.db,
+      principal,
+      record.id,
+      patch,
+      afterWrite,
+    );
+
+  expect((await save(update)).record.revision).toBe(1);
+  const source = await createDirectKnowledgeRecord(
+    database.db,
+    principal,
+    {
+      ...input,
+      title: "Status evidence",
+      content: "Source material.",
+      idempotencyKey: randomUUID(),
+    },
+    afterWrite,
+  );
+  const attach = {
+    ...update,
+    idempotencyKey: randomUUID(),
+    sourceSelections: [
+      { kind: "knowledge" as const, id: source.record.id, revision: 1 },
+    ],
+  };
+
+  expect((await save(attach)).record.revision).toBe(2);
+  expect(
+    (
+      await save({
+        ...attach,
+        expectedRevision: 2,
+        idempotencyKey: randomUUID(),
+      })
+    ).record.revision,
+  ).toBe(2);
+  expect((await save(update)).record.revision).toBe(1);
+  expect(afterWrite).toHaveBeenCalledTimes(3);
 });

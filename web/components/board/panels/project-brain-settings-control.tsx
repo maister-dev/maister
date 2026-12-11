@@ -19,6 +19,8 @@ type Props = {
   autonomyDefaults: BrainAutonomyPolicy;
   flows: Array<{ id: string; ref: string }>;
   ambientMemoryEnabled?: boolean | null;
+  knowledgeLanguage?: "en" | "ru" | null;
+  suggestLessonsFromTaskRuns?: boolean;
 };
 
 type AutonomyDecision = "manual" | "auto_draft";
@@ -114,6 +116,8 @@ export function ProjectBrainSettingsControl({
   autonomyDefaults,
   flows,
   ambientMemoryEnabled = null,
+  knowledgeLanguage = null,
+  suggestLessonsFromTaskRuns = false,
 }: Props): ReactElement {
   const t = useTranslations("settings");
   const labelId = useId();
@@ -123,6 +127,10 @@ export function ProjectBrainSettingsControl({
   const autonomyId = useId();
   const [ambient, setAmbient] = useState(ambientMemoryEnabled);
   const [savedAmbient, setSavedAmbient] = useState(ambientMemoryEnabled);
+  const [language, setLanguage] = useState(knowledgeLanguage);
+  const [savedLanguage, setSavedLanguage] = useState(knowledgeLanguage);
+  const [suggest, setSuggest] = useState(suggestLessonsFromTaskRuns);
+  const [savedSuggest, setSavedSuggest] = useState(suggestLessonsFromTaskRuns);
   const [enabled, setEnabled] = useState(brainEnabled);
   const [savedEnabled, setSavedEnabled] = useState(brainEnabled);
   const [profile, setProfile] = useState<BrainIndexingProfile>(indexingProfile);
@@ -152,6 +160,8 @@ export function ProjectBrainSettingsControl({
   const currentHomeKey = homeKey(currentHomeResolution);
   const currentPolicyKey = policyKey(policy);
   const changed =
+    language !== savedLanguage ||
+    suggest !== savedSuggest ||
     ambient !== savedAmbient ||
     enabled !== savedEnabled ||
     profile !== savedProfile ||
@@ -205,6 +215,8 @@ export function ProjectBrainSettingsControl({
     try {
       const body: Record<string, unknown> = {};
 
+      if (language !== savedLanguage) body.knowledgeLanguage = language;
+      if (suggest !== savedSuggest) body.suggestLessonsFromTaskRuns = suggest;
       if (ambient !== savedAmbient) body.ambientMemoryEnabled = ambient;
       if (enabled !== savedEnabled) body.brainEnabled = enabled;
       if (profile !== savedProfile) body.brainIndexingProfile = profile;
@@ -224,6 +236,8 @@ export function ProjectBrainSettingsControl({
         body,
       );
       setSavedAmbient(ambient);
+      setSavedLanguage(language);
+      setSavedSuggest(suggest);
       setSavedEnabled(enabled);
       setSavedProfile(profile);
       setSavedHomeKey(currentHomeKey);
@@ -280,6 +294,32 @@ export function ProjectBrainSettingsControl({
           onChange={(value) => {
             setShowSaved(false);
             setAmbient(value === "inherit" ? null : value === "on");
+          }}
+        />
+        <SelectField
+          isDisabled={pending}
+          label={t("projectKnowledgeLanguage")}
+          options={[
+            { value: "inherit", label: t("workspaceInheritLanguage") },
+            { value: "en", label: t("memoryAuthoringLangEn") },
+            { value: "ru", label: t("memoryAuthoringLangRu") },
+          ]}
+          size="sm"
+          value={language ?? "inherit"}
+          onChange={(value) => {
+            setShowSaved(false);
+            setLanguage(value === "en" || value === "ru" ? value : null);
+          }}
+        />
+        <SelectField
+          isDisabled={pending}
+          label={t("suggestLessonsFromTaskRuns")}
+          options={options.map(({ id, label }) => ({ value: id, label }))}
+          size="sm"
+          value={suggest ? "on" : "off"}
+          onChange={(value) => {
+            setShowSaved(false);
+            setSuggest(value === "on");
           }}
         />
         <div className="flex min-w-[220px] flex-col gap-1.5">

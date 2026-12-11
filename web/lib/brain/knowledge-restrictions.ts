@@ -13,6 +13,8 @@ import { z } from "zod";
 
 import { assignmentInputReadPolicy } from "./knowledge-assignment-policy";
 import { standEvidenceReadPolicy } from "./knowledge-stand-policy";
+import { assertScratchLessonRecordSources } from "./lesson-source-authority";
+import { unavailableKnowledgeReference } from "./knowledge-reference-error";
 import {
   authorizeKnowledge,
   knowledgeOwner,
@@ -61,13 +63,7 @@ const retainedVaultSources = z.object({
   source_restrictions: retainedVaultRestrictions,
 });
 
-export function unavailableKnowledgeReference(): MaisterError {
-  return new MaisterError(
-    "PRECONDITION",
-    "Knowledge reference is unavailable",
-    { details: { reason: "knowledge_reference_unavailable" } },
-  );
-}
+export { unavailableKnowledgeReference } from "./knowledge-reference-error";
 
 export function parseKnowledgeRestrictions(
   value: unknown,
@@ -345,6 +341,8 @@ export async function authorizeKnowledgeRecordRead(
     access,
   );
   if (row.visibility === "restricted") {
+    if (principal.kind === "scratch_read")
+      throw unavailableKnowledgeReference();
     const authority = await authorizeKnowledge(
       tx,
       principal,
@@ -391,6 +389,7 @@ export async function authorizeKnowledgeRecordRead(
     row.source_restrictions,
     access,
   );
+  await assertScratchLessonRecordSources(tx, id, row.current_revision);
   const evidence = (
     await tx.execute(
       sql`SELECT witness_snapshot->'restrictions' AS restrictions FROM brain_revision_evidence WHERE record_id=${id} AND revision=${row.current_revision} LIMIT 65`,
@@ -476,6 +475,9 @@ export async function authorizeKnowledgeRevisionRead(
     row.source_restrictions,
     current.access,
   );
+
+  if (revision !== current.record.current_revision)
+    await assertScratchLessonRecordSources(tx, recordId, revision);
   const proof = (
     await tx.execute(
       sql`SELECT witness_snapshot->'restrictions' AS restrictions FROM brain_revision_evidence WHERE record_id=${recordId} AND revision=${revision} LIMIT 65`,
