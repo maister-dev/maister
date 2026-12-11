@@ -2876,21 +2876,28 @@ export async function* launchLocalPackageAssistantStaged(
     };
     const session = await client.createOwnedSession(
       createOwner,
-      async () => ({
-        readOnlySession: true,
-        stepId: scratchStepId(),
-        executor: runnerExecutorInput(runnerResolution.runnerSnapshot),
-        runner: runnerSupervisorInput({
-          snapshot: runnerResolution.runnerSnapshot,
-        }),
-        capabilityProfileObjectId: capabilityBundle.profileObjectId,
-        capabilityInstructionsObjectId: capabilityBundle.instructionsObjectId,
-        adapterLaunch: mergeRunnerAdapterLaunch(
-          runnerResolution.runnerSnapshot,
-          adapterLaunch,
-        ),
-        mcpServers: materialized.mcpServers,
-      }),
+      async () => {
+        const knowledge = await issueScratchKnowledgeFacade(db, client);
+
+        return {
+          readOnlySession: true,
+          stepId: scratchStepId(),
+          executor: runnerExecutorInput(runnerResolution.runnerSnapshot),
+          runner: runnerSupervisorInput({
+            snapshot: runnerResolution.runnerSnapshot,
+          }),
+          capabilityProfileObjectId: capabilityBundle.profileObjectId,
+          capabilityInstructionsObjectId: capabilityBundle.instructionsObjectId,
+          adapterLaunch: mergeRunnerAdapterLaunch(
+            runnerResolution.runnerSnapshot,
+            adapterLaunch,
+          ),
+          mcpServers: [
+            ...materialized.mcpServers,
+            ...(knowledge ? [knowledge] : []),
+          ],
+        };
+      },
       {
         prepareContinuation: async () => createContinuation,
         assertCommit: (tx) =>

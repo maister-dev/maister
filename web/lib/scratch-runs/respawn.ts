@@ -424,9 +424,10 @@ export async function respawnScratchSession(args: {
               rows.runnerSnapshot,
             )
           : null;
-        const knowledge = rows.scratch.projectId
-          ? await issueScratchKnowledgeFacade(db as unknown as ExecutionDb, execution.client)
-          : null;
+        const knowledge = await issueScratchKnowledgeFacade(
+          db as unknown as ExecutionDb,
+          execution.client,
+        );
 
         return {
           ...(facade || ask || knowledge

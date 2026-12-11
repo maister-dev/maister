@@ -3445,6 +3445,13 @@
       "when": 1796924557022,
       "tag": "0495_scratch_knowledge_origin_guard",
       "breakpoints": true
+    },
+    {
+      "idx": 496,
+      "version": "7",
+      "when": 1796972914402,
+      "tag": "0496_studio_scratch_personal_memory",
+      "breakpoints": true
     }
   ]
 }

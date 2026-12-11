@@ -15,6 +15,7 @@ import { librarianErrorResponse } from "@/lib/librarian/http";
 import {
   lockScratchKnowledgeContext,
   SCRATCH_KNOWLEDGE_SCOPE,
+  SCRATCH_PERSONAL_MEMORY_SCOPE,
 } from "@/lib/scratch-runs/knowledge-credential";
 import { handleOwnedExt } from "@/lib/tokens/owned-ext-handler";
 
@@ -24,6 +25,12 @@ type MemoryConsumer = Readonly<{
   runId: string | null;
   turnId: string;
 }>;
+
+function scratchMemoryScope(actor: TokenActor): string | undefined {
+  return [SCRATCH_PERSONAL_MEMORY_SCOPE, SCRATCH_KNOWLEDGE_SCOPE].find(
+    (scope) => actor.scopes.includes(scope),
+  );
+}
 
 async function resolveConsumer(
   tx: Db,
@@ -52,7 +59,7 @@ async function resolveConsumer(
       };
   }
 
-  if (actor.scopes.includes(SCRATCH_KNOWLEDGE_SCOPE)) {
+  if (scratchMemoryScope(actor)) {
     const context = await lockScratchKnowledgeContext(tx, actor.tokenId);
 
     if (
@@ -100,9 +107,7 @@ export async function handlePersonalMemoryRead(
       scopeLabel: "librarian:memory",
       admitLibrarian: true,
       resolveScopeLabel: async ({ actor }) =>
-        actor.scopes.includes(SCRATCH_KNOWLEDGE_SCOPE)
-          ? SCRATCH_KNOWLEDGE_SCOPE
-          : "librarian:memory",
+        scratchMemoryScope(actor) ?? "librarian:memory",
     },
     async ({ actor }) => {
       const consumer = await db.transaction((tx) => resolveConsumer(tx, actor));

@@ -115,6 +115,7 @@ export const TOOLSETS = {
   "flow-node": ["ask_human"],
   "scratch-ask": ["ask_human"],
   "scratch-knowledge": ["knowledge_search", "knowledge_get", "knowledge_folders", "knowledge_connections", "knowledge_result_get"],
+  "scratch-personal-memory": ["personal_memory_search", "personal_memory_get"],
   "scratch-private-knowledge": ["knowledge_search", "knowledge_get", "knowledge_folders", "knowledge_connections", "knowledge_result_get", "personal_memory_search", "personal_memory_get"],
   "product-artifact": ["product_artifact_publish"],
   company: COMPANY_FLOW_TOOL_CONTRACT.map((tool) => tool.name),

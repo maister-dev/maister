@@ -1374,7 +1374,26 @@ it("IT-CBE-06 run-bound native reads bind current grants to the immutable role/p
       { params: Promise.resolve({ recordId }) },
     );
 
+  const search = await extSearch(new NextRequest(
+    "http://localhost/api/v1/ext/knowledge?q=Granted%20company%20claim",
+    { headers: { Authorization: `Bearer ${token.secret}` } },
+  ));
+
+  expect(search.status, await search.clone().text()).toBe(200);
+  expect(await search.json()).toMatchObject({
+    items: [expect.objectContaining({ id: recordId, revision: 1, position: 1 })],
+  });
   expect((await read()).status).toBe(200);
+  const visited = (await database.pool.query(
+    `SELECT operation,"references" FROM knowledge_navigation_receipts
+     WHERE run_id=$1 ORDER BY ordinal`,
+    [runId],
+  )).rows;
+
+  expect(visited).toEqual([
+    { operation: "search", references: [expect.objectContaining({ id: recordId, revision: 1, position: 1 })] },
+    { operation: "get", references: [expect.objectContaining({ id: recordId, revision: 1 })] },
+  ]);
   const capture = (
     await database.pool.query("SELECT knowledge_access FROM runs WHERE id=$1", [
       runId,

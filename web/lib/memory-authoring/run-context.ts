@@ -16,7 +16,7 @@ import { MaisterError } from "@/lib/errors";
 const runContext = z.object({
   memory_authoring_revision_id: z.string().nullable(),
   knowledge_language: z.enum(["en", "ru"]).nullable(),
-  project_language: z.enum(["en", "ru"]).nullable(),
+  destination_language: z.enum(["en", "ru"]).nullable(),
 });
 
 export async function retainRunMemoryAuthoring(
@@ -35,8 +35,14 @@ export async function retainRunMemoryAuthoringInTransaction(
   const installation = await readMemoryAuthoringSettings(tx);
   const [row] = (
     await tx.execute(sql`
-      SELECT r.memory_authoring_revision_id,r.knowledge_language,p.knowledge_language AS project_language
-      FROM runs r LEFT JOIN projects p ON p.id=r.project_id WHERE r.id=${runId} FOR UPDATE OF r
+      SELECT r.memory_authoring_revision_id,r.knowledge_language,
+        coalesce(p.knowledge_language,c.personal_memory_language) AS destination_language
+      FROM runs r
+      LEFT JOIN projects p ON p.id=r.project_id
+      LEFT JOIN scratch_runs s ON s.run_id=r.id AND s.project_id IS NULL
+        AND s.local_package_id=r.local_package_id AND s.visibility='private'
+      LEFT JOIN librarian_conversations c ON c.user_id=s.created_by_user_id
+      WHERE r.id=${runId} FOR UPDATE OF r
     `)
   ).rows;
 
@@ -63,7 +69,8 @@ export async function retainRunMemoryAuthoringInTransaction(
     };
   }
   const guide = installation.authoringGuide;
-  const language = retained.project_language ?? installation.knowledgeLanguage;
+  const language =
+    retained.destination_language ?? installation.knowledgeLanguage;
 
   await tx.execute(sql`
       UPDATE runs SET memory_authoring_revision_id=${guide.revision},knowledge_language=${language} WHERE id=${runId}

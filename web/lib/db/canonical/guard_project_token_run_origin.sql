@@ -5,7 +5,7 @@ AS $function$
 BEGIN
   IF TG_OP='INSERT' THEN
     IF NEW.origin_kind IS NOT NULL AND NOT EXISTS(
-      SELECT 1 FROM runs owner WHERE owner.id=NEW.bound_run_id AND owner.project_id=NEW.project_id
+      SELECT 1 FROM runs owner WHERE owner.id=NEW.bound_run_id AND owner.project_id IS NOT DISTINCT FROM NEW.project_id
         AND ((NEW.origin_kind='orchestrator_run' AND owner.run_kind='flow')
           OR (NEW.origin_kind='agent_run' AND owner.run_kind='agent' AND owner.agent_id=NEW.agent_id)
           OR (NEW.origin_kind='product_scratch' AND owner.run_kind='scratch'
@@ -18,6 +18,13 @@ BEGIN
             AND EXISTS (
               SELECT 1 FROM scratch_runs s WHERE s.run_id=owner.id
                 AND s.project_id=NEW.project_id AND s.created_by_user_id=NEW.owner_user_id
+            ))
+          OR (NEW.origin_kind='scratch_personal_memory' AND owner.run_kind='scratch'
+            AND owner.project_id IS NULL AND owner.company_id IS NULL AND owner.local_package_id IS NOT NULL
+            AND EXISTS (
+              SELECT 1 FROM scratch_runs s WHERE s.run_id=owner.id AND s.project_id IS NULL
+                AND s.local_package_id=owner.local_package_id AND s.visibility='private'
+                AND s.created_by_user_id=NEW.owner_user_id
             )))
     ) THEN
       RAISE EXCEPTION 'Machine token origin must match its actual run'
@@ -28,7 +35,7 @@ BEGIN
     IF ROW(NEW.origin_kind,NEW.bound_run_id) IS DISTINCT FROM ROW(OLD.origin_kind,OLD.bound_run_id)
       OR OLD.origin_kind IS NOT NULL AND ROW(NEW.project_id,NEW.token_kind,NEW.agent_id)
         IS DISTINCT FROM ROW(OLD.project_id,OLD.token_kind,OLD.agent_id)
-      OR OLD.origin_kind IN ('product_scratch','scratch_question','scratch_knowledge')
+      OR OLD.origin_kind IN ('product_scratch','scratch_question','scratch_knowledge','scratch_personal_memory')
         AND ROW(NEW.name,NEW.owner_user_id,NEW.expires_at,NEW.scopes,NEW.token_hash)
           IS DISTINCT FROM ROW(OLD.name,OLD.owner_user_id,OLD.expires_at,OLD.scopes,OLD.token_hash) THEN
       RAISE EXCEPTION 'Machine token origin is immutable'

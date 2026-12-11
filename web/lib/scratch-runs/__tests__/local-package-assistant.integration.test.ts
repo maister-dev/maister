@@ -28,6 +28,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { NextRequest } from "next/server";
 import { and, eq, isNull } from "drizzle-orm";
 import { type NodePgDatabase } from "drizzle-orm/node-postgres";
 import {
@@ -71,7 +72,8 @@ import {
 // workbench-stop.integration.test.ts) so the service is importable under
 // vitest, then dynamic-import it in beforeAll after the mocks are installed.
 vi.mock("@/lib/db/client", () => ({ getDb: () => db }));
-vi.mock("@/lib/authz", () => ({
+vi.mock("@/lib/authz", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/authz")>()),
   requireActiveSession: vi.fn(async () => ({
     id: "lp-user",
     email: "lp@test",
@@ -625,6 +627,114 @@ describe("project-less rows are invisible to project-scoped queries (ADR-097)", 
 // --- T5.9: launch + turn at a real local-package working dir ----------------
 
 describe("launchLocalPackageAssistant + a turn (ADR-097 T5.7)", () => {
+  it("gives Studio Scratch an owner-only personal read credential for its active turn", async () => {
+    const { rememberPersonalMemory } = await import("@/lib/librarian/memory");
+    const { GET: personalSearch } =
+      await import("@/app/api/v1/ext/librarian/memory/route");
+    const { GET: projectSearch } =
+      await import("@/app/api/v1/ext/knowledge/route");
+    const itemId = await rememberPersonalMemory(userId, {
+      kind: "preference",
+      scope: "general",
+      content: "Always order Studio migrations by dependency.",
+    });
+
+    await db
+      .update(schemaModule.librarianConversations)
+      .set({ personalMemoryLanguage: "ru" })
+      .where(eq(schemaModule.librarianConversations.userId, userId));
+    const pkg = await createLocalPackage({
+      name: `memory-assistant-${randomUUID().slice(0, 8)}`,
+      createdBy: userId,
+      db: db as never,
+    });
+    const sessionId = await lockLocalPackage(pkg.id, "memory-assistant");
+    let profile: string | undefined;
+    let secret: string | undefined;
+    let personalResponse: Response | undefined;
+    let projectResponse: Response | undefined;
+
+    supervisorMock.sendPrompt.mockImplementationOnce(async () => {
+      const [create] = supervisorMock.createSession.mock.calls;
+      const payload = create?.[0] as {
+        mcpServers?: { name: string; env?: Record<string, string> }[];
+      };
+      const env = payload.mcpServers?.find(
+        ({ name }) => name === "maister-knowledge",
+      )?.env;
+
+      profile = env?.MAISTER_MCP_TOOLSET;
+      secret = env?.MAISTER_PROJECT_TOKEN;
+      if (secret) {
+        const headers = { Authorization: `Bearer ${secret}` };
+
+        personalResponse = await personalSearch(
+          new NextRequest(
+            "http://localhost/api/v1/ext/librarian/memory?q=migrations",
+            { headers },
+          ),
+        );
+        projectResponse = await projectSearch(
+          new NextRequest(
+            "http://localhost/api/v1/ext/knowledge?q=migrations",
+            { headers },
+          ),
+        );
+      }
+
+      return { stopReason: "end_turn" };
+    });
+
+    const launched = await launchLocalPackageAssistant({
+      body: {
+        localPackageId: pkg.id,
+        sessionId,
+        prompt: "Review migration order",
+      },
+      userId,
+    });
+
+    expect(profile).toBe("scratch-personal-memory");
+    expect(
+      personalResponse?.status,
+      await personalResponse?.clone().text(),
+    ).toBe(200);
+    expect(await personalResponse?.json()).toMatchObject({
+      items: [{ ref: { id: itemId, revision: 1 } }],
+    });
+    expect(projectResponse?.status).toBe(403);
+
+    const afterTurn = await personalSearch(
+      new NextRequest(
+        "http://localhost/api/v1/ext/librarian/memory?q=migrations",
+        { headers: { Authorization: `Bearer ${secret}` } },
+      ),
+    );
+
+    expect(afterTurn.status).toBe(403);
+    const [receipt] = await db
+      .select()
+      .from(schemaModule.librarianMemoryReadReceipts)
+      .where(eq(schemaModule.librarianMemoryReadReceipts.itemId, itemId));
+
+    expect(receipt).toMatchObject({ consumerId: launched.runId, userId });
+
+    const [authoring] = await db
+      .select({
+        revision: runs.memoryAuthoringRevisionId,
+        delivery: runs.memoryAuthoringCommandId,
+        language: runs.knowledgeLanguage,
+      })
+      .from(runs)
+      .where(eq(runs.id, launched.runId));
+
+    expect(authoring).toMatchObject({
+      revision: expect.stringMatching(/^builtin:/),
+      delivery: expect.any(String),
+      language: "ru",
+    });
+  });
+
   it.each(["live", "revoked"] as const)(
     "retains package creation context and action identity under a %s edit lock",
     async (lockState) => {
@@ -727,9 +837,14 @@ describe("launchLocalPackageAssistant + a turn (ADR-097 T5.7)", () => {
         } else {
           expect(supervisorMock.createSession).toHaveBeenCalledTimes(1);
           expect(supervisorMock.sendPrompt).toHaveBeenCalledTimes(1);
-          expect(supervisorMock.sendPrompt.mock.calls[0][1]).toMatchObject({
-            prompt: frozen.continuation.payload.prompt,
-          });
+          const { prompt } = supervisorMock.sendPrompt.mock.calls[0][1] as {
+            prompt: string;
+          };
+
+          expect(prompt).toMatch(/^## MAIster memory-authoring \(builtin:/);
+          expect(
+            prompt.endsWith("\n\n" + frozen.continuation.payload.prompt),
+          ).toBe(true);
           const [scratch] = await db
             .select()
             .from(schemaModule.scratchRuns)
@@ -1857,12 +1972,15 @@ describe("launchLocalPackageAssistantStaged (staged-stream, ADR-110 addendum)", 
     });
 
     let step = await gen.next();
+
     while (!step.done) {
       step = await gen.next();
     }
     const launchResult = step.value;
 
-    const launchPromptCall = supervisorMock.sendPrompt.mock.calls.at(-1)?.[1] as {
+    const launchPromptCall = supervisorMock.sendPrompt.mock.calls.at(
+      -1,
+    )?.[1] as {
       contentBlocks?: Array<{
         type: string;
         objectId?: string;
@@ -1873,6 +1991,7 @@ describe("launchLocalPackageAssistantStaged (staged-stream, ADR-110 addendum)", 
     const launchObjectBlocks = (launchPromptCall?.contentBlocks ?? []).filter(
       (b) => b.type === "runtime_object",
     );
+
     expect(launchObjectBlocks).toHaveLength(1);
     expect(launchObjectBlocks[0]).toMatchObject({
       type: "runtime_object",
@@ -1884,6 +2003,7 @@ describe("launchLocalPackageAssistantStaged (staged-stream, ADR-110 addendum)", 
       .select()
       .from(schemaModule.scratchAttachments)
       .where(eq(schemaModule.scratchAttachments.runId, launchResult.runId));
+
     expect(launchRows).toHaveLength(1);
     expect(launchRows[0]).toMatchObject({
       kind: "uploaded_file",
@@ -1912,7 +2032,9 @@ describe("launchLocalPackageAssistantStaged (staged-stream, ADR-110 addendum)", 
       ],
     });
 
-    const followupPromptCall = supervisorMock.sendPrompt.mock.calls.at(-1)?.[1] as {
+    const followupPromptCall = supervisorMock.sendPrompt.mock.calls.at(
+      -1,
+    )?.[1] as {
       contentBlocks?: Array<{
         type: string;
         objectId?: string;
@@ -1920,9 +2042,10 @@ describe("launchLocalPackageAssistantStaged (staged-stream, ADR-110 addendum)", 
         mimeType?: string;
       }>;
     };
-    const followupObjectBlocks = (followupPromptCall?.contentBlocks ?? []).filter(
-      (b) => b.type === "runtime_object",
-    );
+    const followupObjectBlocks = (
+      followupPromptCall?.contentBlocks ?? []
+    ).filter((b) => b.type === "runtime_object");
+
     expect(followupObjectBlocks).toHaveLength(1);
     expect(followupObjectBlocks[0]).toMatchObject({
       type: "runtime_object",
@@ -1934,6 +2057,7 @@ describe("launchLocalPackageAssistantStaged (staged-stream, ADR-110 addendum)", 
       .select()
       .from(schemaModule.scratchAttachments)
       .where(eq(schemaModule.scratchAttachments.runId, launchResult.runId));
+
     expect(allRows).toHaveLength(2);
   });
 });

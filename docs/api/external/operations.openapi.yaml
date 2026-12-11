@@ -5929,6 +5929,7 @@ paths:
       security:
         - librarianTurnToken: []
         - scratchKnowledgeToken: []
+        - studioScratchMemoryToken: []
       parameters:
         - name: q
           in: query
@@ -11908,6 +11909,7 @@ paths:
       security:
         - { librarianTurnToken: [] }
         - { scratchKnowledgeToken: [] }
+        - { studioScratchMemoryToken: [] }
       parameters:
         - *a7
       responses:
@@ -11930,7 +11932,12 @@ components:
     scratchKnowledgeToken:
       type: http
       scheme: bearer
-      description: Assignment and active-turn bound Scratch read credential.
+      description: Assignment and active-turn bound project Scratch read credential.
+
+    studioScratchMemoryToken:
+      type: http
+      scheme: bearer
+      description: Assignment and active-turn bound private Studio Scratch credential. Its exact scope is scratch:personal-memory:read.
 
     projectToken:
       type: http

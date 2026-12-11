@@ -118,7 +118,7 @@ export async function freezeScratchPromptIntent(
   );
   const runId = input.client.assignment.runId;
   const { rows } = await tx.execute(sql`
-    SELECT 1 FROM project_tokens t WHERE t.bound_run_id=${runId} AND t.origin_kind='scratch_knowledge'
+    SELECT 1 FROM project_tokens t WHERE t.bound_run_id=${runId} AND t.origin_kind IN ('scratch_knowledge','scratch_personal_memory')
       AND t.revoked_at IS NULL AND t.expires_at>clock_timestamp() LIMIT 1
   `);
   const guide = rows.length

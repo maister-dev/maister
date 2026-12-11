@@ -138,23 +138,46 @@ export async function verifyToken(
   const hasRunOrigin =
     row.origin_kind !== null && row.origin_kind !== undefined;
 
+  const projectlessScratchRead =
+    row.origin_kind === "scratch_personal_memory" &&
+    row.project_id === null &&
+    tokenKind === "user" &&
+    ownerUserId !== null &&
+    agentId === null &&
+    Array.isArray(row.scopes) &&
+    row.scopes.length === 1 &&
+    row.scopes[0] === "scratch:personal-memory:read";
+
   if (
     hasRunBinding !== hasRunOrigin ||
     (hasRunOrigin &&
       (!row.bound_run_id ||
-        !row.project_id ||
-        !["orchestrator_run", "agent_run", "product_scratch", "scratch_question", "scratch_knowledge"].includes(row.origin_kind) ||
-        ((row.origin_kind === "orchestrator_run" || row.origin_kind === "product_scratch" || row.origin_kind === "scratch_question" || row.origin_kind === "scratch_knowledge") &&
-          (tokenKind !== "project" || agentId !== null)) ||
-        (row.origin_kind === "agent_run" &&
-          (tokenKind !== "agent" || agentId === null))))
+        (!projectlessScratchRead &&
+          (!row.project_id ||
+            ![
+              "orchestrator_run",
+              "agent_run",
+              "product_scratch",
+              "scratch_question",
+              "scratch_knowledge",
+            ].includes(row.origin_kind) ||
+            ((row.origin_kind === "orchestrator_run" ||
+              row.origin_kind === "product_scratch" ||
+              row.origin_kind === "scratch_question" ||
+              row.origin_kind === "scratch_knowledge") &&
+              (tokenKind !== "project" || agentId !== null)) ||
+            (row.origin_kind === "agent_run" &&
+              (tokenKind !== "agent" || agentId === null))))))
   )
     throw new TokenAuthError("invalid");
 
   if (
     hasRunBinding &&
+    !projectlessScratchRead &&
     !(await runHostGrantStillApplies(d, {
-      tokenId: row.id, runId: row.bound_run_id, projectId: row.project_id,
+      tokenId: row.id,
+      runId: row.bound_run_id,
+      projectId: row.project_id,
     }))
   )
     throw new TokenAuthError("revoked", "The Run's host grant has changed", {

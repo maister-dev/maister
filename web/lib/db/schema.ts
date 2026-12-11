@@ -10909,7 +10909,7 @@ export const projectTokens = pgTable(
     // Machine INSERT-only opaque binding; retained independently of Run pruning.
     bound_run_id: text("bound_run_id"),
     origin_kind: text("origin_kind", {
-      enum: ["orchestrator_run", "agent_run", "product_scratch", "scratch_question", "scratch_knowledge"],
+      enum: ["orchestrator_run", "agent_run", "product_scratch", "scratch_question", "scratch_knowledge", "scratch_personal_memory"],
     }),
     revocation_reason: text("revocation_reason", {
       enum: ["rotation", "revoked"],
@@ -10968,8 +10968,8 @@ export const projectTokens = pgTable(
     originBindingCheck: check(
       "project_tokens_origin_binding_check",
       sql`((${t.origin_kind} IS NULL AND ${t.bound_run_id} IS NULL) OR (
-        ${t.bound_run_id} IS NOT NULL AND length(${t.bound_run_id}) > 0 AND ${t.project_id} IS NOT NULL
-        AND ((${t.origin_kind} = 'orchestrator_run' AND ${t.token_kind} = 'project' AND ${t.agent_id} IS NULL)
+        ${t.bound_run_id} IS NOT NULL AND length(${t.bound_run_id}) > 0
+        AND ((${t.project_id} IS NOT NULL AND ((${t.origin_kind} = 'orchestrator_run' AND ${t.token_kind} = 'project' AND ${t.agent_id} IS NULL)
           OR (${t.origin_kind} = 'agent_run' AND ${t.token_kind} = 'agent' AND ${t.agent_id} IS NOT NULL)
           OR (${t.origin_kind} = 'product_scratch' AND ${t.token_kind} = 'project' AND ${t.agent_id} IS NULL
             AND ${t.owner_user_id} IS NOT NULL AND ${t.expires_at} IS NOT NULL
@@ -10979,7 +10979,10 @@ export const projectTokens = pgTable(
             AND ${t.scopes} = '["hitl:scratch:request"]'::jsonb)
           OR (${t.origin_kind} = 'scratch_knowledge' AND ${t.token_kind} = 'project' AND ${t.agent_id} IS NULL
             AND ${t.owner_user_id} IS NOT NULL AND ${t.expires_at} IS NOT NULL
-            AND ${t.scopes} = '["scratch:knowledge:read"]'::jsonb)))) IS TRUE`,
+            AND ${t.scopes} = '["scratch:knowledge:read"]'::jsonb)))
+          OR (${t.origin_kind} = 'scratch_personal_memory' AND ${t.project_id} IS NULL
+            AND ${t.token_kind} = 'user' AND ${t.agent_id} IS NULL AND ${t.owner_user_id} IS NOT NULL
+            AND ${t.expires_at} IS NOT NULL AND ${t.scopes} = '["scratch:personal-memory:read"]'::jsonb)))) IS TRUE`,
     ),
     revocationReasonCheck: check(
       "project_tokens_revocation_reason_check",
