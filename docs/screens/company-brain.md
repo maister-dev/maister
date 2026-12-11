@@ -180,4 +180,13 @@ Read authorized proposal and decision history here. Pending items link to the fi
 
 Browse folders or Unorganized, create a topic from selections and follow relations, contextual backlinks and tags. My Memory opens the same page controls for the current owner.
 
+Use **Attach sources** while editing a project note to inspect and select existing notes, indexed sections, Run overviews or exact Run results. The attachments publish with the note. If an indexed section changes before save, search again and select its current version. Search results with a verified vector match can expand the matching **Semantic passage**.
+
+The **Obsidian snapshot** dialog gives import conflicts and file diffs room to read. The import preview identifies missing, ambiguous and out-of-collection links before **Apply import**. If the preview expires, create a fresh preview from the selected archive before applying it.
+
 [Workspace contract](../system-analytics/shared-knowledge-workspace.md).
+
+
+## Personal memory and lesson evidence
+
+Open [My Memory](my-memory.md) to find [personal notes](my-memory-note.md) and inspect [private Scratch lesson cards](scratch-lesson-review.md). The [task decision](task-lesson-evidence.md) and [Scratch selection](scratch-lesson-evidence.md) pages open cited evidence under current source access.

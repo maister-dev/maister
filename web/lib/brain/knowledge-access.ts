@@ -1,7 +1,5 @@
 import "server-only";
 
-import { lockScratchKnowledgeContext } from "@/lib/scratch-runs/knowledge-credential";
-
 import type { InstallationRunAuthority } from "@/lib/agents/installation-authority";
 import type { SqlDatabase, SqlTransaction } from "@/lib/db/sql-types";
 import type { CompanyExecutionSnapshot } from "@/lib/agents/company-execution-types";
@@ -14,7 +12,7 @@ import { sql } from "drizzle-orm";
 
 import { resolveKnowledgeRunIdentity } from "./knowledge-run-identity";
 import { lockCurrentNativeKnowledgeToken } from "./knowledge-token-lock";
-
+import { lockScratchKnowledgeContext } from "@/lib/scratch-runs/knowledge-credential";
 import {
   installationProjectAccess,
   requireInstallationCredential,

@@ -32,6 +32,11 @@ export async function GET(
         await getKnowledgeRecord(getDb(), principal, selector, spaceRead),
       );
     },
-    { installation: true, librarian: "read", spaceLibrarian: "read", scratch: "read" },
+    {
+      installation: true,
+      librarian: "read",
+      spaceLibrarian: "read",
+      scratch: "read",
+    },
   );
 }

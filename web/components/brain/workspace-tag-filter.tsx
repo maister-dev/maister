@@ -4,6 +4,7 @@ import Link from "next/link";
 import { getTranslations } from "next-intl/server";
 
 import { buttonRecipe, fieldRecipe } from "@/components/ui/primitives";
+import { normalizeKnowledgeTag } from "@/lib/knowledge-markdown/paths";
 
 export async function WorkspaceTagFilter({
   path,
@@ -13,7 +14,9 @@ export async function WorkspaceTagFilter({
   query: URLSearchParams;
 }): Promise<ReactElement> {
   const t = await getTranslations("knowledge");
-  const selected = [...new Set(query.getAll("tag"))];
+  const selected = [
+    ...new Set(query.getAll("tag").map(normalizeKnowledgeTag).filter(Boolean)),
+  ];
 
   return (
     <form
@@ -34,9 +37,11 @@ export async function WorkspaceTagFilter({
       {selected.map((tag) => {
         const next = new URLSearchParams(query);
 
-        next.delete("tag", tag);
+        next.delete("tag");
         next.delete("page");
         next.delete("cursor");
+        for (const other of selected)
+          if (other !== tag) next.append("tag", other);
 
         return (
           <span key={tag}>

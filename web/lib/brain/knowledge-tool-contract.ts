@@ -17,6 +17,7 @@ import { knowledgeRevisionSchema } from "./knowledge-types";
 
 import { postgresTextSchema } from "@/lib/text-schema";
 import { ownerSchema } from "@/lib/company/types";
+import { MAX_PATH_BYTES } from "@/lib/knowledge-markdown/paths";
 import {
   assignmentContextReadSchema,
   assignmentContextUpdateSchema,
@@ -66,7 +67,7 @@ export const knowledgeToolInputSchemas = {
   knowledge_folders: knowledgePageInputSchema
     .extend({
       owner: ownerSchema.optional(),
-      path: postgresTextSchema.min(0).max(1024).optional(),
+      path: postgresTextSchema.min(0).max(MAX_PATH_BYTES).optional(),
     })
     .strict(),
   knowledge_connections: record
@@ -81,10 +82,12 @@ export const knowledgeToolInputSchemas = {
     recordId: record.shape.recordId,
     recordRevision: knowledgeRevisionSchema,
   }),
-  personal_memory_search: knowledgePageInputSchema.extend({
-    q: knowledgeSearchSchema.shape.q,
-    tags: knowledgeSearchSchema.shape.tags,
-  }).strict(),
+  personal_memory_search: knowledgePageInputSchema
+    .extend({
+      q: knowledgeSearchSchema.shape.q,
+      tags: knowledgeSearchSchema.shape.tags,
+    })
+    .strict(),
   personal_memory_get: z.strictObject({
     itemId: postgresTextSchema.min(1).max(128),
     revision: knowledgeRevisionSchema.optional(),

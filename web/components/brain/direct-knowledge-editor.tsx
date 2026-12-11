@@ -6,12 +6,14 @@ import type { KnowledgeRecordDto } from "@/lib/brain/knowledge-read-types";
 import type { KnowledgeBasis, KnowledgeKind } from "@/lib/brain/record-types";
 import type { Owner } from "@/lib/company/types";
 import type { KnowledgeSourceSelection } from "@/lib/brain/knowledge-workspace-sources";
+import type { WorkspaceSourceSelection } from "./workspace-source-picker";
 
 import { useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 
 import { KnowledgeBodyField } from "./knowledge-body-field";
+import { WorkspaceSourcePicker } from "./workspace-source-picker";
 import {
   WorkspacePageFields,
   workspaceMetadataPatch,
@@ -122,6 +124,9 @@ function directErrorMessageKey(error: unknown): string {
   if (code === "CONFLICT" && reason === "knowledge_path_conflict") {
     return "workspace.pathConflict";
   }
+  if (code === "CONFLICT" && reason === "knowledge_source_changed") {
+    return "workspace.sourceSelectionChanged";
+  }
   if (code === "CONFLICT") {
     return "directEditor.errorDuplicateContent";
   }
@@ -188,6 +193,8 @@ export function DirectKnowledgeEditor({
   const activeOwner = record?.owner ?? fixedOwner ?? selectedChoice?.owner;
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
+  const [additionalSources, setAdditionalSources] =
+    useState<WorkspaceSourceSelection>({});
 
   const [ownerError, setOwnerError] = useState<string | null>(null);
   const [titleError, setTitleError] = useState<string | null>(null);
@@ -247,12 +254,16 @@ export function DirectKnowledgeEditor({
       );
 
       if (record) {
+        const sources = Object.values(additionalSources).map(
+          ({ source }) => source,
+        );
         const bodyBase = {
           expectedRevision: record.revision,
           title: trimmedTitle,
           ...(record.assertion !== content && { content }),
           ...page,
           reason: trimmedReason,
+          ...(sources.length > 0 && { sourceSelections: sources }),
         };
         const idempotencyKey = nextDeliveryKey(deliveryRef, {
           recordId: record.id,
@@ -429,6 +440,17 @@ export function DirectKnowledgeEditor({
         }
         onChange={setMetadata}
       />
+
+      {record?.owner.kind === "project" && (
+        <WorkspaceSourcePicker
+          isDisabled={busy}
+          projectId={record.owner.projectId}
+          recordId={record.id}
+          selected={additionalSources}
+          title={t("workspace.attachSources")}
+          onSelectionChange={setAdditionalSources}
+        />
+      )}
 
       {isEdit ? (
         <TextField

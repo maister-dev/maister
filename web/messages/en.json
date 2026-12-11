@@ -2771,8 +2771,11 @@
     "memoryAuthoringOverride": "Installation replacement",
     "memoryAuthoringText": "Effective guide and replacement draft",
     "memoryAuthoringError": "Could not update the authoring guide.",
+    "memoryAuthoringStale": "The authoring settings changed. Load the current settings before saving your draft.",
+    "memoryAuthoringReloadError": "Could not load the current authoring settings.",
     "memoryAuthoringPublish": "Publish full replacement",
     "memoryAuthoringRestore": "Restore built-in",
+    "memoryAuthoringRestoreConfirmation": "Restoring the built-in guide removes the active installation override.",
     "memoryAuthoringCompare": "Compare with current built-in",
     "memoryAuthoringHideComparison": "Hide comparison",
     "brainDimensionsInvalid": "Dimensions must be a positive integer.",
@@ -6025,11 +6028,13 @@
       "not-published": "Publish the branch first",
       "no-reattach-source": "Nothing to re-attach from",
       "pr-missing": "No PR is recorded",
-      "pr-closed": "The PR is closed"
+      "pr-closed": "The PR is closed",
+      "scratch-personal-memory-protected": "This Scratch contains private memory. Start a project-visible Scratch to share work."
     },
     "errors": {
       "public_name_fixed": "The branch is already published under another name.",
       "native_publication_source_policy": "This run includes knowledge that cannot be shared with this repository. Keep the protected result or submit a knowledge proposal.",
+      "scratch_personal_memory_protected": "This Scratch contains private memory. Start a project-visible Scratch to share work.",
       "public_branch_template_invalid": "The project's branch-name template renders no valid name — enter one.",
       "clean_worktree": "The worktree is clean — there is nothing to do.",
       "dirty_worktree": "Commit or discard the changes first.",
@@ -8973,7 +8978,11 @@
     "workspace": {
       "linkSuggestions": "Link suggestions",
       "linkSearchFailed": "Could not load link suggestions.",
+      "linkSuggestionCount": "{count, plural, =0 {No link suggestions} one {# link suggestion} other {# link suggestions}}",
       "navigationTrace": "Knowledge navigation",
+      "semanticPassage": "Semantic passage",
+      "attachSources": "Attach sources",
+      "sourceSelectionChanged": "This source changed. Search again and select the current section before saving.",
       "trace": {
         "search": "Search",
         "get": "Open revision",
@@ -8995,6 +9004,7 @@
       "publishPersonalLesson": "Accept into My Memory",
       "dismissLesson": "Dismiss suggestion",
       "snapshot": {
+        "close": "Close snapshot exchange",
         "title": "Obsidian snapshot",
         "select": "Select folders or pages to export",
         "reviewExport": "Review export",
@@ -9004,12 +9014,18 @@
         "export": "Export ZIP",
         "archive": "Markdown ZIP archive",
         "preview": "Preview import",
+        "previewExpired": "This preview is no longer current. Preview this archive again before applying it.",
         "apply": "Apply import",
         "diff": "View diff",
         "choose": "Choose a resolution",
         "keep": "Keep current",
         "replace": "Apply imported change",
         "receipt": "Created {created}, revised {revised}, unchanged {unchanged}",
+        "links": {
+          "ambiguous": "{target} matches multiple pages.",
+          "missing": "{target} has no accessible target.",
+          "outside_selection": "{target} links to a page outside this import."
+        },
         "outcome": {
           "create": "New page",
           "edit": "Update page",
@@ -9020,12 +9036,14 @@
         "problem": {
           "unsupported_file": "Only Markdown files are supported.",
           "unsupported_embed": "This page references an unsupported local attachment.",
-          "invalid_markdown": "The file has invalid Markdown metadata or a nonportable path.",
+          "invalid_markdown": "The file is empty, exceeds the page limits, or has invalid metadata or a nonportable path.",
+          "insufficient_edit_access": "You do not have permission to update this page.",
           "duplicate_path": "Multiple files use the same path.",
           "both_changed": "This page changed in MAIster and Obsidian.",
           "existing_editable_path": "The path already has a page with different content.",
           "path_exists": "Another page occupies this path.",
-          "ambiguous_link": "A link matches multiple pages. Use its full folder path and preview again."
+          "ambiguous_link": "A link matches multiple pages. Use its full folder path and preview again.",
+          "missing_link": "Fix the unresolved link in the archive and preview again, or skip this page."
         }
       },
       "extractLessons": "Extract lessons",

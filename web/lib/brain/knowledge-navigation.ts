@@ -1,9 +1,10 @@
 import "server-only";
 
-import type { Owner } from "@/lib/company/types";
+import type { KnowledgeAccessRestriction, Owner } from "@/lib/company/types";
 import type { SQL } from "drizzle-orm";
 import type { SpaceKnowledgeRead } from "@/lib/spaces/knowledge-disclosure";
 import type { KnowledgePrincipal } from "./knowledge-types";
+import type { KnowledgeWorkspaceReadScope } from "./knowledge-query-policy";
 import type { KnowledgeRecordSelector } from "./knowledge-records";
 import type {
   KnowledgeDatabase,
@@ -11,11 +12,15 @@ import type {
   KnowledgeTransaction,
 } from "./knowledge-access";
 
-import { retainKnowledgeNavigation, type TraceRef } from "./knowledge-navigation-receipts";
 import { sql } from "drizzle-orm";
 import pino from "pino";
 import { z } from "zod";
 
+import { normalizedKnowledgeTagSql } from "./codec";
+import {
+  retainKnowledgeNavigation,
+  type TraceRef,
+} from "./knowledge-navigation-receipts";
 import { resolveKnowledgePrincipal } from "./knowledge-access";
 import {
   InvalidKeysetCursorError,
@@ -30,6 +35,7 @@ import {
 import {
   knowledgeReadPolicyCte,
   knowledgeRevisionReadPolicyCte,
+  knowledgeWorkspaceOwnerPolicy,
 } from "./knowledge-query-policy";
 import { readKnowledgeRecord } from "./knowledge-records";
 import { readableWorkspaceRunReferences } from "./knowledge-workspace-sources";
@@ -43,6 +49,7 @@ import {
   normalizeKnowledgePath,
   parseKnowledgeMarkdown,
 } from "@/lib/knowledge-markdown/codec";
+import { MAX_LINKS } from "@/lib/knowledge-markdown/links";
 import {
   isSpaceCompanyKnowledgeEnabled,
   lockSpaceKnowledgeRead,
@@ -68,7 +75,7 @@ export type KnowledgeFolderQuery = NavigationPage &
   Readonly<{ owner?: Owner; path: string }>;
 export type KnowledgeConnectionQuery = NavigationPage &
   KnowledgeRecordSelector &
-  Readonly<{ direction: "in" | "out" }>;
+  Readonly<{ direction: "in" | "out"; linksOnly?: true }>;
 
 export type KnowledgePageReference = Readonly<{
   kind: "knowledge";
@@ -86,38 +93,34 @@ const folderRowSchema = z.object({
   revision: z.number().int().positive().nullable(),
 });
 
-type WorkspaceScope = Readonly<{
-  projects: readonly string[] | null;
-  company: boolean;
-}>;
-
-function scopeSql(scope: WorkspaceScope, alias = "i"): SQL {
-  if (scope.projects === null) return sql`true`;
+function scopeSql(scope: KnowledgeWorkspaceReadScope, alias = "i"): SQL {
   const table = sql.identifier(alias);
-  const selected =
-    scope.projects.length > 0
-      ? sql`${table}.project_id IN (${sql.join(
-          scope.projects.map((id) => sql`${id}`),
-          sql`, `,
-        )})`
-      : sql`false`;
 
-  return sql`(${selected} OR (${scope.company} AND ${table}.company_id IS NOT NULL))`;
+  return knowledgeWorkspaceOwnerPolicy(
+    scope,
+    sql`${table}.project_id`,
+    sql`${table}.company_id`,
+  );
 }
 
 async function withNavigation<T>(
   db: KnowledgeDatabase,
   principal: KnowledgePrincipal,
   space: SpaceKnowledgeRead | undefined,
-  selection: { operation: "folders" | "connections"; query: Readonly<Record<string, unknown>> },
+  selection: {
+    operation: "folders" | "connections";
+    query: Readonly<Record<string, unknown>>;
+  },
   read: (
     tx: KnowledgeTransaction,
     identity: KnowledgePrincipalIdentity,
-    scope: WorkspaceScope,
+    scope: KnowledgeWorkspaceReadScope,
   ) => Promise<{
     result: T;
     trace?: readonly TraceRef[];
-    reads: readonly Awaited<ReturnType<typeof readKnowledgeRecord>>[];
+    reads: readonly (Awaited<ReturnType<typeof readKnowledgeRecord>> & {
+      sourceRestrictions?: readonly KnowledgeAccessRestriction[];
+    })[];
   }>,
 ): Promise<T> {
   try {
@@ -134,24 +137,40 @@ async function withNavigation<T>(
         principal,
         "knowledge:read",
       );
-      const { result, reads, trace } = await read(tx, identity, { projects, company });
-      const disclosures = reads.flatMap(({ access }) =>
-        restrictionsForKnowledgeAccess(access),
-      );
+      const { result, reads, trace } = await read(tx, identity, {
+        projects,
+        company,
+      });
+      const disclosed = reads.map(({ record, access, sourceRestrictions }) => ({
+        ...record,
+        restrictions: [
+          ...restrictionsForKnowledgeAccess(access),
+          ...(sourceRestrictions ?? []),
+        ],
+      }));
 
-      await recordKnowledgeDisclosure(tx, consumer, disclosures);
-      await retainKnowledgeNavigation(tx, consumer, selection.operation, selection.query,
-        trace ?? reads.map(({ record }) => ({ kind: "knowledge", id: record.id, revision: record.revision, label: record.title })));
-      if (space && projects)
-        await recordSpaceKnowledgeRead(
-          tx,
-          space,
-          projects,
-          reads.map(({ record, access }) => ({
-            ...record,
-            restrictions: restrictionsForKnowledgeAccess(access),
+      await recordKnowledgeDisclosure(
+        tx,
+        consumer,
+        disclosed.flatMap(({ restrictions }) => restrictions),
+      );
+      await retainKnowledgeNavigation(
+        tx,
+        consumer,
+        selection.operation,
+        selection.query,
+        trace ??
+          reads.map(({ record }) => ({
+            kind: "knowledge",
+            id: record.id,
+            revision: record.revision,
+            label: record.title,
           })),
-        );
+      );
+      if (space && projects)
+        await recordSpaceKnowledgeRead(tx, space, projects, disclosed, {
+          allowCompanyKnowledge: company,
+        });
 
       return result;
     });
@@ -198,29 +217,34 @@ export function browseKnowledgeFolders(
   const parent =
     input.path === "" ? "" : normalizeKnowledgePath(input.path).key + "/";
 
-  return withNavigation(db, principal, space, { operation: "folders", query: { path: input.path } }, async (tx, identity, scope) => {
-    const owner = input.owner
-      ? input.owner.kind === "project"
-        ? sql`i.project_id=${input.owner.projectId}`
-        : sql`i.company_id=${input.owner.companyId}`
-      : sql`true`;
-    const scopeId = await knowledgeCursorScope(tx, principal, identity, {
-      operation: "folders",
-      owner: input.owner ?? null,
-      parent,
-      scope,
-      limit: input.limit,
-    });
-    const anchor = afterCursor(input.cursor, scopeId);
-    const policy = knowledgeReadPolicyCte(
-      identity,
-      sql`
+  return withNavigation(
+    db,
+    principal,
+    space,
+    { operation: "folders", query: { path: input.path } },
+    async (tx, identity, scope) => {
+      const owner = input.owner
+        ? input.owner.kind === "project"
+          ? sql`i.project_id=${input.owner.projectId}`
+          : sql`i.company_id=${input.owner.companyId}`
+        : sql`true`;
+      const scopeId = await knowledgeCursorScope(tx, principal, identity, {
+        operation: "folders",
+        owner: input.owner ?? null,
+        parent,
+        scope,
+        limit: input.limit,
+      });
+      const anchor = afterCursor(input.cursor, scopeId);
+      const policy = knowledgeReadPolicyCte(
+        identity,
+        sql`
       ${owner} AND ${scopeSql(scope)} AND i.path IS NOT NULL AND starts_with(i.path_key,${parent})
       AND i.status='active' AND (i.expires_at IS NULL OR i.expires_at > now())
     `,
-      scope,
-    );
-    const { rows } = await tx.execute(sql`
+        scope,
+      );
+      const { rows } = await tx.execute(sql`
       ${policy},
       children AS (
         SELECT id,current_revision,title,path,
@@ -239,39 +263,44 @@ export function browseKnowledgeFolders(
       SELECT * FROM entries WHERE sort_key COLLATE "C" > ${anchor}
       ORDER BY sort_key COLLATE "C" LIMIT ${input.limit + 1}
     `);
-    const page = z.array(folderRowSchema).parse(rows.slice(0, input.limit));
-    const folders: { path: string; label: string }[] = [];
-    const reads: Awaited<ReturnType<typeof readKnowledgeRecord>>[] = [];
+      const page = z.array(folderRowSchema).parse(rows.slice(0, input.limit));
+      const folders: { path: string; label: string }[] = [];
+      const reads: Awaited<ReturnType<typeof readKnowledgeRecord>>[] = [];
 
-    for (const row of page) {
-      if (row.kind === "folder")
-        folders.push({ path: row.path, label: row.name });
-      else if (row.id && row.revision !== null)
-        reads.push(
-          await readKnowledgeRecord(tx, principal, {
-            recordId: row.id,
-            revision: row.revision,
-          }),
-        );
-    }
+      for (const row of page) {
+        if (row.kind === "folder")
+          folders.push({ path: row.path, label: row.name });
+        else if (row.id && row.revision !== null)
+          reads.push(
+            await readKnowledgeRecord(tx, principal, {
+              recordId: row.id,
+              revision: row.revision,
+            }),
+          );
+      }
 
-    log.debug(
-      { operation: "folders", folders: folders.length, records: reads.length },
-      "knowledge navigation page read",
-    );
+      log.debug(
+        {
+          operation: "folders",
+          folders: folders.length,
+          records: reads.length,
+        },
+        "knowledge navigation page read",
+      );
 
-    return {
-      result: {
-        folders,
-        items: reads.map(({ record }) => noteReference(record)),
-        nextCursor:
-          rows.length > input.limit && page.length
-            ? continuation(scopeId, page.at(-1)!.sort_key)
-            : null,
-      },
-      reads,
-    };
-  });
+      return {
+        result: {
+          folders,
+          items: reads.map(({ record }) => noteReference(record)),
+          nextCursor:
+            rows.length > input.limit && page.length
+              ? continuation(scopeId, page.at(-1)!.sort_key)
+              : null,
+        },
+        reads,
+      };
+    },
+  );
 }
 
 const connectionRowSchema = z.object({
@@ -304,7 +333,8 @@ function connectionCandidates(
     tags?: readonly string[];
   },
   direction: KnowledgeConnectionQuery["direction"],
-  scope: WorkspaceScope,
+  scope: KnowledgeWorkspaceReadScope,
+  linksOnly: boolean,
 ): SQL {
   const attached =
     direction === "out"
@@ -318,15 +348,17 @@ function connectionCandidates(
          WHERE e.target_id=${record.id} AND e.target_kind='knowledge'
            AND (e.target_revision=${record.revision} OR (e.target_revision IS NULL AND ${record.isHead}))`;
 
+  if (linksOnly) return attached;
+
   return sql`SELECT * FROM (${attached}) bindings
     UNION ALL
     SELECT 'shared_tag',i.id,i.current_revision,NULL::integer,NULL::text,matched.tags,-1
     FROM brain_items i
     CROSS JOIN LATERAL (
       SELECT array_agg(tag ORDER BY tag) AS tags FROM (
-        SELECT DISTINCT normalize(lower(btrim(value)), NFC) AS tag FROM jsonb_array_elements_text(i.tags) v(value)
-        INTERSECT SELECT normalize(lower(btrim(value)), NFC) FROM jsonb_array_elements_text(${JSON.stringify(record.tags ?? [])}::jsonb) q(value)
-      ) overlap
+        SELECT ${normalizedKnowledgeTagSql(sql`value`)} AS tag FROM jsonb_array_elements_text(i.tags) v(value)
+        INTERSECT SELECT ${normalizedKnowledgeTagSql(sql`value`)} FROM jsonb_array_elements_text(${JSON.stringify(record.tags ?? [])}::jsonb) q(value)
+      ) overlap WHERE tag <> ''
     ) matched
     WHERE i.id<>${record.id} AND i.status='active' AND (i.expires_at IS NULL OR i.expires_at>now()) AND ${scopeSql(scope)}
       AND matched.tags IS NOT NULL`;
@@ -338,38 +370,52 @@ export function traverseKnowledgeConnections(
   input: KnowledgeConnectionQuery,
   space?: SpaceKnowledgeRead,
 ) {
-  return withNavigation(db, principal, space, { operation: "connections", query: { recordId: input.recordId, revision: input.revision, direction: input.direction } }, async (tx, identity, scope) => {
-    const [selected] = (
-      await tx.execute(sql`
+  return withNavigation(
+    db,
+    principal,
+    space,
+    {
+      operation: "connections",
+      query: {
+        recordId: input.recordId,
+        revision: input.revision,
+        direction: input.direction,
+      },
+    },
+    async (tx, identity, scope) => {
+      const [selected] = (
+        await tx.execute(sql`
       SELECT i.current_revision FROM brain_items i WHERE id=${input.recordId} AND ${scopeSql(scope)}
     `)
-    ).rows;
+      ).rows;
 
-    if (!selected) throw unavailableKnowledgeReference();
-    const anchorRecord = await readKnowledgeRecord(tx, principal, input);
-    const scopeId = await knowledgeCursorScope(tx, principal, identity, {
-      operation: "connections",
-      id: input.recordId,
-      revision: anchorRecord.record.revision,
-      direction: input.direction,
-      scope,
-      limit: input.limit,
-    });
-    const anchor = afterCursor(input.cursor, scopeId);
-    const candidates = connectionCandidates(
-      {
-        ...anchorRecord.record,
-        isHead: anchorRecord.record.revision === selected.current_revision,
-      },
-      input.direction,
-      scope,
-    );
-    const policy = knowledgeRevisionReadPolicyCte(
-      identity,
-      sql`SELECT record_id,revision FROM (${candidates}) candidates`,
-      scope,
-    );
-    const { rows } = await tx.execute(sql`
+      if (!selected) throw unavailableKnowledgeReference();
+      const anchorRecord = await readKnowledgeRecord(tx, principal, input);
+      const scopeId = await knowledgeCursorScope(tx, principal, identity, {
+        operation: "connections",
+        id: input.recordId,
+        revision: anchorRecord.record.revision,
+        direction: input.direction,
+        ...(input.linksOnly && { linksOnly: true }),
+        scope,
+        limit: input.limit,
+      });
+      const anchor = afterCursor(input.cursor, scopeId);
+      const candidates = connectionCandidates(
+        {
+          ...anchorRecord.record,
+          isHead: anchorRecord.record.revision === selected.current_revision,
+        },
+        input.direction,
+        scope,
+        input.linksOnly === true,
+      );
+      const policy = knowledgeRevisionReadPolicyCte(
+        identity,
+        sql`SELECT record_id,revision FROM (${candidates}) candidates`,
+        scope,
+      );
+      const { rows } = await tx.execute(sql`
       ${policy}, eligible AS (
         SELECT e.*, e.kind || '/' || e.record_id || '/' || e.occurrence AS sort_key
         FROM (${candidates}) e
@@ -378,77 +424,146 @@ export function traverseKnowledgeConnections(
       SELECT * FROM eligible WHERE sort_key COLLATE "C" > ${anchor}
       ORDER BY sort_key COLLATE "C" LIMIT ${input.limit + 1}
     `);
-    const page = z.array(connectionRowSchema).parse(rows.slice(0, input.limit));
-    const endpoints = new Map<string, typeof anchorRecord>();
-    const items: KnowledgeConnection[] = [];
+      const page = z
+        .array(connectionRowSchema)
+        .parse(rows.slice(0, input.limit));
+      const endpoints = new Map<string, typeof anchorRecord>();
+      const items: KnowledgeConnection[] = [];
 
-    for (const row of page) {
-      const key = row.record_id + "/" + row.revision;
-      const read =
-        endpoints.get(key) ??
-        (await readKnowledgeRecord(tx, principal, {
-          recordId: row.record_id,
-          revision: row.revision,
-        }));
+      for (const row of page) {
+        const key = row.record_id + "/" + row.revision;
+        const read =
+          endpoints.get(key) ??
+          (await readKnowledgeRecord(tx, principal, {
+            recordId: row.record_id,
+            revision: row.revision,
+          }));
 
-      endpoints.set(key, read);
-      const source =
-        input.direction === "in" ? read.record : anchorRecord.record;
-      const target =
-        input.direction === "in" ? anchorRecord.record : read.record;
-      const context =
-        row.kind === "mention"
-          ? parseKnowledgeMarkdown(source.assertion).links.find(
-              (link) => link.start === row.start_offset,
-            )?.context
-          : undefined;
+        endpoints.set(key, read);
+        const source =
+          input.direction === "in" ? read.record : anchorRecord.record;
+        const target =
+          input.direction === "in" ? anchorRecord.record : read.record;
+        const context =
+          row.kind === "mention"
+            ? parseKnowledgeMarkdown(source.assertion).links.find(
+                (link) => link.start === row.start_offset,
+              )?.context
+            : undefined;
 
-      items.push({
-        kind: row.kind,
-        source: noteReference(source),
-        target: noteReference(target),
-        ...(context && { context: truncateUtf16(context, 1000) }),
-        ...(row.kind === "mention" &&
-          row.start_offset !== null && { offset: row.start_offset }),
-        ...(row.property && { property: row.property }),
-        ...(row.tags && { tags: row.tags }),
-      });
-    }
-    const sources =
-      input.direction === "out" && input.cursor === undefined
-        ? await readableWorkspaceRunReferences(
-            tx,
-            principal,
-            anchorRecord.record,
-            scope,
-          )
-        : [];
+        items.push({
+          kind: row.kind,
+          source: noteReference(source),
+          target: noteReference(target),
+          ...(context && { context: truncateUtf16(context, 1000) }),
+          ...(row.kind === "mention" &&
+            row.start_offset !== null && { offset: row.start_offset }),
+          ...(row.property && { property: row.property }),
+          ...(row.tags && { tags: row.tags }),
+        });
+      }
+      const attachmentReads =
+        input.direction === "out" && input.cursor === undefined
+          ? await readableWorkspaceRunReferences(
+              tx,
+              principal,
+              anchorRecord.record,
+              scope,
+            )
+          : { references: [], restrictions: [] };
+      const sources = attachmentReads.references;
 
-    log.debug(
-      {
-        operation: "connections",
-        direction: input.direction,
-        count: items.length,
-        sourceCount: sources.length,
-      },
-      "knowledge navigation page read",
-    );
+      log.debug(
+        {
+          operation: "connections",
+          direction: input.direction,
+          count: items.length,
+          sourceCount: sources.length,
+        },
+        "knowledge navigation page read",
+      );
 
-    return {
-      result: {
-        items,
-        ...(sources.length > 0 && { sources }),
-        nextCursor:
-          rows.length > input.limit && page.length
-            ? continuation(scopeId, page.at(-1)!.sort_key)
-            : null,
-      },
-      reads: [anchorRecord, ...endpoints.values()],
-      trace: [
-        noteReference(anchorRecord.record),
-        ...items.map((edge) => ({ ...(input.direction === "out" ? edge.target : edge.source), relation: edge.kind, property: edge.property })),
-        ...sources.filter((source) => source.kind === "run_result").map((source) => ({ ...source, kind: "run_result" as const })),
-      ],
-    };
-  });
+      return {
+        result: {
+          items,
+          ...(sources.length > 0 && { sources }),
+          nextCursor:
+            rows.length > input.limit && page.length
+              ? continuation(scopeId, page.at(-1)!.sort_key)
+              : null,
+        },
+        reads: [
+          { ...anchorRecord, sourceRestrictions: attachmentReads.restrictions },
+          ...endpoints.values(),
+        ],
+        trace: [
+          noteReference(anchorRecord.record),
+          ...items.map((edge) => ({
+            ...(input.direction === "out" ? edge.target : edge.source),
+            relation: edge.kind,
+            property: edge.property,
+          })),
+          ...sources
+            .filter((source) => source.kind === "run_result")
+            .map((source) => ({ ...source, kind: "run_result" as const })),
+        ],
+      };
+    },
+  );
+}
+
+/** Render immutable mention bindings independently of sidebar browsing and link counts. */
+export function readKnowledgeInlineTargets(
+  db: KnowledgeDatabase,
+  userId: string,
+  selector: KnowledgeRecordSelector,
+) {
+  const principal = { kind: "user" as const, userId };
+
+  return withNavigation(
+    db,
+    principal,
+    undefined,
+    { operation: "connections", query: selector },
+    async (tx, identity) => {
+      const source = await readKnowledgeRecord(tx, principal, selector);
+      const mentions = sql`
+        SELECT e.start_offset, t.id AS record_id,
+          coalesce(e.target_revision, t.current_revision) AS revision
+        FROM brain_workspace_link_occurrences e JOIN brain_items t ON t.id=e.target_id
+        WHERE e.record_id=${source.record.id} AND e.revision=${source.record.revision}
+          AND e.kind='mention' AND e.target_kind='knowledge' AND e.start_offset IS NOT NULL
+      `;
+      const policy = knowledgeRevisionReadPolicyCte(
+        identity,
+        sql`SELECT record_id,revision FROM (${mentions}) mention`,
+      );
+      const { rows } = await tx.execute(sql`
+        ${policy}
+        SELECT m.start_offset AS offset, r.record_id AS id, r.revision, r.title
+        FROM (${mentions}) m JOIN knowledge_readable_records t
+          ON t.id=m.record_id AND t.selected_revision=m.revision
+        JOIN brain_record_revisions r ON r.record_id=t.id AND r.revision=t.selected_revision
+        ORDER BY m.start_offset LIMIT ${MAX_LINKS}
+      `);
+      const targets = z
+        .array(
+          z.object({
+            offset: connectionRowSchema.shape.start_offset.unwrap(),
+            id: connectionRowSchema.shape.record_id,
+            revision: connectionRowSchema.shape.revision,
+            title: z.string(),
+          }),
+        )
+        .parse(rows);
+
+      return {
+        result: targets.map((target) => ({
+          offset: target.offset,
+          target: noteReference(target),
+        })),
+        reads: [source],
+      };
+    },
+  );
 }

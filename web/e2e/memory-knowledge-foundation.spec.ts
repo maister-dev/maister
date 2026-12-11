@@ -27,7 +27,7 @@ for (const locale of ["en", "ru"] as const) {
     const projectName = `Search project ${projectId.slice(0, 8)}`;
     const title = `Release checkpoint ${projectId.slice(0, 8)}`;
     const copy = locales[locale].knowledge;
-    const main = page.getByRole("main");
+    const main = page.getByRole("main").filter({ visible: true });
     const ownerQuery = new URLSearchParams({ owner: `p:${projectId}` });
 
     testInfo.annotations.push({ type: "projectId", description: projectId });
@@ -152,6 +152,22 @@ for (const locale of ["en", "ru"] as const) {
       copy.disclosure.badge.note,
     );
     await expect(result.getByTestId("knowledge-owner")).toHaveText(projectName);
+    if (locale === "en") {
+      const tagQuery = new URLSearchParams(ownerQuery);
+
+      tagQuery.append("tag", " # RELEASE ");
+      tagQuery.append("tag", "release");
+      tagQuery.append("tag", "checkpoint");
+      await page.goto(`/knowledge?${tagQuery}`);
+      const releaseTag = main.getByRole("link", { name: "Remove tag release" });
+
+      await expect(releaseTag).toHaveCount(1);
+      await expect(result).toBeVisible();
+      await releaseTag.click();
+      await expect(page).toHaveURL(
+        (url) => url.searchParams.getAll("tag").join() === "checkpoint",
+      );
+    }
     await result.getByRole("link", { name: title }).click();
     await main
       .getByRole("button", { name: copy.editRecord, exact: true })
@@ -357,7 +373,7 @@ test("a company reviewer can atomically confirm an agent proposal only after rec
   });
   await loginPage.close();
   const page = await context.newPage();
-  const main = page.getByRole("main");
+  const main = page.getByRole("main").filter({ visible: true });
   const source = await page.request.post("/api/knowledge/sources", {
     data: {
       owner: { kind: "company", companyId },
@@ -579,7 +595,9 @@ test("a company reviewer can atomically confirm an agent proposal only after rec
       z.array(z.object({ id: z.string() })).parse(row.evidence_witnesses),
     ).toEqual([{ id: witness.id }]);
   }
+  await inboxPage.close();
 
+  const staleTitle = "Clarify the supporting observation";
   const staleDraft = await page.request.post(
     "/api/v1/ext/knowledge/proposals",
     {
@@ -589,6 +607,7 @@ test("a company reviewer can atomically confirm an agent proposal only after rec
         content: {
           ...draft,
           change: "correct",
+          title: staleTitle,
           recordId: citedId,
           expectedRevision: 2,
           assertion: "Proposed change to the supporting observation",
@@ -603,10 +622,11 @@ test("a company reviewer can atomically confirm an agent proposal only after rec
     .object({ id: z.string() })
     .parse(await staleDraft.json());
 
-  const conflictPage = await context.newPage();
-
-  await conflictPage.goto(`/knowledge/proposals/${staleId}`);
-  const staleBar = conflictPage.getByTestId("knowledge-proposal-decision-bar");
+  await page.goto(`/knowledge/proposals/${staleId}`);
+  await expect(main.getByRole("heading", { name: staleTitle })).toBeVisible();
+  const staleBar = main
+    .getByTestId("knowledge-proposal-decision-bar")
+    .filter({ visible: true });
 
   await staleBar.getByRole("textbox").fill("Compared the proposed evidence.");
   const intervening = await page.request.patch(`/api/knowledge/${citedId}`, {
@@ -619,7 +639,7 @@ test("a company reviewer can atomically confirm an agent proposal only after rec
   });
 
   expect(intervening.status(), await intervening.text()).toBe(200);
-  const staleDecision = conflictPage.waitForResponse(
+  const staleDecision = page.waitForResponse(
     (response) =>
       response.url().endsWith(`/api/knowledge/proposals/${staleId}/decision`) &&
       response.request().method() === "POST",
@@ -629,29 +649,47 @@ test("a company reviewer can atomically confirm an agent proposal only after rec
     .getByTestId("accept-without-confirming-btn")
     .click({ timeout: 10_000 });
   expect((await staleDecision).status()).toBe(409);
+  await expect(main.getByTestId("knowledge-intervening-diff")).toContainText(
+    "+Intervening review note",
+  );
   await expect(
-    conflictPage.getByTestId("knowledge-intervening-diff"),
-  ).toContainText("+Intervening review note");
-  await expect(
-    conflictPage.getByTestId("knowledge-proposal-diff"),
+    main.getByTestId("knowledge-proposal-diff").filter({ visible: true }),
   ).toContainText("+Proposed change to the supporting observation");
   await expect(
     staleBar.getByTestId("accept-without-confirming-btn"),
   ).toHaveCount(0);
   await expect(staleBar.getByTestId("accept-and-confirm-btn")).toHaveCount(0);
   await expect(staleBar.getByTestId("reject-btn")).toBeEnabled();
+  const currentRecord = main.getByRole("link", {
+    name: new RegExp(en.knowledge.currentRecord),
+  });
+
+  await expect(currentRecord).toHaveAttribute("href", `/knowledge/${citedId}`);
+  await currentRecord.click();
+  await expect(
+    main.getByRole("button", {
+      name: en.knowledge.editRecord,
+      exact: true,
+    }),
+  ).toBeVisible();
 });
 
-test("organizes existing lessons and exchanges the topic through the Obsidian ZIP controls", async ({
+test("E2E-KW-02 organizes existing lessons and exchanges the topic through the Obsidian ZIP controls", async ({
   page,
   context,
   baseURL,
+  browser,
 }) => {
   test.setTimeout(120_000);
   const projectId = randomUUID();
   const owner = { kind: "project", projectId };
   const query = new URLSearchParams({ owner: `p:${projectId}` });
   const copy = en.knowledge;
+  const main = page.getByRole("main").filter({ visible: true });
+  const sourceId = randomUUID();
+  const readerId = randomUUID();
+  const readerEmail = `knowledge-reader-${readerId}@example.test`;
+  const { adminEmail, adminPassword } = loadFixtures();
   const sourceTitles = [
     "Task status depends on the current result",
     "Explain whether a status is pending",
@@ -671,6 +709,30 @@ test("organizes existing lessons and exchanges the topic through the Obsidian ZI
         "KW" + projectId.slice(0, 7).toUpperCase(),
       ],
     );
+    await pool.query(
+      `INSERT INTO brain_sources(id,project_id,kind,path,chunker_id,chunker_version,source_hash)
+       VALUES($1,$2,'repo_file','AGENTS.md','markdown','1',$3)`,
+      [sourceId, projectId, "a".repeat(64)],
+    );
+    await pool.query(
+      `INSERT INTO brain_chunks(id,source_id,project_id,stable_id,kind,title,path,content,metadata,source_range,content_hash)
+       VALUES($1,$2,$3,'find-owner','markdown_section','Find the owner','AGENTS.md',$4,'{}','{"startLine":42,"endLine":54}',encode(sha256(convert_to($4,'UTF8')),'hex'))`,
+      [
+        randomUUID(),
+        sourceId,
+        projectId,
+        "Use the task owner in the reviewer summary.",
+      ],
+    );
+    await pool.query(
+      `INSERT INTO users(id,email,password_hash,role,account_status,must_change_password)
+       SELECT $1,$2,password_hash,'member','active',false FROM users WHERE email=$3`,
+      [readerId, readerEmail, adminEmail],
+    );
+    await pool.query(
+      "INSERT INTO project_members(id,project_id,user_id,role) VALUES($1,$2,$3,'member')",
+      [randomUUID(), projectId, readerId],
+    );
   });
   for (const title of sourceTitles) {
     const response = await page.request.post("/api/knowledge/records", {
@@ -686,16 +748,17 @@ test("organizes existing lessons and exchanges the topic through the Obsidian ZI
     expect(response.status(), await response.text()).toBe(201);
   }
   await page.goto(`/knowledge?${query}`);
-  const inventory = page.locator("details").filter({
+  const inventory = main.locator("details").filter({
     has: page.getByText(copy.workspace.unorganized, { exact: true }),
   });
 
   await inventory
     .getByText(copy.workspace.unorganized, { exact: true })
     .click();
-  await inventory
-    .getByRole("checkbox", { name: sourceTitles[0], exact: true })
-    .check();
+  await inventory.getByText(sourceTitles[0], { exact: true }).click();
+  await expect(
+    inventory.getByRole("checkbox", { name: sourceTitles[0], exact: true }),
+  ).toBeChecked();
   const search = inventory.getByRole("textbox", {
     name: copy.search,
     exact: true,
@@ -705,9 +768,10 @@ test("organizes existing lessons and exchanges the topic through the Obsidian ZI
   await inventory
     .getByRole("button", { name: copy.search, exact: true })
     .click();
-  await inventory
-    .getByRole("checkbox", { name: sourceTitles[1], exact: true })
-    .check();
+  await inventory.getByText(sourceTitles[1], { exact: true }).click();
+  await expect(
+    inventory.getByRole("checkbox", { name: sourceTitles[1], exact: true }),
+  ).toBeChecked();
   await inventory
     .getByRole("button", { name: copy.workspace.createTopic })
     .click();
@@ -729,14 +793,23 @@ test("organizes existing lessons and exchanges the topic through the Obsidian ZI
   await body.fill(
     "Present the current status with its evidence.\n\nSee [[Task status",
   );
-  const suggestion = inventory.getByRole("button", {
+  const suggestion = inventory.getByRole("option", {
     name: sourceTitles[0],
     exact: true,
   });
 
   await expect(suggestion).toBeVisible();
-  await suggestion.focus();
-  await suggestion.press("Enter");
+  await body.press("Escape");
+  await expect(suggestion).toHaveCount(0);
+  await expect(body).toHaveValue(
+    "Present the current status with its evidence.\n\nSee [[Task status",
+  );
+  await body.press("End");
+  await expect(suggestion).toBeVisible();
+  await body.press("ArrowDown");
+  await expect(body).toBeFocused();
+  await expect(suggestion).toHaveAttribute("aria-selected", "true");
+  await body.press("Enter");
   await expect(body).toHaveValue(
     `Present the current status with its evidence.\n\nSee [[${sourceTitles[0]}]]`,
   );
@@ -762,24 +835,106 @@ test("organizes existing lessons and exchanges the topic through the Obsidian ZI
 
   await page.waitForURL(`**/knowledge/${id}`, { waitUntil: "load" });
   await expect(
-    page.getByRole("heading", { name: topicTitle, exact: true }),
+    main.getByRole("heading", { name: topicTitle, exact: true }),
   ).toBeVisible();
-  await page.goto(`/knowledge?${query}`);
-  await page.getByRole("treeitem", { name: "Delivery", exact: true }).click();
-  await expect(
-    page.getByRole("treeitem", { name: topicTitle, exact: true }),
-  ).toBeVisible();
+  await main
+    .getByRole("button", { name: copy.editRecord, exact: true })
+    .click();
+  const editor = page.getByRole("dialog");
 
-  const snapshot = page.locator("details").filter({
-    has: page.getByText(copy.workspace.snapshot.title, { exact: true }),
+  const attachSources = editor.getByText(copy.workspace.attachSources, {
+    exact: true,
   });
 
-  await snapshot
-    .getByText(copy.workspace.snapshot.title, { exact: true })
+  await expect(attachSources).toBeVisible();
+  await attachSources.click();
+  await expect(
+    editor.getByRole("checkbox", { name: sourceTitles[0], exact: true }),
+  ).toBeVisible();
+  await expect(
+    editor.getByRole("checkbox", { name: topicTitle, exact: true }),
+  ).toHaveCount(0);
+  await chooseSelectOption(editor, copy.kind, { value: "repository_section" });
+  const editSearch = editor.getByRole("textbox", {
+    name: copy.search,
+    exact: true,
+  });
+
+  await editor
+    .getByRole("textbox", { name: copy.directEditor.reasonLabel })
+    .fill("Attach the project’s indexed reviewer guidance.");
+  await expect(editSearch).toBeEnabled();
+  await editSearch.fill("reviewer summary");
+  const sourceResults = page.waitForResponse((response) => {
+    const url = new URL(response.url());
+
+    return (
+      url.pathname === "/api/knowledge/unorganized" &&
+      url.searchParams.get("q") === "reviewer summary"
+    );
+  });
+
+  await editSearch.press("Enter");
+  const section = editor.getByRole("checkbox", { name: "AGENTS.md:42" });
+
+  expect((await sourceResults).status()).toBe(200);
+  await expect(section).toBeEnabled();
+  await section.press("Space");
+  await expect(section).toBeChecked();
+  const edit = page.waitForResponse(
+    (response) =>
+      response.url().endsWith(`/api/knowledge/${id}`) &&
+      response.request().method() === "PATCH",
+  );
+
+  await editor
+    .getByRole("button", { name: copy.directEditor.submitEdit })
     .click();
-  await snapshot
-    .getByRole("checkbox", { name: "Delivery", exact: true })
-    .check();
+  const edited = await edit;
+
+  expect(edited.status(), await edited.text()).toBe(200);
+  const attached = z
+    .object({
+      id: z.string(),
+      revision: z.number(),
+      evidence: z.array(
+        z.object({
+          witness: z.object({ id: z.string(), sourceId: z.string() }),
+        }),
+      ),
+    })
+    .parse(await edited.json());
+
+  expect(attached).toMatchObject({
+    id,
+    revision: 2,
+    evidence: [{ witness: { sourceId } }],
+  });
+  await expect(editor).toBeHidden();
+  await expect(
+    main.getByRole("link", { name: copy.inspectEvidence, exact: true }),
+  ).toHaveAttribute(
+    "href",
+    `/knowledge/witnesses/${attached.evidence[0]!.witness.id}`,
+  );
+  await page.goto(`/knowledge?${query}`);
+  await main.getByRole("treeitem", { name: "Delivery", exact: true }).click();
+  await expect(
+    main.getByRole("treeitem", { name: topicTitle, exact: true }),
+  ).toBeVisible();
+
+  await main
+    .getByRole("button", { name: copy.workspace.snapshot.title, exact: true })
+    .click();
+  const snapshot = page.getByRole("dialog", {
+    name: copy.workspace.snapshot.title,
+    exact: true,
+  });
+
+  await snapshot.getByText("Delivery", { exact: true }).click();
+  await expect(
+    snapshot.getByRole("checkbox", { name: "Delivery", exact: true }),
+  ).toBeChecked();
   await snapshot
     .getByRole("button", { name: copy.workspace.snapshot.reviewExport })
     .click();
@@ -820,13 +975,16 @@ test("organizes existing lessons and exchanges the topic through the Obsidian ZI
   await expect(snapshot.getByRole("status")).toContainText(
     "Created 0, revised 1, unchanged 0",
   );
-  await page.getByRole("treeitem", { name: topicTitle, exact: true }).click();
+  await snapshot
+    .getByRole("button", { name: copy.workspace.snapshot.close, exact: true })
+    .click();
+  await main.getByRole("treeitem", { name: topicTitle, exact: true }).click();
   await expect(
-    page.getByText("Present the verified status with its evidence.", {
+    main.getByText("Present the verified status with its evidence.", {
       exact: true,
     }),
   ).toBeVisible();
-  const inlineLink = page
+  const inlineLink = main
     .getByRole("paragraph")
     .filter({
       hasText: "See " + sourceTitles[0],
@@ -838,8 +996,58 @@ test("organizes existing lessons and exchanges the topic through the Obsidian ZI
     /\/knowledge\/[^?]+\?revision=1$/,
   );
   await expect(
-    page.getByRole("link", { name: sourceTitles[1], exact: true }),
+    main.getByRole("link", { name: sourceTitles[1], exact: true }),
   ).toBeVisible();
+  await page.goto(`/knowledge/${id}?outCursor=expired`);
+  await expect(inlineLink).toHaveAttribute("href", /\?revision=1$/);
+  const reread = await page.request.get(`/api/knowledge/${id}`);
+
+  expect(reread.status()).toBe(200);
+  expect(await reread.json()).toMatchObject({
+    id,
+    revision: 3,
+    evidence: [{ witness: attached.evidence[0]!.witness }],
+  });
+  const readerContext = await browser.newContext({
+    baseURL,
+    storageState: { cookies: [], origins: [] },
+  });
+
+  try {
+    const reader = await readerContext.newPage();
+    const readerMain = reader.getByRole("main").filter({ visible: true });
+
+    await reader.goto("/login");
+    await reader.locator('input[name="email"]').fill(readerEmail);
+    await reader.locator('input[name="password"]').fill(adminPassword);
+    await reader.locator('form button[type="submit"]').click();
+    await reader.waitForURL((url) => !url.pathname.startsWith("/login"), {
+      waitUntil: "load",
+    });
+    const readerSession = await reader.request.get("/api/auth/session");
+
+    expect(readerSession.status()).toBe(200);
+    expect(await readerSession.json()).toMatchObject({
+      user: { id: readerId },
+    });
+    await reader.goto("/knowledge");
+    await readerMain
+      .getByRole("treeitem", { name: "Delivery", exact: true })
+      .click();
+    await readerMain
+      .getByRole("treeitem", { name: topicTitle, exact: true })
+      .click();
+    await expect(
+      readerMain.getByRole("heading", { name: topicTitle, exact: true }),
+    ).toBeVisible();
+    await expect(
+      readerMain.getByText("Present the verified status with its evidence.", {
+        exact: true,
+      }),
+    ).toBeVisible();
+  } finally {
+    await readerContext.close();
+  }
 });
 
 test("opens an owner page from My Memory and completes a link to a filed private page", async ({
@@ -850,6 +1058,7 @@ test("opens an owner page from My Memory and completes a link to a filed private
   const marker = randomUUID().slice(0, 8);
   const root = "/knowledge/memory/personal";
   const target = "Deployment checklist " + marker;
+  const main = page.getByRole("main").filter({ visible: true });
 
   await context.addCookies([
     { name: "NEXT_LOCALE", value: "en", url: baseURL! },
@@ -871,31 +1080,31 @@ test("opens an owner page from My Memory and completes a link to a filed private
 
   await page.goto(root);
   await expect(
-    page.getByRole("heading", { name: en.knowledge.workspace.myMemory }),
+    main.getByRole("heading", { name: en.knowledge.workspace.myMemory }),
   ).toBeVisible();
-  await page
+  await main
     .getByText(en.knowledge.workspace.addPersonal, { exact: true })
     .click();
-  const title = page.getByRole("textbox", {
+  const title = main.getByRole("textbox", {
     name: en.knowledge.directEditor.titleLabel,
   });
-  const body = page.getByRole("textbox", {
+  const body = main.getByRole("textbox", {
     name: en.knowledge.directEditor.contentLabel,
   });
 
   await title.fill("Release notes " + marker);
   await body.fill("Before delivery, read [[Deployment checklist");
-  await page
-    .getByRole("button", { name: target + " · Delivery/" + target })
+  await main
+    .getByRole("option", { name: target + " · Delivery/" + target })
     .click();
   await expect(body).toHaveValue(
     "Before delivery, read [[Delivery/" + target + "|" + target + "]]",
   );
-  await page
+  await main
     .getByRole("button", { name: en.librarian.memorySave, exact: true })
     .click();
   await page.waitForURL(new RegExp(root + "/[^/]+$"));
-  const link = page
+  const link = main
     .getByRole("paragraph")
     .getByRole("link", { name: target, exact: true });
 
@@ -903,11 +1112,22 @@ test("opens an owner page from My Memory and completes a link to a filed private
     "href",
     root + "/" + itemId + "?revision=1",
   );
+  const ownerPage = page.url();
+
+  await page.goto(ownerPage + "?outCursor=expired");
+  await expect(link).toHaveAttribute(
+    "href",
+    root + "/" + itemId + "?revision=1",
+  );
   await link.click();
   await expect(
-    page.getByText(
+    main.getByText(
       "Review the exact deployment result before reporting status.",
       { exact: true },
     ),
+  ).toBeVisible();
+  await page.goto(root + "/" + itemId + "?revision=-1");
+  await expect(
+    page.getByText("This page could not be found.", { exact: true }),
   ).toBeVisible();
 });

@@ -39,6 +39,7 @@ export const WORKBENCH_GIT_ACTION_ORDER: readonly WorkbenchGitActionId[] = [
 
 export type WorkbenchGitDisabledReason =
   | "operational-delivery-forbidden"
+  | "scratch-personal-memory-protected"
   | "live-workbench"
   | "human-owned"
   | "missing-workspace"
@@ -67,6 +68,7 @@ export type WorkbenchGitPolicyInput = {
   // An unknown runtime string admits nothing (allow-list, never a deny-list).
   runStatus: RunStatusValue | (string & {});
   scratchDialogStatus: ScratchDialogStatus | null;
+  scratchMemoryProtected?: boolean;
   hasWorkspace: boolean;
   workspaceRemoved: boolean;
   addressedWorkspace?: boolean;
@@ -266,6 +268,11 @@ export function deriveWorkbenchGitActions(
 
   return allOrdered((id) => {
     if (
+      input.scratchMemoryProtected &&
+      (id === "exportBranch" || id === "openPr" || id === "finalizePr")
+    )
+      return "scratch-personal-memory-protected";
+    if (
       input.addressedWorkspace &&
       id !== "archive" &&
       id !== "drop" &&
@@ -312,7 +319,9 @@ export function gitActionRefusal(
   reason: WorkbenchGitDisabledReason,
 ): MaisterError {
   return new MaisterError(
-    reason === "busy" ? "CONFLICT" : "PRECONDITION",
+    reason === "busy" || reason === "scratch-personal-memory-protected"
+      ? "CONFLICT"
+      : "PRECONDITION",
     `workbench action ${id} is not allowed for run ${runId}: ${reason}`,
     { details: { reason: disabledReasonToken(reason) } },
   );

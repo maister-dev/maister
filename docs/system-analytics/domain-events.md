@@ -241,11 +241,12 @@ run.abandoned`; NO new event kind), `startFrom: "now"` (forward-only — the
   emits no terminal event, so the `ended_at`-keyed sweep is what guarantees
   inclusion. Idempotent via `reconcileRunCostRollups` (delete-then-insert +
   `onConflictDoUpdate`).
-- **`memory_harvest` consumer** (ADR-122 — Implemented) — the Project-Brain harvest
+- **`memory_harvest` consumer** (ADR-122 and ADR-242 — Implemented) — the Project Brain harvest
   consumer (`startFrom: "now"`): matches `RUN_TERMINAL_EVENT_KINDS` + `gate.failed`
-  (`run.review` excluded), skips brain-disabled projects (advance — intentional
-  non-consumption), distills the event's run/gate context and calls `retain` with
-  provenance FKs. Failure semantics are split: transient errors
+  (`run.review` excluded). Task-backed Runs may create evidence-backed review proposals
+  under the prospective project setting. Scratch is skipped by this consumer.
+  Eligible legacy non-task events on enabled projects distill Run or gate context
+  and call `retain` with provenance FKs. In the legacy path, transient errors
   (`EMBEDDING_UNAVAILABLE`, network, deterministic provider-4xx `CONFIG`, distill
   config cleared) THROW so the cursor holds and the window redelivers; permanent
   failures (schema-invalid distill output after one in-process retry) log +

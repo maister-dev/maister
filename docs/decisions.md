@@ -281,7 +281,7 @@ validate:docs` enforces stub ↔ body equality and the file bijection.
 | [ADR-239](#adr-239-antigravity-cli-agy-as-a-distinct-acp-adapter-family) | Antigravity CLI (`agy`) as a distinct ACP adapter family | Implemented | 2026-12-06 |
 | [ADR-240](#adr-240-structured-event-match-filters-and-unified-schedule-one-time-and-event-automation-ux) | Structured event match filters and unified schedule, one-time, and event automation UX | Implemented | 2026-12-06 |
 | [ADR-241](#adr-241-cron-and-timezone-scheduling-for-engine-jobs-unified-admin-scheduler-view-and-global-admin-schedule-management) | Cron and timezone scheduling for engine jobs, unified Admin Scheduler view, and global admin schedule management | Implemented | 2026-12-07 |
-| [ADR-242](#adr-242-review-task-and-scratch-learning-before-publication) | Review task and Scratch learning before publication | Accepted | 2026-12-10 |
+| [ADR-242](#adr-242-review-task-and-scratch-learning-before-publication) | Review task and Scratch learning before publication | Implemented | 2026-12-10 |
 | [ADR-197](#adr-197-explicit-fenced-agent-retry-admission) | Explicit fenced agent retry admission | Accepted | 2026-10-30 |
 | [ADR-196](#adr-196-agent-activity-history-and-grouped-incidents) | Agent activity history and grouped incidents | Accepted | 2026-10-30 |
 
@@ -2737,7 +2737,7 @@ Full record: [`decisions/adr-241.md`](decisions/adr-241.md)
 
 ### ADR-242: Review task and Scratch learning before publication
 
-**Status:** Accepted
+**Status:** Implemented
 **Date:** 2026-12-10
 
 Full record: [`decisions/adr-242.md`](decisions/adr-242.md)

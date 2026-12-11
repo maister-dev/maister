@@ -10,6 +10,7 @@ import {
   knowledgeErrorResponse,
   knowledgeJson,
 } from "@/lib/brain/knowledge-http";
+import { requireKnowledgeQueryKeys } from "@/lib/brain/knowledge-url";
 import { getDb } from "@/lib/db/client";
 import { librarianConversations, projects } from "@/lib/db/schema";
 import { authorizeKnowledge } from "@/lib/brain/knowledge-access";
@@ -26,9 +27,10 @@ const scope = z
 export async function GET(request: Request): Promise<NextResponse> {
   try {
     const user = await requireActiveSession();
-    const target = scope.safeParse(
-      Object.fromEntries(new URL(request.url).searchParams),
-    );
+    const query = new URL(request.url).searchParams;
+
+    requireKnowledgeQueryKeys(query, ["projectId", "workspace"]);
+    const target = scope.safeParse(Object.fromEntries(query));
 
     if (!target.success)
       throw new MaisterError("CONFIG", "Select one authoring destination");

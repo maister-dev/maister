@@ -8,11 +8,10 @@ import type { KnowledgePrincipal } from "./knowledge-types";
 import type { KnowledgeAccessWalk } from "./knowledge-restrictions";
 import type { KnowledgeProposalList } from "./knowledge-write-types";
 
-import { assertScratchLessonProposalSource } from "./lesson-source-authority";
 import { sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 import pino from "pino";
-
+import { assertScratchLessonProposalSource } from "./lesson-source-authority";
 import {
   authorizeKnowledge,
   knowledgeOwner,

@@ -4,6 +4,8 @@ import type { OpenAiCompatibleClient } from "@/lib/brain/openai-compatible";
 import type { DomainEventRow } from "@/lib/db/schema";
 import type { DomainEventConsumer } from "./consumers";
 
+import type { Db } from "@/lib/execution-host/db";
+
 import { sql, type SQL } from "drizzle-orm";
 import pino from "pino";
 
@@ -22,7 +24,7 @@ import {
 import { FINDINGS_CONTRACT } from "@/lib/run-results/findings-contract";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { suggestLessonsFromFinishedTaskRun } from "@/lib/knowledge-learning/project-lessons";
-import type { Db } from "@/lib/execution-host/db";
+
 
 // Project Brain (ADR-122) harvest consumer. Rides the domain_events dispatcher
 // (startFrom "now", idempotent). Predicate = RUN_TERMINAL_EVENT_KINDS +
@@ -145,12 +147,16 @@ export async function harvestEvents(
       continue;
     }
     if (event.runId !== null && opts.suggestTaskLessons) {
-      const [run] = (await db.execute(sql`
+      const [run] = (
+        await db.execute(sql`
         SELECT task_id,run_kind FROM runs WHERE id=${event.runId} AND project_id=${event.projectId}
-      `)).rows;
+      `)
+      ).rows;
+
       if (run?.run_kind === "scratch") continue;
       if (typeof run?.task_id === "string") {
-        if (isRunTerminalEventKind(event.kind)) await opts.suggestTaskLessons(event.runId);
+        if (isRunTerminalEventKind(event.kind))
+          await opts.suggestTaskLessons(event.runId);
         continue;
       }
     }
@@ -249,7 +255,8 @@ export const memoryHarvestConsumer: DomainEventConsumer = {
 
     await harvestEvents(events, {
       db,
-      suggestTaskLessons: (runId) => suggestLessonsFromFinishedTaskRun(db as unknown as Db, runId),
+      suggestTaskLessons: (runId) =>
+        suggestLessonsFromFinishedTaskRun(db as unknown as Db, runId),
       resolveClient: () =>
         getBrainEmbeddingClient(
           db as unknown as Parameters<typeof getBrainEmbeddingClient>[0],

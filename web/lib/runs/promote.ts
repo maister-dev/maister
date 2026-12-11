@@ -1,7 +1,5 @@
 import "server-only";
 
-import { assertScratchCanPublish } from "@/lib/scratch-runs/visibility-service";
-
 import type { Run, Workspace } from "@/lib/db/schema";
 import type { Db as ExecutionDb } from "@/lib/execution-host/db";
 import type { PublishedTarget } from "@/lib/workbench-git/publication";
@@ -2702,13 +2700,20 @@ async function promotePullRequestSideEffect(args: {
       fence: { kind: "promotion", attemptId: claim.attemptId },
     });
     // A promotion opens a ready PR; a draft is the panel's Open PR choice.
+    const body = prBody(
+      claim,
+      await closingReferenceForRun(db, claim.run, project),
+    );
+
+    if (claim.run.runKind === "scratch")
+      await assertNativeProjectPublication(() => db, claim.run);
     const pr = await adapter.createOrUpdatePr({
       repoPath: claim.workspace.parentRepoPath,
       remote: "origin",
       sourceBranch: publicBranch,
       targetBranch: claim.resolvedTarget,
       title: prTitle(claim),
-      body: prBody(claim, await closingReferenceForRun(db, claim.run, project)),
+      body,
       draft: false,
     });
 
@@ -3218,7 +3223,6 @@ export async function finalizeParkedPullRequest(args: {
         requireLegacyWorkspacePaths(workspace);
 
       await ctx.authorize(run.projectId);
-      await assertNativeProjectPublication(() => tx, run);
       assertNoLiveWorkbenchClaim(workspace);
 
       if (!canReclaim(workspace)) {
@@ -3233,6 +3237,8 @@ export async function finalizeParkedPullRequest(args: {
       // Workspace then run, as the lifecycle and sync claims take them, and only
       // once the tree is known free.
       const liveRun = await loadRunForUpdate(tx, runId);
+
+      await assertNativeProjectPublication(() => tx, liveRun);
 
       if (!PARKED_FINALIZE_STATUSES.has(liveRun.status)) {
         throw new MaisterError(
@@ -3509,6 +3515,10 @@ async function promoteScratchRun(
 
     const workspace = await loadWorkspaceForUpdate(tx, runId);
 
+    const current = await loadRunForUpdate(tx, runId);
+
+    await assertNativeProjectPublication(() => tx, current);
+
     const scratchRows = await tx
       .select()
       .from(scratchRuns)
@@ -3518,7 +3528,6 @@ async function promoteScratchRun(
     if (!scratch) {
       throw unavailableScratchRun();
     }
-    assertScratchCanPublish(scratch.personalMemoryProtectedAt);
 
     if (scratch.dialogStatus !== "Review") {
       throw new MaisterError(
@@ -3526,8 +3535,6 @@ async function promoteScratchRun(
         `scratch run must be Review before promotion: ${scratch.dialogStatus}`,
       );
     }
-
-    await assertNativeProjectPublication(() => tx, run);
 
     const targetBranch = scratchPromotionTarget(scratch, input.targetBranch);
 
@@ -3567,7 +3574,7 @@ async function promoteScratchRun(
       })
       .where(eq(workspaces.id, workspace.id));
 
-    return { attemptId, mode, run, workspace, scratch, targetBranch };
+    return { attemptId, mode, run: current, workspace, scratch, targetBranch };
   });
 
   // D13: a scratch PR is the workspace run's — the same publish and open cores
@@ -3672,7 +3679,14 @@ async function promoteScratchRun(
           targetBranch: claim.targetBranch,
         });
   } catch (err) {
-    if (isMaisterError(err) && err.code === "CONFLICT") {
+    const failure = isMaisterError(err) ? err : null;
+    const conflictReason =
+      claim.mode === "rebase_merge" ? "rebase_conflict" : "merge_conflict";
+
+    if (
+      failure?.code === "CONFLICT" &&
+      failure.details?.reason === conflictReason
+    ) {
       await db.transaction(async (tx: Db) => {
         const rows = await tx
           .select()
@@ -3699,8 +3713,15 @@ async function promoteScratchRun(
             ),
           );
       });
-    } else if (isMaisterError(err) && err.code === "PRECONDITION") {
+    } else if (
+      failure?.code === "PRECONDITION" ||
+      failure?.code === "CONFLICT"
+    ) {
       await markPromotionFailed(db, claim.workspace.id, claim.attemptId);
+      log.debug(
+        { runId, attemptId: claim.attemptId, reason: failure.details?.reason },
+        "[FIX:scratch-promotion] cleared claim after non-merge refusal",
+      );
     }
 
     throw err;

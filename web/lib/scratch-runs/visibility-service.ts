@@ -21,11 +21,17 @@ const log = pino({
   level: process.env.LOG_LEVEL ?? "info",
 });
 
-export function assertScratchCanPublish(personalMemoryProtectedAt: Date | null | undefined): void {
+export function assertScratchCanPublish(
+  personalMemoryProtectedAt: Date | null | undefined,
+): void {
   if (personalMemoryProtectedAt)
-    throw new MaisterError("CONFLICT", "This Scratch contains private memory. Start a fresh project-visible Scratch to share work.", {
-      details: { reason: "scratch_personal_memory_protected" },
-    });
+    throw new MaisterError(
+      "CONFLICT",
+      "This Scratch contains private memory. Start a fresh project-visible Scratch to share work.",
+      {
+        details: { reason: "scratch_personal_memory_protected" },
+      },
+    );
 }
 
 export type UpdateScratchVisibilityResult = {
@@ -136,7 +142,8 @@ export async function updateScratchRunVisibility(input: {
       };
     }
 
-    if (input.visibility === "project") assertScratchCanPublish(auth.personalMemoryProtectedAt);
+    if (input.visibility === "project")
+      assertScratchCanPublish(auth.personalMemoryProtectedAt);
     if (input.visibility === "private") {
       const materialRows = await tx
         .select({ id: productTaskMaterials.id })

@@ -788,9 +788,14 @@ export async function runSystemSweep(
 
   try {
     const processed = await runPrivateScratchLessonSweep(getDb());
-    log.debug({ processed }, "system_sweep private Scratch lesson review complete");
+
+    log.debug(
+      { processed },
+      "system_sweep private Scratch lesson review complete",
+    );
   } catch (error) {
     const code = error instanceof Error ? error.name : "UnknownError";
+
     errors.push("private Scratch lesson sweep failed");
     bundleErrors.push("private Scratch lesson sweep failed");
     log.error({ code }, "system_sweep private Scratch lesson review threw");

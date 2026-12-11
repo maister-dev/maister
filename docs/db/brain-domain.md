@@ -372,6 +372,14 @@ Main migrations `0441_ambient_memory_defaults`, `0442_scratch_ambient_sources` a
 
 ## Shared Knowledge workspace (Implemented)
 
-The Brain lineage adds scoped note paths, immutable revisioned page metadata and indexed link occurrences. The same lineage holds current personal embeddings and durable project extraction and snapshot receipts.
+Brain owns the organized note head and a transactionally matching immutable revision. Brain migration `0019` makes path reservations active-only for projects and companies. Historical records retain their path and revision. The reservation is released when the head leaves `active` status, including when the expiry sweep persists `expired`. The constraints remain deferrable for snapshot path swaps.
+
+| Table | Durable key and role |
+| --- | --- |
+| `brain_workspace_link_occurrences` | `(record_id, revision, occurrence)` pins each mention, relation or source selection to an exact revision. The reverse lookup uses the target kind, ID and revision. |
+| `brain_lesson_extractions` | `(project_id, run_id, episode_key, candidate_slot)` owns candidate generation, a fenced generation lease and a reference to the submitted proposal. Brain migration `0019` indexes Run and proposal references for reverse lookups. |
+| `brain_workspace_snapshot_receipts` | `(project_id, actor_user_id, delivery_key)` binds the reviewed archive request digest to its committed outcome. |
+
+The Brain lineage also creates `librarian_memory_embeddings` for the [personal memory domain](librarian-domain.md#shared-knowledge-workspace-implemented). The existing `brain_items_legacy_head`, `brain_items_legacy_revision` and deferred `brain_items_revision_consistent` triggers enforce native path authority, preserve legacy version history and verify that a committed head matches its revision.
 
 [Workspace contract](../system-analytics/shared-knowledge-workspace.md).

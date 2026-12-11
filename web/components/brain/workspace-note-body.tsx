@@ -46,7 +46,9 @@ export function workspaceReferenceHref(
     case "run":
       return `/runs/${id}`;
     case "run_result":
-      return `/knowledge/results/${id}/${reference.revision}`;
+      return reference.revision === undefined
+        ? undefined
+        : `/knowledge/results/${id}/${reference.revision}`;
     case "repository_section":
       return undefined;
   }
@@ -57,7 +59,10 @@ export function WorkspaceNoteBody({
   outgoing,
 }: {
   markdown: string;
-  outgoing: readonly WorkspaceConnection[];
+  outgoing: readonly Readonly<{
+    offset?: number;
+    target: WorkspaceReference;
+  }>[];
 }): ReactElement {
   const parsed = parseKnowledgeMarkdown(markdown);
   const byOffset = new Map(

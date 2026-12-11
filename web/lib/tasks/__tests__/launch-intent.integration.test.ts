@@ -904,7 +904,10 @@ it("LA04/05 freezes the answered nonblocking clarification actually used for exe
   ).effectivePrompt;
 
   expect(taskLaunchEffectivePrompt(intent.inputSnapshot)).toBe(originalPrompt);
-  const { runId } = await bindPendingTaskLaunchFixture(database, receipt.intentId);
+  const { runId } = await bindPendingTaskLaunchFixture(
+    database,
+    receipt.intentId,
+  );
   const readChoices = () =>
     database.db.transaction((tx) => readTaskRunDecisionHistory(tx, runId));
   const consumed = await readChoices();
@@ -945,6 +948,38 @@ it("LA04/05 freezes the answered nonblocking clarification actually used for exe
       )
     ).effectivePrompt,
   ).not.toBe(originalPrompt);
+
+  const { seedRun } = await import("@/test-support/execution-host-seed");
+  const restrictedRunId = await seedRun(database.db, {
+    projectId,
+    runKind: "agent",
+    status: "Done",
+  });
+
+  await database.db
+    .update(runs)
+    .set({
+      taskId,
+      knowledgeAccess: {
+        schemaVersion: 1,
+        state: "complete",
+        generation: 1,
+        restrictions: [{ kind: "project", projectId: randomUUID() }],
+      },
+    })
+    .where(eq(runs.id, restrictedRunId));
+  await database.db
+    .update(taskClarifications)
+    .set({
+      originRunId: restrictedRunId,
+      originKind: "agent_run",
+      originAgentId: "fixture-clarification-agent",
+      sourceHitlRequestId: randomUUID(),
+      questionSchema: {},
+      reTriggerMode: "agent",
+    })
+    .where(eq(taskClarifications.id, clarificationId));
+  expect(await readChoices()).toEqual([]);
 });
 
 it("LA05 refuses capability material changed after preview without storing that material in the decision", async () => {

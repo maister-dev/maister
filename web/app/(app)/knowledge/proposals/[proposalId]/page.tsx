@@ -138,7 +138,7 @@ export default async function KnowledgeProposalPage({
                 {comparison.current.revision !== comparison.base.revision ? (
                   <Link
                     className="text-sm text-danger underline"
-                    href={`/knowledge/${encodeURIComponent(comparison.current.id)}?revision=${comparison.current.revision}`}
+                    href={`/knowledge/${encodeURIComponent(comparison.current.id)}`}
                   >
                     {t("currentRecord")} · r{comparison.current.revision}
                   </Link>

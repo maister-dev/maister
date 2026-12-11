@@ -13,10 +13,9 @@ import type {
   KnowledgeRecordEvidenceSummary,
 } from "./knowledge-read-types";
 
-import { retainKnowledgeNavigation } from "./knowledge-navigation-receipts";
 import { sql } from "drizzle-orm";
 import pino from "pino";
-
+import { retainKnowledgeNavigation } from "./knowledge-navigation-receipts";
 import { knowledgeOwner, resolveKnowledgePrincipal } from "./knowledge-access";
 import {
   lockKnowledgeReadConsumer,
@@ -79,6 +78,9 @@ export async function getKnowledgeRecord(
       const selected = spaceRead
         ? await lockSpaceKnowledgeRead(tx, spaceRead)
         : null;
+      const allowCompany = spaceRead
+        ? await isSpaceCompanyKnowledgeEnabled(tx, spaceRead.turnId)
+        : false;
       const consumer = await lockKnowledgeReadConsumer(tx, principal);
 
       await resolveKnowledgePrincipal(tx, principal, "knowledge:read");
@@ -93,13 +95,10 @@ export async function getKnowledgeRecord(
           if (!selected.includes(projectId))
             throw unavailableKnowledgeReference();
         } else if (
-          projectId === null &&
-          typeof companyId === "string" &&
-          spaceRead
+          projectId !== null ||
+          typeof companyId !== "string" ||
+          !allowCompany
         ) {
-          if (!(await isSpaceCompanyKnowledgeEnabled(tx, spaceRead.turnId)))
-            throw unavailableKnowledgeReference();
-        } else {
           throw unavailableKnowledgeReference();
         }
       }
@@ -116,12 +115,18 @@ export async function getKnowledgeRecord(
         restrictionsForKnowledgeAccess(result.access),
       );
       if (spaceRead && selected)
-        await recordSpaceKnowledgeRead(tx, spaceRead, selected, [
-          {
-            ...result.record,
-            restrictions: restrictionsForKnowledgeAccess(result.access),
-          },
-        ]);
+        await recordSpaceKnowledgeRead(
+          tx,
+          spaceRead,
+          selected,
+          [
+            {
+              ...result.record,
+              restrictions: restrictionsForKnowledgeAccess(result.access),
+            },
+          ],
+          { allowCompanyKnowledge: allowCompany },
+        );
       log.debug(
         {
           recordId: selector.recordId,
@@ -132,7 +137,14 @@ export async function getKnowledgeRecord(
         "structured knowledge disclosed",
       );
 
-      await retainKnowledgeNavigation(tx, consumer, "get", selector, [{ kind: "knowledge", id: result.record.id, revision: result.record.revision, label: result.record.title }]);
+      await retainKnowledgeNavigation(tx, consumer, "get", selector, [
+        {
+          kind: "knowledge",
+          id: result.record.id,
+          revision: result.record.revision,
+          label: result.record.title,
+        },
+      ]);
 
       return result.record;
     });

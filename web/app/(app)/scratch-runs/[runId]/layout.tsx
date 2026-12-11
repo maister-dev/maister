@@ -149,9 +149,18 @@ export default async function ScratchRunDetailLayout({
     getScratchSessionSummary(detail.runId),
     getWorkspaceMode(user.id),
   ]);
-  const lessonAudience = canAct && visibility === "project"
-    ? "project" : canAct && visibility === "private" && isOwn ? "personal" : undefined;
-  const lessonResult = lessonAudience ? await loadRunPublicResult(getDb(), runId, { kind: "user", userId: user.id }) : null;
+  const lessonAudience =
+    canAct && visibility === "project"
+      ? "project"
+      : canAct && visibility === "private" && isOwn
+        ? "personal"
+        : undefined;
+  const lessonResult = lessonAudience
+    ? await loadRunPublicResult(getDb(), runId, {
+        kind: "user",
+        userId: user.id,
+      })
+    : null;
   const productPresentation = mode === "product" && role !== "viewer";
   const productText = productPresentation
     ? await getTranslations("productWorkspace")
@@ -332,13 +341,34 @@ export default async function ScratchRunDetailLayout({
         changeSummary={changeSummary}
         inspector={
           <div className="flex flex-col gap-3">
-            {lessonAudience === "personal" && isSettledRunStatus(detail.status) && (
-              <LessonExtraction runId={runId} scratch={{ audience: "personal", selection: { selection: "completed_run" } }} />
+            {lessonAudience === "personal" &&
+              isSettledRunStatus(detail.status) && (
+                <LessonExtraction
+                  runId={runId}
+                  scratch={{
+                    audience: "personal",
+                    selection: { selection: "completed_run" },
+                  }}
+                />
+              )}
+            {lessonAudience &&
+              lessonResult?.resultStatus === "valid" &&
+              lessonResult.revision && (
+                <LessonExtraction
+                  runId={runId}
+                  scratch={{
+                    audience: lessonAudience,
+                    selection: { resultRevision: lessonResult.revision },
+                  }}
+                />
+              )}
+            {detail.projectId && canAct && (
+              <RunKnowledgeNavigation
+                projectId={detail.projectId}
+                runId={runId}
+                userId={user.id}
+              />
             )}
-            {lessonAudience && lessonResult?.resultStatus === "valid" && lessonResult.revision && (
-              <LessonExtraction runId={runId} scratch={{ audience: lessonAudience, selection: { resultRevision: lessonResult.revision } }} />
-            )}
-            {detail.projectId && canAct && <RunKnowledgeNavigation userId={user.id} runId={runId} projectId={detail.projectId} />}
             <LiveRunInspector
               actions={inspectorActions}
               changeScope="run"
@@ -379,9 +409,16 @@ export default async function ScratchRunDetailLayout({
           <div className="flex flex-wrap items-center gap-2">
             <ScratchVisibilityControl
               canChange={isOwn && canAct}
-              protectedHistory={auth.personalMemoryProtectedAt !== null}
-              cleanLaunch={isOwn && canAct ? { projectId: detail.projectId, baseBranch: detail.projectMainBranch } : undefined}
+              cleanLaunch={
+                isOwn && canAct
+                  ? {
+                      projectId: detail.projectId,
+                      baseBranch: detail.projectMainBranch,
+                    }
+                  : undefined
+              }
               linkedTaskId={linkedTaskId}
+              protectedHistory={auth.personalMemoryProtectedAt !== null}
               runId={detail.runId}
               visibility={visibility}
             />

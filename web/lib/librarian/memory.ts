@@ -12,6 +12,7 @@ import { z } from "zod";
 import { knowledgeAccessCaptureSchema } from "@/lib/company/types";
 import { getDb } from "@/lib/db/client";
 import {
+  librarianCards,
   librarianContextSnapshots,
   librarianConversations,
   librarianMemoryItemRevisions,
@@ -35,6 +36,10 @@ import {
   normalizeKnowledgePath,
   parseKnowledgeMarkdown,
 } from "@/lib/knowledge-markdown/codec";
+import {
+  knowledgePageAliasSchema,
+  knowledgePageTagSchema,
+} from "@/lib/knowledge-markdown/page-metadata-schema";
 import { isUniqueViolation } from "@/lib/db/pg-error";
 import { bindPersonalMemoryLinks } from "@/lib/personal-memory/links";
 
@@ -46,8 +51,8 @@ const log = pino({
 const personalPageFields = {
   title: postgresTextSchema.min(1).max(256).optional(),
   path: postgresTextSchema.min(1).max(512).nullable().optional(),
-  tags: z.array(postgresTextSchema.min(1).max(64)).max(10).optional(),
-  aliases: z.array(postgresTextSchema.min(1).max(256)).max(20).optional(),
+  tags: z.array(knowledgePageTagSchema).max(10).optional(),
+  aliases: z.array(knowledgePageAliasSchema).max(20).optional(),
   frontmatter: postgresTextSchema.max(16000).optional(),
 };
 const memoryBody = postgresTextSchema.min(1).max(32000).regex(/\S/);
@@ -62,22 +67,11 @@ function pageMetadata(input: PersonalPageFields) {
   return {
     title: input.title,
     path: input.path == null ? input.path : normalizeKnowledgePath(input.path),
-    tags: input.tags
-      ? [
-          ...new Set(
-            input.tags.map((value) =>
-              knowledgeLookupKey(value.trim().replace(/^#/, "")),
-            ),
-          ),
-        ]
-      : parsed?.tags,
+    tags: input.tags ? [...new Set(input.tags)] : parsed?.tags,
     aliases: input.aliases
       ? [
           ...new Map(
-            input.aliases.map((value) => [
-              knowledgeLookupKey(value),
-              value.trim().normalize("NFC"),
-            ]),
+            input.aliases.map((value) => [knowledgeLookupKey(value), value]),
           ).values(),
         ]
       : parsed?.aliases,
@@ -689,13 +683,38 @@ export async function forgetPersonalMemory(
     `);
     await tx
       .update(librarianScratchLessonReceipts)
-      .set({ suppressedAt: new Date() })
+      .set({ suppressedAt: new Date(), candidate: null })
       .where(
         and(
           eq(librarianScratchLessonReceipts.userId, ownerId),
           eq(librarianScratchLessonReceipts.publishedItemId, itemId),
         ),
       );
+    const expiredCards = await tx
+      .update(librarianCards)
+      .set({ status: "expired", decidedAt: new Date() })
+      .where(
+        and(
+          eq(librarianCards.conversationId, conversation.id),
+          eq(librarianCards.targetMemoryItemId, itemId),
+          eq(librarianCards.status, "pending"),
+        ),
+      )
+      .returning({ id: librarianCards.id });
+
+    if (expiredCards.length)
+      await tx
+        .update(librarianScratchLessonReceipts)
+        .set({ cardId: null })
+        .where(
+          and(
+            eq(librarianScratchLessonReceipts.userId, ownerId),
+            inArray(
+              librarianScratchLessonReceipts.cardId,
+              expiredCards.map(({ id }) => id),
+            ),
+          ),
+        );
     await tx
       .update(librarianConversations)
       .set({

@@ -6,12 +6,18 @@ import type {
 } from "./knowledge-access";
 import type { KnowledgePrincipal } from "./knowledge-types";
 import type { KnowledgeRecordDto } from "./knowledge-read-types";
+import type {
+  WorkspaceLinkBinding,
+  WorkspaceLinkPage,
+} from "./knowledge-workspace-links";
+import type { BoundToken } from "@/lib/knowledge-markdown/bindings";
 
 import { timingSafeEqual } from "node:crypto";
 
 import AdmZip from "adm-zip";
 import { createTwoFilesPatch } from "diff";
 import { sql } from "drizzle-orm";
+import pino from "pino";
 import { z } from "zod";
 
 import {
@@ -19,7 +25,10 @@ import {
   resolveKnowledgePrincipal,
 } from "./knowledge-access";
 import {
+  authorizeDirectEdit,
   createDirectKnowledgeRecord,
+  directKnowledgeCreateSchema,
+  enqueuePostCommitEmbed,
   updateDirectKnowledgeRecord,
 } from "./knowledge-direct";
 import {
@@ -30,7 +39,12 @@ import { knowledgeReadPolicyCte } from "./knowledge-query-policy";
 import { readKnowledgeRecord } from "./knowledge-records";
 import { unavailableKnowledgeReference } from "./knowledge-restrictions";
 import { readableWorkspaceRunReferences } from "./knowledge-workspace-sources";
-import { bindWorkspaceLinks } from "./knowledge-workspace-links";
+import {
+  matchWorkspaceLinkBindings,
+  readWorkspaceLinkBindings,
+  replaceWorkspaceLinkBindings,
+  workspaceLinkResolver,
+} from "./knowledge-workspace-links";
 
 import { isUniqueViolation, redactQueryError } from "@/lib/db/pg-error";
 import { cursorSignature } from "@/lib/cursor-signature";
@@ -41,10 +55,7 @@ import {
   importMaxEntries,
   importMaxFileBytes,
 } from "@/lib/instance-config";
-import {
-  captureKnowledgeLinkTokens,
-  resolveKnowledgePathHint,
-} from "@/lib/knowledge-markdown/bindings";
+import { captureKnowledgeLinkTokens } from "@/lib/knowledge-markdown/bindings";
 import {
   knowledgeLookupKey,
   normalizeKnowledgePath,
@@ -53,7 +64,7 @@ import {
 import {
   parsePortablePage,
   portableRewriteSchema,
-  restoreSnapshotLinks,
+  restoreReviewedSnapshotLinks,
   serializePortablePage,
   snapshotManifestPath,
 } from "@/lib/knowledge-markdown/snapshot";
@@ -62,6 +73,10 @@ import { parseCursorPayload, signCursorPayload } from "@/lib/keyset-cursor";
 import { collectImportEntries } from "@/lib/local-packages/import";
 
 const maximumPages = 200;
+const log = pino({
+  name: "brain:knowledge-snapshot",
+  level: process.env.LOG_LEVEL ?? "info",
+});
 const id = z.string().min(1).max(128);
 const checksum = z.string().regex(/^[a-f0-9]{64}$/);
 const revision = z.number().int().positive().max(2147483647);
@@ -127,6 +142,28 @@ export const snapshotDeliveryKeySchema = z
 type Selection = z.infer<typeof snapshotSelectionSchema>;
 type ImportedPage = ReturnType<typeof parsePortablePage>;
 type PlannedContent = Omit<ImportedPage, "path"> & { path: string | null };
+type LinkIssue = Readonly<{
+  target: string;
+  status: "ambiguous" | "missing" | "outside_selection";
+}>;
+type PlannedTarget = Readonly<{
+  ref: SnapshotLinkRef;
+  revision: number | null;
+  head: number | null;
+}>;
+type PlannedLinks = Readonly<{
+  tokens: readonly BoundToken[];
+  targets: readonly (PlannedTarget | null)[];
+  issues: readonly LinkIssue[];
+}>;
+type SnapshotLinkRef = Readonly<
+  { kind: "existing"; id: string } | { kind: "incoming"; path: string }
+>;
+type SnapshotLinkPage = WorkspaceLinkPage &
+  Readonly<{
+    ref: SnapshotLinkRef;
+    revision: number | null;
+  }>;
 type PlannedPage = {
   path: string;
   outcome: "create" | "edit" | "unchanged" | "conflict" | "unsupported";
@@ -134,9 +171,32 @@ type PlannedPage = {
   current?: KnowledgeRecordDto;
   desired?: PlannedContent;
   occupied?: string;
+  baseRevision?: number;
+  editedOccurrences?: ReadonlySet<number>;
+  sameContents?: boolean;
+  links?: PlannedLinks;
 };
 type Actor = Extract<KnowledgePrincipal, { kind: "user" }>;
 type SnapshotInput = Readonly<{ projectId: string; archive: Uint8Array }>;
+const pageWriteSchema = directKnowledgeCreateSchema.pick({
+  title: true,
+  path: true,
+  content: true,
+  tags: true,
+  aliases: true,
+  frontmatter: true,
+});
+
+function snapshotWriteFields(page: PlannedContent) {
+  return {
+    title: page.title,
+    path: page.path,
+    content: page.body,
+    tags: page.tags,
+    aliases: page.aliases,
+    frontmatter: page.frontmatter,
+  };
+}
 
 function ownerOf(projectId: string) {
   return { kind: "project" as const, projectId };
@@ -178,7 +238,9 @@ async function readProjectRecord(
 ) {
   const [head] = (
     await tx.execute(sql`
-    SELECT current_revision FROM brain_items WHERE id=${recordId} AND project_id=${projectId} AND status='active' FOR SHARE
+    SELECT current_revision FROM brain_items
+    WHERE id=${recordId} AND project_id=${projectId} AND status='active'
+      AND (expires_at IS NULL OR expires_at > now()) FOR SHARE
   `)
   ).rows;
 
@@ -187,6 +249,14 @@ async function readProjectRecord(
     recordId,
     ...(exact ? { revision: exact } : {}),
   });
+
+  return record;
+}
+
+async function readCompleteProjectRecord(
+  ...input: Parameters<typeof readProjectRecord>
+) {
+  const record = await readProjectRecord(...input);
 
   if (record.assertionTruncated) throw oversized();
 
@@ -248,7 +318,11 @@ async function exportRecord(
   const sources: string[] = [];
 
   for (const entry of record.evidence) {
-    if ("witness" in entry && entry.witness.availability === "available")
+    if (
+      "witness" in entry &&
+      (entry.witness.availability === "available" ||
+        entry.witness.availability === "stale")
+    )
       sources.push(
         new URL(
           `/knowledge/witnesses/${encodeURIComponent(entry.witness.id)}`,
@@ -256,10 +330,15 @@ async function exportRecord(
         ).href,
       );
   }
-  const native = await readableWorkspaceRunReferences(tx, actor, record, {
-    projects: [projectId],
-    company: false,
-  });
+  const { references: native } = await readableWorkspaceRunReferences(
+    tx,
+    actor,
+    record,
+    {
+      projects: [projectId],
+      company: false,
+    },
+  );
 
   for (const entry of native) {
     const id = encodeURIComponent(entry.id);
@@ -339,6 +418,7 @@ async function readSnapshotSelection(
     identity,
     sql`
     i.project_id=${selection.projectId} AND i.status='active' AND
+    (i.expires_at IS NULL OR i.expires_at > now()) AND
     (i.id=ANY(${sql.param(selection.recordIds)}::text[]) OR EXISTS (
       SELECT FROM unnest(${sql.param(folders)}::text[]) f(path) WHERE starts_with(i.path_key,f.path || '/')
     ))
@@ -361,7 +441,7 @@ async function readSnapshotSelection(
 
   for (const recordId of ids)
     records.push(
-      await readProjectRecord(tx, actor, selection.projectId, recordId),
+      await readCompleteProjectRecord(tx, actor, selection.projectId, recordId),
     );
 
   return { records, identity };
@@ -381,7 +461,8 @@ export async function previewWorkspaceExport(
     const ids = records.map(({ id }) => id);
     const scope = knowledgeReadPolicyCte(
       identity,
-      sql`i.project_id=${selection.projectId} AND i.status='active' AND EXISTS (
+      sql`i.project_id=${selection.projectId} AND i.status='active'
+      AND (i.expires_at IS NULL OR i.expires_at > now()) AND EXISTS (
         SELECT FROM brain_workspace_link_occurrences l
         JOIN brain_items source ON source.id=l.record_id AND source.current_revision=l.revision
         WHERE l.record_id=ANY(${sql.param(ids)}::text[]) AND l.target_id=i.id
@@ -591,6 +672,134 @@ function compare(note: PlannedContent) {
   };
 }
 
+const readableLinkPage = z.object({
+  id,
+  path_key: z.string().nullable(),
+  title: z.string(),
+  current_revision: revision,
+  aliases: z.array(z.string()).nullable(),
+});
+
+function catalogForImport(
+  readable: readonly z.infer<typeof readableLinkPage>[],
+  plan: readonly PlannedPage[],
+) {
+  const selected = new Set<string>();
+  const preferredPaths = new Map<string, SnapshotLinkPage>();
+  const pages = new Map<string, SnapshotLinkPage>(
+    readable.map((row) => [
+      `record:${row.id}`,
+      {
+        id: `record:${row.id}`,
+        pathKey: row.path_key,
+        title: row.title,
+        aliases: row.aliases ?? [],
+        ref: { kind: "existing", id: row.id },
+        revision: row.current_revision,
+      },
+    ]),
+  );
+
+  for (const { path, current, desired, outcome } of plan) {
+    const key = current ? `record:${current.id}` : `archive:${path}`;
+
+    // Conflicts keep the live target until the reviewer explicitly replaces it.
+    if (desired && (outcome === "create" || outcome === "edit"))
+      pages.set(key, {
+        id: key,
+        pathKey:
+          desired.path === null
+            ? null
+            : normalizeKnowledgePath(desired.path).key,
+        title: desired.title,
+        aliases: desired.aliases,
+        ref: current
+          ? { kind: "existing", id: current.id }
+          : { kind: "incoming", path },
+        revision: current?.revision ?? null,
+      });
+    const page = pages.get(key);
+
+    if (page && outcome !== "unsupported") {
+      selected.add(key);
+      // An unchanged archive member can already live at a different path in MAIster.
+      preferredPaths.set(knowledgeLookupKey(path), page);
+    }
+  }
+
+  return {
+    pages,
+    selected,
+    resolve: workspaceLinkResolver([...pages.values()], preferredPaths),
+  };
+}
+
+function inspectImportLinks(
+  entry: PlannedPage,
+  tokens: readonly BoundToken[],
+  prior: readonly (WorkspaceLinkBinding | null)[],
+  { pages, selected, resolve }: ReturnType<typeof catalogForImport>,
+): PlannedLinks {
+  const issues = new Map<string, LinkIssue>();
+  const addIssue = (target: string, status: LinkIssue["status"]) => {
+    issues.set(JSON.stringify([target, status]), { target, status });
+  };
+  const targets = tokens.map((token, index): PlannedTarget | null => {
+    const retained = prior[index];
+    const result = resolve(token, entry.desired?.path ?? null);
+    const retainedPage = retained
+      ? pages.get(`record:${retained.id}`)
+      : undefined;
+    const page =
+      retainedPage ??
+      (!retained && result.status === "matched" ? result.page : undefined);
+
+    if (page) {
+      if (!selected.has(page.id)) addIssue(token.target, "outside_selection");
+
+      return {
+        ref: page.ref,
+        revision: retained?.revision ?? null,
+        head: page.revision,
+      };
+    }
+    if (retained || result.status !== "external")
+      addIssue(
+        token.target,
+        !retained && result.status === "ambiguous" ? "ambiguous" : "missing",
+      );
+
+    return null;
+  });
+
+  return { tokens, targets, issues: [...issues.values()] };
+}
+
+function markBlockedMoves(plan: readonly PlannedPage[]): boolean {
+  const moving = new Set(
+    plan.flatMap((entry) =>
+      entry.current &&
+      entry.outcome === "edit" &&
+      entry.current.path !== entry.desired?.path
+        ? [entry.current.id]
+        : [],
+    ),
+  );
+  let changed = false;
+
+  for (const entry of plan) {
+    if (entry.desired && entry.occupied && !moving.has(entry.occupied)) {
+      changed = true;
+      entry.outcome = "conflict";
+      entry.problem = "path_exists";
+      entry.desired = undefined;
+      entry.links = undefined;
+    }
+  }
+
+  return changed;
+}
+
 async function planImport(
   tx: KnowledgeTransaction,
   actor: Actor,
@@ -600,17 +809,17 @@ async function planImport(
   const manifestById = new Map(
     incoming.signed?.entries.map((entry) => [entry.id, entry]),
   );
-  const incomingPaths = new Map<string, ImportedPage[]>();
+  const incomingPathCounts = new Map<string, number>();
   const ids = new Set<string>();
 
   for (const value of incoming.files.values()) {
     const file = value.note;
 
     if (!file) continue;
-    const group = incomingPaths.get(file.key) ?? [];
-
-    group.push(file);
-    incomingPaths.set(file.key, group);
+    incomingPathCounts.set(
+      file.key,
+      (incomingPathCounts.get(file.key) ?? 0) + 1,
+    );
     if (file.identity) {
       if (ids.has(file.identity.id))
         throw new MaisterError("CONFIG", "The archive repeats a page ID");
@@ -621,7 +830,8 @@ async function planImport(
   const identity = await resolveKnowledgePrincipal(tx, actor, "knowledge:read");
   const scope = knowledgeReadPolicyCte(
     identity,
-    sql`i.project_id=${projectId} AND i.status='active'`,
+    sql`i.project_id=${projectId} AND i.status='active'
+      AND (i.expires_at IS NULL OR i.expires_at > now())`,
   );
   const { rows } = await tx.execute(sql`
     ${scope} SELECT i.id,i.path_key,i.title,i.current_revision,r.aliases
@@ -630,17 +840,7 @@ async function planImport(
   `);
 
   if (rows.length > 10000) throw oversized();
-  const readable = z
-    .array(
-      z.object({
-        id,
-        path_key: z.string().nullable(),
-        title: z.string(),
-        current_revision: revision,
-        aliases: z.array(z.string()).nullable(),
-      }),
-    )
-    .parse(rows);
+  const readable = z.array(readableLinkPage).parse(rows);
   const byPath = new Map(
     readable.flatMap((row) =>
       row.path_key === null ? [] : [[row.path_key, row] as const],
@@ -664,16 +864,16 @@ async function planImport(
     }
     const existing = byPath.get(note.key);
 
-    if ((incomingPaths.get(note.key)?.length ?? 0) > 1) {
+    if ((incomingPathCounts.get(note.key) ?? 0) > 1) {
       plan.push({ path, outcome: "conflict", problem: "duplicate_path" });
       continue;
     }
     const selectedId = note.identity?.id ?? existing?.id;
     const current = selectedId
-      ? await readProjectRecord(tx, actor, projectId, selectedId)
+      ? await readCompleteProjectRecord(tx, actor, projectId, selectedId)
       : undefined;
     const base = note.identity
-      ? await readProjectRecord(
+      ? await readCompleteProjectRecord(
           tx,
           actor,
           projectId,
@@ -690,7 +890,6 @@ async function planImport(
         : undefined;
     const baseNote = base ? parseKnowledgeMarkdown(base.assertion) : null;
     const baseHeading = baseNote?.body.match(/^#\s+(.+?)\s*$/m)?.[1];
-    const currentForPlan = { current };
     const basePath =
       trustworthyBase?.path === path && !base?.path ? null : path;
     const equalToExport = trustworthyBase?.hash === input.hash;
@@ -700,28 +899,64 @@ async function planImport(
       path === trustworthyBase.path &&
       (note.title === baseHeading ||
         (!baseHeading && note.title === path.split("/").at(-1)));
+    const restoration = trustworthyBase?.rewrites
+      ? restoreReviewedSnapshotLinks(note, trustworthyBase.rewrites)
+      : undefined;
+    const editedOccurrences = restoration?.editedOccurrences;
     const desired = {
       ...note,
-      ...(trustworthyBase?.rewrites &&
-        restoreSnapshotLinks(note, trustworthyBase.rewrites)),
+      ...restoration?.page,
       path: basePath,
       title: unchangedTitle ? base.title : note.title,
     };
-    const target = { ...currentForPlan, desired };
 
+    if (
+      !desired.body.trim() ||
+      !pageWriteSchema.safeParse(snapshotWriteFields(desired)).success
+    ) {
+      plan.push({ path, outcome: "unsupported", problem: "invalid_markdown" });
+      continue;
+    }
     if (!current) {
       plan.push({ path, outcome: "create", desired });
       continue;
     }
     const liveHash = contentDigest(projection(current));
     const desiredHash = contentDigest(compare(desired));
+    const sameContents = liveHash === desiredHash;
+    const target = {
+      current,
+      desired,
+      baseRevision: base?.revision,
+      editedOccurrences,
+      sameContents,
+    };
 
     if (
-      liveHash === desiredHash ||
-      (equalToExport && trustworthyBase?.path === path) ||
-      (base && desiredHash === contentDigest(projection(base)))
+      !editedOccurrences?.size &&
+      (sameContents ||
+        (equalToExport && trustworthyBase?.path === path) ||
+        (base && desiredHash === contentDigest(projection(base))))
     ) {
       plan.push({ path, outcome: "unchanged", ...target });
+      continue;
+    }
+    try {
+      await authorizeDirectEdit(
+        tx,
+        actor,
+        current.owner,
+        current.kind,
+        current.visibility === "restricted" ? current.id : undefined,
+      );
+    } catch (error) {
+      if (!isMaisterError(error) || error.code !== "UNAUTHORIZED") throw error;
+      plan.push({
+        path,
+        outcome: "unsupported",
+        problem: "insufficient_edit_access",
+        current,
+      });
       continue;
     }
     const occupied =
@@ -740,61 +975,87 @@ async function planImport(
     plan.push({ path, outcome: "edit", occupied, ...target });
   }
 
-  const moving = new Set(
-    plan.flatMap((entry) =>
-      entry.current &&
-      entry.outcome === "edit" &&
-      entry.current.path !== entry.desired?.path
-        ? [entry.current.id]
-        : [],
-    ),
-  );
+  const checks = [];
 
   for (const entry of plan) {
-    if (entry.occupied && !moving.has(entry.occupied)) {
-      entry.outcome = "conflict";
-      entry.problem = "path_exists";
-      entry.desired = undefined;
-    }
     if (!entry.desired || entry.outcome === "unchanged") continue;
     const tokens = captureKnowledgeLinkTokens({
       assertion: entry.desired.body,
       frontmatter: entry.desired.frontmatter,
     });
 
-    for (const token of tokens) {
-      const key = resolveKnowledgePathHint(token, entry.desired.path ?? null);
+    if (tokens.length === 0) continue;
+    const priorRevision = entry.baseRevision ?? entry.current?.revision;
+    const currentBindings =
+      entry.current && entry.sameContents && entry.editedOccurrences?.size
+        ? matchWorkspaceLinkBindings(
+            tokens,
+            await readWorkspaceLinkBindings(
+              tx,
+              entry.current.id,
+              entry.current.revision,
+            ),
+          )
+        : null;
+    const prior =
+      entry.current && priorRevision
+        ? (currentBindings && priorRevision === entry.current.revision
+            ? currentBindings
+            : matchWorkspaceLinkBindings(
+                tokens,
+                await readWorkspaceLinkBindings(
+                  tx,
+                  entry.current.id,
+                  priorRevision,
+                ),
+              )
+          ).map((binding, index) =>
+            entry.editedOccurrences?.has(index) ? null : binding,
+          )
+        : [];
 
-      if (
-        !key ||
-        key.includes("/") ||
-        incomingPaths.has(key) ||
-        byPath.has(key)
-      )
+    checks.push({ entry, tokens, prior, currentBindings });
+  }
+  // Skipping a new or moved page can leave other pages with a missing target.
+  let catalogChanged = true;
+
+  while (catalogChanged) {
+    catalogChanged = markBlockedMoves(plan);
+    const catalog = catalogForImport(readable, plan);
+
+    for (const { entry, tokens, prior, currentBindings } of checks) {
+      if (!entry.desired || entry.outcome === "unchanged") continue;
+      entry.links = inspectImportLinks(entry, tokens, prior, catalog);
+      const ambiguous = entry.links.issues.some(
+        ({ status }) => status === "ambiguous",
+      );
+      const missing = entry.links.issues.some(
+        ({ status }) => status === "missing",
+      );
+
+      if (!ambiguous && !missing) {
+        if (
+          currentBindings &&
+          entry.links.targets.every((target, index) => {
+            const current = currentBindings[index];
+
+            return target === null
+              ? !current
+              : target.ref.kind === "existing" &&
+                  target.ref.id === current?.id &&
+                  target.revision === current.revision;
+          })
+        ) {
+          entry.outcome = "unchanged";
+          entry.problem = undefined;
+          entry.links = undefined;
+        }
         continue;
-      const names = new Set([
-        ...[...incomingPaths.values()]
-          .flat()
-          .filter(
-            (page) =>
-              knowledgeLookupKey(page.title) === key ||
-              page.aliases.some((alias) => knowledgeLookupKey(alias) === key),
-          )
-          .map((page) => page.identity?.id ?? page.path),
-        ...readable
-          .filter(
-            (page) =>
-              knowledgeLookupKey(page.title) === key ||
-              page.aliases?.some((alias) => knowledgeLookupKey(alias) === key),
-          )
-          .map((page) => page.id),
-      ]);
-
-      if (names.size <= 1) continue;
+      }
+      catalogChanged ||= entry.outcome === "create" || entry.outcome === "edit";
       entry.outcome = "conflict";
-      entry.problem = "ambiguous_link";
+      entry.problem = ambiguous ? "ambiguous_link" : "missing_link";
       entry.desired = undefined;
-      break;
     }
   }
 
@@ -803,14 +1064,17 @@ async function planImport(
 
 function reviewedDigest(plan: readonly PlannedPage[]): string {
   return contentDigest(
-    plan.map(({ path, outcome, problem, current, desired, occupied }) => ({
-      path,
-      outcome,
-      problem: problem ?? null,
-      current: current ? portableReference(current) : null,
-      desired: desired ? contentDigest(compare(desired)) : null,
-      occupied: occupied ?? null,
-    })),
+    plan.map(
+      ({ path, outcome, problem, current, desired, occupied, links }) => ({
+        path,
+        outcome,
+        problem: problem ?? null,
+        current: current ? portableReference(current) : null,
+        desired: desired ? contentDigest(compare(desired)) : null,
+        occupied: occupied ?? null,
+        links: links ? { targets: links.targets, issues: links.issues } : null,
+      }),
+    ),
   );
 }
 
@@ -835,6 +1099,16 @@ export async function previewWorkspaceSnapshot(
     await configureKnowledgeReadExecution(tx, actor.kind);
     await authorizeImport(tx, actor, input.projectId);
     const plan = await planImport(tx, actor, input.projectId, incoming);
+
+    log.debug(
+      {
+        projectId: input.projectId,
+        pages: plan.length,
+        pagesWithLinkIssues: plan.filter((entry) => entry.links?.issues.length)
+          .length,
+      },
+      "[FIX:knowledge-snapshot-links] reviewed import destinations",
+    );
     const preview = {
       actor: actor.userId,
       projectId: input.projectId,
@@ -845,27 +1119,30 @@ export async function previewWorkspaceSnapshot(
 
     return {
       previewToken: signCursorPayload(namespace, preview),
-      entries: plan.map(({ path, outcome, problem, current, desired }) => ({
-        path,
-        outcome,
-        ...(problem && { problem }),
-        ...(current && { current: portableReference(current) }),
-        ...(current &&
-          desired &&
-          outcome === "conflict" && {
-            diff: truncateUtf16(
-              createTwoFilesPatch(
-                current.title,
-                desired.title,
-                projection(current).frontmatter +
-                  "\n---\n" +
-                  projection(current).body,
-                desired.frontmatter + "\n---\n" + desired.body,
+      entries: plan.map(
+        ({ path, outcome, problem, current, desired, links }) => ({
+          path,
+          outcome,
+          ...(problem && { problem }),
+          ...(current && { current: portableReference(current) }),
+          ...(links?.issues.length && { linkIssues: links.issues }),
+          ...(current &&
+            desired &&
+            outcome === "conflict" && {
+              diff: truncateUtf16(
+                createTwoFilesPatch(
+                  current.title,
+                  desired.title,
+                  projection(current).frontmatter +
+                    "\n---\n" +
+                    projection(current).body,
+                  desired.frontmatter + "\n---\n" + desired.body,
+                ),
+                32000,
               ),
-              32000,
-            ),
-          }),
-      })),
+            }),
+        }),
+      ),
     };
   });
 }
@@ -896,7 +1173,11 @@ export async function applyWorkspaceSnapshot(
     resolutions: input.resolutions,
   });
 
-  return db
+  let shouldEnqueue = false;
+  const scheduleEmbedding = (): void => {
+    shouldEnqueue = true;
+  };
+  const receipt = await db
     .transaction(async (tx) => {
       await lockKnowledgeWriteConsumer(tx, actor);
       await authorizeImport(tx, actor, input.projectId);
@@ -936,14 +1217,22 @@ export async function applyWorkspaceSnapshot(
       const plan = await planImport(tx, actor, input.projectId, incoming);
 
       if (reviewedDigest(plan) !== verified.data.plan) throw changedPreview();
+      const conflicts = plan.filter(({ outcome }) => outcome === "conflict");
+
       if (
-        plan.some(
+        Object.keys(input.resolutions).length !== conflicts.length ||
+        conflicts.some(
           (entry) =>
-            entry.outcome === "conflict" &&
-            !Object.hasOwn(input.resolutions, entry.path),
+            !Object.hasOwn(input.resolutions, entry.path) ||
+            (input.resolutions[entry.path] === "replace" && !entry.desired),
         )
-      )
+      ) {
+        log.debug(
+          { projectId: input.projectId, conflicts: conflicts.length },
+          "[FIX] invalid snapshot resolution set",
+        );
         throw changedPreview();
+      }
 
       await tx.execute(
         sql`SET CONSTRAINTS brain_items_project_path_unique DEFERRED`,
@@ -961,8 +1250,9 @@ export async function applyWorkspaceSnapshot(
       const rebind: {
         id: string;
         revision: number;
-        priorRevision: number | null;
+        links: PlannedLinks;
       }[] = [];
+      const createdByPath = new Map<string, string>();
       const owner = ownerOf(input.projectId);
 
       for (const entry of plan) {
@@ -979,50 +1269,69 @@ export async function applyWorkspaceSnapshot(
         }
         const page = entry.desired;
 
-        if (!page || !page.body.trim()) throw changedPreview();
+        if (!page) throw changedPreview();
         const idempotencyKey = `snapshot:${contentDigest({ request: input.idempotencyKey, path: entry.path })}`;
         const payload = {
-          title: page.title,
-          path: page.path,
-          content: page.body,
-          tags: page.tags,
-          aliases: page.aliases,
-          frontmatter: page.frontmatter,
+          ...snapshotWriteFields(page),
           idempotencyKey,
         };
         const { record } = prior
-          ? await updateDirectKnowledgeRecord(batch, actor, prior.id, {
-              ...payload,
-              expectedRevision: prior.revision,
-              reason: "Imported from an Obsidian snapshot",
-            })
-          : await createDirectKnowledgeRecord(batch, actor, {
-              ...payload,
-              owner,
-              kind: "observation",
-              basis: "unknown",
-            });
+          ? await updateDirectKnowledgeRecord(
+              batch,
+              actor,
+              prior.id,
+              {
+                ...payload,
+                expectedRevision: prior.revision,
+                reason: "Imported from an Obsidian snapshot",
+              },
+              scheduleEmbedding,
+            )
+          : await createDirectKnowledgeRecord(
+              batch,
+              actor,
+              {
+                ...payload,
+                owner,
+                kind: "observation",
+                basis: "unknown",
+              },
+              scheduleEmbedding,
+            );
 
-        rebind.push({
-          id: record.id,
-          revision: record.revision,
-          priorRevision: prior?.revision ?? null,
-        });
+        if (!prior) createdByPath.set(entry.path, record.id);
+        if (entry.links)
+          rebind.push({
+            id: record.id,
+            revision: record.revision,
+            links: entry.links,
+          });
         result.items.push(portableReference(record));
         if (prior) result.revised++;
         else result.created++;
       }
-      for (const record of rebind) {
-        await tx.execute(sql`
-        DELETE FROM brain_workspace_link_occurrences WHERE record_id=${record.id} AND revision=${record.revision} AND kind<>'source'
-      `);
-        await bindWorkspaceLinks(tx, {
-          principal: actor,
-          owner,
-          recordId: record.id,
-          revision: record.revision,
-          priorRevision: record.priorRevision,
-        });
+      for (const { id, revision, links } of rebind) {
+        const targets = links.targets.map(
+          (target): WorkspaceLinkBinding | null => {
+            if (!target) return null;
+            const targetId =
+              target.ref.kind === "existing"
+                ? target.ref.id
+                : createdByPath.get(target.ref.path);
+
+            if (!targetId) throw changedPreview();
+
+            return { id: targetId, revision: target.revision };
+          },
+        );
+
+        await replaceWorkspaceLinkBindings(
+          tx,
+          id,
+          revision,
+          links.tokens,
+          targets,
+        );
       }
 
       await tx.execute(sql`
@@ -1037,4 +1346,9 @@ export async function applyWorkspaceSnapshot(
         throw changedPreview();
       throw redactQueryError(error);
     });
+
+  if (shouldEnqueue)
+    await enqueuePostCommitEmbed(db, ownerOf(input.projectId), "snapshot");
+
+  return receipt;
 }

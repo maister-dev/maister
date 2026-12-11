@@ -6354,4 +6354,19 @@ Main migration `0441_ambient_memory_defaults` (following `0440_scratch_run_visib
 
 ## Shared Knowledge workspace (Implemented)
 
-The migration uses the separate main and Brain ledgers in the same PostgreSQL database. See the [Brain ERD](db/brain-domain.md), [Librarian ERD](db/librarian-domain.md), [Project ERD](db/projects-domain.md) and [Run ERD](db/runs-domain.md) for the owner of each change.
+This workspace uses the main and Brain migration ledgers in the same PostgreSQL database. Main migrations `0489`–`0497` preserve personal memory, authoring decisions, Run navigation and source audiences. Brain migrations `0018`–`0019` preserve shared page and link revisions, lesson and snapshot receipts, and vectors.
+
+| Main migration | Changed storage |
+| --- | --- |
+| `0489_shared_knowledge_workspace` | Personal page metadata, links and lesson receipts. `librarian_conversations` retains personal language and opt-in generation and time. `librarian_turns` retains authoring revision, prompt command and knowledge language. `librarian_cards` retains source Scratch Run, episode, candidate version and the target item and revision. |
+| `0490_authoring_before_runner_setup` | Allows the runtime singleton to store authoring settings before a default runner is configured. |
+| `0491_scratch_knowledge_credentials`, `0495_scratch_knowledge_origin_guard`, `0496_studio_scratch_personal_memory` | Retain owner-only personal read receipts and validate the credential origins for project-bound Scratch and private Studio Scratch. |
+| `0492_lesson_intake`, `0493_scratch_lesson_evidence` | Capture the prospective task lesson generation, evidence audience, and private Scratch candidate lease and completion state. |
+| `0494_knowledge_navigation_receipts` | Orders exact retrieval references per Run or Librarian turn. |
+| `0497_knowledge_persistence_guards` | Validates Scratch card target pairs, schedules private lesson retries, binds submission keys to request digests, and avoids rewriting Runs with suggestions disabled. |
+
+- [Brain](db/brain-domain.md#shared-knowledge-workspace-implemented) owns link occurrences, candidate extraction leases and snapshot receipts.
+- [Company Brain](db/company-brain-domain.md#shared-knowledge-workspace-implemented) owns proposal and published revision identity.
+- [Librarian](db/librarian-domain.md#shared-knowledge-workspace-implemented) owns personal links, embedding jobs, read receipts and private Scratch lesson receipts.
+- [Projects](db/projects-domain.md#shared-knowledge-workspace-implemented) owns installation authoring revisions and decisions and the project's prospective task generation.
+- [Runs](db/runs-domain.md#shared-knowledge-workspace-implemented) owns navigation order and the immutable source audience witness for Scratch lessons.

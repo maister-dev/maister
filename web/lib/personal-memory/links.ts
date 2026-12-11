@@ -77,16 +77,30 @@ export async function bindPersonalMemoryLinks(
     let targetKind = binding?.target_kind ?? "personal";
 
     if (binding) used.add(binding.occurrence);
-    const projectLink = token.syntax === "wikilink" ? /^([^:]+)::(.+)$/.exec(token.target) : null;
-    if (!targetId && projectLink && await isBrainSchemaApplied(tx)) {
-      const principal = await resolveKnowledgePrincipal(tx, { kind: "user", userId: input.ownerId }, "knowledge:read");
+    const projectLink =
+      token.syntax === "wikilink" ? /^([^:]+)::(.+)$/.exec(token.target) : null;
+
+    if (!targetId && projectLink && (await isBrainSchemaApplied(tx))) {
+      const principal = await resolveKnowledgePrincipal(
+        tx,
+        { kind: "user", userId: input.ownerId },
+        "knowledge:read",
+      );
       const path = knowledgeLookupKey(projectLink[2]!.split("#", 1)[0]!);
-      const policy = knowledgeReadPolicyCte(principal, sql`
+      const policy = knowledgeReadPolicyCte(
+        principal,
+        sql`
         i.status='active' AND i.path_key=${path} AND EXISTS (
           SELECT FROM projects p WHERE p.id=i.project_id AND p.slug=${projectLink[1]}
         )
-      `);
-      const [match] = (await tx.execute(sql`${policy} SELECT id FROM knowledge_readable_records LIMIT 1`)).rows;
+      `,
+      );
+      const [match] = (
+        await tx.execute(
+          sql`${policy} SELECT id FROM knowledge_readable_records LIMIT 1`,
+        )
+      ).rows;
+
       if (typeof match?.id === "string") {
         targetId = match.id;
         targetKind = "knowledge";

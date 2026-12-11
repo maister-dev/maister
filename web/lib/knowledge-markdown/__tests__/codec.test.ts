@@ -25,6 +25,7 @@ describe("Knowledge Markdown codec", () => {
       "Folder/Note.",
       "Folder/\u0000Note",
       "Folder/" + "名".repeat(200),
+      "İ".repeat(180),
     ]) {
       expect(() => normalizeKnowledgePath(unsafe)).toThrow(
         "Invalid knowledge path",
@@ -32,10 +33,35 @@ describe("Knowledge Markdown codec", () => {
     }
   });
 
+  it("binds wikilinks in GFM table cells while excluding code spans", () => {
+    const source = [
+      "| [[Policy]] | Notes |",
+      "| --- | --- |",
+      "| See [[Delivery/Rule]] | `[[Ignored]]` |",
+    ].join("\n");
+
+    const { links } = parseKnowledgeMarkdown(source);
+
+    expect(
+      links.map(({ target, context, start, end }) => ({
+        target,
+        context,
+        source: source.slice(start, end),
+      })),
+    ).toEqual([
+      { target: "Policy", context: "[[Policy]]", source: "[[Policy]]" },
+      {
+        target: "Delivery/Rule",
+        context: "See [[Delivery/Rule]]",
+        source: "[[Delivery/Rule]]",
+      },
+    ]);
+  });
+
   it("retains repeated links and their exact context while skipping Markdown code", () => {
     const frontmatter = [
       "---",
-      "tags: [Workflow, '#workflow', task-status]",
+      "tags: [Workflow, ' # #WORKFLOW ', task-status]",
       'aliases: ["Task state labels", "Статусы задач"]',
       'depends_on: ["[[Delivery/Review policy]]"]',
       "---",

@@ -1,5 +1,6 @@
 import "server-only";
 
+import type { SQL } from "drizzle-orm";
 import type { RunResultContract } from "@/lib/run-results/types";
 import type {
   KnowledgeDatabase,
@@ -7,15 +8,18 @@ import type {
 } from "./knowledge-access";
 import type { KnowledgePrincipal } from "./knowledge-types";
 import type { SpaceKnowledgeRead } from "@/lib/spaces/knowledge-disclosure";
-import type { Owner } from "@/lib/company/types";
+import type { KnowledgeAccessRestriction, Owner } from "@/lib/company/types";
 
-import { retainKnowledgeNavigation } from "./knowledge-navigation-receipts";
 import { sql } from "drizzle-orm";
 import pino from "pino";
 import { z } from "zod";
 
+import { retainKnowledgeNavigation } from "./knowledge-navigation-receipts";
+import { projectVisibilityReadPolicy } from "./knowledge-context-policy";
 import { knowledgeOwner, resolveKnowledgePrincipal } from "./knowledge-access";
 import {
+  additionalKnowledgeRestrictions,
+  canonicalKnowledgeRestrictions,
   lockKnowledgeReadConsumer,
   recordKnowledgeDisclosure,
 } from "./knowledge-disclosure";
@@ -30,10 +34,16 @@ import { authorizeRunKnowledgeDisclosure } from "./knowledge-run-disclosure";
 import { knowledgeRevisionSchema } from "./knowledge-types";
 import { captureChunkEvidence } from "./evidence";
 
-import { requireProjectActionForUser } from "@/lib/authz";
+import {
+  assertCompanyRunReadAccessInTransaction,
+  companyRunOwnershipReadPolicy,
+} from "@/lib/agents/company-run-read-access";
+import {
+  lockProjectReadGrant,
+  lockProjectRepositoryReadGrant,
+} from "@/lib/project-action-authority";
 import { redactQueryError } from "@/lib/db/pg-error";
-import { isMaisterError } from "@/lib/errors";
-import { knowledgeAccessCaptureSchema } from "@/lib/company/types";
+import { isMaisterError, MaisterError } from "@/lib/errors";
 import { inspectAuthorizedRetainedRunResult } from "@/lib/run-results/retained-result";
 import {
   isSpaceCompanyKnowledgeEnabled,
@@ -50,6 +60,18 @@ const log = pino({
 
 const identity = postgresTextSchema.min(1).max(128);
 const label = postgresTextSchema.min(1).max(256).optional();
+const snapshotDigest = z.string().regex(/^[a-f0-9]{64}$/);
+
+export function repositorySectionSnapshotDigest(
+  input: Readonly<{
+    sourceVersion: SQL;
+    content: SQL;
+    path: SQL;
+    range: SQL;
+  }>,
+): SQL {
+  return sql`encode(sha256(convert_to(jsonb_build_array(${input.sourceVersion},${input.content},${input.path},${input.range})::text,'UTF8')),'hex')`;
+}
 
 export const knowledgeSourceSelectionSchema = z.discriminatedUnion("kind", [
   z
@@ -70,7 +92,12 @@ export const knowledgeSourceSelectionSchema = z.discriminatedUnion("kind", [
     .strict(),
   z.object({ kind: z.literal("run"), id: identity, label }).strict(),
   z
-    .object({ kind: z.literal("repository_section"), id: identity, label })
+    .object({
+      kind: z.literal("repository_section"),
+      id: identity,
+      label,
+      snapshotDigest,
+    })
     .strict(),
 ]);
 
@@ -90,10 +117,22 @@ export async function authorizeWorkspaceRun(
   owner: Owner,
   runId: string,
   workspace?: Readonly<{ projects: readonly string[]; company: boolean }>,
-): Promise<RunResultContract | null> {
+): Promise<
+  Readonly<{
+    contract: RunResultContract | null;
+    restrictions: readonly KnowledgeAccessRestriction[];
+  }>
+> {
+  if (
+    workspace &&
+    (owner.kind === "project"
+      ? !workspace.projects.includes(owner.projectId)
+      : !workspace.company)
+  )
+    throw unavailableKnowledgeReference();
   const [run] = (
     await tx.execute(sql`
-    SELECT r.project_id,r.company_id,r.run_kind,r.result_contract,r.knowledge_access,s.visibility,s.personal_memory_protected_at
+    SELECT r.project_id,r.company_id,r.run_kind,r.result_contract,s.visibility,s.personal_memory_protected_at
     FROM runs r LEFT JOIN scratch_runs s ON r.id=s.run_id WHERE r.id=${runId} FOR SHARE OF r
   `)
   ).rows;
@@ -129,49 +168,89 @@ export async function authorizeWorkspaceRun(
     "knowledge:read",
   );
 
-  if (identity.kind === "user" && typeof run.project_id === "string")
-    await requireProjectActionForUser(
-      identity.user.id,
-      run.project_id,
-      "readBoard",
-    );
-  if (workspace && run.knowledge_access !== null) {
-    const capture = knowledgeAccessCaptureSchema.safeParse(
-      run.knowledge_access,
-    );
+  if (owner.kind === "project") {
+    if (identity.kind === "user") {
+      if (
+        (identity.boundProjectId !== null &&
+          identity.boundProjectId !== owner.projectId) ||
+        !(await lockProjectReadGrant(tx, owner.projectId, identity.user.id))
+      )
+        throw unavailableKnowledgeReference();
+    } else {
+      const { rows } = await tx.execute(
+        sql`SELECT 1 WHERE ${projectVisibilityReadPolicy(identity, sql`${owner.projectId}::text`)}`,
+      );
 
-    if (
-      !capture.success ||
-      capture.data.state !== "complete" ||
-      !(await knowledgeSourcesWithinScope(
+      if (rows.length === 0) throw unavailableKnowledgeReference();
+    }
+  } else if (identity.kind === "user" && identity.boundProjectId === null) {
+    try {
+      await assertCompanyRunReadAccessInTransaction(
         tx,
-        new Set(workspace.projects),
-        capture.data.restrictions,
-        { allowCompanyKnowledge: workspace.company },
-      ))
-    )
-      throw unavailableKnowledgeReference();
-  }
-  // Result disclosure also checks governed run sources and current visibility.
-  await authorizeRunKnowledgeDisclosure(tx, principal, runId);
+        identity.user.id,
+        runId,
+      );
+    } catch (error) {
+      if (isMaisterError(error) && error.details?.reason === "run_unavailable")
+        throw unavailableKnowledgeReference();
+      throw error;
+    }
+  } else {
+    const companyId =
+      identity.kind === "company_agent"
+        ? identity.companyId
+        : identity.kind === "installation_agent"
+          ? identity.installation.companyId
+          : undefined;
 
-  return run.result_contract as RunResultContract | null;
+    if (companyId !== owner.companyId) throw unavailableKnowledgeReference();
+    const { rows } = await tx.execute(sql`
+      SELECT 1 FROM runs WHERE id=${runId} AND ${companyRunOwnershipReadPolicy()}
+    `);
+
+    if (rows.length === 0) throw unavailableKnowledgeReference();
+  }
+  const restrictions = await authorizeRunKnowledgeDisclosure(
+    tx,
+    principal,
+    runId,
+    workspace &&
+      (async (sources) => {
+        if (
+          !(await knowledgeSourcesWithinScope(
+            tx,
+            new Set(workspace.projects),
+            sources,
+            { allowCompanyKnowledge: workspace.company },
+          ))
+        )
+          throw unavailableKnowledgeReference();
+      }),
+  );
+
+  return {
+    contract: run.result_contract as RunResultContract | null,
+    restrictions,
+  };
 }
 
-async function bindRepositorySection(
+type RepositoryCapture = Omit<
+  Parameters<typeof captureChunkEvidence>[1],
+  "recordId"
+>;
+
+async function prepareRepositorySection(
   tx: KnowledgeTransaction,
-  input: Readonly<{
-    owner: Owner;
-    principal: KnowledgePrincipal;
-    recordId: string;
-  }>,
-  chunkId: string,
-): Promise<void> {
+  input: Readonly<{ owner: Owner; principal: KnowledgePrincipal }>,
+  selection: Extract<KnowledgeSourceSelection, { kind: "repository_section" }>,
+): Promise<RepositoryCapture> {
   if (input.owner.kind !== "project") throw unavailableKnowledgeReference();
   const projectId = input.owner.projectId;
+  const chunkId = selection.id;
   const [chunkRow] = (
     await tx.execute(sql`
-    SELECT c.source_id,c.content,c.stable_id,c.path,c.source_range,s.source_hash AS source_version,s.source_restrictions
+    SELECT c.source_id,c.content,c.stable_id,c.path,c.source_range,s.source_hash AS source_version,s.source_restrictions,
+      ${repositorySectionSnapshotDigest({ sourceVersion: sql`s.source_hash`, content: sql`c.content`, path: sql`c.path`, range: sql`c.source_range` })} AS snapshot_digest
     FROM brain_chunks c JOIN brain_sources s ON s.id=c.source_id
       AND s.project_id=c.project_id AND s.enabled
     WHERE c.id=${chunkId} AND c.project_id=${projectId} FOR SHARE OF c,s
@@ -186,6 +265,7 @@ async function bindRepositorySection(
       path: z.string(),
       source_range: z.unknown(),
       source_restrictions: z.unknown(),
+      snapshot_digest: snapshotDigest,
     })
     .safeParse(chunkRow);
 
@@ -196,61 +276,120 @@ async function bindRepositorySection(
     "knowledge:read",
   );
 
-  if (recipient.kind === "user")
-    await requireProjectActionForUser(
-      recipient.user.id,
-      projectId,
-      "readRepoFiles",
-    );
-  const restrictions =
-    parseKnowledgeRestrictions(chunk.data.source_restrictions) ?? [];
+  if (
+    recipient.kind === "user" &&
+    !(await lockProjectRepositoryReadGrant(tx, projectId, recipient.user.id))
+  )
+    throw unavailableKnowledgeReference();
+  const restrictions: KnowledgeAccessRestriction[] = [
+    { kind: "project_context", projectId },
+    ...(parseKnowledgeRestrictions(chunk.data.source_restrictions) ?? []),
+  ];
 
-  await authorizeSourceRestrictions(tx, input.principal, restrictions);
-  await captureChunkEvidence(tx, {
+  const access = await authorizeSourceRestrictions(
+    tx,
+    input.principal,
+    restrictions,
+  );
+
+  if (chunk.data.snapshot_digest !== selection.snapshotDigest) {
+    log.debug(
+      { projectId, chunkId },
+      "[FIX] reviewed repository section changed before attachment",
+    );
+    throw new MaisterError(
+      "CONFLICT",
+      "The indexed section changed. Review it before attaching.",
+      {
+        details: { reason: "knowledge_source_changed" },
+      },
+    );
+  }
+
+  return {
     projectId,
-    recordId: input.recordId,
     chunkId,
     sourceId: chunk.data.source_id,
     sourceVersion: chunk.data.source_version,
     content: chunk.data.content,
-    sourceRestrictions: restrictions,
+    sourceRestrictions: restrictionsForKnowledgeAccess(access),
     anchor: {
       stableId: chunk.data.stable_id,
       path: chunk.data.path,
       range: chunk.data.source_range,
     },
-  });
+  };
 }
 
-export async function bindWorkspaceSourceSelections(
+type SourceBinding = Readonly<{
+  selection: KnowledgeSourceSelection;
+  capture?: RepositoryCapture;
+}>;
+
+export async function prepareWorkspaceSourceSelections(
   tx: KnowledgeTransaction,
   input: Readonly<{
     owner: Owner;
     principal: KnowledgePrincipal;
-    recordId: string;
-    revision: number;
     selections: readonly KnowledgeSourceSelection[];
+    recordId?: string;
   }>,
-): Promise<void> {
+): Promise<
+  Readonly<{
+    bindings: readonly SourceBinding[];
+    restrictions: readonly KnowledgeAccessRestriction[];
+  }>
+> {
   const seen = new Set<string>();
+  const bindings: SourceBinding[] = [];
+  const restrictions: KnowledgeAccessRestriction[] = [];
 
   for (const selection of input.selections) {
     const revision = "revision" in selection ? selection.revision : null;
-    const key = selection.kind + "/" + selection.id + "/" + revision;
+    const key = JSON.stringify([
+      selection.kind,
+      selection.id,
+      revision,
+      selection.kind === "repository_section" ? selection.snapshotDigest : null,
+    ]);
 
     if (seen.has(key)) continue;
+    seen.add(key);
     if (selection.kind === "knowledge") {
-      const { record } = await readKnowledgeRecord(tx, input.principal, {
-        recordId: selection.id,
-        revision: selection.revision,
-      });
+      const { record, access } = await readKnowledgeRecord(
+        tx,
+        input.principal,
+        {
+          recordId: selection.id,
+          revision: selection.revision,
+        },
+      );
 
       if (!sameOwner(input.owner, record.owner))
         throw unavailableKnowledgeReference();
+      const inherited = restrictionsForKnowledgeAccess(access);
+
+      if (
+        input.recordId &&
+        inherited.some(
+          (restriction) =>
+            restriction.kind === "record" &&
+            restriction.recordId === input.recordId,
+        )
+      )
+        throw new MaisterError(
+          "CONFIG",
+          "A page cannot attach a source that depends on itself",
+        );
+      restrictions.push(...inherited);
     } else if (selection.kind === "repository_section") {
-      await bindRepositorySection(tx, input, selection.id);
+      const capture = await prepareRepositorySection(tx, input, selection);
+
+      restrictions.push(...(capture.sourceRestrictions ?? []));
+      bindings.push({ selection, capture });
+      continue;
     } else {
-      const contract = await authorizeWorkspaceRun(
+      const run = await authorizeWorkspaceRun(
         tx,
         input.principal,
         input.owner,
@@ -260,26 +399,84 @@ export async function bindWorkspaceSourceSelections(
       if (selection.kind === "run_result") {
         const result = await inspectAuthorizedRetainedRunResult(
           tx,
-          {
-            runId: selection.id,
-            revision: selection.revision,
-          },
-          contract,
+          { runId: selection.id, revision: selection.revision },
+          run.contract,
         );
 
         if (!result || result.validity === "invalid")
           throw unavailableKnowledgeReference();
       }
+      restrictions.push(...run.restrictions);
     }
+    bindings.push({ selection });
+  }
+
+  return {
+    bindings,
+    restrictions: additionalKnowledgeRestrictions(input.owner, restrictions),
+  };
+}
+
+export async function bindWorkspaceSourceSelections(
+  tx: KnowledgeTransaction,
+  input: Readonly<{
+    recordId: string;
+    revision: number;
+    bindings: readonly SourceBinding[];
+  }>,
+): Promise<void> {
+  const { rows } = await tx.execute(sql`
+    SELECT occurrence,target_kind,target_id,target_revision FROM brain_workspace_link_occurrences
+    WHERE record_id=${input.recordId} AND revision=${input.revision} AND kind='source'
+    ORDER BY occurrence
+  `);
+  const existing = z
+    .array(
+      z.object({
+        occurrence: z.number().int(),
+        target_kind: z.string(),
+        target_id: z.string(),
+        target_revision: knowledgeRevisionSchema.nullable(),
+      }),
+    )
+    .parse(rows);
+  const retained = new Set(
+    existing.map((row) =>
+      JSON.stringify([row.target_kind, row.target_id, row.target_revision]),
+    ),
+  );
+  let occurrence = (existing.at(-1)?.occurrence ?? 1023) + 1;
+
+  for (const { selection, capture } of input.bindings) {
+    if (capture)
+      await captureChunkEvidence(tx, { ...capture, recordId: input.recordId });
+    const revision = "revision" in selection ? selection.revision : null;
+    const key = JSON.stringify([selection.kind, selection.id, revision]);
+
+    if (retained.has(key)) continue;
+    if (retained.size >= 64)
+      throw new MaisterError(
+        "PRECONDITION",
+        "The page exceeds the source attachment limit",
+        {
+          details: { reason: "knowledge_capture_limit" },
+        },
+      );
+
     await tx.execute(sql`
       INSERT INTO brain_workspace_link_occurrences(record_id,revision,occurrence,kind,target_kind,target_id,target_revision)
-      VALUES(${input.recordId},${input.revision},${1024 + seen.size},'source',${selection.kind},${selection.id},${revision})
+      VALUES(${input.recordId},${input.revision},${occurrence},'source',${selection.kind},${selection.id},${revision})
     `);
-    seen.add(key);
+    retained.add(key);
+    occurrence++;
   }
   log.debug(
-    { recordId: input.recordId, revision: input.revision, sources: seen.size },
-    "exact knowledge source bindings retained",
+    {
+      recordId: input.recordId,
+      revision: input.revision,
+      sources: input.bindings.length,
+    },
+    "[FIX] exact knowledge source bindings retained",
   );
 }
 
@@ -295,7 +492,12 @@ export async function readableWorkspaceRunReferences(
   principal: KnowledgePrincipal,
   record: { id: string; revision: number; owner: Owner },
   scope: Readonly<{ projects: readonly string[] | null; company: boolean }>,
-): Promise<WorkspaceRunReference[]> {
+): Promise<
+  Readonly<{
+    references: readonly WorkspaceRunReference[];
+    restrictions: readonly KnowledgeAccessRestriction[];
+  }>
+> {
   const { rows } = await tx.execute(sql`
     SELECT e.target_kind,e.target_id,e.target_revision,
       coalesce(t.title, 'Run result') AS label
@@ -305,7 +507,8 @@ export async function readableWorkspaceRunReferences(
       AND e.target_kind IN ('run','run_result')
     ORDER BY e.occurrence LIMIT 64
   `);
-  const results: WorkspaceRunReference[] = [];
+  const references: WorkspaceRunReference[] = [];
+  const restrictions: KnowledgeAccessRestriction[] = [];
 
   for (const row of rows) {
     const id = row.target_id;
@@ -314,7 +517,7 @@ export async function readableWorkspaceRunReferences(
     if (typeof id !== "string" || (kind !== "run" && kind !== "run_result"))
       continue;
     try {
-      await authorizeWorkspaceRun(
+      const run = await authorizeWorkspaceRun(
         tx,
         principal,
         record.owner,
@@ -323,6 +526,8 @@ export async function readableWorkspaceRunReferences(
           ? { projects: scope.projects, company: scope.company }
           : undefined,
       );
+
+      restrictions.push(...run.restrictions);
     } catch (error) {
       if (
         isMaisterError(error) &&
@@ -332,7 +537,7 @@ export async function readableWorkspaceRunReferences(
         continue;
       throw error;
     }
-    results.push({
+    references.push({
       kind,
       id,
       label: typeof row.label === "string" ? row.label.slice(0, 256) : "Run",
@@ -342,7 +547,7 @@ export async function readableWorkspaceRunReferences(
     });
   }
 
-  return results;
+  return { references, restrictions };
 }
 
 export async function readWorkspaceRunResult(
@@ -381,7 +586,7 @@ export async function readWorkspaceRunResult(
       `);
 
       if (rows.length === 0) throw unavailableKnowledgeReference();
-      const contract = await authorizeWorkspaceRun(
+      const run = await authorizeWorkspaceRun(
         tx,
         principal,
         record.owner,
@@ -391,12 +596,15 @@ export async function readWorkspaceRunResult(
       const result = await inspectAuthorizedRetainedRunResult(
         tx,
         selector,
-        contract,
+        run.contract,
       );
 
       if (!result || result.validity === "invalid")
         throw unavailableKnowledgeReference();
-      const restrictions = restrictionsForKnowledgeAccess(read.access);
+      const restrictions = canonicalKnowledgeRestrictions([
+        ...restrictionsForKnowledgeAccess(read.access),
+        ...run.restrictions,
+      ]);
 
       await recordKnowledgeDisclosure(tx, consumer, restrictions);
       if (space && selected)
@@ -419,9 +627,14 @@ export async function readWorkspaceRunResult(
       );
 
       await retainKnowledgeNavigation(tx, consumer, "result", selector, [
-        { kind: "knowledge", id: selector.recordId, revision: selector.recordRevision },
+        {
+          kind: "knowledge",
+          id: selector.recordId,
+          revision: selector.recordRevision,
+        },
         { kind: "run_result", id: selector.runId, revision: selector.revision },
       ]);
+
       return result;
     });
   } catch (error) {

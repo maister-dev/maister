@@ -1193,6 +1193,49 @@ describe("MCP stdio wire contract", () => {
     }
   });
 
+  it.each([
+    { toolset: "scratch-knowledge", project: true, personal: false },
+    { toolset: "scratch-personal-memory", project: false, personal: true },
+    { toolset: "scratch-private-knowledge", project: true, personal: true },
+    { toolset: "librarian", project: true, personal: true },
+  ])("dispatches the allowed Knowledge and personal reads over $toolset", async ({ toolset, project, personal }) => {
+    const token = `mai_workspace_${toolset}`;
+    const connected = await connectClient({ token, toolset });
+    const scenarios = [
+      { name: "knowledge_folders", args: { path: "Review" }, pathname: "/api/v1/ext/knowledge/folders", query: { path: "Review" }, allowed: project },
+      { name: "knowledge_connections", args: { recordId: "note-a", direction: "out", revision: 2 }, pathname: "/api/v1/ext/knowledge/note-a/connections", query: { direction: "out", revision: "2" }, allowed: project },
+      { name: "knowledge_result_get", args: { runId: "run-a", revision: 3, recordId: "note-a", recordRevision: 2 }, pathname: "/api/v1/ext/knowledge/results/run-a/3", query: { recordId: "note-a", recordRevision: "2" }, allowed: project },
+      { name: "personal_memory_search", args: { q: "Review" }, pathname: "/api/v1/ext/librarian/memory", query: { q: "Review" }, allowed: personal },
+      { name: "personal_memory_get", args: { itemId: "page-a", revision: 3 }, pathname: "/api/v1/ext/librarian/memory/page-a", query: { revision: "3" }, allowed: personal },
+    ];
+
+    try {
+      for (const { name, args, pathname, query, allowed } of scenarios) {
+        const before = requests.length;
+        const result = await connected.callTool({ name, arguments: args });
+
+        if (!allowed) {
+          expect(result.isError).toBe(true);
+          expect(requests).toHaveLength(before);
+          continue;
+        }
+
+        expect(result.isError).not.toBe(true);
+        expect(requests).toHaveLength(before + 1);
+        const latest = requests.at(-1);
+
+        if (!latest?.url) throw new Error(`Missing endpoint for ${name}`);
+        const url = new URL(latest.url, baseUrl);
+
+        expect(latest).toMatchObject({ method: "GET", authorization: `Bearer ${token}` });
+        expect(url.pathname).toBe(pathname);
+        expect(Object.fromEntries(url.searchParams)).toMatchObject(query);
+      }
+    } finally {
+      await closeClient(connected);
+    }
+  });
+
   it("the bundled company facade lists the native knowledge and governed work tools and refuses unrelated operations before REST", async () => {
     const company = await connectClient({
       token: "mai_company_wire",

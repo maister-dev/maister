@@ -51,6 +51,8 @@ A search match or confidence score does not confirm an assertion. Choose **Inspe
 
 Choose your project in **Memory & Knowledge** and open **Unorganized**. Select existing lessons, indexed file sections, or accessible Runs. Open the source before linking it, then choose **Create topic from selection**. Moving the topic preserves the linked sources and their revisions.
 
+On an existing project note, choose **Edit → Attach sources**. Review each selection before saving. If an indexed section changes, open the new preview and select it again.
+
 Use the folder tree, tag filters and backlinks to find related pages. While editing Markdown, type `[[` and part of the page title to pick a link. Use the relation editor when the connection has a specific meaning, such as a dependency. The **Authoring guide** explains how to organize a section and its glossary.
 
 To use a collection in Obsidian, select the notes or folders and review the ZIP export. Open the extracted folder in Obsidian. After editing, upload a ZIP of the collection and review the import, including conflicts and unresolved links, before applying it.

@@ -34,7 +34,10 @@ import { readBrowserCursorPage } from "@/lib/keyset-cursor";
 import { getKnowledgeRecord } from "@/lib/brain/knowledge-records";
 import { directKnowledgeRequiresReview } from "@/lib/brain/knowledge-owner-selection";
 import { listKnowledgeRevisions } from "@/lib/brain/knowledge-revisions";
-import { traverseKnowledgeConnections } from "@/lib/brain/knowledge-navigation";
+import {
+  readKnowledgeInlineTargets,
+  traverseKnowledgeConnections,
+} from "@/lib/brain/knowledge-navigation";
 import { getKnowledgeConflictsPage } from "@/lib/brain/knowledge-conflicts";
 import {
   knowledgeRecordActions,
@@ -88,45 +91,57 @@ export default async function KnowledgeRecordPage({
 
   const view = await knowledgeReferenceView(async () => {
     const record = await getKnowledgeRecord(db, principal, selector);
-    const [actions, conflicts, history, provenanceMap, incoming, outgoing] =
-      await Promise.all([
-        knowledgeRecordActions(db, principal, record.owner, recordId),
-        readBrowserCursorPage(conflictCursor, () =>
-          getKnowledgeConflictsPage(
-            db,
-            principal,
-            { recordId, revision: record.revision },
-            { limit: 20, cursor: conflictCursor.value },
-          ),
+    const [
+      actions,
+      conflicts,
+      history,
+      provenanceMap,
+      incoming,
+      outgoing,
+      inlineTargets,
+    ] = await Promise.all([
+      knowledgeRecordActions(db, principal, record.owner, recordId),
+      readBrowserCursorPage(conflictCursor, () =>
+        getKnowledgeConflictsPage(
+          db,
+          principal,
+          { recordId, revision: record.revision },
+          { limit: 20, cursor: conflictCursor.value },
         ),
-        readBrowserCursorPage(revisionCursor, () =>
-          listKnowledgeRevisions(db, principal, recordId, {
-            limit: 20,
-            cursor: revisionCursor.value,
-          }),
-        ),
-        readKnowledgeProvenanceMap(db, [
-          { id: record.id, revision: record.revision },
-        ]),
-        readBrowserCursorPage(inCursor, () =>
-          traverseKnowledgeConnections(db, principal, {
-            recordId,
-            revision: record.revision,
-            direction: "in",
-            limit: 50,
-            cursor: inCursor.value,
-          }),
-        ),
-        readBrowserCursorPage(outCursor, () =>
-          traverseKnowledgeConnections(db, principal, {
-            recordId,
-            revision: record.revision,
-            direction: "out",
-            limit: 50,
-            cursor: outCursor.value,
-          }),
-        ),
-      ]);
+      ),
+      readBrowserCursorPage(revisionCursor, () =>
+        listKnowledgeRevisions(db, principal, recordId, {
+          limit: 20,
+          cursor: revisionCursor.value,
+        }),
+      ),
+      readKnowledgeProvenanceMap(db, [
+        { id: record.id, revision: record.revision },
+      ]),
+      readBrowserCursorPage(inCursor, () =>
+        traverseKnowledgeConnections(db, principal, {
+          recordId,
+          revision: record.revision,
+          direction: "in",
+          linksOnly: true,
+          limit: 50,
+          cursor: inCursor.value,
+        }),
+      ),
+      readBrowserCursorPage(outCursor, () =>
+        traverseKnowledgeConnections(db, principal, {
+          recordId,
+          revision: record.revision,
+          direction: "out",
+          limit: 50,
+          cursor: outCursor.value,
+        }),
+      ),
+      readKnowledgeInlineTargets(db, user.id, {
+        recordId,
+        revision: record.revision,
+      }),
+    ]);
 
     return {
       record,
@@ -136,6 +151,7 @@ export default async function KnowledgeRecordPage({
       provenanceMap,
       incoming,
       outgoing,
+      inlineTargets,
     };
   });
 
@@ -148,6 +164,7 @@ export default async function KnowledgeRecordPage({
     provenanceMap,
     incoming,
     outgoing,
+    inlineTargets,
   } = view.value;
   const statusBadge = resolveKnowledgeStatusBadge({
     freshnessState: record.freshness.state,
@@ -282,7 +299,7 @@ export default async function KnowledgeRecordPage({
             )}
             <WorkspaceNoteBody
               markdown={record.assertion}
-              outgoing={outgoing?.items ?? []}
+              outgoing={inlineTargets}
             />
             {!!record.tags?.length && (
               <ul className="mt-3 flex flex-wrap gap-1.5">
@@ -364,6 +381,7 @@ export default async function KnowledgeRecordPage({
                     ),
                     first: common("firstPage"),
                     next: common("nextPage"),
+                    pageExpired: common("pageExpired"),
                   }}
                   nextHref={
                     result?.nextCursor

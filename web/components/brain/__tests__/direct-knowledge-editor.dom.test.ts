@@ -10,6 +10,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { directKnowledgeOwnerChoices } from "@/lib/brain/knowledge-owner-selection";
 import { DirectKnowledgeEditor } from "@/components/brain/direct-knowledge-editor";
 import { KnowledgeRecordActions } from "@/components/brain/knowledge-decision-controls";
+import { ModalSurface } from "@/components/ui/modal";
 
 const mockPush = vi.fn();
 const mockRefresh = vi.fn();
@@ -375,6 +376,7 @@ it("keeps a pending edit open and retries the same delivery after losing the res
 });
 
 it("completes a wikilink with the authorized page path without replacing surrounding Markdown", async () => {
+  vi.useFakeTimers();
   fetchMock.mockResolvedValueOnce(
     Response.json({
       items: [
@@ -384,37 +386,50 @@ it("completes a wikilink with the authorized page path without replacing surroun
   );
   const host = document.createElement("div");
   const root = createRoot(host);
+  const onClose = vi.fn();
 
   document.body.append(host);
   try {
     await act(async () =>
       root.render(
-        createElement(DirectKnowledgeEditor, { record: existingRecord }),
+        createElement(
+          ModalSurface,
+          { isOpen: true, onClose, title: "Edit note" },
+          createElement(DirectKnowledgeEditor, { record: existingRecord }),
+        ),
       ),
     );
 
-    const textarea = host.querySelector<HTMLTextAreaElement>(
+    const dialog = document.querySelector('[role="dialog"]')!;
+    const textarea = dialog.querySelector<HTMLTextAreaElement>(
       'textarea[name="content"]',
     )!;
 
     change(textarea, "See [[Task]] for details.");
-    await act(async () => {
+    act(() => {
       textarea.focus();
       textarea.setSelectionRange(10, 10);
       textarea.dispatchEvent(new Event("keyup", { bubbles: true }));
-      await new Promise((resolve) => setTimeout(resolve, 250));
     });
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 250));
+    const loadingEscape = new KeyboardEvent("keydown", {
+      key: "Escape",
+      bubbles: true,
+      cancelable: true,
     });
+
+    act(() => textarea.dispatchEvent(loadingEscape));
+    expect(loadingEscape.defaultPrevented).toBe(true);
+    expect(onClose).not.toHaveBeenCalled();
+    act(() => textarea.dispatchEvent(new Event("keyup", { bubbles: true })));
+    await act(() => vi.advanceTimersByTimeAsync(150));
 
     expect(fetchMock).toHaveBeenCalledWith(
       "/api/knowledge?ownerKind=project&ownerId=proj-1&q=Task&limit=8",
       expect.objectContaining({ signal: expect.any(AbortSignal) }),
     );
     const findSuggestion = () =>
-      [...host.querySelectorAll("button")].find((button) =>
-        button.textContent?.includes("Task status"),
+      [...dialog.querySelectorAll<HTMLElement>('[role="option"]')].find(
+        (option) => option.textContent?.includes("Task status"),
       );
     const placeCaret = () =>
       act(() => {
@@ -423,6 +438,29 @@ it("completes a wikilink with the authorized page path without replacing surroun
       });
 
     expect(findSuggestion()).toBeDefined();
+    const escape = new KeyboardEvent("keydown", {
+      key: "Escape",
+      bubbles: true,
+      cancelable: true,
+    });
+
+    act(() => textarea.dispatchEvent(escape));
+    expect(escape.defaultPrevented).toBe(true);
+    expect(findSuggestion()).toBeUndefined();
+    expect(onClose).not.toHaveBeenCalled();
+
+    placeCaret();
+    act(() =>
+      textarea.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }),
+      ),
+    );
+    expect(document.activeElement).toBe(textarea);
+    expect(textarea.getAttribute("aria-activedescendant")).toBe(
+      findSuggestion()?.id,
+    );
+
+    textarea.focus();
     change(textarea, "See [[Task|the team rule]] for details.");
     placeCaret();
     expect(findSuggestion()).toBeUndefined();
@@ -432,6 +470,13 @@ it("completes a wikilink with the authorized page path without replacing surroun
     const suggestion = findSuggestion();
 
     expect(suggestion).toBeDefined();
+    const activate = new MouseEvent("mousedown", {
+      bubbles: true,
+      cancelable: true,
+    });
+
+    act(() => suggestion!.dispatchEvent(activate));
+    expect(activate.defaultPrevented).toBe(true);
     await act(async () => suggestion!.click());
     expect(textarea.value).toBe(
       "See [[Engineering/Task status|Task status]] for details.",
@@ -439,5 +484,6 @@ it("completes a wikilink with the authorized page path without replacing surroun
   } finally {
     await act(async () => root.unmount());
     host.remove();
+    vi.useRealTimers();
   }
 });

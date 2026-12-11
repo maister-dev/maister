@@ -82,6 +82,7 @@ export function LessonExtraction({
         ? "extractPersonalLessons"
         : "suggestPersonalLesson";
   const delivery = useRef<KnowledgeDelivery | null>(null);
+  const inFlight = useRef(false);
   const [busy, setBusy] = useState(false);
   const [preview, setPreview] = useState<Preview | null>(null);
   const [selected, setSelected] = useState<readonly string[]>([]);
@@ -89,6 +90,8 @@ export function LessonExtraction({
   const [error, setError] = useState<string | null>(null);
 
   async function extract(): Promise<void> {
+    if (inFlight.current) return;
+    inFlight.current = true;
     setError(null);
     setBusy(true);
     try {
@@ -105,12 +108,15 @@ export function LessonExtraction({
     } catch (failure) {
       setError(t(knowledgeClientErrorKey(failure)));
     } finally {
+      inFlight.current = false;
       setBusy(false);
     }
   }
 
   async function submit(): Promise<void> {
-    if (!preview?.previewToken || selected.length === 0) return;
+    if (inFlight.current || !preview?.previewToken || selected.length === 0)
+      return;
+    inFlight.current = true;
     const input = {
       previewToken: preview.previewToken,
       selected: selected.map((candidateId) => ({ candidateId })),
@@ -133,6 +139,7 @@ export function LessonExtraction({
     } catch (failure) {
       setError(t(knowledgeClientErrorKey(failure)));
     } finally {
+      inFlight.current = false;
       setBusy(false);
     }
   }
@@ -141,7 +148,7 @@ export function LessonExtraction({
     <section className="grid gap-2">
       <Button
         className="justify-self-start"
-        disabled={busy}
+        isDisabled={busy}
         onClick={() => void extract()}
       >
         {t(`workspace.${label}`)}
@@ -161,7 +168,7 @@ export function LessonExtraction({
           {receipt.items.map(({ reviewId, reused, candidateId }) => (
             <li key={candidateId}>
               <Link
-                className="text-sm text-accent underline"
+                className="text-sm text-amber underline"
                 href={
                   personal
                     ? `/knowledge/memory/personal/review/${encoded}/${encodeURIComponent(reviewId)}`
@@ -202,26 +209,26 @@ export function LessonExtraction({
               </CheckboxField>
               {candidate.target && (
                 <Link
-                  className="text-sm text-accent underline"
-                  href={`/knowledge/${encodeURIComponent(candidate.target.id)}?revision=${candidate.target.revision}`}
+                  className="text-sm text-amber underline"
+                  href={`${personal ? "/knowledge/memory/personal" : "/knowledge"}/${encodeURIComponent(candidate.target.id)}?revision=${candidate.target.revision}`}
                 >
                   {candidate.target.label} · {t("revision")}{" "}
                   {candidate.target.revision}
                 </Link>
               )}
-              <pre className="whitespace-pre-wrap break-words text-xs text-ink">
+              <pre className="max-h-72 overflow-auto whitespace-pre-wrap break-words text-xs text-ink">
                 {candidate.diff}
               </pre>
               <ul className="grid gap-2">
                 {candidate.evidence.map((entry) => (
                   <li key={entry.anchor}>
                     <Link
-                      className="text-sm text-accent underline"
+                      className="text-sm text-amber underline"
                       href={entry.href}
                     >
                       {t("workspace.lessonEvidence")}
                     </Link>
-                    <pre className="whitespace-pre-wrap break-words text-xs text-mute">
+                    <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-words text-xs text-mute">
                       {entry.excerpt}
                     </pre>
                   </li>
@@ -231,7 +238,7 @@ export function LessonExtraction({
           ))}
           <Button
             className="justify-self-start"
-            disabled={selected.length === 0}
+            isDisabled={busy || selected.length === 0}
             onClick={() => void submit()}
           >
             {t("workspace.lessonSubmit")}

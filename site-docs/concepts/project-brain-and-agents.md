@@ -46,6 +46,8 @@ reindexing rather than overwriting existing vectors in place.
 
 After the Brain migrations are applied, enable Brain in **Project → Settings → Brain**. Open **Project → Brain** to add sources and run keyword searches. An embedding provider adds vector search. A distillation model is needed to extract lessons automatically from Runs.
 
+Enable **Automatically suggest lessons from completed task runs** to receive evidence-backed proposals from eligible newly finished task Runs. A reviewer decides whether to publish each proposal. Authorized users can extract lessons manually from finished Runs with the setting on or off.
+
 Each source is a repository-relative file path or bounded glob. MAIster reads tracked files from the project’s default branch and indexes excerpts with links to the originals. Enabling embeddings later lets the scheduler add vectors for previously indexed content. Ignored, untracked, absolute and out-of-repository paths are refused.
 
 A plain path targets one tracked file. If a filename contains glob characters

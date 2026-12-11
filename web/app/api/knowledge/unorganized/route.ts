@@ -20,7 +20,13 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
     const owner = await requireActiveSession();
     const query = request.nextUrl.searchParams;
 
-    requireKnowledgeQueryKeys(query, ["projectId", "q", "kind", "offset"]);
+    requireKnowledgeQueryKeys(query, [
+      "projectId",
+      "q",
+      "kind",
+      "offset",
+      "includeOrganized",
+    ]);
     const parsed = unorganizedQuerySchema.safeParse(Object.fromEntries(query));
 
     if (!parsed.success)

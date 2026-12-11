@@ -34,7 +34,7 @@ The [Brain ERD](../db/brain-domain.md), [Company Brain ERD](../db/company-brain-
 ## Process flows
 
 1. A member opens **Unorganized**, selects the existing lessons, previews source evidence and creates a topic with the evidence picker.
-2. A human or agent opens a current or historical revision, follows a connection and discovers another item with a tag. Each disclosure checks the consuming principal and the underlying source.
+2. A human or agent opens a current or historical revision, follows a connection and discovers another item with a tag. An authorized editor can attach evidence to an existing page in the same save as a content or metadata edit. Each disclosure checks the consuming principal and the underlying source.
 3. Run A proposes a diff against the page it read. A reviewer opens each evidence item and publishes a revision. A fresh Run B finds that revision independently and applies it to its task.
 4. A member exports the selected collection as a ZIP, edits the Markdown in Obsidian, previews reimport and applies the reviewed changes. A replay yields zero extra revisions.
 5. An owner extracts a genuine preference from a private Scratch, edits and accepts it in review, and confirms reuse in a fresh private Scratch before exercising Forget.
@@ -43,7 +43,7 @@ The [Brain ERD](../db/brain-domain.md), [Company Brain ERD](../db/company-brain-
 
 Paths are relative to the owner, with slash separators and NFC Unicode. Comparison uses a lowercased NFC key. Empty, dot and parent components, absolute paths and backslashes are invalid. A page can have no organized path. Resolve owner-relative paths before short titles or aliases, and return an ambiguity when a short reference has several matches. Preserve an existing occurrence binding across rename, move, and path reuse. Index repeated occurrences separately, skip Markdown code, and project contextual backlinks from the authorized source revision. The editor suggests authorized pages as the user types a wikilink and prefers the stored path for a filed page.
 
-Use YAML lists for `tags`, `aliases`, `depends_on` and `related_to`. A relation value is an Obsidian wikilink, such as `"[[Delivery/Review policy]]"`. Preserve ordinary Markdown and unrelated frontmatter. Export uses the current in-collection target path and MAIster permalinks for authorized targets outside the selection. The signed manifest records the exact link rewrites. On import, identical exported markup restores the base revision’s link text and binding even if a different page has taken the exported path. Edited link destinations resolve from the new markup. `maister_id` and `maister_revision` identify a page and its exported base. A new note without those keys resolves by normalized path in the selected project. Preview lists unknown/out-of-selection targets, collisions, unsupported entries and changed heads before any write. A changed archive, actor, authorization or head requires another review. Apply rechecks the whole selection under ordered locks and returns exact receipts.
+Use YAML lists for `tags`, `aliases`, `depends_on` and `related_to`. A relation value is an Obsidian wikilink, such as `"[[Delivery/Review policy]]"`. Preserve ordinary Markdown and unrelated frontmatter. Export uses the current in-collection target path and MAIster permalinks for authorized targets outside the selection. The signed manifest records the exact link rewrites. On import, identical exported markup restores a readable base target even if a different page has taken the exported path. Edited destinations resolve using the imported collection and current authorized project notes. `maister_id` and `maister_revision` identify a page and its exported base. A new note without those keys resolves by normalized path in the selected project. The preview identifies ambiguous and unresolved links and offers to skip the page or preview a corrected archive. A readable target outside the collection is shown as a warning and can be linked. Apply rechecks the previewed link decisions, authorization and heads under ordered locks and returns exact receipts.
 
 ### Authority and retrieval
 
@@ -56,41 +56,57 @@ Use YAML lists for `tags`, `aliases`, `depends_on` and `related_to`. A relation 
 | Project-visible Scratch | Current grants for its active project | Concealed |
 | Private, projectless Studio Scratch | Unavailable without a project grant | Owner-only search and revision reads during the current turn, when personal memory use is enabled |
 
-Authorization precedes candidate generation, ranking, counting and cursor issuance. Recheck before disclosing slow reads and on replay. A note describing a restricted source inherits its disclosure restrictions. An ambient suggestion or matching tag establishes no source access. Return the exact selected revision with the head hash used to rank it. Text search sees a saved head on commit. Background embedding uses current provider settings and refuses stale writes. Record the contributing `matchedBy` branches per authorized ranked hit. A lexical-only provider state remains visible as such.
+Authorization precedes candidate generation, ranking, counting and cursor issuance. Recheck before disclosing slow reads and on replay. A topic inherits the selected source revisions' restrictions at creation. A Space result read checks the Run's current source closure against the selected projects and retains that closure with the referring note's disclosure receipt. Passive Scratch evidence reads leave sharing eligibility unchanged. An explicit private extraction or personal recall protects the Scratch Run from subsequent sharing and Git publication. An ambient suggestion or matching tag establishes no source access. Return the exact selected revision with the head hash used to rank it. Text search sees a saved head on commit. Background embedding uses current provider settings and refuses stale writes. Record the contributing `matchedBy` branches per authorized ranked hit. A lexical-only provider state remains visible as such.
+
+Project Knowledge search returns the winning vector segment as `semanticPassage` when its digest matches the authorized revision. The UI identifies it separately from lexical highlights. A vector hit backed by an unavailable or unverifiable segment still reports its branch contribution.
 
 ### Evidence and review
 
 Use the same ordered decision packet for manual and automatic extraction. Carry actual offered options, recorded answers, conditions, actors and rationale. Human feedback preserves its available file, review, artifact or diff anchor and revision. A rework episode groups duplicate records of its affected attempt, requester, reason, next attempt, change and observed check result. Mark missing rationale or outcome unknown. An unselected option does not establish a failure. Use current source closure before provider disclosure, submit, accept and replay.
 
-A prospective activation generation governs each automatic destination separately. Deduplicate on the destination and canonical evidence episode/candidate identity before generating or rematching a page. Skipping, failure or delayed delivery does not authorize background publication. Manual extraction works independently of either switch. Personal Forget retains an owner-local suppression receipt without forgotten text so reprocessing the original episode cannot recreate a candidate.
+The bounded packet gives substantive decisions and verified corrections priority over routine messages. Evidence links resolve the exact retained item independently of its place in that packet. Task and project-visible Scratch proposals and witnesses retain the resolved Run source restrictions, including legacy Agent Memory Vault dependencies, for subsequent inspection and publication checks. Private extraction checks the resolved restrictions before sending derived passages to the provider.
+
+A prospective activation generation governs each automatic destination separately. Deduplicate on the destination and canonical evidence episode/candidate identity before generating or rematching a page. Manual extraction works independently of either switch. The signed project preview binds candidate versions and their reviewed target. A newer target head requires a fresh preview and human review. Permanently unusable provider output settles as insufficient evidence. Private automatic intake waits for configured distillation. A failed Run claim receives a retry time so the sweep can continue with other eligible Runs. Automatic suggestions and passive review keep the Run's sharing state. A ready explicit extraction or acceptance records the private protection before returning selected evidence or publishing to My Memory. Personal submission binds its idempotency key to the owner, Run, delivery and candidate edits. Forget suppresses episodes that published the forgotten page, clears their retained candidate bodies, and expires cards that only targeted it. The latter episodes can be reviewed again with an accessible target.
+
+### Migration boundaries
+
+Brain migration `0018_shared_knowledge_workspace` owns live shared paths, retained Markdown settings, link occurrences and snapshot receipts. Main migration `0489_shared_knowledge_workspace` extends personal page revisions and authoring history. Migration `0490_authoring_before_runner_setup` permits the installation settings singleton to exist before the first Ready runner. Migration `0491_scratch_knowledge_credentials` admits only assignment-bound Scratch read credentials and holds owner-only retrieval receipts. Migrations `0492_lesson_intake` and `0493_scratch_lesson_evidence` retain prospective enablement and record evidence audience at emission. Unknown historical Scratch audience stays unknown. Migration `0494_knowledge_navigation_receipts` stores ordered authorized navigation and exact references without copying page bodies. Migration `0495_scratch_knowledge_origin_guard` verifies the Run owner of project Scratch credentials. Migration `0496_studio_scratch_personal_memory` adds the separate assignment-bound owner credential for private Studio Scratch to the same token table. The forward `knowledge_persistence_guards` migrations (`0019` Brain, `0497` main) constrain active paths and Scratch review targets, add extraction lookup indexes, and persist private submission receipts and sweep retries.
+
+An indexed section selection carries a digest of the inspected bytes, path, line range and indexed source version. The writer compares it under the source locks before creating or appending an attachment. A change requires reviewing the new section. Repository attachments carry their exact witnesses forward through direct edits, accepted corrections and imports. Reviewing a claim is a separate decision from retaining its source attachment.
+
+Only active project or company pages reserve a normalized path. Expiry releases the reservation when the decay worker records the status. Historical paths and exact revisions stay readable under their source grants. A main-only installation can search My Memory lexically while the separate Brain vector migration is pending.
+
+The portable ZIP exposes authorized source permalinks in the reserved `maister_sources` property. The import uses the original MAIster source identities already attached to the page. Importing an arbitrary URL does not create an evidence witness.
 
 ## Expectations
 
-- **KW-01.** An organized note and its source retain their stable IDs, revision bytes and provenance through path changes, upgrade and repository reindex.
-- **KW-02.** A member can build a topic from existing material and another member can discover it through ordinary navigation.
-- **KW-03.** One guarded navigation contract returns exact typed references and distinguishable relation, mention and shared-tag contexts under current Project, Space or Librarian grants.
-- **KW-04.** An authorized proposal decision publishes the reviewed change at most once, conflicts if the target moved, and leaves the new revision available to a fresh Run.
-- **KW-05.** Task Run extraction generates one review candidate per stable evidence episode across manual and automatic triggers and displays exact accessible decision witnesses.
-- **KW-06.** Scratch retrieval, visibility changes and learning obey the Run's owner, project grants and original evidence audience.
-- **KW-07.** The effective guide matches across editor, Runs and Librarian turns, while each generated draft uses its owner's separately resolved knowledge language.
-- **KW-08.** Snapshot replay preserves Markdown and bound links and creates zero duplicate notes or revisions.
-- **KW-09.** Authorized ranked results report current revision and branch contribution, with text visible on commit and semantic results available after matching embeddings.
-- **KW-10.** My Memory remains owner-scoped across the editor, index, Personal Librarian and private Scratch, including exact revisions and Forget.
-- **KW-11.** Owner-reviewed private Scratch candidates publish only to My Memory, coalesce across triggers and cannot be recreated by evidence replay after Forget.
+- **KW-01:** An organized note and its source retain their stable IDs, revision bytes and provenance through path changes, upgrade and repository reindex.
+- **KW-02:** A member can build a topic from existing material and another member can discover it through ordinary navigation.
+- **KW-03:** One guarded navigation contract returns exact typed references and distinguishable relation, mention and shared-tag contexts under current Project, Space or Librarian grants.
+- **KW-04:** An authorized proposal decision publishes the reviewed change at most once, conflicts if the target moved, and leaves the new revision available to a fresh Run.
+- **KW-05:** Task Run extraction generates one review candidate per stable evidence episode across manual and automatic triggers and displays exact accessible decision witnesses.
+- **KW-06:** Scratch retrieval, visibility changes and learning obey the Run's owner, project grants and original evidence audience.
+- **KW-07:** The effective guide matches across editor, Runs and Librarian turns, while each generated draft uses its owner's separately resolved knowledge language.
+- **KW-08:** Snapshot replay preserves Markdown and bound links and creates zero duplicate notes or revisions.
+- **KW-09:** Authorized ranked results report current revision and branch contribution, with text visible on commit and semantic results available after matching embeddings.
+- **KW-10:** My Memory remains owner-scoped across the editor, index, Personal Librarian and private Scratch, including exact revisions and Forget.
+- **KW-11:** Owner-reviewed private Scratch candidates publish only to My Memory, coalesce across triggers and cannot be recreated by evidence replay after Forget.
 
-| Requirement | Primary test to add or extend | Lane and fixture | Stand receipt |
-| --- | --- | --- | --- |
-| KW-01 | `migration-shared-knowledge-upgrade.integration.test.ts` and `knowledge.integration.test.ts` · preserve predecessor metadata and captured source bytes | Web PostgreSQL, populated predecessor and index re-run | Original lesson heads and moved note ID |
-| KW-02 | `memory-knowledge-foundation.spec.ts` · organizes existing lessons and exchanges the topic through the Obsidian ZIP controls | Local Firefox, topic assembled from existing records | First opening, independent discovery and usability counts |
-| KW-03 | `knowledge.integration.test.ts` · KW-03 navigation and IT-CBE-06 ordered Run receipts | Web PostgreSQL and built MCP transport | Run tool trace and Librarian or Space receipt |
-| KW-04 | `knowledge.integration.test.ts` and `memory-knowledge-foundation.spec.ts` · a second Run opens the reviewed revision and a stale review preserves the intervening edit | Web PostgreSQL, concurrent reviewers | Run A → decision → N+1 → Run B |
-| KW-05 | `scratch-lessons.integration.test.ts` · extracts an answered choice from a historical failed task Run and reuses its proposal | Web PostgreSQL, completion and rework history | Historical manual repeat and three exact evidence chains |
-| KW-06 | `visibility-e2e-races.integration.test.ts` and `local-package-assistant.integration.test.ts` · fence disclosure and admit projectless owner recall | Web PostgreSQL, controlled changes during reads | Both Scratch audiences and denied promotion |
-| KW-07 | `settings.integration.test.ts` · retains the authoring override through upgrade and restores the current built-in | Web PostgreSQL, production image and actual session payloads | Replacement and restore across the editor, same Librarian conversation and new Runs |
-| KW-08 | `knowledge.integration.test.ts` · publishes an Obsidian edit under the same ID, preserves exact links and replays without a revision | Firefox consumes preview and apply. PostgreSQL covers retry races. | Stock Obsidian version, portable links and import receipts |
-| KW-09 | `hybrid-wiring.integration.test.ts` · materializes the revision matched by authorized search branches | Web PostgreSQL, current and stale vectors | Russian query, exact English revision and vector contribution before and after an edit |
-| KW-10 | `memory-boundaries.integration.test.ts` · scopes personal revisions and projections to their owner until Forget | Web PostgreSQL and actual private tool profile | Owner recall, other-user refusal and post-Forget reads |
-| KW-11 | `scratch-lessons.integration.test.ts` · converges manual and automatic private candidates and suppresses replay after Forget | Web PostgreSQL, replay and suppression | Automatic and manual receipt identity, one published revision, zero revival |
+The [stand checklist](../../.ai-factory/plans/feature-shared-knowledge-workspace.md#stand-acceptance-and-usability) records the independent deployed journey. The local checks below identify the implementation tasks and primary tests.
+
+| Requirement | Contract boundary | Enforcing tasks | Primary test | Status |
+| --- | --- | --- | --- | --- |
+| KW-01 | Organized revisions preserve identity and predecessor metadata | T2 T2c | IT-KW-01, `migration-shared-knowledge-upgrade.integration.test.ts` | Implemented |
+| KW-02 | Topics are discoverable from existing project records | T2 T4 | E2E-KW-02, `memory-knowledge-foundation.spec.ts` | Implemented |
+| KW-03 | Scoped connections retain an exact, movable target | T3 T5 | IT-KW-03, `knowledge.integration.test.ts` | Implemented |
+| KW-04 | Human decision publishes an exact revision a second Run can open | T6 | IT-KW-04, `knowledge.integration.test.ts` | Implemented |
+| KW-05 | Manual and automatic project learning preserve evidence and share a receipt | T7 | IT-KW-05, `scratch-lessons.integration.test.ts` | Implemented |
+| KW-06 | Personal recall requires an authorized current Scratch turn | T5a T7a | IT-KW-06, `local-package-assistant.integration.test.ts` | Implemented |
+| KW-07 | The same conversation uses the current authoring guide and supports restore | T2a | IT-KW-07, `turn.integration.test.ts` | Implemented |
+| KW-08 | Snapshot replay preserves Markdown links and avoids duplicate revisions | T8 | IT-KW-08, `knowledge.integration.test.ts` | Implemented |
+| KW-09 | Hybrid results report ranking, version and authorized retrieval contribution | T3 T5 | IT-KW-09, `hybrid-wiring.integration.test.ts` | Implemented |
+| KW-10 | Owner-only lookup fences disappeared sources and Forget in flight | T2b T4 | IT-KW-10, `memory.integration.test.ts` | Implemented |
+| KW-11 | Private Scratch review converges and stays suppressed after Forget | T7a | IT-KW-11, `scratch-lessons.integration.test.ts` | Implemented |
 
 ## Edge cases
 
@@ -99,18 +115,13 @@ A prospective activation generation governs each automatic destination separatel
 | Malformed reference, path, filter or cursor encoding | `CONFIG`, 400 for Knowledge and Scratch session routes and 422 for the external, Librarian and settings routes. |
 | Unknown or concealed exact source | 404 with no private target identity or content. |
 | Path collision, stale head, changed request on replay or invalidated preview | 409 with an authorized, typed reason. The prior edit survives. |
+| Indexed section changed after preview | 409 `knowledge_source_changed`. Inspect the new preview before attaching it. |
 | No sufficient evidence | A successful preview with `outcome: insufficient_evidence` and no candidates. |
 | Retryable provider outage | 503 before new candidate publication. Search reports lexical contribution while embeddings are unavailable. |
 | Scratch contains protected personal context | Visibility promotion returns 409. The owner may launch a separate project-visible Scratch with a fresh session and workspace. |
 | Archive exceeds configured compressed, inflated, per-file or entry limits | 413 before apply. Unsupported content is shown in preview. |
 
-## Migration boundaries
-
-Brain migration `0018_shared_knowledge_workspace` owns live shared paths, retained Markdown settings, link occurrences and snapshot receipts. Main migration `0489_shared_knowledge_workspace` extends personal page revisions and authoring history. Migration `0490_authoring_before_runner_setup` permits the installation settings singleton to exist before the first Ready runner. Migration `0491_scratch_knowledge_credentials` admits only assignment-bound Scratch read credentials and holds owner-only retrieval receipts. Migrations `0492_lesson_intake` and `0493_scratch_lesson_evidence` retain prospective enablement and record evidence audience at emission. Unknown historical Scratch audience stays unknown. Migration `0494_knowledge_navigation_receipts` stores ordered authorized navigation and exact references without copying page bodies. Migration `0495_scratch_knowledge_origin_guard` verifies the Run owner of project Scratch credentials. Migration `0496_studio_scratch_personal_memory` adds the separate assignment-bound owner credential for private Studio Scratch to the same token table.
-
-The portable ZIP exposes authorized source permalinks in the reserved `maister_sources` property. The import uses the original MAIster source identities already attached to the page. Importing an arbitrary URL does not create an evidence witness.
-
 ## Linked artifacts
 
-- [Session API](../api/web.openapi.yaml), [scoped operations](../api/external/operations.openapi.yaml), [harvest decision](../decisions/adr-242.md), [Scratch visibility](scratch-runs.md), [accepted Run results](run-results.md) and [Librarian memory](librarian-memory.md).
+- [Session API](../api/web.openapi.yaml), [scoped operations](../api/external/operations.openapi.yaml), [Knowledge errors](../error-taxonomy.md#shared-knowledge-workspace-implemented), [harvest decision](../decisions/adr-242.md), [Scratch visibility](scratch-runs.md), [accepted Run results](run-results.md) and [Librarian memory](librarian-memory.md).
 - [Implementation plan, primary test lanes and stand acceptance](../../.ai-factory/plans/feature-shared-knowledge-workspace.md).

@@ -124,6 +124,9 @@ export const brainItems = pgTable("brain_items", {
   contentHash: text("content_hash").notNull(),
   path: text("path"),
   pathKey: text("path_key"),
+  activePathKey: text("active_path_key").generatedAlwaysAs(
+    sql`CASE WHEN status = 'active' THEN path_key END`,
+  ),
   tags: jsonb("tags").$type<string[]>().notNull().default([]),
   sourceRunId: text("source_run_id"),
   sourceNodeAttemptId: text("source_node_attempt_id"),
@@ -573,6 +576,8 @@ export const brainLessonExtractions = pgTable(
     pk: primaryKey({
       columns: [t.projectId, t.runId, t.episodeKey, t.candidateSlot],
     }),
+    byProposal: index("brain_lesson_extractions_proposal_idx").on(t.proposalId),
+    byRun: index("brain_lesson_extractions_run_idx").on(t.runId),
   }),
 );
 

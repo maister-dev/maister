@@ -8,18 +8,49 @@ import { createServer } from "node:http";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { z } from "zod";
 
+import { parseAgentMemoryMutation } from "@/lib/agent-memory-vault/commands";
+import { agentMemoryVaultLimits } from "@/lib/agent-memory-vault/limits";
+import { applyVaultMutation } from "@/lib/agent-memory-vault/store";
+import {
+  claimAssignment,
+  completeAssignment,
+  createAssignment,
+  ensureUserActor,
+} from "@/lib/assignments/service";
+import { inspectKnowledgeProposal } from "@/lib/brain/knowledge-proposal-read";
+import { reviewKnowledgeProposal } from "@/lib/brain/knowledge-proposals";
+import { getKnowledgeWitnessContent } from "@/lib/brain/knowledge-witnesses";
+import { emitDomainEvent } from "@/lib/domain-events/outbox";
+import { sha256 } from "@/lib/evaluations/digest";
+import {
+  createGateResult,
+  markGateFailed,
+  markGatePassed,
+} from "@/lib/flows/graph/gate-store";
+import { claimTakeover, recordTakeoverReturn } from "@/lib/flows/graph/ledger";
+import {
+  previewTaskRunLessons,
+  readAuthorizedTaskEvidence,
+  submitTaskRunLessons,
+} from "@/lib/knowledge-learning/project-lessons";
 import { decideLibrarianCard } from "@/lib/librarian/card-decisions";
 import {
+  editPersonalMemory,
   forgetPersonalMemory,
   listPersonalMemory,
+  memoryContentDigest,
+  rememberPersonalMemory,
 } from "@/lib/librarian/memory";
 import {
+  inspectPersonalScratchLesson,
+  listPrivateScratchLessonCards,
   previewPersonalScratchLessons,
   runPrivateScratchLessonSweep,
   submitPersonalScratchLessons,
 } from "@/lib/personal-memory/scratch-lessons";
 import {
   seedProject,
+  seedRun,
   seedScratchRun,
 } from "@/test-support/execution-host-seed";
 import {
@@ -31,6 +62,10 @@ import { startMainAndBrainPostgresTestDb } from "@/test-support/pg-container";
 let instance: StartedPostgresTestDb;
 let provider: Server;
 let providerCalls = 0;
+const providerHolds = new Map<
+  string,
+  { started: () => void; release: Promise<void> }
+>();
 
 vi.mock("@/lib/db/client", () => ({ getDb: () => instance.db }));
 
@@ -52,10 +87,27 @@ beforeAll(async () => {
       .parse(
         JSON.parse(request.messages.at(-1)!.content.split("\n\n").at(-1)!),
       );
+    const hold = providerHolds.get(packet[0]!.identity);
+
+    if (hold) {
+      providerHolds.delete(packet[0]!.identity);
+      hold.started();
+      await hold.release;
+    }
+    if (packet[0]!.excerpt.includes("Fixture provider rejects this request")) {
+      res.writeHead(400, { "content-type": "application/json" });
+      res.end(JSON.stringify({ error: { message: "Fixture rejected input" } }));
+
+      return;
+    }
     const decision = {
       title: "Concise check results",
       markdown: packet[0]!.excerpt,
-      evidence: [packet[0]!.identity],
+      evidence: [
+        packet[0]!.excerpt.includes("Unverifiable fixture decision")
+          ? "unavailable-source"
+          : packet[0]!.identity,
+      ],
     };
 
     res.writeHead(200, { "content-type": "application/json" });
@@ -80,11 +132,15 @@ beforeAll(async () => {
 }, 180_000);
 
 afterAll(async () => {
-  if (provider)
-    await new Promise<void>((resolve, reject) =>
-      provider.close((error) => (error ? reject(error) : resolve())),
-    );
-  await instance?.stop();
+  vi.unstubAllEnvs();
+  try {
+    if (provider)
+      await new Promise<void>((resolve, reject) =>
+        provider.close((error) => (error ? reject(error) : resolve())),
+      );
+  } finally {
+    await instance?.stop();
+  }
 });
 
 async function addPrivatePreference(
@@ -110,7 +166,367 @@ async function addPrivatePreference(
   return { runId, userId, messageId };
 }
 
-it("KW-11 preserves the owner-only Scratch source, converges manual and automatic candidates, and suppresses replay after Forget", async () => {
+async function seedTaskLessonRun(userId: string) {
+  const projectId = await seedProject(instance.db);
+  const taskId = randomUUID();
+  const runId = await seedRun(instance.db, {
+    projectId,
+    runKind: "flow",
+    createdByUserId: userId,
+    status: "Failed",
+  });
+
+  await addProjectMember(instance.db, { projectId, userId, role: "owner" });
+  await instance.pool.query(
+    "UPDATE projects SET brain_enabled=true WHERE id=$1",
+    [projectId],
+  );
+  await instance.pool.query(
+    "INSERT INTO tasks(id,project_id,number,title,prompt) VALUES($1,$2,1,'Qualify task evidence','Check the review decision')",
+    [taskId, projectId],
+  );
+  await instance.pool.query("UPDATE runs SET task_id=$2 WHERE id=$1", [
+    runId,
+    taskId,
+  ]);
+
+  return { projectId, taskId, runId, userId };
+}
+
+it("fences exact task lesson witnesses and review after an inherited vault source grant is revoked", async () => {
+  const author = await seedActiveUser(instance.db);
+  const reviewer = await seedActiveUser(instance.db);
+  const actor = await seedTaskLessonRun(author);
+  const vaultProjectId = await seedProject(instance.db);
+  const agentId = `fixture:${randomUUID()}`;
+  const vaultId = randomUUID();
+  const passage = "Base incident handoff on the verified retry decision.";
+
+  for (const userId of [author, reviewer])
+    await addProjectMember(instance.db, {
+      projectId: vaultProjectId,
+      userId,
+      role: "owner",
+    });
+  await addProjectMember(instance.db, {
+    projectId: actor.projectId,
+    userId: reviewer,
+    role: "owner",
+  });
+
+  await instance.pool.query(
+    `INSERT INTO agents (id,package_name,version_label,origin,name,description,workspace,mode,triggers,risk_tier,source_path)
+    VALUES($1,'fixture','v1','git',$1,'Lesson vault fixture','none','session','["manual"]','read_only','/tmp/lesson-agent.md')`,
+    [agentId],
+  );
+  await instance.pool.query(
+    `INSERT INTO agent_project_links (id,agent_id,project_id,enabled,memory_enabled,can_read_brain)
+    VALUES($1,$2,$3,true,true,true)`,
+    [randomUUID(), agentId, vaultProjectId],
+  );
+  await instance.pool.query(
+    "INSERT INTO agent_memory_vaults (id,agent_id,project_id) VALUES($1,$2,$3)",
+    [vaultId, agentId, vaultProjectId],
+  );
+  await instance.pool.query(
+    "INSERT INTO agent_memory_cutover (singleton,generation) VALUES(true,1) ON CONFLICT DO NOTHING",
+  );
+
+  const note = await applyVaultMutation(
+    instance.db,
+    parseAgentMemoryMutation({
+      command: "create",
+      path: "/memories/incident.md",
+      file_text: passage,
+      ifRevisionId: null,
+      ifHash: null,
+      requestKey: randomUUID(),
+    }),
+    async () => ({
+      vaultId,
+      principalKey: `user:${author}`,
+      actor: { kind: "human", userId: author },
+      sourceProjectIds: [vaultProjectId],
+      sourceRestrictions: [],
+      writeAdmission: "apply",
+      canRead: async () => true,
+      capture: async () => {},
+    }),
+    agentMemoryVaultLimits({}),
+  );
+
+  if (note.status !== "applied" || !note.affected[0]?.hash)
+    throw new Error("Expected an applied vault revision");
+
+  const { noteId, revisionId, hash } = note.affected[0];
+
+  await instance.pool.query(
+    `INSERT INTO agent_memory_injections (
+    id,vault_id,run_id,session_key,protocol_version,protocol_sha256,tree,descriptor_digest,rendered_chars,
+    application_state,application_receipt_id,index_note_id,index_revision_id)
+    VALUES($1,$2,$3,'lesson-session','1',$4,$5,$4,64,'applied',$6,$7,$8)`,
+    [
+      randomUUID(),
+      vaultId,
+      actor.runId,
+      sha256("lesson fixture"),
+      {
+        references: [
+          {
+            kind: "agent_vault_revision_v1",
+            vaultId,
+            noteId,
+            revisionId,
+            contentSha256: hash,
+          },
+        ],
+      },
+      randomUUID(),
+      noteId,
+      revisionId,
+    ],
+  );
+  await instance.pool.query(
+    `INSERT INTO run_messages(id,run_id,sequence,role,sender_user_id,content,delivery)
+    VALUES($1,$2,1,'user',$3,$4,'prompted')`,
+    [randomUUID(), actor.runId, author, passage],
+  );
+
+  const preview = await previewTaskRunLessons(instance.db, actor);
+  const candidateId = z.string().parse(preview.candidates[0]?.candidateId);
+  const receipt = await submitTaskRunLessons(instance.db, actor, {
+    previewToken: z.string().parse(preview.previewToken),
+    idempotencyKey: randomUUID(),
+    selected: [{ candidateId }],
+  });
+  const proposalId = z.string().parse(receipt.items[0]?.reviewId);
+  const principal = { kind: "user", userId: reviewer } as const;
+  const witness = await instance.pool.query<{ id: string }>(
+    `SELECT draft->'evidence'->0->'reference'->>'id' AS id
+    FROM brain_proposals WHERE id=$1`,
+    [proposalId],
+  );
+  const witnessId = z.string().parse(witness.rows[0]?.id);
+
+  await expect(
+    inspectKnowledgeProposal(instance.db, principal, proposalId),
+  ).resolves.toBeDefined();
+  await expect(
+    getKnowledgeWitnessContent(instance.db, principal, witnessId),
+  ).resolves.toContain(passage);
+  await instance.pool.query(
+    "DELETE FROM project_members WHERE project_id=$1 AND user_id=$2",
+    [vaultProjectId, reviewer],
+  );
+
+  await expect(
+    getKnowledgeWitnessContent(instance.db, principal, witnessId),
+  ).rejects.toMatchObject({
+    details: { reason: "knowledge_reference_unavailable" },
+  });
+  await expect(
+    inspectKnowledgeProposal(instance.db, principal, proposalId),
+  ).rejects.toMatchObject({
+    details: { reason: "knowledge_reference_unavailable" },
+  });
+  await expect(
+    reviewKnowledgeProposal(instance.db, {
+      proposalId,
+      principal,
+      expectedRevision: 1,
+      decision: "accept",
+      reason: "Review guarded source",
+      idempotencyKey: randomUUID(),
+    }),
+  ).rejects.toMatchObject({
+    details: { reason: "knowledge_reference_unavailable" },
+  });
+});
+
+it("selects late native rework and a corrected passing gate as one episode and opens evidence beyond the packet", async () => {
+  const userId = await seedActiveUser(instance.db);
+  const actor = await seedTaskLessonRun(userId);
+  const { runId, projectId, taskId } = actor;
+  const firstMessage = randomUUID();
+  const failedAttempt = randomUUID();
+  const correctedAttempt = randomUUID();
+  const nodeId = "implement";
+  const baseRef = "a".repeat(40);
+  const headRef = "b".repeat(40);
+
+  await instance.pool.query(
+    `INSERT INTO run_messages(id,run_id,sequence,role,sender_user_id,content,delivery,created_at)
+    SELECT CASE WHEN n=1 THEN $1 ELSE gen_random_uuid()::text END,$2,n,'user',$3,'Routine conversation ' || n,'prompted',
+      '2026-01-01T12:00:00Z'::timestamptz + n * interval '1 second' FROM generate_series(1,15) AS n`,
+    [firstMessage, runId, userId],
+  );
+  await instance.pool.query(
+    `INSERT INTO node_attempts(id,run_id,node_id,node_type,attempt,status,completion_git_anchor)
+    VALUES($1,$2,$3,'cli',1,'Failed',jsonb_build_object('head',$4::text,'base',$4::text,'state','verified'))`,
+    [failedAttempt, runId, nodeId, baseRef],
+  );
+  const failed = await createGateResult({
+    db: instance.db,
+    runId,
+    nodeAttemptId: failedAttempt,
+    gateId: "parity",
+    kind: "command_check",
+    mode: "blocking",
+  });
+
+  await markGateFailed(failed.id, undefined, instance.db);
+  const ownerActor = await ensureUserActor({
+    db: instance.db,
+    projectId,
+    userId,
+  });
+  const { takeover, assignment } = await instance.db.transaction(async (db) => {
+    const takeover = await claimTakeover({
+      runId,
+      nodeId,
+      userId,
+      nodeType: "cli",
+      decision: "failed_rework_claim",
+      claimHeadSha: baseRef,
+      db,
+    });
+    const assignment = await createAssignment({
+      db,
+      projectId,
+      runId,
+      taskId,
+      nodeId,
+      nodeAttemptId: takeover.id,
+      actionKind: "manual_takeover",
+      title: "Rework claim",
+      createdByActorId: ownerActor.id,
+    });
+
+    await claimAssignment({
+      db,
+      assignmentId: assignment.id,
+      actorId: ownerActor.id,
+    });
+    await emitDomainEvent({
+      db,
+      kind: "run.rework_claimed",
+      projectId,
+      taskId,
+      runId,
+      actor: { type: "user", id: userId },
+      payload: {
+        runId,
+        ownerUserId: userId,
+        originStatus: "Failed",
+        anchorNodeId: nodeId,
+        anchorNodeType: "cli",
+        reentryNodeId: nodeId,
+      },
+    });
+
+    return { takeover, assignment };
+  });
+
+  await instance.db.transaction(async (db) => {
+    await recordTakeoverReturn({
+      db,
+      runId,
+      nodeId,
+      baseRef,
+      returnedCommits: headRef,
+      returnedDiff: "fixture diff",
+      status: "Succeeded",
+    });
+    await completeAssignment({
+      db,
+      assignmentId: assignment.id,
+      actorId: ownerActor.id,
+      eventKind: "returned",
+      payload: {
+        nodeId,
+        nodeAttemptId: takeover.id,
+        originStatus: "Failed",
+        returnMode: "restart_node",
+        source: "local",
+        reentryNode: nodeId,
+        baseRef,
+        headRef,
+        returnedCommitCount: 1,
+        fastForwarded: false,
+      },
+    });
+    await emitDomainEvent({
+      db,
+      kind: "run.rework_returned",
+      projectId,
+      taskId,
+      runId,
+      actor: { type: "user", id: userId },
+      payload: {
+        runId,
+        ownerUserId: userId,
+        originStatus: "Failed",
+        returnMode: "restart_node",
+        source: "local",
+        reentryNodeId: nodeId,
+        returnedCommitCount: 1,
+        fastForwarded: false,
+      },
+    });
+  });
+  await instance.pool.query(
+    `INSERT INTO node_attempts(id,run_id,node_id,node_type,attempt,status,completion_git_anchor)
+    VALUES($1,$2,$3,'cli',3,'Succeeded',jsonb_build_object('head',$4::text,'base',$5::text,'state','verified'))`,
+    [correctedAttempt, runId, nodeId, headRef, baseRef],
+  );
+  const passed = await createGateResult({
+    db: instance.db,
+    runId,
+    nodeAttemptId: correctedAttempt,
+    gateId: "parity",
+    kind: "command_check",
+    mode: "blocking",
+  });
+
+  await markGatePassed(passed.id, undefined, instance.db);
+  const preview = await previewTaskRunLessons(instance.db, actor);
+  const episodes = preview.candidates.filter(({ evidence }) =>
+    evidence.some(
+      ({ anchor, excerpt }) =>
+        anchor === `check:${failed.id}` ||
+        excerpt.includes('"kind": "run.rework_'),
+    ),
+  );
+  const fallback = await readAuthorizedTaskEvidence(instance.db, {
+    runId,
+    userId,
+    evidenceId: `message:${firstMessage}`,
+  });
+
+  expect(episodes).toHaveLength(1);
+  expect(episodes[0]?.evidence).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        anchor: `check:${failed.id}`,
+        excerpt: expect.stringContaining('"outcome": "verified"'),
+      }),
+      expect.objectContaining({ anchor: `attempt:${correctedAttempt}` }),
+      expect.objectContaining({ anchor: `check:${passed.id}` }),
+      expect.objectContaining({
+        excerpt: expect.stringContaining('"kind": "run.rework_claimed"'),
+      }),
+      expect.objectContaining({
+        excerpt: expect.stringContaining('"kind": "run.rework_returned"'),
+      }),
+      expect.objectContaining({
+        excerpt: expect.stringContaining(`"headRef": "${headRef}"`),
+      }),
+    ]),
+  );
+  expect(fallback?.identity).toBe(`message:${firstMessage}`);
+});
+
+it("IT-KW-11 preserves the owner-only Scratch source, converges manual and automatic candidates, and suppresses replay after Forget", async () => {
   const userId = await seedActiveUser(instance.db);
   const otherId = await seedActiveUser(instance.db);
   const projectId = await seedProject(instance.db);
@@ -151,7 +567,10 @@ it("KW-11 preserves the owner-only Scratch source, converges manual and automati
       { ...manual, userId: otherId },
       { selection: "completed_run" },
     ),
-  ).rejects.toMatchObject({ code: "UNAUTHORIZED" });
+  ).rejects.toMatchObject({
+    code: "PRECONDITION",
+    details: { reason: "run_unavailable" },
+  });
 
   const input = {
     previewToken: z.string().parse(preview.previewToken),
@@ -196,6 +615,15 @@ it("KW-11 preserves the owner-only Scratch source, converges manual and automati
   const published = await decideLibrarianCard(decision, instance.db);
 
   expect(await decideLibrarianCard(decision, instance.db)).toEqual(published);
+  await expect(
+    decideLibrarianCard(
+      {
+        ...decision,
+        edits: { candidateVersion: 1, content: "A different review decision" },
+      },
+      instance.db,
+    ),
+  ).rejects.toMatchObject({ code: "CONFLICT" });
   const itemId = z.string().parse(published.body.memoryItemId);
 
   expect(
@@ -211,6 +639,14 @@ it("KW-11 preserves the owner-only Scratch source, converges manual and automati
 
   expect(forgotten.outcome).toBe("insufficient_evidence");
   expect((await listPersonalMemory(userId, instance.db)).items).toEqual([]);
+  expect(
+    (
+      await instance.pool.query(
+        "SELECT candidate FROM librarian_scratch_lesson_receipts WHERE published_item_id=$1",
+        [itemId],
+      )
+    ).rows,
+  ).toEqual([{ candidate: null }]);
 
   await instance.pool.query(
     "UPDATE librarian_conversations SET personal_lesson_generation=$1,personal_lesson_enabled_at=now() WHERE user_id=$2",
@@ -224,12 +660,32 @@ it("KW-11 preserves the owner-only Scratch source, converges manual and automati
   const previously = providerCalls;
 
   expect(await runPrivateScratchLessonSweep(instance.db)).toBe(1);
+  expect(
+    (
+      await instance.pool.query(
+        "SELECT personal_memory_protected_at FROM scratch_runs WHERE run_id=$1",
+        [automatic.runId],
+      )
+    ).rows,
+  ).toEqual([{ personal_memory_protected_at: null }]);
   const original = (
     await instance.pool.query(
       "SELECT id FROM librarian_cards WHERE source_scratch_run_id=$1",
       [automatic.runId],
     )
   ).rows[0].id;
+
+  expect(
+    await inspectPersonalScratchLesson(instance.db, automatic, original),
+  ).toMatchObject({ id: original });
+  expect(
+    (
+      await instance.pool.query(
+        "SELECT personal_memory_protected_at FROM scratch_runs WHERE run_id=$1",
+        [automatic.runId],
+      )
+    ).rows,
+  ).toEqual([{ personal_memory_protected_at: null }]);
   const repeated = await previewPersonalScratchLessons(instance.db, automatic, {
     messageId: automatic.messageId,
   });
@@ -244,8 +700,448 @@ it("KW-11 preserves the owner-only Scratch source, converges manual and automati
   expect(repeat.items).toMatchObject([{ reviewId: original, reused: true }]);
 });
 
-it("KW-05 extracts an answered choice from a historical failed task Run and reuses its proposal", async () => {
-  const { createDirectKnowledgeRecord } =
+it("binds personal lesson submission keys and releases cards whose target is forgotten", async () => {
+  const userId = await seedActiveUser(instance.db);
+  const projectId = await seedProject(instance.db);
+
+  await addProjectMember(instance.db, { projectId, userId, role: "member" });
+  const targetId = await rememberPersonalMemory(
+    userId,
+    {
+      kind: "preference",
+      scope: "general",
+      content: "An existing unrelated memory.",
+    },
+    instance.db,
+  );
+  const actor = await addPrivatePreference(
+    projectId,
+    userId,
+    "Use the replay-safe planning preference.",
+  );
+  const preview = await previewPersonalScratchLessons(instance.db, actor, {
+    messageId: actor.messageId,
+  });
+  const selection = { candidateId: preview.candidates[0]!.candidateId };
+  const input = {
+    previewToken: z.string().parse(preview.previewToken),
+    idempotencyKey: randomUUID(),
+    selected: [
+      {
+        ...selection,
+        target: { kind: "personal" as const, id: targetId, revision: 1 },
+      },
+    ],
+  };
+  const [submitted, replayed] = await Promise.all([
+    submitPersonalScratchLessons(instance.db, actor, input),
+    submitPersonalScratchLessons(instance.db, actor, input),
+  ]);
+  const reviewId = submitted.items[0]!.reviewId;
+
+  expect(replayed.items[0]?.reviewId).toBe(reviewId);
+  expect(
+    [submitted.items[0]?.reused, replayed.items[0]?.reused].sort(),
+  ).toEqual([false, true]);
+  await expect(
+    submitPersonalScratchLessons(instance.db, actor, {
+      ...input,
+      selected: [
+        { ...input.selected[0]!, editedTitle: "Different submitted title" },
+      ],
+    }),
+  ).rejects.toMatchObject({
+    code: "CONFLICT",
+    details: { reason: "idempotency_payload_mismatch" },
+  });
+  await expect(
+    submitPersonalScratchLessons(instance.db, actor, {
+      ...input,
+      idempotencyKey: randomUUID(),
+      selected: [selection],
+    }),
+  ).rejects.toMatchObject({
+    code: "CONFLICT",
+    details: { reason: "stale_lesson_preview" },
+  });
+  await forgetPersonalMemory(userId, targetId, instance.db);
+  const [expired] = (
+    await instance.pool.query(
+      "SELECT status FROM librarian_cards WHERE id=$1",
+      [submitted.items[0]!.reviewId],
+    )
+  ).rows;
+
+  expect(expired).toEqual({ status: "expired" });
+  const retargeted = await submitPersonalScratchLessons(instance.db, actor, {
+    ...input,
+    idempotencyKey: randomUUID(),
+    selected: [selection],
+  });
+
+  expect(retargeted.items[0]).toMatchObject({
+    reused: false,
+    status: "pending",
+  });
+  expect(retargeted.items[0]!.reviewId).not.toBe(submitted.items[0]!.reviewId);
+});
+
+it("leases private extraction while a provider request is in flight and retains a dismissed review on replay", async () => {
+  const userId = await seedActiveUser(instance.db);
+  const projectId = await seedProject(instance.db);
+
+  await addProjectMember(instance.db, { projectId, userId, role: "member" });
+  const actor = await addPrivatePreference(
+    projectId,
+    userId,
+    "Prefer one validation run for each corrected build.",
+  );
+  const selection = { messageId: actor.messageId };
+  const source = "message:" + actor.messageId;
+  const start = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const previous = providerCalls;
+
+  providerHolds.set(source, {
+    started: start.resolve,
+    release: release.promise,
+  });
+  const first = previewPersonalScratchLessons(instance.db, actor, selection);
+
+  try {
+    await Promise.race([
+      start.promise,
+      first.then(() => {
+        throw new Error(
+          "The first extraction finished before reaching the provider hold",
+        );
+      }),
+    ]);
+    await expect(
+      previewPersonalScratchLessons(instance.db, actor, selection),
+    ).rejects.toMatchObject({
+      code: "CONFLICT",
+      details: { reason: "stale_lesson_preview" },
+    });
+    expect(providerCalls).toBe(previous + 1);
+  } finally {
+    providerHolds.delete(source);
+    release.resolve();
+    await first;
+  }
+  const preview = await first;
+  const candidateId = z.string().parse(preview.candidates[0]?.candidateId);
+  const input = {
+    previewToken: z.string().parse(preview.previewToken),
+    idempotencyKey: randomUUID(),
+    selected: [{ candidateId }],
+  };
+  const submitted = await submitPersonalScratchLessons(
+    instance.db,
+    actor,
+    input,
+  );
+  const cardId = z.string().parse(submitted.items[0]?.reviewId);
+  const rejection = {
+    cardId,
+    user: { id: userId, role: "member" },
+    decision: "reject" as const,
+    edits: { candidateVersion: 1 },
+  };
+  const rejected = await decideLibrarianCard(rejection, instance.db);
+
+  expect(rejected.body).toMatchObject({ cardId, status: "rejected" });
+  expect(await decideLibrarianCard(rejection, instance.db)).toEqual(rejected);
+  await expect(
+    decideLibrarianCard({ ...rejection, decision: "accept" }, instance.db),
+  ).rejects.toMatchObject({
+    code: "CONFLICT",
+    details: { reason: "stale_lesson_preview" },
+  });
+  const repeated = await previewPersonalScratchLessons(
+    instance.db,
+    actor,
+    selection,
+  );
+  const replay = await submitPersonalScratchLessons(instance.db, actor, {
+    ...input,
+    previewToken: z.string().parse(repeated.previewToken),
+    idempotencyKey: randomUUID(),
+  });
+
+  expect(replay.items).toMatchObject([
+    { reviewId: cardId, reused: true, status: "rejected" },
+  ]);
+  expect(await listPrivateScratchLessonCards(instance.db, userId)).toEqual([]);
+  expect((await listPersonalMemory(userId, instance.db)).items).toEqual([]);
+  expect(providerCalls).toBe(previous + 1);
+});
+
+it("updates an existing personal lesson and preserves an intervening change on a stale review", async () => {
+  const userId = await seedActiveUser(instance.db);
+  const projectId = await seedProject(instance.db);
+
+  await addProjectMember(instance.db, { projectId, userId, role: "member" });
+  const itemId = await rememberPersonalMemory(
+    userId,
+    {
+      kind: "preference",
+      scope: "general",
+      content: "The initial reporting rule.",
+    },
+    instance.db,
+  );
+
+  async function propose(content: string, revision: number) {
+    const actor = await addPrivatePreference(projectId, userId, content);
+    const preview = await previewPersonalScratchLessons(instance.db, actor, {
+      messageId: actor.messageId,
+    });
+    const { items } = await submitPersonalScratchLessons(instance.db, actor, {
+      previewToken: z.string().parse(preview.previewToken),
+      idempotencyKey: randomUUID(),
+      selected: [
+        {
+          candidateId: z.string().parse(preview.candidates[0]?.candidateId),
+          target: { kind: "personal", id: itemId, revision },
+        },
+      ],
+    });
+
+    return {
+      cardId: z.string().parse(items[0]?.reviewId),
+      user: { id: userId, role: "member" },
+      decision: "accept" as const,
+      edits: { candidateVersion: 1 },
+    };
+  }
+
+  const first = await propose("Record the exact published check reference.", 1);
+  const accepted = await decideLibrarianCard(first, instance.db);
+
+  expect(accepted.body).toMatchObject({
+    memoryItemId: itemId,
+    revision: 2,
+    status: "accepted",
+  });
+  const staleReview = await propose(
+    "Replace the check reference with a summary.",
+    2,
+  );
+
+  await editPersonalMemory(
+    userId,
+    itemId,
+    {
+      expectedRevision: 2,
+      content: "Keep the exact check reference with its revision.",
+    },
+    instance.db,
+  );
+  await expect(
+    decideLibrarianCard(staleReview, instance.db),
+  ).rejects.toMatchObject({
+    code: "CONFLICT",
+    details: { reason: "stale_lesson_preview" },
+  });
+  const revisions = await instance.pool.query(
+    "SELECT revision,content FROM librarian_memory_item_revisions WHERE item_id=$1 ORDER BY revision",
+    [itemId],
+  );
+
+  expect(revisions.rows.slice(1)).toEqual([
+    { revision: 2, content: "Record the exact published check reference." },
+    {
+      revision: 3,
+      content: "Keep the exact check reference with its revision.",
+    },
+  ]);
+});
+
+it("conceals a revoked personal update target across existing and invalid revisions", async () => {
+  const userId = await seedActiveUser(instance.db);
+  const projectId = await seedProject(instance.db);
+  const targetProjectId = await seedProject(instance.db);
+
+  await addProjectMember(instance.db, { projectId, userId, role: "member" });
+  await addProjectMember(instance.db, {
+    projectId: targetProjectId,
+    userId,
+    role: "member",
+  });
+  const projectSlug = z
+    .string()
+    .parse(
+      (
+        await instance.pool.query("SELECT slug FROM projects WHERE id=$1", [
+          targetProjectId,
+        ])
+      ).rows[0]?.slug,
+    );
+  const itemId = await rememberPersonalMemory(
+    userId,
+    {
+      kind: "preference",
+      scope: "project",
+      projectSlug,
+      content: "My project-specific reporting rule.",
+    },
+    instance.db,
+  );
+  const actor = await addPrivatePreference(
+    projectId,
+    userId,
+    "Use concise status links in project reports.",
+  );
+  const preview = await previewPersonalScratchLessons(instance.db, actor, {
+    messageId: actor.messageId,
+  });
+
+  await instance.pool.query(
+    "DELETE FROM project_members WHERE user_id=$1 AND project_id=$2",
+    [userId, targetProjectId],
+  );
+  for (const revision of [1, 2]) {
+    await expect(
+      submitPersonalScratchLessons(instance.db, actor, {
+        previewToken: z.string().parse(preview.previewToken),
+        idempotencyKey: randomUUID(),
+        selected: [
+          {
+            candidateId: preview.candidates[0]!.candidateId,
+            target: { kind: "personal", id: itemId, revision },
+          },
+        ],
+      }),
+    ).rejects.toMatchObject({
+      code: "PRECONDITION",
+      details: { reason: "not_found" },
+    });
+  }
+});
+
+it("keeps private Scratch lesson failures out of the sweep backlog and exposes a retryable 503", async () => {
+  const projectId = await seedProject(instance.db);
+  const userId = await seedActiveUser(instance.db);
+
+  await addProjectMember(instance.db, { projectId, userId, role: "member" });
+  await instance.pool.query(
+    "INSERT INTO librarian_conversations(id,user_id,personal_lesson_generation,personal_lesson_enabled_at) VALUES($1,$2,$3,now())",
+    [randomUUID(), userId, randomUUID()],
+  );
+  const first = await addPrivatePreference(
+    projectId,
+    userId,
+    "Fixture provider rejects this request for the first Run.",
+  );
+  const second = await addPrivatePreference(
+    projectId,
+    userId,
+    "Fixture provider rejects this request for the second Run.",
+  );
+  const third = await addPrivatePreference(
+    projectId,
+    userId,
+    "A healthy owner lesson behind the two failing Runs.",
+  );
+  const previous = providerCalls;
+
+  await instance.pool.query(
+    "UPDATE platform_runtime_settings SET distill_model=NULL WHERE id='singleton'",
+  );
+  try {
+    expect(await runPrivateScratchLessonSweep(instance.db)).toBe(0);
+    expect(providerCalls).toBe(previous);
+    await expect(
+      previewPersonalScratchLessons(instance.db, first, {
+        messageId: first.messageId,
+      }),
+    ).rejects.toMatchObject({ code: "EXECUTOR_UNAVAILABLE" });
+    expect(
+      (
+        await instance.pool.query(
+          "SELECT personal_lesson_retry_at,personal_memory_protected_at FROM scratch_runs WHERE run_id=$1",
+          [first.runId],
+        )
+      ).rows,
+    ).toEqual([
+      { personal_lesson_retry_at: null, personal_memory_protected_at: null },
+    ]);
+  } finally {
+    await instance.pool.query(
+      "UPDATE platform_runtime_settings SET distill_model='lesson-fixture' WHERE id='singleton'",
+    );
+  }
+  expect(await runPrivateScratchLessonSweep(instance.db)).toBe(0);
+  expect(await runPrivateScratchLessonSweep(instance.db)).toBe(1);
+  expect(
+    (
+      await instance.pool.query(
+        `SELECT s.run_id,c.status FROM scratch_runs s
+     LEFT JOIN librarian_cards c ON c.source_scratch_run_id=s.run_id
+     WHERE s.run_id=ANY($1::text[]) AND s.personal_memory_protected_at IS NULL
+       AND (s.personal_lesson_retry_at>now() OR s.personal_lesson_processed_at IS NOT NULL)`,
+        [[first.runId, second.runId, third.runId]],
+      )
+    ).rows,
+  ).toEqual(
+    expect.arrayContaining([
+      { run_id: first.runId, status: null },
+      { run_id: second.runId, status: null },
+      { run_id: third.runId, status: "pending" },
+    ]),
+  );
+  await instance.pool.query(
+    "UPDATE scratch_runs SET personal_lesson_processed_at=now() WHERE run_id=ANY($1::text[])",
+    [[first.runId, second.runId]],
+  );
+});
+
+it("settles a tombstoned private lesson without stopping the next owner’s suggestion", async () => {
+  const projectId = await seedProject(instance.db);
+  const previousOwner = await seedActiveUser(instance.db);
+  const nextOwner = await seedActiveUser(instance.db);
+  const forgotten = "This preference was already forgotten before generation.";
+  const runs = [];
+
+  for (const [userId, message] of [
+    [previousOwner, forgotten],
+    [nextOwner, "Retain this unrelated preference from the next owner."],
+  ] as const) {
+    await addProjectMember(instance.db, { projectId, userId, role: "member" });
+    await instance.pool.query(
+      "INSERT INTO librarian_conversations(id,user_id,personal_lesson_generation,personal_lesson_enabled_at) VALUES($1,$2,$3,now())",
+      [randomUUID(), userId, randomUUID()],
+    );
+    runs.push(await addPrivatePreference(projectId, userId, message));
+  }
+  await instance.pool.query(
+    "INSERT INTO librarian_memory_tombstones(user_id,content_digest) VALUES($1,$2)",
+    [previousOwner, memoryContentDigest(forgotten)],
+  );
+
+  expect(await runPrivateScratchLessonSweep(instance.db)).toBe(2);
+  expect(
+    (
+      await instance.pool.query(
+        "SELECT source_scratch_run_id FROM librarian_cards WHERE source_scratch_run_id=ANY($1::text[])",
+        [runs.map(({ runId }) => runId)],
+      )
+    ).rows,
+  ).toEqual([{ source_scratch_run_id: runs[1]!.runId }]);
+  expect(
+    (
+      await instance.pool.query(
+        "SELECT candidate,suppressed_at IS NOT NULL AS suppressed FROM librarian_scratch_lesson_receipts WHERE source_run_id=$1",
+        [runs[0]!.runId],
+      )
+    ).rows,
+  ).toEqual([{ candidate: null, suppressed: true }]);
+  expect(await runPrivateScratchLessonSweep(instance.db)).toBe(0);
+});
+
+it("IT-KW-05 extracts an answered choice from a historical failed task Run and reuses its proposal", async () => {
+  const { createDirectKnowledgeRecord, updateDirectKnowledgeRecord } =
     await import("@/lib/brain/knowledge-direct");
   const {
     previewTaskRunLessons,
@@ -341,11 +1237,39 @@ it("KW-05 extracts an answered choice from a historical failed task Run and reus
     idempotencyKey: randomUUID(),
     selected: [{ candidateId: choice.candidateId }],
   };
-  const submitted = await submitTaskRunLessons(instance.db, actor, input);
+
+  await updateDirectKnowledgeRecord(instance.db, principal, record.id, {
+    expectedRevision: 1,
+    content: "Branch failures also need the provider's exact classification.",
+    reason: "Keep the other reporter's edit in the review.",
+    idempotencyKey: randomUUID(),
+  });
+  await expect(
+    submitTaskRunLessons(instance.db, actor, input),
+  ).rejects.toMatchObject({ code: "CONFLICT" });
+  const refreshed = await previewTaskRunLessons(instance.db, actor);
+
+  expect(refreshed.candidates[0]).toMatchObject({
+    candidateId: choice.candidateId,
+    candidateVersion: choice.candidateVersion + 1,
+    target: { id: record.id, revision: 2 },
+  });
+  await expect(
+    submitTaskRunLessons(instance.db, actor, input),
+  ).rejects.toMatchObject({ code: "CONFLICT" });
+  const updatedInput = {
+    ...input,
+    previewToken: z.string().parse(refreshed.previewToken),
+  };
+  const submitted = await submitTaskRunLessons(
+    instance.db,
+    actor,
+    updatedInput,
+  );
 
   expect(submitted.items).toMatchObject([{ reused: false, status: "pending" }]);
   const repeated = await submitTaskRunLessons(instance.db, actor, {
-    ...input,
+    ...updatedInput,
     idempotencyKey: randomUUID(),
   });
 
@@ -379,6 +1303,12 @@ it("KW-05 extracts an answered choice from a historical failed task Run and reus
       SELECT $1,$2,step_id,kind,prompt,schema,response,answer_attribution,now(),additional_note FROM hitl_requests WHERE id=$3`,
     [randomUUID(), newRun, decisionId],
   );
+  const unsupportedMessageId = randomUUID();
+
+  await instance.pool.query(
+    "INSERT INTO run_messages(id,run_id,sequence,role,sender_user_id,content,delivery) VALUES($1,$2,1,'user',$3,'Unverifiable fixture decision','prompted')",
+    [unsupportedMessageId, newRun, userId],
+  );
   await emitDomainEvent({
     db: instance.db,
     kind: "run.failed",
@@ -390,8 +1320,34 @@ it("KW-05 extracts an answered choice from a historical failed task Run and reus
     cause: { code: null, reason: "fixture_failed", source: "operator" },
     payload: { runId: newRun, taskId, runKind: "agent", flowId: null },
   });
+  await instance.pool.query(
+    "UPDATE projects SET brain_enabled=false WHERE id=$1",
+    [projectId],
+  );
   await suggestLessonsFromFinishedTaskRun(instance.db, newRun);
-  expect(providerCalls).toBe(previous + 1);
+  expect(providerCalls).toBe(previous);
+  await instance.pool.query(
+    "UPDATE projects SET brain_enabled=true WHERE id=$1",
+    [projectId],
+  );
+  await suggestLessonsFromFinishedTaskRun(instance.db, newRun);
+  expect(providerCalls).toBe(previous + 3);
+  expect(
+    (
+      await instance.pool.query(
+        `SELECT state,proposal_id,lease_token,lease_until FROM brain_lesson_extractions
+         WHERE run_id=$1 AND candidate->'evidence'->0->>'identity'=$2`,
+        [newRun, "message:" + unsupportedMessageId],
+      )
+    ).rows,
+  ).toEqual([
+    {
+      state: "insufficient",
+      proposal_id: null,
+      lease_token: null,
+      lease_until: null,
+    },
+  ]);
   const current = await previewTaskRunLessons(instance.db, {
     runId: newRun,
     userId,
@@ -407,7 +1363,7 @@ it("KW-05 extracts an answered choice from a historical failed task Run and reus
   );
 
   expect(saved.items).toMatchObject([{ reused: true, status: "pending" }]);
-  expect(providerCalls).toBe(previous + 1);
+  expect(providerCalls).toBe(previous + 3);
 });
 
 it("KW-05 keeps manual returns and automatic rechecks retraceable from a lesson preview", async () => {
@@ -466,15 +1422,24 @@ it("KW-05 keeps manual returns and automatic rechecks retraceable from a lesson 
      ($3,$1,$5,'parity','command_check','passed','2026-01-01T12:06:00Z',jsonb_build_object('commitSha',$6::text))`,
     [runId, failedCheck, passedCheck, gateBefore, gateAfter, newHead],
   );
+  await instance.pool.query(
+    `INSERT INTO review_comments(id,run_id,hitl_request_id,node_id,gate_attempt,author_user_id,author_label,file_path,side,line,line_content,body,created_at)
+     SELECT gen_random_uuid()::text,$1,$2,'review',1,$3,'Reviewer','src/checks.ts','new',18,'return failure;','More discussion of the label',
+       '2026-01-01T12:01:00Z'::timestamptz + seq * interval '1 millisecond'
+     FROM generate_series(1,64) seq`,
+    [runId, manualId, userId],
+  );
   const preview = await previewTaskRunLessons(instance.db, { runId, userId });
 
   expect(preview.candidates).toHaveLength(2);
   const [manual, automatic] = preview.candidates;
 
-  expect(manual!.evidence.map(({ anchor }) => anchor)).toEqual([
-    `attempt:${manualId}`,
-    `attempt:${manualAfter}`,
-  ]);
+  expect(
+    manual!.evidence
+      .filter(({ kind }) => kind === "attempt")
+      .map(({ anchor }) => anchor),
+  ).toEqual([`attempt:${manualId}`, `attempt:${manualAfter}`]);
+  expect(manual!.evidence).toHaveLength(12);
   expect(manual!.evidence[0]!.excerpt).toContain('"outcome": "unresolved"');
   expect(manual!.evidence[0]!.excerpt).toContain(
     `"affectedAttempt": "${manualBefore}"`,
@@ -580,4 +1545,115 @@ it("KW-06 admits only project-emitted Scratch evidence and rechecks visibility b
   ).rejects.toMatchObject({
     details: { reason: "knowledge_reference_unavailable" },
   });
+});
+
+it("retains the resolved authority of Scratch ambient evidence in each lesson audience", async () => {
+  const userId = await seedActiveUser(instance.db);
+  const projectId = await seedProject(instance.db);
+  const sourceProjectId = await seedProject(instance.db);
+  const sourceId = randomUUID();
+  const chunkId = randomUUID();
+
+  await addProjectMember(instance.db, { projectId, userId, role: "owner" });
+  await addProjectMember(instance.db, {
+    projectId: sourceProjectId,
+    userId,
+    role: "member",
+  });
+  await instance.pool.query(
+    "UPDATE projects SET brain_enabled=true WHERE id=ANY($1::text[])",
+    [[projectId, sourceProjectId]],
+  );
+  await instance.pool.query(
+    "INSERT INTO brain_sources(id,project_id,kind,path,chunker_id,chunker_version) VALUES($1,$2,'markdown','release-policy.md','md','1')",
+    [sourceId, sourceProjectId],
+  );
+  const content = "Check the retained release result before reporting success.";
+
+  await instance.pool.query(
+    `INSERT INTO brain_chunks(id,source_id,project_id,stable_id,kind,title,path,content,source_range,content_hash)
+     VALUES($1,$2,$3,$1,'heading','Release policy','release-policy.md',$4,'{"startLine":1,"endLine":2}',$5)`,
+    [chunkId, sourceId, sourceProjectId, content, sha256(content)],
+  );
+
+  async function addDerivedMessage(visibility: "private" | "project") {
+    const { runId } = await seedScratchRun(instance.db, {
+      projectId,
+      createdByUserId: userId,
+      visibility,
+    });
+    const messageId = randomUUID();
+
+    await instance.pool.query(
+      `UPDATE runs SET knowledge_access='{"schemaVersion":2,"state":"complete","generation":1,"restrictions":[]}' WHERE id=$1`,
+      [runId],
+    );
+    await instance.pool.query(
+      "UPDATE scratch_runs SET ambient_sources=$2::jsonb WHERE run_id=$1",
+      [
+        runId,
+        JSON.stringify([
+          { tier: "indexed", projectId: sourceProjectId, chunkId },
+        ]),
+      ],
+    );
+    await instance.pool.query(
+      "INSERT INTO run_messages(id,run_id,sequence,role,content) VALUES($1,$2,1,'assistant',$3)",
+      [messageId, runId, content],
+    );
+
+    return { runId, userId, messageId };
+  }
+
+  const privateSource = await addDerivedMessage("private");
+
+  await expect(
+    previewPersonalScratchLessons(instance.db, privateSource, {
+      messageId: privateSource.messageId,
+    }),
+  ).resolves.toMatchObject({
+    outcome: "insufficient_evidence",
+    candidates: [],
+  });
+
+  const sharedSource = await addDerivedMessage("project");
+  const preview = await previewTaskRunLessons(instance.db, {
+    ...sharedSource,
+    scratch: { messageId: sharedSource.messageId },
+  });
+  const receipt = await submitTaskRunLessons(
+    instance.db,
+    sharedSource,
+    {
+      previewToken: z.string().parse(preview.previewToken),
+      idempotencyKey: randomUUID(),
+      selected: [
+        { candidateId: z.string().parse(preview.candidates[0]?.candidateId) },
+      ],
+    },
+    "scratch",
+  );
+  const proposalId = z.string().parse(receipt.items[0]?.reviewId);
+  const principal = { kind: "user" as const, userId };
+  const witness = await instance.pool.query<{ id: string }>(
+    "SELECT draft->'evidence'->0->'reference'->>'id' AS id FROM brain_proposals WHERE id=$1",
+    [proposalId],
+  );
+  const witnessId = z.string().parse(witness.rows[0]?.id);
+
+  await expect(
+    getKnowledgeWitnessContent(instance.db, principal, witnessId),
+  ).resolves.toContain(content);
+  await instance.pool.query(
+    "DELETE FROM project_members WHERE user_id=$1 AND project_id=$2",
+    [userId, sourceProjectId],
+  );
+  for (const read of [
+    () => getKnowledgeWitnessContent(instance.db, principal, witnessId),
+    () => inspectKnowledgeProposal(instance.db, principal, proposalId),
+  ]) {
+    await expect(read()).rejects.toMatchObject({
+      details: { reason: "knowledge_reference_unavailable" },
+    });
+  }
 });

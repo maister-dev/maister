@@ -5,6 +5,7 @@ import type { KnowledgePageQuery } from "@/lib/brain/knowledge-page-query";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { getTranslations } from "next-intl/server";
+import { z } from "zod";
 
 import {
   KnowledgeHeader,
@@ -15,16 +16,21 @@ import {
   WorkspaceConnections,
   WorkspaceNoteBody,
 } from "@/components/brain/workspace-note-body";
+import { CursorPager } from "@/components/navigation/cursor-pager";
 import { PersonalMemoryPageEditor } from "@/components/librarian/personal-memory-page-editor";
 import { requireActiveSession } from "@/lib/authz";
+import { parseBrowserPageCursor } from "@/lib/browser-page-cursor";
 import { knowledgePageParams } from "@/lib/brain/knowledge-page-query";
+import { requireKnowledgeQueryKeys } from "@/lib/brain/knowledge-url";
 import { knowledgeReferenceView } from "@/lib/brain/knowledge-ui";
 import { getDb } from "@/lib/db/client";
 import { isMaisterError } from "@/lib/errors";
+import { readBrowserCursorPage } from "@/lib/keyset-cursor";
 import { personalRevisionFromUrl } from "@/lib/personal-memory/page-http";
 import {
   listPersonalMemoryRevisions,
   openPersonalMemoryPage,
+  readPersonalMemoryInlineTargets,
   traversePersonalMemoryConnections,
 } from "@/lib/personal-memory/page-reader";
 
@@ -34,6 +40,35 @@ export async function generateMetadata(): Promise<Metadata> {
   const t = await getTranslations("knowledge.workspace");
 
   return { title: t("myMemory") };
+}
+
+const itemIdSchema = z.uuid();
+
+function pageSelection(raw: KnowledgePageQuery) {
+  try {
+    const query = knowledgePageParams(raw, ["inCursor", "outCursor"]);
+
+    requireKnowledgeQueryKeys(
+      query,
+      ["revision", "before", "inCursor", "outCursor"],
+      ["inCursor", "outCursor"],
+    );
+
+    return {
+      query,
+      revision: personalRevisionFromUrl(
+        new URLSearchParams([...query].filter(([key]) => key === "revision")),
+      ),
+      before: personalRevisionFromUrl(
+        new URLSearchParams(
+          query.has("before") ? { revision: query.get("before")! } : {},
+        ),
+      ),
+    };
+  } catch (error) {
+    if (isMaisterError(error) && error.code === "CONFIG") notFound();
+    throw error;
+  }
 }
 
 export default async function MyMemoryNote({
@@ -47,15 +82,11 @@ export default async function MyMemoryNote({
   const t = await getTranslations("knowledge");
   const common = await getTranslations("common");
   const { itemId } = await params;
-  const query = knowledgePageParams(await searchParams);
-  const revision = personalRevisionFromUrl(
-    new URLSearchParams([...query].filter(([key]) => key === "revision")),
-  );
-  const before = personalRevisionFromUrl(
-    new URLSearchParams({
-      ...(query.has("before") && { revision: query.get("before")! }),
-    }),
-  );
+
+  if (!itemIdSchema.safeParse(itemId).success) notFound();
+  const { query, revision, before } = pageSelection(await searchParams);
+  const inCursor = parseBrowserPageCursor(query.getAll("inCursor"));
+  const outCursor = parseBrowserPageCursor(query.getAll("outCursor"));
   const db = getDb();
   const view = await knowledgeReferenceView(async () => {
     const note = await openPersonalMemoryPage(db, owner.id, {
@@ -67,24 +98,47 @@ export default async function MyMemoryNote({
       throw error;
     });
     const selector = { itemId, revision: note.revision, limit: 50 };
-    const [incoming, outgoing, history] = await Promise.all([
-      traversePersonalMemoryConnections(db, owner.id, {
-        ...selector,
-        direction: "in",
-      }),
-      traversePersonalMemoryConnections(db, owner.id, {
-        ...selector,
-        direction: "out",
-      }),
+    const [incoming, outgoing, history, inlineTargets] = await Promise.all([
+      readBrowserCursorPage(inCursor, () =>
+        traversePersonalMemoryConnections(
+          db,
+          owner.id,
+          {
+            ...selector,
+            direction: "in",
+            cursor: inCursor.value,
+          },
+          "links",
+        ),
+      ),
+      readBrowserCursorPage(outCursor, () =>
+        traversePersonalMemoryConnections(db, owner.id, {
+          ...selector,
+          direction: "out",
+          cursor: outCursor.value,
+        }),
+      ),
       listPersonalMemoryRevisions(db, owner.id, itemId, before),
+      readPersonalMemoryInlineTargets(db, owner.id, {
+        itemId,
+        revision: note.revision,
+      }),
     ]);
 
-    return { note, incoming, outgoing, history };
+    return { note, incoming, outgoing, history, inlineTargets };
   });
 
   if (view.state === "unavailable") return <KnowledgeUnavailable />;
-  const { note, incoming, outgoing, history } = view.value;
+  const { note, incoming, outgoing, history, inlineTargets } = view.value;
   const path = `${root}/${encodeURIComponent(itemId)}`;
+  const connectionHref = (key: "inCursor" | "outCursor", cursor?: string) => {
+    const next = new URLSearchParams(query);
+
+    if (cursor) next.set(key, cursor);
+    else next.delete(key);
+
+    return `${path}${next.size ? "?" + next.toString() : ""}#connections`;
+  };
 
   return (
     <>
@@ -96,7 +150,7 @@ export default async function MyMemoryNote({
           )}
           <WorkspaceNoteBody
             markdown={note.content}
-            outgoing={outgoing.items}
+            outgoing={inlineTargets.items}
           />
           <ul className="mt-3 flex flex-wrap gap-2">
             {note.tags.map((tag) => (
@@ -140,10 +194,39 @@ export default async function MyMemoryNote({
             </Link>
           )}
         </details>
-        <WorkspaceConnections
-          incoming={incoming.items}
-          outgoing={outgoing.items}
-        />
+        <div id="connections">
+          <WorkspaceConnections
+            incoming={incoming?.items ?? []}
+            outgoing={outgoing?.items ?? []}
+          />
+          {(
+            [
+              ["inCursor", incoming],
+              ["outCursor", outgoing],
+            ] as const
+          ).map(([key, page]) => (
+            <CursorPager
+              key={key}
+              firstHref={query.has(key) ? connectionHref(key) : undefined}
+              labels={{
+                ariaLabel: t(
+                  key === "inCursor"
+                    ? "workspace.incoming"
+                    : "workspace.outgoing",
+                ),
+                first: common("firstPage"),
+                next: common("nextPage"),
+                pageExpired: common("pageExpired"),
+              }}
+              nextHref={
+                page?.nextCursor
+                  ? connectionHref(key, page.nextCursor)
+                  : undefined
+              }
+              pageExpired={page === null}
+            />
+          ))}
+        </div>
         {revision === undefined ? (
           <PersonalMemoryPageEditor key={note.revision} page={note} />
         ) : (

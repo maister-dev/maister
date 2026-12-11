@@ -14,6 +14,7 @@ import pino from "pino";
 import { lockScratchRunRows } from "./turn-completion";
 import {
   freezeScratchPromptIntent,
+  prepareScratchPromptAuthoring,
   readScratchPromptIntent,
 } from "./prompt-intent";
 import { sendScratchPromptAndProjectEvents } from "./events";
@@ -193,6 +194,9 @@ async function completeScratchCreateHandoff(
       "Scratch session creation lost its frozen continuation",
       { details: { reason: "scratch_create_continuation_missing" } },
     );
+
+  if (continuation.payload)
+    await prepareScratchPromptAuthoring(db, owner.scratchRunId);
 
   return db.transaction(async (tx) => {
     await lockScratchRunRows(tx, owner.scratchRunId);

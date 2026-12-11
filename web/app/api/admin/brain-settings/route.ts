@@ -1,6 +1,7 @@
 import "server-only";
 
-import { NextRequest, NextResponse } from "next/server";
+import type { NextRequest, NextResponse } from "next/server";
+
 import pino from "pino";
 import { z } from "zod";
 
@@ -14,7 +15,7 @@ import {
 } from "@/lib/brain/settings";
 import { getDb } from "@/lib/db/client";
 import { isMaisterError, MaisterError } from "@/lib/errors";
-import { privateJson } from "@/lib/api/private-json";
+import { privateJson, readPrivateJson } from "@/lib/api/private-json";
 import {
   readMemoryAuthoringSettings,
   skillChangeSchema,
@@ -50,6 +51,20 @@ function statusForCode(code: string): number {
 
 function errorResponse(err: unknown): NextResponse {
   if (isMaisterError(err)) {
+    const reason = err.details?.reason;
+
+    if (reason === "json_body_too_large") {
+      log.warn(
+        { reason, status: 413 },
+        "[FIX] admin Brain settings body refused",
+      );
+
+      return privateJson(
+        { code: err.code, message: err.message, details: { reason } },
+        413,
+      );
+    }
+
     return privateJson(
       {
         code: err.code,
@@ -70,18 +85,7 @@ function errorResponse(err: unknown): NextResponse {
     "admin brain settings error",
   );
 
-  return NextResponse.json(
-    { code: "CRASH", message: "internal error" },
-    { status: 500 },
-  );
-}
-
-async function parseJson(req: NextRequest): Promise<unknown> {
-  try {
-    return await req.json();
-  } catch {
-    throw new MaisterError("CONFIG", "invalid JSON body");
-  }
+  return privateJson({ code: "CRASH", message: "internal error" }, 500);
 }
 
 const patchSchema = z
@@ -136,7 +140,7 @@ export async function PATCH(req: NextRequest): Promise<NextResponse> {
 
     await assertBrainSchemaApplied(db);
 
-    const body = await parseJson(req);
+    const body = await readPrivateJson(req);
     const parsed = patchSchema.safeParse(body);
 
     if (!parsed.success) {

@@ -182,7 +182,10 @@ export default async function SettingsPage(): Promise<ReactElement> {
                 <PlatformCompletionSettings initial={runtime.completion} />
               ) : null}
               <WebhooksPanel />
-              <BrainSettingsPanel settings={runtime.brainSettings} authoring={runtime.memoryAuthoring} />
+              <BrainSettingsPanel
+                authoring={runtime.memoryAuthoring}
+                settings={runtime.brainSettings}
+              />
             </div>
           ) : null}
         </>
@@ -210,11 +213,12 @@ async function loadPlatformRuntimeView(
     diagnostics: diagnostics?.kind === "ready" ? diagnostics.diagnostics : null,
   });
 
-  const [runners, settingsRows, brainSettings, memoryAuthoring] = await Promise.all([
+  const [runners, settingsRows, brainSettings, memoryAuthoring] =
+    await Promise.all([
     db.select().from(platformAcpRunners),
     db.select().from(platformRuntimeSettings),
     getBrainSettings(db),
-    readMemoryAuthoringSettings(db),
+      readMemoryAuthoringSettings(db),
   ]);
 
   const settingsRow = (

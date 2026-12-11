@@ -163,13 +163,16 @@ stateDiagram-v2
 
 ## Process flows
 
-### (a) Harvest → distill → retain (Implemented)
+### (a) Review task lessons and retain eligible legacy observations (Implemented)
 
 The `memory_harvest` consumer rides the `domain_events` dispatcher
 ([domain-events.md](domain-events.md)). It matches an explicit per-kind predicate
-(`RUN_TERMINAL_EVENT_KINDS` + `gate.failed`; `run.review` excluded), skips when the
-project's Brain is disabled, distills concrete sources into a structured lesson, and
-calls `retain` with provenance FKs.
+(`RUN_TERMINAL_EVENT_KINDS` + `gate.failed`; `run.review` excluded). Under
+[ADR-242](../decisions/adr-242.md), a newly finished task-backed Run can produce a
+proposal when enabled by its project. An authorized reviewer decides whether to
+publish it. A user may also extract from an accessible historical Run. Scratch
+learning follows the workspace review flow. The sequence below applies to the
+remaining legacy direct-retention events on enabled projects.
 
 ```mermaid
 sequenceDiagram

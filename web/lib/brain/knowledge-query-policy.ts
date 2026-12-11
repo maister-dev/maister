@@ -117,6 +117,7 @@ function readableRecord(
   alias: "i" | "r",
 ): SQL {
   const table = sql.identifier(alias);
+
   if (identity.kind === "user" && identity.ownerGrantsOnly)
     return sql`${readableOwner(identity, sql`${table}.project_id`, sql`${table}.company_id`)} AND ${table}.visibility='owner_grants'`;
 
@@ -145,19 +146,33 @@ export function knowledgeReadPolicyCte(
   );
 }
 
-type KnowledgeWorkspaceReadScope = Readonly<{
+export type KnowledgeWorkspaceReadScope = Readonly<{
   projects: readonly string[] | null;
   company: boolean;
 }>;
+
+function workspaceProjects(projects: readonly string[]): SQL {
+  return sql`ARRAY[${sql.join(
+    projects.map((id) => sql`${id}`),
+    sql`, `,
+  )}]::text[]`;
+}
+
+export function knowledgeWorkspaceOwnerPolicy(
+  scope: KnowledgeWorkspaceReadScope | undefined,
+  project: SQL,
+  company: SQL,
+): SQL {
+  if (scope?.projects == null) return sql`true`;
+
+  return sql`(${project}=ANY(${workspaceProjects(scope.projects)}) OR (${scope.company} AND ${company} IS NOT NULL))`;
+}
 
 function workspaceDependencyPolicy(
   scope: KnowledgeWorkspaceReadScope | undefined,
 ): SQL {
   if (scope?.projects == null) return sql`true`;
-  const projects = sql`ARRAY[${sql.join(
-    scope.projects.map((id) => sql`${id}`),
-    sql`, `,
-  )}]::text[]`;
+  const projects = workspaceProjects(scope.projects);
 
   return sql`CASE
     WHEN d.kind='record' THEN EXISTS (SELECT 1 FROM brain_items x WHERE x.id=d.identity AND

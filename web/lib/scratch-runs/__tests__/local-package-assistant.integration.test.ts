@@ -627,12 +627,42 @@ describe("project-less rows are invisible to project-scoped queries (ADR-097)", 
 // --- T5.9: launch + turn at a real local-package working dir ----------------
 
 describe("launchLocalPackageAssistant + a turn (ADR-097 T5.7)", () => {
-  it("gives Studio Scratch an owner-only personal read credential for its active turn", async () => {
+  it("IT-KW-06 gives Studio Scratch an owner-only personal read credential for its active turn", async () => {
     const { rememberPersonalMemory } = await import("@/lib/librarian/memory");
     const { GET: personalSearch } =
       await import("@/app/api/v1/ext/librarian/memory/route");
+    const { GET: personalRead } =
+      await import("@/app/api/v1/ext/librarian/memory/[itemId]/route");
     const { GET: projectSearch } =
       await import("@/app/api/v1/ext/knowledge/route");
+    const { GET: projectTasks } =
+      await import("@/app/api/v1/ext/projects/[slug]/tasks/route");
+    const { GET: projectRun } =
+      await import("@/app/api/v1/ext/runs/[runId]/route");
+    const projectId = randomUUID();
+    const projectSlug = `studio-recall-${projectId}`;
+    const existingRunId = randomUUID();
+
+    await db.insert(schemaModule.projects).values({
+      id: projectId,
+      slug: projectSlug,
+      name: "Studio recall disclosure fixture",
+      repoPath: "/tmp/studio-recall-fixture",
+      taskKey: `SR${projectId.slice(0, 7).toUpperCase()}`,
+    });
+    await db.insert(schemaModule.projectMembers).values({
+      id: randomUUID(),
+      projectId,
+      userId,
+      role: "owner",
+    });
+    await db.insert(runs).values({
+      id: existingRunId,
+      projectId,
+      runKind: "flow",
+      status: "Failed",
+      flowVersion: "v1",
+    });
     const itemId = await rememberPersonalMemory(userId, {
       kind: "preference",
       scope: "general",
@@ -652,7 +682,9 @@ describe("launchLocalPackageAssistant + a turn (ADR-097 T5.7)", () => {
     let profile: string | undefined;
     let secret: string | undefined;
     let personalResponse: Response | undefined;
+    let pageResponse: Response | undefined;
     let projectResponse: Response | undefined;
+    const adjacentResponses: Response[] = [];
 
     supervisorMock.sendPrompt.mockImplementationOnce(async () => {
       const [create] = supervisorMock.createSession.mock.calls;
@@ -674,12 +706,40 @@ describe("launchLocalPackageAssistant + a turn (ADR-097 T5.7)", () => {
             { headers },
           ),
         );
+        pageResponse = await personalRead(
+          new NextRequest(
+            `http://localhost/api/v1/ext/librarian/memory/${itemId}?revision=1`,
+            { headers },
+          ),
+          { params: Promise.resolve({ itemId }) },
+        );
         projectResponse = await projectSearch(
           new NextRequest(
             "http://localhost/api/v1/ext/knowledge?q=migrations",
             { headers },
           ),
         );
+        for (const slug of [projectSlug, `missing-${projectSlug}`]) {
+          adjacentResponses.push(
+            await projectTasks(
+              new NextRequest(
+                `http://localhost/api/v1/ext/projects/${slug}/tasks`,
+                { headers },
+              ),
+              { params: Promise.resolve({ slug }) },
+            ),
+          );
+        }
+        for (const runId of [existingRunId, randomUUID()]) {
+          adjacentResponses.push(
+            await projectRun(
+              new NextRequest(`http://localhost/api/v1/ext/runs/${runId}`, {
+                headers,
+              }),
+              { params: Promise.resolve({ runId }) },
+            ),
+          );
+        }
       }
 
       return { stopReason: "end_turn" };
@@ -702,7 +762,17 @@ describe("launchLocalPackageAssistant + a turn (ADR-097 T5.7)", () => {
     expect(await personalResponse?.json()).toMatchObject({
       items: [{ ref: { id: itemId, revision: 1 } }],
     });
+    expect(pageResponse?.status).toBe(200);
+    expect(await pageResponse?.json()).toMatchObject({ itemId, revision: 1 });
     expect(projectResponse?.status).toBe(403);
+    expect(adjacentResponses.map((response) => response.status)).toEqual([
+      403, 403, 403, 403,
+    ]);
+    expect(
+      new Set(
+        await Promise.all(adjacentResponses.map((response) => response.text())),
+      ).size,
+    ).toBe(1);
 
     const afterTurn = await personalSearch(
       new NextRequest(

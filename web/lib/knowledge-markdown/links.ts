@@ -2,13 +2,14 @@ import { markdownLanguage } from "@codemirror/lang-markdown";
 
 import { MaisterError } from "@/lib/errors-core";
 
-const MAX_LINKS = 512;
+export const MAX_LINKS = 512;
 const MAX_TARGET_LENGTH = 512;
 const WIKILINK = /\[\[([^\[\]\r\n]{1,512})\]\]/g;
 const NON_RELATIVE = /^(?:[a-z][a-z\d+.-]*:|[\\/#])/i;
 const CODE_OR_ESCAPE =
   /^(?:FencedCode|CodeBlock|InlineCode|Escape|HTMLBlock|CommentBlock)$/;
-const TEXT_CONTEXT = /^(?:Paragraph|SetextHeading[12]|ATXHeading[1-6])$/;
+const TEXT_CONTEXT =
+  /^(?:Paragraph|SetextHeading[12]|ATXHeading[1-6]|TableCell)$/;
 
 type Span = Readonly<{ from: number; to: number }>;
 export type KnowledgeLink = Readonly<{

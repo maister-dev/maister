@@ -859,7 +859,9 @@ export const platformRuntimeSettings = pgTable(
   "platform_runtime_settings",
   {
     id: text("id").primaryKey().default("singleton"),
-    defaultRunnerId: text("default_runner_id").references(() => platformAcpRunners.id),
+    defaultRunnerId: text("default_runner_id").references(
+      () => platformAcpRunners.id,
+    ),
     webhooksEnabled: boolean("webhooks_enabled").notNull().default(true),
     autonomousCompletionEnabled: boolean("autonomous_completion_enabled")
       .notNull()
@@ -7574,7 +7576,12 @@ export const scratchRuns = pgTable(
       withTimezone: true,
     }),
     personalLessonGeneration: text("personal_lesson_generation"),
-    personalLessonProcessedAt: timestamp("personal_lesson_processed_at", { withTimezone: true }),
+    personalLessonProcessedAt: timestamp("personal_lesson_processed_at", {
+      withTimezone: true,
+    }),
+    personalLessonRetryAt: timestamp("personal_lesson_retry_at", {
+      withTimezone: true,
+    }),
     initialPrompt: text("initial_prompt").notNull(),
     launchKey: text("launch_key"),
     launchDigest: text("launch_digest"),
@@ -7699,6 +7706,12 @@ export const scratchRuns = pgTable(
       "scratch_runs_visibility_check",
       sql`${t.visibility} IN ('private', 'project')`,
     ),
+    personalLessonDue: index("scratch_runs_personal_lesson_due_idx").on(
+      sql`coalesce(${t.personalLessonRetryAt},${t.updatedAt})`,
+      t.runId,
+    )
+      .where(sql`${t.visibility} = 'private' AND ${t.personalLessonGeneration} IS NOT NULL
+        AND ${t.personalLessonProcessedAt} IS NULL AND ${t.dialogStatus} IN ('Review','Done','Abandoned')`),
     linkedTaskVisibilityCheck: check(
       "scratch_runs_linked_task_visibility_check",
       sql`${t.linkedTaskId} IS NULL OR ${t.visibility} = 'project'`,
@@ -10909,7 +10922,14 @@ export const projectTokens = pgTable(
     // Machine INSERT-only opaque binding; retained independently of Run pruning.
     bound_run_id: text("bound_run_id"),
     origin_kind: text("origin_kind", {
-      enum: ["orchestrator_run", "agent_run", "product_scratch", "scratch_question", "scratch_knowledge", "scratch_personal_memory"],
+      enum: [
+        "orchestrator_run",
+        "agent_run",
+        "product_scratch",
+        "scratch_question",
+        "scratch_knowledge",
+        "scratch_personal_memory",
+      ],
     }),
     revocation_reason: text("revocation_reason", {
       enum: ["rotation", "revoked"],
@@ -12525,13 +12545,14 @@ export const librarianCards = pgTable(
   (t) => ({
     scratchSourceShape: check(
       "librarian_cards_scratch_source_shape_check",
-      sql`
+      sql`(
       (${t.sourceScratchRunId} IS NULL AND ${t.segmentId} IS NOT NULL AND ${t.sourceEpisodeKey} IS NULL AND ${t.candidateVersion} IS NULL
         AND ${t.targetMemoryItemId} IS NULL AND ${t.targetMemoryRevision} IS NULL)
       OR (${t.kind} = 'memory_suggestion' AND ${t.sourceScratchRunId} IS NOT NULL AND ${t.segmentId} IS NULL
         AND ${t.sourceEpisodeKey} IS NOT NULL AND ${t.candidateVersion} IS NOT NULL AND ${t.candidateVersion} > 0
         AND ((${t.targetMemoryItemId} IS NULL AND ${t.targetMemoryRevision} IS NULL)
-          OR (${t.targetMemoryItemId} IS NOT NULL AND ${t.targetMemoryRevision} > 0)))`,
+          OR (${t.targetMemoryItemId} IS NOT NULL AND ${t.targetMemoryRevision} IS NOT NULL AND ${t.targetMemoryRevision} > 0)))
+      ) IS TRUE`,
     ),
     questionOwner: foreignKey({
       name: "librarian_cards_question_owner_fk",
@@ -12776,7 +12797,10 @@ export const LIBRARIAN_MEMORY_ORIGINS = [
 
 export type LibrarianMemorySourceRef = {
   projectId: string | null;
-} & ({ messageId: string } | { scratchRunId: string; evidenceKey: string; digest: string });
+} & (
+  | { messageId: string }
+  | { scratchRunId: string; evidenceKey: string; digest: string }
+);
 
 export type LibrarianSummaryContent = {
   decisions: string[];
@@ -12920,8 +12944,12 @@ export const librarianMemoryLinks = pgTable(
 export const librarianMemoryReadReceipts = pgTable(
   "librarian_memory_read_receipts",
   {
-    userId: text("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
-    consumerKind: text("consumer_kind", { enum: ["librarian", "scratch"] }).notNull(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    consumerKind: text("consumer_kind", {
+      enum: ["librarian", "scratch"],
+    }).notNull(),
     consumerId: text("consumer_id").notNull(),
     turnId: text("turn_id").notNull(),
     itemId: text("item_id").notNull(),
@@ -12930,9 +12958,29 @@ export const librarianMemoryReadReceipts = pgTable(
     readAt: timestamp("read_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => ({
-    pk: primaryKey({ columns: [t.userId, t.consumerKind, t.consumerId, t.turnId, t.itemId, t.revision, t.forgetGeneration] }),
-    revision: foreignKey({ columns: [t.itemId, t.revision], foreignColumns: [librarianMemoryItemRevisions.itemId, librarianMemoryItemRevisions.revision], name: "librarian_memory_read_revision_fk" }).onDelete("cascade"),
-    consumerCheck: check("librarian_memory_read_consumer_check", sql`${t.consumerKind} IN ('librarian','scratch') AND ${t.forgetGeneration} >= 0`),
+    pk: primaryKey({
+      columns: [
+        t.userId,
+        t.consumerKind,
+        t.consumerId,
+        t.turnId,
+        t.itemId,
+        t.revision,
+        t.forgetGeneration,
+      ],
+    }),
+    revision: foreignKey({
+      columns: [t.itemId, t.revision],
+      foreignColumns: [
+        librarianMemoryItemRevisions.itemId,
+        librarianMemoryItemRevisions.revision,
+      ],
+      name: "librarian_memory_read_revision_fk",
+    }).onDelete("cascade"),
+    consumerCheck: check(
+      "librarian_memory_read_consumer_check",
+      sql`${t.consumerKind} IN ('librarian','scratch') AND ${t.forgetGeneration} >= 0`,
+    ),
   }),
 );
 
@@ -12975,31 +13023,80 @@ export const librarianScratchLessonReceipts = pgTable(
   }),
 );
 
+export const librarianScratchLessonDeliveries = pgTable(
+  "librarian_scratch_lesson_deliveries",
+  {
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    sourceRunId: text("source_run_id")
+      .notNull()
+      .references(() => scratchRuns.runId, { onDelete: "cascade" }),
+    deliveryKey: text("delivery_key").notNull(),
+    requestDigest: text("request_digest").notNull(),
+  },
+  (t) => ({
+    pk: primaryKey({ columns: [t.userId, t.sourceRunId, t.deliveryKey] }),
+    byRun: index("librarian_scratch_lesson_deliveries_run_idx").on(
+      t.sourceRunId,
+    ),
+    digestShape: check(
+      "librarian_scratch_lesson_delivery_digest_check",
+      sql`${t.requestDigest} ~ '^[0-9a-f]{64}$'`,
+    ),
+  }),
+);
+
 export const knowledgeNavigationReceipts = pgTable(
   "knowledge_navigation_receipts",
   {
-    ordinal: bigint("ordinal", { mode: "number" }).primaryKey().generatedAlwaysAsIdentity(),
+    ordinal: bigint("ordinal", { mode: "number" })
+      .primaryKey()
+      .generatedAlwaysAsIdentity(),
     runId: text("run_id").references(() => runs.id, { onDelete: "cascade" }),
-    librarianTurnId: text("librarian_turn_id").references(() => librarianTurns.id, { onDelete: "cascade" }),
-    nodeAttemptId: text("node_attempt_id").references(() => nodeAttempts.id, { onDelete: "cascade" }),
+    librarianTurnId: text("librarian_turn_id").references(
+      () => librarianTurns.id,
+      { onDelete: "cascade" },
+    ),
+    nodeAttemptId: text("node_attempt_id").references(() => nodeAttempts.id, {
+      onDelete: "cascade",
+    }),
     scratchTurnKey: text("scratch_turn_key"),
-    operation: text("operation", { enum: ["search", "get", "folders", "connections", "result", "witness"] }).notNull(),
-    selection: jsonb("selection").$type<Readonly<Record<string, unknown>>>().notNull(),
-    references: jsonb("references").$type<readonly Readonly<Record<string, unknown>>[]>().notNull(),
-    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    operation: text("operation", {
+      enum: ["search", "get", "folders", "connections", "result", "witness"],
+    }).notNull(),
+    selection: jsonb("selection")
+      .$type<Readonly<Record<string, unknown>>>()
+      .notNull(),
+    references: jsonb("references")
+      .$type<readonly Readonly<Record<string, unknown>>[]>()
+      .notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
   },
   (t) => ({
-    runOrder: index("knowledge_navigation_receipts_run_idx").on(t.runId, t.ordinal.desc()),
-    librarianOrder: index("knowledge_navigation_receipts_librarian_idx").on(t.librarianTurnId, t.ordinal.desc()),
-    consumerShape: check("knowledge_navigation_receipt_consumer_check",
-      sql`(${t.runId} IS NOT NULL) <> (${t.librarianTurnId} IS NOT NULL)`),
+    runOrder: index("knowledge_navigation_receipts_run_idx").on(
+      t.runId,
+      t.ordinal.desc(),
+    ),
+    librarianOrder: index("knowledge_navigation_receipts_librarian_idx").on(
+      t.librarianTurnId,
+      t.ordinal.desc(),
+    ),
+    consumerShape: check(
+      "knowledge_navigation_receipt_consumer_check",
+      sql`(${t.runId} IS NOT NULL) <> (${t.librarianTurnId} IS NOT NULL)`,
+    ),
   }),
 );
 
 export const scratchLessonSourceAudiences = pgTable(
   "scratch_lesson_source_audiences",
   {
-    runId: text("run_id").notNull().references(() => scratchRuns.runId, { onDelete: "cascade" }),
+    runId: text("run_id")
+      .notNull()
+      .references(() => scratchRuns.runId, { onDelete: "cascade" }),
     sourceKind: text("source_kind", { enum: ["message", "result"] }).notNull(),
     sourceId: text("source_id").notNull(),
     digest: text("digest").notNull(),
@@ -13007,7 +13104,10 @@ export const scratchLessonSourceAudiences = pgTable(
   },
   (t) => ({
     pk: primaryKey({ columns: [t.runId, t.sourceKind, t.sourceId] }),
-    shape: check("scratch_lesson_source_audience_shape", sql`${t.sourceKind} IN ('message','result') AND ${t.visibility} IN ('private','project') AND ${t.digest} ~ '^[0-9a-f]{64}$'`),
+    shape: check(
+      "scratch_lesson_source_audience_shape",
+      sql`${t.sourceKind} IN ('message','result') AND ${t.visibility} IN ('private','project') AND ${t.digest} ~ '^[0-9a-f]{64}$'`,
+    ),
   }),
 );
 

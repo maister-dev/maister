@@ -294,6 +294,6 @@ erDiagram
 
 ## Shared Knowledge workspace (Implemented)
 
-Native proposal versions and evidence keep their existing identities. A proposal receipt binds the extraction destination and stable evidence episode to the existing proposal and retained decision.
+Native proposal versions and evidence keep their existing identities. `brain_lesson_extractions.proposal_id` joins the destination and stable evidence episode to the existing proposal and its retained decision. See the [Brain lineage](brain-domain.md#shared-knowledge-workspace-implemented) for extraction and snapshot receipt ownership.
 
 [Workspace contract](../system-analytics/shared-knowledge-workspace.md).

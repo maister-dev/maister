@@ -80,6 +80,7 @@ import {
 import { snapshotRunner } from "@/lib/acp-runners/resolve";
 import { getDb } from "@/lib/db/client";
 import {
+  executionCommands,
   librarianContextSnapshots,
   librarianConversations,
   librarianMessages,
@@ -102,6 +103,7 @@ import { knowledgeRestrictionsSchema } from "@/lib/company/types";
 import { getVisibleProjectIds } from "@/lib/queries/visible-projects";
 import {
   formatMemoryAuthoringContext,
+  readInstalledMemoryAuthoringSettings,
   readMemoryAuthoringRevision,
   readMemoryAuthoringSettings,
 } from "@/lib/memory-authoring/settings";
@@ -277,7 +279,9 @@ async function prepareStart(
       return { refused: true, reason: "runner_unavailable" };
     const runner = snapshotRunner(runnerEntry);
     const authoring =
-      turn.variant !== "summary" ? await readMemoryAuthoringSettings(tx) : null;
+      turn.variant !== "summary"
+        ? await readInstalledMemoryAuthoringSettings(tx)
+        : null;
     const guide = turn.memoryAuthoringRevisionId
       ? await readMemoryAuthoringRevision(tx, turn.memoryAuthoringRevisionId)
       : authoring?.authoringGuide;
@@ -349,14 +353,28 @@ async function prepareStart(
       turn.variant === "summary"
         ? null
         : ((message.subject ?? null) as LibrarianSubject | null);
-    const [destination] = subject?.projectSlug && memoryContext
-      ? await tx.select({ language: projects.knowledgeLanguage, id: projects.id })
-        .from(projects).where(eq(projects.slug, subject.projectSlug)).limit(1)
-      : [];
-    const destinationVisible = destination && (await getVisibleProjectIds(ref.userId, ref.role, tx)).includes(destination.id);
+    const [destination] =
+      subject?.projectSlug && memoryContext
+        ? await tx
+            .select({ language: projects.knowledgeLanguage, id: projects.id })
+            .from(projects)
+            .where(eq(projects.slug, subject.projectSlug))
+            .limit(1)
+        : [];
+    const destinationVisible =
+      destination &&
+      (await getVisibleProjectIds(ref.userId, ref.role, tx)).includes(
+        destination.id,
+      );
     const destinationLanguage = destinationVisible
-      ? destination.language ?? authoring?.knowledgeLanguage
+      ? (destination.language ?? authoring?.knowledgeLanguage)
       : null;
+    const instructionsVersion =
+      turn.variant === "summary"
+        ? "summary-v1"
+        : memoryContext
+          ? `${LIBRARIAN_INSTRUCTIONS_VERSION}:${memoryContext.guide.revision}:${memoryContext.language}:${destinationVisible ? destination.id : "personal"}:${destinationLanguage ?? "none"}`
+          : LIBRARIAN_INSTRUCTIONS_VERSION;
     const retrieved = await retrieveLibrarianContext(tx, {
       ownerId: ref.userId,
       segmentId: turn.segmentId,
@@ -498,16 +516,12 @@ async function prepareStart(
           : [
               librarianInstructions(),
               memoryContext && formatMemoryAuthoringContext(memoryContext),
-              destinationLanguage && `For drafts published to the active project, use ${destinationLanguage === "ru" ? "Russian" : "English"}. Use the personal memory language above for My Memory.`,
+              destinationLanguage &&
+                `For drafts published to the active project, use ${destinationLanguage === "ru" ? "Russian" : "English"}. Use the personal memory language above for My Memory.`,
             ]
               .filter(Boolean)
               .join("\n\n"),
-      instructionsVersion:
-        turn.variant === "summary"
-          ? "summary-v1"
-          : memoryContext
-            ? `${LIBRARIAN_INSTRUCTIONS_VERSION}:${guide?.revision}:${language}`
-            : LIBRARIAN_INSTRUCTIONS_VERSION,
+      instructionsVersion,
       subject,
       history: retrieved.history,
       current,
@@ -519,6 +533,7 @@ async function prepareStart(
     const [session] = await tx
       .select({
         acpSessionId: runSessions.acpSessionId,
+        hostSessionId: runSessions.hostSessionId,
         epoch: runSessions.librarianContextEpoch,
         runnerId: runSessions.runnerId,
         runnerSnapshot: runSessions.runnerSnapshot,
@@ -530,22 +545,38 @@ async function prepareStart(
           eq(runSessions.sessionName, "default"),
         ),
       );
-    const [delivered] = memoryContext
-      ? await tx
-          .select({
-            revision: librarianTurns.memoryAuthoringRevisionId,
-            language: librarianTurns.knowledgeLanguage,
-          })
-          .from(librarianTurns)
-          .where(
-            and(
-              eq(librarianTurns.conversationId, locked.conversation.id),
-              sql`${librarianTurns.memoryAuthoringCommandId} IS NOT NULL`,
-            ),
-          )
-          .orderBy(desc(librarianTurns.startedAt), desc(librarianTurns.id))
-          .limit(1)
-      : [];
+    // Session creation can commit before its first prompt reaches the host.
+    const [delivered] =
+      memoryContext && session?.hostSessionId
+        ? await tx
+            .select({
+              instructionsVersion:
+                librarianContextSnapshots.instructionsVersion,
+            })
+            .from(librarianTurns)
+            .innerJoin(
+              librarianContextSnapshots,
+              eq(
+                librarianContextSnapshots.id,
+                librarianTurns.contextSnapshotId,
+              ),
+            )
+            .innerJoin(
+              executionCommands,
+              eq(executionCommands.id, librarianTurns.memoryAuthoringCommandId),
+            )
+            .where(
+              and(
+                eq(librarianTurns.conversationId, locked.conversation.id),
+                eq(executionCommands.runId, runId),
+                eq(executionCommands.targetSessionId, session.hostSessionId),
+                eq(executionCommands.kind, "session.prompt"),
+                eq(executionCommands.state, "succeeded"),
+              ),
+            )
+            .orderBy(desc(librarianTurns.startedAt), desc(librarianTurns.id))
+            .limit(1)
+        : [];
     const restrictions = canonicalKnowledgeRestrictions([
       ...currentRestrictions,
       ...answeredQuestions.sources,
@@ -588,8 +619,7 @@ async function prepareStart(
             runnerId: runner.id,
             runnerSnapshot: runner,
             authoringCompatible: memoryContext
-              ? delivered?.revision === memoryContext.guide.revision &&
-                delivered.language === memoryContext.language
+              ? delivered?.instructionsVersion === instructionsVersion
               : true,
           });
 
@@ -821,6 +851,13 @@ export async function startLibrarianTurn(
 ): Promise<void> {
   const db = deps.db ?? (getDb() as unknown as Db);
   const now = (deps.now ?? (() => new Date()))();
+  const [turn] = await db
+    .select({ variant: librarianTurns.variant })
+    .from(librarianTurns)
+    .where(eq(librarianTurns.id, turnId));
+
+  if (turn && turn.variant !== "summary") await readMemoryAuthoringSettings(db);
+
   const prefetchedWorkspace = await prefetchLibrarianWorkspaceBrain(
     db,
     turnId,

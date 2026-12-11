@@ -41,7 +41,10 @@ export default async function PersonalScratchLessonPage({
       notFound();
     throw error;
   });
-  const { items } = await listPersonalMemory(owner.id, db);
+  const items =
+    card.status === "pending"
+      ? (await listPersonalMemory(owner.id, db)).items
+      : [];
   const prefix = "/knowledge/memory/personal";
   const available = items.filter(
     ({ excludedReason }) => excludedReason === null,
@@ -51,19 +54,19 @@ export default async function PersonalScratchLessonPage({
     .map(({ id, title, content, revision }) => ({
       id,
       label: title ?? content.slice(0, 80),
-      revision,
-      content,
+      revision:
+        id === card.targetId ? (card.targetRevision ?? revision) : revision,
     }));
 
   return (
     <section className="mx-auto grid max-w-4xl gap-4">
-      <Link className="text-sm text-accent underline" href={prefix}>
+      <Link className="text-sm text-amber underline" href={prefix}>
         {t("myMemory")}
       </Link>
       <h1 className="text-lg font-semibold">{card.memory.title}</h1>
       <div className="grid gap-2 rounded-xl border border-line bg-paper p-3">
         <Link
-          className="text-sm text-accent underline"
+          className="text-sm text-amber underline"
           href={card.evidence.href}
         >
           {t("lessonEvidence")}
@@ -83,7 +86,7 @@ export default async function PersonalScratchLessonPage({
       )}
       {card.status === "accepted" && card.published && (
         <Link
-          className="text-sm text-accent underline"
+          className="text-sm text-amber underline"
           href={`${prefix}/${encodeURIComponent(card.published)}`}
         >
           {t("openPersonalLesson")}

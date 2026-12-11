@@ -23,6 +23,12 @@ test("the R3 specification maps all four media domains and their implementation 
   assert.deepEqual(result.failures, []);
 });
 
+test("the Knowledge workspace maps all local implementation tasks and requirement ids to runnable test titles", () => {
+  const result = checkGroupCoverage(COVERAGE_GROUPS["knowledge-workspace"]);
+  assert.equal(result.ids.length, 11);
+  assert.deepEqual(result.failures, []);
+});
+
 test("CT-CBX-05 qualification migration units resolve to their actual journal tags", () => {
   const manifest = readFileSync(
     join(

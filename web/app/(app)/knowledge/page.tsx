@@ -282,6 +282,11 @@ export default async function KnowledgePage({
           />
           <WorkspaceTagFilter path="/knowledge" query={query} />
           <UnorganizedKnowledge
+            key={
+              input.owner?.kind === "project"
+                ? input.owner.projectId
+                : undefined
+            }
             defaultProjectId={
               input.owner?.kind === "project"
                 ? input.owner.projectId
@@ -350,11 +355,29 @@ export default async function KnowledgePage({
                               status={badge}
                             />
                           </div>
-                          <HighlightedSnippet
-                            className="mt-1 whitespace-pre-wrap break-words text-xs text-mute"
-                            fallback={record.assertionPreview}
-                            tokens={record.snippet}
-                          />
+                          {(!record.semanticPassage || record.snippet) && (
+                            <HighlightedSnippet
+                              className="mt-1 whitespace-pre-wrap break-words text-xs text-mute"
+                              fallback={record.assertionPreview}
+                              tokens={record.snippet}
+                            />
+                          )}
+                          {record.semanticPassage && (
+                            <details
+                              className="mt-1 text-xs text-mute"
+                              open={!record.snippet || undefined}
+                            >
+                              <summary className="cursor-pointer font-medium">
+                                {t("workspace.semanticPassage")}
+                              </summary>
+                              <p
+                                className="mt-1 max-h-40 overflow-y-auto whitespace-pre-wrap break-words"
+                                data-testid="knowledge-semantic-passage"
+                              >
+                                {record.semanticPassage.text}
+                              </p>
+                            </details>
+                          )}
                           {record.matchedBy?.length ? (
                             <p
                               className="mt-1 text-xs text-mute"

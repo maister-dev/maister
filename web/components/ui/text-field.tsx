@@ -341,6 +341,9 @@ export function SearchField({
 }
 
 export interface TextareaFieldProps extends SharedFieldProps {
+  "aria-activedescendant"?: string;
+  "aria-autocomplete"?: "none" | "inline" | "list" | "both";
+  "aria-controls"?: string;
   onKeyUp?: KeyboardEventHandler<HTMLTextAreaElement>;
   onMouseUp?: MouseEventHandler<HTMLTextAreaElement>;
   rows?: number;
@@ -349,6 +352,9 @@ export interface TextareaFieldProps extends SharedFieldProps {
 }
 
 export function TextareaField({
+  "aria-activedescendant": activeDescendant,
+  "aria-autocomplete": autocompleteMode,
+  "aria-controls": controls,
   "aria-describedby": describedBy,
   "aria-label": ariaLabel,
   autoComplete,
@@ -412,6 +418,9 @@ export function TextareaField({
       {label ? <Label className={FIELD_LABEL_CLASS}>{label}</Label> : null}
       <TextArea
         ref={inputRef}
+        aria-activedescendant={activeDescendant}
+        aria-autocomplete={autocompleteMode}
+        aria-controls={controls}
         aria-label={label ? undefined : ariaLabel}
         autoComplete={autoComplete}
         className={fieldRecipe({

@@ -9,7 +9,8 @@ import { KNOWLEDGE_KINDS } from "./record-types";
 
 import { postgresTextSchema } from "@/lib/text-schema";
 import { ownerSchema } from "@/lib/company/types";
-import { knowledgeLookupKey } from "@/lib/knowledge-markdown/paths";
+import { knowledgePageTagSchema } from "@/lib/knowledge-markdown/page-metadata-schema";
+import { normalizeKnowledgeTag } from "@/lib/knowledge-markdown/paths";
 
 const identity = postgresTextSchema.min(1).max(128);
 
@@ -112,9 +113,18 @@ export const knowledgeRecordSchema = z
     owner: ownerSchema,
     revision: knowledgeRevisionSchema,
     title: postgresTextSchema.min(1).max(256),
-    tags: z.array(z.string()).optional(),
+    tags: z
+      .array(z.string())
+      .transform((tags) => tags.filter(normalizeKnowledgeTag))
+      .optional(),
     path: postgresTextSchema.max(512).nullable().optional(),
-    aliases: z.array(postgresTextSchema.min(1).max(256)).max(20).optional(),
+    aliases: z
+      .array(postgresTextSchema.max(256))
+      .max(20)
+      .transform((aliases) =>
+        aliases.filter((alias) => alias.trim().length > 0),
+      )
+      .optional(),
     frontmatter: postgresTextSchema.max(16000).optional(),
     editReason: postgresTextSchema.min(1).max(2000).optional(),
     assertion: postgresTextSchema.min(1).max(32000),
@@ -187,18 +197,12 @@ export const knowledgeSummarySchema = knowledgeRecordSchema
     snippet: z.array(knowledgeSnippetSegmentSchema).optional(),
   })
   .strict();
-const searchTagSchema = postgresTextSchema
-  .min(1)
-  .max(64)
-  .transform((tag) => knowledgeLookupKey(tag.trimStart().replace(/^#/, "")))
-  .pipe(postgresTextSchema.min(1).max(64));
-
 export const knowledgeSearchSchema = z
   .object({
     owner: ownerSchema.optional(),
     q: postgresTextSchema.min(0).max(2000).default(""),
     tags: z
-      .array(searchTagSchema)
+      .array(knowledgePageTagSchema)
       .max(10)
       .transform((tags) => [...new Set(tags)].sort())
       .optional(),

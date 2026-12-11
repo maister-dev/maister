@@ -4,7 +4,7 @@ import type { ReactElement } from "react";
 import type { WorkspaceReference } from "./workspace-note-body";
 import type { FileTreeEntry } from "@/components/workbench/file-tree";
 
-import { useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 
@@ -22,6 +22,23 @@ export type WorkspaceFolderPage = Readonly<{
 type LoadedFolder = WorkspaceFolderPage &
   Readonly<{ loading?: boolean; error?: boolean }>;
 const emptyFolder = { folders: [], items: [], nextCursor: null };
+
+async function fetchFolder(
+  endpoint: string,
+  path: string,
+  cursor: string | undefined,
+  signal: AbortSignal,
+): Promise<WorkspaceFolderPage> {
+  const url = new URL(endpoint, window.location.origin);
+
+  if (path) url.searchParams.set("path", path);
+  if (cursor) url.searchParams.set("cursor", cursor);
+  const response = await fetch(url, { signal });
+
+  if (!response.ok) throw new Error("Folder query was refused");
+
+  return (await response.json()) as WorkspaceFolderPage;
+}
 
 function treeRows(
   folder: LoadedFolder,
@@ -65,10 +82,27 @@ export function WorkspaceFolderTree({
   const t = useTranslations("knowledge");
   const common = useTranslations("common");
   const router = useRouter();
+  const requests = useRef(new Map<string, AbortController>());
+  const [previousRoot, setPreviousRoot] = useState(root);
   const [pages, setPages] = useState<Record<string, LoadedFolder>>({
     "": root,
   });
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+
+  if (root !== previousRoot) {
+    setPreviousRoot(root);
+    setPages({ "": root });
+  }
+
+  useEffect(() => {
+    const active = requests.current;
+
+    return () => {
+      for (const controller of active.values()) controller.abort();
+      active.clear();
+    };
+  }, [endpoint, root]);
+
   const links = new Map<string, WorkspaceReference>();
   const entries = Object.fromEntries(
     Object.entries(pages).map(([path, folder]) => [
@@ -76,50 +110,71 @@ export function WorkspaceFolderTree({
       treeRows(folder, path, links),
     ]),
   );
+  const unloadedFolders = useMemo(
+    () =>
+      Object.values(pages)
+        .flatMap((folder) => folder.folders)
+        .filter(({ path }) => expanded[path] && !pages[path]),
+    [expanded, pages],
+  );
 
-  async function loadFolder(path: string, cursor?: string): Promise<void> {
-    if (pages[path]?.loading) return;
+  const loadFolder = useCallback(
+    (path: string, cursor?: string): void => {
+      const active = requests.current;
+
+      if (active.has(path)) return;
+      const controller = new AbortController();
+
+      active.set(path, controller);
+      void fetchFolder(endpoint, path, cursor, controller.signal)
+        .then((incoming) => {
+          if (controller.signal.aborted) return;
+          setPages((previous) => ({
+            ...previous,
+            [path]:
+              cursor && previous[path]
+                ? {
+                    folders: [...previous[path].folders, ...incoming.folders],
+                    items: [...previous[path].items, ...incoming.items],
+                    nextCursor: incoming.nextCursor,
+                  }
+                : incoming,
+          }));
+        })
+        .catch(() => {
+          if (controller.signal.aborted) return;
+          setPages((previous) => ({
+            ...previous,
+            [path]: {
+              ...(previous[path] ?? emptyFolder),
+              loading: false,
+              error: true,
+            },
+          }));
+        })
+        .finally(() => {
+          if (active.get(path) === controller) active.delete(path);
+        });
+    },
+    [endpoint],
+  );
+
+  useEffect(() => {
+    for (const { path } of unloadedFolders) loadFolder(path);
+  }, [loadFolder, unloadedFolders]);
+
+  function loadNextPage(path: string, page: LoadedFolder): void {
+    if (requests.current.has(path)) return;
     setPages((previous) => ({
       ...previous,
-      [path]: {
-        ...(previous[path] ?? emptyFolder),
-        loading: true,
-        error: false,
-      },
+      [path]: { ...page, loading: true, error: false },
     }));
-    try {
-      const url = new URL(endpoint, window.location.origin);
-
-      if (path) url.searchParams.set("path", path);
-      if (cursor) url.searchParams.set("cursor", cursor);
-      const response = await fetch(url);
-
-      if (!response.ok) throw new Error("Folder query was refused");
-      const incoming = (await response.json()) as WorkspaceFolderPage;
-
-      setPages((previous) => ({
-        ...previous,
-        [path]:
-          cursor && previous[path]
-            ? {
-                folders: [...previous[path].folders, ...incoming.folders],
-                items: [...previous[path].items, ...incoming.items],
-                nextCursor: incoming.nextCursor,
-              }
-            : incoming,
-      }));
-    } catch {
-      setPages((previous) => ({
-        ...previous,
-        [path]: { ...previous[path]!, loading: false, error: true },
-      }));
-    }
+    loadFolder(path, page.nextCursor ?? undefined);
   }
 
   function activate(entry: FileTreeEntry, path: string): void {
     if (entry.type === "dir") {
       setExpanded((previous) => ({ ...previous, [path]: !previous[path] }));
-      if (!pages[path]) void loadFolder(path);
 
       return;
     }
@@ -145,6 +200,11 @@ export function WorkspaceFolderTree({
       ) : (
         <p className="px-2 text-sm text-mute">{t("empty")}</p>
       )}
+      {unloadedFolders.length > 0 && (
+        <p className="px-2 text-xs text-mute" role="status">
+          {t("workspace.loading")}
+        </p>
+      )}
       {Object.entries(pages).map(
         ([path, page]) =>
           (!path || expanded[path]) && (
@@ -164,9 +224,7 @@ export function WorkspaceFolderTree({
                   isDisabled={page.loading}
                   size="sm"
                   variant="secondary"
-                  onPress={() =>
-                    void loadFolder(path, page.nextCursor ?? undefined)
-                  }
+                  onPress={() => loadNextPage(path, page)}
                 >
                   {page.error ? common("retry") : common("nextPage")}
                   {path && ` · ${path}`}

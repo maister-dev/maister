@@ -28,6 +28,7 @@ import {
   artifactInstances,
   projects,
   runs,
+  scratchRuns,
   users,
   workspaces,
 } from "@/lib/db/schema";
@@ -138,6 +139,133 @@ function publish(
       : common,
   );
 }
+
+async function seedParkedScratch() {
+  await db
+    .insert(users)
+    .values({
+      id: "user-1",
+      email: "user-1@example.invalid",
+      role: "admin",
+      mustChangePassword: false,
+    })
+    .onConflictDoNothing();
+  const branch = "maister/private-scratch";
+  const worktree = await addRunWorktree(root, repo.parent, branch);
+  const run = await seedWorkbenchRun(db, {
+    parentRepoPath: repo.parent,
+    worktreePath: worktree,
+    branch,
+    baseCommit: repo.baseSha,
+    status: "Failed",
+    runKind: "scratch",
+    task: null,
+    scratch: { createdByUserId: "user-1" },
+  });
+
+  await commitFile(worktree, "private.txt", "private", "Add private notes");
+
+  return run;
+}
+
+async function retainPrivateScratchContext(runId: string): Promise<void> {
+  await db
+    .update(scratchRuns)
+    .set({ visibility: "private", personalMemoryProtectedAt: new Date() })
+    .where(eq(scratchRuns.runId, runId));
+}
+
+it("blocks Git delivery of a Scratch that retained private memory", async () => {
+  const run = await seedParkedScratch();
+  const lifecycle = await import("@/lib/workbench-lifecycle/service");
+  const git = await import("@/lib/workbench-git/service");
+  const { loadGitState } = await import("@/lib/workbench-git/read-model");
+  const { finalizeParkedPullRequest } = await import("@/lib/runs/promote");
+  const ctx = {
+    sessionUser: { id: "user-1" },
+    authorize: async () => undefined,
+  };
+
+  await retainPrivateScratchContext(run.runId);
+  const state = await loadGitState({
+    runId: run.runId,
+    viewerUserId: "user-1",
+    origin: "http://localhost:3000",
+  });
+
+  for (const id of ["exportBranch", "openPr", "finalizePr"])
+    expect(state.actions).toContainEqual({
+      id,
+      enabled: false,
+      disabledReason: "scratch-personal-memory-protected",
+    });
+  const before = await gitIn(repo.remote, [
+    "for-each-ref",
+    "--format=%(refname) %(objectname)",
+  ]);
+
+  for (const action of [
+    () => publish(run.runId, { branchName: "protected-scratch" }),
+    () =>
+      lifecycle.createWorkbenchHandoffBranch(run.runId, {
+        remote: "origin",
+        handoffBranch: "protected-handoff",
+      }),
+    () =>
+      git.openPullRequest(run.runId, {}, { origin: "http://localhost:3000" }),
+    () => git.finalizePullRequestRun(run.runId, {}),
+    () =>
+      finalizeParkedPullRequest({
+        runId: run.runId,
+        ctx,
+        sourceHead: repo.baseSha,
+        db,
+      }),
+  ])
+    await expect(action()).rejects.toMatchObject({
+      code: "CONFLICT",
+      details: { reason: "scratch_personal_memory_protected" },
+    });
+
+  expect(
+    await gitIn(repo.remote, [
+      "for-each-ref",
+      "--format=%(refname) %(objectname)",
+    ]),
+  ).toBe(before);
+  expect(await workspaceRow(db, run.workspaceId)).toMatchObject({
+    publishedBranch: null,
+    prUrl: null,
+    promotionState: "none",
+    lifecycleOperationState: "none",
+  });
+});
+
+it("rechecks a Scratch protection change after the branch publication claim", async () => {
+  const run = await seedParkedScratch();
+
+  vi.mocked(remoteBranchHead).mockImplementationOnce(async () => {
+    expect(await workspaceRow(db, run.workspaceId)).toMatchObject({
+      lifecycleOperationName: "exportBranch",
+      lifecycleOperationState: "claiming",
+    });
+    await retainPrivateScratchContext(run.runId);
+
+    return null;
+  });
+
+  await expect(
+    publish(run.runId, { branchName: "late-protection" }),
+  ).rejects.toMatchObject({
+    code: "CONFLICT",
+    details: { reason: "scratch_personal_memory_protected" },
+  });
+  expect(await remoteHead(repo.remote, "late-protection")).toBeNull();
+  expect(await workspaceRow(db, run.workspaceId)).toMatchObject({
+    publishedBranch: null,
+    lifecycleOperationState: "failed",
+  });
+});
 
 async function seedBranchDelivery() {
   const run = await seeded({ status: "Review" });

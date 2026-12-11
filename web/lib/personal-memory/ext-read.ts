@@ -106,6 +106,7 @@ export async function handlePersonalMemoryRead(
       method: "GET",
       scopeLabel: "librarian:memory",
       admitLibrarian: true,
+      admitStudioScratchMemory: true,
       resolveScopeLabel: async ({ actor }) =>
         scratchMemoryScope(actor) ?? "librarian:memory",
     },

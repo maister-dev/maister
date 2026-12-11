@@ -198,6 +198,7 @@ import {
 } from "@/lib/scratch-runs/prompt-owner";
 import {
   freezeScratchPromptIntent,
+  prepareScratchPromptAuthoring,
   scratchOwnerFromIntent,
 } from "@/lib/scratch-runs/prompt-intent";
 import {
@@ -3488,6 +3489,7 @@ export async function dispatchQueuedScratchMessages(
     persistSnapshot: false,
   });
 
+  await prepareScratchPromptAuthoring(db, runId);
   const claim = await db.transaction(async (tx: Db) => {
     await lockScratchRunRows(tx, runId);
     const [scratch] = await tx
@@ -3867,6 +3869,8 @@ async function appendScratchUserMessage(args: {
   });
 
   try {
+    await prepareScratchPromptAuthoring(args.db, args.runId);
+
     return await args.db.transaction(async (tx: Db) => {
       await lockScratchRunRows(tx, args.runId);
       if (args.ambientContext?.userId) {

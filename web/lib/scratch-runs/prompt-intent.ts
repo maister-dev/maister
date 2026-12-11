@@ -5,6 +5,7 @@ import type { BoundClient } from "@/lib/execution-host/client";
 import type { PromptOwnerAdmission } from "@/lib/execution-host/ledger";
 import type { SendPromptInput } from "@/lib/execution-host";
 import type { ScratchPromptOwner } from "./prompt-owner";
+import type { SQL } from "drizzle-orm";
 
 import { and, eq, ne, notInArray, or, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
@@ -15,7 +16,10 @@ import { admitScratchPrompt, scratchPromptOperationKey } from "./prompt-owner";
 import { readScratchQuestionMediaForPrompt } from "./question-media-delivery";
 import { lockScratchRunRows } from "./turn-completion";
 
-import { formatMemoryAuthoringContext } from "@/lib/memory-authoring/settings";
+import {
+  formatMemoryAuthoringContext,
+  readMemoryAuthoringSettings,
+} from "@/lib/memory-authoring/settings";
 import { retainRunMemoryAuthoringInTransaction } from "@/lib/memory-authoring/run-context";
 import { authorizeScratchAmbientSources } from "@/lib/brain/scratch-ambient-sources";
 import { unavailableKnowledgeReference } from "@/lib/brain/knowledge-restrictions";
@@ -99,6 +103,25 @@ export function scratchOwnerFromIntent(
   }
 }
 
+function activeScratchKnowledgeCredential(runId: string): SQL {
+  return sql`SELECT 1 FROM project_tokens t
+    WHERE t.bound_run_id=${runId} AND t.origin_kind IN ('scratch_knowledge','scratch_personal_memory')
+      AND t.revoked_at IS NULL AND t.expires_at>clock_timestamp()`;
+}
+
+/** Register the bundle for credentials issued before this control-plane process started. */
+export async function prepareScratchPromptAuthoring(
+  db: Db,
+  runId: string,
+): Promise<void> {
+  const { rows } = await db.execute(sql`
+    SELECT 1 FROM runs WHERE id=${runId} AND memory_authoring_revision_id IS NULL
+      AND EXISTS(${activeScratchKnowledgeCredential(runId)})
+  `);
+
+  if (rows.length) await readMemoryAuthoringSettings(db);
+}
+
 /** Caller has written the winning Running state in this same transaction. */
 export async function freezeScratchPromptIntent(
   tx: Db,
@@ -117,10 +140,9 @@ export async function freezeScratchPromptIntent(
     input.owner,
   );
   const runId = input.client.assignment.runId;
-  const { rows } = await tx.execute(sql`
-    SELECT 1 FROM project_tokens t WHERE t.bound_run_id=${runId} AND t.origin_kind IN ('scratch_knowledge','scratch_personal_memory')
-      AND t.revoked_at IS NULL AND t.expires_at>clock_timestamp() LIMIT 1
-  `);
+  const { rows } = await tx.execute(
+    sql`${activeScratchKnowledgeCredential(runId)} LIMIT 1`,
+  );
   const guide = rows.length
     ? formatMemoryAuthoringContext(
         await retainRunMemoryAuthoringInTransaction(tx, runId),

@@ -3718,6 +3718,14 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ProjectSettingsResponse" }
+              example:
+                ok: true
+                projectId: delivery
+                defaultRunnerId: null
+                syncStrategyDefault: rebase
+                syncRunnerId: null
+                autonomousCompletion: { settings: { enabled: false }, revision: 2 }
+                taskQualificationPolicy: { version: 1, baseline: legacy, override: legacy, mode: legacy }
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "409":
@@ -21377,11 +21385,18 @@ paths:
                         type: string
                         enum:
                           - stale_authoring_settings
+                      currentRevision: { type: integer, minimum: 1 }
               example:
                 code: CONFLICT
                 message: Refresh and review the current state.
                 details:
                   reason: stale_authoring_settings
+                  currentRevision: 3
+        "413":
+          description: The JSON body exceeds 256 KiB (`CONFIG`, `json_body_too_large`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
         "422":
           description: Invalid body — e.g. an API key that is not an `env:NAME` ref (`CONFIG`).
           content:
@@ -21899,9 +21914,9 @@ paths:
   /api/librarian/cards/{cardId}/decide:
     post:
       tags: [librarian]
-      summary: (ADR-187 — Designed) Accept or reject a librarian card
+      summary: (ADR-187 — Implemented) Accept or reject a librarian card
       description: |
-        (Designed — ADR-187 D7, `LOP-08`, `LOP-09`, `LAU-08`, `LMM-01`.) The
+        (Implemented — ADR-187 D7, `LOP-08`, `LOP-09`, `LAU-08`, `LMM-01`.) The
         owner's one click on a card. `cardId` is checked against the owner's
         conversation (`404` otherwise). Under the card row lock the server
         re-reads the bound target: a card whose target moved since it was
@@ -21937,7 +21952,11 @@ paths:
         content:
           application/json:
             schema: { $ref: "#/components/schemas/LibrarianCardDecisionBody" }
-            example: { decision: accept, expectedCandidateVersion: 2 }
+            examples:
+              decideProposedAction:
+                value: { decision: accept, expectedRevision: 2 }
+              editScratchLesson:
+                value: { decision: accept, expectedRevision: 1, edits: { candidateVersion: 2, title: Review format, content: Prefer a checklist., target: null } }
       responses:
         "200":
           description: The decision result; accepted actions return their domain result.
@@ -21961,9 +21980,9 @@ paths:
   /api/librarian/memory:
     get:
       tags: [librarian]
-      summary: (ADR-190 — Designed) List the caller's personal memory
+      summary: (ADR-190 — Implemented) List the caller's personal memory
       description: |
-        (Designed — ADR-190, `LMM-02`, `LMM-03`.) The owner's active (not
+        (Implemented — ADR-190, `LMM-02`, `LMM-03`.) The owner's active (not
         forgotten) memory items and the "use memory in the next segment"
         setting. `excludedReason` says why an item is not used in context now:
         it expired, or a source project is no longer visible to the owner —
@@ -22029,11 +22048,12 @@ paths:
                   - $ref: "#/components/schemas/CBPersonalWorkspaceSearchPage"
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "403": { $ref: "#/components/responses/Forbidden" }
+        "422": { $ref: "#/components/responses/Config" }
     post:
       tags: [librarian]
-      summary: (ADR-190 — Designed) Add a personal memory item
+      summary: (ADR-190 — Implemented) Add a personal memory item
       description: |
-        (Designed — ADR-190, `LMM-01`, `LMM-02`, `LMM-11`.) The owner writes an
+        (Implemented — ADR-190, `LMM-01`, `LMM-02`, `LMM-11`.) The owner writes an
         item from the Memory dialog (`origin='explicit'`, revision 1). A
         `project`-scoped item names a project the owner can see (`404`
         otherwise). Explicitly re-remembering previously forgotten content
@@ -22045,16 +22065,37 @@ paths:
         content:
           application/json:
             schema: { $ref: "#/components/schemas/LibrarianMemoryDraft" }
-            example: { scope: general, kind: preference, content: Prefer a short checklist., tags: [workflow] }
+            example: { scope: general, kind: preference, content: Prefer a short checklist., title: Review format, path: Review/Format, tags: [workflow] }
       responses:
         "201":
           description: Item created.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/LibrarianMemoryItemResult" }
+              example:
+                itemId: 414bf19e-7375-4414-98de-f4933e4d09d9
+                revision: 1
+                item:
+                  id: 414bf19e-7375-4414-98de-f4933e4d09d9
+                  kind: preference
+                  title: Review format
+                  content: Prefer a short checklist.
+                  path: Review/Format
+                  tags: [workflow]
+                  aliases: [Checklist]
+                  frontmatter: 'language: en'
+                  scope: general
+                  projectSlug: null
+                  origin: explicit
+                  validUntil: null
+                  revision: 1
+                  excludedReason: null
+                  createdAt: "2026-12-11T11:00:00Z"
+                  updatedAt: "2026-12-11T11:00:00Z"
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
         "422": { $ref: "#/components/responses/Config" }
 
   /api/librarian/memory/{itemId}:
@@ -22185,9 +22226,9 @@ paths:
                 message: The request fields are invalid.
     patch:
       tags: [librarian]
-      summary: (ADR-190 — Designed) Edit a personal memory item
+      summary: (ADR-190 — Implemented) Edit a personal memory item
       description: |
-        (Designed — ADR-190, `LMM-02`.) An edit writes a NEW revision
+        (Implemented — ADR-190, `LMM-02`.) An edit writes a NEW revision
         (`librarian_memory_item_revisions`); content is never updated in place.
         `expectedRevision` must equal the item's current revision, else
         `409 CONFLICT` with `details.reason: "stale_revision"`. At least one
@@ -22198,7 +22239,7 @@ paths:
         content:
           application/json:
             schema: { $ref: "#/components/schemas/LibrarianMemoryPatchBody" }
-            example: { expectedRevision: 1, path: Review/Preferences, tags: [workflow] }
+            example: { expectedRevision: 1, title: Review format, path: Review/Preferences, tags: [workflow] }
       responses:
         "200":
           description: The item at its new revision.
@@ -22212,9 +22253,9 @@ paths:
         "422": { $ref: "#/components/responses/Config" }
     delete:
       tags: [librarian]
-      summary: (ADR-190 — Designed) Forget a personal memory item
+      summary: (ADR-190 — Implemented) Forget a personal memory item
       description: |
-        (Designed — ADR-190, `LMM-06`.) Forget: sets `forgotten_at`, writes a
+        (Implemented — ADR-190, `LMM-06`.) Forget: sets `forgotten_at`, writes a
         tombstone digest of the content, and bumps the conversation's
         `forget_generation` and `context_epoch`. Summary and suggestion writers
         refuse tombstoned content, so a delayed summarizer cannot recreate it;
@@ -24515,7 +24556,7 @@ paths:
       summary: Direct human edit of an accessible record (Implemented — ADR-235)
       description: Requires an active human session. A bearer credential alone receives 401 UNAUTHENTICATED. A signed-in user without edit authority receives 403 UNAUTHORIZED.
         Derives owner strictly from server state (brain_items FOR UPDATE), enforces live edit grant and
-        current_revision === expectedRevision CAS (409 stale_record_revision), writes provenance=human_direct.
+        current_revision === expectedRevision CAS (409 stale_record_revision). New source selections are appended on the same revision using current grants. An indexed section changed since selection returns 409 knowledge_source_changed.
       x-implementation-status: Implemented
       x-required-scope: knowledge:write
       security:
@@ -24535,7 +24576,7 @@ paths:
           application/json:
             schema:
               $ref: "#/components/schemas/DirectKnowledgeUpdateInput"
-            example: { expectedRevision: 1, reason: Organize under Delivery, idempotencyKey: move-maister-topic, path: Delivery/Task-status presentation }
+            example: { expectedRevision: 1, reason: File the note and attach the reviewed result, idempotencyKey: move-maister-topic, path: Delivery/Task-status presentation, sourceSelections: [{ kind: run_result, id: completed-run, revision: 1 }] }
       responses:
         "200":
           description: Updated record at new revision or idempotent exact replay.
@@ -24563,7 +24604,7 @@ paths:
       summary: Direct human creation of a knowledge record (Implemented — ADR-235)
       description: Requires an active human session. A bearer credential alone receives 401 UNAUTHENTICATED. A signed-in user without edit authority receives 403 UNAUTHORIZED.
         Derives singleton companyId server-side, verifies live domain edit authority inside transaction,
-        writes provenance=human_direct and source_restrictions=[], and maps duplicate content_hash (23505) to 409 CONFLICT.
+        writes human_direct provenance with the inherited restrictions of its selected sources, and maps duplicate content_hash (23505) to 409 CONFLICT.
       x-implementation-status: Implemented
       x-required-scope: knowledge:write
       security:
@@ -24574,7 +24615,7 @@ paths:
           application/json:
             schema:
               $ref: "#/components/schemas/DirectKnowledgeCreateInput"
-            example: { owner: { kind: project, projectId: maister-project-id }, kind: lesson, title: Task-status presentation, content: Review EN/RU labels, idempotencyKey: maister-topic-01, path: Delivery/Task-status presentation, tags: [workflow, task-status] }
+            example: { owner: { kind: project, projectId: maister-project-id }, kind: lesson, title: Task-status presentation, content: Review EN/RU labels, idempotencyKey: maister-topic-01, path: Delivery/Task-status presentation, tags: [workflow, task-status], sourceSelections: [{ kind: knowledge, id: prior-note, revision: 1 }, { kind: repository_section, id: task-status-section, snapshotDigest: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa }] }
       responses:
         "200":
           description: Exact content-guarded replay returns the currently accessible prior record without repeating
@@ -33036,7 +33077,7 @@ paths:
         - &a6
           name: path
           in: query
-          schema: { type: string, minLength: 0, maxLength: 1024 }
+          schema: { type: string, minLength: 0, maxLength: 512 }
           example: Delivery
           description: Normalized owner-relative folder. Omit for root.
         - &a3
@@ -33065,7 +33106,7 @@ paths:
                 nextCursor: null
           headers:
             Cache-Control:
-              schema: { type: string, enum: [ no-store ] }
+              schema: { type: string, enum: [ "private, no-store" ] }
         "400": { $ref: "#/components/responses/WorkspaceInvalid" }
         "401": { $ref: "#/components/responses/WorkspaceUnauthenticated" }
         "403": { $ref: "#/components/responses/WorkspaceForbidden" }
@@ -33114,7 +33155,7 @@ paths:
                 nextCursor: null
           headers:
             Cache-Control:
-              schema: { type: string, enum: [ no-store ] }
+              schema: { type: string, enum: [ "private, no-store" ] }
         "400": { $ref: "#/components/responses/WorkspaceInvalid" }
         "401": { $ref: "#/components/responses/WorkspaceUnauthenticated" }
         "403": { $ref: "#/components/responses/WorkspaceForbidden" }
@@ -33143,7 +33184,7 @@ paths:
                 nextCursor: null
           headers:
             Cache-Control:
-              schema: { type: string, enum: [ no-store ] }
+              schema: { type: string, enum: [ "private, no-store" ] }
         "401": { $ref: "#/components/responses/WorkspaceUnauthenticated" }
         "403": { $ref: "#/components/responses/WorkspaceForbidden" }
         "404": { $ref: "#/components/responses/WorkspaceConcealed" }
@@ -33161,7 +33202,11 @@ paths:
           required: true
           schema: *a2
           example: 414bf19e-7375-4414-98de-f4933e4d09d9
-        - *a7
+        - name: direction
+          in: query
+          schema: { type: string, enum: [ in, out ], default: out }
+          example: out
+          description: Incoming or outgoing connections.
         - *a8
         - *a3
         - *a4
@@ -33174,7 +33219,7 @@ paths:
               example: { items: [], nextCursor: null }
           headers:
             Cache-Control:
-              schema: { type: string, enum: [ no-store ] }
+              schema: { type: string, enum: [ "private, no-store" ] }
         "401": { $ref: "#/components/responses/WorkspaceUnauthenticated" }
         "403": { $ref: "#/components/responses/WorkspaceForbidden" }
         "404": { $ref: "#/components/responses/WorkspaceConcealed" }
@@ -33182,7 +33227,7 @@ paths:
   /api/knowledge/unorganized:
     get:
       operationId: listUnorganizedKnowledge
-      summary: Find project records, indexed sections, or Run evidence without a visible topic association
+      summary: Find project records, indexed sections, or Run evidence for organization or attachment
       x-implementation-status: Implemented
       security: *a1
       parameters:
@@ -33199,9 +33244,13 @@ paths:
         - name: offset
           in: query
           schema: { type: integer, minimum: 0, maximum: 10000, default: 0 }
+        - name: includeOrganized
+          in: query
+          description: Include accessible filed or already associated sources when attaching evidence to an existing note.
+          schema: { type: boolean, default: false }
       responses:
         "200":
-          description: Up to twenty accessible selections and excerpts. Run overviews and exact retained results have distinct kinds and meanings.
+          description: Up to twenty accessible selections and excerpts. A repository selection pins the displayed section and indexed version. Run overviews and exact retained results have distinct kinds and meanings.
           content:
             application/json:
               schema:
@@ -33217,26 +33266,26 @@ paths:
                       additionalProperties: false
                       required: [source, label]
                       properties:
-                        source: { $ref: "#/components/schemas/CBWorkspaceReference" }
+                        source: { $ref: "#/components/schemas/KnowledgeSourceSelection" }
                         label: { type: string, minLength: 1, maxLength: 256 }
                         excerpt: { type: string, maxLength: 8192 }
                   nextOffset: { type: integer, minimum: 1, maximum: 10000, nullable: true }
         "401": { $ref: "#/components/responses/WorkspaceUnauthenticated" }
         "403": { $ref: "#/components/responses/WorkspaceForbidden" }
-        "400": { description: Invalid query. }
+        "400": { $ref: "#/components/responses/WorkspaceInvalid" }
+        "404": { $ref: "#/components/responses/WorkspaceConcealed" }
   /api/knowledge/authoring-guide:
     get:
       operationId: getWorkspaceAuthoringGuide
       summary: Read the effective memory-authoring guide
-      description: Current knowledge editors can inspect the text and effective revision and read the active authoring language. Installation compare and history require admin authority. A project uses its own preference and My Memory uses the current user's personal preference. Both inherit the installation language when unset.
+      description: An active session can inspect the text and effective revision and read the active authoring language. Installation compare and history require admin authority. A project uses its own preference and My Memory uses the current user's personal preference. Both inherit the installation language when unset.
       x-implementation-status: Implemented
-      x-required-scope: knowledge:write
       security: *a1
       parameters:
         - in: query
           name: projectId
           schema: *a2
-          description: Resolve the current readable project's knowledge language.
+          description: Resolve the project language under the caller's current knowledge:read grant.
         - in: query
           name: workspace
           schema: { type: string, enum: [ personal ] }
@@ -33259,7 +33308,7 @@ paths:
                 }
           headers:
             Cache-Control:
-              schema: { type: string, enum: [ no-store ] }
+              schema: { type: string, enum: [ "private, no-store" ] }
             X-MAISter-Knowledge-Language:
               schema: { type: string, enum: [ en, ru ] }
         "400": { $ref: "#/components/responses/WorkspaceInvalid" }
@@ -33271,7 +33320,7 @@ paths:
       operationId: previewTaskRunLesson
       summary: Preview evidence-backed lesson candidates
       description: Validate current source visibility, Run eligibility and the destination before provider use. Read authorized evidence with native anchors. A preview creates no published revision.
-      x-implementation-status: Designed
+      x-implementation-status: Implemented
       security: *a1
       parameters: &a9
         - name: runId
@@ -33291,7 +33340,7 @@ paths:
                     outcome: ready
                     previewToken: review-preview-token-20261210
                     candidates:
-                      - candidateId: candidate-01
+                      - candidateId: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
                         candidateVersion: 1
                         target: *a5
                         title: Task-status presentation
@@ -33315,14 +33364,14 @@ paths:
                 additionalProperties: false
                 required: [ code, message ]
                 properties:
-                  code: { type: string, enum: [ PRECONDITION ] }
+                  code: { type: string, enum: [ PRECONDITION, CONFLICT ] }
                   message: { type: string, minLength: 1, maxLength: 1024 }
                   details:
                     type: object
                     additionalProperties: false
                     required: [ reason ]
                     properties:
-                      reason: { type: string, enum: [ lesson_source_ineligible ] }
+                      reason: { type: string, enum: [ lesson_source_ineligible, stale_lesson_preview ] }
               example:
                 code: PRECONDITION
                 message: Run evidence is not eligible.
@@ -33343,8 +33392,8 @@ paths:
     post:
       operationId: submitTaskRunLesson
       summary: Submit selected candidates for review
-      description: Check the preview, actor and target revision again. Repeated evidence returns one current authorized receipt. Only personal submission accepts owner edits in the selection.
-      x-implementation-status: Designed
+      description: Check the preview, actor and target revision again. Repeated evidence returns one current authorized receipt.
+      x-implementation-status: Implemented
       security: *a1
       parameters: *a9
       requestBody:
@@ -33355,7 +33404,7 @@ paths:
             example: &a12
               previewToken: review-preview-token-20261210
               selected:
-                - { candidateId: candidate-01 }
+                - { candidateId: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa }
               idempotencyKey: selection-task-01
       responses:
         "200":
@@ -33365,11 +33414,12 @@ paths:
               schema: { $ref: "#/components/schemas/WorkspaceLessonReceipts" }
               example:
                 items:
-                  - { candidateId: candidate-01, reviewId: review-01, destination: project_review, status: pending, reused: false }
+                  - { candidateId: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa, reviewId: review-01, destination: project_review, status: pending, reused: false }
         "400": { $ref: "#/components/responses/WorkspaceInvalid" }
         "401": { $ref: "#/components/responses/WorkspaceUnauthenticated" }
         "403": { $ref: "#/components/responses/WorkspaceForbidden" }
         "404": { $ref: "#/components/responses/WorkspaceConcealed" }
+        "413": { $ref: "#/components/responses/WorkspaceLessonTooLarge" }
         "409":
           description: Refresh and review the current state.
           content:
@@ -33379,14 +33429,14 @@ paths:
                 additionalProperties: false
                 required: [ code, message ]
                 properties:
-                  code: { type: string, enum: [ CONFLICT ] }
+                  code: { type: string, enum: [ PRECONDITION, CONFLICT ] }
                   message: { type: string, minLength: 1, maxLength: 1024 }
                   details:
                     type: object
                     additionalProperties: false
                     required: [ reason ]
                     properties:
-                      reason: { type: string, enum: [ stale_lesson_preview ] }
+                      reason: { type: string, enum: [ stale_lesson_preview, lesson_source_ineligible, idempotency_payload_mismatch ] }
               example:
                 code: CONFLICT
                 message: Refresh and review the current state.
@@ -33396,7 +33446,7 @@ paths:
       operationId: previewScratchProjectLesson
       summary: Preview evidence-backed lesson candidates
       description: Validate current source visibility, Run eligibility and the destination before provider use. Read authorized evidence with native anchors. A preview creates no published revision.
-      x-implementation-status: Designed
+      x-implementation-status: Implemented
       security: *a1
       parameters: &a11
         - name: runId
@@ -33424,7 +33474,8 @@ paths:
         "400": { $ref: "#/components/responses/WorkspaceInvalid" }
         "401": { $ref: "#/components/responses/WorkspaceUnauthenticated" }
         "403": { $ref: "#/components/responses/WorkspaceForbidden" }
-        "404": { $ref: "#/components/responses/WorkspaceConcealed" }
+        "404": { $ref: "#/components/responses/ScratchLessonSourceConcealed" }
+        "413": { $ref: "#/components/responses/WorkspaceLessonTooLarge" }
         "409":
           description: Run evidence is not eligible.
           content:
@@ -33434,14 +33485,14 @@ paths:
                 additionalProperties: false
                 required: [ code, message ]
                 properties:
-                  code: { type: string, enum: [ PRECONDITION ] }
+                  code: { type: string, enum: [ PRECONDITION, CONFLICT ] }
                   message: { type: string, minLength: 1, maxLength: 1024 }
                   details:
                     type: object
                     additionalProperties: false
                     required: [ reason ]
                     properties:
-                      reason: { type: string, enum: [ lesson_source_ineligible ] }
+                      reason: { type: string, enum: [ lesson_source_ineligible, stale_lesson_preview ] }
               example:
                 code: PRECONDITION
                 message: Run evidence is not eligible.
@@ -33462,8 +33513,8 @@ paths:
     post:
       operationId: submitScratchProjectLesson
       summary: Submit selected candidates for review
-      description: Check the preview, actor and target revision again. Repeated evidence returns one current authorized receipt. Only personal submission accepts owner edits in the selection.
-      x-implementation-status: Designed
+      description: Check the preview, actor and target revision again. Repeated evidence returns one current authorized receipt.
+      x-implementation-status: Implemented
       security: *a1
       parameters: *a11
       requestBody:
@@ -33480,11 +33531,12 @@ paths:
               schema: { $ref: "#/components/schemas/WorkspaceLessonReceipts" }
               example:
                 items:
-                  - { candidateId: candidate-01, reviewId: review-01, destination: project_review, status: pending, reused: false }
+                  - { candidateId: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa, reviewId: review-01, destination: project_review, status: pending, reused: false }
         "400": { $ref: "#/components/responses/WorkspaceInvalid" }
         "401": { $ref: "#/components/responses/WorkspaceUnauthenticated" }
         "403": { $ref: "#/components/responses/WorkspaceForbidden" }
-        "404": { $ref: "#/components/responses/WorkspaceConcealed" }
+        "404": { $ref: "#/components/responses/ScratchLessonSourceConcealed" }
+        "413": { $ref: "#/components/responses/WorkspaceLessonTooLarge" }
         "409":
           description: Refresh and review the current state.
           content:
@@ -33494,14 +33546,14 @@ paths:
                 additionalProperties: false
                 required: [ code, message ]
                 properties:
-                  code: { type: string, enum: [ CONFLICT ] }
+                  code: { type: string, enum: [ PRECONDITION, CONFLICT ] }
                   message: { type: string, minLength: 1, maxLength: 1024 }
                   details:
                     type: object
                     additionalProperties: false
                     required: [ reason ]
                     properties:
-                      reason: { type: string, enum: [ stale_lesson_preview ] }
+                      reason: { type: string, enum: [ stale_lesson_preview, lesson_source_ineligible, idempotency_payload_mismatch ] }
               example:
                 code: CONFLICT
                 message: Refresh and review the current state.
@@ -33511,7 +33563,7 @@ paths:
       operationId: previewScratchPersonalLesson
       summary: Preview evidence-backed lesson candidates
       description: Validate current source visibility, Run eligibility and the destination before provider use. Read authorized evidence with native anchors. A preview creates no published revision.
-      x-implementation-status: Designed
+      x-implementation-status: Implemented
       security: *a1
       parameters: &a13
         - name: runId
@@ -33539,7 +33591,8 @@ paths:
         "400": { $ref: "#/components/responses/WorkspaceInvalid" }
         "401": { $ref: "#/components/responses/WorkspaceUnauthenticated" }
         "403": { $ref: "#/components/responses/WorkspaceForbidden" }
-        "404": { $ref: "#/components/responses/WorkspaceConcealed" }
+        "404": { $ref: "#/components/responses/ScratchLessonSourceConcealed" }
+        "413": { $ref: "#/components/responses/WorkspaceLessonTooLarge" }
         "409":
           description: Run evidence is not eligible.
           content:
@@ -33549,14 +33602,14 @@ paths:
                 additionalProperties: false
                 required: [ code, message ]
                 properties:
-                  code: { type: string, enum: [ PRECONDITION ] }
+                  code: { type: string, enum: [ PRECONDITION, CONFLICT ] }
                   message: { type: string, minLength: 1, maxLength: 1024 }
                   details:
                     type: object
                     additionalProperties: false
                     required: [ reason ]
                     properties:
-                      reason: { type: string, enum: [ lesson_source_ineligible ] }
+                      reason: { type: string, enum: [ lesson_source_ineligible, stale_lesson_preview ] }
               example:
                 code: PRECONDITION
                 message: Run evidence is not eligible.
@@ -33577,16 +33630,23 @@ paths:
     post:
       operationId: submitScratchPersonalLesson
       summary: Submit selected candidates for review
-      description: Check the preview, actor and target revision again. Repeated evidence returns one current authorized receipt. Only personal submission accepts owner edits in the selection.
-      x-implementation-status: Designed
+      description: Check the preview, actor and target revision again. Repeated evidence returns one current authorized receipt.
+      x-implementation-status: Implemented
       security: *a1
       parameters: *a13
       requestBody:
         required: true
         content:
           application/json:
-            schema: { $ref: "#/components/schemas/WorkspaceLessonSelection" }
-            example: *a12
+            schema: { $ref: "#/components/schemas/WorkspacePersonalLessonSelection" }
+            example:
+              previewToken: review-preview-token-20261210
+              selected:
+                - candidateId: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+                  editedTitle: Preferred review format
+                  editedContent: Prefer a short checklist.
+                  target: { kind: personal, id: review-format, revision: 1 }
+              idempotencyKey: selection-personal-01
       responses:
         "200":
           description: Authorized outcome.
@@ -33595,11 +33655,12 @@ paths:
               schema: { $ref: "#/components/schemas/WorkspaceLessonReceipts" }
               example:
                 items:
-                  - { candidateId: candidate-01, reviewId: review-01, destination: personal_review, status: pending, reused: false }
+                  - { candidateId: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa, reviewId: review-01, destination: personal_review, status: pending, reused: false }
         "400": { $ref: "#/components/responses/WorkspaceInvalid" }
         "401": { $ref: "#/components/responses/WorkspaceUnauthenticated" }
         "403": { $ref: "#/components/responses/WorkspaceForbidden" }
-        "404": { $ref: "#/components/responses/WorkspaceConcealed" }
+        "404": { $ref: "#/components/responses/ScratchLessonSourceConcealed" }
+        "413": { $ref: "#/components/responses/WorkspaceLessonTooLarge" }
         "409":
           description: Refresh and review the current state.
           content:
@@ -33609,14 +33670,14 @@ paths:
                 additionalProperties: false
                 required: [ code, message ]
                 properties:
-                  code: { type: string, enum: [ CONFLICT ] }
+                  code: { type: string, enum: [ PRECONDITION, CONFLICT ] }
                   message: { type: string, minLength: 1, maxLength: 1024 }
                   details:
                     type: object
                     additionalProperties: false
                     required: [ reason ]
                     properties:
-                      reason: { type: string, enum: [ stale_lesson_preview ] }
+                      reason: { type: string, enum: [ stale_lesson_preview, lesson_source_ineligible, forgotten_memory, idempotency_payload_mismatch ] }
               example:
                 code: CONFLICT
                 message: Refresh and review the current state.
@@ -33626,7 +33687,7 @@ paths:
       operationId: exportWorkspaceSnapshot
       summary: Export a project collection as an Obsidian ZIP
       description: Authorize the selection and every source at export. Request application/json to preview authorized linked pages outside the selection. Submit the expanded selection or download the bounded ZIP with permalinks. The selection contains only project pages from one project.
-      x-implementation-status: Designed
+      x-implementation-status: Implemented
       security: *a1
       parameters:
         - in: header
@@ -33682,15 +33743,21 @@ paths:
                 additionalProperties: false
                 required: [ code, message ]
                 properties:
-                  code: { type: string, enum: [ PRECONDITION ] }
+                  code: { type: string, enum: [ PRECONDITION, CONFIG ] }
                   message: { type: string, minLength: 1, maxLength: 1024 }
-              example: { code: PRECONDITION, message: The collection exceeds the archive limits. }
+                  details:
+                    type: object
+                    additionalProperties: false
+                    required: [ reason ]
+                    properties:
+                      reason: { type: string, enum: [ payload_too_large, knowledge_body_too_large, json_body_too_large ] }
+              example: { code: PRECONDITION, message: The collection exceeds the archive limits., details: { reason: payload_too_large } }
   /api/knowledge/snapshots/import/preview:
     post:
       operationId: previewWorkspaceSnapshot
       summary: Preview ZIP import decisions
       description: Bind the actor, single project, archive digest and reviewed heads. Recheck current authorization. Reject malformed archives and unresolved or stale decisions before any mutation.
-      x-implementation-status: Designed
+      x-implementation-status: Implemented
       security: *a1
       requestBody:
         required: true
@@ -33720,27 +33787,6 @@ paths:
         "401": { $ref: "#/components/responses/WorkspaceUnauthenticated" }
         "403": { $ref: "#/components/responses/WorkspaceForbidden" }
         "404": { $ref: "#/components/responses/WorkspaceConcealed" }
-        "409":
-          description: Refresh and review the current state.
-          content:
-            application/json:
-              schema:
-                type: object
-                additionalProperties: false
-                required: [ code, message ]
-                properties:
-                  code: { type: string, enum: [ CONFLICT ] }
-                  message: { type: string, minLength: 1, maxLength: 1024 }
-                  details:
-                    type: object
-                    additionalProperties: false
-                    required: [ reason ]
-                    properties:
-                      reason: { type: string, enum: [ stale_snapshot_preview, unresolved_snapshot_entries ] }
-              example:
-                code: CONFLICT
-                message: Refresh and review the current state.
-                details: { reason: stale_snapshot_preview }
         "413":
           description: The archive exceeds the import limits.
           content:
@@ -33750,15 +33796,21 @@ paths:
                 additionalProperties: false
                 required: [ code, message ]
                 properties:
-                  code: { type: string, enum: [ PRECONDITION ] }
+                  code: { type: string, enum: [ PRECONDITION, CONFIG ] }
                   message: { type: string, minLength: 1, maxLength: 1024 }
-              example: { code: PRECONDITION, message: The archive exceeds the import limits. }
+                  details:
+                    type: object
+                    additionalProperties: false
+                    required: [ reason ]
+                    properties:
+                      reason: { type: string, enum: [ payload_too_large, knowledge_body_too_large, json_body_too_large ] }
+              example: { code: PRECONDITION, message: The archive exceeds the import limits., details: { reason: payload_too_large } }
   /api/knowledge/snapshots/import/apply:
     post:
       operationId: applyWorkspaceSnapshot
       summary: Apply a reviewed ZIP
       description: Bind the actor, single project, archive digest and reviewed heads. Recheck current authorization. Reject malformed archives and unresolved or stale decisions before any mutation.
-      x-implementation-status: Designed
+      x-implementation-status: Implemented
       security: *a1
       requestBody:
         required: true
@@ -33807,7 +33859,7 @@ paths:
                     additionalProperties: false
                     required: [ reason ]
                     properties:
-                      reason: { type: string, enum: [ stale_snapshot_preview, unresolved_snapshot_entries ] }
+                      reason: { type: string, enum: [ stale_snapshot_preview, duplicate_content_hash, knowledge_path_conflict, stale_record_revision ] }
               example:
                 code: CONFLICT
                 message: Refresh and review the current state.
@@ -33821,9 +33873,15 @@ paths:
                 additionalProperties: false
                 required: [ code, message ]
                 properties:
-                  code: { type: string, enum: [ PRECONDITION ] }
+                  code: { type: string, enum: [ PRECONDITION, CONFIG ] }
                   message: { type: string, minLength: 1, maxLength: 1024 }
-              example: { code: PRECONDITION, message: The archive exceeds the import limits. }
+                  details:
+                    type: object
+                    additionalProperties: false
+                    required: [ reason ]
+                    properties:
+                      reason: { type: string, enum: [ payload_too_large, knowledge_body_too_large, json_body_too_large ] }
+              example: { code: PRECONDITION, message: The archive exceeds the import limits., details: { reason: payload_too_large } }
 
 components:
   securitySchemes:
@@ -34036,7 +34094,49 @@ components:
             properties:
               code: { type: string, enum: [ PRECONDITION ] }
               message: { type: string, minLength: 1, maxLength: 1024 }
+              details:
+                type: object
+                additionalProperties: false
+                required: [ reason ]
+                properties:
+                  reason: { type: string, enum: [ knowledge_reference_unavailable, not_found, run_unavailable ] }
           example: { code: PRECONDITION, message: Source not available. }
+    WorkspaceLessonTooLarge:
+      description: The lesson JSON body exceeds the supported size.
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [code, message, details]
+            properties:
+              code: { type: string, enum: [CONFIG] }
+              message: { type: string, minLength: 1 }
+              details:
+                type: object
+                additionalProperties: false
+                required: [reason]
+                properties:
+                  reason: { type: string, enum: [knowledge_body_too_large] }
+          example: { code: CONFIG, message: The lesson JSON body exceeds its byte limit., details: { reason: knowledge_body_too_large } }
+    ScratchLessonSourceConcealed:
+      description: The Run, selected source, or target is unavailable under current access.
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [ code, message, details ]
+            properties:
+              code: { type: string, enum: [ PRECONDITION ] }
+              message: { type: string, minLength: 1, maxLength: 1024 }
+              details:
+                type: object
+                additionalProperties: false
+                required: [ reason ]
+                properties:
+                  reason: { type: string, enum: [ run_unavailable, knowledge_reference_unavailable, not_found ] }
+          example: { code: PRECONDITION, message: Scratch run is unavailable., details: { reason: run_unavailable } }
     R3AttachmentRead404:
       description: The attachment or its source is unavailable under current access.
       content:
@@ -34862,7 +34962,7 @@ components:
             additionalProperties: false
             required: [ path, label ]
             properties:
-              path: &a6 { type: string, minLength: 1, maxLength: 1024 }
+              path: &a6 { type: string, minLength: 1, maxLength: 512 }
               label: { type: string, minLength: 1, maxLength: 256 }
         items:
           type: array
@@ -34874,7 +34974,7 @@ components:
       additionalProperties: false
       required: [ itemId, revision, title, content, destination ]
       properties:
-        path: { type: string, minLength: 1, maxLength: 1024, nullable: true }
+        path: { type: string, minLength: 1, maxLength: 512, nullable: true }
         aliases:
           type: array
           maxItems: 20
@@ -34960,7 +35060,7 @@ components:
             additionalProperties: false
             required: [ candidateId, title, diff, evidence, candidateVersion ]
             properties:
-              candidateId: *a3
+              candidateId: &workspaceCandidateId { type: string, pattern: "^[a-f0-9]{64}$" }
               target: { $ref: "#/components/schemas/CBWorkspaceReference" }
               title: { type: string, minLength: 1, maxLength: 256 }
               diff: *a5
@@ -34984,12 +35084,47 @@ components:
             additionalProperties: false
             required: [ candidateId ]
             properties:
-              candidateId: *a3
-              editedTitle: { type: string, minLength: 1, maxLength: 256 }
-              editedContent: *a5
-              target: { $ref: "#/components/schemas/CBWorkspaceReference" }
+              candidateId: *workspaceCandidateId
           minItems: 1
-        idempotencyKey: { type: string, minLength: 8, maxLength: 128, pattern: "^[A-Za-z0-9._:-]+$" }
+        idempotencyKey:
+          type: string
+          minLength: 8
+          maxLength: 128
+          pattern: "^[A-Za-z0-9._:-]+$"
+          description: Reserved request key. Lesson replay is resolved by the retained evidence episode and candidate identity.
+    WorkspacePersonalLessonSelection:
+      type: object
+      additionalProperties: false
+      required: [ previewToken, selected, idempotencyKey ]
+      properties:
+        previewToken: { type: string, minLength: 1, maxLength: 2048 }
+        selected:
+          type: array
+          maxItems: 12
+          items:
+            type: object
+            additionalProperties: false
+            required: [ candidateId ]
+            properties:
+              candidateId: *workspaceCandidateId
+              editedTitle: { type: string, minLength: 1, maxLength: 256 }
+              editedContent: { type: string, minLength: 1, maxLength: 32000, pattern: '\S' }
+              target:
+                type: object
+                additionalProperties: false
+                required: [ kind, id, revision ]
+                properties:
+                  kind: { type: string, enum: [ personal ] }
+                  id: *a3
+                  revision: *a4
+                  label: { type: string }
+          minItems: 1
+        idempotencyKey:
+          type: string
+          minLength: 8
+          maxLength: 128
+          pattern: "^[A-Za-z0-9._:-]+$"
+          description: Reserved request key. Lesson replay is resolved by the retained evidence episode and candidate identity.
     WorkspaceLessonReceipts:
       type: object
       additionalProperties: false
@@ -35003,12 +35138,11 @@ components:
             additionalProperties: false
             required: [ candidateId, reviewId, destination, status, reused ]
             properties:
-              candidateId: *a3
+              candidateId: *workspaceCandidateId
               reviewId: *a3
               destination: { type: string, enum: [ project_review, personal_review ] }
-              status: { type: string, enum: [ pending, accepted, rejected ] }
+              status: { type: string, enum: [ pending, accepted, rejected, expired, superseded, cleared_by_reset ] }
               reused: { type: boolean }
-              published: { $ref: "#/components/schemas/CBWorkspaceReference" }
     WorkspaceBrainSettingsPatch:
       type: object
       additionalProperties: false
@@ -35104,6 +35238,15 @@ components:
               current: { $ref: "#/components/schemas/CBWorkspaceReference" }
               diff: *a5
               problem: { type: string, minLength: 1, maxLength: 256 }
+              linkIssues:
+                type: array
+                items:
+                  type: object
+                  additionalProperties: false
+                  required: [target, status]
+                  properties:
+                    target: { type: string, minLength: 1, maxLength: 4096 }
+                    status: { type: string, enum: [ambiguous, missing, outside_selection] }
     WorkspaceSnapshotReceipt:
       type: object
       additionalProperties: false
@@ -43530,20 +43673,29 @@ components:
       additionalProperties: false
       required: [ok, projectId]
       properties:
-        knowledgeLanguage:
-          type: string
-          enum:
-            - en
-            - ru
-            - null
-          nullable: true
-        effectiveKnowledgeLanguage:
-          type: string
-          enum:
-            - en
-            - ru
-        suggestLessonsFromTaskRuns:
-          type: boolean
+        syncStrategyDefault: { type: string, enum: [rebase, merge] }
+        syncRunnerId: { type: string, nullable: true }
+        autonomousCompletion:
+          type: object
+          additionalProperties: false
+          required: [settings, revision]
+          properties:
+            settings:
+              type: object
+              additionalProperties: false
+              required: [enabled]
+              properties:
+                enabled: { type: boolean }
+                riskMax: { type: string, enum: [low, medium, high] }
+                confidenceMin: { type: number, minimum: 0, maximum: 1 }
+                changedFilesMax: { type: integer, minimum: 1 }
+                changedLinesMax: { type: integer, minimum: 1 }
+                approvedCiSources:
+                  type: array
+                  minItems: 1
+                  maxItems: 64
+                  items: { type: string, minLength: 1, maxLength: 256 }
+            revision: { type: integer, minimum: 1 }
         taskQualificationPolicy:
           type: object
           additionalProperties: false
@@ -47400,6 +47552,7 @@ components:
             - no-reattach-source
             - pr-missing
             - pr-closed
+            - scratch-personal-memory-protected
             - null
     DiscardChangesResponse:
       type: object
@@ -52001,14 +52154,15 @@ components:
       additionalProperties: false
       required: [kind, content, scope]
       description: |
-        (Designed — ADR-190, `LMM-02`) A personal memory item to write.
+        (Implemented — ADR-190, `LMM-02`) A personal memory item to write.
         `projectSlug` is required when `scope` is `project` and refused
         otherwise (`422 CONFIG`).
       properties:
+        title: { type: string, minLength: 1, maxLength: 256 }
         path:
           type: string
           minLength: 1
-          maxLength: 1024
+          maxLength: 512
           nullable: true
         aliases:
           type: array
@@ -52498,17 +52652,33 @@ components:
       additionalProperties: false
       required: [decision]
       properties:
-        expectedCandidateVersion:
-          type: integer
-          minimum: 1
-          maximum: 2147483647
         decision:
           type: string
           enum: [accept, reject]
         expectedRevision:
-          type: string
-          maxLength: 128
-          description: The card's `targetRevision` as the owner saw it.
+          type: integer
+          minimum: 0
+          description: The card's target revision as the owner saw it.
+        edits: { $ref: "#/components/schemas/WorkspaceScratchLessonEdits" }
+
+    WorkspaceScratchLessonEdits:
+      type: object
+      additionalProperties: false
+      required: [candidateVersion]
+      properties:
+        candidateVersion: { type: integer, minimum: 1, maximum: 2147483647 }
+        title: { type: string, minLength: 1, maxLength: 256 }
+        content: { type: string, minLength: 1, maxLength: 32000, pattern: '\S' }
+        target:
+          type: object
+          nullable: true
+          additionalProperties: false
+          required: [kind, id, revision]
+          properties:
+            kind: { type: string, enum: [personal] }
+            id: { type: string, minLength: 1, maxLength: 128 }
+            revision: { type: integer, minimum: 1, maximum: 2147483647 }
+            label: { type: string }
 
     LibrarianCardDecisionResult:
       type: object
@@ -52535,7 +52705,7 @@ components:
     LibrarianMemoryItem:
       type: object
       additionalProperties: false
-      description: (Designed — ADR-190, `LMM-02`) Explicit projection of one personal memory item.
+      description: (Implemented — ADR-190, `LMM-02`) Explicit projection of one personal memory item.
       required:
         [
           id,
@@ -52556,6 +52726,17 @@ components:
           type: string
           enum: [preference, goal, commitment, fact]
         content: { type: string }
+        title: { type: string, minLength: 1, maxLength: 256 }
+        path: { type: string, maxLength: 512, nullable: true }
+        tags:
+          type: array
+          maxItems: 10
+          items: { type: string, minLength: 1, maxLength: 64 }
+        aliases:
+          type: array
+          maxItems: 20
+          items: { type: string, minLength: 1, maxLength: 256 }
+        frontmatter: { type: string, maxLength: 16000 }
         scope:
           type: string
           enum: [general, project]
@@ -52604,10 +52785,11 @@ components:
       required: [expectedRevision]
       minProperties: 2
       properties:
+        title: { type: string, minLength: 1, maxLength: 256 }
         path:
           type: string
           minLength: 1
-          maxLength: 1024
+          maxLength: 512
           nullable: true
         aliases:
           type: array
@@ -59351,6 +59533,14 @@ components:
       additionalProperties: false
       required: [id, owner, revision, title, assertionPreview, assertionTruncated, kind, basis, lifecycle, visibility, confirmationState, freshnessState, conflict, updatedAt]
       properties:
+        semanticPassage:
+          type: object
+          additionalProperties: false
+          description: The digest-verified winning embedding segment of the returned authorized revision.
+          required: [ordinal, text]
+          properties:
+            ordinal: { type: integer, minimum: 0 }
+            text: { type: string, minLength: 1, maxLength: 8000 }
         position: { type: integer, minimum: 1, description: One-based position in the returned page or numbered UI search. }
         matchedBy:
           type: array
@@ -61499,6 +61689,31 @@ components:
         observedRef: { type: string, minLength: 1, maxLength: 256 }
         recordedAt: { type: string, format: date-time }
         replayed: { type: boolean }
+    KnowledgeSourceSelection:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [kind, id, revision]
+          properties:
+            kind: { type: string, enum: [knowledge, run_result] }
+            id: { type: string, minLength: 1, maxLength: 128 }
+            label: { type: string, minLength: 1, maxLength: 256 }
+            revision: { type: integer, minimum: 1, maximum: 2147483647 }
+        - type: object
+          additionalProperties: false
+          required: [kind, id]
+          properties:
+            kind: { type: string, enum: [run] }
+            id: { type: string, minLength: 1, maxLength: 128 }
+            label: { type: string, minLength: 1, maxLength: 256 }
+        - type: object
+          additionalProperties: false
+          required: [kind, id, snapshotDigest]
+          properties:
+            kind: { type: string, enum: [repository_section] }
+            id: { type: string, minLength: 1, maxLength: 128 }
+            label: { type: string, minLength: 1, maxLength: 256 }
+            snapshotDigest: { type: string, pattern: '^[a-f0-9]{64}$' }
     DirectKnowledgeCreateInput:
       type: object
       additionalProperties: false
@@ -61507,8 +61722,9 @@ components:
         path:
           type: string
           minLength: 1
-          maxLength: 1024
+          maxLength: 512
           nullable: true
+          description: The normalized note path and lookup key are each limited to 512 UTF-8 bytes.
         aliases:
           type: array
           maxItems: 20
@@ -61524,7 +61740,7 @@ components:
           type: array
           maxItems: 64
           items:
-            $ref: "#/components/schemas/CBWorkspaceReference"
+            $ref: "#/components/schemas/KnowledgeSourceSelection"
         owner:
           $ref: "#/components/schemas/CBOwner"
         kind:
@@ -61559,13 +61775,14 @@ components:
       type: object
       additionalProperties: false
       required: [expectedRevision, reason, idempotencyKey]
-      description: Omitted title, body and metadata retain their current values.
+      description: Omitted title, body and metadata retain their current values. Source selections add to existing attachments.
       properties:
         path:
           type: string
           minLength: 1
-          maxLength: 1024
+          maxLength: 512
           nullable: true
+          description: The normalized note path and lookup key are each limited to 512 UTF-8 bytes.
         aliases:
           type: array
           maxItems: 20
@@ -61577,6 +61794,11 @@ components:
           type: string
           minLength: 0
           maxLength: 16000
+        sourceSelections:
+          type: array
+          maxItems: 64
+          items:
+            $ref: "#/components/schemas/KnowledgeSourceSelection"
         expectedRevision:
           type: integer
           minimum: 1

@@ -10,6 +10,7 @@ import {
   updateKnowledgeMetadata,
 } from "./codec";
 import { splitFrontmatter } from "./frontmatter";
+import { readKnowledgeLinks, readWikilink } from "./links";
 
 import { MaisterError } from "@/lib/errors-core";
 
@@ -41,9 +42,20 @@ export const portableRewriteSchema = z.strictObject({
   original: z.string().min(1).max(4096),
 });
 type PortableRewrite = z.infer<typeof portableRewriteSchema>;
+type SeparatedPage = Readonly<{ body: string; frontmatter: string }>;
 
 function plainFrontmatter(source: string, remove: readonly string[]): string {
   const block = splitFrontmatter(source);
+  const root = block.doc.contents;
+
+  if (isMap(root) && root.flow) {
+    // Portable identity lines are block-style properties. Render the flow map
+    // as a block before adding them, without deleting a shared physical line.
+    for (const key of remove) block.doc.delete(key);
+    root.flow = false;
+
+    return block.doc.toString();
+  }
   const offsets = remove
     .flatMap((key) => {
       if (!block.doc.has(key)) return [];
@@ -55,7 +67,7 @@ function plainFrontmatter(source: string, remove: readonly string[]): string {
         : undefined;
 
       if (
-        (!isScalar(value) && !isSeq(value)) ||
+        (!isScalar(value) && !isSeq(value) && !isMap(value)) ||
         !value.range ||
         !isScalar(entry?.key) ||
         !entry.key.range
@@ -97,9 +109,10 @@ export function serializePortablePage(input: {
     ),
   );
   const base = input.frontmatter ?? parsed.frontmatter;
-  const portableRelations = parseKnowledgeMarkdown(
-    base ? `---\n${base}\n---\n` : "",
-  ).relations;
+  const metadata = base
+    ? `---\n${base}${base.endsWith("\n") ? "" : "\n"}---\n`
+    : "";
+  const portableRelations = parseKnowledgeMarkdown(metadata).relations;
   const aliases = input.aliases ?? parsed.aliases;
   const tags = input.tags ?? parsed.tags;
   const relationRewrites: PortableRewrite[] = [];
@@ -124,10 +137,7 @@ export function serializePortablePage(input: {
         }),
     ]),
   );
-  const initial = plainFrontmatter(base ? `---\n${base}\n---\n` : "", [
-    "maister_id",
-    "maister_revision",
-  ]);
+  const initial = plainFrontmatter(metadata, portableProperties);
   let body = parsed.body;
   const inlineRewrites: PortableRewrite[] = [];
   const offset = input.body.length - body.length;
@@ -189,10 +199,19 @@ export function serializePortablePage(input: {
 
 /** Restore unchanged link text authenticated by the export manifest. */
 export function restoreSnapshotLinks(
-  page: Readonly<{ body: string; frontmatter: string }>,
+  page: SeparatedPage,
   rewrites: readonly PortableRewrite[],
 ): { body: string; frontmatter: string } {
+  return restoreReviewedSnapshotLinks(page, rewrites).page;
+}
+
+/** An edited link that happens to use an old spelling must resolve afresh. */
+export function restoreReviewedSnapshotLinks(
+  page: SeparatedPage,
+  rewrites: readonly PortableRewrite[],
+) {
   const remaining = new Map<string, string[]>();
+  const rewrittenOriginals = new Set<string>();
 
   for (const { field, exported, original } of rewrites) {
     const key = `${field}:${exported}`;
@@ -200,10 +219,22 @@ export function restoreSnapshotLinks(
 
     originals.push(original);
     remaining.set(key, originals);
+    if (field === "depends_on" || field === "related_to") {
+      const relation = readWikilink(original.slice(2, -2));
+
+      if (relation) rewrittenOriginals.add(`${field}:${relation.target}`);
+    } else {
+      const [link] = readKnowledgeLinks(
+        field === "destination" ? `[note](${original})` : original,
+        0,
+      );
+
+      if (link) rewrittenOriginals.add(`mention:${link.target}`);
+    }
   }
   const replacements: { from: number; to: number; original: string }[] = [];
 
-  for (const link of parseKnowledgeMarkdown(page.body).links) {
+  for (const link of readKnowledgeLinks(page.body, 0)) {
     if (link.syntax !== "wikilink") continue;
     const { start, end } = link;
     const original = remaining
@@ -234,23 +265,34 @@ export function restoreSnapshotLinks(
       }
     },
   });
+  const restoredOffsets = new Set<number>();
+  const ordered = replacements.sort((left, right) => left.from - right.from);
+  let shift = 0;
+
+  for (const { from, to, original } of ordered) {
+    restoredOffsets.add(from + shift);
+    shift += original.length - (to - from);
+  }
   let body = page.body;
 
-  for (const { from, to, original } of replacements.sort(
-    (left, right) => right.from - left.from,
-  ))
+  for (const { from, to, original } of ordered.toReversed())
     body = body.slice(0, from) + original + body.slice(to);
-  if (!page.frontmatter) return { body, frontmatter: page.frontmatter };
+
   const source = `---\n${page.frontmatter.trimEnd()}\n---\n`;
   const relations = parseKnowledgeMarkdown(source).relations;
+  const restoredRelations = new Set<string>();
   const metadata = Object.fromEntries(
     (["depends_on", "related_to"] as const).flatMap((property) => {
       const before = relations
         .filter((relation) => relation.property === property)
         .map(({ target, label }) => `[[${target}${label ? `|${label}` : ""}]]`);
-      const after = before.map(
-        (value) => remaining.get(`${property}:${value}`)?.shift() ?? value,
-      );
+      const after = before.map((value, index) => {
+        const original = remaining.get(`${property}:${value}`)?.shift();
+
+        if (original) restoredRelations.add(`${property}:${index}`);
+
+        return original ?? value;
+      });
 
       return before.some((value, index) => value !== after[index])
         ? [[property, after]]
@@ -258,13 +300,40 @@ export function restoreSnapshotLinks(
     }),
   );
 
-  return {
+  const restored = {
     body,
     frontmatter: Object.keys(metadata).length
       ? parseKnowledgeMarkdown(updateKnowledgeMetadata(source, metadata))
           .frontmatter
       : page.frontmatter,
   };
+  const relationIndexes = new Map<string, number>();
+  const editedOccurrences = new Set<number>();
+  const mentions = readKnowledgeLinks(body, 0);
+
+  for (const [index, { start, target }] of mentions.entries()) {
+    if (
+      rewrittenOriginals.has(`mention:${target}`) &&
+      !restoredOffsets.has(start)
+    )
+      editedOccurrences.add(index);
+  }
+  const restoredProperties = parseKnowledgeMarkdown(
+    `---\n${restored.frontmatter.trimEnd()}\n---\n`,
+  ).relations;
+
+  for (const [index, { property, target }] of restoredProperties.entries()) {
+    const position = relationIndexes.get(property) ?? 0;
+
+    relationIndexes.set(property, position + 1);
+    if (
+      rewrittenOriginals.has(`${property}:${target}`) &&
+      !restoredRelations.has(`${property}:${position}`)
+    )
+      editedOccurrences.add(mentions.length + index);
+  }
+
+  return { page: restored, editedOccurrences };
 }
 
 export function parsePortablePage(path: string, markdown: string) {

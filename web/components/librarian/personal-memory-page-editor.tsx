@@ -47,6 +47,7 @@ export function PersonalMemoryPageEditor({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
   const [forgetOpen, setForgetOpen] = useState(false);
+  const [forgetError, setForgetError] = useState(false);
   const path = page
     ? `/api/librarian/memory/${encodeURIComponent(page.itemId)}`
     : "/api/librarian/memory";
@@ -99,7 +100,7 @@ export function PersonalMemoryPageEditor({
   async function forget(): Promise<void> {
     if (!page || busy) return;
     setBusy(true);
-    setError(false);
+    setForgetError(false);
 
     try {
       const response = await fetch(path, { method: "DELETE" });
@@ -109,7 +110,7 @@ export function PersonalMemoryPageEditor({
       router.push(root);
       router.refresh();
     } catch {
-      setError(true);
+      setForgetError(true);
     } finally {
       setBusy(false);
     }
@@ -187,8 +188,11 @@ export function PersonalMemoryPageEditor({
             <Button
               isDisabled={busy}
               type="button"
-              variant="secondary"
-              onPress={() => setForgetOpen(true)}
+              variant="danger"
+              onPress={() => {
+                setForgetError(false);
+                setForgetOpen(true);
+              }}
             >
               {memory("memoryForget")}
             </Button>
@@ -210,6 +214,11 @@ export function PersonalMemoryPageEditor({
           titleId="personal-memory-page-forget-title"
           onClose={() => setForgetOpen(false)}
         >
+          {forgetError && (
+            <p className="text-sm text-danger" role="alert">
+              {memory("memoryError")}
+            </p>
+          )}
           <div className="flex justify-end gap-2">
             <Button
               isDisabled={busy}

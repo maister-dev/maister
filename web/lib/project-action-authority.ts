@@ -17,7 +17,8 @@ async function lockProjectGrant(
   actions: readonly ProjectAction[],
   availability: ReturnType<typeof sql>,
 ): Promise<boolean> {
-  const allowed = await db.execute(sql`SELECT u.role FROM users u JOIN projects p ON p.id=${projectId}
+  const allowed =
+    await db.execute(sql`SELECT u.role FROM users u JOIN projects p ON p.id=${projectId}
     WHERE u.id=${userId} AND u.account_status='active' AND NOT u.must_change_password
     AND ${availability} FOR SHARE OF u,p`);
 

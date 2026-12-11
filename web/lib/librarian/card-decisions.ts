@@ -29,7 +29,10 @@ import {
   settleLibrarianOperation,
   type LibrarianOperationResult,
 } from "@/lib/librarian/operations";
-import { decidePersonalScratchLesson, type ScratchLessonEdits } from "@/lib/personal-memory/scratch-lessons";
+import {
+  decidePersonalScratchLesson,
+  type ScratchLessonEdits,
+} from "@/lib/personal-memory/scratch-lessons";
 import { promoteRun } from "@/lib/runs/promote";
 import { rememberAcceptedSuggestion } from "@/lib/librarian/memory";
 import { respondToHitl } from "@/lib/services/hitl";
@@ -182,10 +185,19 @@ export async function decideLibrarianCard(
   const card = await loadOwnedCard(input.cardId, input.user.id, db);
 
   if (card.sourceScratchRunId) {
-    return decidePersonalScratchLesson(db, { runId: card.sourceScratchRunId, cardId: card.id,
-      userId: input.user.id, decision: input.decision, edits: input.edits });
+    return decidePersonalScratchLesson(db, {
+      runId: card.sourceScratchRunId,
+      cardId: card.id,
+      userId: input.user.id,
+      decision: input.decision,
+      edits: input.edits,
+    });
   }
-  if (input.edits) throw new MaisterError("CONFIG", "Editable candidates require a Scratch-origin suggestion");
+  if (input.edits)
+    throw new MaisterError(
+      "CONFIG",
+      "Editable candidates require a Scratch-origin suggestion",
+    );
 
   if (card.kind === "question")
     throw new MaisterError(

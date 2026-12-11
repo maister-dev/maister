@@ -1,6 +1,10 @@
 import "server-only";
 
+import type { SQL } from "drizzle-orm";
+
 import { createHash } from "node:crypto";
+
+import { sql } from "drizzle-orm";
 
 import { MaisterError } from "@/lib/errors";
 
@@ -10,6 +14,11 @@ import { MaisterError } from "@/lib/errors";
 
 export function sha256(s: string): string {
   return createHash("sha256").update(s).digest("hex");
+}
+
+/** Normalize legacy stored tags before exact search and shared-tag joins. */
+export function normalizedKnowledgeTagSql(value: SQL): SQL {
+  return sql`normalize(lower(regexp_replace(${value}, '^[#[:space:]]+|[[:space:]]+$', '', 'g')), NFC)`;
 }
 
 // Serialize an embedding to the pgvector text literal. Every component must be

@@ -6940,6 +6940,7 @@ paths:
       security:
         - projectToken: []
         - librarianTurnToken: []
+        - spaceLibrarianTurnToken: []
         - installationAgentToken: []
         - scratchKnowledgeToken: []
       parameters:
@@ -7065,6 +7066,7 @@ paths:
       security:
         - projectToken: []
         - librarianTurnToken: []
+        - spaceLibrarianTurnToken: []
         - installationAgentToken: []
         - scratchKnowledgeToken: []
       parameters:
@@ -11733,6 +11735,7 @@ paths:
       security: &a1
         - { projectToken: [] }
         - { librarianTurnToken: [] }
+        - { spaceLibrarianTurnToken: [] }
         - { installationAgentToken: [] }
         - { scratchKnowledgeToken: [] }
       parameters:
@@ -11748,9 +11751,9 @@ paths:
           description: Owner selector intersected with the verified project's or aggregate consumer's authority.
         - name: path
           in: query
-          schema: { type: string, minLength: 0, maxLength: 1024 }
+          schema: { type: string, minLength: 0, maxLength: 512 }
           example: Delivery
-          description: Normalized owner-relative folder. Omit for root.
+          description: Owner-relative folder. The normalized folder path and lookup key are each limited to 512 UTF-8 bytes. Omit for root.
         - &a3
           name: limit
           in: query
@@ -11777,7 +11780,7 @@ paths:
                 nextCursor: null
           headers:
             Cache-Control:
-              schema: { type: string, enum: [ no-store ] }
+              schema: { type: string, enum: [ "private, no-store" ] }
         "401": { $ref: "#/components/responses/WorkspaceUnauthenticated" }
         "403": { $ref: "#/components/responses/WorkspaceForbidden" }
         "404": { $ref: "#/components/responses/WorkspaceConcealed" }
@@ -11826,7 +11829,7 @@ paths:
                 nextCursor: null
           headers:
             Cache-Control:
-              schema: { type: string, enum: [ no-store ] }
+              schema: { type: string, enum: [ "private, no-store" ] }
         "401": { $ref: "#/components/responses/WorkspaceUnauthenticated" }
         "403": { $ref: "#/components/responses/WorkspaceForbidden" }
         "404": { $ref: "#/components/responses/WorkspaceConcealed" }
@@ -11887,7 +11890,7 @@ paths:
                 supersededByRevision: null
           headers:
             Cache-Control:
-              schema: { type: string, enum: [ no-store ] }
+              schema: { type: string, enum: [ "private, no-store" ] }
         "401": { $ref: "#/components/responses/WorkspaceUnauthenticated" }
         "403": { $ref: "#/components/responses/WorkspaceForbidden" }
         "404": { $ref: "#/components/responses/WorkspaceConcealed" }
@@ -11921,7 +11924,7 @@ paths:
               example: { itemId: 414bf19e-7375-4414-98de-f4933e4d09d9, revision: 1, title: Preferred review format, content: Prefer a short checklist., destination: personal, tags: [ workflow ] }
           headers:
             Cache-Control:
-              schema: { type: string, enum: [ no-store ] }
+              schema: { type: string, enum: [ "private, no-store" ] }
         "401": { $ref: "#/components/responses/WorkspaceUnauthenticated" }
         "403": { $ref: "#/components/responses/WorkspaceForbidden" }
         "404": { $ref: "#/components/responses/WorkspaceConcealed" }
@@ -11937,7 +11940,11 @@ components:
     studioScratchMemoryToken:
       type: http
       scheme: bearer
-      description: Assignment and active-turn bound private Studio Scratch credential. Its exact scope is scratch:personal-memory:read.
+      description: |
+        Private Studio Scratch credential bound to one assignment and active turn.
+        Its exact scope is scratch:personal-memory:read. Only the personal memory
+        GET operations admit it. Other external routes refuse it before resolving
+        a project or resource.
 
     projectToken:
       type: http
@@ -12147,6 +12154,12 @@ components:
             properties:
               code: { type: string, enum: [ PRECONDITION ] }
               message: { type: string, minLength: 1, maxLength: 1024 }
+              details:
+                type: object
+                additionalProperties: false
+                required: [ reason ]
+                properties:
+                  reason: { type: string, enum: [ knowledge_reference_unavailable, not_found, run_unavailable ] }
           example: { code: PRECONDITION, message: Source not available. }
     R3AttachmentRead404:
       description: The attachment or its source is unavailable under current access.
@@ -12697,7 +12710,7 @@ components:
             additionalProperties: false
             required: [ path, label ]
             properties:
-              path: { type: string, minLength: 1, maxLength: 1024 }
+              path: { type: string, minLength: 1, maxLength: 512 }
               label: { type: string, minLength: 1, maxLength: 256 }
         items:
           type: array
@@ -12709,7 +12722,7 @@ components:
       additionalProperties: false
       required: [ itemId, revision, title, content, destination ]
       properties:
-        path: { type: string, minLength: 1, maxLength: 1024, nullable: true }
+        path: { type: string, minLength: 1, maxLength: 512, nullable: true }
         aliases:
           type: array
           maxItems: 20
@@ -27649,6 +27662,14 @@ components:
       additionalProperties: false
       required: [id, owner, revision, title, assertionPreview, assertionTruncated, kind, basis, lifecycle, visibility, confirmationState, freshnessState, conflict, updatedAt]
       properties:
+        semanticPassage:
+          type: object
+          additionalProperties: false
+          description: The digest-verified winning embedding segment of the returned authorized revision.
+          required: [ordinal, text]
+          properties:
+            ordinal: { type: integer, minimum: 0 }
+            text: { type: string, minLength: 1, maxLength: 8000 }
         position: { type: integer, minimum: 1, description: One-based position in the returned page or numbered UI search. }
         matchedBy:
           type: array

@@ -1,12 +1,21 @@
 import "server-only";
 
+import type { Db } from "@/lib/execution-host/db";
 import type { MemoryAuthoringContext } from "@/lib/memory-authoring/settings";
 
+import pino from "pino";
 import { z } from "zod";
 
-import { MaisterError } from "@/lib/errors";
 import { formatMemoryAuthoringContext } from "@/lib/memory-authoring/settings";
+import { getBrainEmbeddingClient } from "@/lib/brain/openai-compatible";
+import { isMaisterError, MaisterError } from "@/lib/errors";
 import { postgresTextSchema } from "@/lib/text-schema";
+
+const log = pino({
+  name: "knowledge-learning.distill-packet",
+  level: process.env.LOG_LEVEL ?? "info",
+});
+const validationAttempts = 2;
 
 export const lessonContent = z.strictObject({
   title: postgresTextSchema.min(1).max(256).regex(/\S/),
@@ -14,6 +23,35 @@ export const lessonContent = z.strictObject({
   evidence: z.array(z.string().min(1).max(256)).min(1).max(12),
 });
 export type LessonContent = z.infer<typeof lessonContent>;
+
+function unavailableLessonProvider(error: unknown): never {
+  if (
+    !isMaisterError(error) ||
+    !["CONFIG", "EMBEDDING_UNAVAILABLE"].includes(error.code)
+  )
+    throw error;
+
+  throw new MaisterError(
+    "EXECUTOR_UNAVAILABLE",
+    "The lesson provider is unavailable",
+    {
+      cause: error,
+    },
+  );
+}
+
+export async function requireLessonProvider(
+  db: Db,
+): Promise<(prompt: string) => Promise<string>> {
+  const client = await getBrainEmbeddingClient(db).catch(
+    unavailableLessonProvider,
+  );
+
+  return (prompt) =>
+    client
+      .complete(prompt, { json: true, maxTokens: 2000 })
+      .catch(unavailableLessonProvider);
+}
 
 export async function distillLessonPacket(
   context: MemoryAuthoringContext,
@@ -32,7 +70,7 @@ export async function distillLessonPacket(
     JSON.stringify(packet),
   ].join("\n\n");
 
-  for (let attempt = 0; attempt < 2; attempt++) {
+  for (let attempt = 0; attempt < validationAttempts; attempt++) {
     const raw = await complete(prompt);
     const parsed = z
       .preprocess((value) => {
@@ -53,8 +91,10 @@ export async function distillLessonPacket(
       return parsed.data;
   }
 
-  throw new MaisterError(
-    "EXECUTOR_UNAVAILABLE",
-    "The lesson provider did not return a valid evidence-backed draft",
+  log.warn(
+    { attempts: validationAttempts, evidenceCount: packet.length },
+    "lesson output had no valid evidence-backed draft",
   );
+
+  return null;
 }

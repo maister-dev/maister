@@ -287,6 +287,6 @@ refresh.
 
 ## Shared Knowledge workspace (Implemented)
 
-The memory dialog links to My Memory, exposes Personal memory language and Suggest personal lessons after my private Scratch Runs, and retains owner review and Forget.
+The memory dialog supports direct memory editing, Forget, and control of memory use in the next conversation segment. Open [My Memory](../my-memory.md) in Knowledge to configure **Personal memory language** and **Suggest personal lessons after my private Scratch Runs**.
 
 [Workspace contract](../../system-analytics/shared-knowledge-workspace.md).

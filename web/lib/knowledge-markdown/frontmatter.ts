@@ -1,7 +1,7 @@
 import { isAlias, isMap, isScalar, isSeq, parseDocument, visit } from "yaml";
 
 import { readWikilink } from "./links";
-import { knowledgeLookupKey } from "./paths";
+import { knowledgeLookupKey, normalizeKnowledgeTag } from "./paths";
 
 import { MaisterError } from "@/lib/errors-core";
 
@@ -128,9 +128,10 @@ function normalizeMetadata(
   if (values.length > countLimit) throw invalidFrontmatter();
 
   for (const value of values) {
-    const spelling = (
-      key === "tags" ? value.trim().replace(/^#/, "") : value.trim()
-    ).normalize("NFC");
+    const spelling =
+      key === "tags"
+        ? normalizeKnowledgeTag(value)
+        : value.trim().normalize("NFC");
 
     if (
       !spelling ||
@@ -142,12 +143,12 @@ function normalizeMetadata(
     if (isNamedRelation(key)) parseRelation(spelling);
     else if (/[\[\]]/.test(spelling)) throw invalidFrontmatter();
 
-    const lookup = isNamedRelation(key)
-      ? spelling
-      : knowledgeLookupKey(spelling);
+    const lookup =
+      isNamedRelation(key) || key === "tags"
+        ? spelling
+        : knowledgeLookupKey(spelling);
 
-    if (!normalized.has(lookup))
-      normalized.set(lookup, key === "tags" ? lookup : spelling);
+    if (!normalized.has(lookup)) normalized.set(lookup, spelling);
   }
 
   return [...normalized.values()];

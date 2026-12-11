@@ -2896,6 +2896,19 @@ table librarian_operations {
   }
 }
 
+table librarian_scratch_lesson_deliveries {
+  user_id text [not null]
+  source_run_id text [not null]
+  delivery_key text [not null]
+  request_digest text [not null]
+
+  indexes {
+    (user_id, source_run_id, delivery_key) [pk]
+    source_run_id [name: 'librarian_scratch_lesson_deliveries_run_idx']
+
+  }
+}
+
 table librarian_scratch_lesson_receipts {
   user_id text [not null]
   episode_key text [not null]
@@ -4792,6 +4805,7 @@ table scratch_runs {
   personal_memory_protected_at "timestamp with time zone"
   personal_lesson_generation text
   personal_lesson_processed_at "timestamp with time zone"
+  personal_lesson_retry_at "timestamp with time zone"
   initial_prompt text [not null]
   launch_key text
   launch_digest text
@@ -4828,6 +4842,7 @@ table scratch_runs {
 
 
 
+    (personal_lesson_retry_at, updated_at, run_id) [name: 'scratch_runs_personal_lesson_due_idx']
 
   }
 }
@@ -6973,6 +6988,7 @@ table brain_items {
   content_hash text [not null]
   path text
   path_key text
+  active_path_key text
   tags jsonb [not null, default: `[]`]
   source_run_id text
   source_node_attempt_id text
@@ -7010,6 +7026,8 @@ table brain_lesson_extractions {
 
   indexes {
     (project_id, run_id, episode_key, candidate_slot) [pk]
+    proposal_id [name: 'brain_lesson_extractions_proposal_idx']
+    run_id [name: 'brain_lesson_extractions_run_idx']
   }
 }
 
@@ -7851,6 +7869,10 @@ ref librarian_operations_conversation_id_librarian_conversations_id_fk: libraria
 ref librarian_operations_segment_id_librarian_segments_id_fk: librarian_operations.segment_id > librarian_segments.id [delete: no action, update: no action]
 
 ref librarian_operations_turn_id_librarian_turns_id_fk: librarian_operations.turn_id > librarian_turns.id [delete: set null, update: no action]
+
+ref librarian_scratch_lesson_deliveries_user_id_users_id_fk: librarian_scratch_lesson_deliveries.user_id > users.id [delete: cascade, update: no action]
+
+ref librarian_scratch_lesson_deliveries_source_run_id_scratch_runs_run_id_fk: librarian_scratch_lesson_deliveries.source_run_id > scratch_runs.run_id [delete: cascade, update: no action]
 
 ref librarian_scratch_lesson_receipts_user_id_users_id_fk: librarian_scratch_lesson_receipts.user_id > users.id [delete: cascade, update: no action]
 

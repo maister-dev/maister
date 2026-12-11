@@ -384,7 +384,9 @@ function inferKnowledgeTab(pathname: string | null): string {
     return "reviews";
   }
   if (pathname.startsWith("/knowledge/memory")) {
-    return pathname.startsWith("/knowledge/memory/personal") ? "personal" : "memory";
+    return pathname.startsWith("/knowledge/memory/personal")
+      ? "personal"
+      : "memory";
   }
   if (pathname === "/knowledge") {
     return "browse";

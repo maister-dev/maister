@@ -10961,6 +10961,72 @@ async function reserveCompanyFixtureRun(
 }
 
 describe("company run ownership, credentials and assignment input authority", () => {
+  it("requires the retained assignment witness and current assignment read grant for Company knowledge sources", async () => {
+    const { authorizeWorkspaceRun } =
+      await import("@/lib/brain/knowledge-workspace-sources");
+    const { runId, snapshot } = await reserveCompanyFixtureRun();
+    const readerId = randomUUID();
+    const read = () =>
+      database.db.transaction((tx) =>
+        authorizeWorkspaceRun(
+          tx,
+          { kind: "user", userId: readerId },
+          snapshot.owner,
+          runId,
+        ),
+      );
+    const unavailable = {
+      code: "PRECONDITION",
+      details: { reason: "knowledge_reference_unavailable" },
+    };
+
+    await database.pool.query(
+      "INSERT INTO users(id,email,role,account_status) VALUES($1,$2,'member','active')",
+      [readerId, `${readerId}@example.test`],
+    );
+    await createCompanyGrants(database.db, administratorId, {
+      principalKind: "user",
+      principalId: readerId,
+      actions: ["knowledge:read", "knowledge:propose", "knowledge:review"],
+      idempotencyKey: randomUUID(),
+    });
+    await database.pool.query(
+      `UPDATE runs SET knowledge_access='{"schemaVersion":1,"state":"complete","generation":1,"restrictions":[]}'::jsonb WHERE id=$1`,
+      [runId],
+    );
+    await expect(read()).rejects.toMatchObject(unavailable);
+
+    const retainedAssignment = {
+      kind: "assignment_input",
+      assignmentId: snapshot.assignment.id,
+      inputRevision: snapshot.assignment.inputRevision,
+      inputSha256: snapshot.assignment.inputSha256,
+    };
+
+    await database.pool.query(
+      "UPDATE runs SET knowledge_access=$2::jsonb WHERE id=$1",
+      [
+        runId,
+        JSON.stringify({
+          schemaVersion: 1,
+          state: "complete",
+          generation: 2,
+          restrictions: [retainedAssignment],
+        }),
+      ],
+    );
+    await expect(read()).rejects.toMatchObject(unavailable);
+    await createCompanyGrants(database.db, administratorId, {
+      principalKind: "user",
+      principalId: readerId,
+      actions: ["assignments:read"],
+      idempotencyKey: randomUUID(),
+    });
+    await expect(read()).resolves.toMatchObject({
+      restrictions: expect.arrayContaining([retainedAssignment]),
+    });
+  });
+
   it("reserves company run ownership and its exact immutable assignment input link in the existing run ledger", async () => {
     const {
       runId,
@@ -18062,11 +18128,35 @@ it("AV-06 reserves an installation Run and intersects current project authority 
   expect(nextPage.nextCursor).toBeNull();
   const activityRunId = randomUUID();
   const activityEventId = randomUUID();
+  const archivedRunId = randomUUID();
 
   await database.pool.query(
-    "INSERT INTO runs(id,project_id,run_kind,status,flow_version,flow_revision,started_at) VALUES($1,$2,'flow','Done','fixture','fixture',now()-interval '90 days')",
-    [activityRunId, a],
+    `INSERT INTO runs(id,project_id,run_kind,status,flow_version,flow_revision,started_at)
+     VALUES($1,$2,'flow','Done','fixture','fixture',now()-interval '90 days'),
+           ($3,$4,'flow','Done','fixture','fixture',now()-interval '90 days')`,
+    [activityRunId, a, archivedRunId, archived],
   );
+  const { authorizeWorkspaceRun } =
+    await import("@/lib/brain/knowledge-workspace-sources");
+  const readWorkspaceSource = (projectId: string, runId: string) =>
+    db.transaction((tx) =>
+      authorizeWorkspaceRun(
+        tx,
+        { kind: "token", tokenId: token.tokenId },
+        { kind: "project", projectId },
+        runId,
+      ),
+    );
+
+  await expect(readWorkspaceSource(a, activityRunId)).resolves.toMatchObject({
+    restrictions: [],
+  });
+  await expect(
+    readWorkspaceSource(archived, archivedRunId),
+  ).rejects.toMatchObject({
+    code: "PRECONDITION",
+    details: { reason: "knowledge_reference_unavailable" },
+  });
   await database.pool.query(
     "INSERT INTO execution_events(id,source,source_key,run_id,event_type,payload_schema,payload,occurred_at,ingest_disposition) VALUES($1,'manager',$1,$2,'fixture.observation','fixture','{}',now(),'accepted')",
     [activityEventId, activityRunId],

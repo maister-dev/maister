@@ -11,6 +11,7 @@ import { once } from "node:events";
 import { createServer } from "node:http";
 
 import { eq, sql } from "drizzle-orm";
+import { NextRequest } from "next/server";
 import {
   afterAll,
   afterEach,
@@ -28,6 +29,7 @@ import {
 } from "@/lib/brain/ambient-context";
 import { ensureEmbeddingIndex } from "@/lib/brain/embedding-index";
 import { resetHybridSearchCircuitBreaker } from "@/lib/brain/hybrid-search";
+import { createDirectKnowledgeRecord } from "@/lib/brain/knowledge-direct";
 import { getKnowledgeRecord } from "@/lib/brain/knowledge-records";
 import { updateBrainSettings } from "@/lib/brain/settings";
 import {
@@ -52,7 +54,7 @@ import { gatherScopedTurnContext } from "@/lib/spaces/source-context";
 import { createSpace, setSpaceMember, updateSpace } from "@/lib/spaces/store";
 import { SPACE_LIBRARIAN_CONTEXT_MAX_CHARS } from "@/lib/spaces/types";
 import { evaluateVisibilityRefForViewer } from "@/lib/spaces/visibility-refs";
-import { seedProjectRow } from "@/test-support/execution-host-seed";
+import { seedProjectRow, seedRun } from "@/test-support/execution-host-seed";
 import {
   createFakeExecutionHost,
   fakeExecutionHosts,
@@ -256,6 +258,121 @@ afterEach(async () => {
 });
 
 describe("Task 15: Personal Librarian hybrid ranking, ADR-213 guard & workspace Brain blending", () => {
+  it("KW-03 browses, traverses and reads a bound Run result with the active Librarian credential", async () => {
+    const ownerId = await seedActiveUser(db, { role: "member" });
+    const project = await seedProjectRow(db);
+    const runId = await seedRun(db, {
+      projectId: project.id,
+      runKind: "flow",
+      status: "Done",
+      workspaceMode: "own",
+    });
+    const { GET: folders } =
+      await import("@/app/api/v1/ext/knowledge/folders/route");
+    const { GET: connections } =
+      await import("@/app/api/v1/ext/knowledge/[recordId]/connections/route");
+    const { GET: result } =
+      await import("@/app/api/v1/ext/knowledge/results/[runId]/[revision]/route");
+
+    await addProjectMember(db, {
+      projectId: project.id,
+      userId: ownerId,
+      role: "owner",
+    });
+    await db.execute(
+      sql`UPDATE projects SET brain_enabled=true WHERE id=${project.id}`,
+    );
+    await db.execute(sql`
+      INSERT INTO run_results(id,run_id,revision,validity,schema_ref,schema_version,schema_sha256,value,value_bytes,producer_kind,producer_ref,engine_version)
+      VALUES(${randomUUID()},${runId},1,'valid','result',1,${"a".repeat(64)},'{"verified":true}'::jsonb,17,'flow_node','work','3.15.0')
+    `);
+    const { record } = await createDirectKnowledgeRecord(
+      db,
+      { kind: "user", userId: ownerId },
+      {
+        owner: { kind: "project", projectId: project.id },
+        kind: "lesson",
+        title: "Reviewed result",
+        path: "Delivery/Reviewed result",
+        content: "Source evidence for the reviewer.",
+        sourceSelections: [{ kind: "run_result", id: runId, revision: 1 }],
+        idempotencyKey: "librarian-knowledge-navigation",
+      },
+    );
+    const url = "http://localhost:3000/api/v1/ext/knowledge";
+
+    type NavigationPayload = {
+      mcpServers?: { env?: { MAISTER_PROJECT_TOKEN?: string } }[];
+    };
+    let credential: string | undefined;
+    let responses: Response[] = [];
+
+    fake.setPromptBehavior(async () => {
+      const launch = fake.callsOf("createSession").at(-1)?.envelope?.payload as
+        NavigationPayload | undefined;
+
+      credential = launch?.mcpServers?.[0]?.env?.MAISTER_PROJECT_TOKEN;
+      if (!credential)
+        throw new Error("Expected the Librarian tool credential");
+      const headers = { authorization: `Bearer ${credential}` };
+      const folderRead = await folders(
+        new NextRequest(
+          `${url}/folders?ownerKind=project&ownerId=${project.id}&path=Delivery`,
+          { headers },
+        ),
+      );
+      const connectionRead = await connections(
+        new NextRequest(`${url}/${record.id}/connections?direction=out`, {
+          headers,
+        }),
+        { params: Promise.resolve({ recordId: record.id }) },
+      );
+      const resultRead = await result(
+        new NextRequest(
+          `${url}/results/${runId}/1?recordId=${record.id}&recordRevision=1`,
+          { headers },
+        ),
+        { params: Promise.resolve({ runId, revision: "1" }) },
+      );
+
+      responses = [folderRead, connectionRead, resultRead];
+
+      return { stopReason: "end_turn", meta: null };
+    });
+
+    const sent = await submitOwnerMessage(
+      ownerId,
+      { clientMessageId: randomUUID(), body: "Hello", subject: null },
+      { db: db as unknown as Db, start },
+    );
+
+    await settle();
+
+    expect(responses.map((response) => response.status)).toEqual([
+      200, 200, 200,
+    ]);
+    expect(await responses[0]!.json()).toMatchObject({
+      items: [{ id: record.id, revision: 1 }],
+    });
+    expect(await responses[1]!.json()).toMatchObject({
+      sources: [{ kind: "run_result", id: runId, revision: 1 }],
+    });
+    expect(await responses[2]!.json()).toMatchObject({
+      runId,
+      revision: 1,
+      value: { verified: true },
+    });
+    const [turn] = await db
+      .select()
+      .from(librarianTurns)
+      .where(eq(librarianTurns.id, sent.turn!.id));
+
+    expect(turn?.knowledgeAccess?.restrictions).toContainEqual({
+      kind: "record",
+      recordId: record.id,
+    });
+  });
+
   it("ranks matching personal memory items ahead of unrelated memories via multilingual FTS/trigram", async () => {
     const ownerId = await seedActiveUser(db, { role: "member" });
 

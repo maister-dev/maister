@@ -2,19 +2,26 @@ import "server-only";
 
 import type { Db } from "@/lib/execution-host/db";
 import type { SqlTransaction } from "@/lib/db/sql-types";
+import type { KnowledgeAccessRestriction } from "@/lib/company/types";
 import type { DecisionEpisode } from "./decision-history";
 
 import { randomUUID } from "node:crypto";
 
 import { sql } from "drizzle-orm";
 import { createTwoFilesPatch } from "diff";
+import pino from "pino";
 import { z } from "zod";
 
 import {
+  readExactTaskRunEvidence,
   readTaskRunDecisionHistory,
   decisionEpisode,
 } from "./decision-history";
-import { distillLessonPacket, lessonContent } from "./distill-packet";
+import {
+  distillLessonPacket,
+  lessonContent,
+  requireLessonProvider,
+} from "./distill-packet";
 import {
   lockScratchEvidence,
   readScratchEvidence,
@@ -34,20 +41,24 @@ import {
   configureKnowledgeReadExecution,
 } from "@/lib/brain/knowledge-disclosure";
 import { knowledgeReadPolicyCte } from "@/lib/brain/knowledge-query-policy";
+import { authorizeSourceRestrictions } from "@/lib/brain/knowledge-restrictions";
 import { retainSourceCapture } from "@/lib/brain/knowledge-source-capture";
 import { authorizeWorkspaceRun } from "@/lib/brain/knowledge-workspace-sources";
-import { getBrainEmbeddingClient } from "@/lib/brain/openai-compatible";
-import { knowledgeAccessCaptureSchema } from "@/lib/company/types";
+import { knowledgeRestrictionsSchema } from "@/lib/company/types";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { parseCursorPayload, signCursorPayload } from "@/lib/keyset-cursor";
 import {
   readMemoryAuthoringRevision,
   readMemoryAuthoringSettings,
 } from "@/lib/memory-authoring/settings";
-import { requireProjectActionForUser } from "@/lib/authz";
+import { lockProjectRepositoryReadGrant } from "@/lib/project-action-authority";
 import { TERMINAL_RUN_STATUSES } from "@/lib/runs/run-status-sets";
 import { truncateUtf16 } from "@/lib/utf8";
 
+const log = pino({
+  name: "knowledge-learning.project-lessons",
+  level: process.env.LOG_LEVEL ?? "info",
+});
 const namespace = "maister.lesson-preview.project.v1";
 const key = decisionEpisode.shape.key;
 const targetSchema = z.strictObject({
@@ -58,6 +69,7 @@ const targetSchema = z.strictObject({
 });
 const saved = z.object({
   evidence: decisionEpisode.shape.evidence,
+  sourceRestrictions: knowledgeRestrictionsSchema.optional(),
   guideRevision: z.string(),
   language: z.enum(["en", "ru"]),
   proposed: lessonContent.nullable(),
@@ -73,6 +85,7 @@ const previewSchema = z.object({
   runId: z.string(),
   userId: z.string(),
   keys: z.array(key).max(12),
+  versions: z.array(z.number().int().positive()).max(12),
   until: z.number(),
   scratch: scratchSelectedEvidenceSchema.optional(),
 });
@@ -96,6 +109,12 @@ type Actor = Readonly<{
 function unavailable(): MaisterError {
   return new MaisterError("PRECONDITION", "Run evidence is not eligible.", {
     details: { reason: "lesson_source_ineligible" },
+  });
+}
+
+function stalePreview(): MaisterError {
+  return new MaisterError("CONFLICT", "Refresh the lesson preview", {
+    details: { reason: "stale_lesson_preview" },
   });
 }
 
@@ -123,7 +142,10 @@ async function authorizeTaskEvidence(tx: SqlTransaction, actor: Actor) {
       owner,
       principal,
       authority,
-      restrictions: canonicalKnowledgeRestrictions([owner]),
+      restrictions: canonicalKnowledgeRestrictions([
+        owner,
+        ...run.sourceRestrictions,
+      ]),
       language:
         project?.knowledge_language === "en" ||
         project?.knowledge_language === "ru"
@@ -133,7 +155,7 @@ async function authorizeTaskEvidence(tx: SqlTransaction, actor: Actor) {
   }
   const [row] = (
     await tx.execute(sql`
-    SELECT r.project_id,r.task_id,r.status,r.run_kind,r.knowledge_access,p.knowledge_language,
+    SELECT r.project_id,r.task_id,r.status,r.run_kind,p.knowledge_language,p.brain_enabled,
       p.lesson_suggestion_generation,r.lesson_suggestion_generation AS run_generation
     FROM runs r JOIN projects p ON p.id=r.project_id AND p.archived_at IS NULL
     WHERE r.id=${actor.runId} FOR SHARE OF r,p
@@ -154,7 +176,8 @@ async function authorizeTaskEvidence(tx: SqlTransaction, actor: Actor) {
     throw unavailable();
   if (
     actor.automaticGeneration &&
-    (row.lesson_suggestion_generation !== actor.automaticGeneration ||
+    (row.brain_enabled !== true ||
+      row.lesson_suggestion_generation !== actor.automaticGeneration ||
       row.run_generation !== actor.automaticGeneration)
   )
     throw unavailable();
@@ -167,15 +190,14 @@ async function authorizeTaskEvidence(tx: SqlTransaction, actor: Actor) {
     "knowledge:propose",
   );
 
-  await requireProjectActionForUser(
-    actor.userId,
-    row.project_id,
-    "readRepoFiles",
+  if (!(await lockProjectRepositoryReadGrant(tx, row.project_id, actor.userId)))
+    throw new MaisterError("UNAUTHORIZED", "Run evidence is unavailable");
+  const source = await authorizeWorkspaceRun(tx, principal, owner, actor.runId);
+
+  log.debug(
+    { runId: actor.runId, restrictionCount: source.restrictions.length },
+    "[FIX:task-lesson-source] authorized full Run source closure",
   );
-  await authorizeWorkspaceRun(tx, principal, owner, actor.runId);
-  const capture = knowledgeAccessCaptureSchema
-    .nullable()
-    .parse(row.knowledge_access);
 
   return {
     owner,
@@ -183,7 +205,7 @@ async function authorizeTaskEvidence(tx: SqlTransaction, actor: Actor) {
     authority,
     restrictions: canonicalKnowledgeRestrictions([
       owner,
-      ...(capture?.restrictions ?? []),
+      ...source.restrictions,
     ]),
     language:
       row.knowledge_language === "en" || row.knowledge_language === "ru"
@@ -210,11 +232,52 @@ async function readLessonEpisodes(
   }));
 }
 
+async function authorizeCandidateEvidence(
+  tx: SqlTransaction,
+  actor: Actor,
+  candidate: z.infer<typeof saved>,
+  access: Awaited<ReturnType<typeof authorizeTaskEvidence>>,
+): Promise<readonly KnowledgeAccessRestriction[]> {
+  const restrictions = canonicalKnowledgeRestrictions([
+    ...(candidate.sourceRestrictions ?? []),
+    ...access.restrictions,
+  ]);
+
+  await authorizeSourceRestrictions(tx, access.principal, restrictions);
+  const current = actor.scratch
+    ? (await readLessonEpisodes(tx, actor)).flatMap(({ evidence }) => evidence)
+    : await readExactTaskRunEvidence(
+        tx,
+        actor.runId,
+        candidate.evidence.map(({ identity }) => identity),
+      );
+
+  if (
+    !candidate.evidence.every((entry) =>
+      current.some(
+        (source) =>
+          entry.identity === source.identity &&
+          entry.excerpt === source.excerpt &&
+          entry.digest === source.digest,
+      ),
+    )
+  ) {
+    log.debug(
+      { runId: actor.runId, evidenceCount: candidate.evidence.length },
+      "[FIX:task-lesson-source] retained decision evidence changed",
+    );
+    throw unavailable();
+  }
+
+  return restrictions;
+}
+
 async function chooseTarget(
   tx: SqlTransaction,
   actor: Actor,
   projectId: string,
   title: string,
+  existingId?: string,
 ) {
   const principal = { kind: "user" as const, userId: actor.userId };
   const identity = await resolveKnowledgePrincipal(
@@ -222,10 +285,12 @@ async function chooseTarget(
     principal,
     "knowledge:read",
   );
+  const match = existingId
+    ? sql`i.id=${existingId}`
+    : sql`normalize(lower(btrim(i.title)),NFC)=${title.trim().toLowerCase().normalize("NFC")}`;
   const gate = knowledgeReadPolicyCte(
     identity,
-    sql`i.project_id=${projectId} AND i.status='active' AND i.kind='lesson'
-    AND normalize(lower(btrim(i.title)),NFC)=${title.trim().toLowerCase().normalize("NFC")}`,
+    sql`i.project_id=${projectId} AND i.status='active' AND i.kind='lesson' AND ${match}`,
   );
   const { rows } = await tx.execute(
     sql`${gate} SELECT id,current_revision FROM knowledge_readable_records ORDER BY id LIMIT 2`,
@@ -253,6 +318,63 @@ async function chooseTarget(
       });
 }
 
+async function refreshCandidateTarget(
+  tx: SqlTransaction,
+  actor: Actor,
+  projectId: string,
+  episodeKey: string,
+  row: z.infer<typeof generation>,
+): Promise<z.infer<typeof generation>> {
+  const candidate = row.candidate;
+
+  if (!candidate?.proposed) return row;
+  if (row.proposal_id) {
+    if (candidate.target)
+      await readKnowledgeRecord(
+        tx,
+        { kind: "user", userId: actor.userId },
+        {
+          recordId: candidate.target.id,
+          revision: candidate.target.revision,
+        },
+      );
+
+    return row;
+  }
+
+  const target = await chooseTarget(
+    tx,
+    actor,
+    projectId,
+    candidate.proposed.title,
+    candidate.target?.id,
+  );
+
+  if (
+    target?.id === candidate.target?.id &&
+    target?.revision === candidate.target?.revision
+  )
+    return row;
+  const next = { ...candidate, target };
+  const [updated] = (
+    await tx.execute(sql`
+    UPDATE brain_lesson_extractions SET candidate=${JSON.stringify(next)}::jsonb,candidate_version=candidate_version+1
+    WHERE project_id=${projectId} AND run_id=${actor.runId} AND episode_key=${episodeKey} AND candidate_slot=0
+    RETURNING state,candidate,proposal_id,candidate_version
+  `)
+  ).rows;
+
+  if (!updated) throw unavailable();
+  const refreshed = generation.parse(updated);
+
+  log.info(
+    { runId: actor.runId, candidateVersion: refreshed.candidate_version },
+    "lesson preview target refreshed",
+  );
+
+  return refreshed;
+}
+
 async function generateCandidate(
   db: Db,
   actor: Actor,
@@ -264,6 +386,7 @@ async function generateCandidate(
     const access = await authorizeTaskEvidence(tx, actor);
     const initial = {
       evidence: episode.evidence,
+      sourceRestrictions: access.restrictions,
       language: access.language ?? installation.knowledgeLanguage,
       guideRevision: installation.authoringGuide.revision,
       proposed: null,
@@ -280,10 +403,26 @@ async function generateCandidate(
       WHERE project_id=${access.owner.projectId} AND run_id=${actor.runId} AND episode_key=${episode.key} AND candidate_slot=0 FOR UPDATE
     `)
     ).rows;
+
+    if (!row) throw unavailable();
     const retained = generation.parse(row);
 
-    if (retained.state !== "pending")
-      return { retained, access, leased: false };
+    if (retained.state !== "pending") {
+      if (retained.candidate?.proposed)
+        await authorizeCandidateEvidence(tx, actor, retained.candidate, access);
+
+      return {
+        retained: await refreshCandidateTarget(
+          tx,
+          actor,
+          access.owner.projectId,
+          episode.key,
+          retained,
+        ),
+        access,
+        leased: false,
+      };
+    }
     const acquired = await tx.execute(sql`
       UPDATE brain_lesson_extractions SET lease_token=${lease},lease_until=clock_timestamp()+interval '3 minutes'
       WHERE project_id=${access.owner.projectId} AND run_id=${actor.runId} AND episode_key=${episode.key} AND candidate_slot=0
@@ -294,48 +433,38 @@ async function generateCandidate(
   });
 
   if (claimed.retained.state !== "pending") return claimed.retained;
-  if (!claimed.leased)
-    throw new MaisterError(
-      "CONFLICT",
-      "Lesson extraction is already in progress",
-    );
+  if (!claimed.leased) throw stalePreview();
   const draft = saved.parse(claimed.retained.candidate);
-  const evidence = new Set(
-    episode.evidence.map(({ identity, excerpt }) => identity + "\n" + excerpt),
-  );
 
   try {
-    if (
-      draft.evidence.some(
-        ({ identity, excerpt }) => !evidence.has(identity + "\n" + excerpt),
-      )
-    )
-      throw unavailable();
     const guide = await readMemoryAuthoringRevision(db, draft.guideRevision);
-    const client = await getBrainEmbeddingClient(db).catch((error: unknown) => {
-      if (!isMaisterError(error)) throw error;
-      throw new MaisterError(
-        "EXECUTOR_UNAVAILABLE",
-        "The lesson provider is unavailable",
-        { cause: error },
-      );
-    });
+    const complete = await requireLessonProvider(db);
     const proposed = await distillLessonPacket(
       { guide, language: draft.language },
       draft.evidence,
       async (prompt) => {
-        await db.transaction((tx) => authorizeTaskEvidence(tx, actor));
+        await db.transaction(async (tx) => {
+          const access = await authorizeTaskEvidence(tx, actor);
 
-        return client.complete(prompt, { json: true, maxTokens: 2000 });
+          await authorizeCandidateEvidence(tx, actor, draft, access);
+        });
+
+        return complete(prompt);
       },
     );
 
     return await db.transaction(async (tx) => {
       const access = await authorizeTaskEvidence(tx, actor);
+      const sourceRestrictions = await authorizeCandidateEvidence(
+        tx,
+        actor,
+        draft,
+        access,
+      );
       const target = proposed
         ? await chooseTarget(tx, actor, access.owner.projectId, proposed.title)
         : null;
-      const next = { ...draft, proposed, target };
+      const next = { ...draft, proposed, target, sourceRestrictions };
       const [row] = (
         await tx.execute(sql`
         UPDATE brain_lesson_extractions SET state=${proposed ? "ready" : "insufficient"},candidate=${JSON.stringify(next)}::jsonb,
@@ -345,24 +474,16 @@ async function generateCandidate(
       `)
       ).rows;
 
-      if (!row)
-        throw new MaisterError(
-          "CONFLICT",
-          "The lesson extraction lease changed",
-        );
+      if (!row) throw stalePreview();
 
       return generation.parse(row);
     });
   } catch (error) {
     await db.execute(
-      sql`UPDATE brain_lesson_extractions SET lease_token=NULL,lease_until=NULL WHERE lease_token=${lease}`,
+      sql`UPDATE brain_lesson_extractions SET lease_token=NULL,lease_until=NULL
+        WHERE project_id=${claimed.access.owner.projectId} AND run_id=${actor.runId}
+          AND episode_key=${episode.key} AND candidate_slot=0 AND lease_token=${lease}`,
     );
-    if (isMaisterError(error) && error.code === "EMBEDDING_UNAVAILABLE")
-      throw new MaisterError(
-        "EXECUTOR_UNAVAILABLE",
-        "The lesson provider is unavailable",
-        { cause: error },
-      );
     throw error;
   }
 }
@@ -374,6 +495,7 @@ export async function previewTaskRunLessons(db: Db, actor: Actor) {
     return (await readLessonEpisodes(tx, actor)).slice(0, 12);
   });
   const candidates = [];
+  const retainedRestrictions: z.infer<typeof knowledgeRestrictionsSchema> = [];
 
   for (const episode of episodes) {
     const row = await generateCandidate(db, actor, episode);
@@ -383,6 +505,7 @@ export async function previewTaskRunLessons(db: Db, actor: Actor) {
     if (!document || !candidate) continue;
     const target = candidate.target;
 
+    retainedRestrictions.push(...(candidate.sourceRestrictions ?? []));
     candidates.push({
       candidateId: episode.key,
       candidateVersion: row.candidate_version,
@@ -413,7 +536,15 @@ export async function previewTaskRunLessons(db: Db, actor: Actor) {
       ),
     });
   }
-  await db.transaction((tx) => authorizeTaskEvidence(tx, actor));
+  await db.transaction(async (tx) => {
+    const access = await authorizeTaskEvidence(tx, actor);
+
+    await authorizeSourceRestrictions(
+      tx,
+      access.principal,
+      canonicalKnowledgeRestrictions(retainedRestrictions),
+    );
+  });
 
   return candidates.length
     ? {
@@ -422,6 +553,7 @@ export async function previewTaskRunLessons(db: Db, actor: Actor) {
         previewToken: signCursorPayload(namespace, {
           ...actor,
           keys: candidates.map(({ candidateId }) => candidateId),
+          versions: candidates.map(({ candidateVersion }) => candidateVersion),
           until: Date.now() + 30 * 60_000,
         }),
       }
@@ -437,6 +569,7 @@ export async function suggestLessonsFromFinishedTaskRun(
     SELECT r.created_by_user_id,r.lesson_suggestion_generation
     FROM runs r JOIN projects p ON p.id=r.project_id
     WHERE r.id=${runId} AND r.task_id IS NOT NULL AND r.run_kind<>'scratch'
+      AND p.brain_enabled AND p.archived_at IS NULL
       AND r.lesson_suggestion_generation IS NOT NULL AND r.lesson_suggestion_generation=p.lesson_suggestion_generation
   `)
   ).rows;
@@ -452,25 +585,40 @@ export async function suggestLessonsFromFinishedTaskRun(
     automaticGeneration: row.lesson_suggestion_generation,
   };
 
-  try {
-    const preview = await previewTaskRunLessons(db, actor);
+  for (const attempt of [1, 2]) {
+    try {
+      const preview = await previewTaskRunLessons(db, actor);
 
-    if (preview.outcome === "ready" && preview.previewToken) {
-      await submitTaskRunLessons(db, actor, {
-        previewToken: preview.previewToken,
-        idempotencyKey: `auto-lessons:${runId}`,
-        selected: preview.candidates.map(({ candidateId }) => ({
-          candidateId,
-        })),
-      });
+      if (preview.outcome === "ready" && preview.previewToken) {
+        await submitTaskRunLessons(db, actor, {
+          previewToken: preview.previewToken,
+          idempotencyKey: `auto-lessons:${runId}`,
+          selected: preview.candidates.map(({ candidateId }) => ({
+            candidateId,
+          })),
+        });
+      }
+
+      return;
+    } catch (error) {
+      if (!isMaisterError(error)) throw error;
+      if (
+        error.details?.reason === "lesson_source_ineligible" ||
+        error.details?.reason === "run_unavailable" ||
+        [
+          "UNAUTHORIZED",
+          "ACCOUNT_INACTIVE",
+          "PASSWORD_CHANGE_REQUIRED",
+        ].includes(error.code)
+      )
+        return;
+      if (attempt === 2 || error.details?.reason !== "stale_lesson_preview")
+        throw error;
+      log.debug(
+        { runId, attempt },
+        "retrying automatic lesson after a concurrent edit",
+      );
     }
-  } catch (error) {
-    if (
-      !isMaisterError(error) ||
-      (error.details?.reason !== "lesson_source_ineligible" &&
-        error.code !== "UNAUTHORIZED")
-    )
-      throw error;
   }
 }
 
@@ -480,9 +628,12 @@ export async function submitTaskRunLessons(
   input: ProposalSelection,
   surface: "task" | "scratch" = "task",
 ) {
-  const preview = previewSchema.parse(
+  const parsed = previewSchema.safeParse(
     parseCursorPayload(namespace, input.previewToken),
   );
+
+  if (!parsed.success) throw stalePreview();
+  const preview = parsed.data;
   const actor = { ...session, scratch: preview.scratch };
 
   if ((surface === "scratch") !== !!actor.scratch) throw unavailable();
@@ -496,9 +647,7 @@ export async function submitTaskRunLessons(
     preview.until < Date.now() ||
     selected.some((candidateId) => !preview.keys.includes(candidateId))
   )
-    throw new MaisterError("CONFLICT", "Refresh the lesson preview", {
-      details: { reason: "stale_lesson_preview" },
-    });
+    throw stalePreview();
 
   return db.transaction(async (tx) => {
     await lockKnowledgeWriteConsumer(tx, {
@@ -506,8 +655,6 @@ export async function submitTaskRunLessons(
       userId: actor.userId,
     });
     const access = await authorizeTaskEvidence(tx, actor);
-    const current = await readLessonEpisodes(tx, actor);
-    const byKey = new Map(current.map(({ key, evidence }) => [key, evidence]));
     const items = [];
 
     for (const candidateId of selected) {
@@ -517,11 +664,24 @@ export async function submitTaskRunLessons(
         WHERE project_id=${access.owner.projectId} AND run_id=${actor.runId} AND episode_key=${candidateId} AND candidate_slot=0 FOR UPDATE
       `)
       ).rows;
+
+      if (!row) throw unavailable();
       const receipt = generation.parse(row);
       const proposed = receipt.candidate?.proposed;
-      const episode = byKey.get(candidateId);
 
-      if (!proposed || !receipt.candidate || !episode) throw unavailable();
+      if (!proposed || !receipt.candidate) throw unavailable();
+      if (
+        preview.versions[preview.keys.indexOf(candidateId)] !==
+        receipt.candidate_version
+      )
+        throw stalePreview();
+      const restrictions = await authorizeCandidateEvidence(
+        tx,
+        actor,
+        receipt.candidate,
+        access,
+      );
+
       if (receipt.proposal_id) {
         const retained = await inspectKnowledgeProposal(
           {
@@ -542,21 +702,27 @@ export async function submitTaskRunLessons(
         continue;
       }
       const target = receipt.candidate.target;
+
+      if (target) {
+        const [currentHead] = (
+          await tx.execute(sql`
+          SELECT current_revision FROM brain_items WHERE id=${target.id} AND project_id=${access.owner.projectId}
+            AND status='active' AND kind='lesson' FOR UPDATE
+        `)
+        ).rows;
+
+        await readKnowledgeRecord(tx, access.principal, {
+          recordId: target.id,
+        });
+        if (currentHead?.current_revision !== target.revision)
+          throw stalePreview();
+      }
       const evidence = [];
 
       for (const entry of receipt.candidate.evidence) {
-        if (
-          !episode.some(
-            (revision) =>
-              revision.identity === entry.identity &&
-              revision.excerpt === entry.excerpt &&
-              revision.digest === entry.digest,
-          )
-        )
-          throw unavailable();
         const witness = await retainSourceCapture(tx, {
           actor: access.authority.actor,
-          restrictions: access.restrictions,
+          restrictions,
           content: {
             owner: access.owner,
             title: `Run evidence · ${entry.kind}`,
@@ -581,7 +747,7 @@ export async function submitTaskRunLessons(
             targetRecordId: target.id,
             expectedRecordRevision: target.revision,
           }),
-          inheritedRestrictions: access.restrictions,
+          inheritedRestrictions: restrictions,
           draft: {
             title: proposed.title,
             kind: "lesson",
@@ -628,24 +794,25 @@ export async function readAuthorizedTaskEvidence(
         run.run_kind === "scratch"
       )
         return null;
-      await requireProjectActionForUser(
-        input.userId,
-        run.project_id,
-        "readRepoFiles",
-      );
+      if (
+        !(await lockProjectRepositoryReadGrant(
+          tx,
+          run.project_id,
+          input.userId,
+        ))
+      )
+        return null;
       await authorizeWorkspaceRun(
         tx,
         { kind: "user", userId: input.userId },
         { kind: "project", projectId: run.project_id },
         input.runId,
       );
-      const episodes = await readTaskRunDecisionHistory(tx, input.runId);
+      const [source] = await readExactTaskRunEvidence(tx, input.runId, [
+        input.evidenceId,
+      ]);
 
-      return (
-        episodes
-          .flatMap((episode) => episode.evidence)
-          .find(({ identity }) => identity === input.evidenceId) ?? null
-      );
+      return source ?? null;
     });
   } catch (error) {
     if (

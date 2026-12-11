@@ -12,6 +12,7 @@ import { authorizeScratchAmbientSources } from "./scratch-ambient-sources";
 import { assertNativeWorkspaceMode } from "./knowledge-workspace-policy";
 import { resolveKnowledgePrincipal } from "./knowledge-access";
 import {
+  canonicalKnowledgeRestrictions,
   lockKnowledgeReadConsumer,
   recordKnowledgeDisclosure,
 } from "./knowledge-disclosure";
@@ -30,6 +31,10 @@ export type KnowledgeRecipient = Exclude<
   KnowledgePrincipal,
   { kind: "execution" }
 >;
+
+type RunDisclosureGate = (
+  restrictions: readonly KnowledgeAccessRestriction[],
+) => Promise<void>;
 
 const log = pino({
   name: "knowledge-run-disclosure",
@@ -98,8 +103,8 @@ export async function authorizeRunsKnowledgeDisclosure(
   tx: SqlTransaction,
   recipient: KnowledgePrincipal | undefined,
   runIds: readonly string[],
-  runLocks?: { noWait: true },
-): Promise<void> {
+  options?: { noWait?: true; beforeCapture?: RunDisclosureGate },
+): Promise<readonly KnowledgeAccessRestriction[]> {
   if (recipient?.kind === "execution")
     throw new MaisterError(
       "UNAUTHORIZED",
@@ -107,7 +112,7 @@ export async function authorizeRunsKnowledgeDisclosure(
     );
   const ids = [...new Set(runIds)].sort();
 
-  if (!ids.length) return;
+  if (!ids.length) return [];
   if (ids.length > 256) throw unavailableKnowledgeReference();
   const predicate = sql`id IN (${sql.join(
     ids.map((id) => sql`${id}`),
@@ -169,7 +174,12 @@ export async function authorizeRunsKnowledgeDisclosure(
   const scratchRuns = classifications.filter(
     (row) => row.scratch_sources != null,
   );
-  if (!governed.length && !privateRuns.length && !scratchRuns.length) return;
+
+  if (!governed.length && !privateRuns.length && !scratchRuns.length) {
+    await options?.beforeCapture?.([]);
+
+    return [];
+  }
   if (!recipient)
     throw new MaisterError(
       "CONFIG",
@@ -185,7 +195,7 @@ export async function authorizeRunsKnowledgeDisclosure(
             sql`SELECT knowledge_access,workspace_mode FROM runs WHERE id IN (${sql.join(
               governed.map((id) => sql`${id}`),
               sql`, `,
-            )}) ORDER BY id FOR SHARE${runLocks ? sql` NOWAIT` : sql.empty()}`,
+            )}) ORDER BY id FOR SHARE${options?.noWait ? sql` NOWAIT` : sql.empty()}`,
           )
         ).rows;
 
@@ -207,7 +217,7 @@ export async function authorizeRunsKnowledgeDisclosure(
       baseline,
     );
     sourceChecks += access.visited.length;
-    if (consumer) disclosed.push(...restrictionsForKnowledgeAccess(access));
+    disclosed.push(...restrictionsForKnowledgeAccess(access));
   }
 
   for (const row of privateRuns) {
@@ -219,7 +229,7 @@ export async function authorizeRunsKnowledgeDisclosure(
     );
 
     sourceChecks += access.visited.length;
-    if (consumer) disclosed.push(...restrictionsForKnowledgeAccess(access));
+    disclosed.push(...restrictionsForKnowledgeAccess(access));
   }
 
   for (const row of rows) {
@@ -238,9 +248,12 @@ export async function authorizeRunsKnowledgeDisclosure(
     );
 
     sourceChecks += access.visited.length;
-    if (consumer) disclosed.push(...restrictionsForKnowledgeAccess(access));
+    disclosed.push(...restrictionsForKnowledgeAccess(access));
   }
-  await recordKnowledgeDisclosure(tx, consumer, disclosed);
+  const restrictions = canonicalKnowledgeRestrictions(disclosed);
+
+  await options?.beforeCapture?.(restrictions);
+  await recordKnowledgeDisclosure(tx, consumer, restrictions);
   log.debug(
     {
       runCount: governed.length + privateRuns.length,
@@ -249,6 +262,8 @@ export async function authorizeRunsKnowledgeDisclosure(
     },
     "execution source authority checked before derived disclosure",
   );
+
+  return restrictions;
 }
 
 /** Select authorized native Inbox rows without disclosing denied prompts or counts; legacy rows stay at their caller's project gate. */
@@ -343,8 +358,11 @@ export async function authorizeRunKnowledgeDisclosure(
   tx: SqlTransaction,
   recipient: KnowledgePrincipal,
   runId: string,
-): Promise<void> {
-  await authorizeRunsKnowledgeDisclosure(tx, recipient, [runId]);
+  beforeCapture?: RunDisclosureGate,
+): Promise<readonly KnowledgeAccessRestriction[]> {
+  return authorizeRunsKnowledgeDisclosure(tx, recipient, [runId], {
+    beforeCapture,
+  });
 }
 
 /** Recheck a whole outward page without issuing one transaction per run. */

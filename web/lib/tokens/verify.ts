@@ -62,6 +62,9 @@ export type TokenActor = {
   agentId: string | null;
   actorLabel: string;
   scopes: string[];
+  originKind?: NonNullable<
+    (typeof schemaModule.projectTokens.$inferSelect)["origin_kind"]
+  >;
   // Server-stamped immutable Run identity for new machine credentials; only
   // fully unstamped live legacy rows use their reserved-name decoder.
   // Delegation reads the parent here, never from the request body.
@@ -522,6 +525,7 @@ export async function verifyToken(
             ? `space_librarian:${ownerUserId}`
             : `token:${row.name}`,
     scopes: (row.scopes as string[]) ?? ["*"],
+    ...(hasRunOrigin && { originKind: row.origin_kind }),
     boundRunId: hasRunBinding
       ? row.bound_run_id
       : parseBoundRunId(row.name ?? ""),

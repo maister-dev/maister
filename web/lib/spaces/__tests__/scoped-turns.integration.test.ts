@@ -23,6 +23,7 @@ import {
 
 import { objectDigest } from "../../../../runtime/object-integrity";
 
+import { createDirectKnowledgeRecord } from "@/lib/brain/knowledge-direct";
 import {
   executionAssignments,
   projectTokens,
@@ -94,6 +95,9 @@ let verifyToken: typeof import("@/lib/tokens/verify").verifyToken;
 let handleExt: typeof import("@/lib/tokens/ext-handler").handleExt;
 let knowledgeSearchRoute: typeof import("@/app/api/v1/ext/knowledge/route").GET;
 let knowledgeGetRoute: typeof import("@/app/api/v1/ext/knowledge/[recordId]/route").GET;
+let knowledgeFoldersRoute: typeof import("@/app/api/v1/ext/knowledge/folders/route").GET;
+let knowledgeConnectionsRoute: typeof import("@/app/api/v1/ext/knowledge/[recordId]/connections/route").GET;
+let knowledgeResultRoute: typeof import("@/app/api/v1/ext/knowledge/results/[runId]/[revision]/route").GET;
 let listDiscussionMessages: typeof import("../conversations").listSpaceDiscussionMessages;
 let projectTranscriptEvent: typeof import("@/lib/execution-host/events/transcript-projector").projectTranscriptEvent;
 let authorizeRuntimeObjectActor: typeof import("@/lib/execution-host/runtime-object-access").authorizeRuntimeObjectActor;
@@ -292,6 +296,12 @@ beforeAll(async () => {
     await import("@/app/api/v1/ext/knowledge/route"));
   ({ GET: knowledgeGetRoute } =
     await import("@/app/api/v1/ext/knowledge/[recordId]/route"));
+  ({ GET: knowledgeFoldersRoute } =
+    await import("@/app/api/v1/ext/knowledge/folders/route"));
+  ({ GET: knowledgeConnectionsRoute } =
+    await import("@/app/api/v1/ext/knowledge/[recordId]/connections/route"));
+  ({ GET: knowledgeResultRoute } =
+    await import("@/app/api/v1/ext/knowledge/results/[runId]/[revision]/route"));
   ({ listSpaceDiscussionMessages: listDiscussionMessages } =
     await import("../conversations"));
   ({ projectTranscriptEvent } =
@@ -1054,12 +1064,22 @@ describe("Scoped space_librarian turns, token isolation, and /api/runs guards (T
     );
     const selectedRecord = randomUUID();
     const outsideRecord = randomUUID();
+    const outsideDependent = randomUUID();
 
     await database.pool.query(
       `INSERT INTO brain_items(id,project_id,kind,title,content,confidence,content_hash)
         VALUES($1,$2,'procedure','Selected Space knowledge','Exact accepted material',0.99,$1),
               ($3,$4,'procedure','Outside project knowledge','Outside material',0.99,$3)`,
       [selectedRecord, projA.id, outsideRecord, projC.id],
+    );
+    await database.pool.query(
+      `INSERT INTO brain_items(id,project_id,kind,title,content,confidence,content_hash,source_restrictions)
+       VALUES($1,$2,'procedure','Cross-project Space knowledge','Exact restricted material',0.99,$1,$3)`,
+      [
+        outsideDependent,
+        projA.id,
+        JSON.stringify([{ kind: "record", recordId: outsideRecord }]),
+      ],
     );
     const headers = { authorization: `Bearer ${issued.secret}` };
     const knowledgeUrl = "http://localhost:3000/api/v1/ext/knowledge";
@@ -1078,6 +1098,15 @@ describe("Scoped space_librarian turns, token isolation, and /api/runs guards (T
     expect(await page.json()).toMatchObject({
       items: [{ id: selectedRecord }],
     });
+    const ranked = await knowledgeSearchRoute(
+      new NextRequest(`${knowledgeUrl}?q=exact`, { headers }),
+    );
+
+    expect(ranked.status, await ranked.clone().text()).toBe(200);
+    expect(
+      (await ranked.json()).items.map(({ id }: { id: string }) => id),
+    ).toEqual([selectedRecord]);
+
     const detail = await knowledgeGetRoute(
       new NextRequest(`${knowledgeUrl}/${selectedRecord}`, { headers }),
       { params: Promise.resolve({ recordId: selectedRecord }) },
@@ -1102,6 +1131,177 @@ describe("Scoped space_librarian turns, token isolation, and /api/runs guards (T
         knowledgeRestrictions: expect.any(Array),
       }),
     ]);
+
+    const companyId = (
+      await database.pool.query<{ id: string }>("SELECT id FROM companies")
+    ).rows[0]!.id;
+    const companyScope = { kind: "company" as const, companyId };
+    const dependentRecord = randomUUID();
+    const historicalRun = await seedRun(database.db, {
+      projectId: projA.id,
+      runKind: "flow",
+      status: "Done",
+      workspaceMode: "own",
+    });
+
+    await database.pool.query(
+      `INSERT INTO company_grants(company_id,principal_type,principal_id,action,created_by)
+       SELECT $1,'user',$2,action,$2 FROM unnest(ARRAY['knowledge:read','knowledge:propose','knowledge:review']) action`,
+      [companyId, owner.id],
+    );
+    const {
+      record: { id: companyRecord },
+    } = await createDirectKnowledgeRecord(
+      database.db,
+      { kind: "user", userId: owner.id },
+      {
+        owner: companyScope,
+        kind: "procedure",
+        title: "Company practice",
+        path: "Company practice",
+        content: "Company-only material",
+        idempotencyKey: "company-practice-navigation",
+      },
+    );
+
+    await database.pool.query(
+      `INSERT INTO brain_items(id,project_id,kind,title,content,confidence,content_hash,source_restrictions)
+       VALUES($1,$2,'procedure','Project practice','Scoped dependent material',0.99,$1,$3)`,
+      [
+        dependentRecord,
+        projA.id,
+        JSON.stringify([{ kind: "record", recordId: companyRecord }]),
+      ],
+    );
+    await database.pool.query(
+      "UPDATE runs SET knowledge_access=$2::jsonb WHERE id=$1",
+      [
+        historicalRun,
+        JSON.stringify({
+          schemaVersion: 1,
+          state: "complete",
+          generation: 1,
+          restrictions: [companyScope],
+        }),
+      ],
+    );
+    await database.pool.query(
+      `INSERT INTO run_results(id,run_id,revision,validity,schema_ref,schema_version,schema_sha256,value,value_bytes,producer_kind,producer_ref,engine_version)
+       VALUES($1,$2,1,'valid','result',1,$3,'{"approved":true}'::jsonb,17,'flow_node','work','3.15.0')`,
+      [randomUUID(), historicalRun, "a".repeat(64)],
+    );
+    await database.pool.query(
+      `INSERT INTO brain_workspace_link_occurrences(record_id,revision,occurrence,kind,target_kind,target_id,target_revision)
+       VALUES($1,1,1024,'source','run_result',$2,1)`,
+      [selectedRecord, historicalRun],
+    );
+    const connections = () =>
+      knowledgeConnectionsRoute(
+        new NextRequest(
+          `${knowledgeUrl}/${selectedRecord}/connections?direction=out`,
+          { headers },
+        ),
+        { params: Promise.resolve({ recordId: selectedRecord }) },
+      );
+    const exactResult = () =>
+      knowledgeResultRoute(
+        new NextRequest(
+          `${knowledgeUrl}/results/${historicalRun}/1?recordId=${selectedRecord}&recordRevision=1`,
+          { headers },
+        ),
+        { params: Promise.resolve({ runId: historicalRun, revision: "1" }) },
+      );
+    const dependentDetail = () =>
+      knowledgeGetRoute(
+        new NextRequest(`${knowledgeUrl}/${dependentRecord}`, { headers }),
+        { params: Promise.resolve({ recordId: dependentRecord }) },
+      );
+
+    await database.pool.query(
+      "UPDATE spaces SET ambient_company_knowledge_enabled=false WHERE id=$1",
+      [space.id],
+    );
+    const concealedConnection = await connections();
+
+    expect(
+      concealedConnection.status,
+      await concealedConnection.clone().text(),
+    ).toBe(200);
+    expect(await concealedConnection.json()).not.toHaveProperty("sources");
+    expect((await exactResult()).status).toBe(404);
+    expect((await dependentDetail()).status).toBe(404);
+
+    await database.pool.query(
+      "UPDATE spaces SET ambient_company_knowledge_enabled=true WHERE id=$1",
+      [space.id],
+    );
+    const enabledConnection = await connections();
+
+    expect(
+      enabledConnection.status,
+      await enabledConnection.clone().text(),
+    ).toBe(200);
+    expect(await enabledConnection.json()).toMatchObject({
+      sources: [{ kind: "run_result", id: historicalRun, revision: 1 }],
+    });
+    expect(
+      await database.db
+        .select()
+        .from(spaceDiscussionTurnSources)
+        .where(eq(spaceDiscussionTurnSources.turnId, turnId)),
+    ).toContainEqual(
+      expect.objectContaining({
+        sourceId: selectedRecord,
+        knowledgeRestrictions: expect.arrayContaining([companyScope]),
+      }),
+    );
+
+    const resultRead = await exactResult();
+
+    expect(resultRead.status, await resultRead.clone().text()).toBe(200);
+    expect(await resultRead.json()).toMatchObject({
+      runId: historicalRun,
+      revision: 1,
+      value: { approved: true },
+    });
+    expect((await dependentDetail()).status).toBe(200);
+
+    const companyOnly = await seedSpaceDiscussionWithTurn({
+      spaceId: space.id,
+      actorId: owner.id,
+      userBody: "Find installation policy",
+      selectedProjectIds: [],
+    });
+
+    await database.db
+      .update(spaceDiscussionTurns)
+      .set({ status: "running", startedAt: new Date() })
+      .where(eq(spaceDiscussionTurns.id, companyOnly.turnId));
+    const companyOnlyToken = await issueSpaceLibrarianTurnToken(database.db, {
+      ...companyOnly,
+      ownerUserId: owner.id,
+      expiresAt: new Date(Date.now() + 600_000),
+    });
+    const companyHeaders = {
+      authorization: `Bearer ${companyOnlyToken.secret}`,
+    };
+    const folders = await knowledgeFoldersRoute(
+      new NextRequest(`${knowledgeUrl}/folders`, { headers: companyHeaders }),
+    );
+    const search = await knowledgeSearchRoute(
+      new NextRequest(`${knowledgeUrl}?q=company-only`, {
+        headers: companyHeaders,
+      }),
+    );
+
+    expect(folders.status, await folders.clone().text()).toBe(200);
+    expect(await folders.json()).toMatchObject({
+      items: [{ id: companyRecord }],
+    });
+    expect(search.status, await search.clone().text()).toBe(200);
+    expect(await search.json()).toMatchObject({
+      items: [{ id: companyRecord }],
+    });
 
     // PostgreSQL trigger `guard_task_launch_token_origin` refuses space_librarian tokens!
     const taskId = await insertTask(projA.id, 99, "Launch trigger test");

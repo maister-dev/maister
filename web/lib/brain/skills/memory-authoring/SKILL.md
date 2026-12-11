@@ -2,7 +2,7 @@
 name: memory-authoring
 description: Maintain Markdown knowledge and personal memory in MAIster.
 metadata:
-  revision: 1
+  revision: 3
 ---
 
 # Maintain MAIster memory
@@ -37,12 +37,14 @@ depends_on: ["[[Delivery/Review policy]]"]
 Use the definition of “review” in [[Delivery/Glossary|the section glossary]].
 ```
 
-The named property states the dependency. The inline wikilink points readers to the definition. MAIster derives backlinks from the source revision's bound links and displays the originating passage or property. Shared tags support discovery across related notes.
+Use `depends_on` when one note relies on another. Use `related_to` with the same wikilink-list format for a connection without a dependency. The inline wikilink points readers to the definition. MAIster derives backlinks from the source revision's bound links and displays the originating passage or property. Shared tags support discovery across related notes.
 
-Authors maintain Markdown, the folder path, tags, aliases and relation properties. MAIster assigns the stable page ID, records revisions and provenance, and resolves link targets under the current access policy. Exports include `maister_id` and `maister_revision` for exchange. Leave those fields intact in Obsidian.
+Authors maintain Markdown, the folder path, tags, aliases and relation properties. MAIster assigns the stable page ID, records revisions and provenance, and resolves link targets under the current access policy. Exports include `maister_id`, `maister_revision`, and, when available, `maister_sources` for authorized source permalinks. Leave those fields intact in Obsidian. To attach new evidence, use MAIster’s source picker.
 
 ## Propose a supported change
 
-Open the page and exact source first. Propose the smallest change against the revision you inspected. Show the diff and identify the decisions, comments, checks or Run results that support it. Mark missing reasons and outcomes as unknown. Use the same review for a move, a merge or a changed scope.
+Open the page and exact source first. Propose the smallest content change against the revision you inspected. Show the diff and identify the decisions, comments, checks or Run results that support it. Mark missing reasons and outcomes as unknown.
+
+For a move or merge, state the current page and revision, proposed folder or canonical page, affected links, and evidence in the review. After the reviewer agrees, an authorized editor opens the current page and applies the agreed move with the folder field. Check for intervening edits before saving. For a merge, review the content change on the canonical page and link the original pages to it. Keep their IDs and history available.
 
 If a Run establishes a rule for task-backed Runs and the page says it applies to every Run, show both passages and ask, “Does this rule apply to task-backed Runs only, or also to Scratch Runs?” Keep the broader claim pending clarification. The platform enforces tool access, source visibility, schema validation and publication decisions.

@@ -626,16 +626,20 @@ describe("Scratch prompt owners through the production service", () => {
       messageId: intent.sourceMessageId!,
       sequence: intent.owner.ref.promptOrdinal,
     };
-    const current = await execution.client.prompt(hostSessionId, payload, {
-      admitOwner: (tx) =>
-        admitFrozenScratchPrompt(
-          tx,
-          execution.client,
-          hostSessionId,
-          currentOwner,
-          payload,
-        ),
-    });
+    const current = await execution.client.prompt(
+      hostSessionId,
+      intent.payload,
+      {
+        admitOwner: (tx) =>
+          admitFrozenScratchPrompt(
+            tx,
+            execution.client,
+            hostSessionId,
+            currentOwner,
+            intent.payload,
+          ),
+      },
+    );
 
     await execution.client.waitForPrompt(current, {
       owners: scratchPromptOwners,
@@ -761,13 +765,14 @@ describe("Scratch prompt owners through the production service", () => {
       .where(eq(schema.runSessions.runId, runId));
 
     if (!binding?.hostSessionId) throw new Error("missing scratch binding");
-    await db.transaction(async (tx) => {
+    const intent = await db.transaction(async (tx) => {
       await tx.execute(sql`SELECT id FROM runs WHERE id = ${runId} FOR UPDATE`);
       await tx
         .update(schema.scratchRuns)
         .set({ dialogStatus: "Running" })
         .where(eq(schema.scratchRuns.runId, runId));
-      await freezeScratchPromptIntent(tx as unknown as Db, {
+
+      return freezeScratchPromptIntent(tx as unknown as Db, {
         client: execution.client,
         hostSessionId: binding.hostSessionId!,
         sourceMessageId: messageId,
@@ -775,7 +780,13 @@ describe("Scratch prompt owners through the production service", () => {
         payload: { stepId: "scratch", prompt },
       });
     });
-    await killAtDialogTransition(runId, [runId, messageId, "100", prompt]);
+
+    await killAtDialogTransition(runId, [
+      runId,
+      messageId,
+      "100",
+      intent.payload.prompt,
+    ]);
     const key = `scratch_message:message:${messageId}:100`;
     const [stranded] = await db
       .select()

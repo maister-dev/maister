@@ -97,7 +97,7 @@ export default async function MyMemoryPage({
                 {cards.map((card) => (
                   <li key={card.id}>
                     <Link
-                      className="text-accent underline"
+                      className="text-amber underline"
                       href={`${path}/review/${encodeURIComponent(card.runId)}/${encodeURIComponent(card.id)}`}
                     >
                       {card.title}

@@ -1,3 +1,5 @@
+import type { Db } from "@/lib/execution-host/db";
+
 import { once } from "node:events";
 import { createServer } from "node:http";
 
@@ -18,7 +20,10 @@ import {
   searchPersonalMemoryPages,
   traversePersonalMemoryConnections,
 } from "@/lib/personal-memory/page-reader";
-import { runPersonalMemoryEmbeddingSweep } from "@/lib/personal-memory/embeddings";
+import {
+  personalEmbeddingGeneration,
+  runPersonalMemoryEmbeddingSweep,
+} from "@/lib/personal-memory/embeddings";
 import { seedProjectRow } from "@/test-support/execution-host-seed";
 import {
   addProjectMember,
@@ -43,7 +48,7 @@ afterAll(async () => {
   await database?.stop();
 });
 
-it("KW-10 indexes the current personal revision, enforces source access, and fences Forget in flight", async () => {
+it("IT-KW-10 indexes the current personal revision, enforces source access, and fences Forget in flight", async () => {
   const db = database.db;
   const ownerId = await seedActiveUser(db);
   const { id: projectId, slug: projectSlug } = await seedProjectRow(db);
@@ -57,6 +62,15 @@ it("KW-10 indexes the current personal revision, enforces source access, and fen
     { kind: "preference", scope: "project", projectSlug, content },
     db,
   );
+  const lockedOwner = await seedActiveUser(db);
+  const lockedContent = "Review release approvals before publishing.";
+  const lockedItem = await rememberPersonalMemory(
+    lockedOwner,
+    { kind: "preference", scope: "general", content: lockedContent },
+    db,
+  );
+  const model = "personal-pilot-test";
+  const generation = personalEmbeddingGeneration(model, 3);
   const search = (q: string) => searchPersonalMemoryPages(db, ownerId, { q });
 
   await expect(search(query)).resolves.toMatchObject({
@@ -95,10 +109,39 @@ it("KW-10 indexes the current personal revision, enforces source access, and fen
 
   try {
     await db.execute(sql`INSERT INTO platform_runtime_settings(id,embedding_base_url,embedding_model,embedding_dimensions)
-      VALUES('singleton',${`http://127.0.0.1:${address.port}`},'personal-pilot-test',3)
+      VALUES('singleton',${`http://127.0.0.1:${address.port}`},${model},3)
       ON CONFLICT(id) DO UPDATE SET embedding_base_url=excluded.embedding_base_url,
         embedding_model=excluded.embedding_model,embedding_dimensions=excluded.embedding_dimensions`);
-    await runPersonalMemoryEmbeddingSweep(db);
+    await db.execute(sql`
+      INSERT INTO librarian_memory_embeddings(user_id,item_id,revision,body_hash,model,dimensions,generation,forget_generation)
+      VALUES(${lockedOwner},${lockedItem},1,encode(sha256(convert_to(${lockedContent},'UTF8')),'hex'),${model},3,${generation},0)
+    `);
+    const currentWorker = await database.pool.connect();
+    const workerDb: Db = db;
+
+    try {
+      await currentWorker.query("BEGIN");
+      await currentWorker.query(
+        "SELECT item_id FROM librarian_memory_embeddings WHERE item_id=$1 FOR UPDATE",
+        [lockedItem],
+      );
+      await expect(
+        workerDb.transaction(async (tx) => {
+          await tx.execute(sql`SET LOCAL lock_timeout='1s'`);
+
+          return runPersonalMemoryEmbeddingSweep(tx);
+        }),
+      ).resolves.toEqual({ claimed: 1, ready: 1, errors: [] });
+    } finally {
+      await currentWorker.query("ROLLBACK");
+      currentWorker.release();
+    }
+
+    await expect(runPersonalMemoryEmbeddingSweep(db)).resolves.toEqual({
+      claimed: 1,
+      ready: 1,
+      errors: [],
+    });
     await expect(search(query)).resolves.toMatchObject({
       retrievalMode: "hybrid",
       items: [
@@ -308,6 +351,16 @@ it("KW-10 edits private page metadata while retaining the original revision", as
   const ownerId = await seedActiveUser(db);
   const otherId = await seedActiveUser(db);
   const content = "Prefer a checklist with file anchors.  \n";
+
+  await expect(
+    rememberPersonalMemory(
+      ownerId,
+      { kind: "preference", scope: "general", content, tags: [" # "] },
+      db,
+    ),
+  ).rejects.toMatchObject({
+    issues: [expect.objectContaining({ path: ["tags", 0] })],
+  });
   const itemId = await rememberPersonalMemory(
     ownerId,
     {
@@ -318,6 +371,16 @@ it("KW-10 edits private page metadata while retaining the original revision", as
     db,
   );
 
+  await expect(
+    editPersonalMemory(
+      ownerId,
+      itemId,
+      { expectedRevision: 1, aliases: [" "] },
+      db,
+    ),
+  ).rejects.toMatchObject({
+    issues: [expect.objectContaining({ path: ["aliases", 0] })],
+  });
   await editPersonalMemory(
     ownerId,
     itemId,
@@ -325,7 +388,8 @@ it("KW-10 edits private page metadata while retaining the original revision", as
       expectedRevision: 1,
       path: "Delivery/Review notes",
       title: "File anchors",
-      tags: [" Review ", "review"],
+      tags: [" ##Review ", "review"],
+      aliases: [" File location "],
     },
     db,
   );
@@ -338,6 +402,7 @@ it("KW-10 edits private page metadata while retaining the original revision", as
       content,
       path: "Delivery/Review notes",
       tags: ["review"],
+      aliases: ["File location"],
       title: "File anchors",
     },
   ]);
@@ -354,7 +419,7 @@ it("KW-10 edits private page metadata while retaining the original revision", as
   await expect(
     searchPersonalMemoryPages(db, ownerId, {
       q: "file anchors",
-      tags: ["review"],
+      tags: [" # #REVIEW "],
     }),
   ).resolves.toMatchObject({
     items: [

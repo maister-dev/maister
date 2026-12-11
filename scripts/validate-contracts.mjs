@@ -837,7 +837,7 @@ function validateCompanyBrainExamples() {
 }
 
 function validateKnowledgeWorkspaceExamples() {
-  const workspaceOperation = /^(?:list(?:Ext|Personal)?Workspace|get(?:Personal)?Workspace|ext(?:Get|Search)PersonalWorkspace|(?:export|apply|preview)WorkspaceSnapshot|(?:preview|submit)(?:TaskRun|ScratchProject|ScratchPersonal)Lesson)/;
+  const workspaceOperation = /^(?:decideLibrarianCard|(?:create|update)LibrarianMemoryItem|listLibrarianMemory|patch(?:AdminBrain|Project)Settings|patchLibrarianConversation|knowledge(?:Create|Update)Direct|listUnorganizedKnowledge|list(?:Ext|Personal)?Workspace|get(?:Personal)?Workspace|ext(?:Get|Search)PersonalWorkspace|(?:export|apply|preview)WorkspaceSnapshot|(?:preview|submit)(?:TaskRun|ScratchProject|ScratchPersonal)Lesson)/;
   let count = 0;
   for (const file of ["docs/api/web.openapi.yaml", "docs/api/external/operations.openapi.yaml"]) {
     const document = JSON.parse(JSON.stringify(readYaml(file), (_key, value) => normalizeOpenApiBounds(value)));

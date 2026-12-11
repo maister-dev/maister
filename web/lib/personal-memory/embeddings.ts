@@ -61,7 +61,26 @@ const currentPage = sql`
 `;
 const currentHash = sql`encode(sha256(convert_to(r.content,'UTF8')),'hex')`;
 
+export async function supportsPersonalMemoryEmbeddings(
+  db: Db,
+): Promise<boolean> {
+  const { rows } = await db.execute<{ available: boolean }>(sql`
+    SELECT to_regclass('public.librarian_memory_embeddings') IS NOT NULL AS available
+  `);
+
+  return rows[0]?.available === true;
+}
+
 export async function runPersonalMemoryEmbeddingSweep(db: Db) {
+  if (!(await supportsPersonalMemoryEmbeddings(db))) {
+    log.debug(
+      { reason: "brain_lineage_unavailable" },
+      "[FIX] skipped personal embedding sweep",
+    );
+
+    return { claimed: 0, ready: 0, errors: [] as string[] };
+  }
+
   const settings = await getBrainSettings(db);
 
   await db.execute(sql`

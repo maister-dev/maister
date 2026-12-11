@@ -139,6 +139,6 @@ Read authorized proposal and decision history here. Pending items link to the fi
 
 ## Shared Knowledge workspace (Implemented)
 
-Browse unorganized native project material, retain selection across previews and create a topic with exact references.
+In [Knowledge](../company-brain.md), select the project owner and open **Unorganized**. Selection carries across source previews when you create a topic with exact references. The Project Brain tab provides project-scoped search and indexing controls.
 
 [Workspace contract](../../system-analytics/shared-knowledge-workspace.md).

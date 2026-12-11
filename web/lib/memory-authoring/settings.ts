@@ -89,8 +89,9 @@ async function readBundledFile(
   }
 }
 
-export async function loadBundledMemoryAuthoring(): Promise<BundledMemoryAuthoring> {
-  const root = process.cwd();
+async function readBundledMemoryAuthoring(
+  root: string,
+): Promise<BundledMemoryAuthoring> {
   const text = await readBundledFile(
     join(root, skillPath),
     join(root, "web", skillPath),
@@ -114,6 +115,19 @@ export async function loadBundledMemoryAuthoring(): Promise<BundledMemoryAuthori
     revision: header.data.metadata.revision,
     text,
   };
+}
+
+let bundledMemoryAuthoring: Promise<BundledMemoryAuthoring> | undefined;
+
+export function loadBundledMemoryAuthoring(): Promise<BundledMemoryAuthoring> {
+  bundledMemoryAuthoring ??= readBundledMemoryAuthoring(process.cwd()).catch(
+    (error: unknown) => {
+      bundledMemoryAuthoring = undefined;
+      throw error;
+    },
+  );
+
+  return bundledMemoryAuthoring;
 }
 
 async function readState(tx: SqlTransaction, lock = false) {
@@ -249,6 +263,22 @@ export async function activateBundledMemoryAuthoring(
   });
 }
 
+/** Read installed settings without registering a release or taking a settings lock. */
+export async function readInstalledMemoryAuthoringSettings(
+  tx: SqlTransaction,
+): Promise<MemoryAuthoringSettings> {
+  const state = await readState(tx);
+
+  if (!state)
+    throw new MaisterError(
+      "PRECONDITION",
+      "Platform runtime settings are unavailable",
+    );
+
+  return projectSettings(tx, state);
+}
+
+/** Register the running release before opening Run or turn transactions. */
 export async function readMemoryAuthoringSettings(
   db: SqlDatabase,
 ): Promise<MemoryAuthoringSettings> {

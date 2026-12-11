@@ -3,6 +3,7 @@ import "server-only";
 import { eq } from "drizzle-orm";
 import { NextRequest, NextResponse } from "next/server";
 
+import { requireKnowledgeQueryKeys } from "@/lib/brain/knowledge-url";
 import { getDb } from "@/lib/db/client";
 import { librarianTurns } from "@/lib/db/schema";
 import { isMaisterError } from "@/lib/errors";
@@ -24,8 +25,26 @@ import {
 const ENDPOINT = "POST /api/v1/ext/librarian/memory";
 
 export async function GET(request: NextRequest): Promise<NextResponse> {
-  return handlePersonalMemoryRead(request, "GET /api/v1/ext/librarian/memory", async (db, ownerId, authorize) =>
-    searchPersonalMemoryPages(db, ownerId, personalSearchFromUrl(request.nextUrl.searchParams), authorize));
+  return handlePersonalMemoryRead(
+    request,
+    "GET /api/v1/ext/librarian/memory",
+    async (db, ownerId, authorize) => {
+      const query = request.nextUrl.searchParams;
+
+      requireKnowledgeQueryKeys(
+        query,
+        ["q", "tag", "limit", "cursor"],
+        ["tag"],
+      );
+
+      return searchPersonalMemoryPages(
+        db,
+        ownerId,
+        personalSearchFromUrl(query),
+        authorize,
+      );
+    },
+  );
 }
 
 export async function POST(request: NextRequest): Promise<NextResponse> {

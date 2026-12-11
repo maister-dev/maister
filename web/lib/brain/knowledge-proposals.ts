@@ -698,17 +698,51 @@ export async function writeKnowledgeRevision(
     WHERE i.id=${input.recordId}
   `);
   await bindWorkspaceLinks(tx, input);
-  if (input.preservePriorEvidence) {
-    await tx.execute(sql`
+  if (input.priorRevision !== null) {
+    const copied = await tx.execute(sql`
       INSERT INTO brain_revision_evidence(record_id,revision,witness_id,relation,witness_snapshot)
-      SELECT record_id,${input.revision},witness_id,relation,witness_snapshot
-      FROM brain_revision_evidence WHERE record_id=${input.recordId} AND revision=${input.priorRevision}
+      SELECT e.record_id,${input.revision},e.witness_id,e.relation,e.witness_snapshot
+      FROM brain_revision_evidence e WHERE e.record_id=${input.recordId} AND e.revision=${input.priorRevision}
+        AND (${input.preservePriorEvidence === true} OR EXISTS (
+          SELECT FROM brain_workspace_link_occurrences source
+          WHERE source.record_id=e.record_id AND source.revision=e.revision
+            AND source.kind='source' AND source.target_kind='repository_section'
+            AND e.witness_snapshot->>'selector'='chunk:' || source.target_id
+        ))
+      RETURNING witness_id
     `);
+
+    if (!input.preservePriorEvidence && copied.rows.length > 0)
+      log.debug(
+        {
+          recordId: input.recordId,
+          revision: input.revision,
+          count: copied.rows.length,
+        },
+        "[FIX] retained repository attachments on the new knowledge revision",
+      );
   }
   for (const link of input.links)
     await tx.execute(
       sql`INSERT INTO brain_revision_evidence(record_id,revision,witness_id,relation,witness_snapshot) VALUES(${input.recordId},${input.revision},${link.id},${link.relation},${JSON.stringify(link.snapshot)}::jsonb) ON CONFLICT DO NOTHING`,
     );
+  if (input.priorRevision !== null && input.links.length > 0) {
+    const [overflow] = (
+      await tx.execute(sql`
+      SELECT 1 FROM brain_revision_evidence
+      WHERE record_id=${input.recordId} AND revision=${input.revision} OFFSET 64 LIMIT 1
+    `)
+    ).rows;
+
+    if (overflow)
+      throw new MaisterError(
+        "PRECONDITION",
+        "The revision exceeds the knowledge evidence limit",
+        {
+          details: { reason: "knowledge_capture_limit" },
+        },
+      );
+  }
   const contradictions = new Map(
     input.links
       .filter(
@@ -1166,6 +1200,7 @@ export async function reviewKnowledgeProposal(
       await tx.execute(sql`SET LOCAL lock_timeout='5s'`);
       await lockKnowledgeWriteConsumer(tx, input.principal);
       const proposal = await nativeProposal(tx, input.proposalId);
+
       await assertScratchLessonProposalSource(tx, input.proposalId);
       const owner = knowledgeOwner(proposal);
       const authority = await authorizeKnowledge(

@@ -8,7 +8,10 @@ import { z } from "zod";
 import { configureKnowledgeReadExecution } from "./knowledge-disclosure";
 import { authorizeRunKnowledgeDisclosure } from "./knowledge-run-disclosure";
 import { authorizeWorkspaceRun } from "./knowledge-workspace-sources";
-import { authorizeKnowledgeRevisionRead } from "./knowledge-restrictions";
+import {
+  authorizeKnowledgeRevisionRead,
+  unavailableKnowledgeReference,
+} from "./knowledge-restrictions";
 import { inspectKnowledgeWitness } from "./knowledge-witnesses";
 import {
   knowledgeNavigationOperation,
@@ -40,7 +43,7 @@ export async function readRunKnowledgeNavigation(
     await authorizeRunKnowledgeDisclosure(tx, principal, runId);
     const { rows } = await tx.execute(sql`
       SELECT ordinal::text AS step,operation,selection,"references" AS refs,node_attempt_id,scratch_turn_key,created_at::text
-      FROM knowledge_navigation_receipts WHERE run_id=${runId} ORDER BY ordinal DESC LIMIT 25
+      FROM knowledge_navigation_receipts WHERE run_id=${runId} ORDER BY ordinal DESC NULLS LAST LIMIT 25
     `);
     const result = [];
 
@@ -49,24 +52,25 @@ export async function readRunKnowledgeNavigation(
 
       for (const reference of item.refs) {
         try {
-          if (
-            reference.kind === "knowledge" &&
-            reference.revision !== undefined
-          )
+          if (reference.kind === "knowledge") {
+            if (reference.revision === undefined)
+              throw unavailableKnowledgeReference();
             await authorizeKnowledgeRevisionRead(
               tx,
               principal,
               reference.id,
               reference.revision,
             );
-          else if (reference.kind === "run_result")
+          } else if (reference.kind === "run_result") {
+            if (reference.revision === undefined)
+              throw unavailableKnowledgeReference();
             await authorizeWorkspaceRun(
               tx,
               principal,
               { kind: "project", projectId },
               reference.id,
             );
-          else if (reference.kind === "witness")
+          } else if (reference.kind === "witness")
             await inspectKnowledgeWitness(tx, principal, reference.id);
         } catch (error) {
           if (
@@ -81,6 +85,20 @@ export async function readRunKnowledgeNavigation(
       if (entitled) result.push(item);
     }
 
-    return result;
+    const [run] = (
+      await tx.execute(sql`
+      SELECT memory_authoring_revision_id, knowledge_language
+      FROM runs WHERE id=${runId} AND memory_authoring_command_id IS NOT NULL
+    `)
+    ).rows;
+    const guide =
+      typeof run?.memory_authoring_revision_id === "string"
+        ? {
+            revision: run.memory_authoring_revision_id,
+            language: String(run.knowledge_language ?? ""),
+          }
+        : null;
+
+    return { receipts: result, guide };
   });
 }

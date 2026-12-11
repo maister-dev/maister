@@ -148,7 +148,9 @@ async function readVisibleRunIdentity(
     isScratch &&
     (!scratch ||
       !canViewerReadScratchRun({
-        visibility: scratch.personalMemoryProtectedAt ? "private" : scratch.visibility,
+        visibility: scratch.personalMemoryProtectedAt
+          ? "private"
+          : scratch.visibility,
         createdByUserId,
         viewerUserId,
       }) ||

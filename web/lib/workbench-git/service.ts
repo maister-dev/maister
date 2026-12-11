@@ -672,6 +672,7 @@ export async function openPullRequest(
   });
 
   try {
+    await assertNativeProjectPublication(git.db, ctx.run);
     const pr = await adapter.createOrUpdatePr({
       repoPath: workspace.parentRepoPath,
       remote: "origin",

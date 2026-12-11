@@ -30,6 +30,15 @@ export const repoRoot = resolve(here, "..");
 const analyticsRoot = join(repoRoot, "docs", "system-analytics");
 
 export const COVERAGE_GROUPS = {
+  "knowledge-workspace": {
+    label: "Shared Knowledge workspace",
+    planPath: ".ai-factory/plans/feature-shared-knowledge-workspace.md",
+    documents: ["shared-knowledge-workspace.md"],
+    prefixes: ["KW"],
+    matrixPath: "docs/system-analytics/shared-knowledge-workspace.md",
+    implementationPhases: /^T[2-8][a-z]?$/,
+    testRoots: ["web"],
+  },
   "r3-files-media": {
     label: "R3 files and media",
     planPath: ".ai-factory/plans/feature-r3-files-media-visual-review.md",
@@ -236,7 +245,7 @@ export function matrixRows(src, prefixes) {
     if (rows.has(m[1])) throw new Error(`duplicate matrix row ${m[1]}`);
     rows.set(m[1], {
       contract: m[2].trim(),
-      tasks: [...m[3].matchAll(/\b(?:UX-)?T\d+(?:\.\d+)?\b/g)].map((t) => t[0]),
+      tasks: [...m[3].matchAll(/\b(?:UX-)?T\d+(?:[a-z]|\.\d+)?\b/g)].map((t) => t[0]),
       primaryTest: m[4].trim(),
       status: m[5].trim(),
     });
@@ -300,7 +309,7 @@ function suiteTestIds(roots, prefixes) {
 export function planTaskIds(src) {
   // Task definitions only — the bold header that opens a task body. Prose
   // cross-references elsewhere in the plan must not be mistaken for one.
-  return [...src.matchAll(/(?:^\*\*(T\d+\.\d+)\s*\[[ x]\]\s*—|^- \[[ x]\] \*\*((?:UX-)?T\d+)(?:\.\s|\s+—\s))/gm)]
+  return [...src.matchAll(/(?:^\*\*(T\d+\.\d+)\s*\[[ x]\]\s*—|^- \[[ x]\] \*\*((?:UX-)?T\d+[a-z]?)(?:\.\s|\s+—\s))/gm)]
     .map((match) => match[1] ?? match[2]);
 }
 

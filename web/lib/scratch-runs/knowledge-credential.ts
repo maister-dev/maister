@@ -13,6 +13,7 @@ import { z } from "zod";
 import { stampRunHostGrant } from "@/lib/execution-host/project-run-credentials";
 import { lockCurrentSessionAssignment } from "@/lib/execution-host/session-binding";
 import { lockProjectWriteGrant } from "@/lib/project-action-authority";
+import { readMemoryAuthoringSettings } from "@/lib/memory-authoring/settings";
 import { generateToken } from "@/lib/tokens/secret";
 import { MaisterError } from "@/lib/errors";
 
@@ -121,6 +122,8 @@ export async function issueScratchKnowledgeFacade(
 
   if (!facade) return null;
 
+  // A live credential can enter prompt admission without taking a settings lock.
+  await readMemoryAuthoringSettings(db);
   const profile = await db.transaction(async (tx) => {
     const assignment = await lockCurrentSessionAssignment(tx, {
       runId,

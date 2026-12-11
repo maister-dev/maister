@@ -1,3 +1,7 @@
+import type { Db } from "@/lib/execution-host/db";
+
+import { randomUUID } from "node:crypto";
+
 import { NextRequest } from "next/server";
 import { sql } from "drizzle-orm";
 import {
@@ -30,7 +34,12 @@ import {
   activateBundledMemoryAuthoring,
   loadBundledMemoryAuthoring,
   readMemoryAuthoringRevision,
+  readMemoryAuthoringSettings,
 } from "@/lib/memory-authoring/settings";
+import {
+  retainRunMemoryAuthoring,
+  retainRunMemoryAuthoringInTransaction,
+} from "@/lib/memory-authoring/run-context";
 
 let authorizedAdmin = true;
 const adminId = "test-authoring-admin";
@@ -344,6 +353,17 @@ it("KW-07 publishes a full replacement, rejects stale writes and restores the cu
     );
   const replacement =
     "# Memory authoring\n\nUse the review glossary for topic names.";
+  const oversized = await patch({
+    expectedInstallationRevision: existing.installationRevision,
+    skillChange: { action: "publish", text: "x".repeat(262144) },
+  });
+
+  expect(oversized.status).toBe(413);
+  expect(oversized.headers.get("Cache-Control")).toBe("private, no-store");
+  expect(await oversized.json()).toMatchObject({
+    code: "CONFIG",
+    details: { reason: "json_body_too_large" },
+  });
   const published = await patch({
     expectedInstallationRevision: existing.installationRevision,
     skillChange: { action: "publish", text: replacement },
@@ -427,18 +447,25 @@ it("KW-07 publishes a full replacement, rejects stale writes and restores the cu
     expect(personal.status).toBe(200);
     expect(personal.headers.get("x-maister-knowledge-language")).toBe("en");
     expect(await personal.json()).toEqual(custom.authoringGuide);
+    const ambiguous = await getEditorGuide(
+      new NextRequest(
+        "http://localhost/api/knowledge/authoring-guide?workspace=other&workspace=personal",
+      ),
+    );
+
+    expect(ambiguous.status).toBe(400);
+    expect(await ambiguous.json()).toMatchObject({ code: "CONFIG" });
     await ctx.db.execute(
       sql`DELETE FROM project_members WHERE project_id=${projectId} AND user_id=${adminId}`,
     );
-    expect([403, 404]).toContain(
-      (
-        await getEditorGuide(
-          new NextRequest(
-            `http://localhost/api/knowledge/authoring-guide?projectId=${projectId}`,
-          ),
-        )
-      ).status,
+    const denied = await getEditorGuide(
+      new NextRequest(
+        `http://localhost/api/knowledge/authoring-guide?projectId=${projectId}`,
+      ),
     );
+
+    expect(denied.status).toBe(403);
+    expect(await denied.json()).toMatchObject({ code: "UNAUTHORIZED" });
   } finally {
     authorizedAdmin = true;
   }
@@ -455,4 +482,40 @@ it("KW-07 publishes a full replacement, rejects stale writes and restores the cu
     await readMemoryAuthoringRevision(ctx.db, custom.authoringGuide.revision),
   ).toEqual(custom.authoringGuide);
   expect(restoredBody.knowledgeLanguage).toBe("ru");
+});
+
+it("replays a pinned Run while missing installation settings are locked", async () => {
+  const db = ctx.db as unknown as Db;
+  const projectId = await seedBrainProject(ctx.db);
+  const runId = randomUUID();
+
+  await db.execute(sql`
+    INSERT INTO runs (id, project_id, run_kind, status, flow_version)
+    VALUES (${runId}, ${projectId}, 'flow', 'Running', 'test')
+  `);
+  const pinned = await retainRunMemoryAuthoring(db, runId);
+  const { builtinAuthoringGuide } = await readMemoryAuthoringSettings(db);
+
+  await db.execute(sql`
+    UPDATE platform_runtime_settings SET builtin_memory_authoring_revision_id=NULL WHERE id='singleton'
+  `);
+
+  try {
+    await db.transaction(async (settingsTx) => {
+      await settingsTx.execute(sql`
+        SELECT id FROM platform_runtime_settings WHERE id='singleton' FOR UPDATE
+      `);
+      await db.transaction(async (runTx) => {
+        await runTx.execute(sql`SET LOCAL lock_timeout='250ms'`);
+        await expect(
+          retainRunMemoryAuthoringInTransaction(runTx, runId),
+        ).resolves.toEqual(pinned);
+      });
+    });
+  } finally {
+    await db.execute(sql`
+      UPDATE platform_runtime_settings SET builtin_memory_authoring_revision_id=${builtinAuthoringGuide.revision}
+      WHERE id='singleton'
+    `);
+  }
 });

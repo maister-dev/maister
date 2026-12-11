@@ -7,7 +7,10 @@ import { sql } from "drizzle-orm";
 import pino from "pino";
 import { z } from "zod";
 
-import { personalEmbeddingGeneration } from "./embeddings";
+import {
+  personalEmbeddingGeneration,
+  supportsPersonalMemoryEmbeddings,
+} from "./embeddings";
 
 import { toVectorLiteral } from "@/lib/brain/codec";
 import {
@@ -17,6 +20,7 @@ import {
   RRF_WEIGHTS,
 } from "@/lib/brain/hybrid-search";
 import { isBrainSchemaApplied } from "@/lib/brain/guard";
+import { normalizedKnowledgeTagSql } from "@/lib/brain/codec";
 import { resolveKnowledgePrincipal } from "@/lib/brain/knowledge-access";
 import { configureKnowledgeReadExecution } from "@/lib/brain/knowledge-disclosure";
 import { knowledgeRevisionReadPolicyCte } from "@/lib/brain/knowledge-query-policy";
@@ -25,10 +29,11 @@ import { getVisibleProjectIds } from "@/lib/queries/visible-projects";
 import { MaisterError } from "@/lib/errors";
 import { contentDigest } from "@/lib/evaluations/digest";
 import {
-  knowledgeLookupKey,
   normalizeKnowledgePath,
   parseKnowledgeMarkdown,
 } from "@/lib/knowledge-markdown/codec";
+import { MAX_LINKS } from "@/lib/knowledge-markdown/links";
+import { knowledgePageTagSchema } from "@/lib/knowledge-markdown/page-metadata-schema";
 import {
   InvalidKeysetCursorError,
   parseCursorPayload,
@@ -65,7 +70,7 @@ const pageSchema = z.object({
 const listSchema = z
   .object({
     q: postgresTextSchema.max(2000).optional(),
-    tags: z.array(postgresTextSchema.min(1).max(64)).max(10).optional(),
+    tags: z.array(knowledgePageTagSchema).max(10).optional(),
     limit: z.number().int().positive().max(50).default(20),
     cursor: z.string().min(1).max(2048).optional(),
   })
@@ -84,7 +89,9 @@ const connectionRequest = selectedPage.extend({
 });
 const connectionRow = z.object({
   page: pageSchema.nullable(),
-  project_page: z.object({ id: z.string(), revision, title: z.string() }).nullable(),
+  project_page: z
+    .object({ id: z.string(), revision, title: z.string() })
+    .nullable(),
   kind: z.enum(["mention", "relation", "shared_tag"]),
   start_offset: z.number().nullable(),
   property: z.enum(["depends_on", "related_to"]).nullable(),
@@ -253,6 +260,7 @@ export async function traversePersonalMemoryConnections(
   db: Db,
   ownerId: string,
   input: z.input<typeof connectionRequest>,
+  browserFilter?: "links",
 ) {
   const parsed = connectionRequest.safeParse(input);
 
@@ -261,11 +269,39 @@ export async function traversePersonalMemoryConnections(
       "CONFIG",
       "Invalid personal memory connection selector",
     );
-  const { itemId, direction, limit, cursor } = parsed.data;
+
+  return readPersonalMemoryConnections(db, ownerId, parsed.data, browserFilter);
+}
+
+export async function readPersonalMemoryInlineTargets(
+  db: Db,
+  ownerId: string,
+  selector: { itemId: string; revision: number },
+) {
+  const parsed = selectedPage.safeParse(selector);
+
+  if (!parsed.success)
+    throw new MaisterError("CONFIG", "Invalid personal memory page selector");
+
+  return readPersonalMemoryConnections(
+    db,
+    ownerId,
+    { ...parsed.data, direction: "out", limit: MAX_LINKS },
+    "mentions",
+  );
+}
+
+function readPersonalMemoryConnections(
+  db: Db,
+  ownerId: string,
+  input: z.output<typeof connectionRequest>,
+  filter?: "links" | "mentions",
+) {
+  const { itemId, direction, limit, cursor } = input;
 
   return db.transaction(async (tx) => {
     const { projects, predicate } = await personalPageScope(tx, ownerId);
-    const from = await selectPersonalMemoryRevision(tx, predicate, parsed.data);
+    const from = await selectPersonalMemoryRevision(tx, predicate, input);
     const scope = contentDigest({
       operation: "connections",
       ownerId,
@@ -274,6 +310,7 @@ export async function traversePersonalMemoryConnections(
       revision: from.revision,
       direction,
       limit,
+      ...(filter && { filter }),
     });
     const offset = pageOffset(cursor, scope);
     const edges =
@@ -289,13 +326,22 @@ export async function traversePersonalMemoryConnections(
       WHERE l.target_id=${itemId} AND l.target_kind='personal'
         AND (l.target_revision=${from.revision} OR (l.target_revision IS NULL AND ${from.revision === from.head_revision}))
     `;
-    const principal = await resolveKnowledgePrincipal(tx, { kind: "user", userId: ownerId }, "knowledge:read");
-    const targetPolicy = knowledgeRevisionReadPolicyCte(principal, sql`
+    const principal = await resolveKnowledgePrincipal(
+      tx,
+      { kind: "user", userId: ownerId },
+      "knowledge:read",
+    );
+    const targetPolicy = knowledgeRevisionReadPolicyCte(
+      principal,
+      sql`
       SELECT l.target_id AS record_id,coalesce(l.target_revision,i.current_revision) AS revision
       FROM librarian_memory_links l JOIN brain_items i ON i.id=l.target_id
       WHERE l.item_id=${itemId} AND l.revision=${from.revision} AND l.target_kind='knowledge'
-    `);
-    const projectEdges = direction === "out" && (await isBrainSchemaApplied(tx)) ? sql`
+    `,
+    );
+    const projectEdges =
+      direction === "out" && (await isBrainSchemaApplied(tx))
+        ? sql`
       UNION ALL
       SELECT NULL,jsonb_build_object('id',i.id,'revision',r.revision,'title',r.title),l.kind,l.start_offset,l.property,
         NULL::text[],l.target_id,l.occurrence
@@ -303,7 +349,23 @@ export async function traversePersonalMemoryConnections(
       JOIN brain_record_revisions r ON r.record_id=i.id AND r.revision=coalesce(l.target_revision,i.current_revision)
       WHERE l.item_id=${itemId} AND l.revision=${from.revision} AND l.target_kind='knowledge'
         AND EXISTS (${targetPolicy} SELECT 1 FROM knowledge_readable_records k WHERE k.id=i.id)
-    ` : sql.empty();
+    `
+        : sql.empty();
+    const sharedTags = filter
+      ? sql.empty()
+      : sql`
+        UNION ALL
+        SELECT to_jsonb(r),NULL::jsonb,'shared_tag',NULL,NULL,matched.tags,r.item_id,-1
+        FROM eligible e JOIN librarian_memory_item_revisions r ON r.item_id=e.id AND r.revision=e.head_revision
+        CROSS JOIN LATERAL (
+          SELECT array_agg(tag ORDER BY tag) AS tags FROM (
+            SELECT ${normalizedKnowledgeTagSql(sql`value`)} AS tag FROM jsonb_array_elements_text(r.tags)
+            INTERSECT SELECT ${normalizedKnowledgeTagSql(sql`value`)} FROM jsonb_array_elements_text(${JSON.stringify(from.tags ?? [])}::jsonb)
+          ) overlap WHERE tag <> ''
+        ) matched
+        WHERE e.id<>${itemId} AND matched.tags IS NOT NULL
+    `;
+
     await configureKnowledgeReadExecution(tx, "user");
     const { rows } = await tx.execute(sql`
       WITH eligible AS MATERIALIZED (
@@ -314,19 +376,12 @@ export async function traversePersonalMemoryConnections(
       ), connections AS (
         SELECT to_jsonb(r) AS page,NULL::jsonb AS project_page,l.kind,l.start_offset,l.property,NULL::text[] AS tags,l.endpoint_id,l.occurrence
         FROM attached l JOIN librarian_memory_item_revisions r ON r.item_id=l.endpoint_id AND r.revision=l.endpoint_revision
-        UNION ALL
-        SELECT to_jsonb(r),NULL::jsonb,'shared_tag',NULL,NULL,matched.tags,r.item_id,-1
-        FROM eligible e JOIN librarian_memory_item_revisions r ON r.item_id=e.id AND r.revision=e.head_revision
-        CROSS JOIN LATERAL (
-          SELECT array_agg(tag ORDER BY tag) AS tags FROM (
-            SELECT value AS tag FROM jsonb_array_elements_text(r.tags)
-            INTERSECT SELECT value FROM jsonb_array_elements_text(${JSON.stringify(from.tags ?? [])}::jsonb)
-          ) overlap
-        ) matched
-        WHERE e.id<>${itemId} AND matched.tags IS NOT NULL
+        ${sharedTags}
         ${projectEdges}
       )
-      SELECT * FROM connections ORDER BY kind,endpoint_id,occurrence LIMIT ${limit + 1} OFFSET ${offset}
+      SELECT * FROM connections
+      ${filter === "mentions" ? sql`WHERE kind='mention'` : sql.empty()}
+      ORDER BY kind,endpoint_id,occurrence LIMIT ${limit + 1} OFFSET ${offset}
     `);
     const items = z
       .array(connectionRow)
@@ -334,10 +389,15 @@ export async function traversePersonalMemoryConnections(
       .map((row) => {
         const source = direction === "in" && row.page ? row.page : from;
         const target = row.project_page
-          ? { kind: "knowledge" as const, id: row.project_page.id, revision: row.project_page.revision, label: row.project_page.title }
-          : personalReference(direction === "in" ? from : row.page ?? from);
+          ? {
+              kind: "knowledge" as const,
+              id: row.project_page.id,
+              revision: row.project_page.revision,
+              label: row.project_page.title,
+            }
+          : personalReference(direction === "in" ? from : (row.page ?? from));
         const context =
-          row.kind === "mention"
+          filter !== "mentions" && row.kind === "mention"
             ? parseKnowledgeMarkdown(source.content).links.find(
                 (link) => link.start === row.start_offset,
               )?.context
@@ -394,19 +454,14 @@ export async function searchPersonalMemoryPages(
     throw new MaisterError("CONFIG", "Invalid My Memory search filters");
   const { limit, cursor } = parsed.data;
   const query = parsed.data.q?.trim() ?? "";
-  const tags = [
-    ...new Set(
-      parsed.data.tags?.map((tag) =>
-        knowledgeLookupKey(tag.trimStart().replace(/^#/, "")),
-      ) ?? [],
-    ),
-  ].sort();
-  const embedding = query
-    ? await embedKnowledgeQuery(db, query, {
-        circuitBreakerKey: "personal-memory-search",
-        timeoutMs: 1500,
-      })
-    : null;
+  const tags = [...new Set(parsed.data.tags ?? [])].sort();
+  const embedding =
+    query && (await supportsPersonalMemoryEmbeddings(db))
+      ? await embedKnowledgeQuery(db, query, {
+          circuitBreakerKey: "personal-memory-search",
+          timeoutMs: 1500,
+        })
+      : null;
 
   return db.transaction(async (tx) => {
     await guard?.authorize(tx);
@@ -448,7 +503,10 @@ export async function searchPersonalMemoryPages(
           (${document} @@ ${fts}) AS fts_match, ts_rank_cd(${document},${fts}) AS fts_score, ${trgm} AS trgm_score
         FROM librarian_memory_items i JOIN librarian_memory_item_revisions r ON r.item_id=i.id AND r.revision=i.revision
         ${vectors}
-        WHERE ${predicate} AND coalesce(r.tags,'[]'::jsonb) @> ${JSON.stringify(tags)}::jsonb FOR SHARE OF i
+        WHERE ${predicate} AND NOT EXISTS (
+          SELECT value FROM jsonb_array_elements_text(${JSON.stringify(tags)}::jsonb)
+          EXCEPT SELECT ${normalizedKnowledgeTagSql(sql`value`)} FROM jsonb_array_elements_text(r.tags)
+        ) FOR SHARE OF i
       ), branches AS (
         SELECT *, coalesce(distance <= ${MAX_VECTOR_COSINE_DISTANCE}, false) AS vector_match,
           (trgm_score >= 0.25) AS trgm_match FROM eligible

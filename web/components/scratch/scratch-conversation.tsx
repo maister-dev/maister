@@ -980,10 +980,21 @@ function ScratchConversationView({
           labels={transcriptLabels}
           messages={messages}
           renderAttachments={renderMessageAttachments}
-          renderMessageActions={lessonAudience && canAct ? (message) =>
-            (message.role === "assistant" || (message.role === "user" && message.delivery !== "queued"))
-              ? <LessonExtraction runId={runId} scratch={{ audience: lessonAudience, selection: { messageId: message.id } }} />
-              : null : undefined}
+          renderMessageActions={
+            lessonAudience && canAct
+              ? (message) =>
+                  message.role === "assistant" ||
+                  (message.role === "user" && message.delivery !== "queued") ? (
+                    <LessonExtraction
+                      runId={runId}
+                      scratch={{
+                        audience: lessonAudience,
+                        selection: { messageId: message.id },
+                      }}
+                    />
+                  ) : null
+              : undefined
+          }
           renderFlowActionResult={renderFlowActionResult}
           running={status === "Running" || status === "Starting"}
           structuredAskActor={structuredAskActor}

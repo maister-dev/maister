@@ -6,6 +6,7 @@ import type { CompactionMarker } from "@/lib/run-transcript/compaction";
 import type { Components } from "react-markdown";
 import type { TranscriptStructuredAsk } from "@/lib/runs/structured-ask-transcript";
 import type {
+  ParsedScratchMessage,
   ScratchFlowActionResultPayload,
   ScratchToolPayload,
   ScratchToolStatus,
@@ -698,21 +699,11 @@ export function TranscriptView({
     return null;
   }, [currentBlocks]);
 
-  function renderBlock(block: TranscriptBlock): ReactElement | null {
-    if (block.kind === "tools") {
-      return (
-        <ToolGroup
-          key={block.key}
-          autoOpen={!compactTools && running && block.key === lastToolGroupKey}
-          compact={compactTools}
-          expansion={expansion}
-          labels={labels}
-          tools={block.tools}
-        />
-      );
-    }
-
-    const message = block.message;
+  function renderMessage(
+    message: TranscriptMessage,
+    parsed: ParsedScratchMessage,
+    customMessage: ReactElement | null | undefined,
+  ): ReactElement | null {
     const ask = message.structuredAsk;
 
     if (ask) {
@@ -740,9 +731,9 @@ export function TranscriptView({
           key={message.id}
           answer={ask.answer}
           awaitingDelivery={ask.pendingDelivery}
-          packageAnswerDelivery={ask.packageAnswerDelivery}
           closed={ask.closed}
           declarationFingerprint={ask.declarationFingerprint}
+          packageAnswerDelivery={ask.packageAnswerDelivery}
           requestKey={ask.id}
           runId={structuredAskActor?.runId}
           schema={ask.schema}
@@ -751,10 +742,7 @@ export function TranscriptView({
         />
       );
     }
-    const customMessage = renderCustomMessage?.(message.id);
-
     if (customMessage) return <div key={message.id}>{customMessage}</div>;
-    const parsed = parseScratchMessageContent(message.role, message.content);
     const attachments = renderAttachments?.(message.id) ?? null;
 
     if (parsed.kind === "thought") {
@@ -890,7 +878,30 @@ export function TranscriptView({
   }
 
   function renderAnchoredBlock(block: TranscriptBlock): ReactElement | null {
-    if (block.kind === "tools") return renderBlock(block);
+    if (block.kind === "tools")
+      return (
+        <ToolGroup
+          key={block.key}
+          autoOpen={!compactTools && running && block.key === lastToolGroupKey}
+          compact={compactTools}
+          expansion={expansion}
+          labels={labels}
+          tools={block.tools}
+        />
+      );
+    const { message } = block;
+    const parsed = parseScratchMessageContent(message.role, message.content);
+    const customMessage = message.structuredAsk
+      ? undefined
+      : renderCustomMessage?.(message.id);
+    const row = renderMessage(message, parsed, customMessage);
+    const canRenderActions =
+      row &&
+      !message.structuredAsk &&
+      !customMessage &&
+      parsed.kind === "text" &&
+      (parsed.text.trim() || message.preview) &&
+      !isScratchTranscriptClearCommand(message.content);
 
     const footer =
       renderMessageFooter?.(block.message) ??
@@ -916,10 +927,10 @@ export function TranscriptView({
         className="min-w-0"
         data-transcript-message-id={block.message.id}
       >
-        {renderBlock(block)}
+        {row}
         <PreviewNotice labels={labels} message={block.message} />
         {footer}
-        {renderMessageActions?.(block.message)}
+        {canRenderActions ? renderMessageActions?.(message) : null}
       </div>
     );
   }

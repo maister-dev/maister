@@ -1167,6 +1167,13 @@ See the [R1 migration contract](../database-schema.md#structured-ask-and-persona
 
 ## Shared Knowledge workspace (Implemented)
 
-Memory-capable Run admission records its guide revision, digest and applicable language. Scratch stores an owner-only audience lock for personal disclosures. Private projectless Studio Scratch uses a separate origin on `project_tokens` and admits only personal reads through its current assignment and accepted turn.
+Memory-capable Runs store the guide revision ID, the accepted prompt command ID and the applicable language. The [authoring revision table](projects-domain.md#shared-knowledge-workspace-implemented) holds the digest and Markdown. Private Scratch stores an owner-only audience lock for personal disclosures.
+
+| Table | Durable key and role |
+| --- | --- |
+| `knowledge_navigation_receipts` | A monotonic `ordinal` orders exact retrieval references for one Run or Librarian turn. The receipt can identify a node attempt or Scratch turn without copying note bodies. |
+| `scratch_lesson_source_audiences` | `(run_id, source_kind, source_id)` binds a Scratch message or result to its recorded emission audience and digest. |
+
+`maister_capture_scratch_message_audience` and `maister_capture_scratch_result_audience` record evidence provenance. `maister_retain_private_scratch_lesson_generation` snapshots the private lesson opt-in generation on eligible Scratch completion. The existing `project_tokens_run_origin_guard` validates the new Scratch credential origins against their bound Run and owner. A private projectless Studio Scratch has a personal-read-only origin, checked against its current assignment and accepted turn.
 
 [Workspace contract](../system-analytics/shared-knowledge-workspace.md).

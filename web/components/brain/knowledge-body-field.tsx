@@ -1,14 +1,14 @@
 "use client";
 
-import type { ReactElement } from "react";
+import type { KeyboardEvent, ReactElement } from "react";
 import type { TextareaFieldProps } from "@/components/ui/text-field";
 import type { Owner } from "@/lib/company/types";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { z } from "zod";
 
-import { Button } from "@/components/ui/button";
+import { buttonRecipe } from "@/components/ui/primitives";
 import { TextareaField } from "@/components/ui/text-field";
 import { splitFrontmatter } from "@/lib/knowledge-markdown/frontmatter";
 import { readKnowledgeLinks } from "@/lib/knowledge-markdown/links";
@@ -86,7 +86,12 @@ export function KnowledgeBodyField({
   const t = useTranslations("knowledge");
   const personal = scope === "personal";
   const input = useRef<HTMLTextAreaElement>(null);
+  const suggestionsId = useId();
   const [completion, setCompletion] = useState<Completion | null>(null);
+  const [selection, setSelection] = useState<{
+    url: string;
+    id: string;
+  } | null>(null);
   const [response, setResponse] = useState<{
     url: string;
     choices: Choice[];
@@ -155,6 +160,11 @@ export function KnowledgeBodyField({
     if (input.current) setCompletion(atCaret(input.current));
   }
 
+  function closeCompletion(): void {
+    setCompletion(null);
+    setSelection(null);
+  }
+
   function insert(item: Choice): void {
     if (!completion || !input.current) return;
     const address = item.path ?? item.title;
@@ -166,7 +176,7 @@ export function KnowledgeBodyField({
 
     if (field.maxLength && next.length > field.maxLength) return;
     onChange(next);
-    setCompletion(null);
+    closeCompletion();
     const textarea = input.current;
 
     textarea.focus();
@@ -191,44 +201,117 @@ export function KnowledgeBodyField({
         ))
     );
   });
+  const activeIndex =
+    url && selection?.url === url
+      ? choices.findIndex((item) => item.id === selection.id)
+      : -1;
+  const optionId = (index: number): string => `${suggestionsId}-${index}`;
+
+  function navigate(event: KeyboardEvent<HTMLElement>): void {
+    if (event.defaultPrevented || event.nativeEvent.isComposing) return;
+    if (event.key === "Escape" && url) {
+      event.preventDefault();
+      event.stopPropagation();
+      closeCompletion();
+
+      return;
+    }
+    if (!url || !choices.length) return;
+    if (event.key === "Enter" && activeIndex >= 0) {
+      event.preventDefault();
+      event.stopPropagation();
+      insert(choices[activeIndex]!);
+
+      return;
+    }
+    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+    const next =
+      event.key === "ArrowDown"
+        ? (activeIndex + 1) % choices.length
+        : activeIndex < 1
+          ? choices.length - 1
+          : activeIndex - 1;
+
+    event.preventDefault();
+    event.stopPropagation();
+    setSelection({ url, id: choices[next]!.id });
+  }
 
   return (
     <div
       onBlur={(event) => {
         if (!event.currentTarget.contains(event.relatedTarget))
-          setCompletion(null);
+          closeCompletion();
       }}
     >
       <TextareaField
         {...field}
+        aria-activedescendant={
+          activeIndex >= 0 ? optionId(activeIndex) : undefined
+        }
+        aria-autocomplete={scope ? "list" : undefined}
+        aria-controls={choices.length ? suggestionsId : undefined}
         inputRef={input}
         value={value}
         onChange={(next) => {
           onChange(next);
+          setSelection(null);
           updateCompletion();
         }}
+        onKeyDown={(event) => {
+          field.onKeyDown?.(event);
+          navigate(event);
+        }}
         onKeyUp={(event) => {
-          if (event.key === "Escape") setCompletion(null);
-          else if (event.key !== "Tab") updateCompletion();
+          if (
+            !["Escape", "Tab", "ArrowUp", "ArrowDown", "Enter"].includes(
+              event.key,
+            )
+          )
+            updateCompletion();
         }}
         onMouseUp={updateCompletion}
       />
-      {current?.failed && (
-        <p role="status">{t("workspace.linkSearchFailed")}</p>
+      {url && (
+        <p className={current?.failed ? undefined : "sr-only"} role="status">
+          {current?.failed
+            ? t("workspace.linkSearchFailed")
+            : current
+              ? t("workspace.linkSuggestionCount", { count: choices.length })
+              : t("workspace.loading")}
+        </p>
       )}
       {choices.length > 0 && (
         <ul
           aria-label={t("workspace.linkSuggestions")}
           className="mt-1 grid gap-1"
+          id={suggestionsId}
+          role="listbox"
         >
-          {choices.map((item) => (
-            <li key={item.id}>
-              <Button size="sm" variant="ghost" onPress={() => insert(item)}>
+          {choices.map((item, index) => (
+            <li key={item.id} role="none">
+              <button
+                aria-selected={index === activeIndex}
+                className={buttonRecipe({
+                  className:
+                    "h-auto w-full justify-start whitespace-normal text-left aria-selected:bg-ivory",
+                  size: "sm",
+                  variant: "ghost",
+                })}
+                id={optionId(index)}
+                role="option"
+                tabIndex={-1}
+                type="button"
+                onClick={() => insert(item)}
+                onMouseDown={(event) => {
+                  if (event.button === 0) event.preventDefault();
+                }}
+              >
                 {item.title}
                 {item.path && item.path !== item.title && (
                   <span> · {item.path}</span>
                 )}
-              </Button>
+              </button>
             </li>
           ))}
         </ul>

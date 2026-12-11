@@ -2170,10 +2170,20 @@ export default async function RunDetailLayout({
         hideChangeSummary={isOperational}
         inspector={
           <>
-            {canAct && canReadRepoFiles && detail.taskNumber !== null && detail.runKind !== "scratch" && isSettledRunStatus(detail.status) ? (
+            {canAct &&
+            canReadRepoFiles &&
+            detail.taskNumber !== null &&
+            detail.runKind !== "scratch" &&
+            isSettledRunStatus(detail.status) ? (
               <LessonExtraction runId={runId} />
             ) : null}
-            {detail.projectId && canReadRepoFiles && <RunKnowledgeNavigation userId={user.id} runId={runId} projectId={detail.projectId} />}
+            {detail.projectId && canReadRepoFiles && (
+              <RunKnowledgeNavigation
+                projectId={detail.projectId}
+                runId={runId}
+                userId={user.id}
+              />
+            )}
             {!hasWorkbench && checksSummary ? (
               <InspectorFlowChecks>{checksSummary}</InspectorFlowChecks>
             ) : null}

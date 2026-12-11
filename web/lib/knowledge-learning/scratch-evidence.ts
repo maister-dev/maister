@@ -1,8 +1,10 @@
 import "server-only";
 
 import type { SqlTransaction } from "@/lib/db/sql-types";
+import type { KnowledgeAccessRestriction } from "@/lib/company/types";
 
 import { sql } from "drizzle-orm";
+import pino from "pino";
 import { z } from "zod";
 
 import { authorizeWorkspaceRun } from "@/lib/brain/knowledge-workspace-sources";
@@ -10,10 +12,15 @@ import { authorizeRunKnowledgeDisclosure } from "@/lib/brain/knowledge-run-discl
 import { knowledgeAccessCaptureSchema } from "@/lib/company/types";
 import { MaisterError } from "@/lib/errors";
 import { contentDigest, sha256 } from "@/lib/evaluations/digest";
-import { requireProjectActionForUser } from "@/lib/authz";
+import { lockProjectRepositoryReadGrant } from "@/lib/project-action-authority";
+import { unavailableScratchRun } from "@/lib/scratch-runs/visibility";
 import { truncateUtf16 } from "@/lib/utf8";
 
 const id = z.string().min(1).max(128);
+const log = pino({
+  name: "knowledge-learning.scratch-evidence",
+  level: process.env.LOG_LEVEL ?? "info",
+});
 const revision = z.number().int().positive().max(2147483647);
 
 export const scratchSelectedEvidenceSchema = z.union([
@@ -40,6 +47,7 @@ const scratchRun = z.object({
   dialog_status: z.string(),
   knowledge_access: knowledgeAccessCaptureSchema.nullable(),
   personal_lesson_generation: z.string().nullable(),
+  personal_memory_protected: z.boolean(),
 });
 const source = z.object({
   id,
@@ -71,46 +79,57 @@ export async function lockScratchEvidence(
   const [row] = (
     await tx.execute(sql`
     SELECT s.project_id,s.visibility,s.created_by_user_id AS creator,s.dialog_status,
-      r.knowledge_access,s.personal_lesson_generation
+      r.knowledge_access,s.personal_lesson_generation,
+      s.personal_memory_protected_at IS NOT NULL AS personal_memory_protected
     FROM scratch_runs s JOIN runs r ON r.id=s.run_id
     WHERE s.run_id=${actor.runId} FOR UPDATE OF s
   `)
   ).rows;
 
-  if (!first.rows.length || !row) throw unavailable();
+  if (!first.rows.length || !row) throw unavailableScratchRun();
 
   const run = scratchRun.parse(row);
+
+  if (
+    (run.visibility === "private" || run.personal_memory_protected) &&
+    run.creator !== actor.userId
+  )
+    throw unavailableScratchRun();
+
   const principal = { kind: "user" as const, userId: actor.userId };
 
   if (audience === "personal") {
     if (
       run.visibility !== "private" ||
-      run.creator !== actor.userId ||
       (actor.generation && run.personal_lesson_generation !== actor.generation)
     )
       throw unavailable();
-    if (run.project_id)
-      await requireProjectActionForUser(
-        actor.userId,
-        run.project_id,
-        "readRepoFiles",
-      );
-  } else {
-    if (run.visibility !== "project" || !run.project_id) throw unavailable();
-    await requireProjectActionForUser(
-      actor.userId,
-      run.project_id,
-      "readRepoFiles",
-    );
-    await authorizeWorkspaceRun(
-      tx,
-      principal,
-      { kind: "project", projectId: run.project_id },
-      actor.runId,
-    );
-  }
+    if (
+      run.project_id &&
+      !(await lockProjectRepositoryReadGrant(tx, run.project_id, actor.userId))
+    )
+      throw unavailableScratchRun();
 
-  return run;
+    return {
+      ...run,
+      sourceRestrictions: [] as readonly KnowledgeAccessRestriction[],
+    };
+  }
+  if (
+    run.visibility !== "project" ||
+    run.personal_memory_protected ||
+    !run.project_id ||
+    !(await lockProjectRepositoryReadGrant(tx, run.project_id, actor.userId))
+  )
+    throw unavailable();
+  const { restrictions } = await authorizeWorkspaceRun(
+    tx,
+    principal,
+    { kind: "project", projectId: run.project_id },
+    actor.runId,
+  );
+
+  return { ...run, sourceRestrictions: restrictions };
 }
 
 export async function readScratchEvidence(
@@ -147,14 +166,29 @@ export async function readScratchEvidence(
     ORDER BY created_at DESC, kind,id LIMIT 12
   `);
   const entries = z.array(source).parse(rows);
-  const runAccess = run.knowledge_access;
+  let allowDerived = run.knowledge_access?.state === "complete";
 
-  if (entries.some((e) => e.role !== "user")) {
-    if (runAccess !== null && runAccess.state === "complete")
-      await authorizeRunKnowledgeDisclosure(
-        tx,
-        { kind: "user", userId: actor.userId },
-        actor.runId,
+  if (
+    audience === "personal" &&
+    allowDerived &&
+    entries.some((e) => e.role !== "user")
+  ) {
+    const restrictions = await authorizeRunKnowledgeDisclosure(
+      tx,
+      { kind: "user", userId: actor.userId },
+      actor.runId,
+    );
+
+    // Personal memory can retain a source project, but not a deeper authority requirement.
+    allowDerived = restrictions.every(
+      (restriction) =>
+        restriction.kind === "project" &&
+        restriction.projectId === run.project_id,
+    );
+    if (!allowDerived)
+      log.debug(
+        { runId: actor.runId, restrictions: restrictions.length },
+        "[FIX:scratch-lesson-source] resolved restriction cannot be retained in personal memory",
       );
   }
 
@@ -165,20 +199,7 @@ export async function readScratchEvidence(
       item.sent_by !== actor.userId
     )
       return [];
-    if (item.role !== "user") {
-      // Assistant passages can inherit source restrictions. A private owner may
-      // save their own message independently of the Run's derived material.
-      if (
-        runAccess === null ||
-        runAccess.state !== "complete" ||
-        runAccess.restrictions.some(
-          (restriction) =>
-            restriction.kind !== "project" ||
-            restriction.projectId !== run.project_id,
-        )
-      )
-        return [];
-    }
+    if (item.role !== "user" && !allowDerived) return [];
     const identity = item.kind + ":" + item.id;
     const key = contentDigest({ runId: actor.runId, identity });
     const href = `/work/scratch-runs/${encodeURIComponent(actor.runId)}/lesson-sources/${encodeURIComponent(identity)}`;
@@ -197,13 +218,6 @@ export async function readScratchEvidence(
       },
     ];
   });
-
-  if (audience === "personal" && available.length) {
-    await tx.execute(sql`
-      UPDATE scratch_runs SET personal_memory_protected_at=clock_timestamp()
-      WHERE run_id=${actor.runId} AND personal_memory_protected_at IS NULL
-    `);
-  }
 
   return available;
 }

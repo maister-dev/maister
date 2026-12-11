@@ -2,7 +2,6 @@ import type { ReactElement } from "react";
 
 import Link from "next/link";
 import { getTranslations } from "next-intl/server";
-import { sql } from "drizzle-orm";
 
 import { readRunKnowledgeNavigation } from "@/lib/brain/knowledge-navigation-inspector";
 import { isRunKnowledgeUnavailable } from "@/lib/brain/knowledge-run-disclosure";
@@ -19,25 +18,18 @@ export async function RunKnowledgeNavigation({
 }): Promise<ReactElement | null> {
   const t = await getTranslations("knowledge");
   const db = getDb();
-  const receipts = await readRunKnowledgeNavigation(
+  const navigation = await readRunKnowledgeNavigation(
     db,
     userId,
     runId,
     projectId,
   ).catch((error: unknown) => {
-    if (isRunKnowledgeUnavailable(error)) return [];
+    if (isRunKnowledgeUnavailable(error)) return null;
     throw error;
   });
-  const [run] = (
-    await db.execute(sql`
-    SELECT memory_authoring_revision_id,knowledge_language FROM runs
-    WHERE id=${runId} AND memory_authoring_command_id IS NOT NULL
-  `)
-  ).rows;
-  const guide =
-    typeof run?.memory_authoring_revision_id === "string"
-      ? run.memory_authoring_revision_id
-      : null;
+
+  if (!navigation) return null;
+  const { receipts, guide } = navigation;
 
   if (!receipts.length && !guide) return null;
 
@@ -48,8 +40,7 @@ export async function RunKnowledgeNavigation({
       </summary>
       {guide && (
         <p className="mt-2 break-all text-xs text-mute">
-          {t("workspace.authoringGuide")} · {guide} ·{" "}
-          {String(run.knowledge_language ?? "")}
+          {t("workspace.authoringGuide")} · {guide.revision} · {guide.language}
         </p>
       )}
       <ol className="grid gap-2 pt-2">
@@ -92,9 +83,21 @@ export async function RunKnowledgeNavigation({
                         ? ` · ${t("revision")} ${ref.revision}`
                         : ""}
                     </Link>
-                    {ref.property && <span className="ml-2 text-mute">{t(`workspace.relation.${ref.property}`)}</span>}
-                    {ref.relation === "mention" && <span className="ml-2 text-mute">{t("workspace.mention")}</span>}
-                    {ref.relation === "shared_tag" && <span className="ml-2 text-mute">{t("workspace.sharedTag")}</span>}
+                    {ref.property && (
+                      <span className="ml-2 text-mute">
+                        {t(`workspace.relation.${ref.property}`)}
+                      </span>
+                    )}
+                    {ref.relation === "mention" && (
+                      <span className="ml-2 text-mute">
+                        {t("workspace.mention")}
+                      </span>
+                    )}
+                    {ref.relation === "shared_tag" && (
+                      <span className="ml-2 text-mute">
+                        {t("workspace.sharedTag")}
+                      </span>
+                    )}
                     {ref.position && ref.matchedBy?.length && (
                       <span className="ml-2 text-mute">
                         {t("workspace.searchEvidence", {

@@ -8,16 +8,19 @@ import type {
 
 import { randomUUID } from "node:crypto";
 
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, isNull, sql } from "drizzle-orm";
 import { createTwoFilesPatch } from "diff";
 import pino from "pino";
 import { z } from "zod";
 
-import { getBrainEmbeddingClient } from "@/lib/brain/openai-compatible";
+import { openPersonalMemoryPage } from "./page-reader";
+
+import { getBrainSettings, isEmbeddingConfigured } from "@/lib/brain/settings";
 import {
   librarianCards,
   librarianConversations,
   librarianMemoryItems,
+  librarianScratchLessonDeliveries,
   librarianScratchLessonReceipts,
   scratchRuns,
 } from "@/lib/db/schema";
@@ -27,6 +30,7 @@ import { parseCursorPayload, signCursorPayload } from "@/lib/keyset-cursor";
 import {
   distillLessonPacket,
   lessonContent,
+  requireLessonProvider,
 } from "@/lib/knowledge-learning/distill-packet";
 import {
   lockScratchEvidence,
@@ -172,6 +176,28 @@ async function confirmSource(
   return source;
 }
 
+async function protectScratchLessonSource(
+  tx: Db,
+  runId: string,
+): Promise<void> {
+  const changed = await tx
+    .update(scratchRuns)
+    .set({ personalMemoryProtectedAt: new Date() })
+    .where(
+      and(
+        eq(scratchRuns.runId, runId),
+        isNull(scratchRuns.personalMemoryProtectedAt),
+      ),
+    )
+    .returning({ runId: scratchRuns.runId });
+
+  if (changed.length)
+    log.debug(
+      { runId },
+      "[FIX:scratch-lesson-source] explicit personal lesson protects the Scratch source",
+    );
+}
+
 async function generate(db: Db, actor: ScratchLessonActor, entry: Entry) {
   const settings = await readMemoryAuthoringSettings(db);
   const leaseToken = randomUUID();
@@ -223,7 +249,7 @@ async function generate(db: Db, actor: ScratchLessonActor, entry: Entry) {
       db,
       claim.candidate.guideRevision,
     );
-    const client = await getBrainEmbeddingClient(db);
+    const complete = await requireLessonProvider(db);
     const draft = await distillLessonPacket(
       { guide, language: claim.candidate.language },
       [entry],
@@ -233,7 +259,7 @@ async function generate(db: Db, actor: ScratchLessonActor, entry: Entry) {
           await acquireConversation(tx, actor);
         });
 
-        return client.complete(prompt, { json: true, maxTokens: 2000 });
+        return complete(prompt);
       },
     );
 
@@ -266,12 +292,11 @@ async function generate(db: Db, actor: ScratchLessonActor, entry: Entry) {
     await db
       .update(librarianScratchLessonReceipts)
       .set({ leaseToken: null, leaseUntil: null })
-      .where(eq(librarianScratchLessonReceipts.leaseToken, leaseToken));
-    if (isMaisterError(error) && error.code === "EMBEDDING_UNAVAILABLE")
-      throw new MaisterError(
-        "EXECUTOR_UNAVAILABLE",
-        "The lesson provider is unavailable",
-        { cause: error },
+      .where(
+        and(
+          queryReceipt(actor.userId, entry.key),
+          eq(librarianScratchLessonReceipts.leaseToken, leaseToken),
+        ),
       );
     throw error;
   }
@@ -296,11 +321,14 @@ export async function previewPersonalScratchLessons(
       title: candidate.draft.title,
       content: candidate.draft.markdown,
       candidateVersion: 1,
-      diff: createTwoFilesPatch(
-        "",
-        candidate.draft.title,
-        "",
-        candidate.draft.markdown,
+      diff: truncateUtf16(
+        createTwoFilesPatch(
+          "",
+          candidate.draft.title,
+          "",
+          candidate.draft.markdown,
+        ),
+        32000,
       ),
       evidence: [
         {
@@ -312,7 +340,11 @@ export async function previewPersonalScratchLessons(
       ],
     });
   }
-  await db.transaction((tx) => lockScratchEvidence(tx, actor, "personal"));
+  await db.transaction(async (tx) => {
+    await lockScratchEvidence(tx, actor, "personal");
+    if (!actor.generation && candidates.length)
+      await protectScratchLessonSource(tx, actor.runId);
+  });
 
   return candidates.length
     ? {
@@ -329,19 +361,56 @@ export async function previewPersonalScratchLessons(
 }
 
 async function readTarget(tx: Db, userId: string, target: Target) {
-  const [row] = (
-    await tx.execute(sql`
-    SELECT i.id,i.revision,r.title,r.content FROM librarian_memory_items i
-    JOIN librarian_memory_item_revisions r ON r.item_id=i.id AND r.revision=i.revision
-    WHERE i.user_id=${userId} AND i.id=${target.id} AND i.forgotten_at IS NULL
-      AND (i.valid_until IS NULL OR i.valid_until>clock_timestamp())
-    FOR UPDATE OF i
-  `)
-  ).rows;
+  const page = await openPersonalMemoryPage(tx, userId, { itemId: target.id });
 
-  if (!row || row.revision !== target.revision) throw stale();
+  if (page.revision !== target.revision) throw stale();
 
-  return row;
+  return page;
+}
+
+function targetIdentity(target?: Pick<Target, "id" | "revision"> | null) {
+  return target ? { id: target.id, revision: target.revision } : null;
+}
+
+async function retainDeliveryKey(
+  tx: Db,
+  actor: ScratchLessonActor,
+  deliveryKey: string,
+  requestDigest: string,
+): Promise<boolean> {
+  const [created] = await tx
+    .insert(librarianScratchLessonDeliveries)
+    .values({
+      userId: actor.userId,
+      sourceRunId: actor.runId,
+      deliveryKey,
+      requestDigest,
+    })
+    .onConflictDoNothing()
+    .returning({ deliveryKey: librarianScratchLessonDeliveries.deliveryKey });
+
+  if (created) return false;
+  const [original] = await tx
+    .select({ requestDigest: librarianScratchLessonDeliveries.requestDigest })
+    .from(librarianScratchLessonDeliveries)
+    .where(
+      and(
+        eq(librarianScratchLessonDeliveries.userId, actor.userId),
+        eq(librarianScratchLessonDeliveries.sourceRunId, actor.runId),
+        eq(librarianScratchLessonDeliveries.deliveryKey, deliveryKey),
+      ),
+    );
+
+  if (original?.requestDigest !== requestDigest)
+    throw new MaisterError(
+      "CONFLICT",
+      "The lesson submission key has already been used",
+      {
+        details: { reason: "idempotency_payload_mismatch" },
+      },
+    );
+
+  return true;
 }
 
 export async function submitPersonalScratchLessons(
@@ -363,15 +432,41 @@ export async function submitPersonalScratchLessons(
     )
   )
     throw stale();
+  const selected = [...input.selected].sort((left, right) =>
+    left.candidateId.localeCompare(right.candidateId),
+  );
+
+  if (
+    new Set(selected.map(({ candidateId }) => candidateId)).size !==
+    selected.length
+  )
+    throw new MaisterError(
+      "CONFIG",
+      "Lesson selections must not repeat a candidate",
+    );
+  const requestDigest = contentDigest(
+    selected.map(({ candidateId, target, editedTitle, editedContent }) => ({
+      candidateId,
+      target: targetIdentity(target),
+      title: editedTitle ?? null,
+      content: editedContent ?? null,
+    })),
+  );
 
   return db.transaction(async (tx) => {
     await lockScratchEvidence(tx, actor, "personal");
     const conversation = await acquireConversation(tx, actor);
+    const replaying = await retainDeliveryKey(
+      tx,
+      actor,
+      actor.generation
+        ? `automatic:${input.idempotencyKey}`
+        : `manual:${input.idempotencyKey}`,
+      requestDigest,
+    );
     const response = [];
 
-    for (const item of new Map(
-      input.selected.map((value) => [value.candidateId, value]),
-    ).values()) {
+    for (const item of selected) {
       const where = queryReceipt(actor.userId, item.candidateId);
       const [row] = await tx
         .select()
@@ -384,37 +479,107 @@ export async function submitPersonalScratchLessons(
 
       await confirmSource(tx, actor, candidate.source);
       if (!candidate.draft) throw unavailable();
-      if (row.cardId) {
-        const [card] = await tx
-          .select({ status: librarianCards.status })
-          .from(librarianCards)
-          .where(eq(librarianCards.id, row.cardId));
-
-        if (!card) throw unavailable();
-        response.push({
-          candidateId: item.candidateId,
-          reviewId: row.cardId,
-          destination: "personal_review",
-          status: card.status,
-          reused: true,
-        });
-        continue;
-      }
-      if (item.target) await readTarget(tx, actor.userId, item.target);
-      const cardId = randomUUID();
       const memory = {
         kind: "preference" as const,
         scope: "general" as const,
         title: item.editedTitle ?? candidate.draft.title,
         content: item.editedContent ?? candidate.draft.markdown,
       };
+      const submittedDigest = contentDigest({
+        memory,
+        target: targetIdentity(item.target),
+      });
+
+      if (row.cardId) {
+        const [card] = await tx
+          .select()
+          .from(librarianCards)
+          .where(eq(librarianCards.id, row.cardId))
+          .for("update");
+
+        if (!card) throw unavailable();
+        if (
+          card.status === "expired" ||
+          (card.status === "pending" && card.expiresAt < new Date())
+        ) {
+          if (replaying) throw stale();
+          if (card.status === "pending")
+            await tx
+              .update(librarianCards)
+              .set({ status: "expired", decidedAt: new Date() })
+              .where(eq(librarianCards.id, card.id));
+        } else {
+          if (item.target)
+            await openPersonalMemoryPage(tx, actor.userId, {
+              itemId: item.target.id,
+            });
+          if (
+            card.targetMemoryItemId &&
+            card.targetMemoryItemId !== item.target?.id
+          )
+            await openPersonalMemoryPage(tx, actor.userId, {
+              itemId: card.targetMemoryItemId,
+            });
+          if (
+            row.publishedItemId &&
+            row.publishedItemId !== card.targetMemoryItemId
+          )
+            await openPersonalMemoryPage(tx, actor.userId, {
+              itemId: row.publishedItemId,
+            });
+          const priorDigest =
+            card.target.scratchSubmissionDigest ??
+            contentDigest({
+              memory: { ...memory, ...cardMemory.parse(card.payload).memory },
+              target:
+                card.targetMemoryItemId && card.targetMemoryRevision
+                  ? {
+                      id: card.targetMemoryItemId,
+                      revision: card.targetMemoryRevision,
+                    }
+                  : null,
+            });
+
+          if (!actor.generation && priorDigest !== submittedDigest)
+            throw stale();
+          response.push({
+            candidateId: item.candidateId,
+            reviewId: row.cardId,
+            destination: "personal_review",
+            status: card.status,
+            reused: true,
+          });
+          continue;
+        }
+      }
+      if (replaying) throw stale();
+      if (item.target) await readTarget(tx, actor.userId, item.target);
+      const cardId = randomUUID();
       const payload = { action: "memory_suggest", memory };
 
-      await assertMemorySuggestionNotForgotten(
-        tx,
-        actor.userId,
-        memory.content,
-      );
+      try {
+        await assertMemorySuggestionNotForgotten(
+          tx,
+          actor.userId,
+          memory.content,
+        );
+      } catch (error) {
+        if (
+          !actor.generation ||
+          !isMaisterError(error) ||
+          error.details?.reason !== "forgotten_memory"
+        )
+          throw error;
+        await tx
+          .update(librarianScratchLessonReceipts)
+          .set({ suppressedAt: new Date(), candidate: null })
+          .where(where);
+        log.info(
+          { runId: actor.runId, outcome: "forgotten_memory" },
+          "automatic personal lesson suppressed",
+        );
+        continue;
+      }
       await tx.insert(librarianCards).values({
         id: cardId,
         conversationId: conversation.id,
@@ -426,7 +591,7 @@ export async function submitPersonalScratchLessons(
         targetMemoryRevision: item.target?.revision,
         kind: "memory_suggestion",
         status: "pending",
-        target: {},
+        target: { scratchSubmissionDigest: submittedDigest },
         payload,
         payloadDigest: contentDigest(payload),
         requiresOwner: true,
@@ -452,6 +617,23 @@ export async function submitPersonalScratchLessons(
 const cardMemory = z.object({
   memory: z.object({ title: z.string(), content: z.string() }),
 });
+
+function acceptedReviewMatches(
+  card: typeof librarianCards.$inferSelect,
+  edits: ScratchLessonEdits | undefined,
+): boolean {
+  if (!edits) return true;
+  const { memory } = cardMemory.parse(card.payload);
+
+  return (
+    edits.candidateVersion === card.candidateVersion &&
+    (edits.title === undefined || edits.title === memory.title) &&
+    (edits.content === undefined || edits.content === memory.content) &&
+    (edits.target === undefined ||
+      ((edits.target?.id ?? null) === card.targetMemoryItemId &&
+        (edits.target?.revision ?? null) === card.targetMemoryRevision))
+  );
+}
 
 export async function inspectPersonalScratchLesson(
   db: Db,
@@ -482,13 +664,26 @@ export async function inspectPersonalScratchLesson(
       .from(librarianScratchLessonReceipts)
       .where(queryReceipt(actor.userId, record.sourceEpisodeKey!));
 
-    if (!receipt || receipt.suppressedAt) throw unavailable();
+    if (!receipt || receipt.suppressedAt || receipt.cardId !== cardId)
+      throw unavailable();
     const evidence = await confirmSource(
       tx,
       actor,
       retained.parse(receipt.candidate).source,
     );
     const { memory } = cardMemory.parse(record.payload);
+
+    if (record.targetMemoryItemId)
+      await openPersonalMemoryPage(tx, actor.userId, {
+        itemId: record.targetMemoryItemId,
+      });
+    if (
+      receipt.publishedItemId &&
+      receipt.publishedItemId !== record.targetMemoryItemId
+    )
+      await openPersonalMemoryPage(tx, actor.userId, {
+        itemId: receipt.publishedItemId,
+      });
 
     return {
       id: cardId,
@@ -536,7 +731,8 @@ export async function decidePersonalScratchLesson(
       .where(where)
       .for("update");
 
-    if (!receipt || receipt.suppressedAt) throw unavailable();
+    if (!receipt || receipt.suppressedAt || receipt.cardId !== card.id)
+      throw unavailable();
     const source = await confirmSource(
       tx,
       input,
@@ -549,6 +745,11 @@ export async function decidePersonalScratchLesson(
       receipt.publishedItemId &&
       input.decision === "accept"
     ) {
+      await openPersonalMemoryPage(tx, input.userId, {
+        itemId: receipt.publishedItemId,
+      });
+      if (!acceptedReviewMatches(card, input.edits)) throw stale();
+
       return {
         statusCode: 200,
         body: {
@@ -561,8 +762,12 @@ export async function decidePersonalScratchLesson(
         },
       };
     }
-    if (card.status === "rejected" && input.decision === "reject")
+    if (card.status === "rejected" && input.decision === "reject") {
+      if (input.edits && input.edits.candidateVersion !== card.candidateVersion)
+        throw stale();
+
       return { statusCode: 200, body: { ...response, status: "rejected" } };
+    }
     if (
       !input.edits ||
       card.status !== "pending" ||
@@ -600,12 +805,12 @@ export async function decidePersonalScratchLesson(
     let itemId: string;
 
     if (target) {
+      await readTarget(tx, input.userId, target);
       if (
         card.targetMemoryItemId === target.id &&
         card.targetMemoryRevision !== target.revision
       )
         throw stale();
-      await readTarget(tx, input.userId, target);
       await editPersonalMemory(
         input.userId,
         target.id,
@@ -641,10 +846,7 @@ export async function decidePersonalScratchLesson(
         }),
       })
       .where(eq(librarianMemoryItems.id, itemId));
-    await tx
-      .update(scratchRuns)
-      .set({ personalMemoryProtectedAt: new Date() })
-      .where(eq(scratchRuns.runId, input.runId));
+    await protectScratchLessonSource(tx, input.runId);
     await tx
       .update(librarianCards)
       .set({
@@ -678,11 +880,25 @@ export async function decidePersonalScratchLesson(
 }
 
 export async function runPrivateScratchLessonSweep(db: Db): Promise<number> {
+  const settings = await getBrainSettings(db);
+
+  if (!isEmbeddingConfigured(settings) || !settings.distillModel) return 0;
+
   const { rows } = await db.execute(sql`
-    SELECT s.run_id,s.created_by_user_id,s.personal_lesson_generation FROM scratch_runs s
-    JOIN librarian_conversations c ON c.user_id=s.created_by_user_id AND c.personal_lesson_generation=s.personal_lesson_generation
-    WHERE s.visibility='private' AND s.personal_lesson_processed_at IS NULL AND s.dialog_status IN ('Review','Done','Abandoned')
-    ORDER BY s.updated_at,s.run_id LIMIT 2
+    WITH due AS (
+      SELECT s.run_id FROM scratch_runs s
+      JOIN librarian_conversations c ON c.user_id=s.created_by_user_id AND c.personal_lesson_generation=s.personal_lesson_generation
+      JOIN users u ON u.id=s.created_by_user_id AND u.account_status='active' AND NOT u.must_change_password
+      WHERE s.visibility='private' AND s.personal_lesson_processed_at IS NULL
+        AND s.personal_lesson_generation IS NOT NULL AND s.dialog_status IN ('Review','Done','Abandoned')
+        AND c.reset_state='none' AND coalesce(s.personal_lesson_retry_at,s.updated_at)<=statement_timestamp()
+      ORDER BY coalesce(s.personal_lesson_retry_at,s.updated_at),s.run_id
+      LIMIT 2 FOR UPDATE OF s SKIP LOCKED
+    )
+    UPDATE scratch_runs s
+    SET personal_lesson_retry_at=statement_timestamp()+interval '40 minutes'
+    FROM due WHERE s.run_id=due.run_id
+    RETURNING s.run_id,s.created_by_user_id,s.personal_lesson_generation,s.personal_lesson_retry_at::text AS claimed_until
   `);
   let processed = 0;
 
@@ -692,6 +908,7 @@ export async function runPrivateScratchLessonSweep(db: Db): Promise<number> {
         run_id: id,
         created_by_user_id: id,
         personal_lesson_generation: id,
+        claimed_until: z.string(),
       }),
     )
     .parse(rows)) {
@@ -700,29 +917,73 @@ export async function runPrivateScratchLessonSweep(db: Db): Promise<number> {
       userId: row.created_by_user_id,
       generation: row.personal_lesson_generation,
     };
-    const preview = await previewPersonalScratchLessons(db, actor, {
-      selection: "completed_run",
-    });
+    const claim = and(
+      eq(scratchRuns.runId, actor.runId),
+      eq(scratchRuns.personalLessonGeneration, actor.generation),
+      sql`${scratchRuns.personalLessonRetryAt}=${row.claimed_until}::timestamptz`,
+      isNull(scratchRuns.personalLessonProcessedAt),
+    );
 
-    if (preview.outcome === "ready" && preview.previewToken) {
-      await submitPersonalScratchLessons(db, actor, {
-        previewToken: preview.previewToken,
-        idempotencyKey: `private-lesson:${actor.runId}`,
-        selected: preview.candidates.map(({ candidateId }) => ({
-          candidateId,
-        })),
+    try {
+      const preview = await previewPersonalScratchLessons(db, actor, {
+        selection: "completed_run",
       });
-    }
-    await db
-      .update(scratchRuns)
-      .set({ personalLessonProcessedAt: new Date() })
-      .where(
-        and(
-          eq(scratchRuns.runId, actor.runId),
-          eq(scratchRuns.personalLessonGeneration, actor.generation),
-        ),
+
+      if (preview.outcome === "ready" && preview.previewToken) {
+        const selected = preview.candidates
+          .map(({ candidateId }) => ({ candidateId }))
+          .sort((left, right) =>
+            left.candidateId.localeCompare(right.candidateId),
+          );
+
+        await submitPersonalScratchLessons(db, actor, {
+          previewToken: preview.previewToken,
+          idempotencyKey: `private-lesson:${contentDigest(selected)}`,
+          selected,
+        });
+      }
+    } catch (error) {
+      if (
+        !isMaisterError(error) ||
+        !(
+          [
+            "UNAUTHORIZED",
+            "ACCOUNT_INACTIVE",
+            "PASSWORD_CHANGE_REQUIRED",
+          ].includes(error.code) || error.details?.reason === "run_unavailable"
+        )
+      ) {
+        await db
+          .update(scratchRuns)
+          .set({
+            personalLessonRetryAt: sql`clock_timestamp()+interval '5 minutes'`,
+          })
+          .where(claim);
+        log.warn(
+          {
+            runId: actor.runId,
+            code: isMaisterError(error) ? error.code : "unexpected",
+            reason: isMaisterError(error) ? error.details?.reason : undefined,
+          },
+          "[FIX:scratch-lesson-sweep] automatic personal lesson deferred",
+        );
+        continue;
+      }
+      log.info(
+        { runId: actor.runId, code: error.code, outcome: "source_unavailable" },
+        "automatic personal lesson skipped",
       );
-    processed++;
+    }
+    const settled = await db
+      .update(scratchRuns)
+      .set({
+        personalLessonProcessedAt: new Date(),
+        personalLessonRetryAt: null,
+      })
+      .where(claim)
+      .returning({ id: scratchRuns.runId });
+
+    processed += settled.length;
   }
 
   return processed;

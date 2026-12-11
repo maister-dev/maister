@@ -12,10 +12,14 @@ import { z } from "zod";
 import {
   knowledgeDeliveryKey,
   knowledgeClientErrorKey,
+  readKnowledgeResponse,
 } from "./knowledge-client";
 
 import { Button } from "@/components/ui/button";
-import { MaisterError, isMaisterErrorCode } from "@/lib/errors-core";
+import { CheckboxField } from "@/components/ui/checkbox-field";
+import { ModalSurface } from "@/components/ui/modal";
+import { SelectField } from "@/components/ui/select-field";
+import { isMaisterError } from "@/lib/errors-core";
 
 const previewShape = z.object({
   previewToken: z.string(),
@@ -31,6 +35,14 @@ const previewShape = z.object({
       ]),
       problem: z.string().optional(),
       diff: z.string().optional(),
+      linkIssues: z
+        .array(
+          z.object({
+            target: z.string(),
+            status: z.enum(["ambiguous", "missing", "outside_selection"]),
+          }),
+        )
+        .optional(),
     }),
   ),
 });
@@ -46,24 +58,6 @@ const exportPreviewShape = z.object({
 type Preview = z.infer<typeof previewShape>;
 type ExportPreview = z.infer<typeof exportPreviewShape>;
 
-async function responsePayload(response: Response): Promise<unknown> {
-  const payload: unknown = await response.json().catch(() => null);
-
-  if (!response.ok) {
-    const code =
-      payload && typeof payload === "object" && "code" in payload
-        ? payload.code
-        : null;
-
-    throw new MaisterError(
-      isMaisterErrorCode(code) ? code : "CRASH",
-      "Snapshot request failed",
-    );
-  }
-
-  return payload;
-}
-
 export function WorkspaceSnapshot({
   projectId,
   canImport,
@@ -77,6 +71,7 @@ export function WorkspaceSnapshot({
 }): ReactElement {
   const t = useTranslations("knowledge");
   const router = useRouter();
+  const [open, setOpen] = useState(false);
   const [folderPaths, setFolders] = useState<readonly string[]>([]);
   const [recordIds, setRecords] = useState<readonly string[]>([]);
   const [additionalPages, setAdditionalPages] = useState<
@@ -99,6 +94,7 @@ export function WorkspaceSnapshot({
   const root = "/api/knowledge/snapshots";
 
   async function reviewExport(): Promise<void> {
+    if (busy) return;
     setBusy(true);
     setError(null);
     try {
@@ -112,7 +108,7 @@ export function WorkspaceSnapshot({
       });
 
       setExportPreview(
-        exportPreviewShape.parse(await responsePayload(response)),
+        exportPreviewShape.parse(await readKnowledgeResponse(response)),
       );
     } catch (failure) {
       setError(t(knowledgeClientErrorKey(failure)));
@@ -122,6 +118,7 @@ export function WorkspaceSnapshot({
   }
 
   async function download(): Promise<void> {
+    if (busy) return;
     setBusy(true);
     setError(null);
     try {
@@ -131,7 +128,7 @@ export function WorkspaceSnapshot({
         body: JSON.stringify({ projectId, folderPaths, recordIds }),
       });
 
-      if (!response.ok) await responsePayload(response);
+      if (!response.ok) await readKnowledgeResponse(response);
       const href = URL.createObjectURL(await response.blob());
       const link = document.createElement("a");
 
@@ -147,7 +144,7 @@ export function WorkspaceSnapshot({
   }
 
   async function reviewImport(): Promise<void> {
-    if (!archive) return;
+    if (busy || !archive) return;
     setBusy(true);
     setError(null);
     try {
@@ -160,7 +157,7 @@ export function WorkspaceSnapshot({
         body: form,
       });
 
-      setPreview(previewShape.parse(await responsePayload(response)));
+      setPreview(previewShape.parse(await readKnowledgeResponse(response)));
       setResolutions({});
       setReceipt(null);
     } catch (failure) {
@@ -171,7 +168,7 @@ export function WorkspaceSnapshot({
   }
 
   async function importArchive(): Promise<void> {
-    if (!archive || !preview) return;
+    if (busy || !archive || !preview) return;
     setBusy(true);
     setError(null);
     try {
@@ -193,10 +190,19 @@ export function WorkspaceSnapshot({
         body: form,
       });
 
-      setReceipt(receiptShape.parse(await responsePayload(response)));
+      setReceipt(receiptShape.parse(await readKnowledgeResponse(response)));
       router.refresh();
     } catch (failure) {
-      setError(t(knowledgeClientErrorKey(failure)));
+      if (
+        isMaisterError(failure) &&
+        failure.details?.reason === "stale_snapshot_preview"
+      ) {
+        setPreview(null);
+        setResolutions({});
+        setError(t("workspace.snapshot.previewExpired"));
+      } else {
+        setError(t(knowledgeClientErrorKey(failure)));
+      }
     } finally {
       setBusy(false);
     }
@@ -209,203 +215,232 @@ export function WorkspaceSnapshot({
     setSelected: (values: readonly string[]) => void,
   ): ReactElement {
     return (
-      <label key={value} className="flex items-center gap-2">
-        <input
-          checked={selected.includes(value)}
-          type="checkbox"
-          onChange={(event) => {
-            setExportPreview(null);
-            setSelected(
-              event.currentTarget.checked
-                ? [...selected, value]
-                : selected.filter((previous) => previous !== value),
-            );
-          }}
-        />
+      <CheckboxField
+        key={value}
+        isDisabled={busy}
+        isSelected={selected.includes(value)}
+        onChange={(checked) => {
+          setExportPreview(null);
+          setSelected(
+            checked
+              ? [...selected, value]
+              : selected.filter((previous) => previous !== value),
+          );
+        }}
+      >
         {label}
-      </label>
+      </CheckboxField>
     );
   }
 
   return (
-    <details className="mt-3 border-t border-line pt-3">
-      <summary className="cursor-pointer text-sm font-semibold text-ink">
+    <div className="mt-3 border-t border-line pt-3">
+      <Button size="sm" variant="secondary" onPress={() => setOpen(true)}>
         {t("workspace.snapshot.title")}
-      </summary>
-      <div className="grid gap-3 pt-3">
-        <fieldset className="grid gap-2" disabled={busy}>
-          <legend className="pb-2 text-xs text-mute">
-            {t("workspace.snapshot.select")}
-          </legend>
-          {folders.map(({ path }) =>
-            option(path, path, folderPaths, setFolders),
-          )}
-          {items.map(({ id, label }) =>
-            option(id, label, recordIds, setRecords),
-          )}
-          {additionalPages
-            .filter(({ id }) => !items.some((item) => item.id === id))
-            .map(({ id, title }) => option(id, title, recordIds, setRecords))}
-          {exportPreview ? (
-            <>
-              {exportPreview.linkedPages.length > 0 && (
-                <div className="grid gap-2">
-                  <h3 className="text-sm font-semibold">
-                    {t("workspace.snapshot.linkedPages")}
-                  </h3>
-                  <p className="text-xs text-mute">
-                    {t("workspace.snapshot.linkedPagesHint")}
-                  </p>
-                  {exportPreview.linkedPages.map((linked) => (
-                    <Button
-                      key={linked.id}
-                      size="sm"
-                      onPress={() => {
-                        setAdditionalPages((pages) => [
-                          ...pages.filter(({ id }) => id !== linked.id),
-                          linked,
-                        ]);
-                        setRecords((ids) => [...ids, linked.id]);
-                        setExportPreview(null);
-                      }}
-                    >
-                      {t("workspace.snapshot.includeLinkedPage", {
-                        title: linked.title,
-                      })}
-                    </Button>
-                  ))}
-                </div>
-              )}
-              <Button
-                isDisabled={busy}
-                size="sm"
-                onPress={() => void download()}
-              >
-                {t("workspace.snapshot.export")}
-              </Button>
-            </>
-          ) : (
-            <Button
-              isDisabled={busy || (!folderPaths.length && !recordIds.length)}
-              size="sm"
-              onPress={() => void reviewExport()}
-            >
-              {t("workspace.snapshot.reviewExport")}
-            </Button>
-          )}
-        </fieldset>
-        {canImport && (
-          <fieldset
-            className="grid gap-2 border-t border-line pt-3"
-            disabled={busy}
-          >
-            <label className="grid gap-1 text-xs text-ink">
-              {t("workspace.snapshot.archive")}
-              <input
-                accept=".zip,application/zip"
-                className="w-full text-xs"
-                type="file"
-                onChange={(event) => {
-                  setArchive(event.currentTarget.files?.[0] ?? null);
-                  setPreview(null);
-                  setReceipt(null);
-                }}
-              />
-            </label>
-            <Button
-              isDisabled={busy || !archive}
-              size="sm"
-              onPress={() => void reviewImport()}
-            >
-              {t("workspace.snapshot.preview")}
-            </Button>
-          </fieldset>
-        )}
-        {error && (
-          <p className="text-sm text-danger" role="alert">
-            {error}
-          </p>
-        )}
-        {preview && !receipt && (
-          <section className="grid gap-2">
-            <ul className="grid gap-2">
-              {preview.entries.map((entry) => (
-                <li key={entry.path} className="grid gap-1 text-xs">
-                  <p className="break-words font-medium">{entry.path}</p>
-                  <p className="text-mute">
-                    {t(`workspace.snapshot.outcome.${entry.outcome}`)}
-                  </p>
-                  {entry.problem && (
-                    <p>
-                      {t.has(`workspace.snapshot.problem.${entry.problem}`)
-                        ? t(`workspace.snapshot.problem.${entry.problem}`)
-                        : t("errorInput")}
+      </Button>
+      <ModalSurface
+        busy={busy}
+        closeLabel={t("workspace.snapshot.close")}
+        isOpen={open}
+        size="xl"
+        title={t("workspace.snapshot.title")}
+        onClose={() => setOpen(false)}
+      >
+        <div className="grid gap-3 pt-3">
+          <fieldset className="grid gap-2" disabled={busy}>
+            <legend className="pb-2 text-xs text-mute">
+              {t("workspace.snapshot.select")}
+            </legend>
+            {folders.map(({ path }) =>
+              option(path, path, folderPaths, setFolders),
+            )}
+            {items.map(({ id, label }) =>
+              option(id, label, recordIds, setRecords),
+            )}
+            {additionalPages
+              .filter(({ id }) => !items.some((item) => item.id === id))
+              .map(({ id, title }) => option(id, title, recordIds, setRecords))}
+            {exportPreview ? (
+              <>
+                {exportPreview.linkedPages.length > 0 && (
+                  <div className="grid gap-2">
+                    <h3 className="text-sm font-semibold">
+                      {t("workspace.snapshot.linkedPages")}
+                    </h3>
+                    <p className="text-xs text-mute">
+                      {t("workspace.snapshot.linkedPagesHint")}
                     </p>
-                  )}
-                  {entry.diff && (
-                    <details>
-                      <summary>{t("workspace.snapshot.diff")}</summary>
-                      <pre className="whitespace-pre-wrap break-words">
-                        {entry.diff}
-                      </pre>
-                    </details>
-                  )}
-                  {entry.outcome === "conflict" && (
-                    <select
-                      aria-label={entry.path}
-                      disabled={busy}
-                      value={resolutions[entry.path] ?? ""}
-                      onChange={(event) => {
-                        const choice = event.currentTarget.value;
-
-                        setResolutions((previous) => {
-                          const next = { ...previous };
-
-                          if (choice === "keep" || choice === "replace")
-                            next[entry.path] = choice;
-                          else delete next[entry.path];
-
-                          return next;
-                        });
-                      }}
-                    >
-                      <option value="">{t("workspace.snapshot.choose")}</option>
-                      <option value="keep">
-                        {t("workspace.snapshot.keep")}
-                      </option>
-                      {(entry.problem === "both_changed" ||
-                        entry.problem === "existing_editable_path") && (
-                        <option value="replace">
-                          {t("workspace.snapshot.replace")}
-                        </option>
-                      )}
-                    </select>
-                  )}
-                </li>
-              ))}
-            </ul>
-            <Button
-              isDisabled={
-                busy ||
-                preview.entries.some(
-                  (entry) =>
-                    entry.outcome === "conflict" &&
-                    !Object.hasOwn(resolutions, entry.path),
-                )
-              }
-              size="sm"
-              onPress={() => void importArchive()}
+                    {exportPreview.linkedPages
+                      .filter(({ id }) => !recordIds.includes(id))
+                      .map((linked) => (
+                        <Button
+                          key={linked.id}
+                          size="sm"
+                          onPress={() => {
+                            setAdditionalPages((pages) => [
+                              ...pages.filter(({ id }) => id !== linked.id),
+                              linked,
+                            ]);
+                            setRecords((ids) =>
+                              ids.includes(linked.id)
+                                ? ids
+                                : [...ids, linked.id],
+                            );
+                          }}
+                        >
+                          {t("workspace.snapshot.includeLinkedPage", {
+                            title: linked.title,
+                          })}
+                        </Button>
+                      ))}
+                  </div>
+                )}
+                <Button
+                  isDisabled={busy}
+                  size="sm"
+                  onPress={() => void download()}
+                >
+                  {t("workspace.snapshot.export")}
+                </Button>
+              </>
+            ) : (
+              <Button
+                isDisabled={busy || (!folderPaths.length && !recordIds.length)}
+                size="sm"
+                onPress={() => void reviewExport()}
+              >
+                {t("workspace.snapshot.reviewExport")}
+              </Button>
+            )}
+          </fieldset>
+          {canImport && (
+            <fieldset
+              className="grid gap-2 border-t border-line pt-3"
+              disabled={busy}
             >
-              {t("workspace.snapshot.apply")}
-            </Button>
-          </section>
-        )}
-        {receipt && (
-          <p className="text-xs text-mute" role="status">
-            {t("workspace.snapshot.receipt", receipt)}
-          </p>
-        )}
-      </div>
-    </details>
+              <label className="grid gap-1 text-xs text-ink">
+                {t("workspace.snapshot.archive")}
+                <input
+                  accept=".zip,application/zip"
+                  className="w-full text-xs"
+                  type="file"
+                  onChange={(event) => {
+                    setArchive(event.currentTarget.files?.[0] ?? null);
+                    setPreview(null);
+                    setReceipt(null);
+                  }}
+                />
+              </label>
+              <Button
+                isDisabled={busy || !archive}
+                size="sm"
+                onPress={() => void reviewImport()}
+              >
+                {t("workspace.snapshot.preview")}
+              </Button>
+            </fieldset>
+          )}
+          {error && (
+            <p className="text-sm text-danger" role="alert">
+              {error}
+            </p>
+          )}
+          {preview && !receipt && (
+            <section className="grid gap-2">
+              <ul className="grid gap-2">
+                {preview.entries.map((entry) => (
+                  <li key={entry.path} className="grid gap-1 text-xs">
+                    <p className="break-words font-medium">{entry.path}</p>
+                    <p className="text-mute">
+                      {t(`workspace.snapshot.outcome.${entry.outcome}`)}
+                    </p>
+                    {entry.problem && (
+                      <p>
+                        {t.has(`workspace.snapshot.problem.${entry.problem}`)
+                          ? t(`workspace.snapshot.problem.${entry.problem}`)
+                          : t("errorInput")}
+                      </p>
+                    )}
+                    {!!entry.linkIssues?.length && (
+                      <ul className="list-inside list-disc space-y-1 break-words">
+                        {entry.linkIssues.map(({ status, target }) => (
+                          <li key={`${status}:${target}`}>
+                            {t(`workspace.snapshot.links.${status}`, {
+                              target,
+                            })}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                    {entry.diff && (
+                      <details>
+                        <summary>{t("workspace.snapshot.diff")}</summary>
+                        <pre className="max-h-96 overflow-auto whitespace-pre-wrap break-words">
+                          {entry.diff}
+                        </pre>
+                      </details>
+                    )}
+                    {entry.outcome === "conflict" && (
+                      <SelectField
+                        aria-label={entry.path}
+                        isDisabled={busy}
+                        options={[
+                          { value: "", label: t("workspace.snapshot.choose") },
+                          {
+                            value: "keep",
+                            label: t("workspace.snapshot.keep"),
+                          },
+                          ...(entry.problem === "both_changed" ||
+                          entry.problem === "existing_editable_path"
+                            ? [
+                                {
+                                  value: "replace",
+                                  label: t("workspace.snapshot.replace"),
+                                },
+                              ]
+                            : []),
+                        ]}
+                        placeholder={t("workspace.snapshot.choose")}
+                        value={resolutions[entry.path] ?? ""}
+                        onChange={(choice) => {
+                          setResolutions((previous) => {
+                            const next = { ...previous };
+
+                            if (choice === "keep" || choice === "replace")
+                              next[entry.path] = choice;
+                            else delete next[entry.path];
+
+                            return next;
+                          });
+                        }}
+                      />
+                    )}
+                  </li>
+                ))}
+              </ul>
+              <Button
+                isDisabled={
+                  busy ||
+                  preview.entries.some(
+                    (entry) =>
+                      entry.outcome === "conflict" &&
+                      !Object.hasOwn(resolutions, entry.path),
+                  )
+                }
+                size="sm"
+                onPress={() => void importArchive()}
+              >
+                {t("workspace.snapshot.apply")}
+              </Button>
+            </section>
+          )}
+          {receipt && (
+            <p className="text-xs text-mute" role="status">
+              {t("workspace.snapshot.receipt", receipt)}
+            </p>
+          )}
+        </div>
+      </ModalSurface>
+    </div>
   );
 }

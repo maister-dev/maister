@@ -4,16 +4,46 @@ import type { SqlTransaction } from "@/lib/db/sql-types";
 import type { RunResultContract } from "@/lib/run-results/types";
 
 import { sql } from "drizzle-orm";
+import pino from "pino";
 
 import { knowledgeAccessCaptureSchema } from "@/lib/company/types";
 import { MaisterError } from "@/lib/errors";
 import { isNativeFindingsContract } from "@/lib/run-results/contract";
+import { unavailableScratchRun } from "@/lib/scratch-runs/visibility";
+import { assertScratchCanPublish } from "@/lib/scratch-runs/visibility-service";
 
 type PublicationSource = Readonly<{
+  runKind?: unknown;
   workspaceMode?: unknown;
   resultContract?: RunResultContract | null;
   knowledgeAccess?: unknown;
 }>;
+
+const log = pino({
+  name: "knowledge-project-publication",
+  level: process.env.LOG_LEVEL ?? "info",
+});
+
+export async function lockScratchPublicationSource(
+  tx: SqlTransaction,
+  runId: string,
+): Promise<void> {
+  const [scratch] = (
+    await tx.execute(sql`
+    SELECT personal_memory_protected_at FROM scratch_runs
+    WHERE run_id=${runId} FOR UPDATE
+  `)
+  ).rows;
+
+  if (!scratch) throw unavailableScratchRun();
+  if (scratch.personal_memory_protected_at != null) {
+    log.warn(
+      { runId },
+      "[FIX:scratch-publication] private memory blocks Git delivery",
+    );
+    assertScratchCanPublish(scratch.personal_memory_protected_at as Date);
+  }
+}
 
 export type ProjectPublicationPolicy =
   "legacy" | "project_context" | "restricted" | "unavailable";
@@ -63,6 +93,8 @@ export async function assertNativeProjectPublication(
   database: () => SqlTransaction,
   run: PublicationSource & Readonly<{ id: string; projectId: string }>,
 ): Promise<void> {
+  if (run.runKind === "scratch")
+    await lockScratchPublicationSource(database(), run.id);
   const policy = projectPublicationPolicy(run, run.projectId);
 
   if (policy === "legacy") return;

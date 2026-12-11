@@ -42,7 +42,13 @@ export function ScratchVisibilityControl({
   const [error, setError] = useState<string | null>(null);
   const isPrivate = visibility === "private";
   const blocked = isPrivate ? protectedHistory : linkedTaskId !== null;
-  const blockedReason = blocked ? t(isPrivate ? "visibility.protectedHistory" : "visibility.linkedCannotHide") : undefined;
+  const blockedReason = blocked
+    ? t(
+        isPrivate
+          ? "visibility.protectedHistory"
+          : "visibility.linkedCannotHide",
+      )
+    : undefined;
   const blockedReasonId = `${titleId}-blocked`;
   const Icon = isPrivate ? LockClosedIcon : UsersIcon;
   const action = isPrivate ? "Share" : "Hide";
@@ -93,15 +99,30 @@ export function ScratchVisibilityControl({
       const response = await fetch("/api/scratch-runs", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...cleanLaunch, visibility: "project", launchKey: launchKey.current }),
+        body: JSON.stringify({
+          ...cleanLaunch,
+          visibility: "project",
+          launchKey: launchKey.current,
+        }),
       });
+
       if (!response.ok) {
         setError(await readApiError(response, tApiErrors));
+
         return;
       }
-      const streamed = await readLaunchStream<{ runId: string }>(response, () => {});
+      const streamed = await readLaunchStream<{ runId: string }>(
+        response,
+        () => {},
+      );
+
       if (!streamed.result || streamed.error) {
-        setError(streamed.error ? apiErrorText(streamed.error, tApiErrors) : t("launchInterrupted"));
+        setError(
+          streamed.error
+            ? apiErrorText(streamed.error, tApiErrors)
+            : t("launchInterrupted"),
+        );
+
         return;
       }
       router.push(`/scratch-runs/${encodeURIComponent(streamed.result.runId)}`);
@@ -123,7 +144,7 @@ export function ScratchVisibilityControl({
 
   return (
     <>
-      <span className="inline-flex" title={blockedReason}>
+      <span className="inline-flex flex-wrap items-center gap-2">
         <Button
           aria-describedby={blocked ? blockedReasonId : undefined}
           aria-expanded={open}
@@ -140,17 +161,26 @@ export function ScratchVisibilityControl({
           {t(`visibility.${visibility}`)}
         </Button>
         {blockedReason ? (
-          <span className="sr-only" id={blockedReasonId}>
+          <span className="max-w-64 text-xs text-mute" id={blockedReasonId}>
             {blockedReason}
           </span>
         ) : null}
       </span>
       {isPrivate && cleanLaunch && (
-        <Button isDisabled={busy} size="sm" variant="secondary" onPress={() => void startClean()}>
+        <Button
+          isDisabled={busy}
+          size="sm"
+          variant="secondary"
+          onPress={() => void startClean()}
+        >
           {t("visibility.startShared")}
         </Button>
       )}
-      {error && !open && <p className="text-sm text-danger" role="alert">{error}</p>}
+      {error && !open && (
+        <p className="text-sm text-danger" role="alert">
+          {error}
+        </p>
+      )}
       {open && !blocked ? (
         <ConfirmDialog
           body={t(`visibility.confirm${action}Body`)}

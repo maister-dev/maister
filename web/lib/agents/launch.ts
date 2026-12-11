@@ -331,7 +331,10 @@ import {
   recordNativeRunSources,
 } from "@/lib/brain/knowledge-execution-access";
 import { usesStructuredKnowledgeContext } from "@/lib/run-results/contract";
-import { retainRunMemoryAuthoring, recordRunMemoryAuthoringDelivery } from "@/lib/memory-authoring/run-context";
+import {
+  retainRunMemoryAuthoring,
+  recordRunMemoryAuthoringDelivery,
+} from "@/lib/memory-authoring/run-context";
 import { formatMemoryAuthoringContext } from "@/lib/memory-authoring/settings";
 import { OPERATIONAL_EVIDENCE_CONTRACT } from "@/lib/agents/kind";
 import { type AgentMcpServer } from "@/lib/capabilities/agent-map";
@@ -4982,7 +4985,12 @@ async function dispatchStoredAgentTurn(
   );
 
   if (turn.prompt.includes("## MAIster memory-authoring ("))
-    await recordRunMemoryAuthoringDelivery(db, turn.runId, handle.commandId, turn.prompt);
+    await recordRunMemoryAuthoringDelivery(
+      db,
+      turn.runId,
+      handle.commandId,
+      turn.prompt,
+    );
   await (draft ? waitForConsensusDraftPrompt : waitForAgentPrompt)(
     db,
     execution.client,
@@ -6589,12 +6597,29 @@ async function driveAgentSession(
         skillPrompt && !contextPrompt.startsWith(`${skillPrompt}\n\n`)
           ? `${skillPrompt}\n\n${contextPrompt}`
           : contextPrompt;
-      const [knowledgeGrant] = !companyContext && effective.parsed.platformMcp && project?.brainEnabled
-        ? await _db.select({ read: agentProjectLinks.canReadBrain, write: agentProjectLinks.canWriteBrain })
-          .from(agentProjectLinks).where(and(eq(agentProjectLinks.projectId, project.id), eq(agentProjectLinks.agentId, run.agentId), eq(agentProjectLinks.enabled, true))).limit(1)
-        : [];
-      const entitled = ambient?.promptBlock || knowledgeGrant?.read || knowledgeGrant?.write ||
-        (effective.parsed.platformMcp && companyContext?.installation?.scopes.includes("knowledge:read"));
+      const [knowledgeGrant] =
+        !companyContext && effective.parsed.platformMcp && project?.brainEnabled
+          ? await _db
+              .select({
+                read: agentProjectLinks.canReadBrain,
+                write: agentProjectLinks.canWriteBrain,
+              })
+              .from(agentProjectLinks)
+              .where(
+                and(
+                  eq(agentProjectLinks.projectId, project.id),
+                  eq(agentProjectLinks.agentId, run.agentId),
+                  eq(agentProjectLinks.enabled, true),
+                ),
+              )
+              .limit(1)
+          : [];
+      const entitled =
+        ambient?.promptBlock ||
+        knowledgeGrant?.read ||
+        knowledgeGrant?.write ||
+        (effective.parsed.platformMcp &&
+          companyContext?.installation?.scopes.includes("knowledge:read"));
       const prompt = entitled
         ? `${formatMemoryAuthoringContext(await retainRunMemoryAuthoring(_db, runId))}\n\n${promptWithSkills}`
         : promptWithSkills;

@@ -38,8 +38,12 @@ export async function handleKnowledgeExt(
     request,
     {
       scopeLabel,
-      resolveScopeLabel: async ({ actor }) => isReadMethod && admission?.scratch === "read" && actor.scopes.includes(SCRATCH_KNOWLEDGE_SCOPE)
-        ? SCRATCH_KNOWLEDGE_SCOPE : scopeLabel,
+      resolveScopeLabel: async ({ actor }) =>
+        isReadMethod &&
+        admission?.scratch === "read" &&
+        actor.scopes.includes(SCRATCH_KNOWLEDGE_SCOPE)
+          ? SCRATCH_KNOWLEDGE_SCOPE
+          : scopeLabel,
       endpoint,
       method: request.method,
       admitInstallation: admission?.installation,
@@ -47,7 +51,11 @@ export async function handleKnowledgeExt(
       admitSpaceLibrarian,
     },
     async ({ actor }) => {
-      if (isReadMethod && admission?.scratch === "read" && actor.scopes.includes(SCRATCH_KNOWLEDGE_SCOPE))
+      if (
+        isReadMethod &&
+        admission?.scratch === "read" &&
+        actor.scopes.includes(SCRATCH_KNOWLEDGE_SCOPE)
+      )
         return work({ kind: "scratch_read", tokenId: actor.tokenId });
       if (actor.tokenKind === "space_librarian") {
         if (
