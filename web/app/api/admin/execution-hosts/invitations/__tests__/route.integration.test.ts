@@ -297,7 +297,7 @@ it("IT-HCH-02 recovers headless enrollment and rotation across certificate refus
   const { invitation, inviteId } = await result.json();
   const expired = await (await issueInvitation()).json();
   await database.pool.query(
-    "UPDATE execution_host_invitations SET issued_at=now()-interval '2 minutes', expires_at=now()-interval '1 minute' WHERE id=$1",
+    "UPDATE execution_host_invitations SET issued_at=now()-interval '2 minutes', consumed_at=now()-interval '90 seconds', expires_at=now()-interval '1 minute' WHERE id=$1",
     [expired.inviteId],
   );
   const cancelled = await (await issueInvitation()).json();
@@ -482,7 +482,7 @@ it("IT-HCH-02 recovers headless enrollment and rotation across certificate refus
             redemptionStatuses.push(reply.status);
             if (reply.status === 201) {
               await database.pool.query(
-                "UPDATE execution_host_invitations SET issued_at=now()-interval '2 minutes', expires_at=now()-interval '1 minute' WHERE id=$1",
+                "UPDATE execution_host_invitations SET issued_at=now()-interval '2 minutes', consumed_at=now()-interval '90 seconds', expires_at=now()-interval '1 minute' WHERE id=$1",
                 [inviteId],
               );
               request.socket.destroy();
@@ -3859,3 +3859,71 @@ it("IT-HEN-01 issues private instance-bound invitations and fences cancellation 
   );
   expect((await cancel('"1"')).status).toBe(403);
 });
+
+it("IT-ONB-03 IT-EDGE-ONB-03 recovers a committed credential without the invitation after issuer deactivation", async () => {
+  const { POST: issue } = await import("../route");
+  const { POST: challenge } = await import("@/app/api/execution-host/v1/challenge/route");
+  const { POST: enroll } = await import("@/app/api/execution-host/v1/enroll/route");
+  const origin = "https://maister.example.test";
+  vi.stubEnv("AUTH_URL", origin);
+  actorId = randomUUID();
+  const ownerId = randomUUID();
+  await database.pool.query(
+    `INSERT INTO users (id,email,role,account_status) VALUES
+      ($1,$1||'@example.test','admin','active'), ($2,$2||'@example.test','member','active')`,
+    [actorId, ownerId],
+  );
+  const send = (route: (request: Request) => Promise<Response>, path: string, body: unknown) =>
+    route(new Request(origin + path, {
+      method: "POST",
+      headers: { origin, "content-type": "application/json" },
+      body: JSON.stringify(body),
+    }));
+  const issued = await send(issue, "/api/admin/execution-hosts/invitations", {
+    label: "Onboarding receipt recovery", owner: { kind: "personal", userId: ownerId },
+  });
+  expect(issued.status).toBe(201);
+  const { invitation, inviteId } = await issued.json();
+  const [, instanceId] = invitation.split(".");
+  const invitationDigest = createHash("sha256").update(invitation).digest("hex");
+  const identity = { instanceId, attemptId: randomUUID(), hostKey: "eh_" + randomUUID(), storeId: randomUUID() };
+  const key = generateKeyPairSync("ed25519");
+  const publicKey = key.publicKey.export({ type: "spki", format: "der" }).toString("base64url");
+  async function prove(action: "enroll" | "recoverEnrollment", path: string) {
+    const pending = await send(challenge, "/api/execution-host/v1/challenge", {
+      instanceId, action, attemptId: identity.attemptId,
+    });
+    expect(pending.status).toBe(200);
+    const { challengeId, nonce } = await pending.json();
+    const bytes = JSON.stringify(["maister-execution-host-proof-v1", action, "POST", path,
+      instanceId, origin, challengeId, nonce, identity.attemptId, identity.hostKey,
+      identity.storeId, invitationDigest, publicKey]);
+    return {
+      ...identity, challengeId, publicKey,
+      signature: sign(null, Buffer.from(bytes), key.privateKey).toString("base64url"),
+    };
+  }
+  const enrollPath = "/api/execution-host/v1/enroll";
+  const started = await send(enroll, enrollPath, { ...(await prove("enroll", enrollPath)), invitation });
+  expect(started.status).toBe(201);
+  const committed = await started.json();
+  await database.pool.query("UPDATE execution_host_invitations SET issued_at=now()-interval '2 minutes', consumed_at=now()-interval '90 seconds', expires_at=now()-interval '1 minute' WHERE id=$1", [inviteId]);
+  await database.pool.query("UPDATE users SET account_status='disabled' WHERE id=$1", [actorId]);
+
+  const path = "/api/execution-host/v1/enroll/recover";
+  const proof = { ...(await prove("recoverEnrollment", path)), invitationDigest };
+  const { POST: recover } = await import("@/app/api/execution-host/v1/enroll/recover/route");
+  const reply = await send(recover, path, proof);
+  expect(reply.status).toBe(200);
+  expect(await reply.json()).toEqual(committed);
+  expect((await send(recover, path, proof)).status).toBe(401);
+  const second = await send(recover, path, { ...(await prove("recoverEnrollment", path)), invitationDigest });
+  expect(await second.json()).toEqual(committed);
+  await database.pool.query("UPDATE users SET account_status='disabled' WHERE id=$1", [ownerId]);
+  const refused = await send(recover, path, { ...(await prove("recoverEnrollment", path)), invitationDigest });
+  expect(refused.status).toBe(403);
+  expect(await refused.json()).toMatchObject({ reason: "host_owner_inactive" });
+  expect((await database.pool.query(
+    "SELECT id FROM execution_host_credentials WHERE host_id=$1", [committed.hostId],
+  )).rows).toEqual([{ id: committed.credentialId }]);
+}, 30_000);

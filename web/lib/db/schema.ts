@@ -3368,7 +3368,7 @@ export const executionHostChallenges = pgTable(
     instanceId: text("instance_id").notNull()
       .references(() => executionHostInstances.instanceId, { onDelete: "restrict" }),
     action: text("action", {
-      enum: ["enroll", "authenticate", "beginRotation", "confirmRotation", "recoverRotation", "unpair"],
+      enum: ["enroll", "recoverEnrollment", "authenticate", "beginRotation", "confirmRotation", "recoverRotation", "unpair"],
     }).notNull(),
     attemptId: text("attempt_id").notNull(),
     nonce: text("nonce").notNull(),
@@ -3377,7 +3377,7 @@ export const executionHostChallenges = pgTable(
   (t) => ({
     attemptScope: unique("execution_host_challenges_attempt_uq").on(t.instanceId, t.action, t.attemptId),
     expiry: index("execution_host_challenges_expiry_idx").on(t.expiresAt),
-    action: check("execution_host_challenges_action_ck", sql`${t.action} IN ('enroll', 'authenticate', 'beginRotation', 'confirmRotation', 'recoverRotation', 'unpair')`),
+    action: check("execution_host_challenges_action_ck", sql`${t.action} IN ('enroll', 'recoverEnrollment', 'authenticate', 'beginRotation', 'confirmRotation', 'recoverRotation', 'unpair')`),
   }),
 );
 
@@ -3645,6 +3645,7 @@ export const executionHostProjectReadiness = pgTable(
     runnerRevision: text("runner_revision").notNull(),
     observationId: text("observation_id").notNull(),
     effectiveProfileDigest: text("effective_profile_digest").notNull(),
+    runnerSmokeProfileDigest: text("runner_smoke_profile_digest"),
     reason: text("reason"),
     checkedAt: timestamp("checked_at", { withTimezone: true }).notNull(),
     expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
@@ -3657,7 +3658,36 @@ export const executionHostProjectReadiness = pgTable(
       foreignColumns: [executionHostProjectGrants.hostId, executionHostProjectGrants.projectId, executionHostProjectGrants.revision],
     }).onDelete("cascade"),
     expiry: index("execution_host_project_readiness_selection_idx").on(t.projectId, t.runnerId, t.expiresAt, t.hostId),
+    smokeDigest: check("execution_host_project_readiness_smoke_digest_ck",
+      sql`${t.runnerSmokeProfileDigest} IS NULL OR ${t.runnerSmokeProfileDigest} ~ '^[a-f0-9]{64}$'`),
     evidence: check("execution_host_project_readiness_evidence_ck", sql`${t.expiresAt} > ${t.checkedAt} AND ${t.effectiveProfileDigest} ~ '^[a-f0-9]{64}$'`),
+  }),
+);
+
+export const executionHostRunnerCheckLocks = pgTable(
+  "execution_host_runner_check_locks",
+  {
+    hostId: text("host_id").notNull(),
+    projectId: text("project_id").notNull(),
+    grantRevision: bigint("grant_revision", { mode: "bigint" }).notNull(),
+    runnerId: text("runner_id").notNull(),
+    profileDigest: text("profile_digest").notNull(),
+    inFlightToken: text("in_flight_token"),
+    inFlightUntil: timestamp("in_flight_until", { withTimezone: true }),
+    cooldownUntil: timestamp("cooldown_until", { withTimezone: true }),
+    lastReason: text("last_reason"),
+    lastCheckedAt: timestamp("last_checked_at", { withTimezone: true }),
+  },
+  (t) => ({
+    id: primaryKey({ columns: [t.hostId, t.projectId, t.grantRevision, t.runnerId] }),
+    grant: foreignKey({
+      name: "execution_host_runner_check_locks_grant_fk",
+      columns: [t.hostId, t.projectId, t.grantRevision],
+      foreignColumns: [executionHostProjectGrants.hostId, executionHostProjectGrants.projectId, executionHostProjectGrants.revision],
+    }).onDelete("cascade"),
+    evidence: check("execution_host_runner_check_locks_shape_ck", sql`
+      ${t.profileDigest} ~ '^[a-f0-9]{64}$'
+      AND (${t.inFlightToken} IS NULL) = (${t.inFlightUntil} IS NULL)`),
   }),
 );
 

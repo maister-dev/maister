@@ -2165,6 +2165,7 @@ table execution_host_project_readiness {
   runner_revision text [not null]
   observation_id text [not null]
   effective_profile_digest text [not null]
+  runner_smoke_profile_digest text
   reason text
   checked_at "timestamp with time zone" [not null]
   expires_at "timestamp with time zone" [not null]
@@ -2173,6 +2174,7 @@ table execution_host_project_readiness {
     (host_id, project_id, grant_revision, runner_id) [pk]
 
     (project_id, runner_id, expires_at, host_id) [name: 'execution_host_project_readiness_selection_idx']
+
 
   }
 }
@@ -2206,6 +2208,25 @@ table execution_host_run_token_grants {
   host_id text [not null]
   project_id text [not null]
   grant_revision bigint [not null]
+}
+
+table execution_host_runner_check_locks {
+  host_id text [not null]
+  project_id text [not null]
+  grant_revision bigint [not null]
+  runner_id text [not null]
+  profile_digest text [not null]
+  in_flight_token text
+  in_flight_until "timestamp with time zone"
+  cooldown_until "timestamp with time zone"
+  last_reason text
+  last_checked_at "timestamp with time zone"
+
+  indexes {
+    (host_id, project_id, grant_revision, runner_id) [pk]
+
+
+  }
 }
 
 table execution_host_session_offers {
@@ -7515,6 +7536,8 @@ ref execution_host_read_relays_host_id_execution_host_enrollments_host_id_fk: ex
 ref execution_host_run_token_grants_token_id_project_tokens_id_fk: execution_host_run_token_grants.token_id > project_tokens.id [delete: cascade, update: no action]
 
 ref execution_host_run_token_grants_grant_fk: execution_host_run_token_grants.(host_id, project_id, grant_revision) > execution_host_project_grants.(host_id, project_id, revision) [delete: no action, update: no action]
+
+ref execution_host_runner_check_locks_grant_fk: execution_host_runner_check_locks.(host_id, project_id, grant_revision) > execution_host_project_grants.(host_id, project_id, revision) [delete: cascade, update: no action]
 
 ref execution_host_session_offers_host_id_execution_host_enrollments_host_id_fk: execution_host_session_offers.host_id > execution_host_enrollments.host_id [delete: restrict, update: no action]
 

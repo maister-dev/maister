@@ -168,6 +168,9 @@ try {
     join(repo, "runtime/supervisor-release-verification.mjs"),
     join(root, "runtime/supervisor-release-verification.mjs"),
   );
+  for (const file of ["supervisor-console.mjs", "supervisor-install-lock.mjs", "supervisor-start-controller.mjs"]) {
+    await copyFile(join(repo, "runtime", file), join(root, "runtime", file));
+  }
   await mkdir(join(root, "deploy"));
   for (const file of [
     "maister-supervisor.mjs",

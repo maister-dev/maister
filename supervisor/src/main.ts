@@ -33,7 +33,7 @@ import {
 } from "./host-state";
 import { installPermissionCapTeardown } from "./checkpoint-teardown";
 import { runConnectorCommand } from "./connector/commands";
-import { runConnectorChannel } from "./connector/channel";
+import { ConnectorTerminalError, runConnectorChannel } from "./connector/channel";
 import { observeProcessEnvironment } from "./connector/environment";
 import { registerRoutes } from "./http-api";
 import { createDefaultModelSourceRegistry } from "./model-catalog/sources";
@@ -286,6 +286,12 @@ export async function start(
         acknowledgedThrough,
       }));
     });
+    app.get("/_workload/quiescence", async (_req, reply) => {
+      if (!hostState.runtimeStorageAvailable()) return reply.code(503).send();
+      if (registry.size() > 0 || hostState.pendingSessionProcesses().length > 0 ||
+          hostState.outstandingWorkspaceWorkloads()) return reply.code(409).send();
+      return reply.send(identity);
+    });
     app.get("/_workload/conversion", async (_req, reply) => {
       if (!hostState.runtimeStorageAvailable()) return reply.code(503).send();
       const outbox = hostState.runtimeEventOutboxStats();
@@ -521,5 +527,5 @@ async function runEntryPoint(): Promise<void> {
 runEntryPoint().catch((err: unknown) => {
   // eslint-disable-next-line no-console
   console.error("supervisor failed to start:", err);
-  process.exit(1);
+  process.exit(err instanceof ConnectorTerminalError ? 78 : 1);
 });

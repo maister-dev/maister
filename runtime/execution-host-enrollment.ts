@@ -94,6 +94,12 @@ export function parseEnrollmentInvitation(invitation: string):
   };
 }
 
+const enrollmentProofPaths = {
+  enroll: "/api/execution-host/v1/enroll",
+  recoverEnrollment: "/api/execution-host/v1/enroll/recover",
+} as const;
+type EnrollmentAction = keyof typeof enrollmentProofPaths;
+
 export function enrollmentProofBytes(
   input: Readonly<{
     instanceId: string;
@@ -105,14 +111,16 @@ export function enrollmentProofBytes(
     storeId: string;
     invitationDigest: string;
     publicKey: string;
+    action?: EnrollmentAction;
   }>,
 ): Buffer {
+  const action = input.action ?? "enroll";
   return Buffer.from(
     JSON.stringify([
       "maister-execution-host-proof-v1",
-      "enroll",
+      action,
       "POST",
-      "/api/execution-host/v1/enroll",
+      enrollmentProofPaths[action],
       input.instanceId,
       input.instanceOrigin,
       input.challengeId,

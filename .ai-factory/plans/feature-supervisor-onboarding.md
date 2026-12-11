@@ -148,7 +148,7 @@ maister-supervisor start --web https://app.imaister.dev
 
 ### Phase 1 — Schema Foundation, Shared Controller & Recoverable Enrollment (TDD)
 
-- [ ] **T01 · Specify installation/state lock order, legacy upgrade matrix, and capture RED baseline failures** (`T00`).
+- [x] **T01 · Specify installation/state lock order, legacy upgrade matrix, and capture RED baseline failures** (`T00`).
   - **Requirements owned:** `EDGE-ONB-02`, `EDGE-ONB-10`.
   - **Scope:** Inventory existing legacy and `pendingConversion` connector state shapes (`supervisor/src/connector/state.ts`) and verify exact supported upgrade paths. Lock the installation-transition-lock → `connector.mutex.sqlite` acquisition order and lock-release-before-interactive-wait invariant in `execution-host-onboarding.md`.
   - **TDD (RED baseline):** Add executable baseline tests covering: (a) installed CLI missing `start`/`--help`/safe-stop seams, (b) dropped `201` reply after Web commit + process death without raw token, and (c) mixed-version Web/host capability negotiation. Confirm each fails for the exact missing behavior before `T01b`–`T03`.
@@ -161,7 +161,7 @@ maister-supervisor start --web https://app.imaister.dev
     - **GREEN:** Edit `web/lib/db/schema.ts`, generate `0490_stage_d_enrollment_recovery_challenge.sql` (widening `execution_host_challenges_action_ck` with `'recoverEnrollment'`) and `0491_stage_d_runner_readiness_checks.sql` (`runner_smoke_profile_digest` + `execution_host_runner_check_locks`), regenerate `docs/db/erd.dbml` (`db:erd`) and `web/lib/db/canonical/` (`db:canonical-sql` if triggers/functions change), and implement DRY codecs in `runtime/execution-host-enrollment.ts`, `runtime/execution-host-control.ts`, `runtime/execution-host-project-binding.ts`, and `web/lib/execution-host/contracts.ts`.
     - **REFACTOR:** Keep all wire constants single-sourced in `runtime/`; verify `migration-journal-integrity.test.ts`, `canonical-sql.integration.test.ts`, `db:erd --check`, and `pnpm validate:contracts` pass 100%.
 
-- [ ] **T02 · Implement shared installed controller, SOLID platform ports, and live lease status** (`T00`, `T01`, `T01b`).
+- [x] **T02 · Implement shared installed controller, SOLID platform ports, and live lease status** (`T00`, `T01`, `T01b`).
   - **Requirements owned:** `ONB-01`, `ONB-02`, `ONB-04`, `EDGE-ONB-01`, `EDGE-ONB-02`, `EDGE-ONB-05`.
   - **TDD (RED → GREEN → REFACTOR):**
     - **RED:** Create direct unit + integration suites under `supervisor/src/connector/__tests__/` (`start-controller.test.ts`, `console-prompt.integration.test.ts`, `lease-status.integration.test.ts`, `lock-order.integration.test.ts`) testing: real PTY/console no-echo paste + restored echo, Ctrl-C/ETX & EOF (prompt vs exchange vs handoff), oversized (>514B)/malformed input, noninteractive `--invitation-stdin`, unread stdin when already enrolled, stale `lease-status.json` from dead PID or mismatched `bootId`/`storeId`, concurrent same-origin & cross-origin starts, connection deadline with enrolled background retry, terminal refusal exit codes, and secret redaction across logs/errors/argv.
@@ -169,13 +169,20 @@ maister-supervisor start --web https://app.imaister.dev
     - **REFACTOR:** Eliminate duplicated origin/lock/exit handling between `commands.ts` and `deploy/maister-supervisor.mjs`; verify strict TS (`pnpm --filter @maister/supervisor typecheck`) and green focused Vitest runs (`exec vitest run --project unit|integration`).
   - **Logging:** Lifecycle, lock wait and elapsed time at `DEBUG`; enrollment and connection milestones at `INFO`; retry and deadline at `WARN`; actionable exit status at `ERROR`. Redact input and secret-bearing exception fields.
 
-- [ ] **T03 · Implement tokenless committed-receipt recovery using original key and attempt** (`T00`, `T01`, `T01b`, with `T02` integration).
+- [x] **T03 · Implement tokenless committed-receipt recovery using original key and attempt** (`T00`, `T01`, `T01b`, with `T02` integration).
   - **Requirements owned:** `ONB-03`, `EDGE-ONB-03`, `EDGE-ONB-04`.
   - **TDD (RED → GREEN → REFACTOR):**
     - **RED:** Extend `web/app/api/admin/execution-hosts/invitations/__tests__/route.integration.test.ts` and `supervisor/src/connector/__tests__/enrollment-recovery.integration.test.ts` with non-overlapping cases: dropped `201` reply + process death + recovery after invitation expiry (with and without `issuedByUserId` later deactivated), double/concurrent contender start asserting one host/store/credential, repeated recovery after lost recovery reply, revoked/rotated credential (`403 credential_revoked`), inactive `ownerUserId` (`403 host_owner_inactive`), wrong key/store/origin/attempt (`409 enrollment_identity_conflict`), pre-commit recovery (`409 enrollment_pending_redemption` leaving local state intact), unused expired/cancelled invitation (`403 invitation_expired|invitation_cancelled` clearing `enrollment` while preserving `pendingConversion` and workload store, gated on `directConversion` identity match), ambiguous network error preserving pending attempt, and legacy exact-token replay compatibility against older Web.
     - **GREEN:** Preserve existing `/enroll` exact-token replay. Add `POST /api/execution-host/v1/enroll/recover` (`web/app/api/execution-host/v1/enroll/recover/route.ts`), extend `enrollmentError()` operation union in `web/lib/execution-host/enrollment/http.ts`, implement `recoverCommittedEnrollment()` in `redemption.ts` following the documented lock order (`execution_host_instances` → `execution_host_challenges` → `execution_host_invitations` looked up by `(instance_id, secret_digest)` → `users FOR SHARE` checking `ownerUserId` active → `credentials`/`enrollments FOR SHARE`), with zero creation/reactivation side effects. Wire connector recovery flow in `supervisor/src/connector/enrollment.ts`.
     - **REFACTOR:** Share Ed25519 challenge consumption & identity-match helpers cleanly between `redeemInvitation` and `recoverCommittedEnrollment` (DRY) without leaking `issuedByUserId` checks into committed recovery.
   - **Logging:** Signed-operation name and stage at `DEBUG`, recovered receipt IDs at `INFO`, retries and refusal codes at `WARN`; redact proof bytes and invitation digests.
+
+Phase 1 evidence on the Darwin arm64 development checkout, Node 26.13.1:
+
+- Installed CLI RED was exit 1 on `--help`. Post-change help passes from an unrelated directory. Real PTY echo and Ctrl-C, installation-lock reentry while prompting, stop quiescence refusal and bounded status with a private temporary Unix socket passed.
+- Recovery RED was HTTP 400 for the new challenge on a committed historical login. Tokenless recovery, active-owner refusal, challenge replay rejection and the original cross-key redemption race passed against disposable PostgreSQL.
+- Generated migrations 0490 and 0491, consolidated ERD, populated predecessor upgrade and migration journal checks passed. The named-runner channel codec in T01b is tracked with its producer and consumer in Phase 3.
+- Supervisor and Web typechecks passed. Web TypeScript required an 8 GiB V8 heap on this checkout. Native service and stand gates remain pending.
 
 ### Phase 2 — Native Installers & Workload Boundaries (TDD + Native Integration)
 

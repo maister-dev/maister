@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
+import { setTimeout as delay } from "node:timers/promises";
 import { constants } from "node:fs";
 import {
   chmod,
@@ -25,7 +26,14 @@ import {
   verifySupervisorArchive,
 } from "../runtime/supervisor-release-verification.mjs";
 
+import { promptInvitation, readInvitationStdin } from "../runtime/supervisor-console.mjs";
+import { withInstallationTransition } from "../runtime/supervisor-install-lock.mjs";
+import { startSupervisor, stopSupervisor, supervisorWebOrigin } from "../runtime/supervisor-start-controller.mjs";
+
 const installation = "/opt/maister-supervisor";
+const launcher = "/usr/local/bin/maister-supervisor";
+const startHelp = "Usage: maister-supervisor start --web HTTPS_ORIGIN [--invitation-stdin]";
+const help = startHelp + "\n       maister-supervisor status|service start|service stop|install-service|enroll|prepare-conversion|rotate|unpair|pause|resume|set-slots";
 const releases = join(installation, "releases");
 const current = join(installation, "current");
 const unitDir = "/etc/systemd/system";
@@ -160,25 +168,16 @@ async function connectorTlsEnvironment() {
   }
 }
 
-async function connectorCommand(args) {
+async function connectorInvocation(args) {
   requireLinuxAdministrator();
-  run(
-    "/usr/sbin/runuser",
-    [
-      "--preserve-environment",
-      "-u",
-      "maister-connector",
-      "--",
-      process.execPath,
-      "--use-system-ca",
-      "--use-env-proxy",
-      join(current, "supervisor/dist/main.js"),
-      "--connector-cli",
-      ...args,
+  return {
+    args: [
+      "--preserve-environment", "-u", "maister-connector", "--",
+      process.execPath, "--use-system-ca", "--use-env-proxy",
+      join(current, "supervisor/dist/main.js"), "--connector-cli", ...args,
     ],
-    {
+    options: {
       cwd: connectorState,
-      stdio: "inherit",
       env: {
         PATH: "/usr/local/bin:/usr/bin:/bin",
         NODE_ENV: "production",
@@ -188,7 +187,117 @@ async function connectorCommand(args) {
         ...(await connectorTlsEnvironment()),
       },
     },
-  );
+  };
+}
+
+async function connectorCommand(args) {
+  const invocation = await connectorInvocation(args);
+  run("/usr/sbin/runuser", invocation.args, { ...invocation.options, stdio: "inherit" });
+}
+
+async function queryConnector(args, signal, input) {
+  const invocation = await connectorInvocation(args);
+  return new Promise((resolve, reject) => {
+    const child = spawn("/usr/sbin/runuser", invocation.args, {
+      ...invocation.options, signal, stdio: ["pipe", "pipe", "inherit"],
+    });
+    const chunks = [];
+    let length = 0;
+    child.stdout.on("data", (chunk) => {
+      length += chunk.length;
+      if (length > 4096) {
+        child.kill();
+        reject(new Error("The installed connector returned an oversized local response"));
+      } else chunks.push(chunk);
+    });
+    child.once("error", reject);
+    child.stdin.once("error", reject);
+    child.once("close", (code) => {
+      if (code !== 0) {
+        reject(new Error(`The installed connector ${args[0]} command failed (exit ${code ?? "signal"})`));
+        return;
+      }
+      try {
+        resolve(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+      } catch {
+        reject(new Error("The installed connector returned an invalid local response"));
+      }
+    });
+    child.stdin.end(input);
+  });
+}
+
+async function waitForLinuxWorkload(signal) {
+  let previous;
+  for (let attempt = 1; attempt <= 20; attempt++) {
+    signal.throwIfAborted();
+    const active = run("/usr/bin/systemctl", ["show", "--property=ActiveState", "--value", workloadService]).trim();
+    const socket = await existingStat("/run/maister-supervisor/workload.sock");
+    if (active === "active" && socket?.isSocket()) return;
+    previous = active;
+    await delay(250, undefined, { signal });
+  }
+  throw new Error(`The workload unit did not activate (${previous}). Check maister-supervisor status.`);
+}
+
+function linuxManager(signal) {
+  return {
+    transition: (operation) => withInstallationTransition(join(installation, "installation-transition.lock"), operation, signal),
+    async startWorkload() {
+      systemctl("start", workloadSocket, workloadService);
+      await waitForLinuxWorkload(signal);
+    },
+    prepareEnrollment: (origin, signal) => queryConnector(["prepare-start", origin], signal),
+    async startConnector() {
+      systemctl("enable", "--now", workloadSocket);
+      systemctl("enable", "--now", connectorService);
+    },
+    enroll: (origin, token, signal) => queryConnector(
+      ["enroll", "--instance", origin, "--invitation-stdin", "--slots", "1"], signal, token + "\n",
+    ),
+    status: (signal) => queryConnector(["status"], signal),
+    workloadRunning: () => run("/usr/bin/systemctl", ["show", "--property=ActiveState", "--value", workloadService]).trim() === "active",
+    pauseAdmission: (signal) => queryConnector(["pause"], signal),
+    resumeAdmission: (signal) => queryConnector(["resume"], signal),
+    stopEvidence: (signal) => queryConnector(["stop-evidence"], signal),
+    async stopServices() {
+      systemctl("disable", "--now", connectorService);
+      systemctl("disable", "--now", workloadSocket);
+      systemctl("stop", workloadService);
+    },
+  };
+}
+
+function runWithNativeAuthorization(args) {
+  if (process.getuid?.() === 0) return false;
+  if (process.platform !== "linux") requireLinuxAdministrator();
+  run("/usr/bin/sudo", ["--", launcher, ...args], { stdio: "inherit" });
+  return true;
+}
+
+async function startInstalled(args) {
+  const { values } = parseArgs({
+    args, options: { web: { type: "string" }, "invitation-stdin": { type: "boolean" } },
+  });
+  if (!values.web) throw new Error(startHelp);
+  const origin = supervisorWebOrigin(values.web);
+  if (runWithNativeAuthorization(["start", ...args])) return;
+  requireLinuxAdministrator();
+  await assertProtectedReleaseDirectory(installation);
+  const controller = new AbortController();
+  const abort = () => controller.abort(Object.assign(new Error("Start interrupted"), { code: "ABORT_ERR" }));
+  process.once("SIGINT", abort);
+  process.once("SIGTERM", abort);
+  try {
+    const result = await startSupervisor(linuxManager(controller.signal), {
+      origin, signal: controller.signal,
+      invitation: values["invitation-stdin"] ? readInvitationStdin : () => promptInvitation(controller.signal),
+    });
+    process.stdout.write(JSON.stringify(result) + "\n");
+  } finally {
+    process.off("SIGINT", abort);
+    process.off("SIGTERM", abort);
+  }
 }
 
 function requireStoppedSupervisor() {
@@ -340,7 +449,6 @@ async function installService(releaseDir, verificationKey, upgrade, expectedBuil
       await rename(candidateLink, current);
     }
 
-    const launcher = "/usr/local/bin/maister-supervisor";
     const installedLauncher = await existingStat(launcher);
     const launcherTarget = join(current, "deploy/maister-supervisor.mjs");
     if (installedLauncher) {
@@ -372,6 +480,14 @@ async function installService(releaseDir, verificationKey, upgrade, expectedBuil
 
 async function main() {
   const [command, ...args] = process.argv.slice(2);
+  if (command === "--help" || (command === "start" && args.length === 1 && args[0] === "--help")) {
+    process.stdout.write((command === "start" ? startHelp : help) + "\n");
+    return;
+  }
+  if (command === "start") {
+    await startInstalled(args);
+    return;
+  }
   if (command === "install-service") {
     const { values } = parseArgs({
       args,
@@ -399,6 +515,8 @@ async function main() {
     return;
   }
   if (command === "service") {
+    if (args.length === 1 && ["start", "stop"].includes(args[0]) &&
+        runWithNativeAuthorization(["service", ...args])) return;
     requireLinuxAdministrator();
     if (args.length === 1 && args[0] === "start") {
       systemctl("enable", "--now", workloadSocket);
@@ -406,14 +524,14 @@ async function main() {
       return;
     }
     if (args.length === 1 && args[0] === "stop") {
-      systemctl("disable", "--now", connectorService);
-      systemctl("disable", "--now", workloadSocket);
-      systemctl("stop", workloadService);
+      await assertProtectedReleaseDirectory(installation);
+      await stopSupervisor(linuxManager(), {});
       return;
     }
     throw new Error("Usage: maister-supervisor service start|stop");
   }
   if (command === "status" && args.length === 0) {
+    if (runWithNativeAuthorization(["status"])) return;
     systemctl(
       "show",
       "--property=Id,ActiveState,SubState",
@@ -441,12 +559,12 @@ async function main() {
     return;
   }
   throw new Error(
-    "Usage: maister-supervisor install-service|enroll|prepare-conversion|rotate|unpair|service|status|pause|resume|set-slots",
+    help,
   );
 }
 
 main().catch((error) => {
   // Keep the top-level command failure actionable without printing a key.
   console.error(error.message);
-  process.exitCode = 1;
+  process.exitCode = error.code === "ABORT_ERR" ? 130 : Number.isInteger(error.status) ? error.status : 1;
 });

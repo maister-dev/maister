@@ -81,7 +81,42 @@ const transportPreferenceShape = z.strictObject({
 export type ConnectorFallback = NonNullable<
   z.infer<typeof transportPreferenceShape>["fallback"]
 >;
-type ConnectorFile = "state.json" | "transport.json" | "slots.json";
+type ConnectorFile = "state.json" | "transport.json" | "slots.json" | "lease-status.json";
+const leaseStatusBase = {
+  hostId: z.string().min(1).max(128),
+  credentialId: z.string().min(1).max(128),
+  pid: z.number().int().positive(),
+  connectorBootId: z.uuid(),
+  checkedAt: z.number().int().positive(),
+};
+const leaseStatusShape = z.discriminatedUnion("connection", [
+  z.strictObject({
+    ...leaseStatusBase,
+    connection: z.literal("connected"),
+    bootId: z.string().min(1).max(128),
+    storeId: z.string().min(1).max(128),
+    sessionId: z.string().min(1).max(128),
+    generation: z.string().regex(/^[1-9][0-9]{0,18}$/u),
+    mode: z.enum(["wss", "httpsPoll"]),
+    expiresAt: z.number().int().positive(),
+  }),
+  z.strictObject({
+    ...leaseStatusBase,
+    connection: z.literal("refused"),
+    reason: z.string().regex(/^[a-z0-9_]{1,128}$/u),
+  }),
+  z.strictObject({ ...leaseStatusBase, connection: z.literal("connecting") }),
+]);
+export type ConnectorLeaseStatus = z.infer<typeof leaseStatusShape>;
+
+export async function readConnectorLeaseStatus(directory: string): Promise<ConnectorLeaseStatus | undefined> {
+  const status = await readConnectorRecord(directory, "lease-status.json");
+  return status === undefined ? undefined : leaseStatusShape.parse(status);
+}
+
+export async function saveConnectorLeaseStatus(directory: string, status: ConnectorLeaseStatus): Promise<void> {
+  await writeConnectorRecord(directory, "lease-status.json", leaseStatusShape.parse(status));
+}
 const localSlotShape = z.strictObject({
   version: z.literal(1),
   hostId: z.string().min(1).max(128),

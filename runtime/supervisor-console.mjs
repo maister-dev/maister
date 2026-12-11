@@ -1,0 +1,81 @@
+import { stdin, stderr } from "node:process";
+
+const maxInvitationBytes = 514;
+
+function invitationText(data) {
+  const result = new TextDecoder("utf-8", { fatal: true }).decode(data).replace(/\r?\n$/u, "");
+  if (!/^eh1\.[0-9a-f-]{36}\.[0-9a-f-]{36}\.[A-Za-z0-9_-]{43}$/u.test(result))
+    throw new Error("Expected a versioned MAIster invitation");
+  return result;
+}
+
+export async function readInvitationStdin(input = stdin) {
+  if (input.isTTY) throw new Error("Supply --invitation-stdin from a pipe or file");
+  const chunks = [];
+  let bytes = 0;
+  for await (const chunk of input) {
+    const data = Buffer.from(chunk);
+    bytes += data.length;
+    if (bytes > maxInvitationBytes) throw new Error("Enrollment invitation exceeds the stdin limit");
+    chunks.push(data);
+  }
+  return invitationText(Buffer.concat(chunks, bytes));
+}
+
+export async function promptInvitation(signal, input = stdin, output = stderr) {
+  if (!input.isTTY) throw new Error("Open a terminal to enter an invitation, or use --invitation-stdin");
+  signal.throwIfAborted();
+  const previouslyRaw = input.isRaw;
+  const data = Buffer.alloc(maxInvitationBytes);
+  let bytes = 0;
+  input.setRawMode(true);
+  try {
+    output.write("Paste the one-time MAIster invitation (hidden), then press Enter: ");
+    return await new Promise((resolve, reject) => {
+      function finish(error) {
+        input.off("data", onData);
+        input.off("end", onEnd);
+        input.off("error", finish);
+        signal.removeEventListener("abort", onAbort);
+        if (error) {
+          reject(error);
+          return;
+        }
+        try {
+          resolve(invitationText(data.subarray(0, bytes)));
+        } catch (invalid) {
+          reject(invalid);
+        }
+      }
+      const onAbort = () => finish(signal.reason);
+      const onEnd = () => finish(new Error("No invitation was entered"));
+      function onData(chunk) {
+        for (const byte of Buffer.from(chunk)) {
+          if (byte === 3) {
+            const error = new Error("Invitation prompt interrupted");
+            error.code = "ABORT_ERR";
+            finish(error);
+            return;
+          }
+          if (byte === 4) return onEnd();
+          if (byte === 10 || byte === 13) return finish();
+          if (byte === 127 || byte === 8) {
+            if (bytes > 0) data[--bytes] = 0;
+          } else {
+            if (bytes === data.length) return finish(new Error("Enrollment invitation exceeds the input limit"));
+            data[bytes++] = byte;
+          }
+        }
+      }
+      input.on("data", onData);
+      input.once("end", onEnd);
+      input.once("error", finish);
+      signal.addEventListener("abort", onAbort, { once: true });
+    });
+  } finally {
+    data.fill(0);
+    input.pause();
+    input.setRawMode(previouslyRaw);
+    output.write("\n");
+  }
+}

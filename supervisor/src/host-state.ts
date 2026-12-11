@@ -492,6 +492,7 @@ export type HostState = {
   setFence(runId: string, assignmentId: string, epoch: number): void;
   registerSessionProcess(input: RegisterSessionProcess): void;
   pendingSessionProcesses(): readonly SessionProcessObligation[];
+  outstandingWorkspaceWorkloads(): boolean;
   sessionProcessesForRun(runId: string): readonly SessionProcessObligation[];
   releaseSessionProcess(commandId: string, retiredAt: string): void;
   releaseSessionProcessesFromPriorBoot(): number;
@@ -2205,6 +2206,16 @@ export function openHostState(opts: OpenHostStateOptions = {}): HostState {
           throw error;
         }
       });
+    },
+    outstandingWorkspaceWorkloads() {
+      return Boolean(db.prepare(`
+        SELECT 1 FROM command_receipts
+        WHERE kind IN ('workspace.run', 'workspace.cancel') AND (
+          phase = 'accepted' OR
+          (phase = 'rejected' AND json_extract(body_json, '$.workspacePhase') = 'indeterminate') OR
+          (phase = 'completed' AND json_extract(body_json, '$.result.quiescence') = 'uncertain')
+        ) LIMIT 1
+      `).get());
     },
     pendingSessionProcesses() {
       return db

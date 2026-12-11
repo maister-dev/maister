@@ -1,36 +1,21 @@
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 
+import { readInvitationStdin } from "../../../runtime/supervisor-console.mjs";
+
 import { withSqliteFileLock } from "../sqlite-file-lock";
 
-import { enrollConnector, prepareConnectorConversion } from "./enrollment";
+import { confirmWorkloadQuiescence, enrollConnector, prepareConnectorConversion, prepareConnectorStart, workloadIdentity } from "./enrollment";
 import { rotateConnectorCredential } from "./rotation";
 import { unpairConnector } from "./unpair";
 import {
   connectorDirectory,
+  readConnectorLeaseStatus,
+  readLocalSlotClaims,
   readConnectorState,
   saveConnectorState,
   slotCount,
 } from "./state";
-
-async function stdinInvitation(): Promise<string> {
-  if (process.stdin.isTTY)
-    throw new Error(
-      "Supply the invitation to --invitation-stdin using a pipe or file",
-    );
-  const chunks: Buffer[] = [];
-  let bytes = 0;
-  for await (const chunk of process.stdin) {
-    const data = Buffer.from(chunk);
-    bytes += data.length;
-    if (bytes > 514)
-      throw new Error("Enrollment invitation exceeds the stdin limit");
-    chunks.push(data);
-  }
-  return Buffer.concat(chunks)
-    .toString("utf8")
-    .replace(/\r?\n$/u, "");
-}
 
 function output(value: unknown): void {
   process.stdout.write(JSON.stringify(value) + "\n");
@@ -51,14 +36,68 @@ function canonicalEnrollmentOrigin(input: string): string {
   throw new Error("Enrollment requires a canonical HTTPS origin on port 443");
 }
 
+function processExists(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ESRCH") return false;
+    throw error;
+  }
+}
+
 export async function runConnectorCommand(args: string[]): Promise<void> {
   process.umask(0o077);
   const [command, ...options] = args;
   const directory = await connectorDirectory();
+  if (command === "prepare-start" && options.length === 1) {
+    const origin = canonicalEnrollmentOrigin(options[0]);
+    const enrollment = await withSqliteFileLock(
+      join(directory, "connector"), () => prepareConnectorStart(directory, origin));
+    output({ enrollment });
+    return;
+  }
+  if (command === "stop-evidence" && options.length === 0) {
+    const state = await readConnectorState(directory);
+    const hostId = state.enrollment?.credential?.hostId;
+    const held = hostId ? (await readLocalSlotClaims(directory, hostId)).held.length : 0;
+    const quiescence = state.paused && held === 0 ? await confirmWorkloadQuiescence() : null;
+    output({
+      paused: state.paused,
+      held,
+      quiescent: quiescence !== null && (!state.enrollment ||
+        (quiescence.storeId === state.enrollment.storeId && quiescence.hostKey === state.enrollment.hostKey)),
+    });
+    return;
+  }
   if (command === "status" && options.length === 0) {
     const { enrollment, slots, paused, unpaired } =
       await readConnectorState(directory);
+    const status = enrollment?.credential ? await readConnectorLeaseStatus(directory) : undefined;
+    const current = status?.credentialId === enrollment?.credential?.credentialId &&
+      status?.hostId === enrollment?.credential?.hostId ? status : undefined;
+    let connection: "disconnected" | "connected" | "connecting" | "refused" = "disconnected";
+    let lease: Readonly<{ mode: string; generation: string; checkedAt: string }> | undefined;
+    if (current?.connection === "refused") connection = "refused";
+    else if (current && current.checkedAt <= Date.now() && processExists(current.pid)) {
+      connection = "connecting";
+      if (current.connection === "connected" && current.expiresAt >= Date.now()) {
+        const workload = await workloadIdentity().catch((error: unknown) => {
+          if (error instanceof Error && "code" in error &&
+              (error.code === "ENOENT" || error.code === "ECONNREFUSED")) return undefined;
+          throw error;
+        });
+        if (workload?.bootId === current.bootId && workload.storeId === current.storeId &&
+            workload.hostKey === enrollment?.hostKey) {
+          connection = "connected";
+          lease = { mode: current.mode, generation: current.generation, checkedAt: new Date(current.checkedAt).toISOString() };
+        }
+      }
+    }
     output({
+      connection,
+      ...(lease ? { lease } : {}),
+      ...(current?.connection === "refused" ? { reason: current.reason, refusedAt: current.checkedAt } : {}),
       enrollment: unpaired
         ? "unpaired"
         : enrollment?.credential
@@ -88,7 +127,7 @@ export async function runConnectorCommand(args: string[]): Promise<void> {
         "Usage: maister-supervisor enroll --instance HTTPS_ORIGIN --invitation-stdin --slots 1",
       );
     const origin = canonicalEnrollmentOrigin(values.instance);
-    const invitation = await stdinInvitation();
+    const invitation = await readInvitationStdin();
     const credential = await withSqliteFileLock(
       join(directory, "connector"),
       () => enrollConnector(directory, origin, invitation, slots.data),

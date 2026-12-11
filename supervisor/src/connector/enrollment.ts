@@ -87,6 +87,16 @@ export function workloadIdentity(): Promise<z.infer<typeof workloadIdentityShape
   return readPrivateWorkloadProof("/_workload/identity", (value) => workloadIdentityShape.parse(value));
 }
 
+export async function confirmWorkloadQuiescence() {
+  try {
+    return await readPrivateWorkloadProof(
+      "/_workload/quiescence", (value) => workloadIdentityShape.parse(value));
+  } catch (error) {
+    if (error instanceof WorkloadProofRefusal && error.status === 409) return null;
+    throw error;
+  }
+}
+
 class WorkloadProofRefusal extends Error {
   constructor(path: string, readonly status: number | undefined) {
     super(`The installed workload service refused ${path} (HTTP ${status ?? "unknown"})`);
@@ -103,7 +113,7 @@ export async function readWorkloadProfile(): Promise<WorkloadProfile | null> {
 }
 
 function readPrivateWorkloadProof<Value>(
-  path: "/_workload/identity" | "/_workload/conversion" | typeof WORKLOAD_PROFILE_PATH,
+  path: "/_workload/identity" | "/_workload/conversion" | "/_workload/quiescence" | typeof WORKLOAD_PROFILE_PATH,
   parse: (value: unknown) => Value,
 ): Promise<Value> {
   const socketPath = process.env.MAISTER_WORKLOAD_SOCKET;
@@ -183,6 +193,7 @@ export async function post(
   path:
     | "challenge"
     | "enroll"
+    | "enroll/recover"
     | "credentials/rotate"
     | "credentials/unpair"
     | "sessions",
@@ -270,65 +281,69 @@ export async function retryCredentialExchange<T>(
   }
 }
 
-async function exchangeKey(enrollment: Enrollment, invitation: string) {
-  const {
-    origin,
-    instanceId,
-    attemptId,
-    hostKey,
-    storeId,
-    publicKey,
-    invitationDigest,
-  } = enrollment;
+type CredentialExchange = Readonly<{ kind: "redeem"; invitation: string }> | Readonly<{ kind: "recover" }>;
+
+async function exchangeKey(enrollment: Enrollment, request: CredentialExchange) {
+  const { origin, instanceId, attemptId, hostKey, storeId, publicKey, invitationDigest } = enrollment;
+  const action = request.kind === "redeem" ? "enroll" : "recoverEnrollment";
   const challenge = challengeShape.safeParse(
-    await post(origin, "challenge", {
-      instanceId,
-      attemptId,
-      action: "enroll",
-    }),
+    await post(origin, "challenge", { instanceId, attemptId, action }),
   );
   if (!challenge.success || challenge.data.instanceId !== instanceId)
-    throw new Error(
-      "Enrollment challenge does not match the configured MAIster instance",
-    );
+    throw new Error("Enrollment challenge does not match the configured MAIster instance");
   const { challengeId, nonce } = challenge.data;
   const privateKey = createPrivateKey({
     key: Buffer.from(enrollment.privateKey, "base64url"),
     format: "der",
     type: "pkcs8",
   });
-  const signature = sign(
-    null,
-    enrollmentProofBytes({
-      instanceId,
-      instanceOrigin: origin,
-      challengeId,
-      nonce,
-      attemptId,
-      hostKey,
-      storeId,
-      invitationDigest,
-      publicKey,
-    }),
-    privateKey,
-  ).toString("base64url");
-  const receipt = credentialShape.safeParse(
-    await post(origin, "enroll", {
-      instanceId,
-      challengeId,
-      attemptId,
-      hostKey,
-      storeId,
-      invitation,
-      publicKey,
-      signature,
-    }),
-  );
+  const proof = { instanceId, challengeId, attemptId, hostKey, storeId, publicKey };
+  const signature = sign(null, enrollmentProofBytes({
+    ...proof, action, instanceOrigin: origin, nonce, invitationDigest,
+  }), privateKey).toString("base64url");
+  const receipt = credentialShape.safeParse(request.kind === "redeem"
+    ? await post(origin, "enroll", { ...proof, signature, invitation: request.invitation })
+    : await post(origin, "enroll/recover", { ...proof, signature, invitationDigest }));
   if (!receipt.success || receipt.data.instanceId !== instanceId)
-    throw new Error(
-      "Enrollment reply does not contain a credential for the configured instance",
-    );
+    throw new Error("Enrollment reply does not contain a credential for the configured instance");
   return receipt.data;
+}
+
+export async function prepareConnectorStart(directory: string, origin: string): Promise<"enrolled" | "pending" | "unenrolled"> {
+  const state = await readConnectorState(directory);
+  if (state.unpaired)
+    throw new Error("This store has been unpaired. Ask your administrator to review the host identity.");
+  const workload = await workloadIdentity();
+  const enrollment = state.enrollment;
+  if (!enrollment) {
+    if (state.pendingConversion?.origin && state.pendingConversion.origin !== origin)
+      throw new Error("The prepared conversion belongs to a different MAIster origin");
+    return "unenrolled";
+  }
+  if (enrollment.origin !== origin || enrollment.hostKey !== workload.hostKey || enrollment.storeId !== workload.storeId)
+    throw new Error("The saved enrollment belongs to a different origin or workload store");
+  if (enrollment.credential) return "enrolled";
+  try {
+    const credential = await retryCredentialExchange(enrollment.instanceId, () =>
+      exchangeKey(enrollment, { kind: "recover" }));
+    await saveConnectorState(directory, {
+      ...state, pendingConversion: undefined, enrollment: { ...enrollment, credential },
+    });
+    log.info({ hostId: credential.hostId }, "recovered saved host enrollment");
+    return "enrolled";
+  } catch (error) {
+    if (!(error instanceof ConnectorRequestError)) throw error;
+    if ((error.operation === "enroll/recover" && error.status === 409 && error.reason === "enrollment_pending_redemption") ||
+        (error.operation === "challenge" && error.status === 400 && error.reason === "invalid_challenge_request"))
+      return "pending";
+    if (error.operation === "enroll/recover" && error.status === 403 &&
+        (error.reason === "invitation_cancelled" || error.reason === "invitation_expired")) {
+      await saveConnectorState(directory, { ...state, enrollment: undefined });
+      log.info({ instanceId: enrollment.instanceId, reason: error.reason }, "cleared unused enrollment attempt");
+      return "unenrolled";
+    }
+    throw error;
+  }
 }
 
 function generateEnrollmentKey(): Readonly<{ publicKey: string; privateKey: string }> {
@@ -418,7 +433,7 @@ export async function enrollConnector(
   let credential: Awaited<ReturnType<typeof exchangeKey>>;
   try {
     credential = await retryCredentialExchange(token.instanceId, () =>
-      exchangeKey(pending, invitation),
+      exchangeKey(pending, { kind: "redeem", invitation }),
     );
   } catch (error) {
     if (

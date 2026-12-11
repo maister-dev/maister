@@ -50,6 +50,10 @@ export const PROJECT_DEFAULT_RUNNER_READINESS = [
 ] as const;
 export type ProjectDefaultRunnerReadiness = typeof PROJECT_DEFAULT_RUNNER_READINESS[number];
 
+export const TASK_LAUNCH_HOST_READINESS_DETAILS = [
+  ...PROJECT_DEFAULT_RUNNER_READINESS, "waiting_for_source_verification", "project_binding_required",
+] as const;
+
 export function readProjectBindingUpdate(value: unknown): ProjectBindingUpdate {
   const removal = exactRecord(value, scope);
   const record = removal ?? exactRecord(value, [

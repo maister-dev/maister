@@ -3403,6 +3403,20 @@
       "when": 1796910432965,
       "tag": "0489_scratch_turn_checkpoints",
       "breakpoints": true
+    },
+    {
+      "idx": 490,
+      "version": "7",
+      "when": 1797007726374,
+      "tag": "0490_stage_d_enrollment_recovery_challenge",
+      "breakpoints": true
+    },
+    {
+      "idx": 491,
+      "version": "7",
+      "when": 1797007782059,
+      "tag": "0491_stage_d_runner_readiness_checks",
+      "breakpoints": true
     }
   ]
 }
