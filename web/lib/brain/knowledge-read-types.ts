@@ -171,6 +171,7 @@ export const knowledgeSummarySchema = knowledgeRecordSchema
     owner: true,
     revision: true,
     title: true,
+    path: true,
     kind: true,
     basis: true,
     lifecycle: true,

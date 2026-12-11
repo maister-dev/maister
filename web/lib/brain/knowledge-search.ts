@@ -324,6 +324,7 @@ function summarizeKnowledge(
     owner: record.owner,
     revision: record.revision,
     title: record.title,
+    path: record.path,
     assertionPreview,
     assertionTruncated:
       record.assertionTruncated ||

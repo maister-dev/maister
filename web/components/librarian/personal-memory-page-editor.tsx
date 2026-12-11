@@ -6,6 +6,7 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 
+import { KnowledgeBodyField } from "@/components/brain/knowledge-body-field";
 import {
   WorkspacePageFields,
   workspaceMetadataPatch,
@@ -14,7 +15,7 @@ import {
 import { ConfirmDialog } from "@/components/feedback/confirm-dialog";
 import { Button } from "@/components/ui/button";
 import { SelectField } from "@/components/ui/select-field";
-import { TextField, TextareaField } from "@/components/ui/text-field";
+import { TextField } from "@/components/ui/text-field";
 
 type EditablePersonalPage = Readonly<{
   itemId: string;
@@ -129,13 +130,15 @@ export function PersonalMemoryPageEditor({
           value={title}
           onChange={setTitle}
         />
-        <TextareaField
+        <KnowledgeBodyField
           isRequired
           isDisabled={busy}
           label={t("directEditor.contentLabel")}
           maxLength={32000}
           name="content"
+          pageId={page?.itemId}
           rows={7}
+          scope="personal"
           value={content}
           onChange={setContent}
         />

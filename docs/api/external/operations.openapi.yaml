@@ -12728,6 +12728,7 @@ components:
             required: [ ref ]
             properties:
               ref: { $ref: "#/components/schemas/CBWorkspaceReference" }
+              path: { type: string, maxLength: 512, nullable: true }
               snippet: { type: string, minLength: 1, maxLength: 1000 }
               matchedBy:
                 type: array
@@ -27657,6 +27658,7 @@ components:
         owner: {$ref: "#/components/schemas/CBOwner"}
         revision: {type: integer, minimum: 1, maximum: 2147483647}
         title: {type: string, minLength: 1, maxLength: 256}
+        path: {type: string, maxLength: 512, nullable: true}
         assertionPreview: {type: string, maxLength: 1000}
         assertionTruncated: {type: boolean}
         kind: {type: string, enum: [assertion, observation, decision, procedure, lesson, state_fact, direction]}

@@ -11,6 +11,7 @@ import { z } from "zod";
 import { useFeedback } from "@/components/feedback/feedback-provider";
 import { Button } from "@/components/ui/button";
 import { isMaisterErrorCode, MaisterError } from "@/lib/errors-core";
+import { useIsClient } from "@/lib/use-is-client";
 
 async function sendJson(
   url: string,
@@ -246,6 +247,7 @@ export function BrainEnableAction({
   const t = useTranslations("knowledge");
   const router = useRouter();
   const feedback = useFeedback();
+  const hydrated = useIsClient();
   const [pending, setPending] = useState(false);
   const [errorKey, setErrorKey] = useState<string | null>(null);
 
@@ -284,7 +286,7 @@ export function BrainEnableAction({
     <div className="flex flex-col items-start gap-1">
       <Button
         data-testid="brain-enable-cta-button"
-        isDisabled={pending}
+        isDisabled={!hydrated || pending}
         size="sm"
         type="button"
         variant="primary"

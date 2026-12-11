@@ -8971,6 +8971,8 @@
       "errorFailed": "Не удалось запустить переиндексацию."
     },
     "workspace": {
+      "linkSuggestions": "Предлагаемые ссылки",
+      "linkSearchFailed": "Не удалось загрузить предлагаемые ссылки.",
       "navigationTrace": "Переходы по базе знаний",
       "trace": {
         "search": "Поиск",

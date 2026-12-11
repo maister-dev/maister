@@ -373,3 +373,56 @@ it("keeps a pending edit open and retries the same delivery after losing the res
     host.remove();
   }
 });
+
+it("completes a wikilink with the authorized page path without replacing surrounding Markdown", async () => {
+  fetchMock.mockResolvedValueOnce(
+    Response.json({
+      items: [
+        { id: "rule", title: "Task status", path: "Engineering/Task status" },
+      ],
+    }),
+  );
+  const host = document.createElement("div");
+  const root = createRoot(host);
+
+  document.body.append(host);
+  try {
+    await act(async () =>
+      root.render(
+        createElement(DirectKnowledgeEditor, { record: existingRecord }),
+      ),
+    );
+
+    const textarea = host.querySelector<HTMLTextAreaElement>(
+      'textarea[name="content"]',
+    )!;
+
+    change(textarea, "See [[Task]] for details.");
+    await act(async () => {
+      textarea.focus();
+      textarea.setSelectionRange(10, 10);
+      textarea.dispatchEvent(new Event("keyup", { bubbles: true }));
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    });
+
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/knowledge?ownerKind=project&ownerId=proj-1&q=Task&limit=8",
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    );
+    const suggestion = [...host.querySelectorAll("button")].find((button) =>
+      button.textContent?.includes("Task status"),
+    );
+
+    expect(suggestion).toBeDefined();
+    await act(async () => suggestion!.click());
+    expect(textarea.value).toBe(
+      "See [[Engineering/Task status|Task status]] for details.",
+    );
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
+});

@@ -8971,6 +8971,8 @@
       "errorFailed": "Could not start reindexing."
     },
     "workspace": {
+      "linkSuggestions": "Link suggestions",
+      "linkSearchFailed": "Could not load link suggestions.",
       "navigationTrace": "Knowledge navigation",
       "trace": {
         "search": "Search",

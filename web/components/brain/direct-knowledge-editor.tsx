@@ -11,6 +11,7 @@ import { useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 
+import { KnowledgeBodyField } from "./knowledge-body-field";
 import {
   WorkspacePageFields,
   workspaceMetadataPatch,
@@ -20,7 +21,7 @@ import {
 import { useFeedback } from "@/components/feedback/feedback-provider";
 import { Button } from "@/components/ui/button";
 import { SelectField } from "@/components/ui/select-field";
-import { TextareaField, TextField } from "@/components/ui/text-field";
+import { TextField } from "@/components/ui/text-field";
 import { knowledgeOwnerValue } from "@/lib/brain/knowledge-owner-selection";
 import { knowledgeRecordSchema } from "@/lib/brain/knowledge-read-types";
 import { errorCodeFromUnknown } from "@/lib/error-presentation";
@@ -399,7 +400,7 @@ export function DirectKnowledgeEditor({
         }}
       />
 
-      <TextareaField
+      <KnowledgeBodyField
         isRequired
         errorMessage={contentError}
         font="sans"
@@ -407,8 +408,10 @@ export function DirectKnowledgeEditor({
         label={t("directEditor.contentLabel")}
         maxLength={32000}
         name="content"
+        pageId={record?.id}
         placeholder={t("directEditor.contentPlaceholder")}
         rows={5}
+        scope={activeOwner}
         value={content}
         onChange={(val) => {
           setContent(val);

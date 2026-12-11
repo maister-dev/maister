@@ -5,6 +5,7 @@ import type {
   FocusEventHandler,
   InputHTMLAttributes,
   KeyboardEventHandler,
+  MouseEventHandler,
   ReactElement,
   ReactNode,
   Ref,
@@ -340,6 +341,8 @@ export function SearchField({
 }
 
 export interface TextareaFieldProps extends SharedFieldProps {
+  onKeyUp?: KeyboardEventHandler<HTMLTextAreaElement>;
+  onMouseUp?: MouseEventHandler<HTMLTextAreaElement>;
   rows?: number;
   inputRef?: Ref<HTMLTextAreaElement>;
   maxLength?: number;
@@ -368,6 +371,8 @@ export function TextareaField({
   onBlur,
   onChange,
   onKeyDown,
+  onKeyUp,
+  onMouseUp,
   placeholder,
   readOnly,
   required,
@@ -421,6 +426,8 @@ export function TextareaField({
         placeholder={placeholder}
         rows={rows}
         spellCheck={spellCheck}
+        onKeyUp={onKeyUp}
+        onMouseUp={onMouseUp}
       />
       {description ? (
         <Description className={DESCRIPTION_CLASS}>{description}</Description>

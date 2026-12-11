@@ -48,7 +48,14 @@ for (const locale of ["en", "ru"] as const) {
       { name: "NEXT_LOCALE", value: locale, url: baseURL! },
     ]);
     await page.goto(`/projects/${slug}?tab=brain`);
+    const enabled = page.waitForResponse(
+      (response) =>
+        response.url().endsWith(`/api/projects/${slug}/settings`) &&
+        response.request().method() === "PATCH",
+    );
+
     await main.getByTestId("brain-enable-cta-button").click();
+    expect((await enabled).status()).toBe(200);
     await expect(main.getByTestId("brain-enable-cta")).toHaveCount(0);
     await page.goto(`/projects/${slug}?tab=settings#project-brain-settings`);
     const projectSettings = main.locator("#project-brain-settings");
@@ -715,11 +722,24 @@ test("organizes existing lessons and exchanges the topic through the Obsidian ZI
   await inventory
     .getByRole("textbox", { name: copy.directEditor.titleLabel })
     .fill(topicTitle);
-  await inventory
-    .getByRole("textbox", { name: copy.directEditor.contentLabel })
-    .fill(
-      `Present the current status with its evidence.\n\nSee [[${sourceTitles[0]}|the status rule]].`,
-    );
+  const body = inventory.getByRole("textbox", {
+    name: copy.directEditor.contentLabel,
+  });
+
+  await body.fill(
+    "Present the current status with its evidence.\n\nSee [[Task status",
+  );
+  const suggestion = inventory.getByRole("button", {
+    name: sourceTitles[0],
+    exact: true,
+  });
+
+  await expect(suggestion).toBeVisible();
+  await suggestion.focus();
+  await suggestion.press("Enter");
+  await expect(body).toHaveValue(
+    `Present the current status with its evidence.\n\nSee [[${sourceTitles[0]}]]`,
+  );
   await inventory
     .getByRole("textbox", { name: copy.workspace.path })
     .fill("Delivery/Task-status presentation");
@@ -806,10 +826,88 @@ test("organizes existing lessons and exchanges the topic through the Obsidian ZI
       exact: true,
     }),
   ).toBeVisible();
-  await expect(
-    page.getByRole("link", { name: sourceTitles[0], exact: true }),
-  ).toHaveCount(2);
+  const inlineLink = page
+    .getByRole("paragraph")
+    .filter({
+      hasText: "See " + sourceTitles[0],
+    })
+    .getByRole("link", { name: sourceTitles[0], exact: true });
+
+  await expect(inlineLink).toHaveAttribute(
+    "href",
+    /\/knowledge\/[^?]+\?revision=1$/,
+  );
   await expect(
     page.getByRole("link", { name: sourceTitles[1], exact: true }),
+  ).toBeVisible();
+});
+
+test("opens an owner page from My Memory and completes a link to a filed private page", async ({
+  page,
+  context,
+  baseURL,
+}) => {
+  const marker = randomUUID().slice(0, 8);
+  const root = "/knowledge/memory/personal";
+  const target = "Deployment checklist " + marker;
+
+  await context.addCookies([
+    { name: "NEXT_LOCALE", value: "en", url: baseURL! },
+  ]);
+  const seeded = await page.request.post("/api/librarian/memory", {
+    data: {
+      kind: "preference",
+      scope: "general",
+      title: target,
+      path: "Delivery/" + target,
+      content: "Review the exact deployment result before reporting status.",
+    },
+  });
+
+  expect(seeded.status(), await seeded.text()).toBe(201);
+  const { itemId } = z
+    .object({ itemId: z.string() })
+    .parse(await seeded.json());
+
+  await page.goto(root);
+  await expect(
+    page.getByRole("heading", { name: en.knowledge.workspace.myMemory }),
+  ).toBeVisible();
+  await page
+    .getByText(en.knowledge.workspace.addPersonal, { exact: true })
+    .click();
+  const title = page.getByRole("textbox", {
+    name: en.knowledge.directEditor.titleLabel,
+  });
+  const body = page.getByRole("textbox", {
+    name: en.knowledge.directEditor.contentLabel,
+  });
+
+  await title.fill("Release notes " + marker);
+  await body.fill("Before delivery, read [[Deployment checklist");
+  await page
+    .getByRole("button", { name: target + " · Delivery/" + target })
+    .click();
+  await expect(body).toHaveValue(
+    "Before delivery, read [[Delivery/" + target + "|" + target + "]]",
+  );
+  await page
+    .getByRole("button", { name: en.librarian.memorySave, exact: true })
+    .click();
+  await page.waitForURL(new RegExp(root + "/[^/]+$"));
+  const link = page
+    .getByRole("paragraph")
+    .getByRole("link", { name: target, exact: true });
+
+  await expect(link).toHaveAttribute(
+    "href",
+    root + "/" + itemId + "?revision=1",
+  );
+  await link.click();
+  await expect(
+    page.getByText(
+      "Review the exact deployment result before reporting status.",
+      { exact: true },
+    ),
   ).toBeVisible();
 });

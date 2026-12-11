@@ -471,6 +471,7 @@ export async function searchPersonalMemoryPages(
 
       return {
         ref: personalReference(page),
+        path: page.path,
         snippet: truncateUtf16(page.content, 1000),
         ...(matchedBy.length > 0 && { matchedBy }),
       };
