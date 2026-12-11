@@ -17,6 +17,10 @@ import { canonicalCommandJson } from "../../../../runtime/command-json";
 import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
 import { resolveWorkspaceRefCommittish } from "@/lib/agents/launch";
 import * as schema from "@/lib/db/schema";
+import {
+  lockProjectAutomationSource,
+  projectAutomationEventIsAvailable,
+} from "@/lib/domain-events/project-automation";
 import { MaisterError } from "@/lib/errors";
 import { resetResolverForTests } from "@/lib/execution-host/resolver";
 import { preserveWorktree } from "@/lib/gc/preserve";
@@ -26,6 +30,7 @@ import {
   scratchGitIsShared,
 } from "@/lib/scratch-runs/project-git-visibility";
 import { openTranscriptMessageContent } from "@/lib/runs/transcript-message-content";
+import { assertNativeProjectPublication } from "@/lib/brain/knowledge-project-publication";
 import {
   launchScratchRunStaged,
   type ScratchRunResponse,
@@ -124,6 +129,38 @@ async function insertScratchFixture(opts: {
   });
 
   return runId;
+}
+
+async function insertSharedScratchBranch(sourceRunId: string): Promise<string> {
+  const sourceMessageId = randomUUID();
+
+  await db.insert(schema.runMessages).values({
+    id: sourceMessageId,
+    runId: sourceRunId,
+    sequence: 1,
+    role: "user",
+    content: "Create a branch",
+  });
+  await db.insert(schema.scratchTurnCheckpoints).values({
+    runId: sourceRunId,
+    sourceMessageId,
+    checkpointCommit: "a".repeat(40),
+    ordinal: 1,
+  });
+  const branchId = await insertScratchFixture({
+    createdByUserId: authorId,
+    visibility: "project",
+  });
+
+  await db
+    .update(schema.scratchRuns)
+    .set({
+      branchSourceRunId: sourceRunId,
+      branchSourceMessageId: sourceMessageId,
+    })
+    .where(eq(schema.scratchRuns.runId, branchId));
+
+  return branchId;
 }
 
 beforeAll(async () => {
@@ -404,6 +441,60 @@ describe("Task 1.2: authorizeProjectScratchRun & visibility SQL predicates", () 
         "readScratchRun",
       ),
     ).rejects.toSatisfy(isRunUnavailableError);
+  });
+
+  it("pins a branched event's project audience at emission and locks its ancestry through automation admission", async () => {
+    const rootRunId = await insertScratchFixture({
+      createdByUserId: authorId,
+      visibility: "project",
+    });
+    const branchId = await insertSharedScratchBranch(rootRunId);
+    const leafId = await insertSharedScratchBranch(branchId);
+    const emit = async () => {
+      const [event] = await db
+        .insert(schema.domainEvents)
+        .values({
+          projectId,
+          runId: leafId,
+          kind: "run.done",
+          occurredAt: new Date(),
+          payload: {},
+        })
+        .returning();
+
+      return event;
+    };
+
+    await db
+      .update(schema.scratchRuns)
+      .set({ visibility: "private" })
+      .where(eq(schema.scratchRuns.runId, rootRunId));
+    const privateEvent = await emit();
+
+    await db
+      .update(schema.scratchRuns)
+      .set({ visibility: "project" })
+      .where(eq(schema.scratchRuns.runId, rootRunId));
+    expect(privateEvent.payload._maisterProjectAutomationRestricted).toBe(true);
+    expect(
+      await projectAutomationEventIsAvailable(db, {
+        id: privateEvent.id,
+        runId: leafId,
+        projectId,
+      }),
+    ).toBe(false);
+    const sharedEvent = await emit();
+
+    expect(sharedEvent.payload._maisterProjectAutomationRestricted).toBe(false);
+    await db.transaction(async (tx) => {
+      await lockProjectAutomationSource(tx, projectId, sharedEvent.id, leafId);
+      await expect(
+        testDatabase.pool.query(
+          "SELECT run_id FROM scratch_runs WHERE run_id=$1 FOR UPDATE NOWAIT",
+          [rootRunId],
+        ),
+      ).rejects.toMatchObject({ code: "55P03" });
+    });
   });
 
   it("filters scratchRunVisibleSql and runIdVisibleToViewerSql across private, project, orphan scratch, flow, and null runId", async () => {
@@ -773,6 +864,53 @@ describe("Task 1.3: launch default, linkedTaskId enforcement, launchDigest repla
     await expect(
       resolveVisibleProjectBase(reader, workspace.branch),
     ).resolves.toBe(commit);
+
+    const sourceId = await insertScratchFixture({
+      projId: launchProjectId, createdByUserId: authorId, visibility: "project",
+    });
+    const messageId = randomUUID();
+    await db.insert(schema.runMessages).values({
+      id: messageId, runId: sourceId, role: "user", sequence: 1, content: "Source",
+    });
+    await db.insert(schema.scratchTurnCheckpoints).values({
+      runId: sourceId, sourceMessageId: messageId, ordinal: 1, checkpointCommit: commit,
+    });
+    await db.update(schema.scratchRuns)
+      .set({ branchSourceRunId: sourceId, branchSourceMessageId: messageId })
+      .where(eq(schema.scratchRuns.runId, runId));
+    const publication = () => assertNativeProjectPublication(() => db, {
+      id: runId, projectId: launchProjectId, runKind: "scratch",
+    });
+    await expect(publication()).resolves.toBeUndefined();
+    await updateScratchRunVisibility({
+      db, runId: sourceId, viewerUserId: authorId, visibility: "private",
+    });
+    await expect(publication()).rejects.toMatchObject({
+      details: { reason: "native_publication_source_policy" },
+    });
+    await expect(scratchGitIsShared(db, runId)).resolves.toBe(false);
+    await updateScratchRunVisibility({
+      db, runId: sourceId, viewerUserId: authorId, visibility: "project",
+    });
+    // Revoked Brain input still restricts its Git descendants after the parent is shared.
+    await db.update(schema.scratchRuns).set({ ambientSources: [{
+      tier: "indexed", projectId: launchProjectId, chunkId: randomUUID(),
+    }] }).where(eq(schema.scratchRuns.runId, sourceId));
+    await expect(publication()).rejects.toMatchObject({
+      details: { reason: "native_publication_source_policy" },
+    });
+    await expect(scratchGitIsShared(db, runId)).resolves.toBe(false);
+    await db.update(schema.scratchRuns).set({
+      ambientSources: null,
+      productSource: {
+        runId: randomUUID(), revisionId: randomUUID(), digest: "0".repeat(64),
+        targetId: "result", targetLabel: "Removed result",
+      },
+    }).where(eq(schema.scratchRuns.runId, sourceId));
+    await expect(listVisibleProjectBranches(reader)).resolves.not.toContain(workspace.branch);
+    await expect(resolveVisibleProjectBase(reader, commit)).rejects.toMatchObject({
+      details: { reason: "project_git_source_unavailable" },
+    });
   });
 
   it("resolves a tag-only release commit without exposing an unowned managed Scratch ref", async () => {
@@ -1143,4 +1281,25 @@ describe("Task 1.3: launch default, linkedTaskId enforcement, launchDigest repla
 
     await expect(reader.read()).rejects.toSatisfy(isRunUnavailableError);
   });
+});
+
+it("retains branch lineage when deleting a source and permits deleting the entire project", async () => {
+  const project = await seedProjectRow(db);
+  const fixture = { projId: project.id, createdByUserId: authorId, visibility: "private" as const };
+  const sourceRunId = await insertScratchFixture(fixture);
+  const childRunId = await insertScratchFixture(fixture);
+  const messageId = randomUUID();
+  await db.insert(schema.runMessages).values({
+    id: messageId, runId: sourceRunId, role: "user", content: "source", sequence: 1,
+  });
+  await db.insert(schema.scratchTurnCheckpoints).values({
+    runId: sourceRunId, sourceMessageId: messageId, ordinal: 1, checkpointCommit: "a".repeat(40),
+  });
+  await db.update(schema.scratchRuns)
+    .set({ branchSourceRunId: sourceRunId, branchSourceMessageId: messageId })
+    .where(eq(schema.scratchRuns.runId, childRunId));
+  await expect(testDatabase.pool.query("DELETE FROM runs WHERE id=$1", [sourceRunId]))
+    .rejects.toMatchObject({ code: "23503", constraint: "scratch_runs_branch_source_fk" });
+  await db.delete(schema.projects).where(eq(schema.projects.id, project.id));
+  expect(await db.select().from(schema.scratchRuns).where(eq(schema.scratchRuns.runId, childRunId))).toEqual([]);
 });

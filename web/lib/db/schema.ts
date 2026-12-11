@@ -7588,6 +7588,8 @@ export const scratchRuns = pgTable(
     initialPrompt: text("initial_prompt").notNull(),
     launchKey: text("launch_key"),
     launchDigest: text("launch_digest"),
+    branchSourceRunId: text("branch_source_run_id"),
+    branchSourceMessageId: text("branch_source_message_id"),
     productSource: jsonb("product_source").$type<{
       runId: string;
       revisionId: string;
@@ -7685,6 +7687,18 @@ export const scratchRuns = pgTable(
     launchKeyUnique: uniqueIndex("scratch_runs_launch_key_unique")
       .on(t.projectId, t.createdByUserId, t.launchKey)
       .where(sql`${t.launchKey} IS NOT NULL`),
+    branchSource: foreignKey({
+      name: "scratch_runs_branch_source_fk",
+      columns: [t.branchSourceRunId, t.branchSourceMessageId],
+      foreignColumns: [scratchTurnCheckpoints.runId, scratchTurnCheckpoints.sourceMessageId],
+    }).onDelete("restrict"),
+    branchSourcePair: check(
+      "scratch_runs_branch_source_pair",
+      sql`(${t.branchSourceRunId} IS NULL) = (${t.branchSourceMessageId} IS NULL) AND ${t.runId} IS DISTINCT FROM ${t.branchSourceRunId}`,
+    ),
+    branchSourceIndex: index("scratch_runs_branch_source_idx")
+      .on(t.branchSourceRunId, t.branchSourceMessageId)
+      .where(sql`${t.branchSourceRunId} IS NOT NULL`),
     launchKeyCheck: check(
       "scratch_runs_launch_key_check",
       sql`(${t.launchKey} IS NULL AND ${t.launchDigest} IS NULL) OR
@@ -7839,6 +7853,47 @@ export const runMessages = pgTable(
     steerCommandUnique: uniqueIndex("run_messages_steer_command_uq")
       .on(t.steerCommandId)
       .where(sql`${t.steerCommandId} IS NOT NULL`),
+  }),
+);
+
+// One immutable workspace and transcript boundary per eligible dispatched Scratch prompt.
+export const scratchTurnCheckpoints = pgTable(
+  "scratch_turn_checkpoints",
+  {
+    runId: text("run_id").notNull().references(() => runs.id, { onDelete: "cascade" }),
+    sourceMessageId: text("source_message_id").notNull().references(() => runMessages.id, { onDelete: "cascade" }),
+    ordinal: integer("ordinal").notNull(),
+    checkpointCommit: text("checkpoint_commit").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
+  },
+  (t) => ({
+    pk: primaryKey({ name: "scratch_turn_checkpoints_pk", columns: [t.runId, t.sourceMessageId] }),
+    ordinal: unique("scratch_turn_checkpoints_run_ordinal_uq").on(t.runId, t.ordinal),
+    shape: check("scratch_turn_checkpoints_shape", sql`${t.ordinal} >= 1 AND ${t.checkpointCommit} ~ '^([a-f0-9]{40}|[a-f0-9]{64})$'`),
+  }),
+);
+
+// Store changed content once per boundary. A later tool update cannot rewrite the prefix of an older turn.
+export const scratchCheckpointMessageVersions = pgTable(
+  "scratch_checkpoint_message_versions",
+  {
+    runId: text("run_id").notNull(),
+    ordinal: integer("ordinal").notNull(),
+    messageId: text("message_id").notNull(),
+    role: text("role", { enum: ["user", "assistant", "tool", "system"] }).notNull(),
+    content: text("content").notNull(),
+    sequence: integer("sequence").notNull(),
+    firstOrdinal: integer("first_ordinal").notNull(),
+    firstInTurn: boolean("first_in_turn").notNull(),
+    messageCreatedAt: timestamp("message_created_at", { withTimezone: true, mode: "date" }).notNull(),
+  },
+  (t) => ({
+    pk: primaryKey({ name: "scratch_checkpoint_message_versions_pk", columns: [t.runId, t.messageId, t.ordinal] }),
+    checkpoint: foreignKey({
+      name: "scratch_checkpoint_message_versions_checkpoint_fk",
+      columns: [t.runId, t.ordinal],
+      foreignColumns: [scratchTurnCheckpoints.runId, scratchTurnCheckpoints.ordinal],
+    }).onDelete("cascade"),
   }),
 );
 

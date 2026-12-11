@@ -151,7 +151,9 @@ Below 1280px the open inspector overlays the main content.
    relevant. The selected node also carries an expandable **agent transcript**
    panel (assistant text, thinking, tool calls, usage) rendered from
    `GET /api/runs/{runId}/transcript?node=`; the active node auto-expands and
-   appends live while the agent streams. Per-node status renders as a localized
+   appends live while the agent streams. The [Compact / Detailed selector](../../system-analytics/workbench.md#conversation-display)
+   changes the displayed transcript for the selected node or standalone agent.
+   Per-node status renders as a localized
    icon + tooltip (not raw status text) in the node list, the canvas chip, and
    the selected-node status field. → [`runs.md`](../../system-analytics/runs.md)
    "Run transparency". The executing node on the graph has an expanding glow

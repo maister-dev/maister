@@ -8,7 +8,7 @@ import type {
 
 import { useState } from "react";
 
-import { TranscriptView } from "@/components/run-transcript/transcript-view";
+import { TranscriptCanvas } from "@/components/run-transcript/transcript-canvas";
 import { RunTranscriptHistory } from "@/components/runs/run-transcript-history";
 
 export type RunTranscriptPanelLabels = {
@@ -82,7 +82,7 @@ export function RunTranscriptPanel({
               runId={runId}
             />
           ) : initialMessages.length > 0 ? (
-            <TranscriptView
+            <TranscriptCanvas
               labels={transcriptLabels}
               messages={initialMessages}
               running={live}

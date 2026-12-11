@@ -6,8 +6,9 @@ import type { UserTextSegment } from "./user-message-presentation";
 
 import { useEffect, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
-import { ClipboardDocumentIcon } from "@heroicons/react/24/outline";
 
+import { CopyButton } from "./copy-button";
+import { readFullTranscriptContent } from "./read-full-content";
 import { splitUserText } from "./user-message-presentation";
 import { useUserMessageExpansion } from "./use-user-message-expansion";
 
@@ -47,30 +48,56 @@ function Skills({
   );
 }
 
+function compactSegments(
+  segments: readonly UserTextSegment[],
+  skillsLabel: (count: number) => string,
+): string {
+  return segments
+    .map((segment) =>
+      segment.kind === "text"
+        ? segment.text
+        : skillsLabel(segment.count) +
+          (segment.text.match(/(?:\r\n|\r|\n)$/)?.[0] ?? ""),
+    )
+    .join("");
+}
+
+export function CompactUserText({ text }: { text: string }): ReactElement {
+  const t = useTranslations("transcriptUser");
+
+  return (
+    <>
+      {compactSegments(splitUserText(text), (count) => t("skills", { count }))}
+    </>
+  );
+}
+
 export function UserMessage({
   message,
   repeated,
+  compact = false,
   labels,
   userLabel,
+  action,
   attachments,
 }: {
   message: TranscriptMessage;
   repeated: boolean;
+  compact?: boolean;
   labels: TranscriptLabels;
   userLabel?: string | null;
+  action?: ReactNode;
   attachments: ReactNode;
 }): ReactElement {
   const t = useTranslations("transcriptUser");
   const [open, setOpen] = useUserMessageExpansion(message.id, "message");
   const [fullText, setFullText] = useState<string | null>(null);
-  const [error, setError] = useState<"copyError" | "loadError" | null>(null);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [loading, setLoading] = useState(false);
   const [retry, setRetry] = useState(0);
-  const [copied, setCopied] = useState(false);
-  const request = useRef<Promise<string> | null>(null);
+  const request = useRef<Promise<string | null> | null>(null);
   const controller = useRef<AbortController | null>(null);
   const active = useRef(true);
-  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const text = fullText ?? message.content;
   const complete = !message.preview || fullText !== null;
   const segments = splitUserText(text);
@@ -85,97 +112,39 @@ export function UserMessage({
     return () => {
       active.current = false;
       controller.current?.abort();
-      if (timer.current) clearTimeout(timer.current);
     };
   }, []);
 
-  async function load(): Promise<string> {
-    if (complete) return text;
+  async function loadContent(): Promise<string | null> {
+    if (!message.preview || fullText !== null) return text;
     if (request.current) return request.current;
-    const href = new URL(
-      message.preview!.fullContentHref,
-      window.location.href,
-    );
-
-    if (href.origin !== window.location.origin)
-      throw new TypeError("Full content must be same-origin");
     const abort = new AbortController();
 
     controller.current = abort;
+    setLoadFailed(false);
     setLoading(true);
     setRetry(0);
-    request.current = (async () => {
-      for (let attempt = 0; ; attempt += 1) {
-        let response: Response;
-        let result: string | null = null;
+    request.current = readFullTranscriptContent(
+      message.preview.fullContentHref,
+      abort.signal,
+      setRetry,
+    )
+      .then((original) => {
+        if (abort.signal.aborted) return null;
+        setFullText(original);
 
-        try {
-          response = await fetch(href, {
-            signal: abort.signal,
-            credentials: "same-origin",
-          });
-          if (response.ok) result = await response.text();
-        } catch (cause) {
-          if (abort.signal.aborted || attempt >= 2) throw cause;
-          if (active.current) setRetry(attempt + 1);
-          continue;
-        }
-        if (!response.ok) {
-          if (response.status >= 500 && attempt < 2) {
-            if (active.current) setRetry(attempt + 1);
-            continue;
-          }
-          throw new TypeError(
-            `Full content request failed (${response.status})`,
-          );
-        }
+        return original;
+      })
+      .catch(() => {
+        if (active.current) setLoadFailed(true);
 
-        if (abort.signal.aborted)
-          throw new DOMException("Aborted", "AbortError");
-        if (active.current) setFullText(result!);
-
-        return result!;
-      }
-    })();
+        return null;
+      });
     try {
       return await request.current;
     } finally {
       request.current = null;
       if (active.current) setLoading(false);
-    }
-  }
-
-  async function loadContent(): Promise<void> {
-    setError(null);
-    try {
-      await load();
-    } catch {
-      if (active.current) setError("loadError");
-    }
-  }
-
-  async function copy(): Promise<void> {
-    setError(null);
-    setCopied(false);
-    let original: string;
-
-    try {
-      original = await load();
-    } catch {
-      if (active.current) setError("loadError");
-
-      return;
-    }
-    if (!active.current) return;
-    try {
-      if (!navigator.clipboard) throw new TypeError("Clipboard unavailable");
-      await navigator.clipboard.writeText(original);
-      if (!active.current) return;
-      setCopied(true);
-      if (timer.current) clearTimeout(timer.current);
-      timer.current = setTimeout(() => setCopied(false), 1200);
-    } catch {
-      if (active.current) setError("copyError");
     }
   }
 
@@ -186,7 +155,7 @@ export function UserMessage({
     >
       <div className="mb-1 flex min-w-0 flex-wrap items-center justify-between gap-3 font-mono text-[10px] uppercase tracking-[0.08em] text-mute">
         <span className="min-w-0 truncate">{userLabel ?? message.role}</span>
-        <div className="flex flex-none flex-wrap items-center gap-2">
+        <div className="flex max-w-full flex-wrap items-center gap-2">
           {delivery ? (
             <span
               className="rounded-full border border-amber-line bg-paper px-2 py-0.5 normal-case tracking-normal text-amber"
@@ -196,15 +165,8 @@ export function UserMessage({
               {delivery}
             </span>
           ) : null}
-          <button
-            aria-label={labels.copy}
-            className="flex items-center gap-1 rounded border border-line bg-paper px-2 py-1 text-mute hover:text-amber"
-            type="button"
-            onClick={() => void copy()}
-          >
-            <ClipboardDocumentIcon aria-hidden="true" className="h-3 w-3" />
-            {copied ? labels.copied : labels.copy}
-          </button>
+          <CopyButton labels={labels} text={complete ? text : loadContent} />
+          {action}
           {message.createdAt ? (
             <span suppressHydrationWarning>
               {new Date(message.createdAt).toLocaleString()}
@@ -217,13 +179,7 @@ export function UserMessage({
           className="line-clamp-4 whitespace-pre-wrap break-words text-[13px] leading-[1.55]"
           data-testid="user-message-preview"
         >
-          {segments
-            .map((segment) =>
-              segment.kind === "text"
-                ? segment.text
-                : t("skills", { count: segment.count }),
-            )
-            .join("")}
+          {compactSegments(segments, (count) => t("skills", { count }))}
         </p>
       ) : null}
       <details
@@ -261,6 +217,11 @@ export function UserMessage({
               {segments.map((segment) =>
                 segment.kind === "text" ? (
                   <span key={segment.start}>{segment.text}</span>
+                ) : compact ? (
+                  <span key={segment.start} className="text-mute">
+                    {t("skills", { count: segment.count })}
+                    {"\n"}
+                  </span>
                 ) : (
                   <Skills
                     key={segment.start}
@@ -287,15 +248,10 @@ export function UserMessage({
           {retry ? t("retrying", { count: retry }) : t("loading")}
         </p>
       ) : null}
-      {error ? (
+      {loadFailed ? (
         <p className="text-[12px] text-danger" role="alert">
-          {t(error)}
+          {t("loadError")}
         </p>
-      ) : null}
-      {copied ? (
-        <span aria-live="polite" className="sr-only">
-          {labels.copied}
-        </span>
       ) : null}
       {attachments}
     </article>

@@ -3400,71 +3400,78 @@
     {
       "idx": 489,
       "version": "7",
-      "when": 1796909075328,
-      "tag": "0489_shared_knowledge_workspace",
+      "when": 1796910432965,
+      "tag": "0489_scratch_turn_checkpoints",
       "breakpoints": true
     },
     {
       "idx": 490,
       "version": "7",
-      "when": 1796911640691,
-      "tag": "0490_authoring_before_runner_setup",
+      "when": 1796910432966,
+      "tag": "0490_shared_knowledge_workspace",
       "breakpoints": true
     },
     {
       "idx": 491,
       "version": "7",
-      "when": 1796913702617,
-      "tag": "0491_scratch_knowledge_credentials",
+      "when": 1796911640691,
+      "tag": "0491_authoring_before_runner_setup",
       "breakpoints": true
     },
     {
       "idx": 492,
       "version": "7",
-      "when": 1796914082765,
-      "tag": "0492_lesson_intake",
+      "when": 1796913702617,
+      "tag": "0492_scratch_knowledge_credentials",
       "breakpoints": true
     },
     {
       "idx": 493,
       "version": "7",
-      "when": 1796914959364,
-      "tag": "0493_scratch_lesson_evidence",
+      "when": 1796914082765,
+      "tag": "0493_lesson_intake",
       "breakpoints": true
     },
     {
       "idx": 494,
       "version": "7",
-      "when": 1796915575030,
-      "tag": "0494_knowledge_navigation_receipts",
+      "when": 1796914959364,
+      "tag": "0494_scratch_lesson_evidence",
       "breakpoints": true
     },
     {
       "idx": 495,
       "version": "7",
-      "when": 1796924557022,
-      "tag": "0495_scratch_knowledge_origin_guard",
+      "when": 1796915575030,
+      "tag": "0495_knowledge_navigation_receipts",
       "breakpoints": true
     },
     {
       "idx": 496,
       "version": "7",
-      "when": 1796972914402,
-      "tag": "0496_studio_scratch_personal_memory",
+      "when": 1796924557022,
+      "tag": "0496_scratch_knowledge_origin_guard",
       "breakpoints": true
     },
     {
       "idx": 497,
       "version": "7",
-      "when": 1796981518500,
-      "tag": "0497_knowledge_persistence_guards",
+      "when": 1796972914402,
+      "tag": "0497_studio_scratch_personal_memory",
       "breakpoints": true
     },
     {
       "idx": 498,
       "version": "7",
+      "when": 1796981518500,
+      "tag": "0498_knowledge_persistence_guards",
+      "breakpoints": true
+    },
+    {
+      "idx": 499,
+      "version": "7",
       "when": 1796988857588,
-      "tag": "0498_retained_personal_read_sources",
+      "tag": "0499_retained_personal_read_sources",
       "breakpoints": true
     }
   ]

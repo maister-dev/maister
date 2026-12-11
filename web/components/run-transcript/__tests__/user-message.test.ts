@@ -54,7 +54,7 @@ it("closes long USER text with a four-line preview and independent full copy", (
 
   expect(html).toContain("line-clamp-4");
   expect(html).toContain("Show fully (2009 chars)");
-  expect(html).toContain(">Copy</button>");
+  expect(html).toContain('aria-label="Copy"');
   expect(html).not.toContain('open=""');
   expect(html).toContain("attachment");
   expect(html).toContain("Queued");
@@ -74,7 +74,7 @@ it("keeps repeat metadata and anchor without another preview", () => {
   expect(html).toContain('data-transcript-message-id="second"');
   expect(html.match(/line-clamp-4/g)).toHaveLength(1);
 });
-it("leaves short USER markup and assistant rendering unchanged", () => {
+it("offers copy on short USER text and rendered assistant Markdown", () => {
   const html = render([
     { id: "short", content: "hello", role: "user", createdAt: "" },
     {
@@ -90,5 +90,5 @@ it("leaves short USER markup and assistant rendering unchanged", () => {
     'class="whitespace-pre-wrap break-words text-[13px] leading-[1.55]">hello</p>',
   );
   expect(html).toContain("<strong>answer</strong>");
-  expect(html.match(/>Copy<\/button>/g)).toHaveLength(1);
+  expect(html.match(/aria-label="Copy"/g)).toHaveLength(2);
 });

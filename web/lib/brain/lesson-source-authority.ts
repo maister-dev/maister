@@ -8,6 +8,8 @@ import pino from "pino";
 
 import { unavailableKnowledgeReference } from "./knowledge-reference-error";
 
+import { branchAncestorsVisibleSql } from "@/lib/scratch-runs/visibility-sql";
+
 const log = pino({ name: "knowledge-scratch-lesson-source" });
 
 export type ScratchLessonWitnessOrigin = Readonly<{
@@ -26,9 +28,15 @@ export function exactScratchEvidence(
 ): SQL {
   return sql`EXISTS (
     SELECT 1 FROM scratch_lesson_source_audiences a
+    JOIN scratch_runs origin_run ON origin_run.run_id=a.run_id
     WHERE a.run_id=${runId} AND a.source_kind=${kind}
       AND (a.source_kind || ':' || a.source_id)=${identity}
       AND a.visibility=${visibility} AND a.digest=${digest}
+      AND ${branchAncestorsVisibleSql(
+        sql`origin_run.branch_source_run_id`,
+        sql`origin_run.project_id`,
+        visibility === "private" ? sql`origin_run.created_by_user_id` : null,
+      )}
       AND (
         (a.source_kind='message' AND EXISTS (
           SELECT FROM run_messages m WHERE m.run_id=a.run_id AND m.id=a.source_id

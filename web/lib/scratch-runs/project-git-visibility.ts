@@ -5,7 +5,9 @@ import type { Db } from "@/lib/execution-host/db";
 import { and, eq, isNotNull, or, sql } from "drizzle-orm";
 import pino from "pino";
 
-import { runs, workspaces } from "@/lib/db/schema";
+import { canReadScratchBranchGit } from "./branch-git-disclosure";
+
+import { runs, scratchRuns, workspaces } from "@/lib/db/schema";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { runIdVisibleToViewerSql } from "@/lib/scratch-runs/visibility";
 import {
@@ -28,11 +30,18 @@ export async function scratchGitIsShared(
   runId: string,
 ): Promise<boolean> {
   const [run] = await db
-    .select({ shared: sql<boolean>`${runIdVisibleToViewerSql(runs.id, null)}` })
+    .select({
+      shared: sql<boolean>`${runIdVisibleToViewerSql(runs.id, null)}`,
+      source: scratchRuns.branchSourceRunId,
+    })
     .from(runs)
+    .leftJoin(scratchRuns, eq(scratchRuns.runId, runs.id))
     .where(eq(runs.id, runId));
 
-  return run?.shared === true;
+  return (
+    run?.shared === true &&
+    (!run.source || (await canReadScratchBranchGit(db, runId, null)))
+  );
 }
 
 type ProjectGit = Readonly<{
@@ -51,12 +60,14 @@ async function readScratchBranchAccess({
     .select({
       runId: runs.id,
       runKind: runs.runKind,
+      source: scratchRuns.branchSourceRunId,
       branch: workspaces.branch,
       archivedBranch: workspaces.archivedBranch,
       visible: sql<boolean>`${runIdVisibleToViewerSql(runs.id, viewerUserId)}`,
     })
     .from(runs)
     .innerJoin(workspaces, eq(workspaces.runId, runs.id))
+    .leftJoin(scratchRuns, eq(scratchRuns.runId, runs.id))
     .where(
       and(
         eq(runs.projectId, projectId),
@@ -67,6 +78,12 @@ async function readScratchBranchAccess({
   const access = new Map<string, boolean>();
 
   for (const row of rows) {
+    const visible =
+      row.visible &&
+      (!row.source ||
+        (await db.transaction((tx) =>
+          canReadScratchBranchGit(tx, row.runId, viewerUserId),
+        )));
     const ownedBranches =
       row.runKind === "scratch"
         ? [
@@ -78,7 +95,7 @@ async function readScratchBranchAccess({
 
     for (const branch of ownedBranches) {
       if (branch !== null)
-        access.set(branch, (access.get(branch) ?? true) && row.visible);
+        access.set(branch, (access.get(branch) ?? true) && visible);
     }
   }
 

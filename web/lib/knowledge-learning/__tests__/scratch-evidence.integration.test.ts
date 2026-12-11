@@ -193,6 +193,40 @@ it("conceals Scratch proposals in list and exact read when any retained evidence
   await expect(read()).resolves.toBeDefined();
   expect((await list()).items.map(({ id }) => id)).toContain(proposal.id);
 
+  const { runId: parentId } = await seedScratchRun(database.db, {
+    projectId,
+    createdByUserId: userId,
+  });
+  const parentMessage = await addMessage(
+    parentId,
+    userId,
+    1,
+    "Starting request.",
+  );
+
+  await database.pool.query(
+    "INSERT INTO scratch_turn_checkpoints(run_id,source_message_id,ordinal,checkpoint_commit) VALUES($1,$2,1,$3)",
+    [parentId, parentMessage.id, "a".repeat(40)],
+  );
+  await database.pool.query(
+    "UPDATE scratch_runs SET branch_source_run_id=$2,branch_source_message_id=$3 WHERE run_id=$1",
+    [runId, parentId, parentMessage.id],
+  );
+  await expect(read()).rejects.toMatchObject(excluded);
+  expect((await list()).items.map(({ id }) => id)).not.toContain(proposal.id);
+  await expect(
+    database.db.transaction((tx) =>
+      readScratchEvidence(tx, { userId, runId }, "project", {
+        messageId: sharedMessage.id,
+      }),
+    ),
+  ).rejects.toMatchObject({ code: "PRECONDITION" });
+  await database.pool.query(
+    "UPDATE scratch_runs SET visibility='project' WHERE run_id=$1",
+    [parentId],
+  );
+  await expect(read()).resolves.toBeDefined();
+
   await database.pool.query("UPDATE run_messages SET content=$2 WHERE id=$1", [
     changedMessage.id,
     "Revised passage.",

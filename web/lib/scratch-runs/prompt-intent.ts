@@ -14,6 +14,7 @@ import { canonicalCommandJson } from "../../../runtime/command-json";
 
 import { admitScratchPrompt, scratchPromptOperationKey } from "./prompt-owner";
 import { readScratchQuestionMediaForPrompt } from "./question-media-delivery";
+import { recordScratchTurnCheckpoint } from "./turn-checkpoint";
 import { lockScratchRunRows } from "./turn-completion";
 
 import {
@@ -215,6 +216,7 @@ export async function admitFrozenScratchPrompt(
       intent: scratchRuns.activePromptIntent,
       ambientSources: scratchRuns.ambientSources,
       personalMemoryProtectedAt: scratchRuns.personalMemoryProtectedAt,
+      branchSourceRunId: scratchRuns.branchSourceRunId,
       launcherId: scratchRuns.createdByUserId,
     })
     .from(scratchRuns)
@@ -255,7 +257,7 @@ export async function admitFrozenScratchPrompt(
 
   if (
     scratch &&
-    (scratch.ambientSources != null ||
+    (scratch.branchSourceRunId != null || scratch.ambientSources != null ||
       scratch.personalMemoryProtectedAt != null)
   ) {
     const initial =
@@ -264,7 +266,7 @@ export async function admitFrozenScratchPrompt(
     const actor =
       senderUserId ??
       (initial ||
-      (scratch.personalMemoryProtectedAt && scratch.ambientSources == null)
+      ((scratch.personalMemoryProtectedAt || scratch.branchSourceRunId) && scratch.ambientSources == null)
         ? scratch.launcherId
         : null);
 
@@ -301,6 +303,12 @@ export async function admitFrozenScratchPrompt(
   const blocker = await findScratchPromptObligation(tx, intent);
 
   if (blocker) throw new PromptOwnerInvariantError("scratch_prompt_obligation");
+  // An explicit crash recovery sends a newly written request. Permission-idle resume replays an older turn.
+  const { variant, runId } = intent.owner.ref;
+  if (intent.sourceMessageId && (variant === "initial" || variant === "message" ||
+      (variant === "recovery" && assignment.placementReason === "scratch_recover"))) {
+    await recordScratchTurnCheckpoint(tx, { runId, sourceMessageId: intent.sourceMessageId });
+  }
 
   return admission;
 }

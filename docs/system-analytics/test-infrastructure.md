@@ -688,7 +688,11 @@ build and HTTP readiness remain inside Playwright's 180-second web-server
 deadline. Pipe server stdout into the job log so a preparation timeout retains
 its last observed phase. All 13 browser cases remain mandatory.
 
-Each macOS Intel isolation job keeps Colima 0.10.3/Lima 2.2.0 and one
+Each macOS Intel isolation job verifies SHA256 pins for Colima 0.10.3,
+Lima 2.2.0, Docker CLI 29.10.1 and GNU timeout from coreutils 9.11.
+The provisioning script installs the Darwin x86_64 Docker binary and extracts
+`gtimeout` from the Sonoma Intel bottle into the job's bin directory.
+The job makes one
 `colima start` attempt. It runs `runtime:check` before provisioning.
 After that check, `scripts/setup-isolation-ci-compile-cache.mjs` creates a fresh
 0700 Node compile-cache directory under the canonical job temporary root,

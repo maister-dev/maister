@@ -1,5 +1,5 @@
 {
-  "id": "baba30e9-2a97-4689-a041-d77825763819",
+  "id": "45b77a5b-53ff-47ec-9bc6-263c4509761f",
   "prevId": "84620d20-7a77-45d5-af8a-27917a3d8f12",
   "version": "7",
   "dialect": "postgresql",
@@ -20099,37 +20099,7 @@
           "name": "segment_id",
           "type": "text",
           "primaryKey": false,
-          "notNull": false
-        },
-        "source_scratch_run_id": {
-          "name": "source_scratch_run_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "source_episode_key": {
-          "name": "source_episode_key",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "candidate_version": {
-          "name": "candidate_version",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "target_memory_item_id": {
-          "name": "target_memory_item_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "target_memory_revision": {
-          "name": "target_memory_revision",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false
+          "notNull": true
         },
         "message_id": {
           "name": "message_id",
@@ -20374,19 +20344,6 @@
           "onDelete": "no action",
           "onUpdate": "no action"
         },
-        "librarian_cards_source_scratch_run_id_scratch_runs_run_id_fk": {
-          "name": "librarian_cards_source_scratch_run_id_scratch_runs_run_id_fk",
-          "tableFrom": "librarian_cards",
-          "tableTo": "scratch_runs",
-          "columnsFrom": [
-            "source_scratch_run_id"
-          ],
-          "columnsTo": [
-            "run_id"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        },
         "librarian_cards_message_id_librarian_messages_id_fk": {
           "name": "librarian_cards_message_id_librarian_messages_id_fk",
           "tableFrom": "librarian_cards",
@@ -20422,10 +20379,6 @@
       "uniqueConstraints": {},
       "policies": {},
       "checkConstraints": {
-        "librarian_cards_scratch_source_shape_check": {
-          "name": "librarian_cards_scratch_source_shape_check",
-          "value": "\n      (\"librarian_cards\".\"source_scratch_run_id\" IS NULL AND \"librarian_cards\".\"segment_id\" IS NOT NULL AND \"librarian_cards\".\"source_episode_key\" IS NULL AND \"librarian_cards\".\"candidate_version\" IS NULL\n        AND \"librarian_cards\".\"target_memory_item_id\" IS NULL AND \"librarian_cards\".\"target_memory_revision\" IS NULL)\n      OR (\"librarian_cards\".\"kind\" = 'memory_suggestion' AND \"librarian_cards\".\"source_scratch_run_id\" IS NOT NULL AND \"librarian_cards\".\"segment_id\" IS NULL\n        AND \"librarian_cards\".\"source_episode_key\" IS NOT NULL AND \"librarian_cards\".\"candidate_version\" IS NOT NULL AND \"librarian_cards\".\"candidate_version\" > 0\n        AND ((\"librarian_cards\".\"target_memory_item_id\" IS NULL AND \"librarian_cards\".\"target_memory_revision\" IS NULL)\n          OR (\"librarian_cards\".\"target_memory_item_id\" IS NOT NULL AND \"librarian_cards\".\"target_memory_revision\" > 0)))"
-        },
         "librarian_cards_additional_note_shape_check": {
           "name": "librarian_cards_additional_note_shape_check",
           "value": "(\"librarian_cards\".\"additional_note\" IS NULL OR (\"librarian_cards\".\"kind\" = 'question' AND \"librarian_cards\".\"status\" = 'accepted' AND length(\"librarian_cards\".\"additional_note\") BETWEEN 1 AND 2000)) IS TRUE"
@@ -20638,24 +20591,6 @@
           "notNull": true,
           "default": true
         },
-        "personal_memory_language": {
-          "name": "personal_memory_language",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "personal_lesson_generation": {
-          "name": "personal_lesson_generation",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "personal_lesson_enabled_at": {
-          "name": "personal_lesson_enabled_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
         "daily_turn_date": {
           "name": "daily_turn_date",
           "type": "date",
@@ -20732,14 +20667,6 @@
       },
       "policies": {},
       "checkConstraints": {
-        "librarian_personal_language_check": {
-          "name": "librarian_personal_language_check",
-          "value": "\"librarian_conversations\".\"personal_memory_language\" IN ('en', 'ru')"
-        },
-        "librarian_personal_lesson_generation_check": {
-          "name": "librarian_personal_lesson_generation_check",
-          "value": "(\"librarian_conversations\".\"personal_lesson_generation\" IS NULL) = (\"librarian_conversations\".\"personal_lesson_enabled_at\" IS NULL)"
-        },
         "librarian_conversations_reset_state_check": {
           "name": "librarian_conversations_reset_state_check",
           "value": "\"librarian_conversations\".\"reset_state\" IN ('none', 'resetting', 'clearing')"
@@ -20768,36 +20695,6 @@
           "type": "text",
           "primaryKey": false,
           "notNull": true
-        },
-        "title": {
-          "name": "title",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "path": {
-          "name": "path",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "tags": {
-          "name": "tags",
-          "type": "jsonb",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "aliases": {
-          "name": "aliases",
-          "type": "jsonb",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "frontmatter": {
-          "name": "frontmatter",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
         },
         "created_at": {
           "name": "created_at",
@@ -20915,18 +20812,6 @@
           "notNull": true,
           "default": 1
         },
-        "path": {
-          "name": "path",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "path_key": {
-          "name": "path_key",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
         "forgotten_at": {
           "name": "forgotten_at",
           "type": "timestamp with time zone",
@@ -20949,28 +20834,6 @@
         }
       },
       "indexes": {
-        "librarian_memory_items_user_path_uq": {
-          "name": "librarian_memory_items_user_path_uq",
-          "columns": [
-            {
-              "expression": "user_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "path_key",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": true,
-          "where": "\"librarian_memory_items\".\"forgotten_at\" IS NULL AND \"librarian_memory_items\".\"path_key\" IS NOT NULL",
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
         "librarian_memory_items_user_active_idx": {
           "name": "librarian_memory_items_user_active_idx",
           "columns": [
@@ -21020,10 +20883,6 @@
       "uniqueConstraints": {},
       "policies": {},
       "checkConstraints": {
-        "librarian_memory_items_path_check": {
-          "name": "librarian_memory_items_path_check",
-          "value": "(\"librarian_memory_items\".\"path\" IS NULL AND \"librarian_memory_items\".\"path_key\" IS NULL) OR (\"librarian_memory_items\".\"path\" IS NOT NULL AND \"librarian_memory_items\".\"path_key\" IS NOT NULL AND octet_length(\"librarian_memory_items\".\"path\") BETWEEN 1 AND 512 AND octet_length(\"librarian_memory_items\".\"path_key\") BETWEEN 1 AND 512)"
-        },
         "librarian_memory_items_kind_check": {
           "name": "librarian_memory_items_kind_check",
           "value": "\"librarian_memory_items\".\"kind\" IN ('preference', 'goal', 'commitment', 'fact')"
@@ -21045,132 +20904,6 @@
           "value": "(\"librarian_memory_items\".\"scope\" = 'project') = (\"librarian_memory_items\".\"project_id\" IS NOT NULL)"
         }
       },
-      "isRLSEnabled": false
-    },
-    "public.librarian_memory_links": {
-      "name": "librarian_memory_links",
-      "schema": "",
-      "columns": {
-        "item_id": {
-          "name": "item_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "revision": {
-          "name": "revision",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "occurrence": {
-          "name": "occurrence",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "kind": {
-          "name": "kind",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "target_kind": {
-          "name": "target_kind",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "target_id": {
-          "name": "target_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "target_revision": {
-          "name": "target_revision",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "start_offset": {
-          "name": "start_offset",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "end_offset": {
-          "name": "end_offset",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "property": {
-          "name": "property",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        }
-      },
-      "indexes": {
-        "librarian_memory_links_incoming_idx": {
-          "name": "librarian_memory_links_incoming_idx",
-          "columns": [
-            {
-              "expression": "target_kind",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "target_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "target_revision",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        }
-      },
-      "foreignKeys": {
-        "librarian_memory_links_revision_fk": {
-          "name": "librarian_memory_links_revision_fk",
-          "tableFrom": "librarian_memory_links",
-          "tableTo": "librarian_memory_item_revisions",
-          "columnsFrom": [
-            "item_id",
-            "revision"
-          ],
-          "columnsTo": [
-            "item_id",
-            "revision"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {
-        "librarian_memory_links_item_id_revision_occurrence_pk": {
-          "name": "librarian_memory_links_item_id_revision_occurrence_pk",
-          "columns": [
-            "item_id",
-            "revision",
-            "occurrence"
-          ]
-        }
-      },
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {},
       "isRLSEnabled": false
     },
     "public.librarian_memory_tombstones": {
@@ -21652,151 +21385,6 @@
       },
       "isRLSEnabled": false
     },
-    "public.librarian_scratch_lesson_receipts": {
-      "name": "librarian_scratch_lesson_receipts",
-      "schema": "",
-      "columns": {
-        "user_id": {
-          "name": "user_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "episode_key": {
-          "name": "episode_key",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "candidate_slot": {
-          "name": "candidate_slot",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "source_run_id": {
-          "name": "source_run_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "card_id": {
-          "name": "card_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "published_item_id": {
-          "name": "published_item_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "suppressed_at": {
-          "name": "suppressed_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "created_at": {
-          "name": "created_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        }
-      },
-      "indexes": {
-        "librarian_scratch_lessons_item_idx": {
-          "name": "librarian_scratch_lessons_item_idx",
-          "columns": [
-            {
-              "expression": "published_item_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        }
-      },
-      "foreignKeys": {
-        "librarian_scratch_lesson_receipts_user_id_users_id_fk": {
-          "name": "librarian_scratch_lesson_receipts_user_id_users_id_fk",
-          "tableFrom": "librarian_scratch_lesson_receipts",
-          "tableTo": "users",
-          "columnsFrom": [
-            "user_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        },
-        "librarian_scratch_lesson_receipts_source_run_id_scratch_runs_run_id_fk": {
-          "name": "librarian_scratch_lesson_receipts_source_run_id_scratch_runs_run_id_fk",
-          "tableFrom": "librarian_scratch_lesson_receipts",
-          "tableTo": "scratch_runs",
-          "columnsFrom": [
-            "source_run_id"
-          ],
-          "columnsTo": [
-            "run_id"
-          ],
-          "onDelete": "set null",
-          "onUpdate": "no action"
-        },
-        "librarian_scratch_lesson_receipts_card_id_librarian_cards_id_fk": {
-          "name": "librarian_scratch_lesson_receipts_card_id_librarian_cards_id_fk",
-          "tableFrom": "librarian_scratch_lesson_receipts",
-          "tableTo": "librarian_cards",
-          "columnsFrom": [
-            "card_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "set null",
-          "onUpdate": "no action"
-        },
-        "librarian_scratch_lesson_receipts_published_item_id_librarian_memory_items_id_fk": {
-          "name": "librarian_scratch_lesson_receipts_published_item_id_librarian_memory_items_id_fk",
-          "tableFrom": "librarian_scratch_lesson_receipts",
-          "tableTo": "librarian_memory_items",
-          "columnsFrom": [
-            "published_item_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "set null",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {
-        "librarian_scratch_lesson_receipts_user_id_episode_key_candidate_slot_pk": {
-          "name": "librarian_scratch_lesson_receipts_user_id_episode_key_candidate_slot_pk",
-          "columns": [
-            "user_id",
-            "episode_key",
-            "candidate_slot"
-          ]
-        }
-      },
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {
-        "librarian_scratch_lesson_receipt_identity_check": {
-          "name": "librarian_scratch_lesson_receipt_identity_check",
-          "value": "\"librarian_scratch_lesson_receipts\".\"episode_key\" ~ '^[0-9a-f]{64}$' AND \"librarian_scratch_lesson_receipts\".\"candidate_slot\" >= 0"
-        }
-      },
-      "isRLSEnabled": false
-    },
     "public.librarian_segment_summaries": {
       "name": "librarian_segment_summaries",
       "schema": "",
@@ -22193,24 +21781,6 @@
           "primaryKey": false,
           "notNull": false
         },
-        "memory_authoring_revision_id": {
-          "name": "memory_authoring_revision_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "memory_authoring_command_id": {
-          "name": "memory_authoring_command_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "knowledge_language": {
-          "name": "knowledge_language",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
         "context_snapshot_id": {
           "name": "context_snapshot_id",
           "type": "text",
@@ -22383,19 +21953,6 @@
             "id"
           ],
           "onDelete": "set null",
-          "onUpdate": "no action"
-        },
-        "librarian_turns_memory_authoring_revision_id_memory_authoring_revisions_id_fk": {
-          "name": "librarian_turns_memory_authoring_revision_id_memory_authoring_revisions_id_fk",
-          "tableFrom": "librarian_turns",
-          "tableTo": "memory_authoring_revisions",
-          "columnsFrom": [
-            "memory_authoring_revision_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "no action",
           "onUpdate": "no action"
         }
       },
@@ -23749,154 +23306,6 @@
         "media_shared_locations_exact_seal_check": {
           "name": "media_shared_locations_exact_seal_check",
           "value": "\"media_shared_locations\".\"generation\" > 0 and \"media_shared_locations\".\"size_bytes\" between 0 and 26214400 and\n      \"media_shared_locations\".\"fingerprint\" ~ '^[a-f0-9]{64}$' and \"media_shared_locations\".\"sha256\" ~ '^[a-f0-9]{64}$'\n      and (\"media_shared_locations\".\"live_publication_id\" is null or \"media_shared_locations\".\"live_publication_id\" = \"media_shared_locations\".\"publication_id\")\n      and (\"media_shared_locations\".\"version_id\" is null or length(\"media_shared_locations\".\"version_id\") between 1 and 1024)\n      and (\"media_shared_locations\".\"state\" not in ('available','retiring','retired') or \"media_shared_locations\".\"version_id\" is not null)"
-        }
-      },
-      "isRLSEnabled": false
-    },
-    "public.memory_authoring_decisions": {
-      "name": "memory_authoring_decisions",
-      "schema": "",
-      "columns": {
-        "installation_revision": {
-          "name": "installation_revision",
-          "type": "integer",
-          "primaryKey": true,
-          "notNull": true
-        },
-        "action": {
-          "name": "action",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "revision_id": {
-          "name": "revision_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "actor_user_id": {
-          "name": "actor_user_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "decided_at": {
-          "name": "decided_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        }
-      },
-      "indexes": {},
-      "foreignKeys": {
-        "memory_authoring_decisions_revision_id_memory_authoring_revisions_id_fk": {
-          "name": "memory_authoring_decisions_revision_id_memory_authoring_revisions_id_fk",
-          "tableFrom": "memory_authoring_decisions",
-          "tableTo": "memory_authoring_revisions",
-          "columnsFrom": [
-            "revision_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {
-        "memory_authoring_decision_action_check": {
-          "name": "memory_authoring_decision_action_check",
-          "value": "\"memory_authoring_decisions\".\"action\" IN ('activate_builtin', 'publish', 'restore')"
-        }
-      },
-      "isRLSEnabled": false
-    },
-    "public.memory_authoring_revisions": {
-      "name": "memory_authoring_revisions",
-      "schema": "",
-      "columns": {
-        "id": {
-          "name": "id",
-          "type": "text",
-          "primaryKey": true,
-          "notNull": true
-        },
-        "source": {
-          "name": "source",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "digest": {
-          "name": "digest",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "content": {
-          "name": "content",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "application_version": {
-          "name": "application_version",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "builtin_base_id": {
-          "name": "builtin_base_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "created_by": {
-          "name": "created_by",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "created_at": {
-          "name": "created_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        }
-      },
-      "indexes": {},
-      "foreignKeys": {
-        "memory_authoring_revisions_builtin_base_id_memory_authoring_revisions_id_fk": {
-          "name": "memory_authoring_revisions_builtin_base_id_memory_authoring_revisions_id_fk",
-          "tableFrom": "memory_authoring_revisions",
-          "tableTo": "memory_authoring_revisions",
-          "columnsFrom": [
-            "builtin_base_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {
-        "memory_authoring_revision_source_check": {
-          "name": "memory_authoring_revision_source_check",
-          "value": "(\"memory_authoring_revisions\".\"source\" = 'builtin' AND \"memory_authoring_revisions\".\"builtin_base_id\" IS NULL) OR (\"memory_authoring_revisions\".\"source\" = 'override' AND \"memory_authoring_revisions\".\"builtin_base_id\" IS NOT NULL)"
-        },
-        "memory_authoring_revision_payload_check": {
-          "name": "memory_authoring_revision_payload_check",
-          "value": "\"memory_authoring_revisions\".\"digest\" ~ '^[0-9a-f]{64}$' AND length(\"memory_authoring_revisions\".\"content\") BETWEEN 1 AND 32000"
         }
       },
       "isRLSEnabled": false
@@ -25578,32 +24987,6 @@
           "notNull": true,
           "default": true
         },
-        "knowledge_language": {
-          "name": "knowledge_language",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "'en'"
-        },
-        "authoring_settings_revision": {
-          "name": "authoring_settings_revision",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "default": 1
-        },
-        "builtin_memory_authoring_revision_id": {
-          "name": "builtin_memory_authoring_revision_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "override_memory_authoring_revision_id": {
-          "name": "override_memory_authoring_revision_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
         "workspace_integrity_max_size_mib": {
           "name": "workspace_integrity_max_size_mib",
           "type": "integer",
@@ -25657,50 +25040,12 @@
           ],
           "onDelete": "set null",
           "onUpdate": "no action"
-        },
-        "platform_runtime_settings_builtin_memory_authoring_revision_id_memory_authoring_revisions_id_fk": {
-          "name": "platform_runtime_settings_builtin_memory_authoring_revision_id_memory_authoring_revisions_id_fk",
-          "tableFrom": "platform_runtime_settings",
-          "tableTo": "memory_authoring_revisions",
-          "columnsFrom": [
-            "builtin_memory_authoring_revision_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        },
-        "platform_runtime_settings_override_memory_authoring_revision_id_memory_authoring_revisions_id_fk": {
-          "name": "platform_runtime_settings_override_memory_authoring_revision_id_memory_authoring_revisions_id_fk",
-          "tableFrom": "platform_runtime_settings",
-          "tableTo": "memory_authoring_revisions",
-          "columnsFrom": [
-            "override_memory_authoring_revision_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
         }
       },
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
       "policies": {},
       "checkConstraints": {
-        "platform_knowledge_language_check": {
-          "name": "platform_knowledge_language_check",
-          "value": "\"platform_runtime_settings\".\"knowledge_language\" IN ('en', 'ru')"
-        },
-        "platform_authoring_settings_revision_check": {
-          "name": "platform_authoring_settings_revision_check",
-          "value": "\"platform_runtime_settings\".\"authoring_settings_revision\" > 0"
-        },
-        "platform_memory_authoring_override_check": {
-          "name": "platform_memory_authoring_override_check",
-          "value": "\"platform_runtime_settings\".\"override_memory_authoring_revision_id\" IS NULL OR \"platform_runtime_settings\".\"builtin_memory_authoring_revision_id\" IS NOT NULL"
-        },
         "platform_workspace_integrity_size_range": {
           "name": "platform_workspace_integrity_size_range",
           "value": "\"platform_runtime_settings\".\"workspace_integrity_max_size_mib\" BETWEEN 1 AND 8192"
@@ -29105,24 +28450,6 @@
           "primaryKey": false,
           "notNull": false
         },
-        "knowledge_language": {
-          "name": "knowledge_language",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "lesson_suggestion_generation": {
-          "name": "lesson_suggestion_generation",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "lesson_suggestion_enabled_at": {
-          "name": "lesson_suggestion_enabled_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
         "task_key": {
           "name": "task_key",
           "type": "text",
@@ -29205,14 +28532,6 @@
       },
       "policies": {},
       "checkConstraints": {
-        "projects_knowledge_language_check": {
-          "name": "projects_knowledge_language_check",
-          "value": "\"projects\".\"knowledge_language\" IN ('en', 'ru')"
-        },
-        "projects_lesson_suggestion_generation_check": {
-          "name": "projects_lesson_suggestion_generation_check",
-          "value": "(\"projects\".\"lesson_suggestion_generation\" IS NULL) = (\"projects\".\"lesson_suggestion_enabled_at\" IS NULL)"
-        },
         "projects_execution_host_auto_placement_check": {
           "name": "projects_execution_host_auto_placement_check",
           "value": "NOT \"projects\".\"execution_host_auto_placement\" OR \"projects\".\"default_execution_host_id\" IS NULL"
@@ -33723,30 +33042,6 @@
       "name": "runs",
       "schema": "",
       "columns": {
-        "memory_authoring_revision_id": {
-          "name": "memory_authoring_revision_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "memory_authoring_command_id": {
-          "name": "memory_authoring_command_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "knowledge_language": {
-          "name": "knowledge_language",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "lesson_suggestion_generation": {
-          "name": "lesson_suggestion_generation",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
         "id": {
           "name": "id",
           "type": "text",
@@ -34852,19 +34147,6 @@
         }
       },
       "foreignKeys": {
-        "runs_memory_authoring_revision_id_memory_authoring_revisions_id_fk": {
-          "name": "runs_memory_authoring_revision_id_memory_authoring_revisions_id_fk",
-          "tableFrom": "runs",
-          "tableTo": "memory_authoring_revisions",
-          "columnsFrom": [
-            "memory_authoring_revision_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        },
         "runs_company_id_companies_id_fk": {
           "name": "runs_company_id_companies_id_fk",
           "tableFrom": "runs",
@@ -36353,6 +35635,98 @@
       "checkConstraints": {},
       "isRLSEnabled": false
     },
+    "public.scratch_checkpoint_message_versions": {
+      "name": "scratch_checkpoint_message_versions",
+      "schema": "",
+      "columns": {
+        "run_id": {
+          "name": "run_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "ordinal": {
+          "name": "ordinal",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "message_id": {
+          "name": "message_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "role": {
+          "name": "role",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "content": {
+          "name": "content",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "sequence": {
+          "name": "sequence",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "first_ordinal": {
+          "name": "first_ordinal",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "first_in_turn": {
+          "name": "first_in_turn",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "message_created_at": {
+          "name": "message_created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "scratch_checkpoint_message_versions_checkpoint_fk": {
+          "name": "scratch_checkpoint_message_versions_checkpoint_fk",
+          "tableFrom": "scratch_checkpoint_message_versions",
+          "tableTo": "scratch_turn_checkpoints",
+          "columnsFrom": [
+            "run_id",
+            "ordinal"
+          ],
+          "columnsTo": [
+            "run_id",
+            "ordinal"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "scratch_checkpoint_message_versions_pk": {
+          "name": "scratch_checkpoint_message_versions_pk",
+          "columns": [
+            "run_id",
+            "message_id",
+            "ordinal"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
     "public.scratch_runs": {
       "name": "scratch_runs",
       "schema": "",
@@ -36387,18 +35761,6 @@
           "primaryKey": false,
           "notNull": false
         },
-        "personal_memory_protected_at": {
-          "name": "personal_memory_protected_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "personal_lesson_generation": {
-          "name": "personal_lesson_generation",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
         "initial_prompt": {
           "name": "initial_prompt",
           "type": "text",
@@ -36413,6 +35775,18 @@
         },
         "launch_digest": {
           "name": "launch_digest",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "branch_source_run_id": {
+          "name": "branch_source_run_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "branch_source_message_id": {
+          "name": "branch_source_message_id",
           "type": "text",
           "primaryKey": false,
           "notNull": false
@@ -36679,6 +36053,28 @@
           "concurrently": false,
           "method": "btree",
           "with": {}
+        },
+        "scratch_runs_branch_source_idx": {
+          "name": "scratch_runs_branch_source_idx",
+          "columns": [
+            {
+              "expression": "branch_source_run_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "branch_source_message_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"scratch_runs\".\"branch_source_run_id\" IS NOT NULL",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
         }
       },
       "foreignKeys": {
@@ -36759,12 +36155,31 @@
           ],
           "onDelete": "set null",
           "onUpdate": "no action"
+        },
+        "scratch_runs_branch_source_fk": {
+          "name": "scratch_runs_branch_source_fk",
+          "tableFrom": "scratch_runs",
+          "tableTo": "scratch_turn_checkpoints",
+          "columnsFrom": [
+            "branch_source_run_id",
+            "branch_source_message_id"
+          ],
+          "columnsTo": [
+            "run_id",
+            "source_message_id"
+          ],
+          "onDelete": "restrict",
+          "onUpdate": "no action"
         }
       },
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
       "policies": {},
       "checkConstraints": {
+        "scratch_runs_branch_source_pair": {
+          "name": "scratch_runs_branch_source_pair",
+          "value": "(\"scratch_runs\".\"branch_source_run_id\" IS NULL) = (\"scratch_runs\".\"branch_source_message_id\" IS NULL) AND \"scratch_runs\".\"run_id\" IS DISTINCT FROM \"scratch_runs\".\"branch_source_run_id\""
+        },
         "scratch_runs_launch_key_check": {
           "name": "scratch_runs_launch_key_check",
           "value": "(\"scratch_runs\".\"launch_key\" IS NULL AND \"scratch_runs\".\"launch_digest\" IS NULL) OR\n        (\"scratch_runs\".\"project_id\" IS NOT NULL AND \"scratch_runs\".\"launch_key\" IS NOT NULL AND\n         \"scratch_runs\".\"launch_digest\" IS NOT NULL AND \"scratch_runs\".\"launch_digest\" ~ '^[a-f0-9]{64}$')"
@@ -36784,6 +36199,99 @@
         "scratch_runs_linked_task_visibility_check": {
           "name": "scratch_runs_linked_task_visibility_check",
           "value": "\"scratch_runs\".\"linked_task_id\" IS NULL OR \"scratch_runs\".\"visibility\" = 'project'"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.scratch_turn_checkpoints": {
+      "name": "scratch_turn_checkpoints",
+      "schema": "",
+      "columns": {
+        "run_id": {
+          "name": "run_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "source_message_id": {
+          "name": "source_message_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "ordinal": {
+          "name": "ordinal",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "checkpoint_commit": {
+          "name": "checkpoint_commit",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "scratch_turn_checkpoints_run_id_runs_id_fk": {
+          "name": "scratch_turn_checkpoints_run_id_runs_id_fk",
+          "tableFrom": "scratch_turn_checkpoints",
+          "tableTo": "runs",
+          "columnsFrom": [
+            "run_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "scratch_turn_checkpoints_source_message_id_run_messages_id_fk": {
+          "name": "scratch_turn_checkpoints_source_message_id_run_messages_id_fk",
+          "tableFrom": "scratch_turn_checkpoints",
+          "tableTo": "run_messages",
+          "columnsFrom": [
+            "source_message_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "scratch_turn_checkpoints_pk": {
+          "name": "scratch_turn_checkpoints_pk",
+          "columns": [
+            "run_id",
+            "source_message_id"
+          ]
+        }
+      },
+      "uniqueConstraints": {
+        "scratch_turn_checkpoints_run_ordinal_uq": {
+          "name": "scratch_turn_checkpoints_run_ordinal_uq",
+          "nullsNotDistinct": false,
+          "columns": [
+            "run_id",
+            "ordinal"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "scratch_turn_checkpoints_shape": {
+          "name": "scratch_turn_checkpoints_shape",
+          "value": "\"scratch_turn_checkpoints\".\"ordinal\" >= 1 AND \"scratch_turn_checkpoints\".\"checkpoint_commit\" ~ '^([a-f0-9]{40}|[a-f0-9]{64})$'"
         }
       },
       "isRLSEnabled": false

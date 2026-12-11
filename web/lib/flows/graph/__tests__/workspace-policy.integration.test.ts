@@ -5,6 +5,7 @@ import {
   readFile,
   rm,
   stat,
+  utimes,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -28,6 +29,10 @@ import {
   deleteRunCheckpointRefs,
 } from "@/lib/flows/graph/workspace-checkpoint";
 import { startMainPostgresTestDb } from "@/test-support/pg-container";
+import {
+  applyScratchCheckpointTree,
+  resolveScratchCheckpointParent,
+} from "@/lib/scratch-runs/checkpoint-worktree";
 
 const execFileAsync = promisify(execFile);
 
@@ -106,6 +111,30 @@ afterEach(async () => {
   }
 });
 
+it("restores a Scratch branch at its source tip with uncommitted checkpoint files", async () => {
+  const { worktree, repo, runId, baseSha } = await createPolicyWorkbench();
+  await writeFile(join(worktree, "base.txt"), "before prompt");
+  await rm(join(worktree, ".gitignore"));
+  await writeFile(join(worktree, "notes.txt"), "draft");
+  const { sha } = await captureCheckpoint({
+    worktreePath: worktree, namespace: "checkpoints", runId, id: "turn",
+  });
+  await writeFile(join(worktree, "base.txt"), "after prompt");
+  const child = join(worktree, "..", "fork");
+  const parent = await resolveScratchCheckpointParent(repo, sha);
+  expect(parent).toBe(baseSha);
+  await git(repo, "worktree", "add", "-q", "-b", "fork", child, parent);
+  await applyScratchCheckpointTree(child, sha);
+
+  expect(await readFile(join(child, "base.txt"), "utf8")).toBe("before prompt");
+  expect(await readFile(join(child, "notes.txt"), "utf8")).toBe("draft");
+  expect(await git(child, "status", "--porcelain")).toBe(" D .gitignore\n M base.txt\n?? notes.txt\n");
+  expect((await git(child, "rev-parse", "HEAD")).trim()).toBe(baseSha);
+  expect(await git(child, "branch", "--contains", sha)).toBe("");
+  expect(await readFile(join(worktree, "base.txt"), "utf8")).toBe("after prompt");
+  expect((await git(worktree, "rev-parse", "HEAD")).trim()).toBe(baseSha);
+});
+
 describe("captureCheckpoint (DD5)", () => {
   it("captures tracked + untracked, excludes ignored, never advances the branch", async () => {
     const wb = await createPolicyWorkbench();
@@ -153,6 +182,25 @@ describe("captureCheckpoint (DD5)", () => {
     expect(await git(wb.worktree, "show", `${sha}:base.txt`)).toBe(
       "modified\n",
     );
+  });
+
+  it("detects same-size edits whose timestamp matches the source Git index", async () => {
+    const { worktree, runId } = await createPolicyWorkbench();
+    const tracked = join(worktree, "base.txt");
+    const index = resolve(worktree, (await git(worktree, "rev-parse", "--git-path", "index")).trim());
+    const second = Math.floor(Date.now() / 1000) - 10;
+    await git(worktree, "config", "core.trustctime", "false");
+    await git(worktree, "config", "core.checkStat", "minimal");
+    await writeFile(tracked, "staged!");
+    await utimes(tracked, second, second);
+    await git(worktree, "add", "base.txt");
+    await utimes(index, second, second);
+    await writeFile(tracked, "actual!");
+    await utimes(tracked, second, second);
+
+    const { sha } = await captureCheckpoint({ worktreePath: worktree, runId, id: "racy", namespace: "checkpoints" });
+    expect(await git(worktree, "show", sha + ":base.txt")).toBe("actual!");
+    expect(await git(worktree, "show", ":base.txt")).toBe("staged!");
   });
 
   it("captures a clean worktree without error (tree == HEAD tree)", async () => {

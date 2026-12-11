@@ -3,7 +3,18 @@ import "server-only";
 import type { Db } from "@/lib/execution-host/db";
 import type { ScratchDetail } from "./dialog";
 
-import { and, asc, desc, eq, gt, inArray, isNull, lt, or } from "drizzle-orm";
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  gt,
+  inArray,
+  isNull,
+  lt,
+  or,
+  sql,
+} from "drizzle-orm";
 
 import { isScratchTranscriptClearCommand } from "./commands";
 
@@ -32,12 +43,14 @@ const messageColumns = {
   delivery: scratchMessages.delivery,
   viaOperationId: scratchMessages.viaOperationId,
   projectionToolKey: scratchMessages.projectionToolKey,
+  hasCheckpoint: sql<boolean>`EXISTS (SELECT 1 FROM scratch_turn_checkpoints checkpoint
+    WHERE checkpoint.run_id=${scratchMessages.runId} AND checkpoint.source_message_id=${scratchMessages.id})`,
 };
 
 type MessageRow = Pick<
   typeof scratchMessages.$inferSelect,
-  keyof typeof messageColumns
->;
+  Exclude<keyof typeof messageColumns, "hasCheckpoint">
+> & { hasCheckpoint: boolean };
 type TranscriptRows = {
   messages: MessageRow[];
   attachments: (typeof scratchAttachments.$inferSelect)[];

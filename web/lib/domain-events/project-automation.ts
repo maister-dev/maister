@@ -64,7 +64,7 @@ export async function projectAutomationEventIsAvailable(
   return rows.length !== 0;
 }
 
-/** Serialize automation admission with visibility changes on the source Scratch row. */
+/** Hold the source Scratch Run and every ancestor's visibility through automation admission. */
 export async function lockProjectAutomationSource(
   tx: SqlTransaction,
   projectId: string,
@@ -88,9 +88,12 @@ export async function lockProjectAutomationSource(
       "Project event source has an invalid Run identity",
     );
 
-  await tx.execute(
-    sql`SELECT run_id FROM scratch_runs WHERE run_id = ${runId} FOR SHARE`,
+  const audience = await tx.execute(
+    sql`SELECT lock_project_automation_scratch_audience(${runId}, ${projectId}) AS visible`,
   );
+
+  if (audience.rows[0]?.visible !== true)
+    throw projectAutomationSourceUnavailable();
   await assertProjectAutomationSourceAvailable(tx, projectId, eventId, runId);
 }
 

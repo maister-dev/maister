@@ -23,6 +23,7 @@ import pino from "pino";
 
 import { GIT_OBJECT_ID } from "../../../runtime/wait-head";
 
+import { deleteRunCheckpointRefs } from "@/lib/flows/graph/workspace-checkpoint";
 import { assertCodeDeliveryAllowed } from "@/lib/agents/operational-guard";
 import {
   assertNativeProjectPublication,
@@ -3275,7 +3276,7 @@ export async function recordDrop(args: RecordDropInput): Promise<void> {
           gt(workspaces.lifecycleOperationLeaseExpiresAt, new Date()),
         ),
       )
-      .returning({ id: workspaces.id });
+      .returning({ parentRepoPath: workspaces.parentRepoPath, ownershipKind: workspaces.ownershipKind });
 
     if (workspaceRows.length === 0) {
       throw new MaisterError(
@@ -3375,6 +3376,23 @@ export async function recordDrop(args: RecordDropInput): Promise<void> {
           runId: args.runId,
           data: { source: "workbench" },
         });
+      }
+    }
+    // Explicit removals bypass retention GC. Keep the verified removal claim retryable until its refs are gone.
+    const removed = workspaceRows[0];
+    if (
+      args.runKind === "scratch" &&
+      args.removalKind !== "retention_gc" &&
+      removed.ownershipKind === "legacy_path" &&
+      removed.parentRepoPath
+    ) {
+      const [checkpoint] = await tx
+        .select({ runId: schema.scratchTurnCheckpoints.runId })
+        .from(schema.scratchTurnCheckpoints)
+        .where(eq(schema.scratchTurnCheckpoints.runId, args.runId))
+        .limit(1);
+      if (checkpoint) {
+        await deleteRunCheckpointRefs(removed.parentRepoPath, args.runId, ["checkpoints"]);
       }
     }
   });

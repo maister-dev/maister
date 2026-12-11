@@ -1,9 +1,8 @@
 "use client";
 
-import { useSyncExternalStore } from "react";
+import { replaceTranscriptUrl, useTranscriptSearch } from "./transcript-url";
 
 const parameter = "transcript-open";
-const event = "maister:transcript-disclosure";
 
 function key(messageId: string, section: string): string {
   return JSON.stringify([1, messageId, section]);
@@ -54,29 +53,11 @@ export function writeDisclosure(
   return url;
 }
 
-function subscribe(callback: () => void): () => void {
-  window.addEventListener("popstate", callback);
-  window.addEventListener(event, callback);
-
-  return () => {
-    window.removeEventListener("popstate", callback);
-    window.removeEventListener(event, callback);
-  };
-}
-
-function snapshot(): string {
-  return window.location.search;
-}
-
-function serverSnapshot(): string {
-  return "";
-}
-
 export function useUserMessageExpansion(
   messageId: string,
   section: string,
 ): readonly [boolean, (open: boolean) => void] {
-  const search = useSyncExternalStore(subscribe, snapshot, serverSnapshot);
+  const search = useTranscriptSearch();
   const open = readDisclosureKeys(search).has(key(messageId, section));
 
   function setOpen(next: boolean): void {
@@ -86,14 +67,8 @@ export function useUserMessageExpansion(
 
     if (current === next) return;
     const url = writeDisclosure(window.location.href, messageId, section, next);
-    const customState: Record<string, unknown> = { ...window.history.state };
 
-    // Next reinjects its own state and updates its canonical URL for external writes.
-    delete customState.__NA;
-    delete customState._N;
-    delete customState.__PRIVATE_NEXTJS_INTERNALS_TREE;
-    window.history.replaceState(customState, "", url);
-    window.dispatchEvent(new Event(event));
+    replaceTranscriptUrl(url);
   }
 
   return [open, setOpen];

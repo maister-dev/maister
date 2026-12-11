@@ -107,6 +107,10 @@ erDiagram
     TASKS ||--o{ SCRATCH_RUNS : "optional link"
     SCRATCH_RUNS ||--o{ SCRATCH_MESSAGES : "dialog ledger"
     SCRATCH_RUNS ||--o{ SCRATCH_ATTACHMENTS : "run attachments"
+    RUNS ||--o{ SCRATCH_TURN_CHECKPOINTS : "pre-dispatch workspace and conversation boundary"
+    RUN_MESSAGES ||--o| SCRATCH_TURN_CHECKPOINTS : "request starting the turn"
+    SCRATCH_TURN_CHECKPOINTS ||--o{ SCRATCH_CHECKPOINT_MESSAGE_VERSIONS : "conversation changes since previous boundary"
+    SCRATCH_TURN_CHECKPOINTS o|--o{ SCRATCH_RUNS : "source of a branched Run"
     SCRATCH_MESSAGES ||--o{ SCRATCH_ATTACHMENTS : "message attachments"
     SCRATCH_RUNS ||--|| SCRATCH_CAPABILITY_PROFILES : "launch snapshot"
     TASKS ||--o{ TASK_RELATIONS : "from-end (ADR-078)"
@@ -1037,6 +1041,11 @@ only for explicit HITL or permission waits.
   profile snapshot per scratch run.
 - Scratch-run v1 stores branch-target metadata on `scratch_runs`: base branch,
   base commit, and target branch.
+- A branched Scratch Run references its source by the pair
+  `branch_source_run_id` and `branch_source_message_id`. The referenced
+  checkpoint records the Git snapshot and a per-Run ordinal. Conversation rows
+  are versioned when their content changes, so an earlier boundary retains the
+  text visible then. See the [Scratch turn contract](../system-analytics/scratch-runs.md#branch-from-a-user-request).
 - `SCRATCH_RUNS.plan_mode` is retained for compatibility and derived from
   `work_mode`: `plan_first` maps to `plan-first`; `auto` and
   `manual_approval` map to `off`.

@@ -9,6 +9,7 @@ import pino from "pino";
 import { knowledgeAccessCaptureSchema } from "@/lib/company/types";
 import { MaisterError } from "@/lib/errors";
 import { isNativeFindingsContract } from "@/lib/run-results/contract";
+import { canReadScratchBranchGit } from "@/lib/scratch-runs/branch-git-disclosure";
 import { unavailableScratchRun } from "@/lib/scratch-runs/visibility";
 import { assertScratchCanPublish } from "@/lib/scratch-runs/visibility-service";
 
@@ -27,10 +28,10 @@ const log = pino({
 export async function lockScratchPublicationSource(
   tx: SqlTransaction,
   runId: string,
-): Promise<void> {
+): Promise<string | null> {
   const [scratch] = (
     await tx.execute(sql`
-    SELECT personal_memory_protected_at FROM scratch_runs
+    SELECT project_id, personal_memory_protected_at, branch_source_run_id FROM scratch_runs
     WHERE run_id=${runId} FOR UPDATE
   `)
   ).rows;
@@ -43,6 +44,13 @@ export async function lockScratchPublicationSource(
     );
     assertScratchCanPublish(scratch.personal_memory_protected_at as Date);
   }
+  if (
+    scratch.branch_source_run_id &&
+    !(await canReadScratchBranchGit(tx, runId, null))
+  )
+    throw publicationRefusal("restricted");
+
+  return typeof scratch.project_id === "string" ? scratch.project_id : null;
 }
 
 export type ProjectPublicationPolicy =
@@ -93,8 +101,11 @@ export async function assertNativeProjectPublication(
   database: () => SqlTransaction,
   run: PublicationSource & Readonly<{ id: string; projectId: string }>,
 ): Promise<void> {
-  if (run.runKind === "scratch")
-    await lockScratchPublicationSource(database(), run.id);
+  if (run.runKind === "scratch") {
+    const projectId = await lockScratchPublicationSource(database(), run.id);
+
+    if (projectId !== run.projectId) throw publicationRefusal("restricted");
+  }
   const policy = projectPublicationPolicy(run, run.projectId);
 
   if (policy === "legacy") return;

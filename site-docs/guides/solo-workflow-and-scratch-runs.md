@@ -43,6 +43,15 @@ Reading personal pages or explicitly extracting a personal lesson keeps that Run
 
 On a project-visible Run, select a message or result and choose **Suggest a project lesson**. On a private Run, choose **Suggest a personal lesson**, or use **Extract lessons into My Memory** after completion. Review the source and diff before accepting a suggestion. **Suggest personal lessons after my private Scratch Runs** is an independent setting and starts off. Manual extraction is available in either state.
 
+## Try a different request from the same point
+
+Choose **Continue from here** beside a sent request with a saved checkpoint.
+Edit the text or keep it as written, review its attachments, then choose
+**Send**. A new Scratch Run opens with the conversation and workspace files as
+they were before that request. You can return to the original Run to compare
+the outcomes. Project Scratch Runs record these checkpoints when a request
+starts a turn in a local Git worktree.
+
 ## Pair with your Personal Librarian
 
 Press `Alt+L` or click **Librarian** in the top-right header to open your persistent assistant panel alongside any screen.

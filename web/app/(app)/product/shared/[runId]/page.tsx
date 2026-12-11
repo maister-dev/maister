@@ -97,7 +97,7 @@ export default async function SharedProductRun({
       </header>
       <ResultWorkspace links={links} runId={runId}>
         <RunTranscriptHistory
-          compactTools
+          defaultMode="compact"
           nodeId={null}
           runId={runId}
           scope="run"

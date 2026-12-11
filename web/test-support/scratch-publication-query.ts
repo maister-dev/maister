@@ -5,7 +5,10 @@ import type { SqlTransaction } from "@/lib/db/sql-types";
 import { PgDialect } from "drizzle-orm/pg-core";
 
 export type ScratchPublicationFixtureRow = Record<string, unknown> &
-  Pick<typeof scratchRuns.$inferSelect, "runId" | "personalMemoryProtectedAt">;
+  Pick<
+    typeof scratchRuns.$inferSelect,
+    "runId" | "projectId" | "personalMemoryProtectedAt"
+  >;
 
 export function executeScratchPublicationQuery(
   query: SQL,
@@ -15,7 +18,7 @@ export function executeScratchPublicationQuery(
 
   if (
     sql.trim().replace(/\s+/g, " ") !==
-    "SELECT personal_memory_protected_at FROM scratch_runs WHERE run_id=$1 FOR UPDATE"
+    "SELECT project_id, personal_memory_protected_at, branch_source_run_id FROM scratch_runs WHERE run_id=$1 FOR UPDATE"
   ) {
     throw new Error(`Unsupported promotion fixture query: ${sql}`);
   }
@@ -24,7 +27,13 @@ export function executeScratchPublicationQuery(
 
   return {
     rows: scratch
-      ? [{ personal_memory_protected_at: scratch.personalMemoryProtectedAt }]
+      ? [
+          {
+            project_id: scratch.projectId,
+            personal_memory_protected_at: scratch.personalMemoryProtectedAt,
+            branch_source_run_id: scratch.branchSourceRunId ?? null,
+          },
+        ]
       : [],
   };
 }

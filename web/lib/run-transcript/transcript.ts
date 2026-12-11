@@ -391,6 +391,10 @@ export function encodeHookTripPayload(
   return JSON.stringify(payload);
 }
 
+export function assistantMessageText(content: string): string {
+  return decodeJsonbSafe(stripFlowAssistantActionFencesForDisplay(content));
+}
+
 export function parseScratchMessageContent(
   role: ScratchMessageRole,
   content: string,
@@ -399,7 +403,7 @@ export function parseScratchMessageContent(
     return {
       kind: "text",
       markdown: true,
-      text: decodeJsonbSafe(stripFlowAssistantActionFencesForDisplay(content)),
+      text: assistantMessageText(content),
     };
   if (role === "user")
     return { kind: "text", markdown: false, text: decodeJsonbSafe(content) };

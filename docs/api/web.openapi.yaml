@@ -9225,6 +9225,66 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
 
+  /api/scratch-runs/{runId}/messages/{messageId}/branch:
+    post:
+      tags: [scratch-runs]
+      summary: Start a Scratch Run before a recorded user request
+      operationId: branchScratchMessage
+      description: |
+        Requires a same-origin session, current access to the source conversation,
+        and project launch and repository-read authority. The selected message
+        must have a retained pre-turn checkpoint. Send the edited or original
+        content and the IDs of the original attachments to include. Use the
+        same request ID and payload when retrying a submission.
+      parameters:
+        - { name: runId, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: messageId, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [requestId, content, attachmentIds]
+              properties:
+                requestId: { type: string, format: uuid }
+                content: { type: string, maxLength: 60000, description: A blank message requires at least one attachment. }
+                attachmentIds:
+                  type: array
+                  maxItems: 30
+                  uniqueItems: true
+                  items: { type: string, format: uuid }
+      responses:
+        "202":
+          description: The child Scratch Run created by this submission.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [runId]
+                properties:
+                  runId: { type: string, format: uuid }
+        "400": { $ref: "#/components/responses/Config" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/RunUnavailable" }
+        "409":
+          description: The checkpoint or attachment is unavailable, the key was reused for different input, or Scratch launch admission refused the request.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
+        "413":
+          description: The JSON request exceeds the streaming byte limit.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
+        "503":
+          description: The execution host or runtime storage is unavailable.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
+
   /api/scratch-runs/{runId}/commands:
     get:
       tags: [scratch-runs]
@@ -45807,6 +45867,10 @@ components:
         runId: { type: string, format: uuid }
         sequence: { type: integer, minimum: 0 }
         role: { type: string, enum: [user, assistant, tool, system] }
+        canBranch:
+          type: boolean
+          enum: [true]
+          description: Present for a user request with a retained checkpoint when the viewer can start a branch.
         content: { type: string }
         supervisorEventId: { type: string, nullable: true }
         structuredAsk:

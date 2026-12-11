@@ -18,6 +18,7 @@ import { MaisterError } from "@/lib/errors";
 import { contentDigest, sha256 } from "@/lib/evaluations/digest";
 import { lockProjectRepositoryReadGrant } from "@/lib/project-action-authority";
 import { unavailableScratchRun } from "@/lib/scratch-runs/visibility";
+import { branchAncestorsVisibleSql } from "@/lib/scratch-runs/visibility-sql";
 import { truncateUtf16 } from "@/lib/utf8";
 
 const id = z.string().min(1).max(128);
@@ -89,7 +90,9 @@ export async function lockScratchEvidence(
       s.personal_memory_protected_at IS NOT NULL AS personal_memory_protected,
       s.lesson_sources_from_launch,r.workspace_mode
     FROM scratch_runs s JOIN runs r ON r.id=s.run_id
-    WHERE s.run_id=${actor.runId} FOR UPDATE OF s
+    WHERE s.run_id=${actor.runId}
+      AND ${branchAncestorsVisibleSql(sql`s.branch_source_run_id`, sql`s.project_id`, audience === "personal" ? actor.userId : null)}
+    FOR UPDATE OF s
   `)
   ).rows;
 

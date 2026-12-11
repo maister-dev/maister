@@ -24,7 +24,7 @@ import {
 it("preserves a verified owner's passage and conceals predecessor lessons with incomplete source history", async () => {
   const database = await startMainPostgresTestDbUpTo(
     { databaseName: "personal_scratch_lineage_upgrade" },
-    "0497_knowledge_persistence_guards",
+    "0498_knowledge_persistence_guards",
   );
   const { db, pool } = database;
 
@@ -141,7 +141,7 @@ it("preserves a verified owner's passage and conceals predecessor lessons with i
       [laterTurn, JSON.stringify({ [summaryId]: 1 })],
     );
 
-    await applyMainMigration(db, "0498_retained_personal_read_sources");
+    await applyMainMigration(db, "0499_retained_personal_read_sources");
     const historical = [
       firstTurn,
       librarianSummaryReceiptId(summaryId),

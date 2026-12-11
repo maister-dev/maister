@@ -18,7 +18,10 @@ import { useTranslations } from "next-intl";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 
-import { UserMessage } from "./user-message";
+import { AgentActivityGroup } from "./agent-activity-group";
+import { CopyButton } from "./copy-button";
+import { readFullTranscriptContent } from "./read-full-content";
+import { CompactUserText, UserMessage } from "./user-message";
 import { isLongUserText, repeatedUserIds } from "./user-message-presentation";
 
 import { InjectedMemoryDisclosure } from "@/components/brain/injected-memory-disclosure";
@@ -27,9 +30,14 @@ import {
   productArtifactReference,
 } from "@/components/product-workspace/artifact-selection";
 import { isScratchTranscriptClearCommand } from "@/lib/scratch-runs/commands";
-import { parseScratchMessageContent } from "@/lib/run-transcript/transcript";
+import {
+  assistantMessageText,
+  parseScratchMessageContent,
+} from "@/lib/run-transcript/transcript";
 import { StructuredAskCard } from "@/components/hitl/structured-ask-card";
 import { RunStructuredAskCard } from "@/components/hitl/run-structured-ask-card";
+
+export type TranscriptMode = "compact" | "detailed";
 
 export type TranscriptRole = "user" | "assistant" | "tool" | "system";
 
@@ -58,6 +66,7 @@ export type TranscriptLabels = {
   result: string;
   copy: string;
   copied: string;
+  toolFailed?: string;
   limitedPreview?: (bytes: number) => string;
   fullContent?: string;
   toolCount: (name: string, count: number) => string;
@@ -140,31 +149,6 @@ function Markdown({ text }: { text: string }): ReactElement {
   );
 }
 
-function CopyButton({
-  text,
-  labels,
-}: {
-  text: string;
-  labels: TranscriptLabels;
-}): ReactElement {
-  const [copied, setCopied] = useState(false);
-
-  return (
-    <button
-      className="flex-none rounded border border-line bg-paper px-1.5 py-px font-mono text-[9px] uppercase tracking-[0.08em] text-mute opacity-0 transition hover:border-amber hover:text-amber group-hover:opacity-100"
-      type="button"
-      onClick={() => {
-        void navigator.clipboard?.writeText(text).then(() => {
-          setCopied(true);
-          setTimeout(() => setCopied(false), 1200);
-        });
-      }}
-    >
-      {copied ? labels.copied : labels.copy}
-    </button>
-  );
-}
-
 function statusDot(status: ScratchToolStatus): string {
   switch (status) {
     case "completed":
@@ -224,6 +208,31 @@ type ToolExpansion = {
   toggleGroup: (ids: string[], open: boolean) => void;
 };
 
+function useGroupExpansion(
+  messages: readonly TranscriptMessage[],
+): Pick<ToolExpansion, "groups" | "toggleGroup"> {
+  const [groups, setGroups] = useState<Record<string, boolean>>({});
+
+  function toggleGroup(ids: readonly string[], open: boolean): void {
+    const selected = new Set(ids);
+
+    setGroups((current) =>
+      Object.fromEntries(
+        messages
+          .filter(
+            (message) => selected.has(message.id) || message.id in current,
+          )
+          .map((message) => [
+            message.id,
+            selected.has(message.id) ? open : current[message.id],
+          ]),
+      ),
+    );
+  }
+
+  return { groups, toggleGroup };
+}
+
 function ToolRow({
   tool,
   labels,
@@ -243,6 +252,7 @@ function ToolRow({
       data-transcript-message-id={tool.message.id}
     >
       <button
+        aria-expanded={hasDetail ? open : undefined}
         className={clsx(
           "flex w-full min-w-0 items-center gap-2 px-2.5 py-1.5 text-left font-mono text-[11.5px]",
           hasDetail ? "cursor-pointer" : "cursor-default",
@@ -260,13 +270,18 @@ function ToolRow({
         <span className="max-w-[45%] flex-none truncate font-semibold text-ink">
           {tool.name}
         </span>
+        {tool.status === "failed" && labels.toolFailed ? (
+          <span className="shrink-0 text-danger">{labels.toolFailed}</span>
+        ) : null}
         {tool.arg ? (
           <span className="min-w-0 flex-1 truncate text-mute">{tool.arg}</span>
         ) : (
           <span className="flex-1" />
         )}
         {hasDetail ? (
-          <span className="flex-none text-mute">{open ? "▾" : "▸"}</span>
+          <span aria-hidden="true" className="flex-none text-mute">
+            {open ? "▾" : "▸"}
+          </span>
         ) : null}
       </button>
       <PreviewNotice labels={labels} message={tool.message} />
@@ -329,12 +344,8 @@ function ToolGroup({
   const shell =
     "min-w-0 max-w-full overflow-hidden rounded-lg border border-line bg-[color-mix(in_oklab,var(--ivory)_45%,var(--paper))] p-2";
 
-  // Single call: render the row directly (no group-level collapse needed).
-  if (
-    compact
-      ? tools.some((tool) => tool.status === "failed")
-      : tools.length === 1
-  ) {
+  // Compact activity already supplies the group disclosure.
+  if (compact || tools.length === 1) {
     return (
       <div className={shell}>
         <ul className="flex min-w-0 list-none flex-col gap-1 p-0">
@@ -375,7 +386,10 @@ function ToolGroup({
           )
         }
       >
-        <span className="flex-none font-mono text-[10px] text-mute">
+        <span
+          aria-hidden="true"
+          className="flex-none font-mono text-[10px] text-mute"
+        >
           {open ? "▾" : "▸"}
         </span>
         <span className="flex min-w-0 flex-1 flex-wrap gap-1.5">
@@ -428,11 +442,12 @@ function ThoughtBlock({
   return (
     <div className="min-w-0 max-w-full overflow-hidden rounded-lg border border-dashed border-line bg-ivory/40 px-3 py-2">
       <button
+        aria-expanded={open}
         className="flex w-full min-w-0 items-center gap-2 font-mono text-[10px] uppercase tracking-[0.1em] text-mute"
         type="button"
         onClick={() => setOpen((value) => !value)}
       >
-        <span>{open ? "▾" : "▸"}</span>
+        <span aria-hidden="true">{open ? "▾" : "▸"}</span>
         <span>{labels.thinking}</span>
       </button>
       {open ? (
@@ -456,11 +471,12 @@ function LegacyRow({
   return (
     <div className="min-w-0 max-w-full overflow-hidden rounded-md border border-line-soft bg-ivory/30 px-2.5 py-1.5">
       <button
+        aria-expanded={open}
         className="flex w-full min-w-0 items-center gap-2 font-mono text-[9.5px] uppercase tracking-[0.1em] text-mute"
         type="button"
         onClick={() => setOpen((value) => !value)}
       >
-        <span>{open ? "▾" : "▸"}</span>
+        <span aria-hidden="true">{open ? "▾" : "▸"}</span>
         <span>{labels.rawEvent}</span>
       </button>
       {open ? (
@@ -473,8 +489,56 @@ function LegacyRow({
 }
 
 type TranscriptBlock =
-  | { kind: "message"; message: TranscriptMessage }
+  | {
+      kind: "message";
+      message: TranscriptMessage;
+      parsed: ParsedScratchMessage;
+    }
   | { kind: "tools"; key: string; tools: TranscriptTool[] };
+
+type ActivityBlock = {
+  kind: "activity";
+  blocks: TranscriptBlock[];
+  ids: string[];
+};
+
+function groupAgentActivity(
+  blocks: readonly TranscriptBlock[],
+): (TranscriptBlock | ActivityBlock)[] {
+  const grouped: (TranscriptBlock | ActivityBlock)[] = [];
+
+  for (const block of blocks) {
+    const activity =
+      block.kind === "tools"
+        ? block.tools.every((tool) => tool.status !== "failed")
+        : !block.message.structuredAsk &&
+          (block.parsed.kind === "thought" ||
+            block.parsed.kind === "legacy" ||
+            (block.parsed.kind === "compaction" &&
+              !block.parsed.error &&
+              (block.parsed.status === "in_progress" ||
+                block.parsed.status === "completed")));
+
+    if (!activity) {
+      grouped.push(block);
+      continue;
+    }
+    const ids =
+      block.kind === "tools"
+        ? block.tools.map((tool) => tool.message.id)
+        : [block.message.id];
+    const previous = grouped.at(-1);
+
+    if (previous?.kind === "activity") {
+      previous.blocks.push(block);
+      previous.ids.push(...ids);
+    } else {
+      grouped.push({ kind: "activity", blocks: [block], ids });
+    }
+  }
+
+  return grouped;
+}
 
 function DefaultFlowActionResultCard({
   payload,
@@ -586,11 +650,12 @@ export function TranscriptView({
   messages,
   labels,
   running = false,
-  compactTools = false,
+  mode,
   entirePageCleared = false,
   userLabel,
   assistantLabel,
   renderAttachments,
+  renderUserMessageAction,
   renderCustomMessage,
   renderFlowActionResult,
   renderMessageFooter,
@@ -600,11 +665,12 @@ export function TranscriptView({
   messages: TranscriptMessage[];
   labels: TranscriptLabels;
   running?: boolean;
-  compactTools?: boolean;
+  mode?: TranscriptMode;
   entirePageCleared?: boolean;
   userLabel?: string | null;
   assistantLabel?: string | null;
   renderAttachments?: (messageId: string) => ReactElement | null;
+  renderUserMessageAction?: (messageId: string) => ReactElement | null;
   renderCustomMessage?: (messageId: string) => ReactElement | null;
   renderFlowActionResult?: (
     payload: ScratchFlowActionResultPayload,
@@ -618,11 +684,13 @@ export function TranscriptView({
     refresh: () => void;
   };
 }): ReactElement {
+  const compact = mode === "compact";
   const [openRows, setOpenRows] = useState<Record<string, boolean>>({});
-  const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({});
+  const activities = useGroupExpansion(messages);
+  const toolGroups = useGroupExpansion(messages);
   const expansion: ToolExpansion = {
+    ...toolGroups,
     rows: openRows,
-    groups: openGroups,
     toggleRow: (id) => {
       setOpenRows((current) =>
         Object.fromEntries(
@@ -630,22 +698,6 @@ export function TranscriptView({
             message.id,
             message.id === id ? !current[id] : (current[message.id] ?? false),
           ]),
-        ),
-      );
-    },
-    toggleGroup: (ids, open) => {
-      const selected = new Set(ids);
-
-      setOpenGroups((current) =>
-        Object.fromEntries(
-          messages
-            .filter(
-              (message) => selected.has(message.id) || message.id in current,
-            )
-            .map((message) => [
-              message.id,
-              selected.has(message.id) ? open : current[message.id],
-            ]),
         ),
       );
     },
@@ -657,12 +709,17 @@ export function TranscriptView({
       const parsed = parseScratchMessageContent(message.role, message.content);
 
       // Token usage is surfaced as a header meter, not an inline bubble.
-      if (parsed.kind === "usage") continue;
+      if (parsed.kind === "usage" && !message.structuredAsk) continue;
 
-      if (parsed.kind === "tool") {
+      if (parsed.kind === "tool" && !message.structuredAsk) {
         const last = result[result.length - 1];
 
-        if (last && last.kind === "tools") {
+        if (
+          last?.kind === "tools" &&
+          (!compact ||
+            (parsed.tool.status === "failed") ===
+              (last.tools[0].status === "failed"))
+        ) {
           last.tools.push({ ...parsed.tool, message });
         } else {
           result.push({
@@ -675,11 +732,11 @@ export function TranscriptView({
         continue;
       }
 
-      result.push({ kind: "message", message });
+      result.push({ kind: "message", message, parsed });
     }
 
     return result;
-  }, [messages]);
+  }, [messages, compact]);
   const repeated = useMemo(() => repeatedUserIds(messages), [messages]);
   const { historyBlocks, currentBlocks } = useMemo(
     () =>
@@ -797,7 +854,7 @@ export function TranscriptView({
 
     const hasText = parsed.kind === "text" && parsed.text.trim().length > 0;
 
-    if (!hasText && !attachments) return null;
+    if (!hasText && !attachments && !message.preview) return null;
 
     const bodyText = hasText ? parsed.text : "";
     const useMarkdown = hasText && parsed.markdown;
@@ -811,7 +868,9 @@ export function TranscriptView({
             message.content,
             message.preview?.fullContentHref,
           ])}
+          action={renderUserMessageAction?.(message.id)}
           attachments={attachments}
+          compact={compact}
           labels={labels}
           message={message}
           repeated={repeated.has(message.id)}
@@ -819,6 +878,17 @@ export function TranscriptView({
         />
       );
     }
+    const fullContentHref = message.preview?.fullContentHref;
+    const copyText = fullContentHref
+      ? async (signal: AbortSignal) => {
+          const original = await readFullTranscriptContent(
+            fullContentHref,
+            signal,
+          );
+
+          return assistantMessageText(original);
+        }
+      : bodyText;
     const deliveryBadge =
       isUser &&
       (message.delivery === "queued" || message.delivery === "steered") &&
@@ -837,13 +907,13 @@ export function TranscriptView({
             : "border-line bg-paper text-ink",
         )}
       >
-        <div className="mb-1 flex min-w-0 items-center justify-between gap-3 font-mono text-[10px] uppercase tracking-[0.08em] text-mute">
+        <div className="mb-1 flex min-w-0 flex-wrap items-center justify-between gap-3 font-mono text-[10px] uppercase tracking-[0.08em] text-mute">
           <span className="min-w-0 truncate">
             {isUser
               ? (userLabel ?? message.role)
               : (assistantLabel ?? message.role)}
           </span>
-          <div className="flex flex-none items-center gap-2">
+          <div className="flex max-w-full flex-wrap items-center gap-2">
             {deliveryBadge ? (
               <span
                 className="rounded-full border border-amber-line bg-paper px-2 py-0.5 normal-case tracking-normal text-amber"
@@ -853,9 +923,14 @@ export function TranscriptView({
                 {deliveryBadge}
               </span>
             ) : null}
-            {!isUser && bodyText ? (
-              <CopyButton labels={labels} text={bodyText} />
+            {bodyText || fullContentHref ? (
+              <CopyButton
+                key={fullContentHref}
+                labels={labels}
+                text={copyText}
+              />
             ) : null}
+            {isUser ? renderUserMessageAction?.(message.id) : null}
             {message.createdAt ? (
               <span suppressHydrationWarning>
                 {new Date(message.createdAt).toLocaleString()}
@@ -868,7 +943,11 @@ export function TranscriptView({
             <Markdown text={bodyText} />
           ) : (
             <p className="whitespace-pre-wrap break-words text-[13px] leading-[1.55]">
-              {bodyText}
+              {compact && isUser && bodyText.includes("## Packaged skills") ? (
+                <CompactUserText text={bodyText} />
+              ) : (
+                bodyText
+              )}
             </p>
           )
         ) : null}
@@ -882,15 +961,15 @@ export function TranscriptView({
       return (
         <ToolGroup
           key={block.key}
-          autoOpen={!compactTools && running && block.key === lastToolGroupKey}
-          compact={compactTools}
+          autoOpen={mode === "detailed" || (running && block.key === lastToolGroupKey)}
+          compact={compact}
           expansion={expansion}
           labels={labels}
           tools={block.tools}
         />
       );
     const { message } = block;
-    const parsed = parseScratchMessageContent(message.role, message.content);
+    const parsed = block.parsed;
     const customMessage = message.structuredAsk
       ? undefined
       : renderCustomMessage?.(message.id);
@@ -935,8 +1014,31 @@ export function TranscriptView({
     );
   }
 
+  function renderRows(rows: TranscriptBlock[]): (ReactElement | null)[] {
+    return (compact ? groupAgentActivity(rows) : rows).map((block) => {
+      if (block.kind === "activity") {
+        const open = block.ids.some((id) => activities.groups[id]);
+
+        return (
+          <AgentActivityGroup
+            key={block.ids[0]}
+            ids={block.ids}
+            open={open}
+            renderActivity={() => block.blocks.map(renderAnchoredBlock)}
+            onToggle={() => activities.toggleGroup(block.ids, !open)}
+          />
+        );
+      }
+
+      return renderAnchoredBlock(block);
+    });
+  }
+
   return (
-    <div className="flex min-h-0 min-w-0 max-w-full flex-1 flex-col gap-3 overflow-y-auto overflow-x-hidden px-4 py-4 [&>*]:shrink-0">
+    <div
+      className="flex min-h-0 min-w-0 max-w-full flex-1 flex-col gap-3 overflow-y-auto overflow-x-hidden px-4 py-4 [&>*]:shrink-0"
+      data-transcript-list=""
+    >
       {historyBlocks.length > 0 ? (
         <div
           className="rounded-lg border border-dashed border-line bg-ivory/40 px-3 py-2"
@@ -953,12 +1055,12 @@ export function TranscriptView({
           </button>
           {historyOpen ? (
             <div className="mt-3 flex min-w-0 flex-col gap-3">
-              {historyBlocks.map(renderAnchoredBlock)}
+              {renderRows(historyBlocks)}
             </div>
           ) : null}
         </div>
       ) : null}
-      {currentBlocks.map(renderAnchoredBlock)}
+      {renderRows(currentBlocks)}
     </div>
   );
 }

@@ -27,7 +27,7 @@ import {
   startMainPostgresTestDbUpTo,
 } from "@/test-support/pg-container";
 
-const mainBaseline = "0488_scheduler_jobs_cron_timezone";
+const mainBaseline = "0489_scratch_turn_checkpoints";
 const brainMigration = {
   migrationsFolder: "./lib/db/brain-migrations",
   migrationsTable: "__drizzle_brain_migrations",
@@ -36,7 +36,7 @@ const brainMigration = {
 it("retains predecessor read identities and conceals derived text after source deletion", async () => {
   const database = await startMainPostgresTestDbUpTo(
     { databaseName: "personal_read_identity_upgrade" },
-    "0497_knowledge_persistence_guards",
+    "0498_knowledge_persistence_guards",
   );
 
   try {
@@ -59,7 +59,7 @@ it("retains predecessor read identities and conceals derived text after source d
        VALUES($1,'librarian',$2,$2,$3,1,0),($1,'scratch',$4,$5,$3,1,0)`,
       [userId, turnId, itemId, randomUUID(), randomUUID()],
     );
-    await applyMainMigration(db, "0498_retained_personal_read_sources");
+    await applyMainMigration(db, "0499_retained_personal_read_sources");
     expect(
       (await readLibrarianMemorySources(db, userId, [turnId])).get(turnId),
     ).toEqual([{ kind: "project_visibility", projectId }]);
@@ -140,7 +140,7 @@ it("IT-KW-01 preserves real predecessor revisions and only captures known head m
     );
     const predecessorMain = readMigrationFiles({
       migrationsFolder: "./lib/db/migrations",
-    }).filter((file) => file.folderMillis <= 1796658021023);
+    }).filter((file) => file.folderMillis <= 1796910432965);
 
     await database.pool.query(
       "INSERT INTO drizzle.__drizzle_migrations(hash,created_at) SELECT * FROM unnest($1::text[],$2::bigint[])",
@@ -380,7 +380,7 @@ it("IT-KW-01 preserves real predecessor revisions and only captures known head m
 it("withholds historical Scratch output only when a successful exact open proves a missing read", async () => {
   const database = await startMainPostgresTestDbUpTo(
     { databaseName: "scratch_lost_exact_read" },
-    "0497_knowledge_persistence_guards",
+    "0498_knowledge_persistence_guards",
   );
 
   try {
@@ -455,9 +455,9 @@ it("withholds historical Scratch output only when a successful exact open proves
         restrictions,
       }),
     ]);
-    // Under 0497, removal of the source cascades its only exact receipt.
+    // Under 0498, removal of the source cascades its only exact receipt.
     await pool.query("DELETE FROM librarian_memory_items WHERE id=$1", [lost]);
-    await applyMainMigration(db, "0498_retained_personal_read_sources");
+    await applyMainMigration(db, "0499_retained_personal_read_sources");
     const capture = async (run: string) =>
       (await pool.query("SELECT knowledge_access FROM runs WHERE id=$1", [run]))
         .rows[0]?.knowledge_access;

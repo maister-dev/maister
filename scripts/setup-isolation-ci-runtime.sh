@@ -52,13 +52,25 @@ printf '%s  %s\n' \
   0d6f99c19f6e4bc3c92730c4c29d929e6927f0cb0a0ba1a84383367135a8ff31 \
   "$runtime_dir/lima.tar.gz" | shasum -a 256 --check
 tar -xzf "$runtime_dir/lima.tar.gz" -C "$runtime_dir"
-# Colima and Lima are checksum-pinned above; these two are NOT, deliberately.
-# The Docker CLI and coreutils have no upstream formula whose version Homebrew
-# can pin, and the isolation lane depends only on their stable surfaces (the
-# `docker` client protocol and `gtimeout`). The resolved versions are echoed
-# below so a hosted failure can be attributed to a version bump; pin them by
-# direct download if that ever happens.
-brew install docker coreutils
+# Intel runners can trigger lengthy source builds when Homebrew drops a bottle.
+# Extract only the two job-local tools from verified binaries.
+curl --fail --location --retry 3 \
+  https://download.docker.com/mac/static/stable/x86_64/docker-cli_29.10.1.tgz \
+  --output "$runtime_dir/docker-cli.tgz"
+printf '%s  %s\n' \
+  8d8858a06dd5acf89aec39b8dd6754cc657648a8f50263adfef0971df63ab925 \
+  "$runtime_dir/docker-cli.tgz" | shasum -a 256 --check
+tar -xzOf "$runtime_dir/docker-cli.tgz" bin/docker > "$runtime_dir/bin/docker"
+
+# Homebrew/core coreutils 9.11's Sonoma Intel gtimeout links only libSystem.
+# GHCR accepts Homebrew's public anonymous pull header for this bottle.
+coreutils_sha256=8b7880f72dbbcebbeb2205dcd89c1b080c37348f4b88c0bae97ba27d7cd8ff9f
+curl --fail --location --retry 3 --header 'Authorization: Bearer QQ==' \
+  "https://ghcr.io/v2/homebrew/core/coreutils/blobs/sha256:$coreutils_sha256" \
+  --output "$runtime_dir/coreutils.tar.gz"
+printf '%s  %s\n' "$coreutils_sha256" "$runtime_dir/coreutils.tar.gz" | shasum -a 256 --check
+tar -xzOf "$runtime_dir/coreutils.tar.gz" coreutils/9.11/bin/gtimeout > "$runtime_dir/bin/gtimeout"
+chmod +x "$runtime_dir/bin/docker" "$runtime_dir/bin/gtimeout"
 colima version
 limactl --version
 docker --version

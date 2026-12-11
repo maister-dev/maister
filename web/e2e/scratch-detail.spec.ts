@@ -47,7 +47,23 @@ test("scratch detail lands on the conversation with an enabled composer", async 
   const conversation = page.locator('[data-testid="scratch-conversation"]');
 
   await expect(conversation).toBeVisible();
-  await expect(conversation).toContainText("Please tweak the README.");
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  for (const text of [
+    "Please tweak the README.",
+    "Done — updated README.md. Anything else?",
+  ]) {
+    const copy = conversation
+      .getByRole("article")
+      .filter({ hasText: text })
+      .getByRole("button", { name: /^copy$/i });
+
+    await expect(copy).toBeVisible();
+    await copy.focus();
+    await page.keyboard.press("Enter");
+    await expect
+      .poll(() => page.evaluate(() => navigator.clipboard.readText()))
+      .toBe(text);
+  }
   const context = conversation.getByTestId("context-usage");
 
   await expect(context).toContainText("Not reported");
@@ -152,6 +168,127 @@ test("scratch history opens on the latest 100 messages and pages back to the beg
       pool.query("DELETE FROM runs WHERE id = $1", [runId]),
     );
   }
+});
+
+test("continue from a user request sends an edited turn from the recorded files and conversation", async ({
+  page,
+  request,
+}) => {
+  test.setTimeout(120_000);
+  const { projectSlug } = loadScratchDetailFixture();
+  const projectId = await singleValue<string>(
+    "SELECT id AS value FROM projects WHERE slug = $1",
+    [projectSlug],
+  );
+  const launchKey = randomUUID();
+  const first = "Keep the first design decision.";
+  const selected = "Use the original layout.";
+  const later = "Decision made only in the original Run.";
+  const edited = "Try the alternative layout.";
+  const launch = await request.post("/api/scratch-runs", {
+    data: { projectId, launchKey, baseBranch: "main", prompt: first },
+  });
+  expect(await launch.text()).toContain('"type":"scratch.launch_result"');
+  const source = await singleValue<string>(
+    "SELECT run_id AS value FROM scratch_runs WHERE launch_key=$1",
+    [launchKey],
+  );
+  if (!source) throw new Error("Scratch launch did not record its Run");
+  const workspaceFor = async (runId: string): Promise<string> => {
+    const directory = await singleValue<string>(
+      "SELECT worktree_path AS value FROM workspaces WHERE run_id=$1",
+      [runId],
+    );
+    if (!directory) throw new Error(`Missing Scratch workspace for ${runId}`);
+    return directory;
+  };
+  const sourcePath = await workspaceFor(source);
+  const marker = "branch-design.txt";
+  writeFileSync(path.join(sourcePath, marker), "before the request");
+  const send = await request.post(`/api/scratch-runs/${source}/messages`, {
+    data: {
+      content: selected,
+      attachments: [
+        { kind: "text_note", value: "Use the attached design brief." },
+      ],
+    },
+  });
+  expect(send.status(), await send.text()).toBe(202);
+  writeFileSync(path.join(sourcePath, marker), "later in the source");
+  const continuation = await request.post(
+    `/api/scratch-runs/${source}/messages`,
+    {
+      data: { content: later },
+    },
+  );
+  expect(continuation.status(), await continuation.text()).toBe(202);
+
+  await page.goto(`/scratch-runs/${source}`);
+  const canvas = page
+    .getByTestId("scratch-conversation")
+    .filter({ visible: true });
+  const row = canvas.getByRole("article").filter({ hasText: selected });
+  const branch = row.getByRole("button", { name: "Continue from here" });
+  await canvas.getByRole("button", { name: "Compact", exact: true }).click();
+  await branch.click();
+  const dialog = page.getByRole("dialog", { name: "Continue from here" });
+  const input = dialog.getByRole("textbox");
+  await expect(input).toHaveValue(selected);
+  await expect(dialog.getByRole("checkbox")).toBeChecked();
+  await dialog
+    .getByRole("button", { name: "Cancel", exact: true })
+    .last()
+    .click();
+  await expect(dialog).toHaveCount(0);
+  await canvas.getByRole("button", { name: "Detailed", exact: true }).click();
+  await branch.click();
+  await input.fill(edited);
+  const accepted = page.waitForResponse(
+    (response) =>
+      response.url().endsWith("/branch") &&
+      response.request().method() === "POST",
+  );
+  await dialog.getByRole("button", { name: "Send", exact: true }).click();
+  const response = await accepted;
+  expect(response.status(), await response.text()).toBe(202);
+  const child = ((await response.json()) as { runId: string }).runId;
+  expect(child).not.toBe(source);
+  await page.waitForURL((url) => url.pathname === `/scratch-runs/${child}`);
+  await expect(canvas.getByText(first, { exact: true })).toBeVisible();
+  await expect(canvas.getByText(edited, { exact: true })).toBeVisible();
+  await expect(canvas.getByText(later, { exact: true })).toHaveCount(0);
+  await expect(canvas.getByText(selected, { exact: true })).toHaveCount(0);
+  const childPath = await workspaceFor(child);
+  expect(childPath).not.toBe(sourcePath);
+  expect(readFileSync(path.join(childPath, marker), "utf8")).toBe(
+    "before the request",
+  );
+  expect(readFileSync(path.join(sourcePath, marker), "utf8")).toBe(
+    "later in the source",
+  );
+  const session = await singleValue<string>(
+    "SELECT host_session_id AS value FROM run_sessions WHERE run_id=$1",
+    [child],
+  );
+  if (!session) throw new Error("Child Run has no delivered session");
+  const readDelivered = (): unknown[] => {
+    const receipt = JSON.parse(
+      readFileSync(path.join(STUB_SESSIONS_DIR, `${session}.json`), "utf8"),
+    ) as { prompts: unknown[] };
+    return receipt.prompts;
+  };
+  await expect.poll(() => readDelivered().length).toBe(1);
+  const delivered = JSON.stringify(readDelivered()[0]);
+  for (const value of [first, edited, "Use the attached design brief."])
+    expect(delivered).toContain(value);
+  for (const value of [selected, later]) expect(delivered).not.toContain(value);
+
+  const replay = await request.post(response.url(), {
+    data: response.request().postDataJSON(),
+    headers: { Origin: new URL(response.url()).origin },
+  });
+  expect(replay.status(), await replay.text()).toBe(202);
+  expect(await replay.json()).toMatchObject({ runId: child });
 });
 
 test("scratch detail composer suggests project skills before live commands arrive", async ({

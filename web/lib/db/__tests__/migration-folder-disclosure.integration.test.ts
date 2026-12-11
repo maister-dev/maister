@@ -20,7 +20,7 @@ import {
 it("conceals identified legacy folder consumers and preserves an independently captured empty listing", async () => {
   const database = await startMainPostgresTestDbUpTo(
     { databaseName: "folder_source_upgrade" },
-    "0497_knowledge_persistence_guards",
+    "0498_knowledge_persistence_guards",
   );
   const { db, pool } = database;
 
@@ -128,7 +128,7 @@ it("conceals identified legacy folder consumers and preserves an independently c
        VALUES($1,$2,$3,$4,'Space Librarian','knowledge:read','GET /api/v1/ext/knowledge/folders','GET','ok',200)`,
       [randomUUID(), token.tokenId, userId, spaceTurn],
     );
-    await applyMainMigration(db, "0498_retained_personal_read_sources");
+    await applyMainMigration(db, "0499_retained_personal_read_sources");
     const messages = await listSpaceDiscussionMessages(
       db,
       {
