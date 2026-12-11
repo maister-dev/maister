@@ -45,8 +45,11 @@ function atCaret(field: HTMLTextAreaElement): Completion | null {
   const { bodyOffset } = splitFrontmatter(value);
 
   if (match.index < bodyOffset) return null;
-  const end =
-    selectionStart + (value.slice(selectionStart).startsWith("]]") ? 2 : 0);
+  const tail = value.slice(selectionStart);
+  const closing = /^[^\[\]\r\n]*\]\]/.exec(tail);
+
+  if (closing && closing[0] !== "]]") return null;
+  const end = selectionStart + (closing?.[0].length ?? 0);
 
   // Use the same Markdown rules as publication, including ignored code and escapes.
   const probe =

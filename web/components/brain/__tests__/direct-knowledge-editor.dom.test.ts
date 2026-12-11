@@ -412,9 +412,24 @@ it("completes a wikilink with the authorized page path without replacing surroun
       "/api/knowledge?ownerKind=project&ownerId=proj-1&q=Task&limit=8",
       expect.objectContaining({ signal: expect.any(AbortSignal) }),
     );
-    const suggestion = [...host.querySelectorAll("button")].find((button) =>
-      button.textContent?.includes("Task status"),
-    );
+    const findSuggestion = () =>
+      [...host.querySelectorAll("button")].find((button) =>
+        button.textContent?.includes("Task status"),
+      );
+    const placeCaret = () =>
+      act(() => {
+        textarea.setSelectionRange(10, 10);
+        textarea.dispatchEvent(new Event("keyup", { bubbles: true }));
+      });
+
+    expect(findSuggestion()).toBeDefined();
+    change(textarea, "See [[Task|the team rule]] for details.");
+    placeCaret();
+    expect(findSuggestion()).toBeUndefined();
+
+    change(textarea, "See [[Task]] for details.");
+    placeCaret();
+    const suggestion = findSuggestion();
 
     expect(suggestion).toBeDefined();
     await act(async () => suggestion!.click());
