@@ -1,3 +1,4 @@
+import { readProjectRunnerCheckResult, runnerCheckWorkloadControl } from "../project-runner-check";
 import "server-only";
 
 import type { ExecutionHostControlCommand } from "../../../../runtime/execution-host-control";
@@ -208,7 +209,9 @@ export async function receiveHttpsFrames(
                       }
                     : row.request.operation === "applyProjectBinding"
                       ? await bindingControl(tx, lease.hostId, row.request)
-                      : readCommand({ ...frameContext, payload: row.request }).payload;
+                      : row.request.operation === "checkProjectRunner"
+                        ? await runnerCheckWorkloadControl(tx, lease, row.request)
+                        : readCommand({ ...frameContext, payload: row.request }).payload;
 
               if (!lease.effectiveOperations.includes(control.operation))
                 throw new EnrollmentProblem(
@@ -227,6 +230,7 @@ export async function receiveHttpsFrames(
                 !ledger.success &&
                 !transfer &&
                 control.operation !== "applyProjectBinding" &&
+                control.operation !== "checkProjectRunner" &&
                 control.operation !== "streamRuntimeEvents"
               ) {
                 await assertExecutionHostReadOwner(
@@ -395,6 +399,9 @@ export async function acceptHttpsFrames(
       const eventAck = executionHostEventAckRelaySchema.safeParse(
         relay.request,
       );
+      const result = relay.request.operation === "checkProjectRunner"
+        ? readProjectRunnerCheckResult(relay.request, reply.payload.result)
+        : reply.payload.result;
       if (relay.request.operation === "openRuntimeObjectContent") {
         if (
           relay.transferClaimed ||
@@ -421,6 +428,7 @@ export async function acceptHttpsFrames(
         );
       } else if (
         relay.request.operation !== "applyProjectBinding" &&
+        relay.request.operation !== "checkProjectRunner" &&
         !executionHostLedgerRelaySchema.safeParse(relay.request).success
       ) {
         const read = readCommand({
@@ -452,7 +460,7 @@ export async function acceptHttpsFrames(
         .update(executionHostReadRelays)
         .set({
           state: "done",
-          result: reply.payload.result,
+          result,
           ...(relay.request.operation === "uploadRuntimeObject"
             ? { transferBytes: null, transferClaimed: false }
             : {}),

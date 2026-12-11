@@ -1,14 +1,17 @@
 import { execFile } from "node:child_process";
-import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 
-import { afterEach, describe, expect, it } from "vitest";
+import Fastify from "fastify";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { runnerSmokeProfileDigest } from "../../../runtime/runner-smoke-profile";
-import { readAdapterSmokeCache } from "../adapter-smoke-cache";
+import { openHostState } from "../host-state";
+import { registerProjectRunnerCheck } from "../runner-smoke-engine";
+import { adapterSmokeCachePath, readAdapterSmokeCache } from "../adapter-smoke-cache";
 import {
   defaultSmokeAdapters,
   parseArgs,
@@ -145,6 +148,41 @@ describe("smoke ACP adapter CLI helpers", () => {
       ...baseline,
       attestedRunnerProfiles: [{ profileDigest: runnerSmokeProfileDigest(otherRunner), checkedAt: expect.any(String) }],
     });
+  });
+
+  it("checks the approved named Claude runner over the private workload handler", async () => {
+    const binaryPath = await fixtureBinary(fixturePath, ["--named-runner-access"]);
+    const runtimeRoot = dirname(binaryPath);
+    cleanupDirs.push(runtimeRoot);
+    vi.stubEnv("MAISTER_ADAPTER_BINARY_CLAUDE", binaryPath);
+    const host = openHostState({ inMemory: true });
+    const workload = Fastify();
+    try {
+      registerProjectRunnerCheck(workload, host, runtimeRoot);
+      const runner = {
+        version: 1, runnerId: "named-claude", adapter: "claude", capabilityAgent: "claude",
+        model: "observed-model", provider: { kind: "anthropic" }, permissionPolicy: "default",
+        env: { FIXTURE_SECRET: "private-test-value" },
+      };
+      const profileDigest = runnerSmokeProfileDigest(runner);
+      const payload = { repositoryId: "repo", grantRevision: "1", profileDigest, runner };
+      const check = () => workload.inject({ method: "POST", url: "/_workload/runner-checks", payload });
+      expect((await check()).statusCode).toBe(409);
+      host.applyProjectBinding({
+        kind: "install", projectId: "project", repositoryId: "repo", revision: "1",
+        sourceRevision: "1", digest: "a".repeat(64), locator: "git@example.test:repo.git", ref: "refs/heads/main",
+      });
+      const response = await check();
+      expect(response.json()).toEqual({ runnerId: runner.runnerId, readiness: "ready",
+        runnerSmokeProfileDigest: profileDigest, checkedAt: expect.any(String) });
+      const cache = adapterSmokeCachePath(runtimeRoot);
+      expect(await readFile(cache, "utf8")).not.toContain(runner.env.FIXTURE_SECRET);
+      expect((await stat(cache)).mode & 0o777).toBe(0o600);
+    } finally {
+      await workload.close();
+      host.close();
+      vi.unstubAllEnvs();
+    }
   });
 
   it("produces ok read-only-session evidence after read, write, and unknown permission probes", async () => {

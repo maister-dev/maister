@@ -1,5 +1,7 @@
 "use client";
 
+import type { ProjectDefaultRunnerReadiness } from "../../../runtime/execution-host-project-binding";
+
 import type { FlowRunnerDraft, TaskLaunchPlacementPolicy } from "@/lib/tasks/launch-schema";
 import type { TaskLaunchHostOptions } from "@/lib/execution-host/project-preference";
 import type { ReactElement, ReactNode, Ref } from "react";
@@ -166,6 +168,7 @@ type LaunchOptions = {
   executionHostOptions?: TaskLaunchHostOptions;
   placementV2?: TaskLaunchPlacementPolicy;
   activeVersionedLaunch?: TaskLaunchLifecycle;
+  assignedHost?: { id: string; displayName: string };
   enrolledChoices?: Array<{ id: string; displayName: string }>;
   enrolledChoicesCursor?: string;
   primarySessionName?: string;
@@ -179,6 +182,7 @@ type LaunchOptions = {
   relaunch?: LaunchVerdict;
   flows: LaunchFlowOption[];
   runners: LaunchRunnerOption[];
+  selectedHostRunner?: { id: string; displayName: string; runnerId: string; readiness: ProjectDefaultRunnerReadiness } | null;
   sessions?: LaunchSessionOption[];
   runnerSlots?: FlowRunnerSlotPreview[];
   consensusRunnerSlots?: ConsensusRunnerSlotPreview[];
@@ -1649,7 +1653,7 @@ function LaunchPopoverContent({
   const runnerOptions: Array<SelectOption<string>> =
     options?.runners.map((runner) => ({
       id: runner.id,
-      disabled: !runner.enabled || runner.readinessStatus !== "Ready",
+      disabled: !runner.enabled || (!options.placementV2 && runner.readinessStatus !== "Ready"),
       label: runnerLabel(runner),
     })) ?? [];
   const runnerResolutionWarnings = options
@@ -1933,7 +1937,9 @@ function LaunchPopoverContent({
               intent.versionedReceipt.kind !== "replaced" && intent.versionedReceipt.kind !== "cancelled" ? (
                 <p>{t(taskLaunchReasonKey(intent.versionedReceipt.reason))}</p>
               ) : null}
-            {(intent.versionedReceipt.kind === "accepted" || intent.versionedReceipt.kind === "bound") && intent.versionedReceipt.queueReason ? (
+            {"readinessDetail" in intent.versionedReceipt && intent.versionedReceipt.readinessDetail ? (
+              <p>{t(`stageDWait.${intent.versionedReceipt.readinessDetail}`)}</p>
+            ) : (intent.versionedReceipt.kind === "accepted" || intent.versionedReceipt.kind === "bound") && intent.versionedReceipt.queueReason ? (
               <p>{t(`stageDWait.${intent.versionedReceipt.queueReason}`)}</p>
             ) : null}
             {intent.versionedLifecycle?.settlement && !intent.versionedLifecycle.settlement.runId ? (
@@ -1943,7 +1949,9 @@ function LaunchPopoverContent({
               <>
                 <p>{t("stageDAssignedHost", { host: enrolledChoices.find(({ id }) =>
                   id === (intent.versionedReceipt?.kind === "bound" && intent.versionedReceipt.actualExecutionHostId))?.displayName
-                  ?? intent.versionedReceipt.actualExecutionHostId })}</p>
+                  ?? (options?.assignedHost?.id === intent.versionedReceipt.actualExecutionHostId ? options.assignedHost.displayName : null)
+                  ?? (options?.selectedHostRunner?.id === intent.versionedReceipt.actualExecutionHostId
+                    ? options.selectedHostRunner.displayName : intent.versionedReceipt.actualExecutionHostId) })}</p>
                 {intent.versionedReceipt.runId ? <Link href={`/runs/${intent.versionedReceipt.runId}`}>{t("stageDOpenRun")}</Link> : null}
               </>
             ) : null}
@@ -2105,6 +2113,9 @@ function LaunchPopoverContent({
             ) : null}
 
             <div className="grid gap-3 md:grid-cols-2">
+              {options?.selectedHostRunner && !scheduleMode ? <p className="text-sm text-mute" role="status">
+                {t(`stageDWait.${options.selectedHostRunner.readiness}`)}
+              </p> : null}
               {hostOptions.length > 1 && !scheduleMode ? (
                 <div className="flex min-w-0 flex-col gap-1">
                   <span className={fieldLabelClass}>{t("executionHost")}</span>
@@ -2313,7 +2324,7 @@ function LaunchPopoverContent({
                                     .filter(
                                       (runner) =>
                                         runner.enabled &&
-                                        runner.readinessStatus === "Ready",
+                                        (Boolean(options.placementV2) || runner.readinessStatus === "Ready"),
                                     )
                                     .map((runner) => ({
                                       id: runner.id,

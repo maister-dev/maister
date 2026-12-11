@@ -25,6 +25,7 @@ export async function GET(
       getDb(),
       await projectBindingRouteAuthority(params, request),
       request.url,
+      true,
     );
     const response = privateJson(body);
     response.headers.set("ETag", etag);

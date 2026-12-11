@@ -1,3 +1,4 @@
+import { PROJECT_RUNNER_CHECK_CAPABILITY } from "../../runtime/execution-host-runner-check";
 import { z } from "zod";
 
 import { isRuntimeEventWatermark } from "../../runtime/execution-host-reads";
@@ -48,7 +49,7 @@ export function describeHostProcessWorkload(
       revision: release.revision,
     } } : {}),
     supportedWireVersions: [...artifactWireVersions],
-    operations: [...artifactExecutionOperations, facadeHttpsProbeCapability],
+    operations: [...artifactExecutionOperations, facadeHttpsProbeCapability, PROJECT_RUNNER_CHECK_CAPABILITY],
     outboxContinuity,
   };
 }

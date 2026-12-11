@@ -18,11 +18,17 @@ import {
   executionHostProjectGrants,
   executionHosts,
   projects,
+  platformAcpRunners,
+  platformRuntimeSettings,
 } from "@/lib/db/schema";
 import { declareStageDHostRegistryWriter } from "@/lib/db/stage-d-writer-capability";
 import { MaisterError } from "@/lib/errors";
 import { takeSchedulerLock } from "@/lib/scheduler";
 import { assertTaskLaunchUserAuthority } from "@/lib/tasks/launch-authority";
+import { PROJECT_RUNNER_CHECK_CAPABILITY } from "../../../runtime/execution-host-runner-check";
+import { projectRunnerRevision } from "@/lib/acp-runners/readiness";
+import { matchesProjectRunnerEvidence } from "./project-readiness-predicate";
+import { executionProfileDigest, noteInteractiveRunnerDemand } from "./project-run-readiness";
 import { databaseNow } from "./enrollment/invitations";
 import { hasActiveDeliveryLease } from "./enrollment/session-lease";
 import { eligibleDirectHostIds } from "./project-preference";
@@ -71,6 +77,9 @@ type Project = Pick<
   | "executionHostAutoPlacement"
   | "defaultExecutionHostId"
 >;
+type Runner = typeof platformAcpRunners.$inferSelect;
+type Probe = { runnerRevision: string; effectiveProfileDigest: string; profileDigest: string | null;
+  reason: string | null; checkedAt: string; expiresAt: string };
 type HostBinding = {
   host_id: string;
   display_name: string;
@@ -79,7 +88,14 @@ type HostBinding = {
   grant_revision: string | null;
   binding_digest: string | null;
   applied_at: string | null;
-  runner_readiness: string;
+  connected: boolean;
+  acknowledged: boolean;
+  delivery_generation: string | null;
+  delivery_mode: "wss" | "httpsPoll" | null;
+  operations: string[] | null;
+  probes: Record<string, Probe>;
+  check_in_progress: boolean;
+  cooldown_until: string | null;
 };
 type BindingRevision = {
   kind: "offer" | "grant";
@@ -149,6 +165,8 @@ async function lockProjectSource(
 function readProjectBindings(
   db: Db,
   projectId: string,
+  runnerIds: readonly string[] = [],
+  checkedRunnerId: string | null = null,
 ): Promise<HostBinding[]> {
   return db
     .execute<HostBinding>(
@@ -156,31 +174,37 @@ function readProjectBindings(
     SELECT host.id AS host_id, host.display_name, (enrollment.owner_user_id IS NOT NULL) AS personal,
       offer.revision::text AS offer_id, grant_row.revision::text AS grant_revision,
       grant_row.binding_digest, grant_row.applied_at::text AS applied_at,
-      CASE
-        WHEN NOT ${hasActiveDeliveryLease(db, sql`host.id`)} THEN 'host_disconnected'
-        WHEN grant_row.binding_ack_generation IS DISTINCT FROM delivery.generation
-          OR grant_row.binding_ack_action IS DISTINCT FROM 'install' THEN 'binding_pending'
-        WHEN runner.id IS NULL THEN 'runner_unselected'
-        WHEN NOT runner.enabled THEN 'runner_disabled'
-        WHEN probe.expires_at IS NULL OR probe.expires_at <= statement_timestamp()
-          OR probe.checked_at < runner.updated_at THEN 'probe_pending'
-        ELSE coalesce(probe.reason, 'ready')
-      END AS runner_readiness
+      ${hasActiveDeliveryLease(db, sql`host.id`)} AS connected,
+      coalesce(grant_row.binding_ack_generation = delivery.generation
+        AND grant_row.binding_ack_action = 'install', false) AS acknowledged,
+      delivery.generation::text AS delivery_generation, delivery.mode AS delivery_mode,
+      delivery.effective_operations AS operations,
+      coalesce(probes.evidence, '{}') AS probes,
+      coalesce(check_row.in_flight_until > statement_timestamp(), false) AS check_in_progress,
+      CASE WHEN check_row.cooldown_until > statement_timestamp() THEN check_row.cooldown_until::text END AS cooldown_until
     FROM execution_host_enrollments enrollment
     JOIN execution_hosts host ON host.id = enrollment.host_id
     JOIN projects project ON project.id = ${projectId}
     LEFT JOIN execution_host_delivery delivery ON delivery.host_id = host.id
     LEFT JOIN execution_host_observations observed ON observed.host_id = host.id
-    LEFT JOIN platform_runtime_settings platform ON platform.id = 'singleton'
-    LEFT JOIN platform_acp_runners runner ON runner.id = coalesce(project.default_runner_id, platform.default_runner_id)
     LEFT JOIN execution_host_project_offers offer ON offer.host_id = host.id
       AND offer.project_id = ${projectId} AND offer.withdrawn_at IS NULL
     LEFT JOIN execution_host_project_grants grant_row ON grant_row.host_id = host.id
       AND grant_row.project_id = ${projectId} AND grant_row.revoked_at IS NULL
       AND grant_row.offer_revision IS NOT DISTINCT FROM offer.revision
-    LEFT JOIN execution_host_project_readiness probe ON probe.host_id = host.id
-      AND probe.project_id = project.id AND probe.grant_revision = grant_row.revision
-      AND probe.runner_id = runner.id AND probe.observation_id = observed.observation_id
+    LEFT JOIN LATERAL (
+      SELECT jsonb_object_agg(probe.runner_id, jsonb_build_object(
+        'runnerRevision', probe.runner_revision, 'effectiveProfileDigest', probe.effective_profile_digest,
+        'profileDigest', probe.runner_smoke_profile_digest, 'reason', probe.reason,
+        'checkedAt', probe.checked_at, 'expiresAt', probe.expires_at
+      )) AS evidence FROM execution_host_project_readiness probe
+      WHERE probe.host_id = host.id AND probe.project_id = project.id AND probe.grant_revision = grant_row.revision
+        AND probe.runner_id = ANY(${sql.param(runnerIds)}::text[]) AND probe.observation_id = observed.observation_id
+        AND probe.expires_at > statement_timestamp()
+    ) probes ON true
+    LEFT JOIN execution_host_runner_check_locks check_row ON check_row.host_id = host.id
+      AND check_row.project_id = project.id AND check_row.grant_revision = grant_row.revision
+      AND check_row.runner_id = ${checkedRunnerId}
     LEFT JOIN users owner ON owner.id = enrollment.owner_user_id
     WHERE host.retired_at IS NULL AND enrollment.credential_revoked_at IS NULL
       AND (enrollment.owner_user_id IS NULL OR (offer.revision IS NOT NULL AND owner.account_status = 'active'))
@@ -192,10 +216,23 @@ function readProjectBindings(
 
 const defaultRunnerReadiness = z.enum(PROJECT_DEFAULT_RUNNER_READINESS);
 
-function bindingReadiness(row: HostBinding, state: string): ProjectDefaultRunnerReadiness | null {
-  if (state !== "applied") return null;
-  const readiness = defaultRunnerReadiness.safeParse(row.runner_readiness);
-  return readiness.success ? readiness.data : "probe_pending";
+function runnerReadiness(row: HostBinding, runner: Runner): {
+  readiness: ProjectDefaultRunnerReadiness; probe: Probe | null; runnerRevision: string;
+} {
+  const runnerRevision = projectRunnerRevision(runner);
+  const result = (readiness: ProjectDefaultRunnerReadiness, probe: Probe | null = null) =>
+    ({ readiness, probe, runnerRevision });
+  if (!row.connected || !row.delivery_generation || !row.delivery_mode || !row.operations)
+    return result("host_disconnected");
+  if (!row.acknowledged) return result("binding_pending");
+  if (!runner.enabled) return result("runner_disabled");
+  const profile = executionProfileDigest({
+    generation: BigInt(row.delivery_generation), mode: row.delivery_mode, effectiveOperations: row.operations,
+  });
+  const probe = row.probes[runner.id] ?? null;
+  if (!probe || !matchesProjectRunnerEvidence(probe, runnerRevision, profile)) return result("probe_pending");
+  const readiness = defaultRunnerReadiness.safeParse(probe.reason ?? "ready");
+  return readiness.success ? result(readiness.data, probe) : result("probe_pending");
 }
 
 export function projectSource(
@@ -229,6 +266,8 @@ function projectBindingSettings(
   rows: readonly HostBinding[],
   revisions: readonly BindingRevision[],
   displayRows: readonly HostBinding[] = [],
+  defaultRunner?: Runner,
+  selectedRunner?: Runner,
 ) {
   const source = projectSource(project);
   const placement = project.executionHostAutoPlacement
@@ -260,6 +299,7 @@ function projectBindingSettings(
           : row.applied_at
             ? "applied"
             : "pendingApply";
+    const selected = selectedRunner ? runnerReadiness(row, selectedRunner) : null;
     return {
       hostId: row.host_id,
       displayName: row.display_name,
@@ -269,7 +309,22 @@ function projectBindingSettings(
       grantRevision: row.grant_revision,
       appliedAt: row.applied_at === null ? null : new Date(row.applied_at).toISOString(),
       state,
-      defaultRunnerReadiness: bindingReadiness(row, state),
+      connectionState: row.connected ? "connected" as const : "disconnected" as const,
+      defaultRunnerReadiness: state === "applied"
+        ? defaultRunner ? runnerReadiness(row, defaultRunner).readiness
+          : !row.connected ? "host_disconnected" as const : !row.acknowledged ? "binding_pending" as const : "runner_unselected" as const
+        : null,
+      selectedRunnerReadiness: selectedRunner && selected ? {
+        runnerId: selectedRunner.id, runnerRevision: selected.runnerRevision,
+        readiness: state === "applied" ? selected.readiness : "binding_pending" as const,
+        profileDigest: selected.probe?.profileDigest ?? null,
+        checkedAt: selected.probe ? new Date(selected.probe.checkedAt).toISOString() : null,
+        expiresAt: selected.probe ? new Date(selected.probe.expiresAt).toISOString() : null,
+        checkCapable: state === "applied" && row.connected && row.acknowledged && selectedRunner.enabled &&
+          Boolean(row.operations?.includes("checkProjectRunner") && row.operations.includes(PROJECT_RUNNER_CHECK_CAPABILITY)),
+        checkInProgress: row.check_in_progress,
+        cooldownUntil: row.cooldown_until ? new Date(row.cooldown_until).toISOString() : null,
+      } : null,
     };
   });
   const sourceReason = !source.origin ? "portable_source_required" as const : !source.branch ? "invalid_source_branch" as const : null;
@@ -285,6 +340,7 @@ export async function getProjectBindingSettings(
   db: Db,
   { projectId, actorId }: Authority,
   url?: string,
+  refreshRunnerDemand = false,
 ) {
   return db.transaction(async (tx) => {
     await assertTaskLaunchUserAuthority(tx, projectId, actorId, [
@@ -298,7 +354,19 @@ export async function getProjectBindingSettings(
       );
     const scope = { projectId, actorId, audience: "settings" as const };
     const after = url ? readProjectHostCursor(url, scope) : undefined;
-    const rows = await readProjectBindings(tx, projectId);
+    const selectedId = url ? new URL(url).searchParams.get("runnerId") : null;
+    if (selectedId !== null && !id.safeParse(selectedId).success)
+      throw new MaisterError("CONFIG", "Select a valid runner");
+    const [defaults] = await tx.select({ runnerId: sql<string | null>`coalesce(${projects.defaultRunnerId}, ${platformRuntimeSettings.defaultRunnerId})` })
+      .from(projects).leftJoin(platformRuntimeSettings, eq(platformRuntimeSettings.id, "singleton"))
+      .where(eq(projects.id, projectId));
+    const runners = await tx.select().from(platformAcpRunners).orderBy(platformAcpRunners.id);
+    const defaultRunner = runners.find((runner) => runner.id === defaults?.runnerId);
+    const selectedRunner = selectedId === null ? defaultRunner : runners.find((runner) => runner.id === selectedId);
+    if (refreshRunnerDemand && selectedRunner && selectedRunner.id !== defaultRunner?.id)
+      await noteInteractiveRunnerDemand(tx, projectId, [selectedRunner.id]);
+    const scopedIds = [...new Set([defaultRunner?.id, selectedRunner?.id].filter((value) => value !== undefined))];
+    const rows = await readProjectBindings(tx, projectId, scopedIds, selectedRunner?.id);
     const eligible = after ? rows.filter(({ host_id }) => host_id > after.id) : rows;
     const page = eligible.slice(0, projectHostPageLimit);
     const tail = page.at(-1);
@@ -306,15 +374,17 @@ export async function getProjectBindingSettings(
     const directHosts = directIds.length ? await tx.select({ id: executionHosts.id, displayName: executionHosts.displayName })
       .from(executionHosts).where(inArray(executionHosts.id, [...directIds])).orderBy(executionHosts.id) : [];
     const pin = rows.find(({ host_id }) => host_id === project.defaultExecutionHostId);
-    const settings = projectBindingSettings(project, rows, await readBindingRevisions(tx, projectId), page);
+    const settings = projectBindingSettings(project, rows, await readBindingRevisions(tx, projectId), page, defaultRunner, selectedRunner);
+    const runnerChoices = runners.filter((runner) => runner.enabled)
+      .map(({ id: runnerId, adapter, model }) => ({ id: runnerId, label: `${runnerId} · ${adapter} · ${model}` }));
+    const viewStates = projectBindingSettings(project, rows, [], rows, defaultRunner, selectedRunner).body.bindings;
     return {
       etag: settings.etag,
       body: {
-        ...settings.body, directHosts,
+        ...settings.body, directHosts, runnerChoices, defaultRunnerId: defaultRunner?.id ?? null,
         pinnedHostLabel: pin?.display_name ?? directHosts.find(({ id }) => id === project.defaultExecutionHostId)?.displayName ?? null,
         nextCursor: tail && eligible.length > page.length ? signProjectHostCursor(scope, { id: tail.host_id }) : null,
-        viewRevision: workspaceEvidenceDigest({ authority: settings.etag, directHosts,
-          states: rows.map(({ host_id, display_name, runner_readiness }) => [host_id, display_name, runner_readiness]) }),
+        viewRevision: workspaceEvidenceDigest({ authority: settings.etag, directHosts, runnerChoices, states: viewStates }),
       },
     };
   }, { isolationLevel: "repeatable read" });

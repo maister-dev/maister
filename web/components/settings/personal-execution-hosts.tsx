@@ -23,6 +23,7 @@ export function PersonalExecutionHosts({ inventory }: { inventory: PersonalHostI
       projects.push({ id: offer.projectId, name: t("formerProject", { id: offer.projectId }) });
   }
   const offer = inventory.offers.find(({ hostId, projectId }) => hostId === host && projectId === project);
+  const selectedHost = inventory.hosts.find(({ id }) => id === host);
   if (!inventory.hosts.length) return null;
 
   async function change(): Promise<void> {
@@ -55,6 +56,12 @@ export function PersonalExecutionHosts({ inventory }: { inventory: PersonalHostI
         {t(offer && !offer.withdrawn ? "withdraw" : "offer")}
       </Button>
     </div>
+    {selectedHost ? <p className="mt-2 text-sm text-mute">
+      {t(`connection.${selectedHost.connected ? "connected" : "disconnected"}`)}
+    </p> : null}
+    {offer && !offer.withdrawn && inventory.projects.some(({ id }) => id === project)
+      ? <p className="mt-2 text-sm text-mute">{t(offer.approved ? "approved" : "awaitingApproval")}</p>
+      : null}
     {result ? <p className="mt-2 text-sm" role={result === "failed" ? "alert" : "status"}>{t(result)}</p> : null}
   </section>;
 }

@@ -154,7 +154,7 @@ maister-supervisor start --web https://app.imaister.dev
   - **TDD (RED baseline):** Add executable baseline tests covering: (a) installed CLI missing `start`/`--help`/safe-stop seams, (b) dropped `201` reply after Web commit + process death without raw token, and (c) mixed-version Web/host capability negotiation. Confirm each fails for the exact missing behavior before `T01b`–`T03`.
   - **Logging:** Phase and store match at `DEBUG`, version and final state at `INFO`, typed refusal codes and attempt age at `WARN`/`ERROR`.
 
-- [ ] **T01b · Implement PostgreSQL migrations (`0490`, `0491`), canonical SQL, ERD and shared `runtime/` wire codecs** (`T00`).
+- [x] **T01b · Implement PostgreSQL migrations (`0490`, `0491`), canonical SQL, ERD and shared `runtime/` wire codecs** (`T00`).
   - **Requirements owned:** `ONB-03`, `ONB-09`, `ONB-11`.
   - **TDD (RED → GREEN → REFACTOR):**
     - **RED:** Add populated-predecessor migration upgrade tests in `web/lib/db/__tests__/stage-d-onboarding-migrations.integration.test.ts` (seeding pre-`0490` challenges/invitations/readiness under predecessor schema, declaring `declareWriterCapability()` before exercising current writers) + unit codec tests for `recoverEnrollment` proof bytes, `checkProjectRunner` frame parsing, and `TaskLaunchReceiptV2` `readinessDetail`.
@@ -236,7 +236,7 @@ Phase 2 implementation checkpoint on the Darwin arm64 development checkout:
 
 ### Phase 3 — Project Readiness & Board Launch Journey (TDD)
 
-- [ ] **T09 · Ship the invitation panel, personal host status, and scoped remediation** (`T00`, `T01b`, `T02`; final verified install URLs reconciled in `T12`–`T13`).
+- [x] **T09 · Ship the invitation panel, personal host status, and scoped remediation** (`T00`, `T01b`, `T02`; final verified install URLs reconciled in `T12`–`T13`).
   - **Requirements owned:** `ONB-04`, `ONB-07`, `ONB-08`, `EDGE-ONB-09`.
   - **TDD (RED → GREEN → REFACTOR):**
     - **RED:** Extend `web/lib/__tests__/i18n-execution-host-keys.test.ts` to cover all 4 onboarding namespaces (`adminExecutionHost.invitation.*`, `settings.personalExecutionHosts.*`, `board.executionHostSettings.*`, `launch.stageDWait.*`), add component/route tests for invitation install-before-issue flow, accessible copy feedback, `personal-inventory.ts` safe connection + grant status, separate connection badge vs `state === "applied"`, and authorized/unauthorized disclosure + offer/binding revocation checks; verify `web/lib/__tests__/i18n-client-namespaces.test.ts` (`CLIENT_NAMESPACES` scanner).
@@ -262,6 +262,12 @@ Phase 2 implementation checkpoint on the Darwin arm64 development checkout:
     - **GREEN:** Update `web/lib/tasks/{launch-v2,launch-v2-source,launch-v2-receipt,launch-dispatch-claim,launch-reason}.ts`, `web/lib/tasks/launch-source-authority.ts`, `web/app/api/runs/launch-options/route.ts`, `web/app/api/task-launch-intents/{hosts,options}/route.ts`, and `web/components/board/launch-popover.tsx` (including resolving assigned host display name beyond page 1 and EN/RU `launch.stageDWait.*` copy). Regenerate `runtime/task-launch-v2.schema.json` if generated and verify 3-way OpenAPI + MCP parity.
     - **REFACTOR:** Eliminate duplicated wait-reason mapping between `launch-reason.ts` and `launch-v2-receipt.ts`.
   - **Logging:** Scoped refusal and wait reasons at `DEBUG`, request/Run/host/assignment IDs on bind at `INFO`, blocked dispatch reason at `WARN`.
+
+Phase 3 implementation checkpoint:
+
+- Both catalogs passed the onboarding copy contract after reproducing eight missing-copy cases. Board interaction and namespace checks passed in the same 89-test batch.
+- Disposable PostgreSQL project settings and launch suites passed 39 tests. The selected runner was readable independently of the default. Two concurrent requests shared one scoped claim, the relay reference carried no profile environment, and a completed check enforced its cooldown. This fixture exercised the Web claim and lease revalidation without a deployed gateway or real provider.
+- Thirty supervisor smoke and cache regressions passed, including independent named-model evidence and concurrent cache writes. Actual named-provider and cross-gateway dispatch remain release-candidate checks.
 
 ### Phase 4 — As-Built Reconciliation, Release Candidate Qualification & Physical Acceptance
 

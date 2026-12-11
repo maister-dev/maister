@@ -4,18 +4,25 @@ import type { ReactElement } from "react";
 import type { ProjectBindingSettings } from "@/lib/execution-host/project-bindings";
 
 import { useEffect, useId, useRef, useState } from "react";
-import { useTranslations } from "next-intl";
+import { useLocale, useTranslations } from "next-intl";
 
 import { Button } from "@/components/ui/button";
 import { SelectField } from "@/components/ui/select-field";
 
 export function ProjectExecutionHostSettings({ slug }: { slug: string }): ReactElement {
   const t = useTranslations("board.executionHostSettings");
+  const locale = useLocale();
+  const guide = `https://docs.imaister.dev/${locale === "ru" ? "ru/" : ""}operations/execution-hosts`;
   const url = `/api/projects/${encodeURIComponent(slug)}/settings/execution-host/v2`;
   const [snapshot, setSnapshot] = useState<{ body: ProjectBindingSettings; etag: string } | null>(null);
   const [error, setError] = useState<"requestFailed" | "refreshRequired" | null>(null);
   const [busy, setBusy] = useState(false);
   const [selection, setSelection] = useState<string | null>(null);
+  const [runnerId, setRunnerId] = useState<string | null>(null);
+  const [acknowledge, setAcknowledge] = useState(false);
+  const [checking, setChecking] = useState<string | null>(null);
+  const [checkMessage, setCheckMessage] = useState<"checkSubmitted" | "checkNeedsSetup" | "checkPending" | "checkUnsupported" | "checkRateLimited" | "checkFailed" | null>(null);
+  const runnerQuery = runnerId ? `?runnerId=${encodeURIComponent(runnerId)}` : "";
   const [refresh, setRefresh] = useState(0);
   const [pages, setPages] = useState<string[]>([]);
   const [liveProblem, setLiveProblem] = useState(false);
@@ -24,7 +31,9 @@ export function ProjectExecutionHostSettings({ slug }: { slug: string }): ReactE
   const cursor = pages.at(-1);
   useEffect(() => {
     const controller = new AbortController();
-    const pageUrl = cursor ? `${url}?cursor=${encodeURIComponent(cursor)}` : url;
+    const query = new URLSearchParams(runnerQuery);
+    if (cursor) query.set("cursor", cursor);
+    const pageUrl = `${url}?${query}`;
     void fetch(pageUrl, { cache: "no-store", signal: controller.signal }).then(async (response) => {
       if (!controller.signal.aborted && [401, 403].includes(response.status)) {
         view.current = undefined;
@@ -41,10 +50,10 @@ export function ProjectExecutionHostSettings({ slug }: { slug: string }): ReactE
       }
     }).catch(() => { if (!controller.signal.aborted) setError("requestFailed"); });
     return () => controller.abort();
-  }, [cursor, refresh, url]);
+  }, [cursor, refresh, runnerQuery, url]);
 
   useEffect(() => {
-    const source = new EventSource(`${url}/stream`);
+    const source = new EventSource(`${url}/stream${runnerQuery}`);
     let opened = false;
     let failed = false;
     source.onopen = () => {
@@ -70,7 +79,7 @@ export function ProjectExecutionHostSettings({ slug }: { slug: string }): ReactE
       }
     };
     return () => source.close();
-  }, [url]);
+  }, [runnerQuery, url]);
 
   async function mutate(body: object): Promise<void> {
     if (!snapshot) return;
@@ -90,6 +99,34 @@ export function ProjectExecutionHostSettings({ slug }: { slug: string }): ReactE
       setError("requestFailed");
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function checkRunner(hostId: string, selectedId: string): Promise<void> {
+    if (!snapshot || !acknowledge || checking) return;
+    setChecking(hostId);
+    setCheckMessage(null);
+    try {
+      const response = await fetch(`${url}/runner-checks`, { method: "POST", headers: {
+        "Content-Type": "application/json", "If-Match": snapshot.etag,
+      }, body: JSON.stringify({ hostId, runnerId: selectedId, acknowledgeProviderCheck: true }) });
+      if (response.status === 200) {
+        const evidence = await response.json() as { readiness: string };
+        setCheckMessage(evidence.readiness === "ready" ? "checkSubmitted" : "checkNeedsSetup");
+      } else if (response.status === 202) setCheckMessage("checkPending");
+      else if (response.status === 426) setCheckMessage("checkUnsupported");
+      else if (response.status === 429) setCheckMessage("checkRateLimited");
+      else if (response.status === 409) setError("refreshRequired");
+      else {
+        if ([401, 403].includes(response.status)) setSnapshot(null);
+        setCheckMessage("checkFailed");
+      }
+    } catch {
+      setCheckMessage("checkFailed");
+    } finally {
+      setAcknowledge(false);
+      setChecking(null);
+      setRefresh((value) => value + 1);
     }
   }
 
@@ -128,14 +165,43 @@ export function ProjectExecutionHostSettings({ slug }: { slug: string }): ReactE
           <dt className="text-mute">{t("source.revision")}</dt><dd>{repository.sourceRevision}</dd>
         </dl>}
       </div> : null}
+      {snapshot.body.bindings.length > 0 && snapshot.body.runnerChoices.length > 0 ? <div className="mt-4 flex flex-wrap items-end gap-3">
+        <SelectField size="sm" label={t("checkRunnerLabel")} value={runnerId ?? snapshot.body.defaultRunnerId ?? undefined}
+          disabled={checking !== null} options={snapshot.body.runnerChoices.map(({ id, label }) => ({ value: id, label }))}
+          onChange={(value) => { setRunnerId(value); setAcknowledge(false); setCheckMessage(null); }} />
+        <label className="flex items-center gap-2 text-sm">
+          <input type="checkbox" checked={acknowledge} disabled={checking !== null}
+            onChange={(event) => setAcknowledge(event.target.checked)} />
+          {t("checkAcknowledgement")}
+        </label>
+      </div> : null}
+      {checkMessage ? <p role="status" className="mt-2 text-sm">{t(checkMessage)}</p> : null}
       {snapshot.body.bindings.length ? <ul className="mt-4 divide-y divide-line">
-        {snapshot.body.bindings.map((binding) => <li key={binding.hostId} className="flex flex-wrap items-center justify-between gap-3 py-3">
+        {snapshot.body.bindings.map((binding) => {
+          const runner = binding.selectedRunnerReadiness;
+          const readinessCurrent = runner && runner.runnerId === (runnerId ?? snapshot.body.defaultRunnerId);
+          const readiness = readinessCurrent ? runner.readiness : binding.defaultRunnerReadiness;
+          return <li key={binding.hostId} className="flex flex-wrap items-center justify-between gap-3 py-3">
           <div>
             <strong>{binding.displayName}</strong>
+            <p className="text-sm text-mute">{t(`connection.${binding.connectionState}`)}</p>
             <p className="text-sm text-mute">{t(`state.${binding.state}`)}</p>
-            {binding.defaultRunnerReadiness ? <p className="text-sm text-mute">{t(`readiness.${binding.defaultRunnerReadiness}`)}</p> : null}
+            {binding.state === "applied" && readiness ? <p className="text-sm text-mute">
+              {t(`readiness.${readiness}`)}
+              {["git_source_unavailable", "runner_adapter_unavailable", "runner_configuration_unavailable", "runner_smoke_required"].includes(readiness)
+                ? <>{" "}<a href={`${guide}#workload`} className="underline">{t("workloadSetup")}</a></> : null}
+            </p> : null}
+            {readinessCurrent && runner.checkInProgress ? <p role="status" className="text-sm">{t("checkPending")}</p> : null}
+            {readinessCurrent && !runner.checkCapable && binding.state === "applied" &&
+              binding.connectionState === "connected" && readiness !== "binding_pending" && readiness !== "runner_disabled"
+              ? <p className="text-sm text-mute">{t("checkUnsupported")}</p> : null}
           </div>
           <div className="flex gap-2">
+            {readinessCurrent && runner.checkCapable ? <Button type="button" size="sm"
+              disabled={busy || !acknowledge || checking !== null || runner.checkInProgress || runner.cooldownUntil !== null}
+              onClick={() => void checkRunner(binding.hostId, runner.runnerId)}>
+              {t(checking === binding.hostId ? "checkingRunner" : "checkRunner")}
+            </Button> : null}
             {binding.state === "offered" || binding.state === "sourceChanged" ? <Button type="button" size="sm"
               disabled={busy || !repository || repository.reason !== null} aria-describedby={sourceId}
               onClick={() => void mutate({ kind: "approveBinding", binding: {
@@ -146,7 +212,8 @@ export function ProjectExecutionHostSettings({ slug }: { slug: string }): ReactE
               kind: "removeBinding", hostId: binding.hostId, grantRevision: binding.grantRevision,
             })}>{t("remove")}</Button> : null}
           </div>
-        </li>)}
+        </li>;
+        })}
       </ul> : <p className="mt-3 text-sm text-mute">{t("empty")}</p>}
       {cursor || snapshot.body.nextCursor ? <div className="mt-3 flex flex-wrap gap-2">
         {cursor ? <Button type="button" size="sm" disabled={busy} onClick={() => {

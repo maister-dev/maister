@@ -1,16 +1,21 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 
 import { closeDb } from "@/lib/db/client";
 import {
   executionHostEnrollments,
+  executionHostCredentials,
+  executionHostDelivery,
+  platformAcpRunners,
   executionHostProjectGrants,
   executionHosts,
   projects,
   tasks,
 } from "@/lib/db/schema";
 import { declareStageDHostRegistryWriter } from "@/lib/db/stage-d-writer-capability";
+import { checkProjectRunner, runnerCheckWorkloadControl } from "@/lib/execution-host/project-runner-check";
+import { readActiveDeliveryLease } from "@/lib/execution-host/enrollment/session-lease";
 import { bindingDigest } from "@/lib/execution-host/project-bindings";
 import { seedProjectRow, seedRun } from "@/test-support/execution-host-seed";
 import {
@@ -236,6 +241,70 @@ it("authorizes only the approved project source and rechecks the offer revision 
   expect(await (await settings()).json()).toMatchObject({
     bindings: [{ hostId, state: "applied", defaultRunnerReadiness: "host_disconnected" }],
   });
+  const { POST: runCheck } = await import("../runner-checks/route");
+  const runnerId = randomUUID();
+  const providerSecret = `fixture-provider-${randomUUID()}`;
+  await database.db.insert(platformAcpRunners).values({ id: runnerId, adapter: "claude", capabilityAgent: "claude",
+    provider: { kind: "anthropic" }, model: "fixture-model", env: { FIXTURE_TOKEN: providerSecret } });
+  const checkUrl = `${settingsUrl}?runnerId=${runnerId}`;
+  const readSelected = () => GET(new Request(checkUrl), params);
+  const selected = await readSelected();
+  expect(await selected.json()).toMatchObject({
+    bindings: [{ hostId, connectionState: "disconnected", selectedRunnerReadiness: {
+      runnerId, readiness: "host_disconnected", checkCapable: false,
+    } }],
+  });
+  const checkTag = selected.headers.get("etag");
+  if (!checkTag) throw new Error("Selected runner response has no revision");
+  const input = { hostId, runnerId, acknowledgeProviderCheck: true as const };
+  const checkRequest = (body: object) => new Request(`${settingsUrl}/runner-checks`, {
+    method: "POST", headers: { origin, "content-type": "application/json", "if-match": checkTag }, body: JSON.stringify(body),
+  });
+  expect((await runCheck(checkRequest({ ...input, acknowledgeProviderCheck: false }), params)).status).toBe(400);
+
+  await database.db.transaction(async (tx) => {
+    await declareStageDHostRegistryWriter(tx);
+    await tx.insert(executionHostCredentials).values({ id: randomUUID(), hostId, generation: 1n,
+      state: "active", publicKey: "fixture", keyFingerprint: createHash("sha256").update(hostId).digest("hex") });
+    await tx.insert(executionHostDelivery).values({ hostId, generation: 1n, credentialGeneration: 1n,
+      sessionId: randomUUID(), bootId: randomUUID(), gatewayId: "gateway-fixture", mode: "httpsPoll",
+      attemptId: randomUUID(), attemptDigest: "a".repeat(64), successorPublicKey: "fixture",
+      effectiveOperations: ["checkProjectRunner", "project.runner.smoke-check.v1"],
+      expiresAt: new Date(Date.now() + 40_000), lastContactAt: new Date() });
+  });
+  const connected = await readSelected();
+  expect(await connected.json()).toMatchObject({ bindings: [{ hostId, connectionState: "connected",
+    selectedRunnerReadiness: { runnerId, readiness: "probe_pending", checkCapable: true } }] });
+  expect(await (await readSelected()).text()).not.toContain(providerSecret);
+  const actor = { projectId: project.id, actorId: projectAdmin };
+  const started = Promise.withResolvers<void>();
+  const finishCheck = Promise.withResolvers<void>();
+  const dispatch = vi.fn<Parameters<typeof checkProjectRunner>[4]>(async (id, relay) => {
+    started.resolve();
+    await finishCheck.promise;
+    expect(JSON.stringify(relay)).not.toContain(providerSecret);
+    const lease = await readActiveDeliveryLease(database.db, id);
+    if (!lease) throw new Error("Missing fixture delivery lease");
+    const control = await runnerCheckWorkloadControl(database.db, lease, relay);
+    expect(JSON.stringify(control)).toContain(providerSecret);
+    return { status: 200, body: { runnerId, readiness: "ready", checkedAt: new Date().toISOString(),
+      runnerSmokeProfileDigest: relay.arguments[0].profileDigest } };
+  });
+  const firstCheck = checkProjectRunner(database.db, actor, checkTag, input, dispatch);
+  try {
+    await Promise.race([started.promise, firstCheck]);
+    await expect(checkProjectRunner(database.db, actor, checkTag, input, dispatch)).resolves.toEqual({ kind: "pending" });
+    expect(await (await readSelected()).json()).toMatchObject({ bindings: [{
+      selectedRunnerReadiness: { checkInProgress: true },
+    }] });
+  } finally {
+    finishCheck.resolve();
+  }
+  await expect(firstCheck).resolves.toMatchObject({ kind: "checked", evidence: { runnerId, readiness: "ready" } });
+  await expect(checkProjectRunner(database.db, actor, checkTag, input, dispatch)).resolves.toMatchObject({
+    kind: "rateExceeded", retryAfter: expect.any(Number),
+  });
+  expect(dispatch).toHaveBeenCalledTimes(1);
   const credential = await issueOrchestratorRunToken({ projectId: project.id, runId });
   await expect(verifyToken(credential.secret)).resolves.toMatchObject({ boundRunId: runId });
   const approvedTag = (await settings()).headers.get("etag");

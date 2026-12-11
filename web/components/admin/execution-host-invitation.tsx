@@ -2,6 +2,11 @@
 
 import type { FormEvent, ReactElement } from "react";
 
+import { useLocale } from "next-intl";
+
+import { CopyButton } from "@/components/run-transcript/copy-button";
+import { LocalTime } from "@/components/ui/local-time";
+
 import { useEffect, useRef, useState } from "react";
 
 const invitationPath = "/api/admin/execution-hosts/invitations";
@@ -26,7 +31,11 @@ type Copy = Readonly<
     | "command"
     | "instructions"
     | "installation"
-    | "releaseBuild"
+    | "macos"
+    | "linux"
+    | "windows"
+    | "copy"
+    | "copied"
     | "releaseInstructions"
     | "refused"
     | "conflict"
@@ -50,7 +59,7 @@ export function ExecutionHostInvitation({
 }): ReactElement {
   const [label, setLabel] = useState("");
   const [ownerId, setOwnerId] = useState("");
-  const [buildId, setBuildId] = useState("");
+  const locale = useLocale();
   const [issued, setIssued] = useState<Invitation | null>(null);
   const [pending, setPending] = useState(false);
   const [message, setMessage] = useState<keyof Copy | null>(null);
@@ -119,20 +128,28 @@ export function ExecutionHostInvitation({
     }
   }
 
-  const commandOrigin = issued?.instanceOrigin.replaceAll("'", `'"'"'`);
-  const installBuild = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u.test(buildId)
-    ? `'${buildId}'`
-    : '"${SUPERVISOR_BUILD_ID:?Set the approved release build UUID}"';
+  const guide = `https://docs.imaister.dev/${locale === "ru" ? "ru/" : ""}operations/execution-hosts`;
+  const command = issued ? `maister-supervisor start --web ${issued.instanceOrigin}` : "";
 
   return (
     <section className="space-y-3 rounded-[14px] border border-line bg-paper px-5 py-4">
       <h2 className="text-[17px] font-semibold text-ink">{copy.title}</h2>
+      <div className="space-y-1 text-sm">
+        <p>{copy.installation}</p>
+        <p className="text-mute">{copy.releaseInstructions}</p>
+        <ul className="flex flex-wrap gap-3">
+          {(["macos", "linux", "windows"] as const).map((platform) =>
+            <li key={platform}><a href={`${guide}#${platform}`} className="underline">{copy[platform]}</a></li>)}
+        </ul>
+      </div>
       {issued ? (
         <div className="space-y-3 text-sm">
           <div>
-            <div>{copy.installation}</div>
-            <p className="text-mute">{copy.releaseInstructions}</p>
-            <pre className="mt-1 overflow-x-auto rounded bg-ivory p-2">{`sudo node /path/to/trusted/maister-supervisor.mjs install-service --release-dir /path/to/signed-candidate --verification-key /path/to/trusted-key.pem --build-id ${installBuild}`}</pre>
+            <div>{copy.command}</div>
+            <div className="mt-1 flex items-center gap-2">
+              <pre className="overflow-x-auto rounded bg-ivory p-2">{command}</pre>
+              <CopyButton text={command} labels={{ copy: copy.copy, copied: copy.copied }} />
+            </div>
           </div>
           <p className="text-mute">{copy.instructions}</p>
           <label className="block">
@@ -145,16 +162,7 @@ export function ExecutionHostInvitation({
               className="mt-1 block w-full rounded border border-line px-3 py-2 font-mono"
             />
           </label>
-          <div>
-            <div>{copy.command}</div>
-            <pre className="mt-1 overflow-x-auto rounded bg-ivory p-2">{`sudo maister-supervisor enroll --instance '${commandOrigin}' --invitation-stdin --slots 1 < /run/secrets/maister-invitation && sudo maister-supervisor service start`}</pre>
-          </div>
-          <p className="text-mute">
-            {copy.expiresAt}{" "}
-            <time dateTime={issued.expiresAt}>
-              {new Date(issued.expiresAt).toLocaleTimeString()}
-            </time>
-          </p>
+          <p className="text-mute">{copy.expiresAt} <LocalTime iso={issued.expiresAt} /></p>
           <button
             type="button"
             disabled={pending}
@@ -183,16 +191,6 @@ export function ExecutionHostInvitation({
             {copy.ownerId}
             <input maxLength={128} value={ownerId} onChange={(event) => setOwnerId(event.target.value)}
               className="mt-1 block rounded border border-line px-3 py-2" />
-          </label>
-          <label>
-            {copy.releaseBuild}
-            <input
-              value={buildId}
-              maxLength={36}
-              pattern="[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}"
-              onChange={(event) => setBuildId(event.target.value.trim().toLowerCase())}
-              className="mt-1 block rounded border border-line px-3 py-2 font-mono"
-            />
           </label>
           <button
             type="submit"

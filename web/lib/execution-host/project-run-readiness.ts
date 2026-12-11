@@ -46,7 +46,7 @@ type Runner = typeof platformAcpRunners.$inferSelect;
 type Candidate = Readonly<{ project_id: string; runner_id: string }>;
 type Read = (request: ExecutionHostRead) => Promise<ExecutionHostReadResult>;
 
-export function executionProfileDigest(lease: ActiveDeliveryLease): string {
+export function executionProfileDigest(lease: Pick<ActiveDeliveryLease, "generation" | "mode" | "effectiveOperations">): string {
   return workspaceEvidenceDigest({
     generation: lease.generation.toString(),
     mode: lease.mode,
@@ -205,6 +205,9 @@ export async function refreshProjectRunnerReadiness(
       runnerRevision,
       observationId: observation.observationId,
       effectiveProfileDigest: executionProfileDigest(lease),
+      runnerSmokeProfileDigest: reason === null ? runnerSmokeProfileDigest(runnerSupervisorInput({
+        snapshot: { ...runner, providerKind: runner.provider.kind },
+      })) : null,
       checkedAt,
       expiresAt: new Date(
         checkedAt.getTime() +

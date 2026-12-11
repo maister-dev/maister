@@ -30546,6 +30546,8 @@ paths:
                   - pinnedHostLabel
                   - nextCursor
                   - viewRevision
+                  - runnerChoices
+                  - defaultRunnerId
                 properties:
                   nextCursor: { type: string, nullable: true }
                   pinnedHostLabel: { type: string, nullable: true }
@@ -30553,6 +30555,16 @@ paths:
                   directHosts:
                     type: array
                     items: { $ref: "#/components/schemas/ProjectExecutionHostChoice" }
+                  defaultRunnerId: { type: string, nullable: true }
+                  runnerChoices:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [id, label]
+                      properties:
+                        id: { type: string }
+                        label: { type: string }
                   source:
                     type: object
                     additionalProperties: false
@@ -30613,7 +30625,7 @@ paths:
                     items:
                       type: object
                       additionalProperties: false
-                      required: [hostId, displayName, offerId, repositoryId, sourceRevision, grantRevision, appliedAt, state, defaultRunnerReadiness]
+                      required: [hostId, displayName, offerId, repositoryId, sourceRevision, grantRevision, appliedAt, state, defaultRunnerReadiness, connectionState, selectedRunnerReadiness]
                       properties:
                         hostId: { type: string, minLength: 1, maxLength: 128 }
                         displayName: { type: string }
@@ -30789,7 +30801,7 @@ paths:
     post:
       operationId: stageDCheckProjectRunner
       summary: Request a bounded named runner check on an authorized execution host
-      x-implementation-status: Designed
+      x-implementation-status: Implemented
       security:
         - sessionCookie: []
       parameters:
@@ -30837,12 +30849,16 @@ paths:
                 required: [reason]
                 properties:
                   reason: { type: string, enum: [runner_check_in_progress] }
+        "400":
+          description: Invalid host or runner ID, or missing provider acknowledgement
         "403":
           description: Current project or host grant authority is missing
         "409":
           description: Settings revision or runner profile changed
         "426":
           description: runner_check_unsupported on the current host connection
+        "503":
+          description: The host or gateway could not complete the bounded check
         "429":
           description: runner_check_rate_limited until Retry-After
           headers:

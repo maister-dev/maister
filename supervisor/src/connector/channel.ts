@@ -7,6 +7,7 @@ import type {
   ExecutionHostMode,
 } from "../../../runtime/execution-host-hello";
 
+import { PROJECT_RUNNER_CHECK_CAPABILITY } from "../../../runtime/execution-host-runner-check";
 import {
   createHash,
   createPrivateKey,
@@ -745,6 +746,7 @@ export async function runConnectorChannel(): Promise<void> {
         const capabilities = profile
           ? [
               ...artifactExecutionOperations.filter((operation) => profile.operations.includes(operation)),
+              ...(profile.operations.includes(PROJECT_RUNNER_CHECK_CAPABILITY) ? [PROJECT_RUNNER_CHECK_CAPABILITY] : []),
               ...(profile.operations.includes(facadeHttpsProbeCapability) ? [facadeHttpsProbeCapability] : []),
               HTTPS_POLL_LEDGER_CAPABILITY,
               HTTPS_POLL_EVENTS_CAPABILITY,

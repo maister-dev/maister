@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 
+import { TASK_LAUNCH_HOST_READINESS_DETAILS } from "../../../runtime/execution-host-project-binding";
+
 import en from "@/messages/en.json";
 import ru from "@/messages/ru.json";
 import { EXECUTION_HOST_READINESS } from "@/lib/execution-host/types";
@@ -70,6 +72,10 @@ function ns(
 }
 
 const GROUPS: ReadonlyArray<readonly [readonly string[], readonly string[]]> = [
+  [["launch", "stageDWait"], TASK_LAUNCH_HOST_READINESS_DETAILS],
+  [["adminExecutionHost", "invitation"], ["installation", "macos", "linux", "windows", "instructions", "copy", "copied"]],
+  [["settings", "personalExecutionHosts", "connection"], ["connected", "disconnected"]],
+  [["board", "executionHostSettings", "connection"], ["connected", "disconnected"]],
   [["adminExecutionHost", "readiness"], EXECUTION_HOST_READINESS],
   [["adminExecutionHost", "streamState"], STREAM_STATES],
   [["adminExecutionHost", "telemetryStatus"], TELEMETRY_STATUSES],

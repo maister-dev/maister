@@ -92,6 +92,7 @@ type SmokeAdapterOptions = {
   readonly readOnlySession?: boolean;
   readonly capabilityEnforcement?: boolean;
   readonly runner?: RunnerLaunch;
+  readonly deadline?: number;
 };
 
 type CliArgs = {
@@ -737,7 +738,8 @@ export async function smokeAdapter(
       "smoke runner must match the adapter and use default permissions",
     );
   }
-  const handshakeTimeoutMs = resolveAcpHandshakeTimeoutMs();
+  const stepTimeout = () => Math.min(resolveAcpHandshakeTimeoutMs(),
+    options.deadline === undefined ? Infinity : Math.max(1, options.deadline - performance.now()));
   const provisioned = provisionRunnerLaunch(runner);
   const childEnv = buildChildEnv(provisioned);
   const cwd = await mkdtemp(join(tmpdir(), `maister-acp-smoke-${adapter}-`));
@@ -746,7 +748,7 @@ export async function smokeAdapter(
   let stderrDone: Promise<void> = Promise.resolve();
 
   try {
-    if (adapter === "claude" && options.capabilityEnforcement) {
+    if (adapter === "claude" && (options.capabilityEnforcement || options.runner)) {
       await mkdir(join(cwd, ".claude"));
       await writeFile(
         join(cwd, ".claude", "settings.local.json"),
@@ -813,7 +815,7 @@ export async function smokeAdapter(
             },
           };
 
-    await waitForSpawn(child);
+    await withSmokeTimeout(waitForSpawn(child), `${adapter} spawn`, stepTimeout());
 
     if (!child.stdin || !child.stdout) {
       throw new Error("adapter child has no stdio");
@@ -834,7 +836,7 @@ export async function smokeAdapter(
         clientCapabilities: clientCapabilitiesForAdapter(adapter),
       }),
       `${adapter} initialize`,
-      handshakeTimeoutMs,
+      stepTimeout(),
     );
     const session = await withSmokeTimeout(
       connection.newSession({
@@ -859,7 +861,7 @@ export async function smokeAdapter(
           : [],
       }),
       `${adapter} newSession`,
-      handshakeTimeoutMs,
+      stepTimeout(),
     );
 
     if (options.runner && runtime.modelChannel === "set_session_model") {
@@ -875,7 +877,7 @@ export async function smokeAdapter(
             value: runner.model,
           }),
           `${adapter} configured model`,
-          handshakeTimeoutMs,
+          stepTimeout(),
         );
         const appliedModelId = readSessionModels(applied).currentModelId;
 
@@ -892,7 +894,7 @@ export async function smokeAdapter(
       const prompt = await withSmokeTimeout(connection.prompt({
         sessionId: session.sessionId,
         prompt: [{ type: "text", text: `Reply with exactly ${readyText}. Do not call any tools.` }],
-      }), `${adapter} model access`, handshakeTimeoutMs);
+      }), `${adapter} model access`, stepTimeout());
       if (prompt.stopReason !== "end_turn" || modelOutput.trim() !== readyText)
         throw new Error(`${adapter} did not complete the model access check`);
     }
@@ -960,7 +962,32 @@ export async function smokeAdapter(
   }
 }
 
+export async function runNamedRunnerSmoke(
+  runner: RunnerLaunch,
+  cachePath: string,
+): Promise<SmokeResult> {
+  return withAdapterSmokeCacheLock(cachePath, async () => {
+    const result = await smokeAdapter(runner.adapter, { runner, deadline: performance.now() + 55_000 });
+    await writeAdapterSmokeCache(cachePath, [{
+      adapter: runner.adapter,
+      status: result.status,
+      ...(result.status !== "ok" ? { reason: namedRunnerSmokeFailure } : {}),
+      ...(result.protocolVersion ? { protocolVersion: result.protocolVersion } : {}),
+      ...(result.steering ? { steering: result.steering } : {}),
+      runnerProfileDigest: runnerSmokeProfileDigest(runner),
+    }]);
+    return result;
+  }, 5_000);
+}
+
 async function smokeAndCache(args: CliArgs): Promise<SmokeResult[]> {
+  if (args.runner && args.cachePath && !args.readOnlySession && !args.capabilityEnforcement) {
+    if (args.adapters.length !== 1 || args.adapters[0] !== args.runner.adapter)
+      throw new Error("Select the same named adapter as the runner profile");
+    const result = await runNamedRunnerSmoke(args.runner, args.cachePath);
+    process.stdout.write(`${JSON.stringify(result)}\n`);
+    return [result];
+  }
   const results: SmokeResult[] = [];
   const namedProfile = args.runner && !args.readOnlySession && !args.capabilityEnforcement
     ? runnerSmokeProfileDigest(args.runner) : undefined;
@@ -1023,7 +1050,8 @@ async function main(): Promise<void> {
     throw new Error("--runner requires exactly its matching adapter argument");
   }
   const args: CliArgs = { ...parsed, runner };
-  const results = args.cachePath
+  const namedOnly = runner && !args.readOnlySession && !args.capabilityEnforcement;
+  const results = args.cachePath && !namedOnly
     ? await withAdapterSmokeCacheLock(args.cachePath, () => smokeAndCache(args))
     : await smokeAndCache(args);
 
@@ -1039,7 +1067,7 @@ async function main(): Promise<void> {
   }
 }
 
-if (import.meta.main) {
+if (import.meta.main && /\/smoke-acp-adapter\.(?:ts|mjs)$/u.test(new URL(import.meta.url).pathname)) {
   main().catch((err) => {
     process.stderr.write(`${errorMessage(err)}\n`);
     process.exitCode = 1;

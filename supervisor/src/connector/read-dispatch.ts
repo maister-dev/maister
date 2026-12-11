@@ -256,6 +256,8 @@ function workloadRequest(request: JsonControl): {
         body: JSON.stringify({ repositoryId, ref, pinnedCommit }),
       };
     }
+    case "checkProjectRunner":
+      return { path: "/_workload/runner-checks", body: JSON.stringify(request.arguments[0]) };
     case "applyProjectBinding":
       return {
         path: "/_workload/project-bindings",

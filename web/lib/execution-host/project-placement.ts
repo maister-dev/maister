@@ -7,6 +7,7 @@ import type { TaskLaunchPlacementPolicy } from "@/lib/tasks/launch-schema";
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 
 import { missingProjectRunOperations } from "../../../runtime/execution-host-control";
+import { PROJECT_DEFAULT_RUNNER_READINESS } from "../../../runtime/execution-host-project-binding";
 import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
 import {
   executionAssignments, executionHostEnrollments, executionHostObservations, executionHostPressure,
@@ -26,6 +27,7 @@ import { reservedHostOccupancy } from "./host-capacity-evidence";
 import { executionProfileDigest, noteInteractiveRunnerDemand } from "./project-run-readiness";
 import { projectRunnerRevision } from "@/lib/acp-runners/readiness";
 import { z } from "zod";
+import { matchesProjectRunnerEvidence } from "./project-readiness-predicate";
 import { usesHostWorkspacePreparation } from "./workspace-preparation";
 
 type Intent = typeof taskLaunchIntents.$inferSelect;
@@ -124,16 +126,33 @@ async function enrolledPlacementEvidence(db: Db, host: ExecutionHost, demand: Pl
       eq(executionHostProjectReadiness.projectId, demand.projectId),
       eq(executionHostProjectReadiness.grantRevision, BigInt(source.binding.grantRevision)),
       eq(executionHostProjectReadiness.observationId, scoped.observed.observationId),
-      eq(executionHostProjectReadiness.effectiveProfileDigest, profile),
       inArray(executionHostProjectReadiness.runnerId, runnerIds),
       sql`${executionHostProjectReadiness.expiresAt} > statement_timestamp()`,
     ));
-  if (evidence.length !== runnerIds.length || evidence.some(({ ready, runner }) =>
-    ready.reason !== null || !runner.enabled || projectRunnerRevision(runner) !== ready.runnerRevision))
-    return { reason: evidence.find(({ ready }) => ready.reason)?.ready.reason ?? "launch_runner_readiness_required" } as const;
+  const current = evidence.filter(({ ready, runner }) => runner.enabled &&
+    matchesProjectRunnerEvidence(ready, projectRunnerRevision(runner), profile));
+  const failure = current.find(({ ready }) => ready.reason !== null);
+  if (failure || current.length !== runnerIds.length)
+    return { reason: failure?.ready.reason ?? "launch_runner_readiness_required" } as const;
   return {
     total, witness: { kind: "outbound", source: source.binding, observationId: scoped.observed.observationId, profile, runnerIds },
   } as const;
+}
+
+const runnerReadiness = z.enum(PROJECT_DEFAULT_RUNNER_READINESS);
+
+export async function enrolledLaunchRunnerPreview(
+  db: Db, projectId: string, hostId: string, runnerId: string, flowRevisionId?: string,
+) {
+  const [host] = await db.select().from(executionHosts).where(eq(executionHosts.id, hostId));
+  if (!host || host.retiredAt || host.kind !== "outbound") return null;
+  await noteInteractiveRunnerDemand(db, projectId, [runnerId]);
+  const result = await enrolledPlacementEvidence(db, host, { projectId, runnerIds: [runnerId], flowRevisionId });
+  const reason = runnerReadiness.safeParse(result.reason);
+  const readiness = result.total !== undefined ? "ready" : reason.success ? reason.data
+    : result.reason === "project_binding_required" ? "binding_pending"
+    : result.reason === "launch_execution_host_unavailable" ? "host_disconnected" : "probe_pending";
+  return { id: hostId, displayName: host.displayName, runnerId, readiness };
 }
 
 const directRunnerEvidence = z.strictObject({ checkedAt: z.iso.datetime(), revisions: z.record(z.string(), z.string()) });

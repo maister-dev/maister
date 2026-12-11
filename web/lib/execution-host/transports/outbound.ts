@@ -25,6 +25,7 @@ import { MaisterError } from "@/lib/errors";
 type OutboundGateway = Pick<
   ReturnType<typeof createExecutionHostWssGateway>,
   | "read"
+  | "checkProjectRunner"
   | "openObject"
   | "createSession"
   | "startPrompt"
@@ -105,6 +106,7 @@ export function createOutboundExecutionHostTransport(
 
   return {
     platformStatus,
+    checkProjectRunner: (request) => gateway.checkProjectRunner(hostId, request),
     async health() {
       const status = await platformStatus();
 

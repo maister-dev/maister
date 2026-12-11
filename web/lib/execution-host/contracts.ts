@@ -1,3 +1,5 @@
+import type { ProjectRunnerCheckRelay } from "../../../runtime/execution-host-runner-check";
+import type { ExecutionHostReadResult } from "../../../runtime/execution-host-reads";
 import type {
   McpPreparationReceipt,
   McpPreparationRequest,
@@ -284,6 +286,7 @@ export type RuntimeObjectReadOptions = {
 export type CommandCallOptions = { timeoutMs?: number | null };
 
 export interface ExecutionHostTransport {
+  checkProjectRunner?(request: ProjectRunnerCheckRelay): Promise<ExecutionHostReadResult>;
   prepareMcp?(
     envelope: CommandEnvelope<McpPreparationRequest>,
     opts: CommandCallOptions,

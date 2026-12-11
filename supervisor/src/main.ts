@@ -32,6 +32,7 @@ import {
   startRuntimeEventPruner,
 } from "./host-state";
 import { installPermissionCapTeardown } from "./checkpoint-teardown";
+import { registerProjectRunnerCheck } from "./runner-smoke-engine";
 import { runConnectorCommand } from "./connector/commands";
 import { ConnectorTerminalError, runConnectorChannel } from "./connector/channel";
 import { observeProcessEnvironment } from "./connector/environment";
@@ -267,6 +268,7 @@ export async function start(
   const app = Fastify({ logger: loggerConfig });
   const hostState = bootExecutionHost({ runtimeRoot: root, logger });
   if (listener.kind === "workload") {
+    registerProjectRunnerCheck(app, hostState, root);
     const executionEnvironment = await observeProcessEnvironment();
     const identity = {
       hostKey: hostState.hostKey,

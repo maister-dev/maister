@@ -1,6 +1,8 @@
+import { open, rm } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
 import type { ExecutorAgent } from "./types";
 
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
 import { z } from "zod";
@@ -496,6 +498,7 @@ function capabilityEnforcementDiagnosticForAdapter(
   };
 }
 
+/** Call while holding the cache's private SQLite lock. */
 export async function writeAdapterSmokeCache(
   cachePath: string,
   entries: readonly AdapterSmokeCacheWriteEntry[],
@@ -606,14 +609,27 @@ async function persistAdapterSmokeCache(
 ): Promise<void> {
   await mkdir(dirname(cachePath), { recursive: true });
 
-  const temporaryPath = `${cachePath}.${process.pid}.${Date.now()}.tmp`;
-
-  await writeFile(
-    temporaryPath,
-    `${JSON.stringify({ version: 2, adapters }, null, 2)}\n`,
-    "utf8",
-  );
-  await rename(temporaryPath, cachePath);
+  const temporaryPath = `${cachePath}.${randomUUID()}.tmp`;
+  try {
+    const file = await open(temporaryPath, "wx", 0o600);
+    try {
+      await file.writeFile(`${JSON.stringify({ version: 2, adapters }, null, 2)}\n`);
+      await file.sync();
+    } finally {
+      await file.close();
+    }
+    await rename(temporaryPath, cachePath);
+    if (process.platform !== "win32") {
+      const parent = await open(dirname(cachePath), "r");
+      try {
+        await parent.sync();
+      } finally {
+        await parent.close();
+      }
+    }
+  } finally {
+    await rm(temporaryPath, { force: true });
+  }
 }
 
 export async function invalidateAdapterReadOnlySmokeCache(
