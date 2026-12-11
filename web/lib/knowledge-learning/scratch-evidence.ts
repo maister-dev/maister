@@ -2,13 +2,17 @@ import "server-only";
 
 import type { SqlTransaction } from "@/lib/db/sql-types";
 import type { KnowledgeAccessRestriction } from "@/lib/company/types";
+import type { PersonalMemoryReference } from "@/lib/personal-memory/scratch-read-sources";
 
 import { sql } from "drizzle-orm";
 import pino from "pino";
 import { z } from "zod";
 
 import { authorizeWorkspaceRun } from "@/lib/brain/knowledge-workspace-sources";
-import { authorizeRunKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosure";
+import {
+  authorizeRunKnowledgeDisclosure,
+  isRunKnowledgeUnavailable,
+} from "@/lib/brain/knowledge-run-disclosure";
 import { knowledgeAccessCaptureSchema } from "@/lib/company/types";
 import { MaisterError } from "@/lib/errors";
 import { contentDigest, sha256 } from "@/lib/evaluations/digest";
@@ -48,6 +52,8 @@ const scratchRun = z.object({
   knowledge_access: knowledgeAccessCaptureSchema.nullable(),
   personal_lesson_generation: z.string().nullable(),
   personal_memory_protected: z.boolean(),
+  lesson_sources_from_launch: z.boolean(),
+  workspace_mode: z.string().nullable(),
 });
 const source = z.object({
   id,
@@ -80,7 +86,8 @@ export async function lockScratchEvidence(
     await tx.execute(sql`
     SELECT s.project_id,s.visibility,s.created_by_user_id AS creator,s.dialog_status,
       r.knowledge_access,s.personal_lesson_generation,
-      s.personal_memory_protected_at IS NOT NULL AS personal_memory_protected
+      s.personal_memory_protected_at IS NOT NULL AS personal_memory_protected,
+      s.lesson_sources_from_launch,r.workspace_mode
     FROM scratch_runs s JOIN runs r ON r.id=s.run_id
     WHERE s.run_id=${actor.runId} FOR UPDATE OF s
   `)
@@ -166,30 +173,64 @@ export async function readScratchEvidence(
     ORDER BY created_at DESC, kind,id LIMIT 12
   `);
   const entries = z.array(source).parse(rows);
-  let allowDerived = run.knowledge_access?.state === "complete";
+  // Historical captures may have started at the first tool call, after the selected
+  // passage was written. Only a launch-time witness covers the whole conversation.
+  let allowDerived =
+    run.lesson_sources_from_launch &&
+    run.workspace_mode !== "shared" &&
+    (!run.knowledge_access || run.knowledge_access.state === "complete");
+  let personalSources: readonly PersonalMemoryReference[] = [];
+  const sourceProjectIds: string[] = [];
+  const sourceMemberProjectIds: string[] = [];
+  const sourceBrainProjectIds: string[] = [];
 
   if (
     audience === "personal" &&
     allowDerived &&
     entries.some((e) => e.role !== "user")
   ) {
-    const restrictions = await authorizeRunKnowledgeDisclosure(
-      tx,
-      { kind: "user", userId: actor.userId },
-      actor.runId,
-    );
+    let restrictions: readonly KnowledgeAccessRestriction[] = [];
 
-    // Personal memory can retain a source project, but not a deeper authority requirement.
-    allowDerived = restrictions.every(
-      (restriction) =>
-        restriction.kind === "project" &&
-        restriction.projectId === run.project_id,
-    );
-    if (!allowDerived)
-      log.debug(
-        { runId: actor.runId, restrictions: restrictions.length },
-        "[FIX:scratch-lesson-source] resolved restriction cannot be retained in personal memory",
+    try {
+      restrictions = await authorizeRunKnowledgeDisclosure(
+        tx,
+        { kind: "user", userId: actor.userId },
+        actor.runId,
+        async (_restrictions, personal) => {
+          personalSources = personal;
+        },
       );
+    } catch (error) {
+      // A completed conversation can still contribute an independent owner message.
+      if (!("selection" in selector) || !isRunKnowledgeUnavailable(error))
+        throw error;
+      allowDerived = false;
+    }
+
+    for (const restriction of restrictions) {
+      if (restriction.kind === "project_visibility")
+        sourceProjectIds.push(restriction.projectId);
+      else if (
+        restriction.kind === "project_context" &&
+        restriction.projectId === run.project_id
+      )
+        sourceMemberProjectIds.push(restriction.projectId);
+      else if (
+        restriction.kind === "project" &&
+        restriction.projectId === run.project_id
+      )
+        sourceBrainProjectIds.push(restriction.projectId);
+      else {
+        // A personal lesson cannot stand in for an indexed chunk, protected record,
+        // or vault entry when the destination cannot replay its source policy.
+        allowDerived = false;
+        log.debug(
+          { runId: actor.runId, restrictionKind: restriction.kind },
+          "[FIX:scratch-lesson-source] resolved restriction cannot be retained in personal memory",
+        );
+        break;
+      }
+    }
   }
 
   const available = entries.flatMap((item) => {
@@ -215,6 +256,13 @@ export async function readScratchEvidence(
         excerpt: truncateUtf16(item.text, 8000),
         contentDigest: sha256(item.text),
         projectId: run.project_id,
+        ...(item.role !== "user" &&
+          audience === "personal" && {
+            personalSources,
+            sourceProjectIds,
+            sourceMemberProjectIds,
+            sourceBrainProjectIds,
+          }),
       },
     ];
   });

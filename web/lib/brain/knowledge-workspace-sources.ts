@@ -423,6 +423,32 @@ export async function prepareWorkspaceSourceSelections(
   };
 }
 
+/** A repeated selection can still name a new version of an indexed section. */
+export async function hasNewWorkspaceSources(
+  tx: KnowledgeTransaction,
+  recordId: string,
+  revision: number,
+  selections: readonly KnowledgeSourceSelection[],
+): Promise<boolean> {
+  if (!selections.length) return false;
+  const { rows } = await tx.execute(sql`
+    SELECT 1 FROM jsonb_to_recordset(${JSON.stringify(selections)}::jsonb)
+      AS requested(kind text,id text,revision int,"snapshotDigest" text)
+    WHERE NOT EXISTS (
+      SELECT FROM brain_workspace_link_occurrences l
+      WHERE l.record_id=${recordId} AND l.revision=${revision} AND l.kind='source'
+        AND l.target_kind=requested.kind AND l.target_id=requested.id AND l.target_revision IS NOT DISTINCT FROM requested.revision
+        AND (requested.kind<>'repository_section' OR EXISTS (
+          SELECT FROM brain_revision_evidence e JOIN brain_evidence_witnesses w ON w.id=e.witness_id
+          WHERE e.record_id=l.record_id AND e.revision=l.revision AND w.selector='chunk:' || l.target_id
+            AND ${repositorySectionSnapshotDigest({ sourceVersion: sql`w.source_version`, content: sql`w.capture_locator->>'content'`, path: sql`w.capture_locator->'indexedSection'->>'path'`, range: sql`w.capture_locator->'indexedSection'->'range'` })}=requested."snapshotDigest"
+        ))
+    ) LIMIT 1
+  `);
+
+  return rows.length > 0;
+}
+
 export async function bindWorkspaceSourceSelections(
   tx: KnowledgeTransaction,
   input: Readonly<{

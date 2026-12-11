@@ -43,6 +43,7 @@ import {
 } from "@/lib/brain/knowledge-disclosure";
 import { knowledgeReadPolicyCte } from "@/lib/brain/knowledge-query-policy";
 import { authorizeSourceRestrictions } from "@/lib/brain/knowledge-restrictions";
+import { isRunKnowledgeUnavailable } from "@/lib/brain/knowledge-run-disclosure";
 import { retainSourceCapture } from "@/lib/brain/knowledge-source-capture";
 import { authorizeWorkspaceRun } from "@/lib/brain/knowledge-workspace-sources";
 import { knowledgeRestrictionsSchema } from "@/lib/company/types";
@@ -602,6 +603,14 @@ export async function suggestLessonsFromFinishedTaskRun(
 
       return;
     } catch (error) {
+      if (isRunKnowledgeUnavailable(error)) {
+        log.debug(
+          { runId, reason: error.details?.reason },
+          "[FIX:task-lesson-harvest] skipped Run with unavailable source",
+        );
+
+        return;
+      }
       if (!isMaisterError(error)) throw error;
       if (
         error.details?.reason === "lesson_source_ineligible" ||

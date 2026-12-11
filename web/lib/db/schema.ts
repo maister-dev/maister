@@ -7568,6 +7568,9 @@ export const scratchRuns = pgTable(
       { onDelete: "cascade" },
     ),
     name: text("name"),
+    lessonSourcesFromLaunch: boolean("lesson_sources_from_launch")
+      .notNull()
+      .default(false),
     ambientSources:
       jsonb("ambient_sources").$type<
         readonly (ScratchAmbientSource | null)[]
@@ -12800,6 +12803,10 @@ export type LibrarianMemorySourceRef = {
 } & (
   | { messageId: string }
   | { scratchRunId: string; evidenceKey: string; digest: string }
+  | { kind: "personal_revision"; itemId: string; revision: number }
+  | { kind: "unknown_scratch_lineage"; evidenceKey: string }
+  | { kind: "unknown_folder_sources"; turnId: string }
+  | { kind: "project_action"; action: "readRepoFiles" | "readBrain" }
 );
 
 export type LibrarianSummaryContent = {
@@ -12969,14 +12976,11 @@ export const librarianMemoryReadReceipts = pgTable(
         t.forgetGeneration,
       ],
     }),
-    revision: foreignKey({
-      columns: [t.itemId, t.revision],
-      foreignColumns: [
-        librarianMemoryItemRevisions.itemId,
-        librarianMemoryItemRevisions.revision,
-      ],
-      name: "librarian_memory_read_revision_fk",
-    }).onDelete("cascade"),
+    // A deleted source must still be identifiable when a derived reply is read.
+    revisionCheck: check(
+      "librarian_memory_read_revision_check",
+      sql`${t.revision} >= 1`,
+    ),
     consumerCheck: check(
       "librarian_memory_read_consumer_check",
       sql`${t.consumerKind} IN ('librarian','scratch') AND ${t.forgetGeneration} >= 0`,

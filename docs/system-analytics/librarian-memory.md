@@ -211,7 +211,7 @@ flowchart TD
 
 My Memory reads and edits the revision ledger. Text retrieval covers the head immediately and owner-scoped vectors follow asynchronously. Forget invalidates all readable revisions, cached results and evidence replay. Scratch-origin cards use the same owner review and target revision check.
 
-Librarian search and exact revision reads retain the personal page receipts and the required project grants before returning tool results. Transcript and history readers consult those receipts alongside the turn capture. Turns inherit the receipts behind the replies or summaries they use as context. The readers recheck current ownership, expiry, Forget and project access before returning affected content. Historical derivative replies without retained receipts have unknown source provenance.
+Librarian search and exact revision reads retain the personal page receipts and the required project grants before returning tool results. Transcript and history readers consult those receipts alongside the turn capture. Turns inherit the receipts behind the replies or summaries they use as context. The readers recheck current ownership, expiry, Forget and project access before returning affected content. Ambient injection of a Scratch-derived personal page records its exact revision before dispatch. The governed-memory write fence applies to that turn. Summaries retain the receipts and their readers recheck the underlying sources. During upgrade, retained context snapshots supply exact personal page IDs and revisions. Historical replies without a surviving record of what the turn used keep unknown provenance.
 
 [Workspace contract](shared-knowledge-workspace.md).
 

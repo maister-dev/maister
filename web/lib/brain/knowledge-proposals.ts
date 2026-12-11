@@ -25,6 +25,7 @@ import { z } from "zod";
 
 import {
   assertScratchLessonProposalSource,
+  assertScratchLessonRecordSources,
   assertScratchLessonWitnessSource,
   isScratchLessonWitness,
 } from "./lesson-source-authority";
@@ -59,6 +60,8 @@ import {
 } from "./knowledge-restrictions";
 
 import { installationRunProjects } from "@/lib/agents/installation-source-capture";
+import { authoredPageFields } from "@/lib/knowledge-markdown/page-fields";
+import { retainedPageMetadataSchema } from "@/lib/knowledge-markdown/page-metadata-schema";
 import { postgresTextSchema } from "@/lib/text-schema";
 import { ownerSchema } from "@/lib/company/types";
 import { contentDigest } from "@/lib/evaluations/digest";
@@ -589,6 +592,11 @@ async function identicalPublication(
   ).rows[0];
 
   if (!row) return null;
+  await assertScratchLessonRecordSources(
+    tx,
+    String(row.id),
+    Number(row.current_revision),
+  );
   const evidence = (
     await tx.execute(
       sql`SELECT witness_id,relation FROM brain_revision_evidence WHERE record_id=${row.id} AND revision=${row.current_revision}`,
@@ -855,8 +863,21 @@ async function acceptKnowledgeProposal(
   }
   const revision = priorRevision === null ? 1 : priorRevision + 1;
 
+  const previousPage =
+    priorRevision !== null && input.draft.assertion.startsWith("---")
+      ? retainedPageMetadataSchema.parse(
+          (
+            await tx.execute(sql`
+        SELECT assertion AS content, tags, aliases, frontmatter FROM brain_record_revisions
+        WHERE record_id=${recordId} AND revision=${priorRevision}
+      `)
+          ).rows[0],
+        )
+      : undefined;
+
   await writeKnowledgeRevision(tx, {
     ...input,
+    ...authoredPageFields({ content: input.draft.assertion }, previousPage),
     proposalId: String(input.proposal.id),
     attribution: input.proposal.knowledge_attribution as KnowledgeAttribution,
     recordId,

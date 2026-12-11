@@ -5,12 +5,17 @@ import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { createServer } from "node:http";
 
+import AdmZip from "adm-zip";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { z } from "zod";
 
 import { parseAgentMemoryMutation } from "@/lib/agent-memory-vault/commands";
 import { agentMemoryVaultLimits } from "@/lib/agent-memory-vault/limits";
 import { applyVaultMutation } from "@/lib/agent-memory-vault/store";
+import { fakeEmbeddingClient } from "@/lib/brain/__tests__/helpers";
+import { retainedRestrictions } from "@/lib/brain/ambient-evidence";
+import { pgVectorRecallRanker } from "@/lib/brain/recall-ranker";
+import { retain } from "@/lib/brain/retain";
 import {
   claimAssignment,
   completeAssignment,
@@ -18,8 +23,21 @@ import {
   ensureUserActor,
 } from "@/lib/assignments/service";
 import { inspectKnowledgeProposal } from "@/lib/brain/knowledge-proposal-read";
-import { reviewKnowledgeProposal } from "@/lib/brain/knowledge-proposals";
+import {
+  createKnowledgeProposal,
+  reviewKnowledgeProposal,
+} from "@/lib/brain/knowledge-proposals";
+import {
+  applyWorkspaceSnapshot,
+  exportWorkspaceSnapshot,
+  previewWorkspaceSnapshot,
+} from "@/lib/brain/knowledge-snapshot";
 import { getKnowledgeWitnessContent } from "@/lib/brain/knowledge-witnesses";
+import {
+  dispatchDomainEvents,
+  ensureConsumerRows,
+} from "@/lib/domain-events/dispatch";
+import { memoryHarvestConsumer } from "@/lib/domain-events/memory-harvest";
 import { emitDomainEvent } from "@/lib/domain-events/outbox";
 import { sha256 } from "@/lib/evaluations/digest";
 import {
@@ -34,6 +52,11 @@ import {
   submitTaskRunLessons,
 } from "@/lib/knowledge-learning/project-lessons";
 import { decideLibrarianCard } from "@/lib/librarian/card-decisions";
+import { retrieveLibrarianContext } from "@/lib/librarian/retrieval";
+import {
+  openPersonalMemoryPage,
+  searchPersonalMemoryPages,
+} from "@/lib/personal-memory/page-reader";
 import {
   editPersonalMemory,
   forgetPersonalMemory,
@@ -342,6 +365,76 @@ it("fences exact task lesson witnesses and review after an inherited vault sourc
   ).rejects.toMatchObject({
     details: { reason: "knowledge_reference_unavailable" },
   });
+});
+
+it("advances task harvest to the next project after a Run loses a source grant", async () => {
+  const userId = await seedActiveUser(instance.db);
+  const withheld = await seedTaskLessonRun(userId);
+  const eligible = await seedTaskLessonRun(userId);
+  const sourceProject = await seedProject(instance.db);
+  const consumers = [memoryHarvestConsumer];
+
+  await addProjectMember(instance.db, {
+    projectId: sourceProject,
+    userId,
+    role: "member",
+  });
+  await instance.pool.query("UPDATE runs SET knowledge_access=$2 WHERE id=$1", [
+    withheld.runId,
+    {
+      schemaVersion: 2,
+      state: "complete",
+      generation: 1,
+      restrictions: [{ kind: "project_visibility", projectId: sourceProject }],
+    },
+  ]);
+  await ensureConsumerRows(instance.db, consumers);
+  for (const { projectId, runId, taskId } of [withheld, eligible]) {
+    await instance.pool.query(
+      "UPDATE projects SET lesson_suggestion_generation=$2,lesson_suggestion_enabled_at=now() WHERE id=$1",
+      [projectId, randomUUID()],
+    );
+    await instance.pool.query(
+      "INSERT INTO run_messages(id,run_id,sequence,role,sender_user_id,content,delivery) VALUES($1,$2,1,'user',$3,$4,'prompted')",
+      [
+        randomUUID(),
+        runId,
+        userId,
+        "Include the relevant check result in the handoff.",
+      ],
+    );
+    await emitDomainEvent({
+      db: instance.db,
+      kind: "run.failed",
+      projectId,
+      runId,
+      taskId,
+      actor: { type: "system", id: null },
+      parentRunId: null,
+      cause: { code: null, reason: "fixture_failed", source: "operator" },
+      payload: { runId, taskId, runKind: "flow", flowId: null },
+    });
+  }
+  await instance.pool.query(
+    "DELETE FROM project_members WHERE project_id=$1 AND user_id=$2",
+    [sourceProject, userId],
+  );
+  await expect(
+    previewTaskRunLessons(instance.db, withheld),
+  ).rejects.toMatchObject({
+    code: "PRECONDITION",
+    details: { reason: "knowledge_reference_unavailable" },
+  });
+
+  const result = await dispatchDomainEvents({ db: instance.db, consumers });
+
+  expect(result).toMatchObject({ failures: 0, totalDispatched: 2 });
+  const published = await instance.pool.query(
+    "SELECT DISTINCT run_id FROM brain_lesson_extractions WHERE run_id=ANY($1::text[]) AND proposal_id IS NOT NULL",
+    [[withheld.runId, eligible.runId]],
+  );
+
+  expect(published.rows).toEqual([{ run_id: eligible.runId }]);
 });
 
 it("selects late native rework and a corrected passing gate as one episode and opens evidence beyond the packet", async () => {
@@ -908,6 +1001,130 @@ it("protects and leases explicit private extraction before provider dispatch and
     }),
   ).rejects.toMatchObject({ code: "UNAUTHORIZED" });
   expect(providerCalls).toBe(previous + 1);
+});
+
+it("keeps private assistant lessons bound to the exact personal revisions they used", async () => {
+  const { db, pool } = instance;
+  const userId = await seedActiveUser(db);
+  const projectId = await seedProject(db);
+
+  await addProjectMember(db, { projectId, userId, role: "member" });
+  const sourceId = await rememberPersonalMemory(
+    userId,
+    {
+      kind: "preference",
+      scope: "general",
+      content: "Use one row per review outcome.",
+    },
+    db,
+  );
+  const publishDerived = async (readId: string, result: string) => {
+    const actor = await addPrivatePreference(
+      projectId,
+      userId,
+      "Summarize the example.",
+    );
+    const messageId = randomUUID();
+
+    await pool.query(
+      "UPDATE scratch_runs SET personal_memory_protected_at=now(),lesson_sources_from_launch=true WHERE run_id=$1",
+      [actor.runId],
+    );
+    await pool.query(
+      `INSERT INTO librarian_memory_read_receipts (user_id,consumer_kind,consumer_id,turn_id,item_id,revision,forget_generation)
+       VALUES ($1,'scratch',$2,$3,$4,1,0)`,
+      [userId, actor.runId, randomUUID(), readId],
+    );
+    await pool.query(
+      `INSERT INTO run_messages(id,run_id,sequence,role,content) VALUES($1,$2,2,'assistant',$3)`,
+      [messageId, actor.runId, result],
+    );
+    const preview = await previewPersonalScratchLessons(db, actor, {
+      messageId,
+    });
+
+    expect(preview.outcome).toBe("ready");
+    const submitted = await submitPersonalScratchLessons(db, actor, {
+      previewToken: z.string().parse(preview.previewToken),
+      idempotencyKey: randomUUID(),
+      selected: [{ candidateId: preview.candidates[0]!.candidateId }],
+    });
+    const accepted = await decideLibrarianCard(
+      {
+        cardId: submitted.items[0]!.reviewId,
+        user: { id: userId, role: "member" },
+        decision: "accept",
+        edits: { candidateVersion: 1 },
+      },
+      db,
+    );
+
+    return {
+      itemId: z.string().parse(accepted.body.memoryItemId),
+      messageId,
+      result,
+    };
+  };
+  const first = await publishDerived(
+    sourceId,
+    "List affected release checks as separate rows.",
+  );
+  const { itemId: second } = await publishDerived(
+    first.itemId,
+    "Each failing migration gets a row in release review.",
+  );
+  const read = () => openPersonalMemoryPage(db, userId, { itemId: second });
+  const ambient = (forgetGeneration: number) =>
+    retrieveLibrarianContext(db, {
+      ownerId: userId,
+      segmentId: randomUUID(),
+      beforeSeq: 0n,
+      forgetGeneration,
+      historyGeneration: 0,
+      useMemory: true,
+      includeWorkspaceKnowledge: false,
+    });
+
+  await expect(read()).resolves.toMatchObject({ itemId: second, revision: 1 });
+  expect((await ambient(0)).memoryItems.map((page) => page.id)).toContain(
+    second,
+  );
+
+  await pool.query(
+    "UPDATE project_members SET role='viewer' WHERE project_id=$1 AND user_id=$2",
+    [projectId, userId],
+  );
+  await expect(read()).rejects.toMatchObject({
+    details: { reason: "not_found" },
+  });
+  await pool.query(
+    "UPDATE project_members SET role='member' WHERE project_id=$1 AND user_id=$2",
+    [projectId, userId],
+  );
+  await expect(read()).resolves.toMatchObject({ itemId: second });
+  await pool.query(
+    "UPDATE run_messages SET content='Revised source passage' WHERE id=$1",
+    [first.messageId],
+  );
+  await expect(read()).rejects.toMatchObject({
+    details: { reason: "not_found" },
+  });
+  await pool.query("UPDATE run_messages SET content=$2 WHERE id=$1", [
+    first.messageId,
+    first.result,
+  ]);
+  await expect(read()).resolves.toMatchObject({ itemId: second });
+  await forgetPersonalMemory(userId, sourceId, db);
+  await expect(read()).rejects.toMatchObject({
+    details: { reason: "not_found" },
+  });
+  expect((await searchPersonalMemoryPages(db, userId, {})).items).toEqual([]);
+  expect((await ambient(1)).memoryItems).toEqual([]);
+  expect(
+    (await listPersonalMemory(userId, db)).items.every(
+      (item) => item.content === "",
+    ),
+  ).toBe(true);
 });
 
 it("updates an existing personal lesson and preserves an intervening change on a stale review", async () => {
@@ -1803,6 +2020,172 @@ it("KW-06 admits only project-emitted Scratch evidence and rechecks visibility b
     );
 
   expect((await search()).page.items.map(({ id }) => id)).toContain(recordId);
+  const { updateDirectKnowledgeRecord } =
+    await import("@/lib/brain/knowledge-direct");
+  const edited = await updateDirectKnowledgeRecord(
+    instance.db,
+    principal,
+    recordId,
+    {
+      expectedRevision: 1,
+      path: "Delivery/Status",
+      content: "Keep the verified review link beside the status.",
+      reason: "Clarify the wording",
+      idempotencyKey: randomUUID(),
+    },
+  );
+  const zip = new AdmZip(
+    await exportWorkspaceSnapshot(
+      instance.db,
+      principal,
+      { projectId, recordIds: [recordId], folderPaths: [] },
+      "https://maister.test",
+    ),
+  );
+  const member = "Delivery/Status.md";
+
+  zip.updateFile(
+    member,
+    Buffer.from(zip.readAsText(member) + "\nInclude its date."),
+  );
+  const incoming = { projectId, archive: zip.toBuffer() };
+  const { previewToken } = await previewWorkspaceSnapshot(
+    instance.db,
+    principal,
+    incoming,
+  );
+  const imported = await applyWorkspaceSnapshot(instance.db, principal, {
+    ...incoming,
+    previewToken,
+    resolutions: {},
+    idempotencyKey: randomUUID(),
+  });
+
+  expect(imported.items).toMatchObject([
+    { id: recordId, revision: edited.record.revision + 1 },
+  ]);
+  const importedHead = await getKnowledgeRecord(instance.db, reader, {
+    recordId,
+  });
+
+  expect(importedHead.evidence).toEqual([]);
+  expect((await search()).page.items.map(({ id }) => id)).toContain(recordId);
+  const projectRecall = () =>
+    pgVectorRecallRanker.rank(instance.db, {
+      projectId,
+      queryText: "verified review link",
+      queryEmbedding: null,
+      model: null,
+      dimensions: null,
+      limit: 20,
+    });
+  const replay = () =>
+    instance.db.transaction((tx) =>
+      retainedRestrictions(
+        {
+          db: tx,
+          anchor: { surface: "flow", projectId, runId, nodeAttemptId: null },
+          actor: { type: "system", id: runId },
+          queryText: "verified review link",
+          projectScopes: [{ projectId }],
+        },
+        {
+          tier: "owned",
+          scope: "project",
+          ownerId: projectId,
+          revision: edited.record.revision,
+          itemId: recordId,
+          recordId,
+          itemKey: recordId,
+          statusBadge: "note",
+          kind: "lesson",
+          title: edited.record.title,
+          excerpt: edited.record.assertion,
+          sourceLabel: null,
+          score: 1,
+        },
+      ),
+    );
+
+  await expect(replay()).resolves.toContainEqual({ kind: "record", recordId });
+
+  await changeVisibility("private");
+  for (const revision of [
+    edited.record.revision,
+    imported.items[0]!.revision,
+  ]) {
+    await expect(
+      getKnowledgeRecord(instance.db, reader, { recordId, revision }),
+    ).rejects.toMatchObject({
+      details: { reason: "knowledge_reference_unavailable" },
+    });
+  }
+  expect((await search()).page.items.map(({ id }) => id)).not.toContain(
+    recordId,
+  );
+  expect((await projectRecall()).map(({ id }) => id)).not.toContain(recordId);
+  await expect(replay()).rejects.toMatchObject({
+    details: { reason: "knowledge_reference_unavailable" },
+  });
+  const sameContent = {
+    title: importedHead.title,
+    kind: importedHead.kind,
+    assertion: importedHead.assertion,
+    basis: "inferred" as const,
+    limitations: [],
+    missingEvidence: [],
+    evidence: [],
+  };
+  const duplicate = await createKnowledgeProposal(instance.db, {
+    kind: "knowledge_add",
+    owner,
+    principal,
+    draft: sameContent,
+    idempotencyKey: randomUUID(),
+  });
+
+  await expect(
+    reviewKnowledgeProposal(instance.db, {
+      ...review,
+      proposalId: duplicate.id,
+      idempotencyKey: randomUUID(),
+    }),
+  ).rejects.toMatchObject({
+    details: { reason: "knowledge_reference_unavailable" },
+  });
+  const independent = await retain(
+    projectId,
+    { kind: "lesson", content: importedHead.assertion },
+    {},
+    { db: instance.db, client: fakeEmbeddingClient({ dimensions: 3 }) },
+  );
+
+  expect(independent.itemId).not.toBeNull();
+  expect(independent.itemId).not.toBe(recordId);
+  await changeVisibility("project");
+  const correction = await createKnowledgeProposal(instance.db, {
+    kind: "knowledge_correct",
+    owner,
+    principal,
+    targetRecordId: recordId,
+    expectedRecordRevision: importedHead.revision,
+    draft: {
+      ...sameContent,
+      assertion: "Record the verified review link and its date.",
+    },
+    idempotencyKey: randomUUID(),
+  });
+
+  await expect(
+    reviewKnowledgeProposal(instance.db, {
+      ...review,
+      proposalId: correction.id,
+      idempotencyKey: randomUUID(),
+    }),
+  ).resolves.toMatchObject({
+    acceptedRecordId: recordId,
+    acceptedRecordRevision: importedHead.revision + 1,
+  });
   await instance.pool.query("UPDATE run_messages SET content=$2 WHERE id=$1", [
     sharedId,
     "The original feedback has changed.",
@@ -1859,7 +2242,7 @@ it("retains the resolved authority of Scratch ambient evidence in each lesson au
       [runId],
     );
     await instance.pool.query(
-      "UPDATE scratch_runs SET ambient_sources=$2::jsonb WHERE run_id=$1",
+      "UPDATE scratch_runs SET lesson_sources_from_launch=true,ambient_sources=$2::jsonb WHERE run_id=$1",
       [
         runId,
         JSON.stringify([

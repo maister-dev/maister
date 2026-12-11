@@ -7,7 +7,7 @@ const MAX_TARGET_LENGTH = 512;
 const WIKILINK = /\[\[([^\[\]\r\n]{1,512})\]\]/g;
 const NON_RELATIVE = /^(?:[a-z][a-z\d+.-]*:|[\\/#])/i;
 const CODE_OR_ESCAPE =
-  /^(?:FencedCode|CodeBlock|InlineCode|Escape|HTMLBlock|CommentBlock)$/;
+  /^(?:FencedCode|CodeBlock|InlineCode|Escape|HTMLBlock|HTMLTag|CommentBlock|Comment)$/;
 const TEXT_CONTEXT =
   /^(?:Paragraph|SetextHeading[12]|ATXHeading[1-6]|TableCell)$/;
 

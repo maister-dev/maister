@@ -143,9 +143,12 @@ export async function evaluateVisibilityRefForViewer(
   }
 
   if (ref.sourceKind === "discussion") {
-    // Older turns recorded local message IDs as Run references and did not
-    // capture all of their sources. Those replies cannot be disclosed safely.
-    if (ref.restrictionClass === "discussion_member") return false;
+    // These legacy captures cannot establish the sources of the reply.
+    if (
+      ref.restrictionClass === "discussion_member" ||
+      ref.restrictionClass === "unknown_folder_sources"
+    )
+      return false;
 
     return evaluateSpaceReferenceAccess(tx, viewer, {
       refKind: "discussion",

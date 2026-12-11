@@ -36,6 +36,7 @@ import { authorizeCompanyUserAction } from "@/lib/company/authority";
 import { knowledgeAccessCaptureSchema } from "@/lib/company/types";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { getVisibleProjectIds } from "@/lib/queries/visible-projects";
+import { personalMemoryDependenciesReadable } from "@/lib/personal-memory/dependencies";
 import { unavailablePeekRun } from "@/lib/runs/peek-read-model";
 import { scratchRunVisibleSql } from "@/lib/scratch-runs/visibility";
 import { authorizeDiscussionAccessInTx } from "@/lib/spaces/conversations";
@@ -1000,8 +1001,9 @@ async function evaluatePersonalMemoryBatch(
 
   const { rows } = await tx.execute(sql`
     SELECT id, user_id, project_id, source_project_ids,
-           valid_until, revision, forgotten_at
-    FROM librarian_memory_items
+           valid_until, revision, forgotten_at,
+           ${personalMemoryDependenciesReadable(sql`i.source_refs`, sql`i.user_id`)} AS readable_sources
+    FROM librarian_memory_items i
     WHERE id IN (${inListSql(itemIds)})
   `);
 
@@ -1032,7 +1034,7 @@ async function evaluatePersonalMemoryBatch(
 
     const row = byId.get(item.recordId);
 
-    if (!row || row.user_id !== viewerId) {
+    if (!row || row.user_id !== viewerId || row.readable_sources !== true) {
       result.set(item.recordId, {
         visible: false,
         maskReason: "personal_memory_unavailable",

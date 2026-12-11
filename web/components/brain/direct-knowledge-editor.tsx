@@ -25,6 +25,7 @@ import { Button } from "@/components/ui/button";
 import { SelectField } from "@/components/ui/select-field";
 import { TextField } from "@/components/ui/text-field";
 import { knowledgeOwnerValue } from "@/lib/brain/knowledge-owner-selection";
+import { pageAuthoringFrontmatter } from "@/lib/knowledge-markdown/page-fields";
 import { knowledgeRecordSchema } from "@/lib/brain/knowledge-read-types";
 import { errorCodeFromUnknown } from "@/lib/error-presentation";
 import { isMaisterErrorCode, MaisterError } from "@/lib/errors-core";
@@ -182,7 +183,15 @@ export function DirectKnowledgeEditor({
   );
   const [title, setTitle] = useState(record?.title ?? initialTitle);
   const [content, setContent] = useState(record?.assertion ?? "");
-  const initialMetadata = workspacePageMetadata(record);
+  const initialMetadata = workspacePageMetadata(
+    record && {
+      ...record,
+      frontmatter: pageAuthoringFrontmatter(
+        record.frontmatter,
+        record.assertion,
+      ),
+    },
+  );
   const [metadata, setMetadata] = useState(() => ({
     ...initialMetadata,
     path: record?.path ?? initialPath,
@@ -250,7 +259,11 @@ export function DirectKnowledgeEditor({
       const page = workspaceMetadataPatch(
         initialMetadata,
         metadata,
-        record?.frontmatter,
+        pageAuthoringFrontmatter(
+          record?.frontmatter,
+          record?.assertion,
+          content,
+        ),
       );
 
       if (record) {

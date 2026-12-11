@@ -9,12 +9,14 @@ import { authorizeSourceRestrictions } from "@/lib/brain/knowledge-restrictions"
 import { knowledgeAccessCaptureSchema } from "@/lib/company/types";
 import {
   librarianConversations,
+  librarianMemoryItemRevisions,
   librarianMemoryItems,
   librarianMemoryReadReceipts,
   librarianTurns,
   tokenAuditLog,
 } from "@/lib/db/schema";
 import { isMaisterError } from "@/lib/errors";
+import { personalMemoryDependenciesReadable } from "@/lib/personal-memory/dependencies";
 
 type LibrarianSources = readonly KnowledgeAccessRestriction[];
 type LibrarianProjectSource = Extract<
@@ -62,16 +64,25 @@ export async function readLibrarianMemorySources(
   if (!turnIds.length) return new Map();
   const receipt = librarianMemoryReadReceipts;
   const item = librarianMemoryItems;
+  const revision = librarianMemoryItemRevisions;
   const rows = await tx
     .select({
       turnId: receipt.turnId,
       projectId: item.projectId,
       sourceProjectIds: item.sourceProjectIds,
-      available: sql<boolean>`${item.userId} = ${ownerId} AND ${item.forgottenAt} IS NULL
-        AND (${item.validUntil} IS NULL OR ${item.validUntil} > now())`,
+      available: sql<boolean>`${revision.itemId} IS NOT NULL AND ${item.userId} = ${ownerId}
+        AND ${item.forgottenAt} IS NULL AND (${item.validUntil} IS NULL OR ${item.validUntil} > now())
+        AND ${personalMemoryDependenciesReadable(item.sourceRefs, receipt.userId)}`,
     })
     .from(receipt)
-    .innerJoin(item, eq(item.id, receipt.itemId))
+    .leftJoin(item, eq(item.id, receipt.itemId))
+    .leftJoin(
+      revision,
+      and(
+        eq(revision.itemId, receipt.itemId),
+        eq(revision.revision, receipt.revision),
+      ),
+    )
     .where(
       and(
         eq(receipt.userId, ownerId),
@@ -85,7 +96,7 @@ export async function readLibrarianMemorySources(
   for (const { turnId, available, projectId, sourceProjectIds } of rows) {
     const prior = sources.get(turnId);
 
-    if (prior === null || !available) {
+    if (prior === null || !available || sourceProjectIds === null) {
       sources.set(turnId, null);
       continue;
     }
@@ -105,6 +116,27 @@ export async function readLibrarianMemorySources(
 }
 
 /** Retain the exact private sources of the assistant text that reaches a later turn. */
+export function librarianSummaryReceiptId(summaryId: string): string {
+  return `summary:${summaryId}`;
+}
+
+export async function retainLibrarianSummaryMemory(
+  tx: Db,
+  ownerId: string,
+  summaryId: string,
+  sourceTurnId: string,
+): Promise<void> {
+  const destination = librarianSummaryReceiptId(summaryId);
+
+  await tx.execute(sql`
+    INSERT INTO librarian_memory_read_receipts(user_id,consumer_kind,consumer_id,turn_id,item_id,revision,forget_generation)
+    SELECT user_id,'librarian',${destination},${destination},item_id,revision,forget_generation
+    FROM librarian_memory_read_receipts
+    WHERE user_id=${ownerId} AND consumer_kind='librarian' AND consumer_id=${sourceTurnId} AND turn_id=${sourceTurnId}
+    ON CONFLICT DO NOTHING
+  `);
+}
+
 export async function inheritLibrarianMemoryReceipts(
   tx: Db,
   ownerId: string,
@@ -124,6 +156,8 @@ export async function inheritLibrarianMemoryReceipts(
       JOIN librarian_messages m ON m.segment_id=s.segment_id AND m.seq BETWEEN s.from_seq AND s.to_seq
       WHERE s.id IN (SELECT jsonb_array_elements_text(${JSON.stringify(inputs.summaryIds)}::jsonb))
         AND m.author_kind <> 'owner'
+      UNION
+      SELECT jsonb_array_elements_text(${JSON.stringify(inputs.summaryIds.map(librarianSummaryReceiptId))}::jsonb)
     )
     INSERT INTO librarian_memory_read_receipts(user_id,consumer_kind,consumer_id,turn_id,item_id,revision,forget_generation)
     SELECT DISTINCT source.user_id,'librarian',${turnId},${turnId},source.item_id,source.revision,source.forget_generation

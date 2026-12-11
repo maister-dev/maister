@@ -7,6 +7,7 @@ import { sql } from "drizzle-orm";
 import pino from "pino";
 import { z } from "zod";
 
+import { personalMemoryDependenciesReadable } from "./dependencies";
 import {
   personalEmbeddingGeneration,
   supportsPersonalMemoryEmbeddings,
@@ -153,7 +154,8 @@ async function personalPageScope(
     predicate: sql`i.user_id=${ownerId} AND i.forgotten_at IS NULL
       AND (i.valid_until IS NULL OR i.valid_until > now())
       AND (i.project_id IS NULL OR i.project_id=ANY(${visible}))
-      AND i.source_project_ids <@ ${visible}`,
+      AND i.source_project_ids <@ ${visible}
+      AND ${personalMemoryDependenciesReadable(sql`i.source_refs`, sql`i.user_id`)}`,
   };
 }
 function displayTitle(row: z.infer<typeof pageSchema>): string {

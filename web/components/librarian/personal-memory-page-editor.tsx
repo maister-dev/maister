@@ -6,6 +6,7 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 
+import { pageAuthoringFrontmatter } from "@/lib/knowledge-markdown/page-fields";
 import { KnowledgeBodyField } from "@/components/brain/knowledge-body-field";
 import {
   WorkspacePageFields,
@@ -42,7 +43,12 @@ export function PersonalMemoryPageEditor({
   const [content, setContent] = useState(page?.content ?? "");
   const [projectSlug, setProjectSlug] = useState("");
   const [kind, setKind] = useState<string>("fact");
-  const initial = workspacePageMetadata(page);
+  const initial = workspacePageMetadata(
+    page && {
+      ...page,
+      frontmatter: pageAuthoringFrontmatter(page.frontmatter, page.content),
+    },
+  );
   const [metadata, setMetadata] = useState(initial);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
@@ -53,16 +59,30 @@ export function PersonalMemoryPageEditor({
     : "/api/librarian/memory";
   const root = "/knowledge/memory/personal";
 
+  const changed =
+    !page ||
+    title.trim() !== page.title ||
+    content !== page.content ||
+    initial.path !== metadata.path ||
+    initial.tags !== metadata.tags ||
+    initial.relations.depends_on !== metadata.relations.depends_on ||
+    initial.relations.related_to !== metadata.relations.related_to;
+  const canSave = !busy && Boolean(title.trim() && content.trim()) && changed;
+
   async function save(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
-    if (busy || !title.trim() || !content.trim()) return;
+    if (!canSave) return;
     setBusy(true);
     setError(false);
 
     try {
       const fields = {
-        title: title.trim(),
-        ...workspaceMetadataPatch(initial, metadata, page?.frontmatter),
+        ...((!page || title.trim() !== page.title) && { title: title.trim() }),
+        ...workspaceMetadataPatch(
+          initial,
+          metadata,
+          pageAuthoringFrontmatter(page?.frontmatter, page?.content, content),
+        ),
       };
       const payload = page
         ? {
@@ -177,11 +197,7 @@ export function PersonalMemoryPageEditor({
           onChange={setMetadata}
         />
         <div className="flex flex-wrap gap-2">
-          <Button
-            isDisabled={busy || !title.trim() || !content.trim()}
-            type="submit"
-            variant="primary"
-          >
+          <Button isDisabled={!canSave} type="submit" variant="primary">
             {memory("memorySave")}
           </Button>
           {page && (

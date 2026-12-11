@@ -896,6 +896,10 @@ Both audiences use currently granted project read tools. Private Scratch can use
 
 Projectless Flow Studio Scratch uses the owner-only `scratch-personal-memory` tool profile when memory use is enabled. It admits personal search and exact read during an accepted turn and checks the current owner, assignment and preference before returning content. The first eligible prompt pins the effective guide and personal knowledge language.
 
+New project and Studio Scratch Runs record that lesson sources are tracked from launch. Assistant messages and results can support a lesson even when the agent never used a Knowledge tool. Extraction checks the recorded audience and source restrictions. For older Runs whose source history cannot be established, an independently attributed owner message can still be selected.
+
+An accepted private lesson retains the exact personal revisions and project grants used by its source. Reading, searching, or reusing a derived page, and replaying a dependent answer, require the owner to retain access to those sources. Forget, expiry, source deletion, and lost grants also apply through a chain of accepted lessons.
+
 ## Expectations
 
 - Scratch launch MUST select an effective platform ACP runner without collapsing runners that share an adapter, keep the prompt as the primary command-box surface with compact expandable selectors, and resolve an omitted `branchName` from server state.

@@ -277,6 +277,10 @@ it("renders masked items with zero leaked details and triggers permission-gated 
     );
     expect(forgetDialog()).toBeNull();
     expect(onForget).not.toHaveBeenCalled();
+    const scopeSummary = host.querySelector(
+      "button[aria-expanded]",
+    )!.textContent;
+
     await act(async () => forgetBtn.click());
     await act(async () =>
       forgetDialog()
@@ -286,6 +290,22 @@ it("renders masked items with zero leaked details and triggers permission-gated 
     expect(onForget).toHaveBeenCalledWith(
       expect.objectContaining({ itemKey: "personal:pm-1" }),
     );
+    expect(host.querySelector("button[aria-expanded]")!.textContent).toBe(
+      scopeSummary,
+    );
+    const forgottenRow = [
+      ...host.querySelectorAll('[data-masked="true"]'),
+    ].find((row) =>
+      row.textContent?.includes(
+        "disclosure.maskReason.personal_memory_forgotten",
+      ),
+    );
+
+    expect(forgottenRow).toBeDefined();
+    expect(forgottenRow!.outerHTML).not.toMatch(
+      /pm-1|Personal preference|Always summarize/,
+    );
+    expect(forgottenRow!.querySelector("button, a")).toBeNull();
 
     // Vault item has all curation flags false
     const vaultRow = host.querySelector<HTMLElement>(

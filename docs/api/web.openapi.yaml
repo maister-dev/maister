@@ -35130,7 +35130,7 @@ components:
           minLength: 8
           maxLength: 128
           pattern: "^[A-Za-z0-9._:-]+$"
-          description: Reserved request key. Lesson replay is resolved by the retained evidence episode and candidate identity.
+          description: Reuse the same key to retry the same selection for this owner and Scratch Run. Use a new key when changing the selected candidates, edits or target revisions. Reusing a key with different input returns 409 idempotency_payload_mismatch.
     WorkspaceLessonReceipts:
       type: object
       additionalProperties: false

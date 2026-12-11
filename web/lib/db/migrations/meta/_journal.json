@@ -3459,6 +3459,13 @@
       "when": 1796981518500,
       "tag": "0497_knowledge_persistence_guards",
       "breakpoints": true
+    },
+    {
+      "idx": 498,
+      "version": "7",
+      "when": 1796988857588,
+      "tag": "0498_retained_personal_read_sources",
+      "breakpoints": true
     }
   ]
 }

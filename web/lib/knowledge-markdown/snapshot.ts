@@ -44,6 +44,30 @@ export const portableRewriteSchema = z.strictObject({
 type PortableRewrite = z.infer<typeof portableRewriteSchema>;
 type SeparatedPage = Readonly<{ body: string; frontmatter: string }>;
 
+/** The Markdown parser excludes literal examples in code, comments and escapes. */
+export function hasUnsupportedSnapshotEmbed(body: string): boolean {
+  let unsupported = false;
+
+  markdownLanguage.parser.parse(body).iterate({
+    enter(node) {
+      if (unsupported) return false;
+      if (node.name !== "Image") return;
+      const url = node.node.getChild("URL");
+
+      if (url)
+        unsupported = !/^<?https?:\/\//i.test(body.slice(url.from, url.to));
+      else
+        unsupported =
+          body.startsWith("![[", node.from) &&
+          body.slice(node.to - 2, node.to) === "]]";
+
+      return false;
+    },
+  });
+
+  return unsupported;
+}
+
 function plainFrontmatter(source: string, remove: readonly string[]): string {
   const block = splitFrontmatter(source);
   const root = block.doc.contents;
@@ -161,7 +185,11 @@ export function serializePortablePage(input: {
           : posix
               .relative(posix.dirname(input.path), target + ".md")
               .split("/")
-              .map(encodeURIComponent)
+              .map((part) =>
+                encodeURIComponent(part)
+                  .replaceAll("(", "%28")
+                  .replaceAll(")", "%29"),
+              )
               .join("/") + fragment;
 
     const original = input.body.slice(link.start, link.end);

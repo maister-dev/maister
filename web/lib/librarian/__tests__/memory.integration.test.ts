@@ -487,3 +487,53 @@ it("KW-10 edits private page metadata while retaining the original revision", as
 
   expect(original).toMatchObject({ content, path: null, tags: null });
 });
+
+it("preserves chip metadata when adding a relation and keeps the head on an unchanged save", async () => {
+  const db = database.db;
+  const ownerId = await seedActiveUser(db);
+  const itemId = await rememberPersonalMemory(
+    ownerId,
+    {
+      kind: "preference",
+      scope: "general",
+      content: "Use a checklist.",
+      title: "Review format",
+      tags: ["review"],
+      aliases: ["My format"],
+    },
+    db,
+  );
+  const patch = {
+    title: "Review format",
+    expectedRevision: 1,
+    frontmatter: 'related_to: ["[[Delivery/Review]]"]\n',
+  };
+
+  await editPersonalMemory(ownerId, itemId, patch, db);
+  await expect(
+    openPersonalMemoryPage(db, ownerId, { itemId }),
+  ).resolves.toMatchObject({
+    revision: 2,
+    tags: ["review"],
+    aliases: ["My format"],
+  });
+  await editPersonalMemory(
+    ownerId,
+    itemId,
+    { ...patch, expectedRevision: 2 },
+    db,
+  );
+  await editPersonalMemory(
+    ownerId,
+    itemId,
+    { expectedRevision: 2, tags: [], aliases: [] },
+    db,
+  );
+  await expect(
+    openPersonalMemoryPage(db, ownerId, { itemId }),
+  ).resolves.toMatchObject({
+    revision: 3,
+    tags: [],
+    aliases: [],
+  });
+});

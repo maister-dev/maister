@@ -21,7 +21,7 @@ import {
   readMemoryAuthoringSettings,
 } from "@/lib/memory-authoring/settings";
 import { retainRunMemoryAuthoringInTransaction } from "@/lib/memory-authoring/run-context";
-import { authorizeScratchAmbientSources } from "@/lib/brain/scratch-ambient-sources";
+import { authorizeRunKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosure";
 import { unavailableKnowledgeReference } from "@/lib/brain/knowledge-restrictions";
 import { executionCommands, runMessages, scratchRuns } from "@/lib/db/schema";
 import { PromptPayloadSchema } from "@/lib/execution-host/command-request";
@@ -214,6 +214,7 @@ export async function admitFrozenScratchPrompt(
     .select({
       intent: scratchRuns.activePromptIntent,
       ambientSources: scratchRuns.ambientSources,
+      personalMemoryProtectedAt: scratchRuns.personalMemoryProtectedAt,
       launcherId: scratchRuns.createdByUserId,
     })
     .from(scratchRuns)
@@ -252,17 +253,26 @@ export async function admitFrozenScratchPrompt(
     );
   const senderUserId = await scratchIntentSender(tx, intent);
 
-  if (scratch?.ambientSources != null) {
+  if (
+    scratch &&
+    (scratch.ambientSources != null ||
+      scratch.personalMemoryProtectedAt != null)
+  ) {
     const initial =
       intent.owner.ref.variant === "initial" ||
       intent.owner.ref.variant === "package_initial";
-    const actor = senderUserId ?? (initial ? scratch.launcherId : null);
+    const actor =
+      senderUserId ??
+      (initial ||
+      (scratch.personalMemoryProtectedAt && scratch.ambientSources == null)
+        ? scratch.launcherId
+        : null);
 
     if (!actor) throw unavailableKnowledgeReference();
-    await authorizeScratchAmbientSources(
+    await authorizeRunKnowledgeDisclosure(
       tx,
       { kind: "user", userId: actor },
-      scratch.ambientSources,
+      client.assignment.runId,
     );
   }
 

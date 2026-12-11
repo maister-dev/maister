@@ -1486,6 +1486,89 @@ describe("Scoped space_librarian turns, token isolation, and /api/runs guards (T
     await revokeSpaceLibrarianTurnToken(database.db, turnId);
   });
 
+  it("conceals a Space reply based only on a folder label after its backing page grant is revoked", async () => {
+    const actor = await insertUser();
+    const project = await seedProjectRow(database.db);
+
+    await addProjectMember(project.id, actor.id, "owner");
+    await database.pool.query(
+      "UPDATE projects SET brain_enabled=true WHERE id=$1",
+      [project.id],
+    );
+    const { record } = await createDirectKnowledgeRecord(
+      database.db,
+      { kind: "user", userId: actor.id },
+      {
+        owner: { kind: "project", projectId: project.id },
+        kind: "lesson",
+        title: "Restricted source page",
+        content: "Folder naming decision",
+        path: "Upcoming release/Notes",
+        idempotencyKey: randomUUID(),
+      },
+    );
+
+    await database.pool.query(
+      `INSERT INTO brain_record_grants(record_id,principal_type,principal_id,action,created_by)
+       VALUES($1,'user',$2,'knowledge:read',$3)`,
+      [record.id, actor.id, JSON.stringify({ kind: "user", id: actor.id })],
+    );
+    const space = await createSpace(database.db, actor, randomUUID(), {
+      slug: "folder-disclosure",
+      name: "Folder disclosure",
+      projectIds: [project.id],
+    });
+    const { discussionId, turnId } = await seedSpaceDiscussionWithTurn({
+      spaceId: space.id,
+      actorId: actor.id,
+      userBody: "Which folder is available?",
+      selectedProjectIds: [project.id],
+    });
+
+    await database.db
+      .update(spaceDiscussionTurns)
+      .set({ status: "running", startedAt: new Date() })
+      .where(eq(spaceDiscussionTurns.id, turnId));
+    const token = await issueSpaceLibrarianTurnToken(database.db, {
+      turnId,
+      discussionId,
+      ownerUserId: actor.id,
+      expiresAt: new Date(Date.now() + 600_000),
+    });
+    const response = await knowledgeFoldersRoute(
+      new NextRequest("http://localhost/api/v1/ext/knowledge/folders", {
+        headers: { authorization: `Bearer ${token.secret}` },
+      }),
+    );
+
+    expect(response.status, await response.clone().text()).toBe(200);
+    expect(await response.json()).toEqual({
+      folders: [{ path: "Upcoming release", label: "Upcoming release" }],
+      items: [],
+      nextCursor: null,
+    });
+    const reply = "The folder is Upcoming release.";
+    const settled = await database.db.transaction((tx) =>
+      settleSpaceDiscussionTurnInTx(tx as unknown as SpaceDb, {
+        turnId,
+        outcome: { status: "completed", reply },
+      }),
+    );
+    const readReply = async () =>
+      (
+        await listDiscussionMessages(database.db, actor, discussionId, {
+          limit: 2,
+        })
+      ).items.find(({ id }) => id === settled?.responseMessageId);
+
+    expect(await readReply()).toMatchObject({ body: reply, restricted: false });
+    await database.pool.query(
+      "UPDATE brain_record_grants SET revoked_at=now() WHERE record_id=$1 AND principal_id=$2",
+      [record.id, actor.id],
+    );
+    expect(await readReply()).toMatchObject({ body: "", restricted: true });
+  });
+
   it("IT-EDGE-SDS-03 fences mid-turn scope_generation drift (stale_scope) and mid-turn source grant revocation (source_access_revoked)", async () => {
     const owner = await insertUser("member", "Fence Owner");
     const coOwner = await insertUser("member", "Co-Owner");

@@ -61,7 +61,9 @@ import {
   normalizeKnowledgePath,
   parseKnowledgeMarkdown,
 } from "@/lib/knowledge-markdown/codec";
+import { MAX_PATH_BYTES } from "@/lib/knowledge-markdown/paths";
 import {
+  hasUnsupportedSnapshotEmbed,
   parsePortablePage,
   portableRewriteSchema,
   restoreReviewedSnapshotLinks,
@@ -225,8 +227,38 @@ function oversized(): MaisterError {
   );
 }
 
-function archivePath(record: KnowledgeRecordDto): string {
-  return record.path ?? `Unorganized/${contentDigest(record.id).slice(0, 24)}`;
+function archivePaths(
+  records: readonly KnowledgeRecordDto[],
+): Map<string, string> {
+  const paths = new Map<string, string>();
+  const reserved = new Set<string>();
+
+  for (const record of records) {
+    if (!record.path || /[[\]]/.test(record.path)) continue;
+    paths.set(record.id, record.path);
+    reserved.add(knowledgeLookupKey(record.path));
+  }
+  for (const record of records) {
+    if (paths.has(record.id)) continue;
+    const unfiled = `Unorganized/${contentDigest(record.id).slice(0, 24)}`;
+    const stem =
+      record.path?.replaceAll("[", "(").replaceAll("]", ")") ?? unfiled;
+    let member = stem;
+    let suffix = 1;
+
+    while (reserved.has(knowledgeLookupKey(member))) {
+      member = stem + "-" + ++suffix;
+      if (
+        Buffer.byteLength(member) > MAX_PATH_BYTES ||
+        Buffer.byteLength(knowledgeLookupKey(member)) > MAX_PATH_BYTES
+      )
+        member = unfiled + "-" + suffix;
+    }
+    paths.set(record.id, member);
+    reserved.add(knowledgeLookupKey(member));
+  }
+
+  return paths;
 }
 
 async function readProjectRecord(
@@ -487,23 +519,7 @@ export async function exportWorkspaceSnapshot(
 ): Promise<Buffer> {
   return db.transaction(async (tx) => {
     const { records } = await readSnapshotSelection(tx, actor, selection);
-    const paths = new Map(
-      records.map((record) => [record.id, archivePath(record)] as const),
-    );
-    const explicit = new Set(
-      records.flatMap((record) =>
-        record.path ? [knowledgeLookupKey(record.path)] : [],
-      ),
-    );
-
-    for (const record of records) {
-      if (record.path) continue;
-      let member = paths.get(record.id)!;
-
-      while (explicit.has(knowledgeLookupKey(member))) member += "-unfiled";
-      explicit.add(knowledgeLookupKey(member));
-      paths.set(record.id, member);
-    }
+    const paths = archivePaths(records);
 
     const zip = new AdmZip();
     const entries = [];
@@ -554,6 +570,16 @@ export async function exportWorkspaceSnapshot(
     const bytes = zip.toBuffer();
 
     if (bytes.length > importMaxBytes()) throw oversized();
+    log.debug(
+      {
+        projectId: selection.projectId,
+        pages: records.length,
+        portableNames: records.filter(
+          (record) => record.path && record.path !== paths.get(record.id),
+        ).length,
+      },
+      "[FIX:knowledge-snapshot-paths] exported portable member names",
+    );
 
     return bytes;
   });
@@ -619,12 +645,13 @@ async function parseArchive(input: SnapshotInput) {
     try {
       const text = decoder.decode(entry.bytes);
       const note = parsePortablePage(entry.path, text);
-      const unsupported = /!\[\[|!\[[^\]\n]*\]\((?!https?:)/i.test(note.body);
 
       files.set(entry.path, {
         hash: contentDigest(text),
         note,
-        ...(unsupported && { problem: "unsupported_embed" }),
+        ...(hasUnsupportedSnapshotEmbed(note.body) && {
+          problem: "unsupported_embed",
+        }),
       });
     } catch (error) {
       if (!(
@@ -746,7 +773,7 @@ function inspectImportLinks(
   };
   const targets = tokens.map((token, index): PlannedTarget | null => {
     const retained = prior[index];
-    const result = resolve(token, entry.desired?.path ?? null);
+    const result = resolve(token, entry.path);
     const retainedPage = retained
       ? pages.get(`record:${retained.id}`)
       : undefined;
@@ -890,8 +917,9 @@ async function planImport(
         : undefined;
     const baseNote = base ? parseKnowledgeMarkdown(base.assertion) : null;
     const baseHeading = baseNote?.body.match(/^#\s+(.+?)\s*$/m)?.[1];
+    // The archive may use a portable filename for a bracketed or unfiled page.
     const basePath =
-      trustworthyBase?.path === path && !base?.path ? null : path;
+      base && trustworthyBase?.path === path ? (base.path ?? null) : path;
     const equalToExport = trustworthyBase?.hash === input.hash;
     const unchangedTitle =
       base &&
@@ -959,8 +987,10 @@ async function planImport(
       });
       continue;
     }
+    const destination =
+      basePath === null ? undefined : byPath.get(knowledgeLookupKey(basePath));
     const occupied =
-      existing && existing.id !== current.id ? existing.id : undefined;
+      destination && destination.id !== current.id ? destination.id : undefined;
 
     if (!base || base.revision !== current.revision) {
       plan.push({
@@ -1106,6 +1136,9 @@ export async function previewWorkspaceSnapshot(
         pages: plan.length,
         pagesWithLinkIssues: plan.filter((entry) => entry.links?.issues.length)
           .length,
+        unsupportedEmbeds: plan.filter(
+          (entry) => entry.problem === "unsupported_embed",
+        ).length,
       },
       "[FIX:knowledge-snapshot-links] reviewed import destinations",
     );
@@ -1286,6 +1319,7 @@ export async function applyWorkspaceSnapshot(
                 reason: "Imported from an Obsidian snapshot",
               },
               scheduleEmbedding,
+              entry.editedOccurrences,
             )
           : await createDirectKnowledgeRecord(
               batch,

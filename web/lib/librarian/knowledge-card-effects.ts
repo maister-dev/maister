@@ -44,7 +44,10 @@ import {
   authorizeSourceRestrictions,
   restrictionsForKnowledgeAccess,
 } from "@/lib/brain/knowledge-restrictions";
-import { createBrainProposal } from "@/lib/brain/proposals";
+import {
+  createBrainProposal,
+  lockProjectBrainEvidenceItems,
+} from "@/lib/brain/proposals";
 import {
   librarianCards,
   librarianConversations,
@@ -203,24 +206,20 @@ export async function prepareKnowledgeCard(
     ).rows;
 
     if (!project) throw changed();
-    const evidence = await tx.execute<{ id: string }>(sql`
-      SELECT id FROM brain_items WHERE project_id=${project.id}
-        AND id=ANY(ARRAY(SELECT jsonb_array_elements_text(${JSON.stringify(proposal.evidenceItemIds)}::jsonb)))
-        AND status='active' AND visibility='owner_grants' AND coalesce(source_restrictions,'[]'::jsonb)='[]'::jsonb
-        AND (expires_at IS NULL OR expires_at>transaction_timestamp()) FOR SHARE
-    `);
+    const evidence = await lockProjectBrainEvidenceItems(
+      tx,
+      project.id,
+      proposal.evidenceItemIds,
+    );
 
-    if (evidence.rows.length !== new Set(proposal.evidenceItemIds).size)
+    if (evidence.length !== new Set(proposal.evidenceItemIds).size)
       throw changed();
 
     return {
       kind: proposal.action,
       projectId: project.id,
       target: { projectId: project.id },
-      revision: contentDigest([
-        project.id,
-        evidence.rows.map(({ id }) => id).sort(),
-      ]),
+      revision: contentDigest([project.id, evidence.toSorted()]),
       preview: completeEffectPreview(proposal.draft, proposal.action),
       restrictions: canonicalKnowledgeRestrictions(inherited),
     };

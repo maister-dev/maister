@@ -17,17 +17,18 @@ export type ScratchLessonWitnessOrigin = Readonly<{
   digest: string;
 }>;
 
-function exactProjectEvidence(
+export function exactScratchEvidence(
   runId: SQL,
   kind: SQL,
   identity: SQL,
   digest: SQL,
+  visibility: "private" | "project",
 ): SQL {
   return sql`EXISTS (
     SELECT 1 FROM scratch_lesson_source_audiences a
     WHERE a.run_id=${runId} AND a.source_kind=${kind}
       AND (a.source_kind || ':' || a.source_id)=${identity}
-      AND a.visibility='project' AND a.digest=${digest}
+      AND a.visibility=${visibility} AND a.digest=${digest}
       AND (
         (a.source_kind='message' AND EXISTS (
           SELECT FROM run_messages m WHERE m.run_id=a.run_id AND m.id=a.source_id
@@ -86,7 +87,7 @@ export function scratchLessonWitnessReadPolicy(
       SELECT 1 FROM scratch_runs s WHERE s.run_id=${scratchWitnessRunId(locator)}
         AND s.visibility='project' AND s.personal_memory_protected_at IS NULL
         AND CASE WHEN ${typed} THEN
-          ${exactProjectEvidence(sql`s.run_id`, sql`${origin}->>'kind'`, sql`${origin}->>'identity'`, sql`${origin}->>'digest'`)}
+          ${exactScratchEvidence(sql`s.run_id`, sql`${origin}->>'kind'`, sql`${origin}->>'identity'`, sql`${origin}->>'digest'`, "project")}
         ELSE EXISTS (
           SELECT 1 FROM brain_lesson_extractions c JOIN brain_proposals p ON p.id=c.proposal_id
           WHERE c.run_id=s.run_id
@@ -95,7 +96,7 @@ export function scratchLessonWitnessReadPolicy(
               SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(c.candidate->'evidence')='array'
                 THEN c.candidate->'evidence' ELSE '[]'::jsonb END) AS item(e)
               WHERE ${locator}->>'content'=concat(e->>'href',chr(10),chr(10),e->>'excerpt')
-                AND ${exactProjectEvidence(sql`s.run_id`, sql`e->>'kind'`, sql`e->>'identity'`, sql`e->>'digest'`)}
+                AND ${exactScratchEvidence(sql`s.run_id`, sql`e->>'kind'`, sql`e->>'identity'`, sql`e->>'digest'`, "project")}
             )
         ) END
     )
@@ -137,14 +138,34 @@ export async function assertScratchLessonWitnessSource(
   throw unavailableKnowledgeReference();
 }
 
+// Edits replace the claim's evidence, but its native Scratch sources continue to
+// constrain disclosure. The immutable ledger covers edits made before this policy.
+function retainedRecordWitnesses(recordId: SQL, revision: SQL): SQL {
+  return sql`FROM (
+    SELECT DISTINCT e.witness_id FROM brain_revision_evidence e
+    WHERE e.record_id=${recordId} AND e.revision<=${revision}
+  ) retained JOIN brain_evidence_witnesses w ON w.id=retained.witness_id`;
+}
+
+/** Legacy Brain transports can retain only a project grant for an item. */
+export function projectOnlyBrainItemPolicy(alias: string): SQL {
+  const item = sql.identifier(alias);
+
+  return sql`(${item}.visibility='owner_grants'
+    AND coalesce(${item}.source_restrictions,'[]'::jsonb)='[]'::jsonb
+    AND NOT EXISTS (
+      SELECT 1 ${retainedRecordWitnesses(sql`${item}.id`, sql`${item}.current_revision`)}
+      WHERE ${isScratchLessonWitness(sql`w.id`, sql`w.capture_locator`, sql`w.selector`)}
+    ))`;
+}
+
 export function scratchLessonRecordReadPolicy(
   recordId: SQL,
   revision: SQL,
 ): SQL {
   return sql`NOT EXISTS (
-    SELECT 1 FROM brain_revision_evidence e JOIN brain_evidence_witnesses w ON w.id=e.witness_id
-    WHERE e.record_id=${recordId} AND e.revision=${revision}
-      AND NOT ${scratchLessonWitnessReadPolicy(sql`w.id`, sql`w.capture_locator`, sql`w.selector`)}
+    SELECT 1 ${retainedRecordWitnesses(recordId, revision)}
+    WHERE NOT ${scratchLessonWitnessReadPolicy(sql`w.id`, sql`w.capture_locator`, sql`w.selector`)}
   )`;
 }
 
@@ -153,16 +174,29 @@ export async function assertScratchLessonRecordSources(
   recordId: string,
   revision: number,
 ): Promise<void> {
-  const { rows } = await tx.execute(sql`
-    SELECT DISTINCT w.id, ${scratchWitnessRunId(sql`w.capture_locator`)} AS origin
-    FROM brain_revision_evidence e JOIN brain_evidence_witnesses w ON w.id=e.witness_id
-    WHERE e.record_id=${recordId} AND e.revision=${revision}
-      AND ${isScratchLessonWitness(sql`w.id`, sql`w.capture_locator`, sql`w.selector`)}
-    ORDER BY origin, w.id
+  const origins = await tx.execute(sql`
+    SELECT locked.run_id FROM (
+      SELECT DISTINCT ${scratchWitnessRunId(sql`w.capture_locator`)} AS run_id
+      ${retainedRecordWitnesses(sql`${recordId}`, sql`${revision}`)}
+      WHERE ${isScratchLessonWitness(sql`w.id`, sql`w.capture_locator`, sql`w.selector`)}
+      ORDER BY run_id
+    ) origin LEFT JOIN LATERAL (
+      SELECT s.run_id FROM scratch_runs s WHERE s.run_id=origin.run_id FOR SHARE
+    ) locked ON true
   `);
 
-  for (const row of rows)
-    await assertScratchLessonWitnessSource(tx, String(row.id));
+  if (!origins.rows.length) return;
+  const readable = await tx.execute(sql`
+    SELECT 1 WHERE ${scratchLessonRecordReadPolicy(sql`${recordId}`, sql`${revision}`)}
+  `);
+
+  if (!readable.rows.length) {
+    log.debug(
+      { recordId, revision },
+      "[FIX:scratch-witness] retained record source unavailable",
+    );
+    throw unavailableKnowledgeReference();
+  }
 }
 
 /** A Scratch proposal requires the original project audience and current bytes for every native source. */
@@ -181,7 +215,7 @@ export function scratchLessonProposalSourcePolicy(proposalId: SQL): SQL {
       OR jsonb_array_length(${evidence}) NOT BETWEEN 1 AND 12
       OR EXISTS (
         SELECT 1 FROM jsonb_array_elements(${evidence}) AS item(e)
-        WHERE NOT (${exactProjectEvidence(sql`c.run_id`, sql`e->>'kind'`, sql`e->>'identity'`, sql`e->>'digest'`)})
+        WHERE NOT (${exactScratchEvidence(sql`c.run_id`, sql`e->>'kind'`, sql`e->>'identity'`, sql`e->>'digest'`, "project")})
       )
     )
   )`;

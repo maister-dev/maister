@@ -170,7 +170,10 @@ The `memory_harvest` consumer rides the `domain_events` dispatcher
 (`RUN_TERMINAL_EVENT_KINDS` + `gate.failed`; `run.review` excluded). Under
 [ADR-242](../decisions/adr-242.md), a newly finished task-backed Run can produce a
 proposal when enabled by its project. An authorized reviewer decides whether to
-publish it. A user may also extract from an accessible historical Run. Scratch
+publish it. If the Run's captured sources are unavailable to its creator, the
+consumer skips that Run and continues with the next event, including events
+from other projects. Provider and database failures retain the dispatcher's
+retry behavior. A user may also extract from an accessible historical Run. Scratch
 learning follows the workspace review flow. The sequence below applies to the
 remaining legacy direct-retention events on enabled projects.
 

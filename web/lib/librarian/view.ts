@@ -41,6 +41,7 @@ import {
   toDialogueAttachmentSummaries,
 } from "@/lib/attachments/dialogue-attachments";
 import { loadInjectedMemoryForViewer } from "@/lib/brain/injected-memory-read";
+import { personalMemoryDependenciesReadable } from "@/lib/personal-memory/dependencies";
 import {
   librarianCards,
   librarianConversations,
@@ -227,7 +228,15 @@ export async function librarianMessageDtos(
             sourceProjectIds: librarianMemoryItems.sourceProjectIds,
           })
           .from(librarianMemoryItems)
-          .where(inArray(librarianMemoryItems.id, referencedMemoryIds))
+          .where(
+            and(
+              inArray(librarianMemoryItems.id, referencedMemoryIds),
+              personalMemoryDependenciesReadable(
+                librarianMemoryItems.sourceRefs,
+                librarianMemoryItems.userId,
+              ),
+            ),
+          )
       : [];
   const visibleMemoryIds = new Set(
     memoryRows

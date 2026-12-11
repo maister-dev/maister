@@ -29,6 +29,7 @@ import { sql, type SQL } from "drizzle-orm";
 import pino from "pino";
 
 import { createKnowledgeProposal } from "./knowledge-proposals";
+import { projectOnlyBrainItemPolicy } from "./lesson-source-authority";
 import {
   authorizeSourceRestrictions,
   unavailableKnowledgeReference,
@@ -75,6 +76,22 @@ type ProposalTxDb = ProposalDb & {
 
 export type BrainProposalDb = ProposalDb;
 export type BrainProposalTransactionalDb = ProposalTxDb;
+
+export async function lockProjectBrainEvidenceItems(
+  tx: ProposalDb,
+  projectId: string,
+  itemIds: readonly string[],
+): Promise<string[]> {
+  const { rows } = await tx.execute(sql`
+    SELECT i.id FROM brain_items i WHERE i.project_id=${projectId}
+      AND i.id IN (SELECT jsonb_array_elements_text(${JSON.stringify(itemIds)}::jsonb))
+      AND i.status='active' AND ${projectOnlyBrainItemPolicy("i")}
+      AND (i.expires_at IS NULL OR i.expires_at>transaction_timestamp())
+    ORDER BY i.id FOR SHARE OF i
+  `);
+
+  return rows.map(({ id }) => String(id));
+}
 
 export interface BrainProposalDto {
   id: string;

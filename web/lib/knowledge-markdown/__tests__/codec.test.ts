@@ -5,6 +5,7 @@ import {
   parseKnowledgeMarkdown,
   updateKnowledgeMetadata,
 } from "../codec";
+import { authoredPageFields } from "../page-fields";
 
 describe("Knowledge Markdown codec", () => {
   it("uses a stable NFC key and rejects unsafe paths before normalization", () => {
@@ -160,4 +161,35 @@ describe("Knowledge Markdown codec", () => {
       parseKnowledgeMarkdown("---\ntags: [true]\n---\nBody"),
     ).toThrow("Invalid knowledge frontmatter");
   });
+});
+
+it("applies only newly authored metadata when retained chips differ from the old YAML", () => {
+  const initial = "tags: [old]\naliases: [First]\ncustom: keep\n";
+  const previous = {
+    content: "---\n" + initial + "---\nBody",
+    tags: ["current"],
+    aliases: ["First"],
+    frontmatter: initial,
+  };
+  const changed = authoredPageFields(
+    { content: previous.content.replace("[First]", "[Second]") },
+    previous,
+  );
+
+  expect(changed.tags).toBeUndefined();
+  expect(changed.aliases).toEqual(["Second"]);
+  expect(changed.frontmatter).toContain('tags: ["current"]');
+  expect(changed.frontmatter).toContain("custom: keep");
+  expect(
+    authoredPageFields({ frontmatter: "aliases: []" }, previous),
+  ).toMatchObject({ aliases: [], tags: undefined });
+  for (const invalid of [
+    JSON.stringify(Array.from({ length: 11 }, (_, i) => String(i))),
+    JSON.stringify(["a".repeat(65)]),
+    JSON.stringify(["a[bracket]"]),
+  ]) {
+    expect(() =>
+      authoredPageFields({ content: "---\ntags: " + invalid + "\n---\nBody" }),
+    ).toThrow("Invalid knowledge frontmatter");
+  }
 });

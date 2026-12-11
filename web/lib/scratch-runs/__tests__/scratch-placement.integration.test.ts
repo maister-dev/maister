@@ -2005,6 +2005,20 @@ it("IT-KW-06 uses a project Scratch credential without letting personal context 
 
   while (!step.done) step = await launch.next();
   const { runId } = step.value;
+  const { readScratchEvidence } =
+    await import("@/lib/knowledge-learning/scratch-evidence");
+  const resultEvidence = () =>
+    db.transaction((tx) =>
+      readScratchEvidence(tx, { runId, userId: USER_ID }, "personal", {
+        resultRevision: 1,
+      }),
+    );
+
+  await db.execute(sql`
+    INSERT INTO run_results(id,run_id,revision,validity,schema_ref,schema_version,schema_sha256,value,value_bytes,producer_kind,producer_ref,engine_version)
+    VALUES(${randomUUID()},${runId},1,'valid','result',1,${"a".repeat(64)},'{"verified":true}'::jsonb,17,'flow_node','work','3.15.0')
+  `);
+  expect(await resultEvidence()).toMatchObject([{ identity: "result:1" }]);
   const create = fake
     .callsOf("createSession")
     .find((call) => call.envelope?.fence.runId === runId);
@@ -2100,6 +2114,7 @@ it("IT-KW-06 uses a project Scratch credential without letting personal context 
 
     expect(page.status, await page.clone().text()).toBe(200);
     expect(await page.json()).toMatchObject({ itemId, revision: 1 });
+    expect(await resultEvidence()).toEqual([]);
     await db
       .update(schema.projectMembers)
       .set({ role: "viewer" })

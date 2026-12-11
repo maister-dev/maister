@@ -29,7 +29,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { NextRequest } from "next/server";
-import { and, eq, isNull } from "drizzle-orm";
+import { and, eq, isNull, sql } from "drizzle-orm";
 import { type NodePgDatabase } from "drizzle-orm/node-postgres";
 import {
   afterAll,
@@ -628,7 +628,10 @@ describe("project-less rows are invisible to project-scoped queries (ADR-097)", 
 
 describe("launchLocalPackageAssistant + a turn (ADR-097 T5.7)", () => {
   it("IT-KW-06 gives Studio Scratch an owner-only personal read credential for its active turn", async () => {
-    const { rememberPersonalMemory } = await import("@/lib/librarian/memory");
+    const { forgetPersonalMemory, rememberPersonalMemory } =
+      await import("@/lib/librarian/memory");
+    const { assertRunKnowledgeDisclosure } =
+      await import("@/lib/brain/knowledge-run-disclosure");
     const { GET: personalSearch } =
       await import("@/app/api/v1/ext/librarian/memory/route");
     const { GET: personalRead } =
@@ -665,7 +668,8 @@ describe("launchLocalPackageAssistant + a turn (ADR-097 T5.7)", () => {
     });
     const itemId = await rememberPersonalMemory(userId, {
       kind: "preference",
-      scope: "general",
+      scope: "project",
+      projectSlug,
       content: "Always order Studio migrations by dependency.",
     });
 
@@ -782,12 +786,98 @@ describe("launchLocalPackageAssistant + a turn (ADR-097 T5.7)", () => {
     );
 
     expect(afterTurn.status).toBe(403);
+    const messageId = randomUUID();
+
+    await db.execute(sql`
+      INSERT INTO run_messages(id,run_id,sequence,role,content)
+      SELECT ${messageId},${launched.runId},coalesce(max(sequence),0)+1,'assistant','Review schema changes in dependency order.'
+      FROM run_messages WHERE run_id=${launched.runId}
+    `);
+    const { readScratchEvidence } =
+      await import("@/lib/knowledge-learning/scratch-evidence");
+    const lessonEvidence = () =>
+      db.transaction((tx) =>
+        readScratchEvidence(tx, { runId: launched.runId, userId }, "personal", {
+          messageId,
+        }),
+      );
+
+    await expect(lessonEvidence()).resolves.toMatchObject([
+      {
+        personalSources: [{ itemId, revision: 1 }],
+        sourceProjectIds: [projectId],
+      },
+    ]);
+    const { GET: scratchDetail } =
+      await import("@/app/api/scratch-runs/[runId]/route");
+    const transcript = () =>
+      scratchDetail(
+        new NextRequest(`http://localhost/api/scratch-runs/${launched.runId}`),
+        { params: Promise.resolve({ runId: launched.runId }) },
+      );
+
+    expect(await (await transcript()).json()).toMatchObject({
+      messages: expect.arrayContaining([
+        expect.objectContaining({ id: messageId }),
+      ]),
+    });
     const [receipt] = await db
       .select()
       .from(schemaModule.librarianMemoryReadReceipts)
       .where(eq(schemaModule.librarianMemoryReadReceipts.itemId, itemId));
 
     expect(receipt).toMatchObject({ consumerId: launched.runId, userId });
+    const replay = () =>
+      assertRunKnowledgeDisclosure(
+        db,
+        { kind: "user", userId },
+        launched.runId,
+      );
+    const unavailable = {
+      details: { reason: "knowledge_reference_unavailable" },
+    };
+
+    await expect(replay()).resolves.toBeUndefined();
+    await db
+      .delete(schemaModule.projectMembers)
+      .where(
+        and(
+          eq(schemaModule.projectMembers.projectId, projectId),
+          eq(schemaModule.projectMembers.userId, userId),
+        ),
+      );
+    await expect(replay()).rejects.toMatchObject(unavailable);
+    await expect(lessonEvidence()).rejects.toMatchObject(unavailable);
+    const deniedTranscript = await transcript();
+
+    expect(deniedTranscript.ok).toBe(false);
+    expect(await deniedTranscript.text()).not.toContain(
+      "Review schema changes in dependency order",
+    );
+    await db
+      .insert(schemaModule.projectMembers)
+      .values({ projectId, userId, role: "owner" });
+    await expect(replay()).resolves.toBeUndefined();
+    await forgetPersonalMemory(userId, itemId);
+    await expect(replay()).rejects.toMatchObject(unavailable);
+    await db
+      .delete(schemaModule.librarianMemoryItems)
+      .where(eq(schemaModule.librarianMemoryItems.id, itemId));
+    await expect(replay()).rejects.toMatchObject(unavailable);
+    await expect(lessonEvidence()).rejects.toMatchObject(unavailable);
+    await db
+      .update(schemaModule.scratchRuns)
+      .set({ dialogStatus: "Done" })
+      .where(eq(schemaModule.scratchRuns.runId, launched.runId));
+    const remaining = await db.transaction((tx) =>
+      readScratchEvidence(tx, { runId: launched.runId, userId }, "personal", {
+        selection: "completed_run",
+      }),
+    );
+
+    expect(remaining.map((entry) => entry.excerpt)).toEqual([
+      "Review migration order",
+    ]);
 
     const [authoring] = await db
       .select({

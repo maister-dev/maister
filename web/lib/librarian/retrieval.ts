@@ -22,6 +22,8 @@ import pino from "pino";
 import {
   librarianMessageSources,
   librarianProjectSources,
+  librarianSummaryReceiptId,
+  readLibrarianMemorySources,
   visibleLibrarianCapture,
   visibleLibrarianTurnSources,
 } from "./disclosed-context";
@@ -57,6 +59,7 @@ import {
   users,
 } from "@/lib/db/schema";
 import { getVisibleProjectIds } from "@/lib/queries/visible-projects";
+import { personalMemoryDependenciesReadable } from "@/lib/personal-memory/dependencies";
 
 const log = pino({
   name: "librarian.retrieval",
@@ -587,15 +590,25 @@ export async function retrieveLibrarianContext(
   let dropped = historyRows.length - visibleHistory.length;
   let coveredToSeq = 0n;
   let invalidated = 0;
+  const summaryMemory = await readLibrarianMemorySources(
+    tx,
+    input.ownerId,
+    summaryRows.map((row) => librarianSummaryReceiptId(row.id)),
+  );
 
   for (const row of summaryRows) {
+    const personal = summaryMemory.get(librarianSummaryReceiptId(row.id));
     const sources = await visibleLibrarianCapture(
       tx,
       input.ownerId,
       row.knowledgeAccess,
     );
 
-    if (sources === null) {
+    if (
+      sources === null ||
+      personal === null ||
+      personal?.some(({ projectId }) => !visible.has(projectId))
+    ) {
       dropped += 1;
       continue;
     }
@@ -610,6 +623,7 @@ export async function retrieveLibrarianContext(
     }
     const summarySources = [
       ...sources,
+      ...(personal ?? []),
       ...librarianProjectSources(row.sourceProjectIds),
     ];
 
@@ -655,6 +669,10 @@ export async function retrieveLibrarianContext(
           and(
             eq(librarianMemoryItems.userId, input.ownerId),
             isNull(librarianMemoryItems.forgottenAt),
+            personalMemoryDependenciesReadable(
+              librarianMemoryItems.sourceRefs,
+              librarianMemoryItems.userId,
+            ),
           ),
         )
     : [];

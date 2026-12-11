@@ -1599,6 +1599,7 @@ export async function* launchScratchRunStaged(
       });
       await tx.insert(scratchRuns).values({
         runId,
+        lessonSourcesFromLaunch: true,
         projectId: project.id,
         name,
         initialPrompt: args.body.prompt,
@@ -2667,6 +2668,7 @@ export async function* launchLocalPackageAssistantStaged(
       });
       await tx.insert(scratchRuns).values({
         runId,
+        lessonSourcesFromLaunch: true,
         projectId: null,
         localPackageId: pkg.id,
         name,

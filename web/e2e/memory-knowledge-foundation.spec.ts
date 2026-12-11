@@ -47,7 +47,35 @@ for (const locale of ["en", "ru"] as const) {
     await context.addCookies([
       { name: "NEXT_LOCALE", value: locale, url: baseURL! },
     ]);
+    const releaseConfig = Promise.withResolvers<void>();
+
+    if (locale === "ru") {
+      await page.route(
+        `**/api/projects/${slug}/persist-config?view=workflow`,
+        async (route) => {
+          await releaseConfig.promise;
+          await route.continue();
+        },
+        { times: 1 },
+      );
+    }
     await page.goto(`/projects/${slug}?tab=brain`);
+    if (locale === "ru") {
+      // A late checkout observation must leave the first-opening action in place.
+      const enable = main.getByTestId("brain-enable-cta-button");
+
+      try {
+        await expect(enable).toBeEnabled();
+        const before = await enable.boundingBox();
+
+        expect(before).not.toBeNull();
+        releaseConfig.resolve();
+        await expect(main.getByTestId("config-persist-status")).toBeVisible();
+        expect(await enable.boundingBox()).toEqual(before);
+      } finally {
+        releaseConfig.resolve();
+      }
+    }
     const enabled = page.waitForResponse(
       (response) =>
         response.url().endsWith(`/api/projects/${slug}/settings`) &&

@@ -3183,6 +3183,22 @@ it("KW-03 reads only the bound exact Run result and keeps captured repository by
   });
   if (!witness || !("witness" in witness))
     throw new Error("Missing repository witness");
+  await expect(
+    updateDirectKnowledgeRecord(
+      database.db,
+      { kind: "user", userId: readerId },
+      record.id,
+      {
+        expectedRevision: 1,
+        reason: "Confirm the same reviewed sources",
+        idempotencyKey: randomUUID(),
+        sourceSelections: [
+          repositorySelection,
+          { kind: "run_result", id: runId, revision: 1 },
+        ],
+      },
+    ),
+  ).resolves.toMatchObject({ record: { revision: 1, evidence: [witness] } });
   const edited = await updateDirectKnowledgeRecord(
     database.db,
     { kind: "user", userId: readerId },
@@ -4046,6 +4062,158 @@ it("IT-KW-08 publishes an Obsidian edit under the same ID, preserves exact links
   expect(await deniedExport.json()).toMatchObject({ code: "UNAUTHORIZED" });
 }, 40000);
 
+it("KW-08 exports bracketed paths with operable links, preserves live paths on edits and imports an explicit move", async () => {
+  vi.stubEnv("AUTH_SECRET", "workspace-archive-path-test-secret");
+  const { id: projectId } = await seedProjectRow(database.db);
+  const actor = { kind: "user" as const, userId: readerId };
+  const owner = { kind: "project" as const, projectId };
+
+  await database.pool.query(
+    "UPDATE projects SET brain_enabled=true WHERE id=$1",
+    [projectId],
+  );
+  await database.pool.query(
+    "INSERT INTO project_members(id,project_id,user_id,role) VALUES($1,$2,$3,'member')",
+    [randomUUID(), projectId, readerId],
+  );
+  const create = async (path: string, content: string, frontmatter?: string) =>
+    (
+      await createDirectKnowledgeRecord(database.db, actor, {
+        owner,
+        path,
+        title: path,
+        content,
+        frontmatter,
+        kind: "lesson",
+        idempotencyKey: randomUUID(),
+      })
+    ).record;
+  const rule = await create("Rules/Status", "A rule.");
+  const topic = await create(
+    "Topics/Review",
+    "Apply [[Rules/Status|the rule]].",
+    "depends_on: ['[[Rules/Status]]']",
+  );
+  const reserved = await create("Rules/Status (draft)", "Another rule.");
+  const bracketed = "Rules/Status [draft]";
+
+  await updateDirectKnowledgeRecord(database.db, actor, rule.id, {
+    expectedRevision: rule.revision,
+    path: bracketed,
+    reason: "Organize the draft",
+    idempotencyKey: randomUUID(),
+  });
+  const exported = await snapshotExport(
+    jsonRequest("/api/knowledge/snapshots/export", {
+      projectId,
+      recordIds: [rule.id, topic.id, reserved.id],
+    }),
+  );
+
+  expect(exported.status, await exported.clone().text()).toBe(200);
+  let zip = new AdmZip(Buffer.from(await exported.arrayBuffer()));
+  const member = zip
+    .getEntries()
+    .find(
+      (entry) =>
+        entry.entryName.endsWith(".md") &&
+        zip.readAsText(entry).includes(rule.id),
+    )!.entryName;
+  const portablePath = member.slice(0, -3);
+
+  expect(portablePath).not.toMatch(/[[\]]/);
+  expect(zip.readAsText("Rules/Status (draft).md")).toContain(reserved.id);
+  expect(zip.readAsText("Topics/Review.md")).toContain(
+    `[[${portablePath}|the rule]]`,
+  );
+  expect(zip.readAsText("Topics/Review.md")).toContain(`[[${portablePath}]]`);
+  zip.updateFile(
+    member,
+    Buffer.from(zip.readAsText(member).replace("A rule.", "Updated rule.")),
+  );
+  async function importCollection() {
+    const bytes = zip.toBuffer();
+    const preview = await snapshotPreview(
+      uploadSnapshot(
+        "/api/knowledge/snapshots/import/preview",
+        projectId,
+        bytes,
+      ),
+    );
+    const result = await preview.json();
+    const applied = await snapshotApply(
+      uploadSnapshot(
+        "/api/knowledge/snapshots/import/apply",
+        projectId,
+        bytes,
+        {
+          previewToken: result.previewToken,
+          idempotencyKey: randomUUID(),
+          resolutions: "{}",
+        },
+      ),
+    );
+
+    expect(applied.status, await applied.clone().text()).toBe(200);
+
+    return applied.json();
+  }
+
+  expect(await importCollection()).toMatchObject({
+    revised: 1,
+    unchanged: 2,
+    created: 0,
+  });
+  expect(await (await readRecord(rule.id)).json()).toMatchObject({
+    path: bracketed,
+    assertion: "Updated rule.",
+    revision: 3,
+  });
+  expect(await importCollection()).toMatchObject({
+    revised: 0,
+    unchanged: 3,
+    created: 0,
+  });
+
+  const current = await snapshotExport(
+    jsonRequest("/api/knowledge/snapshots/export", {
+      projectId,
+      recordIds: [rule.id, topic.id, reserved.id],
+    }),
+  );
+
+  zip = new AdmZip(Buffer.from(await current.arrayBuffer()));
+  zip.addFile("Published/Status.md", zip.readFile(member)!);
+  zip.deleteFile(member);
+  zip.updateFile(
+    "Topics/Review.md",
+    Buffer.from(
+      zip
+        .readAsText("Topics/Review.md")
+        .replaceAll(portablePath, "Published/Status"),
+    ),
+  );
+  expect(await importCollection()).toMatchObject({
+    revised: 2,
+    unchanged: 1,
+    created: 0,
+  });
+  expect(await (await readRecord(rule.id)).json()).toMatchObject({
+    path: "Published/Status",
+  });
+  expect(
+    (
+      await database.pool.query(
+        "SELECT kind,target_id FROM brain_workspace_link_occurrences WHERE record_id=$1 AND revision=2 ORDER BY kind",
+        [topic.id],
+      )
+    ).rows,
+  ).toEqual([
+    { kind: "mention", target_id: rule.id },
+    { kind: "relation", target_id: rule.id },
+  ]);
+});
+
 it("KW-08 reviews unresolved ZIP links and binds the reviewed destinations", async () => {
   vi.stubEnv("AUTH_SECRET", "workspace-archive-links-test-secret");
   const { id: projectId } = await seedProjectRow(database.db);
@@ -4085,7 +4253,18 @@ it("KW-08 reviews unresolved ZIP links and binds the reviewed destinations", asy
   }
   const zip = new AdmZip();
 
-  zip.addFile("Atlas/Other.md", Buffer.from("A newly imported note."));
+  const examples =
+    "A newly imported note.\n\n~~~md\n![[diagram]]\n~~~\n\n`![alt](diagram.png)` and ![remote](https://example.test/logo.png). <!-- ![[draft]] -->";
+
+  zip.addFile("Atlas/Other.md", Buffer.from(examples));
+  zip.addFile(
+    "Atlas/Diagram.md",
+    Buffer.from("A vault embed ![[diagram.png]]."),
+  );
+  zip.addFile(
+    "Atlas/Local.md",
+    Buffer.from("A local image ![diagram](diagram.png)."),
+  );
   zip.addFile(
     "Atlas/Allowed.md",
     Buffer.from("Use [Peer](Other.md) and [[Archive/Outside]]."),
@@ -4122,6 +4301,16 @@ it("KW-08 reviews unresolved ZIP links and binds the reviewed destinations", asy
       outcome: "conflict",
       problem: "missing_link",
       linkIssues: [{ target: "Atlas/Reviewed", status: "missing" }],
+    },
+    {
+      path: "Atlas/Diagram",
+      outcome: "unsupported",
+      problem: "unsupported_embed",
+    },
+    {
+      path: "Atlas/Local",
+      outcome: "unsupported",
+      problem: "unsupported_embed",
     },
     { path: "Atlas/Other", outcome: "create" },
     {
@@ -4184,6 +4373,15 @@ it("KW-08 reviews unresolved ZIP links and binds the reviewed destinations", asy
     { path: "Archive/Outside", id: outside.id },
     { path: "Atlas/Other", id: expect.any(String) },
   ]);
+
+  expect(
+    (
+      await database.pool.query(
+        "SELECT content FROM brain_items WHERE project_id=$1 AND path='Atlas/Other'",
+        [projectId],
+      )
+    ).rows,
+  ).toEqual([{ content: examples }]);
 
   const anotherZip = new AdmZip();
 

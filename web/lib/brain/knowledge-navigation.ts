@@ -5,7 +5,10 @@ import type { SQL } from "drizzle-orm";
 import type { SpaceKnowledgeRead } from "@/lib/spaces/knowledge-disclosure";
 import type { KnowledgePrincipal } from "./knowledge-types";
 import type { KnowledgeWorkspaceReadScope } from "./knowledge-query-policy";
-import type { KnowledgeRecordSelector } from "./knowledge-records";
+import type {
+  KnowledgeRecordRead,
+  KnowledgeRecordSelector,
+} from "./knowledge-records";
 import type {
   KnowledgeDatabase,
   KnowledgePrincipalIdentity,
@@ -19,6 +22,7 @@ import { z } from "zod";
 import { normalizedKnowledgeTagSql } from "./codec";
 import {
   retainKnowledgeNavigation,
+  retainSpaceKnowledgeNavigation,
   type TraceRef,
 } from "./knowledge-navigation-receipts";
 import { resolveKnowledgePrincipal } from "./knowledge-access";
@@ -89,8 +93,8 @@ const folderRowSchema = z.object({
   sort_key: z.string(),
   name: z.string(),
   path: z.string(),
-  id: z.string().nullable(),
-  revision: z.number().int().positive().nullable(),
+  id: z.string(),
+  revision: z.number().int().positive(),
 });
 
 function scopeSql(scope: KnowledgeWorkspaceReadScope, alias = "i"): SQL {
@@ -118,7 +122,7 @@ async function withNavigation<T>(
   ) => Promise<{
     result: T;
     trace?: readonly TraceRef[];
-    reads: readonly (Awaited<ReturnType<typeof readKnowledgeRecord>> & {
+    reads: readonly (KnowledgeRecordRead & {
       sourceRestrictions?: readonly KnowledgeAccessRestriction[];
     })[];
   }>,
@@ -154,23 +158,29 @@ async function withNavigation<T>(
         consumer,
         disclosed.flatMap(({ restrictions }) => restrictions),
       );
-      await retainKnowledgeNavigation(
-        tx,
-        consumer,
-        selection.operation,
-        selection.query,
-        trace ??
-          reads.map(({ record }) => ({
-            kind: "knowledge",
-            id: record.id,
-            revision: record.revision,
-            label: record.title,
-          })),
-      );
-      if (space && projects)
+      const references =
+        trace ?? reads.map(({ record }) => noteReference(record));
+
+      if (space && projects) {
         await recordSpaceKnowledgeRead(tx, space, projects, disclosed, {
           allowCompanyKnowledge: company,
         });
+        await retainSpaceKnowledgeNavigation(
+          tx,
+          space.turnId,
+          selection.operation,
+          selection.query,
+          references,
+        );
+      } else {
+        await retainKnowledgeNavigation(
+          tx,
+          consumer,
+          selection.operation,
+          selection.query,
+          references,
+        );
+      }
 
       return result;
     });
@@ -221,7 +231,10 @@ export function browseKnowledgeFolders(
     db,
     principal,
     space,
-    { operation: "folders", query: { path: input.path } },
+    {
+      operation: "folders",
+      query: { path: input.path, folderSourcesVersion: 1 },
+    },
     async (tx, identity, scope) => {
       const owner = input.owner
         ? input.owner.kind === "project"
@@ -252,10 +265,16 @@ export function browseKnowledgeFolders(
           array_to_string((string_to_array(path,'/'))[1:${parent.split("/").length}],'/') AS child_path
         FROM knowledge_readable_records
       ),
+      folder_sources AS (
+        SELECT DISTINCT ON (split_part(child_key,'/',1) COLLATE "C")
+          split_part(child_key,'/',1) AS folder_key, child_path, id, current_revision
+        FROM children WHERE strpos(child_key,'/') > 0
+        ORDER BY split_part(child_key,'/',1) COLLATE "C", child_path COLLATE "C", id COLLATE "C"
+      ),
       entries AS (
-        SELECT 'folder' AS kind, 'f/' || split_part(child_key,'/',1) AS sort_key, min(child_path COLLATE "C") AS path,
-          min(reverse(split_part(reverse(child_path),'/',1)) COLLATE "C") AS name, NULL::text AS id, NULL::integer AS revision
-        FROM children WHERE strpos(child_key,'/') > 0 GROUP BY split_part(child_key,'/',1)
+        SELECT 'folder' AS kind, 'f/' || folder_key AS sort_key, child_path AS path,
+          reverse(split_part(reverse(child_path),'/',1)) AS name, id, current_revision AS revision
+        FROM folder_sources
         UNION ALL
         SELECT 'record', 'r/' || child_key || '/' || id, path, title, id, current_revision
         FROM children WHERE strpos(child_key,'/') = 0
@@ -265,39 +284,47 @@ export function browseKnowledgeFolders(
     `);
       const page = z.array(folderRowSchema).parse(rows.slice(0, input.limit));
       const folders: { path: string; label: string }[] = [];
-      const reads: Awaited<ReturnType<typeof readKnowledgeRecord>>[] = [];
+      const items: KnowledgePageReference[] = [];
+      const reads: KnowledgeRecordRead[] = [];
+      const trace: TraceRef[] = [];
 
       for (const row of page) {
-        if (row.kind === "folder")
+        const read = await readKnowledgeRecord(tx, principal, {
+          recordId: row.id,
+          revision: row.revision,
+        });
+        const reference = noteReference(read.record);
+
+        reads.push(read);
+        if (row.kind === "folder") {
           folders.push({ path: row.path, label: row.name });
-        else if (row.id && row.revision !== null)
-          reads.push(
-            await readKnowledgeRecord(tx, principal, {
-              recordId: row.id,
-              revision: row.revision,
-            }),
-          );
+          trace.push({ ...reference, label: truncateUtf16(row.name, 256) });
+        } else {
+          items.push(reference);
+          trace.push(reference);
+        }
       }
 
       log.debug(
         {
           operation: "folders",
           folders: folders.length,
-          records: reads.length,
+          records: items.length,
         },
-        "knowledge navigation page read",
+        "[FIX:folder-disclosure] retained sources for knowledge navigation page",
       );
 
       return {
         result: {
           folders,
-          items: reads.map(({ record }) => noteReference(record)),
+          items,
           nextCursor:
             rows.length > input.limit && page.length
               ? continuation(scopeId, page.at(-1)!.sort_key)
               : null,
         },
         reads,
+        trace,
       };
     },
   );

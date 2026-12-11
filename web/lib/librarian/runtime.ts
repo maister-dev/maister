@@ -66,6 +66,7 @@ import {
 } from "./retrieval";
 import { LIBRARIAN_SUMMARY_INSTRUCTIONS } from "./summary";
 
+import { personalMemoryHasGovernedSource } from "@/lib/personal-memory/dependencies";
 import { readMediaQuestionVersion } from "@/lib/services/structured-ask-media";
 import {
   assertConversationQuestionMedia,
@@ -631,6 +632,18 @@ async function prepareStart(
       authzFingerprint: fingerprint,
       contextEpoch: epoch,
     });
+    if (Object.keys(composed.memoryItemRevisions).length) {
+      await tx.execute(sql`
+        INSERT INTO librarian_memory_read_receipts(user_id,consumer_kind,consumer_id,turn_id,item_id,revision,forget_generation)
+        SELECT c.user_id,'librarian',${turn.id},${turn.id},i.id,r.revision,c.forget_generation
+        FROM jsonb_each_text(${JSON.stringify(composed.memoryItemRevisions)}::jsonb) ref
+        JOIN librarian_memory_items i ON i.id=ref.key
+        JOIN librarian_memory_item_revisions r ON r.item_id=i.id AND r.revision=ref.value::int
+        JOIN librarian_conversations c ON c.user_id=i.user_id
+        WHERE i.user_id=${ref.userId} AND ${personalMemoryHasGovernedSource(sql`i.source_refs`)}
+        ON CONFLICT DO NOTHING
+      `);
+    }
     await inheritLibrarianMemoryReceipts(tx, ref.userId, turn.id, {
       messageIds: composed.messageIds,
       summaryIds: Object.keys(composed.summaryRevisions),

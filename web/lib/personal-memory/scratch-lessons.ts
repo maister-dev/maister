@@ -1,6 +1,7 @@
 import "server-only";
 
 import type { Db } from "@/lib/execution-host/db";
+import type { LibrarianMemorySourceRef } from "@/lib/db/schema";
 import type {
   ScratchEvidenceSelection,
   ScratchLessonActor,
@@ -342,9 +343,19 @@ export async function previewPersonalScratchLessons(
       ],
     });
   }
+  const selected = new Set(candidates.map(({ candidateId }) => candidateId));
+
   await db.transaction(async (tx) => {
-    await lockScratchEvidence(tx, actor, "personal");
-    if (!actor.generation && candidates.length)
+    const current = await readScratchEvidence(tx, actor, "personal", selection);
+    const live = new Map(current.map(({ key, digest }) => [key, digest]));
+
+    if (
+      entries.some(
+        ({ key, digest }) => selected.has(key) && live.get(key) !== digest,
+      )
+    )
+      throw unavailable();
+    if (!actor.generation && selected.size)
       await protectScratchLessonSource(tx, actor.runId);
   });
 
@@ -817,6 +828,7 @@ export async function decidePersonalScratchLesson(
           content: memory.content,
         },
         tx,
+        { scratchRunId: input.runId },
       );
       itemId = target.id;
     } else {
@@ -827,20 +839,35 @@ export async function decidePersonalScratchLesson(
         conversation.contextEpoch,
       );
     }
-    const ref = {
-      scratchRunId: input.runId,
-      evidenceKey: source.key,
-      digest: source.digest,
-      projectId: source.projectId,
-    };
+    const refs: LibrarianMemorySourceRef[] = [
+      {
+        scratchRunId: input.runId,
+        evidenceKey: source.key,
+        digest: source.digest,
+        projectId: source.projectId,
+      },
+    ];
+
+    for (const page of source.personalSources ?? [])
+      refs.push({ kind: "personal_revision", projectId: null, ...page });
+    for (const projectId of source.sourceMemberProjectIds ?? [])
+      refs.push({ kind: "project_action", action: "readRepoFiles", projectId });
+    for (const projectId of source.sourceBrainProjectIds ?? [])
+      refs.push({ kind: "project_action", action: "readBrain", projectId });
+    const projects = [
+      ...new Set([
+        ...(source.projectId ? [source.projectId] : []),
+        ...(source.sourceProjectIds ?? []),
+      ]),
+    ];
 
     await tx
       .update(librarianMemoryItems)
       .set({
-        sourceRefs: sql`${librarianMemoryItems.sourceRefs} || ${JSON.stringify([ref])}::jsonb`,
-        ...(source.projectId && {
-          sourceProjectIds: sql`ARRAY(SELECT DISTINCT unnest(${librarianMemoryItems.sourceProjectIds} || ARRAY[${source.projectId}]::text[]))`,
-        }),
+        sourceRefs: sql`(SELECT jsonb_agg(DISTINCT reference)
+          FROM jsonb_array_elements(${librarianMemoryItems.sourceRefs} || ${JSON.stringify(refs)}::jsonb) reference)`,
+        sourceProjectIds: sql`ARRAY(SELECT unnest(${librarianMemoryItems.sourceProjectIds})
+          UNION SELECT jsonb_array_elements_text(${JSON.stringify(projects)}::jsonb))`,
       })
       .where(eq(librarianMemoryItems.id, itemId));
     await protectScratchLessonSource(tx, input.runId);

@@ -8,6 +8,8 @@ import { sql } from "drizzle-orm";
 import pino from "pino";
 import { z } from "zod";
 
+import { personalMemoryDependenciesReadable } from "./dependencies";
+
 import { toVectorLiteral } from "@/lib/brain/codec";
 import { getBrainEmbeddingClient } from "@/lib/brain/openai-compatible";
 import { getBrainSettings, isEmbeddingConfigured } from "@/lib/brain/settings";
@@ -40,6 +42,7 @@ export function personalEmbeddingGeneration(
 /** Use the current owner and every relevant project in each provider and commit gate. */
 function embeddingEligibility() {
   return sql`a.account_status='active' AND i.forgotten_at IS NULL
+    AND ${personalMemoryDependenciesReadable(sql`i.source_refs`, sql`i.user_id`)}
     AND (i.valid_until IS NULL OR i.valid_until > now())
     AND NOT EXISTS (
       SELECT FROM unnest(i.source_project_ids || CASE WHEN i.project_id IS NULL

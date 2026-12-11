@@ -5,6 +5,8 @@ import type { Db } from "@/lib/execution-host/db";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
 
+import { personalMemoryDependenciesReadable } from "./dependencies";
+
 import { isBrainSchemaApplied } from "@/lib/brain/guard";
 import { resolveKnowledgePrincipal } from "@/lib/brain/knowledge-access";
 import { knowledgeReadPolicyCte } from "@/lib/brain/knowledge-query-policy";
@@ -121,6 +123,7 @@ export async function bindPersonalMemoryLinks(
         SELECT i.id, i.path_key IS NOT DISTINCT FROM ${key} AS exact_path
         FROM librarian_memory_items i JOIN librarian_memory_item_revisions r ON r.item_id=i.id AND r.revision=i.revision
         WHERE i.user_id=${input.ownerId} AND i.forgotten_at IS NULL
+          AND ${personalMemoryDependenciesReadable(sql`i.source_refs`, sql`i.user_id`)}
           AND (i.valid_until IS NULL OR i.valid_until>now())
           AND (i.project_id IS NULL OR i.project_id=ANY(${visible})) AND i.source_project_ids <@ ${visible}
           AND (${matches}) ORDER BY exact_path DESC,i.id LIMIT 2

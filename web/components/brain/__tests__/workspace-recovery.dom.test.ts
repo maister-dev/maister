@@ -304,3 +304,40 @@ it("shows a refused Forget request inside the active confirmation", async () => 
     "memoryError",
   );
 });
+
+it("saves a personal folder change without writing its derived display title", async () => {
+  fetchMock.mockResolvedValueOnce(
+    Response.json({ itemId: "note", revision: 2 }),
+  );
+  await render(
+    createElement(PersonalMemoryPageEditor, {
+      page: {
+        itemId: "note",
+        title: "A legacy preference",
+        content: "A legacy preference",
+        revision: 1,
+        tags: [],
+        path: null,
+      },
+    }),
+  );
+  await click(host.querySelector("summary")!);
+  const save = button("memorySave");
+
+  expect(save.disabled).toBe(true);
+  const path = host.querySelector<HTMLInputElement>('input[name="path"]')!;
+
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      "value",
+    )!.set!.call(path, "Delivery/Review");
+    path.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  expect(save.disabled).toBe(false);
+  await click(save);
+  expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body))).toEqual({
+    path: "Delivery/Review",
+    expectedRevision: 1,
+  });
+});
