@@ -77,7 +77,7 @@ Namespace: `settings.*`.
 
 Project Brain policy and runner selections use shared controls. Existing project defaults, confirmation, and updates keep their request contracts.
 
-## Shared Knowledge workspace (Designed)
+## Shared Knowledge workspace (Implemented)
 
 The Brain panel offers Knowledge language and Automatically suggest lessons from completed task runs as independent settings.
 

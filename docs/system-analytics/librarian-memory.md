@@ -207,7 +207,7 @@ flowchart TD
     SNAP --> FENCE["Force mode=new + active governed_memory_source fence"]
 ```
 
-### Shared Knowledge workspace (Designed)
+### Shared Knowledge workspace (Implemented)
 
 My Memory reads and edits the revision ledger. Text retrieval covers the head immediately and owner-scoped vectors follow asynchronously. Forget invalidates all readable revisions, cached results and evidence replay. Scratch-origin cards use the same owner review and target revision check.
 

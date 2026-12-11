@@ -181,7 +181,7 @@ as a missing card. It cannot recreate the effect or reveal its payload.
 - **AV-08 (Implemented).** Tool and route admission MUST reject direct writes
   and projects or revisions beyond the owner's current visibility.
 
-### Shared Knowledge workspace (Designed)
+### Shared Knowledge workspace (Implemented)
 
 The eligible owner turn and eligible private Scratch use owner-bound personal reads. Shared task Runs, project-visible Scratch and Space sessions cannot access an owner namespace. Current source access applies to every displayed reference.
 

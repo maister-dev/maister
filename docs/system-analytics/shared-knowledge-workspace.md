@@ -1,6 +1,6 @@
 # Shared Knowledge workspace
 
-**Status:** Designed. Qualification requires receipts from the deployed `maister` project, the actual Run tool profiles, and desktop Obsidian.
+**Status:** Implemented. The stand checklist records real-project and desktop Obsidian acceptance separately.
 
 ## Purpose
 
@@ -41,7 +41,7 @@ The [Brain ERD](../db/brain-domain.md), [Company Brain ERD](../db/company-brain-
 
 ### Page organization and snapshot exchange
 
-Paths are relative to the owner, with slash separators and NFC Unicode. Comparison uses a lowercased NFC key. Empty, dot and parent components, absolute paths and backslashes are invalid. A page can have no organized path. Resolve owner-relative paths before short titles or aliases, and return an ambiguity when a short reference has several matches. Preserve an existing occurrence binding across rename, move, and path reuse. Index repeated occurrences separately, skip Markdown code, and project contextual backlinks from the authorized source revision.
+Paths are relative to the owner, with slash separators and NFC Unicode. Comparison uses a lowercased NFC key. Empty, dot and parent components, absolute paths and backslashes are invalid. A page can have no organized path. Resolve owner-relative paths before short titles or aliases, and return an ambiguity when a short reference has several matches. Preserve an existing occurrence binding across rename, move, and path reuse. Index repeated occurrences separately, skip Markdown code, and project contextual backlinks from the authorized source revision. The editor suggests authorized pages as the user types a wikilink and prefers the stored path for a filed page.
 
 Use YAML lists for `tags`, `aliases`, `depends_on` and `related_to`. A relation value is an Obsidian wikilink, such as `"[[Delivery/Review policy]]"`. Preserve ordinary Markdown and unrelated frontmatter. Export uses the current in-collection target path and MAIster permalinks for authorized targets outside the selection. The signed manifest records the exact link rewrites. On import, identical exported markup restores the base revision’s link text and binding even if a different page has taken the exported path. Edited link destinations resolve from the new markup. `maister_id` and `maister_revision` identify a page and its exported base. A new note without those keys resolves by normalized path in the selected project. Preview lists unknown/out-of-selection targets, collisions, unsupported entries and changed heads before any write. A changed archive, actor, authorization or head requires another review. Apply rechecks the whole selection under ordered locks and returns exact receipts.
 
@@ -54,6 +54,7 @@ Use YAML lists for `tags`, `aliases`, `depends_on` and `related_to`. A relation 
 | Personal Librarian | Owner's enabled aggregate scope and current grants | The active turn's owner when memory use is enabled |
 | Private Scratch | Current grants for its active project | The Run's owner when memory use is enabled and the Run is fenced to the owner |
 | Project-visible Scratch | Current grants for its active project | Concealed |
+| Private, projectless Studio Scratch | Unavailable without a project grant | Owner-only search and revision reads during the current turn, when personal memory use is enabled |
 
 Authorization precedes candidate generation, ranking, counting and cursor issuance. Recheck before disclosing slow reads and on replay. A note describing a restricted source inherits its disclosure restrictions. An ambient suggestion or matching tag establishes no source access. Return the exact selected revision with the head hash used to rank it. Text search sees a saved head on commit. Background embedding uses current provider settings and refuses stale writes. Record the contributing `matchedBy` branches per authorized ranked hit. A lexical-only provider state remains visible as such.
 
@@ -79,17 +80,17 @@ A prospective activation generation governs each automatic destination separatel
 
 | Requirement | Primary test to add or extend | Lane and fixture | Stand receipt |
 | --- | --- | --- | --- |
-| KW-01 | `direct-authoring.integration.test.ts` · preserves original revisions and links across organization and reindex | Web PostgreSQL, populated predecessor and index re-run | Original lesson heads and moved note ID |
-| KW-02 | `memory-knowledge-foundation.spec.ts` · organizes existing lessons and discovers a topic independently | Firefox, two distinct project members | First opening and usability counts |
-| KW-03 | `knowledge.integration.test.ts` · traverses exact sources under selected-project grants | Web PostgreSQL and built MCP transport | Run tool trace and Librarian or Space receipt |
-| KW-04 | `proposals.integration.test.ts` · publishes one reviewed revision and preserves a competing edit | Web PostgreSQL, concurrent reviewers | Run A → decision → N+1 → Run B |
-| KW-05 | `memory-harvest.integration.test.ts` · coalesces automatic and manual evidence-based proposals | Web PostgreSQL, completion and rework history | Historical manual repeat and three exact evidence chains |
-| KW-06 | `visibility-e2e-races.integration.test.ts` · fences Scratch disclosure and subsequent sharing | Web PostgreSQL, controlled changes during reads | Both Scratch audiences and denied promotion |
+| KW-01 | `migration-shared-knowledge-upgrade.integration.test.ts` and `knowledge.integration.test.ts` · preserve predecessor metadata and captured source bytes | Web PostgreSQL, populated predecessor and index re-run | Original lesson heads and moved note ID |
+| KW-02 | `memory-knowledge-foundation.spec.ts` · organizes existing lessons and exchanges the topic through the Obsidian ZIP controls | Local Firefox, topic assembled from existing records | First opening, independent discovery and usability counts |
+| KW-03 | `knowledge.integration.test.ts` · KW-03 navigation and IT-CBE-06 ordered Run receipts | Web PostgreSQL and built MCP transport | Run tool trace and Librarian or Space receipt |
+| KW-04 | `knowledge.integration.test.ts` and `memory-knowledge-foundation.spec.ts` · a second Run opens the reviewed revision and a stale review preserves the intervening edit | Web PostgreSQL, concurrent reviewers | Run A → decision → N+1 → Run B |
+| KW-05 | `scratch-lessons.integration.test.ts` · extracts an answered choice from a historical failed task Run and reuses its proposal | Web PostgreSQL, completion and rework history | Historical manual repeat and three exact evidence chains |
+| KW-06 | `visibility-e2e-races.integration.test.ts` and `local-package-assistant.integration.test.ts` · fence disclosure and admit projectless owner recall | Web PostgreSQL, controlled changes during reads | Both Scratch audiences and denied promotion |
 | KW-07 | `settings.integration.test.ts` · retains the authoring override through upgrade and restores the current built-in | Web PostgreSQL, production image and actual session payloads | Replacement and restore across the editor, same Librarian conversation and new Runs |
-| KW-08 | `memory-knowledge-foundation.spec.ts` · imports an edited snapshot and repeats without duplication | Firefox consumes preview and apply. PostgreSQL covers retry races. | Stock Obsidian version, portable links and import receipts |
+| KW-08 | `knowledge.integration.test.ts` · publishes an Obsidian edit under the same ID, preserves exact links and replays without a revision | Firefox consumes preview and apply. PostgreSQL covers retry races. | Stock Obsidian version, portable links and import receipts |
 | KW-09 | `hybrid-wiring.integration.test.ts` · materializes the revision matched by authorized search branches | Web PostgreSQL, current and stale vectors | Russian query, exact English revision and vector contribution before and after an edit |
 | KW-10 | `memory-boundaries.integration.test.ts` · scopes personal revisions and projections to their owner until Forget | Web PostgreSQL and actual private tool profile | Owner recall, other-user refusal and post-Forget reads |
-| KW-11 | `cards.integration.test.ts` · coalesces and reviews a private Scratch episode without a Librarian turn | Web PostgreSQL, replay and suppression | Automatic and manual receipt identity, one published revision, zero revival |
+| KW-11 | `scratch-lessons.integration.test.ts` · converges manual and automatic private candidates and suppresses replay after Forget | Web PostgreSQL, replay and suppression | Automatic and manual receipt identity, one published revision, zero revival |
 
 ## Edge cases
 
@@ -105,7 +106,7 @@ A prospective activation generation governs each automatic destination separatel
 
 ## Migration boundaries
 
-Brain migration `0018_shared_knowledge_workspace` owns live shared paths, retained Markdown settings, link occurrences and snapshot receipts. Main migration `0489_shared_knowledge_workspace` extends personal page revisions and authoring history. Migration `0490_authoring_before_runner_setup` permits the installation settings singleton to exist before the first Ready runner. Migration `0491_scratch_knowledge_credentials` admits only assignment-bound Scratch read credentials and holds owner-only retrieval receipts. Migrations `0492_lesson_intake` and `0493_scratch_lesson_evidence` retain prospective enablement and record evidence audience at emission. Unknown historical Scratch audience stays unknown. Migration `0494_knowledge_navigation_receipts` stores ordered authorized navigation and exact references without copying page bodies.
+Brain migration `0018_shared_knowledge_workspace` owns live shared paths, retained Markdown settings, link occurrences and snapshot receipts. Main migration `0489_shared_knowledge_workspace` extends personal page revisions and authoring history. Migration `0490_authoring_before_runner_setup` permits the installation settings singleton to exist before the first Ready runner. Migration `0491_scratch_knowledge_credentials` admits only assignment-bound Scratch read credentials and holds owner-only retrieval receipts. Migrations `0492_lesson_intake` and `0493_scratch_lesson_evidence` retain prospective enablement and record evidence audience at emission. Unknown historical Scratch audience stays unknown. Migration `0494_knowledge_navigation_receipts` stores ordered authorized navigation and exact references without copying page bodies. Migration `0495_scratch_knowledge_origin_guard` verifies the Run owner of project Scratch credentials. Migration `0496_studio_scratch_personal_memory` adds the separate assignment-bound owner credential for private Studio Scratch to the same token table.
 
 The portable ZIP exposes authorized source permalinks in the reserved `maister_sources` property. The import uses the original MAIster source identities already attached to the page. Importing an arbitrary URL does not create an evidence witness.
 

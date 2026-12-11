@@ -492,7 +492,7 @@ Migrations `0420` and `0425` allow one native project (`1 repo = 1 project`) to 
 
 See the [R1 migration contract](../database-schema.md#structured-ask-and-personal-answer-persistence-designed).
 
-## Shared Knowledge workspace (Designed)
+## Shared Knowledge workspace (Implemented)
 
 Each project carries a nullable knowledge-language choice and prospective lesson-suggestion generation. The installation default and current built-in or override revision belong to the platform runtime singleton.
 

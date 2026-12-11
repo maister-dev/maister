@@ -35,6 +35,12 @@ Inside an active Scratch Run:
 - **Deliver code** — commit, sync with the base branch, publish a branch, or open a pull request directly from the Run's [Git panel](/guides/run-git).
 - **Keep clean boundaries** — if you abandon an experiment, MAIster cleans up the isolated worktree without touching your main checkout.
 
+## Reuse knowledge and save a lesson
+
+Scratch can read project knowledge while its project grants hold. A private Scratch can also read the owner's pages when personal memory is enabled.
+
+On a project-visible Run, select a message or result and choose **Suggest a project lesson**. On a private Run, choose **Suggest a personal lesson**, or use **Extract lessons into My Memory** after completion. Review the source and diff before accepting a suggestion. **Suggest personal lessons after my private Scratch Runs** is an independent setting and starts off. Manual extraction is available in either state.
+
 ## Pair with your Personal Librarian
 
 Press `Alt+L` or click **Librarian** in the top-right header to open your persistent assistant panel alongside any screen.

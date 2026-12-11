@@ -886,11 +886,13 @@ Point checks gate the initial read. Scratch detail checks again after assembling
 - **Admin operational telemetry & stop:** Global admins see anonymized slot telemetry on `/admin/execution-host` (`loadRunTimings` + `run_cost_rollups`, `type: "private_scratch"`, `title: null`, `href: null`, `canOpen: false`, `canOperationalStop: true`) and anonymized aggregate counts/costs on `/observatory` (with `/runs` drill-down still omitting non-author private scratches), and can stop stuck slots via `POST /api/admin/execution-host/slots/{runId}/stop` (`stopOperationalSlotAsAdmin`, calling `promoteNextPending`, returning strictly `{ ok, runId, runStatus, supervisorStopped }`) while still getting `404` on all content routes. See [execution-hosts.md](execution-hosts.md).
 - **System sweeps:** `reconcile`, `keepalive-sweeper`, `workspace-gc`, `continuation-worker`, and `MAISTER_MAX_CONCURRENT_RUNS` continue operating system-wide over `private` scratches identically to `project` scratches.
 
-### Shared Knowledge workspace (Designed)
+### Shared Knowledge workspace (Implemented)
 
 Both audiences use currently granted project read tools. Private Scratch can use personal recall when enabled. Personal disclosure or selection of private learning evidence fences the Run to the owner. Project sharing then requires a clean successor with independent session and workspace.
 
 [Workspace contract](shared-knowledge-workspace.md).
+
+Projectless Flow Studio Scratch uses the owner-only `scratch-personal-memory` tool profile when memory use is enabled. It admits personal search and exact read during an accepted turn and checks the current owner, assignment and preference before returning content. The first eligible prompt pins the effective guide and personal knowledge language.
 
 ## Expectations
 

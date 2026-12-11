@@ -285,7 +285,7 @@ refresh.
 - **Workspace knowledge toggle:** The composer exposes a subtle `"Include workspace knowledge"` toggle; when disabled, `librarian/retrieval.ts` skips governed Brain injection per the ADR-213 policy-axis guard (Implemented).
 - **Decision record:** [ADR-234](../../decisions.md#adr-234-invisible-by-default-ambient-memory-injection-adr-213-relevance-guard-and-live-rbac-inline-disclosure).
 
-## Shared Knowledge workspace (Designed)
+## Shared Knowledge workspace (Implemented)
 
 The memory dialog links to My Memory, exposes Personal memory language and Suggest personal lessons after my private Scratch Runs, and retains owner review and Forget.
 

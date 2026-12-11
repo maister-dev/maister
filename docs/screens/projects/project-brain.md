@@ -137,7 +137,7 @@ Read authorized proposal and decision history here. Pending items link to the fi
 - **No search-only blank wall:** When `brain_query === ""`, `<ProjectBrainPanel>` renders recent/top project items by default rather than an instruction-only wall; when `brain_query !== ""`, hits render highlighted `<mark>` snippets from structured tokens (never `dangerouslySetInnerHTML`) (Implemented).
 - **Status strip & reindex feedback:** `<BrainStatusStrip>` displays `Hybrid Vector + FTS` vs `Lexical-only`, current authorized record and chunk counts, the most recent source indexing or record embedding time, and `Reindex now`. The action reports queued jobs when enabled sources produced work and an empty queue when no sources were eligible. Platform administrators can open the embedding configuration from the strip.
 
-## Shared Knowledge workspace (Designed)
+## Shared Knowledge workspace (Implemented)
 
 Browse unorganized native project material, retain selection across previews and create a topic with exact references.
 

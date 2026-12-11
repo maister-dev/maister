@@ -77,7 +77,7 @@ Namespace: flat `settings.brain...` message keys loaded through
 
 Platform settings use shared text fields, switches, and actions. Saving and test failures stay visible in their existing status and alert regions.
 
-## Shared Knowledge workspace (Designed)
+## Shared Knowledge workspace (Implemented)
 
 Installation admins inspect the effective authoring guide, compare with the built-in, publish a full replacement, restore the current built-in and set the default knowledge language.
 

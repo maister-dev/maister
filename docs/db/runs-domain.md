@@ -1165,8 +1165,8 @@ Migrations `0422` and `0423` add `runs.run_kind = 'space_librarian'` (persistent
 
 See the [R1 migration contract](../database-schema.md#structured-ask-and-personal-answer-persistence-designed).
 
-## Shared Knowledge workspace (Designed)
+## Shared Knowledge workspace (Implemented)
 
-Memory-capable Run admission records its guide revision, digest and applicable language. Scratch stores an owner-only audience lock for personal disclosures.
+Memory-capable Run admission records its guide revision, digest and applicable language. Scratch stores an owner-only audience lock for personal disclosures. Private projectless Studio Scratch uses a separate origin on `project_tokens` and admits only personal reads through its current assignment and accepted turn.
 
 [Workspace contract](../system-analytics/shared-knowledge-workspace.md).

@@ -176,7 +176,7 @@ Read authorized proposal and decision history here. Pending items link to the fi
 - **Proposals & Reviews (`/knowledge/proposals/new`, `/knowledge/reviews`, `/knowledge/proposals/{proposalId}`):** `<KnowledgeProposalForm>` enforces visible `<label>`s and placeholders plus a **Witness Picker** that shows the newest matching evidence the author can read. Its limit counts eligible witnesses after checking the owner and all required source permissions; `<ProposalReviews>` and `/knowledge/proposals/{proposalId}` share `<KnowledgeProposalDecisionBar>` offering inline **"Accept & Confirm"** (`acceptAndConfirm: true` ONLY when `canAcceptAndConfirm === true`), "Accept without confirming", and "Reject". Both review surfaces submit the available supporting witness IDs for atomic confirmation.
 - **Agent & Personal Memory (`/knowledge/memory`):** Adds an **"Open Personal Memory"** CTA opening `<LibrarianMemoryDialog>` alongside vault browsing (Implemented).
 
-## Shared Knowledge workspace (Designed)
+## Shared Knowledge workspace (Implemented)
 
 Browse folders or Unorganized, create a topic from selections and follow relations, contextual backlinks and tags. My Memory opens the same page controls for the current owner.
 

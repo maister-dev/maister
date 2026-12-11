@@ -485,7 +485,7 @@ erDiagram
 - **Main `0441` (`librarian_memory_item_revisions`):** Adds GIN `maister_build_multilingual_tsv('', content, '', '')` and GIN `gin_trgm_ops` (`left(content, 4000)`) indexes so Personal Librarian memory retrieval ranks RU/EN/code/typo queries alongside Brain facts without schema-changing `librarian_memory_item_revisions` columns.
 - **Brain `0015` (`brain_snapshots.librarian_turn_id`):** Links ambient librarian recall snapshots directly to `librarian_turns(id)` with `ON DELETE CASCADE` and partial unique dedup per turn, supporting live-RBAC inline `<InjectedMemoryDisclosure>` rendering on `authorKind === "librarian"` messages. See [ADR-236](../decisions.md#adr-236-universal-multilingual-hybrid-retrieval-quantized-cursor-v2-lexical-only-degradation-and-dual-owner-indexing) and [ADR-234](../decisions.md#adr-234-invisible-by-default-ambient-memory-injection-adr-213-relevance-guard-and-live-rbac-inline-disclosure).
 
-## Shared Knowledge workspace (Designed)
+## Shared Knowledge workspace (Implemented)
 
 Personal metadata extends existing head and revision rows. Owner-scoped links and Forget suppression receipts follow the existing owner lifecycle. Scratch-origin cards bind a Scratch Run and exact episode instead of a segment.
 

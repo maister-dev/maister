@@ -58,6 +58,12 @@ source for reindexing, and you can also trigger indexing by hand. Each source
 row shows its last indexed timestamp and a clear error if a path, glob, parser,
 or provider blocked indexing.
 
+## Set authoring guidance and knowledge language
+
+The control plane ships the `memory-authoring` guide. Installation administrators can compare the effective text with the current built-in, publish a full replacement or restore the built-in in Brain settings. An installation replacement survives upgrades. The page editor, eligible Runs and personal Librarian use the effective revision.
+
+Set the installation's **Default knowledge language** separately. Choose **Knowledge language** in the project's Brain settings to override it for generated project drafts. Existing pages, quoted evidence and manually written Markdown keep their original language.
+
 ## Search and ambient context
 
 Search uses the available signals.

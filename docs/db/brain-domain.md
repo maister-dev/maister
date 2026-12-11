@@ -370,7 +370,7 @@ Main migrations `0441_ambient_memory_defaults`, `0442_scratch_ambient_sources` a
 
 - **Decision records (Implemented):** [ADR-236](../decisions.md#adr-236-universal-multilingual-hybrid-retrieval-quantized-cursor-v2-lexical-only-degradation-and-dual-owner-indexing), [ADR-234](../decisions.md#adr-234-invisible-by-default-ambient-memory-injection-adr-213-relevance-guard-and-live-rbac-inline-disclosure).
 
-## Shared Knowledge workspace (Designed)
+## Shared Knowledge workspace (Implemented)
 
 The Brain lineage adds scoped note paths, immutable revisioned page metadata and indexed link occurrences. The same lineage holds current personal embeddings and durable project extraction and snapshot receipts.
 

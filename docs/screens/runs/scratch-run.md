@@ -323,7 +323,7 @@ A project Scratch question may show sealed author media and request a file. The 
 
 `ScratchComposer` supports `Ctrl+V` / `Cmd+V` clipboard screenshot paste, drag-and-drop, and file-picker staging (`PastedImageStrip`, up to 10 files / 25 MiB each / 100 MiB combined), including image-only follow-up turns. `ScratchConversation` renders inline verified image thumbnails backed by `GET /api/scratch-runs/{runId}/attachments/{attachmentId}/preview` with lightbox navigation and `?view=original` downloads. See [Clipboard image paste](../../system-analytics/clipboard-image-paste.md).
 
-## Shared Knowledge workspace (Designed)
+## Shared Knowledge workspace (Implemented)
 
 A project-visible message or result supports Suggest a project lesson. An owner-private session supports personal suggestions for a selection or completed Run.
 

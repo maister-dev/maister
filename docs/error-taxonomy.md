@@ -1110,7 +1110,7 @@ Full login-error vocabulary (`pending`, `disabled`, `domain_not_allowed`, `group
 | `stale_source` | A pinned run reference or a schema continuation can no longer resolve its original authorized data. | Reopen the question and use the current context. |
 | `artifact_revision_unsealed` | HTTP 409 because retained file artifact text has no captured revision. | Inspect the available artifact metadata. |
 
-## Shared Knowledge workspace (Designed)
+## Shared Knowledge workspace (Implemented)
 
 | Reason | Code and status | Meaning |
 | --- | --- | --- |

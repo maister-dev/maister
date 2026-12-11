@@ -218,7 +218,7 @@ plus a `tools` allow-list that omits the subagent tool
 
 [Evidence findings](evidence-findings.md) owns `evidence_findings_v1`, bounded original-source closure and exact result/reduction semantics. The `operational_evidence_v2` contract embeds those findings and carries separate operation and verification IDs. Result publication refuses unresolved IDs. Stand operation resolution and qualification remain open. Existing profiles and frozen `operational_v1` remain compatible.
 
-### Shared Knowledge workspace (Designed)
+### Shared Knowledge workspace (Implemented)
 
 Knowledge navigation can inspect the exact accepted result of a Run when an authorized referring page revision binds that result and the receiving principal can read its source closure.
 
