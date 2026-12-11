@@ -198,7 +198,7 @@ export function WorkspaceFolderTree({
           onActivateEntry={activate}
         />
       ) : (
-        <p className="px-2 text-sm text-mute">{t("empty")}</p>
+        <p className="px-2 text-sm text-mute">{t("workspace.emptyFolder")}</p>
       )}
       {unloadedFolders.length > 0 && (
         <p className="px-2 text-xs text-mute" role="status">

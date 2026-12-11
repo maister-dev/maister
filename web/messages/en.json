@@ -9087,6 +9087,7 @@
       "mention": "Text mention",
       "sharedTag": "Shared tags",
       "folders": "Folders",
+      "emptyFolder": "This folder is empty.",
       "unorganized": "Unorganized",
       "myMemory": "My Memory",
       "addPersonal": "New personal page",
