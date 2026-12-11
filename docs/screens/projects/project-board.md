@@ -409,3 +409,7 @@ The project header exposes tasks before retained work details. Open Runs and wor
 ## Product workspace (Implemented)
 
 See the [Product workspace screen](product-workspace.md) for view switching and the presentation of this surface.
+
+## Native host onboarding
+
+The planned selected-host and named-runner behavior follows [ADR-242](../../decisions/adr-242.md).

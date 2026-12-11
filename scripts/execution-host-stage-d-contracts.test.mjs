@@ -96,6 +96,10 @@ test("Stage D v2 launch contract keeps source-pending fields distinct from froze
     assert.ok(doc.paths[launches].post.requestBody.content[shared.receiptMediaType]);
     assert.ok(doc.paths[`${launches}/{intentId}`].get.responses["406"]);
     assert.deepEqual(doc.components.schemas.TaskLaunchPlacementV2, shared.placement);
+    const documentedDetails = doc.components.schemas.TaskLaunchReceiptV2.oneOf
+      .map(({ properties }) => properties.readinessDetail);
+    const sharedDetails = shared.receipt.oneOf.map(({ properties }) => properties.readinessDetail);
+    assert.deepEqual(documentedDetails, sharedDetails);
     const validate = ajv.compile({
       $ref: "#/components/schemas/TaskLaunchReceiptV2",
       components: { schemas: { TaskLaunchReceiptV2: doc.components.schemas.TaskLaunchReceiptV2 } },

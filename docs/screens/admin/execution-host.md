@@ -43,7 +43,7 @@ for global admins (`POST /api/admin/execution-host/slots/{runId}/stop`).
 Successful stops return `{ ok, runId, runStatus, supervisorStopped }` with
 only operational fields.
 
-The instance invitation form uses the [admin invitation API](../../api/execution-host-channel.openapi.yaml).
+The instance invitation form uses the [admin invitation API](../../api/web.openapi.yaml).
 The issue response supplies a one-time token. The form gives the operator a
 headless enrollment command that reads that token from standard input and
 starts the installed service. Cancellation sends the original invitation
@@ -200,3 +200,5 @@ returning `404 PRECONDITION { reason: "run_unavailable" }` to the global admin.
   routes at `404`. If the Run settles before the stop applies, the panel
   refreshes Active Slots and announces the observed state from
   `409 slot_already_settled`.
+
+The common installed command and native package links are specified in [ADR-242](../../decisions/adr-242.md).

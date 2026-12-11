@@ -236,3 +236,10 @@ phase that ships the screen. New screens add a row here and a file following the
 template above.
 
 - [Child Run peek](runs/child-run-peek.md) — Implemented read-only descendant panel.
+
+## Execution-host onboarding
+
+| Screen | Route | Contract |
+| --- | --- | --- |
+| [Personal execution hosts](settings-personal-execution-hosts.md) | Settings | Owner offers and host status |
+| [Project execution hosts](projects/project-settings-execution-hosts.md) | Board → Settings | Project binding and named runner checks |

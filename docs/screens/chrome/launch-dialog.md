@@ -195,3 +195,7 @@ ADR-132). The shortcut glyph is OS-derived, not translated.
 ## Package 2 presentation (Implemented)
 
 Use “This launch” to review one-run choices. The separately labeled project mapping action saves future defaults for the enabled revision. Closing the dialog discards unsubmitted choices.
+
+## Native host onboarding
+
+The planned selected-host and named-runner behavior follows [ADR-242](../../decisions/adr-242.md).

@@ -376,3 +376,17 @@ Migration `0404` adds `mcp.prepare` to `execution_commands.kind` alongside
 the existing Stage C commands. A current assignment and a verified host
 receipt identify each preparation effect. Installation bytes remain on the
 execution host. See the [migration sequence](../database-schema.md#studio-package-delivery-project-agent-profiles-and-human-questions).
+
+## Onboarding additions (Designed)
+
+The enrollment and challenge rows retain the existing Stage D lineage. The new runner-check claim and readiness profile bind an exact approved source and runner.
+
+```mermaid
+erDiagram
+    EXECUTION_HOST_ENROLLMENTS ||--o{ EXECUTION_HOST_CHALLENGES : authenticates
+    EXECUTION_HOST_ENROLLMENTS ||--o{ EXECUTION_HOST_PROJECT_GRANTS : scopes
+    EXECUTION_HOST_PROJECT_GRANTS ||--o{ EXECUTION_HOST_PROJECT_READINESS : verifies
+    EXECUTION_HOST_PROJECT_GRANTS ||--o{ EXECUTION_HOST_RUNNER_CHECK_LOCKS : fences
+```
+
+See [native execution-host onboarding](../system-analytics/execution-host-onboarding.md).

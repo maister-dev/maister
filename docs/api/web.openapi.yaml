@@ -30524,6 +30524,9 @@ paths:
         - in: query
           name: cursor
           schema: { type: string, maxLength: 2048 }
+        - in: query
+          name: runnerId
+          schema: { type: string, minLength: 1, maxLength: 128 }
 
       responses:
         "200":
@@ -30622,6 +30625,22 @@ paths:
                         state:
                           type: string
                           enum: [offered, pendingApply, applied, sourceChanged]
+                        connectionState: { type: string, enum: [connected, disconnected] }
+                        selectedRunnerReadiness:
+                          type: object
+                          nullable: true
+                          additionalProperties: false
+                          required: [runnerId, runnerRevision, profileDigest, readiness, checkedAt, expiresAt, checkCapable, checkInProgress, cooldownUntil]
+                          properties:
+                            runnerId: { type: string, minLength: 1, maxLength: 128 }
+                            runnerRevision: { type: string, pattern: '^[a-f0-9]{64}$' }
+                            profileDigest: { type: string, nullable: true, pattern: '^[a-f0-9]{64}$' }
+                            readiness: { type: string, enum: [ready, host_disconnected, binding_pending, runner_unselected, probe_pending, host_transport_operations_unavailable, runner_disabled, runner_diagnostics_unavailable, runner_adapter_unavailable, runner_configuration_unavailable, runner_smoke_required, git_source_unavailable, facade_toolset_unavailable, facade_https_proof_required, facade_web_unreachable, host_readiness_probe_unavailable] }
+                            checkedAt: { type: string, format: date-time, nullable: true }
+                            expiresAt: { type: string, format: date-time, nullable: true }
+                            checkCapable: { type: boolean }
+                            checkInProgress: { type: boolean }
+                            cooldownUntil: { type: string, format: date-time, nullable: true }
                         defaultRunnerReadiness:
                           type: string
                           nullable: true
@@ -30766,6 +30785,69 @@ paths:
                       type: string
                       pattern: ^(0|[1-9][0-9]{0,18})$
 
+  /api/projects/{slug}/settings/execution-host/v2/runner-checks:
+    post:
+      operationId: stageDCheckProjectRunner
+      summary: Request a bounded named runner check on an authorized execution host
+      x-implementation-status: Designed
+      security:
+        - sessionCookie: []
+      parameters:
+        - in: path
+          name: slug
+          required: true
+          schema: { type: string, minLength: 1, maxLength: 128 }
+        - in: header
+          name: If-Match
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [hostId, runnerId, acknowledgeProviderCheck]
+              properties:
+                hostId: { type: string, minLength: 1, maxLength: 128 }
+                runnerId: { type: string, minLength: 1, maxLength: 128 }
+                acknowledgeProviderCheck: { type: boolean, enum: [true] }
+      responses:
+        "200":
+          description: Redacted named runner evidence
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [runnerId, readiness, runnerSmokeProfileDigest, checkedAt]
+                properties:
+                  runnerId: { type: string }
+                  readiness: { type: string, enum: [ready, host_disconnected, binding_pending, runner_unselected, probe_pending, host_transport_operations_unavailable, runner_disabled, runner_diagnostics_unavailable, runner_adapter_unavailable, runner_configuration_unavailable, runner_smoke_required, git_source_unavailable, facade_toolset_unavailable, facade_https_proof_required, facade_web_unreachable, host_readiness_probe_unavailable] }
+                  runnerSmokeProfileDigest: { type: string, nullable: true, pattern: '^[a-f0-9]{64}$' }
+                  checkedAt: { type: string, format: date-time }
+        "202":
+          description: The same scoped runner check is already in progress
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [reason]
+                properties:
+                  reason: { type: string, enum: [runner_check_in_progress] }
+        "403":
+          description: Current project or host grant authority is missing
+        "409":
+          description: Settings revision or runner profile changed
+        "426":
+          description: runner_check_unsupported on the current host connection
+        "429":
+          description: runner_check_rate_limited until Retry-After
+          headers:
+            Retry-After:
+              schema: { type: integer, minimum: 1 }
   /api/projects/{slug}/settings/execution-host/v2/stream:
     get:
       operationId: stageDProjectHostSettingsStream
@@ -60334,6 +60416,9 @@ components:
             - requestedRef
             - reason
           properties:
+            readinessDetail:
+              type: string
+              enum: [ready, host_disconnected, binding_pending, runner_unselected, probe_pending, host_transport_operations_unavailable, runner_disabled, runner_diagnostics_unavailable, runner_adapter_unavailable, runner_configuration_unavailable, runner_smoke_required, git_source_unavailable, facade_toolset_unavailable, facade_https_proof_required, facade_web_unreachable, host_readiness_probe_unavailable, waiting_for_source_verification, project_binding_required]
             schemaVersion:
               type: integer
               minimum: 2
@@ -60403,6 +60488,9 @@ components:
             - runId
             - actualExecutionHostId
           properties:
+            readinessDetail:
+              type: string
+              enum: [ready, host_disconnected, binding_pending, runner_unselected, probe_pending, host_transport_operations_unavailable, runner_disabled, runner_diagnostics_unavailable, runner_adapter_unavailable, runner_configuration_unavailable, runner_smoke_required, git_source_unavailable, facade_toolset_unavailable, facade_https_proof_required, facade_web_unreachable, host_readiness_probe_unavailable, waiting_for_source_verification, project_binding_required]
             schemaVersion:
               type: integer
               minimum: 2

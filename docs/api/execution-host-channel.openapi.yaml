@@ -172,6 +172,85 @@ paths:
                 type: integer
                 minimum: 1
                 maximum: 60
+  /api/execution-host/v1/enroll/recover:
+    post:
+      operationId: stageDHostRecoverEnrollment
+      summary: Recover the committed enrollment receipt using the original key
+      x-implementation-status: Designed
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RecoverEnrollmentRequest"
+      responses:
+        "200":
+          description: Original active credential receipt
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Credential"
+        "400":
+          description: Invalid authenticated request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "401":
+          description: Missing, invalid or expired proof
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "403":
+          description: Inactive owner, revoked credential or verified unused expired or cancelled invitation
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "409":
+          description: enrollment_pending_redemption or enrollment_identity_conflict
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "413":
+          description: Message exceeds the operation limit
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "426":
+          description: No common supported wire version or profile
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "429":
+          description: Rate or concurrency limit
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+                minimum: 1
+                maximum: 60
+        "503":
+          description: Gateway draining or unavailable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+                minimum: 1
+                maximum: 60
   /api/execution-host/v1/credentials/rotate:
     post:
       operationId: stageDHostRotate
@@ -1175,6 +1254,7 @@ components:
                 - resolveWorkspaceRevision
                 - listWorkspaceSourceRefs
                 - probeProjectFacade
+                - checkProjectRunner
                 - cancelPrompt
                 - checkpointSession
                 - createSession
@@ -1242,6 +1322,7 @@ components:
                 - resolveWorkspaceRevision
                 - listWorkspaceSourceRefs
                 - probeProjectFacade
+                - checkProjectRunner
                 - cancelPrompt
                 - checkpointSession
                 - createSession
@@ -1577,6 +1658,7 @@ components:
           type: string
           enum:
             - enroll
+            - recoverEnrollment
             - authenticate
             - beginRotation
             - confirmRotation
@@ -1654,6 +1736,57 @@ components:
           type: string
           minLength: 1
           maxLength: 512
+        publicKey:
+          type: string
+          minLength: 1
+          maxLength: 256
+        signature:
+          type: string
+          minLength: 1
+          maxLength: 256
+    RecoverEnrollmentRequest:
+      type: object
+      additionalProperties: false
+      description: >
+        Sign the UTF-8 JSON array ["maister-execution-host-proof-v1","recoverEnrollment",
+        "POST","/api/execution-host/v1/enroll/recover",
+        instanceId,instanceOrigin,challengeId,nonce,attemptId,hostKey,storeId,
+        invitationDigest,publicKey] using Ed25519. Encode the signature and the
+        public SPKI key as unpadded base64url. A retry after a lost reply requests
+        a fresh challenge and uses the original attempt, key, host and store.
+      required:
+        - instanceId
+        - challengeId
+        - attemptId
+        - hostKey
+        - storeId
+        - invitationDigest
+        - publicKey
+        - signature
+      properties:
+        instanceId:
+          type: string
+          minLength: 1
+          maxLength: 128
+        challengeId:
+          type: string
+          minLength: 1
+          maxLength: 128
+        attemptId:
+          type: string
+          minLength: 1
+          maxLength: 128
+        hostKey:
+          type: string
+          minLength: 1
+          maxLength: 128
+        storeId:
+          type: string
+          minLength: 1
+          maxLength: 128
+        invitationDigest:
+          type: string
+          pattern: '^[a-f0-9]{64}$'
         publicKey:
           type: string
           minLength: 1

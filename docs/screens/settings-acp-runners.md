@@ -202,3 +202,7 @@ disabled-reason copy from the `librarian` namespace, EN + RU.
   `supervisor/src/runner-provisioner.ts`.
 
 The platform default runner and providers use shared selection controls. Runner dialogs keep the free-text model field and source-labelled suggestions inside a scrollable modal.
+
+## Native host onboarding
+
+The planned selected-host and named-runner behavior follows [ADR-242](../decisions/adr-242.md).

@@ -6,6 +6,8 @@
 
 Place newly admitted eligible project work on a pinned or available supervisor while retaining stable ownership across preparation, resume and recovery.
 
+The [native onboarding contract](execution-host-onboarding.md) specifies selected-runner readiness and the safe readiness detail exposed to the board while a launch waits.
+
 ## Domain entities
 
 A scoped request envelope shares its ID with the accepted task intent. A policy and witness freeze the request, and a concrete host becomes binding in the scheduler claim. The reservation transfers to the existing assignment slot record. Existing task-launch, Run, assignment and workspace owners remain authoritative. [Consolidated ERD](../db/erd.dbml)

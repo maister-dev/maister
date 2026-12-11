@@ -10,6 +10,8 @@ The workload keeps an approved SCP-style SSH repository locator in its original 
 
 An expired or cancelled invitation is replaceable only after the instance proves it was never consumed. The connector clears that pending exchange and retains the local store and any pending conversion. An ambiguous reply retains its key and attempt. A replay of a consumed invitation can recover the original credential after the invitation deadline. The handoff identifies the intended signed systemd build and the independently trusted verification key.
 
+The installed controller and tokenless committed recovery are specified in [native execution-host onboarding](execution-host-onboarding.md).
+
 ## Domain entities
 
 An invitation records the issuer, instance, owner, secret digest, expiry and redemption. A stable host row owns credential generations. A personal offer, project grant and approved repository revision own separate authority. A readiness observation names the host, runner, build, boot, applied revision and effective operations. [Consolidated ERD](../db/erd.dbml)

@@ -62,6 +62,15 @@ export const COVERAGE_GROUPS = {
     implementationPhases: /^T(?:0\d|1\d|2[0-4])$/,
     testRoots: ["web", "supervisor", "mcp", "scripts"],
   },
+  "supervisor-onboarding": {
+    label: "Native supervisor onboarding",
+    planPath: ".ai-factory/plans/feature-supervisor-onboarding.md",
+    documents: ["execution-host-onboarding.md"],
+    prefixes: ["ONB"],
+    matrixPath: "docs/system-analytics/execution-host-onboarding-traceability.md",
+    implementationPhases: /^T(?:0[0-9]|1[0-4]|01b)$/,
+    testRoots: ["web", "supervisor", "mcp", "scripts"],
+  },
   "oidc-federation": {
     label: "OIDC and OAuth2 federation",
     planPath: ".ai-factory/plans/oidc_provider_support_plan.md",
@@ -236,7 +245,7 @@ export function matrixRows(src, prefixes) {
     if (rows.has(m[1])) throw new Error(`duplicate matrix row ${m[1]}`);
     rows.set(m[1], {
       contract: m[2].trim(),
-      tasks: [...m[3].matchAll(/\b(?:UX-)?T\d+(?:\.\d+)?\b/g)].map((t) => t[0]),
+      tasks: [...m[3].matchAll(/\b(?:UX-)?T\d+(?:\.\d+|b)?\b/g)].map((t) => t[0]),
       primaryTest: m[4].trim(),
       status: m[5].trim(),
     });
@@ -300,7 +309,7 @@ function suiteTestIds(roots, prefixes) {
 export function planTaskIds(src) {
   // Task definitions only — the bold header that opens a task body. Prose
   // cross-references elsewhere in the plan must not be mistaken for one.
-  return [...src.matchAll(/(?:^\*\*(T\d+\.\d+)\s*\[[ x]\]\s*—|^- \[[ x]\] \*\*((?:UX-)?T\d+)(?:\.\s|\s+—\s))/gm)]
+  return [...src.matchAll(/(?:^\*\*(T\d+\.\d+)\s*\[[ x]\]\s*—|^- \[[ x]\] \*\*((?:UX-)?T\d+b?)(?:\.\s|\s+[—·]\s))/gm)]
     .map((match) => match[1] ?? match[2]);
 }
 

@@ -6,6 +6,8 @@
 
 Show administrators which machines are available and why. Project and owner surfaces see only the fields and counts authorized for their scope.
 
+The [native onboarding contract](execution-host-onboarding.md) distinguishes a live authenticated lease from the current project binding and selected runner evidence.
+
 ## Domain entities
 
 The host identity owns a bounded descriptor and last-known observation time. Boot, delivery identity, software build, execution backend, daemon environment and workload environment are distinct fields. Current eligibility is a projection of live authority, negotiated operations, readiness and capacity. [Consolidated ERD](../db/erd.dbml)

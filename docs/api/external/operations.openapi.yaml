@@ -27260,6 +27260,9 @@ components:
             - requestedRef
             - reason
           properties:
+            readinessDetail:
+              type: string
+              enum: [ready, host_disconnected, binding_pending, runner_unselected, probe_pending, host_transport_operations_unavailable, runner_disabled, runner_diagnostics_unavailable, runner_adapter_unavailable, runner_configuration_unavailable, runner_smoke_required, git_source_unavailable, facade_toolset_unavailable, facade_https_proof_required, facade_web_unreachable, host_readiness_probe_unavailable, waiting_for_source_verification, project_binding_required]
             schemaVersion:
               type: integer
               minimum: 2
@@ -27329,6 +27332,9 @@ components:
             - runId
             - actualExecutionHostId
           properties:
+            readinessDetail:
+              type: string
+              enum: [ready, host_disconnected, binding_pending, runner_unselected, probe_pending, host_transport_operations_unavailable, runner_disabled, runner_diagnostics_unavailable, runner_adapter_unavailable, runner_configuration_unavailable, runner_smoke_required, git_source_unavailable, facade_toolset_unavailable, facade_https_proof_required, facade_web_unreachable, host_readiness_probe_unavailable, waiting_for_source_verification, project_binding_required]
             schemaVersion:
               type: integer
               minimum: 2

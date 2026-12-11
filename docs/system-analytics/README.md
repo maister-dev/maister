@@ -140,6 +140,8 @@ One row per file — this table is the **canonical index** of the folder
 | Execution-host placement | [Placement and capacity](execution-host-placement.md) | Designed. Admission policy, owner and atomic slot accounting. |
 | Execution-host inventory | [Inventory and compatibility](execution-host-inventory.md) | Designed. Host metadata, scope, connected state and readiness. |
 | Stage D execution-host evidence | [Traceability matrix](execution-host-stage-d-traceability.md) | Planned requirements, enforcing tasks and primary tests. |
+| Native execution-host onboarding | [Onboarding](execution-host-onboarding.md) | Designed. Installed start, credential recovery, OS isolation and project readiness. |
+| Native onboarding evidence | [Traceability](execution-host-onboarding-traceability.md) | Requirements, tasks and primary test evidence. |
 | Execution event plane | [`execution-event-plane.md`](execution-event-plane.md) | Durable manager-owned execution event ingestion, host outbox/replay/ACK, ordering, fencing, redaction, and browser projection cutover (ADR-167, Implemented). |
 | ACP context | [`acp-context.md`](acp-context.md) | Context measurement, compaction lifecycle and typed overflow (ADR-215, Implemented). |
 | Execution prompt lifecycle | [`execution-prompt-lifecycle.md`](execution-prompt-lifecycle.md) | Accepted-command async prompt lifecycle, receipt/event reconciliation, serializable prompt handles, typed owners, and restart safety (ADR-167, Implemented). |

@@ -6,6 +6,8 @@
 
 Enrolled supervisors use an authenticated outbound channel to the Web instance. WSS and HTTPS long polling share an operation vocabulary and the durable recovery contract.
 
+The [native onboarding contract](execution-host-onboarding.md) specifies local lease observations and scoped runner checks over the negotiated channel.
+
 ## Domain entities
 
 PostgreSQL owns delivery session, generation, gateway, expiry, consumer claim and canonical ingest cursor. SQLite owns boot-independent host/store identity, command receipts, local event acknowledgement and runtime objects. Attempts, sessions and bounded transfer tickets are short-lived and scoped. [Consolidated ERD](../db/erd.dbml)

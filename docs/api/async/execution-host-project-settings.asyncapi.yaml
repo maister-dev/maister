@@ -1,0 +1,48 @@
+asyncapi: 2.6.0
+info:
+  title: MAIster project execution-host settings
+  version: 1.0.0
+  description: Authenticated invalidations of project execution-host settings and runner evidence.
+servers:
+  production:
+    url: https://maister.example
+    protocol: https
+defaultContentType: application/json
+channels:
+  /api/projects/{slug}/settings/execution-host/v2/stream:
+    description: Requires current project editSettings authority.
+    parameters:
+      slug:
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+    subscribe:
+      operationId: stageDProjectHostSettingsStream
+      message:
+        name: ProjectExecutionHostSettingsEvent
+        payload:
+          oneOf:
+            - $ref: "#/components/schemas/SettingsChanged"
+            - $ref: "#/components/schemas/SettingsAccessEnded"
+components:
+  schemas:
+    SettingsChanged:
+      type: object
+      additionalProperties: false
+      required: [type, viewRevision]
+      properties:
+        type:
+          type: string
+          enum: [projectHostSettingsChanged]
+        viewRevision:
+          type: string
+          pattern: '^[a-f0-9]{64}$'
+    SettingsAccessEnded:
+      type: object
+      additionalProperties: false
+      required: [type]
+      properties:
+        type:
+          type: string
+          enum: [projectHostSettingsAccessEnded]
