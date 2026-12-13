@@ -168,7 +168,7 @@ describe("smoke ACP adapter CLI helpers", () => {
     const workload = Fastify();
 
     try {
-      registerProjectRunnerCheck(workload, host, runtimeRoot);
+      const checking = registerProjectRunnerCheck(workload, host, runtimeRoot);
       const runner = {
         version: 1,
         runnerId: "named-claude",
@@ -210,7 +210,10 @@ describe("smoke ACP adapter CLI helpers", () => {
         });
         await chmod(credentialPath, 0o600);
       }
-      const response = await check();
+      const pending = check().then((response) => response);
+      await vi.waitFor(() => expect(checking()).toBe(true), { interval: 1 });
+      const response = await pending;
+      expect(checking()).toBe(false);
 
       expect(response.json()).toEqual({
         runnerId: runner.runnerId,
@@ -224,6 +227,11 @@ describe("smoke ACP adapter CLI helpers", () => {
       expect(evidence).not.toContain(runner.env.FIXTURE_SECRET);
       expect(evidence).not.toContain("fixture-claude-key");
       expect((await stat(cache)).mode & 0o777).toBe(0o600);
+      if (process.platform !== "win32") {
+        await chmod(credentialPath, 0o644);
+        expect((await check()).json()).toMatchObject({ readiness: "runner_configuration_unavailable" });
+        expect((await readFile(cache, "utf8"))).not.toContain(profileDigest);
+      }
     } finally {
       await workload.close();
       host.close();

@@ -93,6 +93,8 @@ export function createLocalSlotAdmission(input: SlotAdmissionInput): SlotAdmissi
   }
 
   return async (command, signal) => {
+    if (command.operation === "checkProjectRunner" && (await readConnectorState(directory)).paused)
+      throw new Error("The supervisor owner paused new work");
     const assignmentId = startingAssignment(command);
     if (!assignmentId) return;
     if (!active.effectiveOperations.includes(LOCAL_SLOT_CLAIMS_CAPABILITY)) {

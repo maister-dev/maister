@@ -38,7 +38,7 @@ function selectWorkloadEnvironment(): Record<string, string> {
 }
 
 /** Child close can precede the kernel retiring other members of the same group. */
-async function workloadGroupRetired(group: number, ownerToken?: string): Promise<boolean> {
+export async function workloadGroupRetired(group: number, ownerToken?: string): Promise<boolean> {
   const deadline = performance.now() + GROUP_RETIREMENT_GRACE_MS;
   let remaining = GROUP_RETIREMENT_GRACE_MS;
   while (remaining > 0) {
