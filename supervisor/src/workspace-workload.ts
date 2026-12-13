@@ -31,7 +31,7 @@ import {
 } from "../../runtime/workspace-prepare";
 import { flowTemplateEnvironment } from "../../runtime/flow-template-environment";
 import { renderStrict } from "../../runtime/flow-template-render";
-import { inspectProcessGroup } from "../../runtime/process-group";
+import { inspectProcessGroup } from "./workload-process-group";
 import { WORKSPACE_CONTEXT_INPUT } from "../../runtime/workspace-context-input";
 import { STRUCTURED_ASK_UPLOAD_OBJECT_NAME } from "../../runtime/object-integrity";
 

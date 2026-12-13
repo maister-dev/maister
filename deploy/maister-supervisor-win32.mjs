@@ -7,7 +7,7 @@ import { parseArgs } from "node:util";
 
 import { supervisorArchiveName, verifySupervisorArchive } from "../runtime/supervisor-release-verification.mjs";
 import { promptInvitation, readInvitationStdin } from "../runtime/supervisor-console.mjs";
-import { withInstallationTransition } from "../runtime/supervisor-install-lock.mjs";
+import { withInstallationTransition } from "./supervisor-install-lock.mjs";
 import { startSupervisor, stopSupervisor, supervisorWebOrigin } from "../runtime/supervisor-start-controller.mjs";
 
 const helper = fileURLToPath(new URL("../runtime/maister-supervisor-native.exe", import.meta.url));

@@ -1,8 +1,8 @@
 import { spawn } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
 
-import { signalWindowsJob } from "../../runtime/windows-process-job";
-import { inspectProcessGroup } from "../../runtime/process-group";
+import { signalWindowsJob } from "./windows-process-job";
+import { inspectProcessGroup } from "./workload-process-group";
 
 import {
   SESSION_PROCESS_GATE_PATH,

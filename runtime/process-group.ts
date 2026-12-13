@@ -1,8 +1,6 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 
-import { windowsJobState } from "./windows-process-job";
-
 const execute = promisify(execFile);
 
 export type ProcessGroupObservation =
@@ -11,12 +9,8 @@ export type ProcessGroupObservation =
   | Readonly<{ state: "unavailable" }>;
 
 /** Only ESRCH establishes absence; unavailable observations never release ownership. */
-export function processGroupAbsent(group: number, ownerToken?: string): boolean | null {
-  if (process.platform === "win32") {
-    const state = windowsJobState(ownerToken);
-    return state === "unavailable" ? null : state === "retired";
-  }
-  if (ownerToken !== undefined) return null;
+export function processGroupAbsent(group: number): boolean | null {
+  if (process.platform === "win32") return null;
   if (!Number.isSafeInteger(group) || group <= 0) return null;
   try {
     process.kill(-group, 0);
@@ -31,15 +25,10 @@ export function processGroupAbsent(group: number, ownerToken?: string): boolean 
 export async function inspectProcessGroup(
   group: number,
   timeoutMs = 5_000,
-  ownerToken?: string,
 ): Promise<ProcessGroupObservation> {
   if (!Number.isSafeInteger(group) || group <= 0)
     return { state: "unavailable" };
-  if (process.platform === "win32") {
-    const state = windowsJobState(ownerToken, timeoutMs);
-    return state === "active" ? { state, states: ["job"] } : { state };
-  }
-  const absent = processGroupAbsent(group, ownerToken);
+  const absent = processGroupAbsent(group);
 
   if (absent === true) return { state: "retired" };
   if (absent === null) return { state: "unavailable" };

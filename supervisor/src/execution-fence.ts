@@ -5,12 +5,12 @@ import type { RegistryEntry, SessionRegistry } from "./registry";
 import type { CommandFence, SupervisorErrorDetails } from "./types";
 import type { SessionRecord } from "./types";
 import type { ChildProcess } from "node:child_process";
-import type { ProcessGroupObservation } from "../../runtime/process-group";
+import type { ProcessGroupObservation } from "./workload-process-group";
 
 import { setTimeout as delay } from "node:timers/promises";
 
-import { signalWindowsJob } from "../../runtime/windows-process-job";
-import { inspectProcessGroup } from "../../runtime/process-group";
+import { signalWindowsJob } from "./windows-process-job";
+import { inspectProcessGroup } from "./workload-process-group";
 import { safeErrorCauseChain } from "../../runtime/safe-error-cause";
 
 import { pendingPermissions as defaultPendingPermissions } from "./pending-permissions";

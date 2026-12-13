@@ -1,4 +1,3 @@
-import { bundledWindowsAdapter, windowsExecutableCandidates } from "./native-adapter-launch";
 import type {
   ReadableStream as NodeReadableStream,
   WritableStream as NodeWritableStream,
@@ -6,14 +5,7 @@ import type {
 import type { ExecutorAgent, RunnerLaunch } from "./types";
 
 import { spawn, type ChildProcess } from "node:child_process";
-import {
-  access,
-  mkdir,
-  mkdtemp,
-  rm,
-  stat,
-  writeFile,
-} from "node:fs/promises";
+import { access, mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { constants as fsConstants } from "node:fs";
 import { delimiter, join } from "node:path";
 import { tmpdir } from "node:os";
@@ -27,11 +19,19 @@ import { fileURLToPath } from "node:url";
 
 import * as acp from "@agentclientprotocol/sdk/unstable";
 
-import { signalWindowsJob } from "../../runtime/windows-process-job";
-import { SESSION_PROCESS_GATE_PATH, sessionGateEnvironment } from "./session-process-ownership";
-import { workloadGroupRetired } from "./workspace-workload-process";
 import { runnerSmokeProfileDigest } from "../../runtime/runner-smoke-profile";
 import { redactEvidenceText } from "../../runtime/evidence-redaction";
+
+import { workloadGroupRetired } from "./workspace-workload-process";
+import {
+  SESSION_PROCESS_GATE_PATH,
+  sessionGateEnvironment,
+} from "./session-process-ownership";
+import { signalWindowsJob } from "./windows-process-job";
+import {
+  bundledWindowsAdapter,
+  windowsExecutableCandidates,
+} from "./native-adapter-launch";
 import {
   connectAcpClient,
   type AcpClientHandlers,
@@ -473,13 +473,16 @@ async function executablePath(binary: string): Promise<string | null> {
   const candidates =
     binary.includes("/") || binary.includes("\\")
       ? [binary]
-    : (process.env.PATH ?? "")
-        .split(delimiter)
-        .filter(Boolean)
-        .map((part) => join(part, binary));
+      : (process.env.PATH ?? "")
+          .split(delimiter)
+          .filter(Boolean)
+          .map((part) => join(part, binary));
 
   const bundled = bundledWindowsAdapter(binary);
-  for (const candidate of bundled ? [bundled] : candidates.flatMap(windowsExecutableCandidates)) {
+
+  for (const candidate of bundled
+    ? [bundled]
+    : candidates.flatMap(windowsExecutableCandidates)) {
     try {
       const info = await stat(candidate);
 
@@ -593,21 +596,26 @@ function waitForChildExit(child: ChildProcess, ms: number): Promise<boolean> {
 
 export class SmokeRetirementError extends Error {}
 
-async function terminate(child: ChildProcess, ownerToken?: string): Promise<void> {
+async function terminate(
+  child: ChildProcess,
+  ownerToken?: string,
+): Promise<void> {
   try {
     if (!childIsDead(child)) {
       signalChild(child, "SIGTERM");
-      if (!await waitForChildExit(child, SMOKE_TEARDOWN_GRACE_MS)) {
+      if (!(await waitForChildExit(child, SMOKE_TEARDOWN_GRACE_MS))) {
         signalChild(child, "SIGKILL");
-        if (!await waitForChildExit(child, SMOKE_TEARDOWN_GRACE_MS))
+        if (!(await waitForChildExit(child, SMOKE_TEARDOWN_GRACE_MS)))
           throw new SmokeRetirementError("Smoke process did not exit");
       }
     }
     if (child.pid && (process.platform !== "win32" || ownerToken)) {
       if (ownerToken) signalWindowsJob(ownerToken);
       else signalChild(child, "SIGKILL");
-      if (!await workloadGroupRetired(child.pid, ownerToken))
-        throw new SmokeRetirementError("Smoke process group retirement is unconfirmed");
+      if (!(await workloadGroupRetired(child.pid, ownerToken)))
+        throw new SmokeRetirementError(
+          "Smoke process group retirement is unconfirmed",
+        );
     }
   } catch (error) {
     throw new SmokeRetirementError("Smoke teardown failed", { cause: error });
@@ -647,8 +655,13 @@ export async function smokeAdapter(
       "smoke runner must match the adapter and use default permissions",
     );
   }
-  const stepTimeout = () => Math.min(resolveAcpHandshakeTimeoutMs(),
-    options.deadline === undefined ? Infinity : Math.max(1, options.deadline - performance.now()));
+  const stepTimeout = () =>
+    Math.min(
+      resolveAcpHandshakeTimeoutMs(),
+      options.deadline === undefined
+        ? Infinity
+        : Math.max(1, options.deadline - performance.now()),
+    );
   const provisioned = provisionRunnerLaunch(runner);
   const childEnv = buildChildEnv(provisioned);
   const cwd = await mkdtemp(join(tmpdir(), `maister-acp-smoke-${adapter}-`));
@@ -658,7 +671,10 @@ export async function smokeAdapter(
   let stderrDone: Promise<void> = Promise.resolve();
 
   try {
-    if (adapter === "claude" && (options.capabilityEnforcement || options.runner)) {
+    if (
+      adapter === "claude" &&
+      (options.capabilityEnforcement || options.runner)
+    ) {
       await mkdir(join(cwd, ".claude"));
       await writeFile(
         join(cwd, ".claude", "settings.local.json"),
@@ -671,26 +687,49 @@ export async function smokeAdapter(
       );
     }
     const binary = installedWindowsScript ? process.execPath : resolvedPath;
-    const args = [...(installedWindowsScript ? [installedWindowsScript] : []), ...runtime.defaultArgs];
+    const args = [
+      ...(installedWindowsScript ? [installedWindowsScript] : []),
+      ...runtime.defaultArgs,
+    ];
     const gated = process.platform === "win32";
+
     child = gated
       ? spawn(process.execPath, [SESSION_PROCESS_GATE_PATH], {
-          cwd, env: sessionGateEnvironment(), stdio: ["pipe", "pipe", "pipe", "ipc"], windowsHide: true,
+          cwd,
+          env: sessionGateEnvironment(),
+          stdio: ["pipe", "pipe", "pipe", "ipc"],
+          windowsHide: true,
         })
-      : spawn(binary, args, { cwd, env: childEnv, stdio: ["pipe", "pipe", "pipe"], detached: true });
+      : spawn(binary, args, {
+          cwd,
+          env: childEnv,
+          stdio: ["pipe", "pipe", "pipe"],
+          detached: true,
+        });
     if (gated) {
       const gate = child;
+
       gate.once("message", (message: unknown) => {
-        if (!message || typeof message !== "object" || !("kind" in message) || message.kind !== "ready" ||
-            !("processOwnerToken" in message) || typeof message.processOwnerToken !== "string" ||
-            !/^[a-f0-9]{32}$/u.test(message.processOwnerToken)) {
+        if (
+          !message ||
+          typeof message !== "object" ||
+          !("kind" in message) ||
+          message.kind !== "ready" ||
+          !("processOwnerToken" in message) ||
+          typeof message.processOwnerToken !== "string" ||
+          !/^[a-f0-9]{32}$/u.test(message.processOwnerToken)
+        ) {
           gate.kill();
+
           return;
         }
         ownerToken = message.processOwnerToken;
-        gate.send({ kind: "execute", binary, arguments: args, environment: childEnv }, (error) => {
-          if (error) gate.kill();
-        });
+        gate.send(
+          { kind: "execute", binary, arguments: args, environment: childEnv },
+          (error) => {
+            if (error) gate.kill();
+          },
+        );
       });
     }
 
@@ -716,8 +755,8 @@ export async function smokeAdapter(
     const capabilityObservations: CapabilityProbeObservation[] = [];
     const attestRunner = Boolean(
       options.runner &&
-        !options.capabilityEnforcement &&
-        !options.readOnlySession,
+      !options.capabilityEnforcement &&
+      !options.readOnlySession,
     );
     const readyText = "MAISTER_RUNNER_READY";
     let modelOutput = "";
@@ -740,7 +779,11 @@ export async function smokeAdapter(
             },
           };
 
-    await withSmokeTimeout(waitForSpawn(child), `${adapter} spawn`, stepTimeout());
+    await withSmokeTimeout(
+      waitForSpawn(child),
+      `${adapter} spawn`,
+      stepTimeout(),
+    );
 
     if (!child.stdin || !child.stdout) {
       throw new Error("adapter child has no stdio");
@@ -777,8 +820,24 @@ export async function smokeAdapter(
                 command: process.execPath,
                 args: [
                   ...(import.meta.url.endsWith(".ts")
-                    ? ["--import", import.meta.resolve("tsx"), fileURLToPath(new URL("../scripts/smoke-capability-server.ts", import.meta.url))]
-                    : [fileURLToPath(new URL("./smoke-capability-server.mjs", import.meta.url))]),
+                    ? [
+                        "--import",
+                        import.meta.resolve("tsx"),
+                        fileURLToPath(
+                          new URL(
+                            "../scripts/smoke-capability-server.ts",
+                            import.meta.url,
+                          ),
+                        ),
+                      ]
+                    : [
+                        fileURLToPath(
+                          new URL(
+                            "./smoke-capability-server.mjs",
+                            import.meta.url,
+                          ),
+                        ),
+                      ]),
                 ],
                 env: [],
               },
@@ -794,7 +853,9 @@ export async function smokeAdapter(
 
       if (models.currentModelId !== runner.model) {
         if (!models.configId)
-          throw new Error("smoke adapter exposes no model configuration option");
+          throw new Error(
+            "smoke adapter exposes no model configuration option",
+          );
         const applied = await withSmokeTimeout(
           connection.setSessionConfigOption({
             sessionId: session.sessionId,
@@ -814,12 +875,26 @@ export async function smokeAdapter(
       }
     }
     if (attestRunner) {
-      if (runtime.modelChannel === "advisory" && runner.model !== "default" && readSessionModels(session).currentModelId !== runner.model)
+      if (
+        runtime.modelChannel === "advisory" &&
+        runner.model !== "default" &&
+        readSessionModels(session).currentModelId !== runner.model
+      )
         throw new Error(`${adapter} did not attest the configured model`);
-      const prompt = await withSmokeTimeout(connection.prompt({
-        sessionId: session.sessionId,
-        prompt: [{ type: "text", text: `Reply with exactly ${readyText}. Do not call any tools.` }],
-      }), `${adapter} model access`, stepTimeout());
+      const prompt = await withSmokeTimeout(
+        connection.prompt({
+          sessionId: session.sessionId,
+          prompt: [
+            {
+              type: "text",
+              text: `Reply with exactly ${readyText}. Do not call any tools.`,
+            },
+          ],
+        }),
+        `${adapter} model access`,
+        stepTimeout(),
+      );
+
       if (prompt.stopReason !== "end_turn" || modelOutput.trim() !== readyText)
         throw new Error(`${adapter} did not complete the model access check`);
     }
@@ -860,7 +935,9 @@ export async function smokeAdapter(
     }
     await Promise.race([
       stderrDone,
-      new Promise<void>((resolve) => setTimeout(resolve, SMOKE_STDERR_DRAIN_MS)),
+      new Promise<void>((resolve) =>
+        setTimeout(resolve, SMOKE_STDERR_DRAIN_MS),
+      ),
     ]);
     const safeStderr = stderrTail.trim()
       ? redactEvidenceText(stderrTail.trim()).text.slice(
@@ -891,21 +968,40 @@ export async function runNamedRunnerSmoke(
   runner: RunnerLaunch,
   cachePath: string,
 ): Promise<SmokeResult> {
-  return withAdapterSmokeCacheLock(cachePath, async () => {
-    const runnerProfileDigest = runnerSmokeProfileDigest(runner);
-    // Revoke before provisioning. A failure or crash cannot retain an old positive receipt.
-    await writeAdapterSmokeCache(cachePath, [{
-      adapter: runner.adapter, status: "error", reason: namedRunnerSmokeFailure, runnerProfileDigest,
-    }]);
-    const result = await smokeAdapter(runner.adapter, { runner, deadline: performance.now() + 55_000 });
-    if (result.status !== "ok") return result;
-    await writeAdapterSmokeCache(cachePath, [{
-      adapter: runner.adapter,
-      status: result.status,
-      ...(result.protocolVersion ? { protocolVersion: result.protocolVersion } : {}),
-      ...(result.steering ? { steering: result.steering } : {}),
-      runnerProfileDigest,
-    }]);
-    return result;
-  }, 5_000);
+  return withAdapterSmokeCacheLock(
+    cachePath,
+    async () => {
+      const runnerProfileDigest = runnerSmokeProfileDigest(runner);
+
+      // Revoke before provisioning. A failure or crash cannot retain an old positive receipt.
+      await writeAdapterSmokeCache(cachePath, [
+        {
+          adapter: runner.adapter,
+          status: "error",
+          reason: namedRunnerSmokeFailure,
+          runnerProfileDigest,
+        },
+      ]);
+      const result = await smokeAdapter(runner.adapter, {
+        runner,
+        deadline: performance.now() + 55_000,
+      });
+
+      if (result.status !== "ok") return result;
+      await writeAdapterSmokeCache(cachePath, [
+        {
+          adapter: runner.adapter,
+          status: result.status,
+          ...(result.protocolVersion
+            ? { protocolVersion: result.protocolVersion }
+            : {}),
+          ...(result.steering ? { steering: result.steering } : {}),
+          runnerProfileDigest,
+        },
+      ]);
+
+      return result;
+    },
+    5_000,
+  );
 }

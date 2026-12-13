@@ -28,7 +28,7 @@ import {
 } from "../runtime/supervisor-release-verification.mjs";
 
 import { promptInvitation, readInvitationStdin } from "../runtime/supervisor-console.mjs";
-import { withInstallationTransition } from "../runtime/supervisor-install-lock.mjs";
+import { withInstallationTransition } from "./supervisor-install-lock.mjs";
 import { startSupervisor, stopSupervisor, supervisorWebOrigin } from "../runtime/supervisor-start-controller.mjs";
 import {
   assertMacServicesStopped, darwinPaths, installDarwinLaunchers, macServiceStatus,

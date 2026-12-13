@@ -11,7 +11,7 @@ import { z } from "zod";
 import {
   inspectProcessGroup,
   processGroupAbsent,
-} from "../../runtime/process-group";
+} from "./workload-process-group";
 
 import { DEFAULT_ACP_HANDSHAKE_TIMEOUT_MS } from "./acp-client";
 import { waitForChildExit } from "./execution-fence";

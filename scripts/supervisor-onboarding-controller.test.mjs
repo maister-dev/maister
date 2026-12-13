@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import { withInstallationTransition } from "../runtime/supervisor-install-lock.mjs";
+import { withInstallationTransition } from "../deploy/supervisor-install-lock.mjs";
 import { startSupervisor, stopSupervisor } from "../runtime/supervisor-start-controller.mjs";
 
 test("IT-EDGE-ONB-02 another start can enroll while the first CLI waits for input", async () => {

@@ -6,16 +6,22 @@ import { SupervisorError } from "./types";
 function executable(path: string): boolean {
   try {
     accessSync(path, constants.X_OK);
+
     return true;
   } catch (error) {
-    if (error instanceof Error && "code" in error &&
-      (error.code === "ENOENT" || error.code === "EACCES")) return false;
+    if (
+      error instanceof Error &&
+      "code" in error &&
+      (error.code === "ENOENT" || error.code === "EACCES")
+    )
+      return false;
     throw error;
   }
 }
 
 export function supportsProtectedWorkspaceInputs(): boolean {
   if (process.platform === "darwin") return executable("/usr/bin/sandbox-exec");
+
   return process.platform === "linux" && executable("/usr/bin/bwrap");
 }
 
@@ -23,14 +29,24 @@ export function supportsProtectedWorkspaceInputs(): boolean {
 export function workspaceShell(): string | undefined {
   if (process.platform !== "win32") return "bash";
   const programs = process.env.ProgramFiles;
+
   if (!programs || !isAbsolute(programs)) return undefined;
   const bash = join(programs, "Git", "bin", "bash.exe");
+
   return executable(bash) ? bash : undefined;
 }
 
-export function workspaceShellLaunch(command: string): { binary: string; arguments: string[] } {
+export function workspaceShellLaunch(command: string): {
+  binary: string;
+  arguments: string[];
+} {
   const binary = workspaceShell();
-  if (!binary) throw new SupervisorError("EXECUTOR_UNAVAILABLE",
-    "Install Git for Windows with Bash under Program Files and restart the supervisor");
+
+  if (!binary)
+    throw new SupervisorError(
+      "EXECUTOR_UNAVAILABLE",
+      "Install Git for Windows with Bash under Program Files and restart the supervisor",
+    );
+
   return { binary, arguments: ["-c", command] };
 }

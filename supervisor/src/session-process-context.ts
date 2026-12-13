@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync, readlinkSync } from "node:fs";
 
-import { invokeWindowsSupervisorNative } from "../../runtime/windows-process-job";
+import { invokeWindowsSupervisorNative } from "./windows-process-job";
 
 import { SupervisorError } from "./types";
 
