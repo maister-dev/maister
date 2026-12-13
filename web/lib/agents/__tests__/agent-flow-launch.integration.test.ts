@@ -48,6 +48,7 @@ import { fakeExecutionHosts } from "@/test-support/fake-execution-host";
 import { createAgentFlowTaskLaunchSource } from "@/lib/agents/flow-launch-authority";
 import { cancelInteractiveTaskLaunch } from "@/lib/tasks/launch-cancel";
 import * as lifecycle from "@/lib/server-lifecycle";
+import { seedProjectRow } from "@/test-support/execution-host-seed";
 import { seedReadyProjectSupervisor } from "@/test-support/retained-outbound-host";
 
 const exec = promisify(execFile);
@@ -423,6 +424,17 @@ describe("launchAgentRun — agent drives a flow (M39, ADR-106)", () => {
         return { ...fake.transport, observeWorkspaceRevision: async () => base };
       },
     });
+    // This host can run ordinary worktrees but lacks protected workspace inputs.
+    const mounted = await seedProjectRow(testDatabase.db);
+    await pool.query("UPDATE agent_project_links SET context_repos=$2 WHERE project_id=$1 AND agent_id='pkg:standalone'",
+      [projectId, JSON.stringify([{ project: mounted.slug }])]);
+    expect((await launch("pkg:standalone")).status).toBe(503);
+    await pool.query("UPDATE projects SET execution_host_auto_placement=false, default_execution_host_id=$2 WHERE id=$1",
+      [projectId, hostId]);
+    expect((await launch("pkg:standalone")).status).toBe(503);
+    expect((await pool.query("SELECT id FROM runs WHERE project_id=$1", [projectId])).rows).toEqual([]);
+    await pool.query("UPDATE agent_project_links SET context_repos=NULL WHERE project_id=$1 AND agent_id='pkg:standalone'", [projectId]);
+    await pool.query("UPDATE projects SET execution_host_auto_placement=true, default_execution_host_id=NULL WHERE id=$1", [projectId]);
     const started = [];
     for (const id of ["pkg:driver", "pkg:standalone"]) {
       const response = await launch(id);

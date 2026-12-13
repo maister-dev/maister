@@ -1450,7 +1450,7 @@ export async function* launchScratchRunStaged(
   const hosts = opts.executionHosts ?? createExecutionHosts({ db });
   const runnerIds = [runnerResolution.runnerId];
   let candidate = placementPolicy
-    ? await prepareInteractiveProjectPlacement(db, project, runnerIds, placementPolicy)
+    ? await prepareInteractiveProjectPlacement(db, project, runnerIds, placementPolicy, { readOnlyCheckout: false })
     : null;
   const selectedHostId = candidate?.hostId ?? project.defaultExecutionHostId;
   let placementHost = selectedHostId
@@ -1608,7 +1608,7 @@ export async function* launchScratchRunStaged(
       if (candidate && placementPolicy) {
         if (!(await lockProjectWriteGrant(tx, project.id, args.userId, ["launchRun"])))
           throw new MaisterError("UNAUTHORIZED", "Project launch authority changed");
-        await assertInteractiveProjectPlacement(tx, project, runnerIds, candidate, placementPolicy);
+        await assertInteractiveProjectPlacement(tx, project, runnerIds, candidate, placementPolicy, { readOnlyCheckout: false });
       }
 
       resolvedBrainContext = await resolveLaunchBrainContext(tx, {

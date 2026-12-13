@@ -1930,8 +1930,9 @@ async function launchAgentRunWithAdmission(
       ? await readAddressedSharedRoot(hostDb, input.rootRunId)
       : null;
   const runnerIds = [resolution.runnerId];
+  const workspaceDemand = { agentId: input.agentId, readOnlyCheckout: workspace === "repo_read" };
   const interactivePlacement = placementPolicy
-    ? await prepareInteractiveProjectPlacement(hostDb, ctx.project, runnerIds, placementPolicy) : null;
+    ? await prepareInteractiveProjectPlacement(hostDb, ctx.project, runnerIds, placementPolicy, workspaceDemand) : null;
   const selectedHostId =
     sharedRoot?.executionHostId ??
     (acceptedExecution
@@ -2563,7 +2564,7 @@ async function launchAgentRunWithAdmission(
         if (acceptedExecution) await acceptedExecution.beginBinding(tx);
         if (interactivePlacement && placementPolicy) {
           await takeSchedulerLock(tx);
-          await assertInteractiveProjectPlacement(tx, ctx.project, runnerIds, interactivePlacement, placementPolicy);
+          await assertInteractiveProjectPlacement(tx, ctx.project, runnerIds, interactivePlacement, placementPolicy, workspaceDemand);
         }
         const work = input.delegatedWork
           ? (await retainDelegatedWorkInTransaction(tx, input.delegatedWork))

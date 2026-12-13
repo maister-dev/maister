@@ -42,6 +42,10 @@ type PlacementDemand = Readonly<{
   readOnlyCheckout?: boolean;
   policyKind?: "anyEligible" | "pinned";
 }>;
+type InteractiveWorkspace =
+  | Readonly<{ flowRevisionId: string }>
+  | Readonly<{ agentId: string; readOnlyCheckout: boolean }>
+  | Readonly<{ readOnlyCheckout: false }>;
 type Candidate = Readonly<{
   hostId: string;
   occupied: number;
@@ -259,11 +263,11 @@ export async function interactiveProjectPlacementPolicy(db: Db, project: Interac
 }
 
 export async function selectInteractiveProjectHost(
-  db: Db, projectId: string, runner: string | readonly string[], policy: TaskLaunchPlacementPolicy, flowRevisionId?: string,
+  db: Db, projectId: string, runner: string | readonly string[], policy: TaskLaunchPlacementPolicy, workspace: InteractiveWorkspace = { readOnlyCheckout: false },
 ): Promise<Candidate> {
   const ids = await launchSourceHostIds(db, projectId, policy);
   const runnerIds = typeof runner === "string" ? [runner] : runner;
-  const selection = await selectPlacement(db, { projectId, runnerIds, policyKind: policy.kind, flowRevisionId }, ids);
+  const selection = await selectPlacement(db, { projectId, runnerIds, policyKind: policy.kind, ...workspace }, ids);
   if (!selection.candidate)
     throw new MaisterError("EXECUTOR_UNAVAILABLE", "No eligible supervisor can start this project Run", {
       details: { reason: selection.reason },
@@ -272,16 +276,16 @@ export async function selectInteractiveProjectHost(
 }
 
 export async function prepareInteractiveProjectPlacement(
-  db: Db, project: InteractiveProject, runnerIds: readonly string[], policy: TaskLaunchPlacementPolicy, flowRevisionId?: string,
+  db: Db, project: InteractiveProject, runnerIds: readonly string[], policy: TaskLaunchPlacementPolicy, workspace: InteractiveWorkspace,
 ): Promise<InteractiveProjectPlacement> {
   await noteInteractiveRunnerDemand(db, project.id, runnerIds);
-  return selectInteractiveProjectHost(db, project.id, runnerIds, policy, flowRevisionId);
+  return selectInteractiveProjectHost(db, project.id, runnerIds, policy, workspace);
 }
 
 /** Recheck without host I/O under the scheduler lock before persisting the debit. */
 export async function assertInteractiveProjectPlacement(
   db: Db, project: InteractiveProject, runnerIds: readonly string[], candidate: InteractiveProjectPlacement,
-  policy: TaskLaunchPlacementPolicy, flowRevisionId?: string,
+  policy: TaskLaunchPlacementPolicy, workspace: InteractiveWorkspace,
 ): Promise<void> {
   const [current] = await db.select().from(projects).where(eq(projects.id, project.id)).for("share");
   if (!current || current.archivedAt || current.executionHostPreferenceRevision !== project.executionHostPreferenceRevision ||
@@ -290,7 +294,7 @@ export async function assertInteractiveProjectPlacement(
       details: { reason: "launch_settings_changed" },
     });
   const retained = await candidateFor(db, {
-    projectId: project.id, runnerIds, policyKind: policy.kind, flowRevisionId,
+    projectId: project.id, runnerIds, policyKind: policy.kind, ...workspace,
   }, candidate.hostId);
   if (!retained.candidate)
     throw new MaisterError("EXECUTOR_UNAVAILABLE", "The supervisor can no longer accept this project Run", {

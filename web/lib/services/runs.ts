@@ -1506,7 +1506,7 @@ async function* executeFlowLaunch(
     // Recheck the recorded owner before worktree creation.
     const runnerIds = sessionResolutions.map(({ runnerId }) => runnerId);
     const interactivePlacement = placementPolicy ? await prepareInteractiveProjectPlacement(
-      hostDb, project, runnerIds, placementPolicy, revision.id,
+      hostDb, project, runnerIds, placementPolicy, { flowRevisionId: revision.id },
     ) : null;
     const selectedHostId = interactivePlacement?.hostId ?? placementHostId;
     const placementHost = selectedHostId ? await hostForSelection(hostDb, selectedHostId) : initialPlacementHost;
@@ -2197,7 +2197,7 @@ async function* executeFlowLaunch(
         await accepted?.beginBinding(tx);
         if (interactivePlacement && placementPolicy) {
           await takeSchedulerLock(tx);
-          await assertInteractiveProjectPlacement(tx, project, runnerIds, interactivePlacement, placementPolicy, revision.id);
+          await assertInteractiveProjectPlacement(tx, project, runnerIds, interactivePlacement, placementPolicy, { flowRevisionId: revision.id });
         }
         if (input.specialistAssignment && !agentId)
           throw new MaisterError(
