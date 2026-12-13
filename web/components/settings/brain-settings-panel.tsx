@@ -1,5 +1,6 @@
 "use client";
 
+import type { MemoryAuthoringSettings } from "@/lib/memory-authoring/settings";
 import type { BrainSettings } from "@/lib/brain/settings";
 import type { ReactElement } from "react";
 
@@ -7,13 +8,15 @@ import { CheckIcon } from "@heroicons/react/24/outline";
 import { useState } from "react";
 import { useTranslations } from "next-intl";
 
+import { MemoryAuthoringSettingsPanel } from "./memory-authoring-settings";
+
 import { TextField } from "@/components/ui/text-field";
 import { Button } from "@/components/ui/button";
 import { CheckboxField } from "@/components/ui/checkbox-field";
 import { FIELD_LABEL_CLASS } from "@/components/ui/primitives";
 import { PanelSection } from "@/components/settings/panel-section";
 
-type Props = { settings: BrainSettings };
+type Props = { settings: BrainSettings; authoring?: MemoryAuthoringSettings };
 
 // API keys are references to env vars, never secrets; values resolve from
 // process.env server-side at provider call time. An empty field clears the column
@@ -112,7 +115,10 @@ async function patchJson(url: string, body: unknown): Promise<void> {
 // Admin-only platform Project-Brain embedding + distillation provider config.
 // A model OR dimension change is a non-destructive reindex generation server-side
 // (new expression index + queued reindex jobs), never a schema migration.
-export function BrainSettingsPanel({ settings }: Props): ReactElement {
+export function BrainSettingsPanel({
+  settings,
+  authoring,
+}: Props): ReactElement {
   const t = useTranslations("settings");
   const [form, setForm] = useState<FormState>(toForm(settings));
   const [savedKey, setSavedKey] = useState(formKey(toForm(settings)));
@@ -210,63 +216,66 @@ export function BrainSettingsPanel({ settings }: Props): ReactElement {
   }
 
   return (
-    <PanelSection id="brain-settings" title={t("brainTitle")}>
-      <p className="m-0 mb-3 font-mono text-[10.5px] leading-[1.5] tracking-[0.02em] text-mute">
-        {t("brainHint")}
-      </p>
-      <div className="grid gap-4">
-        <CheckboxField
-          isSelected={form.ambientMemoryEnabled}
-          disabled={pending}
-          onChange={(ambientMemoryEnabled) => edit({ ambientMemoryEnabled })}
-        >
-          {t("brainAmbientMemoryEnabled")}
-        </CheckboxField>
-        <div className="grid gap-2">
-          <h3 className={FIELD_LABEL_CLASS}>{t("brainEmbeddingSection")}</h3>
-          <div className="flex flex-wrap items-end gap-3">
-            {embeddingFields.map(renderField)}
-          </div>
-        </div>
-
-        <div className="grid gap-2">
-          <h3 className={FIELD_LABEL_CLASS}>{t("brainDistillSection")}</h3>
-          <div className="flex flex-wrap items-end gap-3">
-            {distillFields.map(renderField)}
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-3">
-          <Button
-            className="border-line bg-ink text-[13px] font-semibold text-paper"
-            isDisabled={pending || !changed}
-            size="sm"
-            type="button"
-            variant="secondary"
-            onClick={() => void save()}
-          >
-            {pending ? t("saving") : t("save")}
-          </Button>
-          {showSaved && !changed ? (
-            <span
-              aria-label={t("brainSaved")}
-              className="flex items-center text-emerald-600"
-              role="status"
-              title={t("brainSaved")}
-            >
-              <CheckIcon className="h-5 w-5" />
-            </span>
-          ) : null}
-        </div>
-      </div>
-      {error ? (
-        <p
-          className="m-0 mt-2 text-[12px] leading-[1.45] text-red-700"
-          role="alert"
-        >
-          {error}
+    <>
+      <PanelSection id="brain-settings" title={t("brainTitle")}>
+        <p className="m-0 mb-3 font-mono text-[10.5px] leading-[1.5] tracking-[0.02em] text-mute">
+          {t("brainHint")}
         </p>
-      ) : null}
-    </PanelSection>
+        <div className="grid gap-4">
+          <CheckboxField
+            disabled={pending}
+            isSelected={form.ambientMemoryEnabled}
+            onChange={(ambientMemoryEnabled) => edit({ ambientMemoryEnabled })}
+          >
+            {t("brainAmbientMemoryEnabled")}
+          </CheckboxField>
+          <div className="grid gap-2">
+            <h3 className={FIELD_LABEL_CLASS}>{t("brainEmbeddingSection")}</h3>
+            <div className="flex flex-wrap items-end gap-3">
+              {embeddingFields.map(renderField)}
+            </div>
+          </div>
+
+          <div className="grid gap-2">
+            <h3 className={FIELD_LABEL_CLASS}>{t("brainDistillSection")}</h3>
+            <div className="flex flex-wrap items-end gap-3">
+              {distillFields.map(renderField)}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3">
+            <Button
+              className="border-line bg-ink text-[13px] font-semibold text-paper"
+              isDisabled={pending || !changed}
+              size="sm"
+              type="button"
+              variant="secondary"
+              onClick={() => void save()}
+            >
+              {pending ? t("saving") : t("save")}
+            </Button>
+            {showSaved && !changed ? (
+              <span
+                aria-label={t("brainSaved")}
+                className="flex items-center text-emerald-600"
+                role="status"
+                title={t("brainSaved")}
+              >
+                <CheckIcon className="h-5 w-5" />
+              </span>
+            ) : null}
+          </div>
+        </div>
+        {error ? (
+          <p
+            className="m-0 mt-2 text-[12px] leading-[1.45] text-red-700"
+            role="alert"
+          >
+            {error}
+          </p>
+        ) : null}
+      </PanelSection>
+      {authoring ? <MemoryAuthoringSettingsPanel initial={authoring} /> : null}
+    </>
   );
 }

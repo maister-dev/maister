@@ -120,6 +120,20 @@
       "when": 1796237542186,
       "tag": "0017_snapshot_dispatches",
       "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "7",
+      "when": 1796237542187,
+      "tag": "0018_shared_knowledge_workspace",
+      "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1796981518500,
+      "tag": "0019_knowledge_persistence_guards",
+      "breakpoints": true
     }
   ]
 }

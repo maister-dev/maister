@@ -1,6 +1,6 @@
 import "server-only";
 
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { NextRequest, NextResponse } from "next/server";
 import pino from "pino";
 import { z } from "zod";
@@ -55,6 +55,8 @@ const patchBodySchema = z
     taskQueueSettings: taskQueueSettingsSchema.nullable().optional(),
     // ADR-122: toggle the Project Brain for this repo.
     brainEnabled: z.boolean().optional(),
+    knowledgeLanguage: z.enum(["en", "ru"]).nullable().optional(),
+    suggestLessonsFromTaskRuns: z.boolean().optional(),
     ambientMemoryEnabled: z.boolean().nullable().optional(),
     // ADR-126: auto-promotion lane config. `null` clears to shipped defaults +
     // master OFF. `.strict()` rejects unknown keys → 422.
@@ -234,6 +236,16 @@ export async function PATCH(
     }
     if (body.brainEnabled !== undefined) {
       update.brainEnabled = body.brainEnabled;
+    }
+    if (body.knowledgeLanguage !== undefined)
+      update.knowledgeLanguage = body.knowledgeLanguage;
+    if (body.suggestLessonsFromTaskRuns !== undefined) {
+      update.lessonSuggestionGeneration = body.suggestLessonsFromTaskRuns
+        ? sql`coalesce(${projects.lessonSuggestionGeneration},gen_random_uuid()::text)`
+        : null;
+      update.lessonSuggestionEnabledAt = body.suggestLessonsFromTaskRuns
+        ? sql`coalesce(${projects.lessonSuggestionEnabledAt},clock_timestamp())`
+        : null;
     }
     if (body.ambientMemoryEnabled !== undefined) {
       update.ambientMemoryEnabled = body.ambientMemoryEnabled;

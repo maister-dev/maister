@@ -3,6 +3,10 @@ import type { KnowledgeProposalList } from "./knowledge-write-types";
 import type { Owner } from "@/lib/company/types";
 import type { KnowledgeRecordSelector } from "./knowledge-records";
 import type { KnowledgePageInput } from "./knowledge-read-types";
+import type {
+  KnowledgeConnectionQuery,
+  KnowledgeFolderQuery,
+} from "./knowledge-navigation";
 
 import { knowledgeSearchSchema } from "./knowledge-read-types";
 import { knowledgeProposalListSchema } from "./knowledge-write-types";
@@ -107,12 +111,14 @@ export function knowledgePageFromUrl(
 export function requireKnowledgeQueryKeys(
   params: URLSearchParams,
   keys: readonly string[],
+  repeatable: readonly string[] = [],
 ): void {
   const present = [...params.keys()];
+  const singular = present.filter((key) => !repeatable.includes(key));
 
   if (
     present.some((key) => !keys.includes(key)) ||
-    new Set(present).size !== present.length
+    new Set(singular).size !== singular.length
   )
     throw new MaisterError(
       "CONFIG",
@@ -123,17 +129,22 @@ export function requireKnowledgeQueryKeys(
 export function knowledgeSearchFromUrl(
   params: URLSearchParams,
 ): KnowledgeSearch {
-  requireKnowledgeQueryKeys(params, [
-    "ownerKind",
-    "ownerId",
-    "q",
-    "kind",
-    "confirmation",
-    "conflict",
-    "freshness",
-    "limit",
-    "cursor",
-  ]);
+  requireKnowledgeQueryKeys(
+    params,
+    [
+      "ownerKind",
+      "ownerId",
+      "q",
+      "kind",
+      "confirmation",
+      "conflict",
+      "freshness",
+      "limit",
+      "cursor",
+      "tag",
+    ],
+    ["tag"],
+  );
   const owner = ownerFromUrl(params);
   const rawLimit = params.get("limit");
 
@@ -145,6 +156,7 @@ export function knowledgeSearchFromUrl(
   const parsed = knowledgeSearchSchema.safeParse({
     owner,
     q: params.get("q") ?? undefined,
+    tags: params.has("tag") ? params.getAll("tag") : undefined,
     kind: params.get("kind") ?? undefined,
     confirmation: params.get("confirmation") ?? undefined,
     conflict: params.get("conflict") ?? undefined,
@@ -157,4 +169,55 @@ export function knowledgeSearchFromUrl(
     throw new MaisterError("CONFIG", "Invalid structured knowledge search");
 
   return parsed.data;
+}
+
+export function knowledgeFolderFromUrl(
+  params: URLSearchParams,
+): KnowledgeFolderQuery {
+  requireKnowledgeQueryKeys(params, [
+    "ownerKind",
+    "ownerId",
+    "path",
+    "limit",
+    "cursor",
+  ]);
+  const page = knowledgePageFromUrl(
+    new URLSearchParams(
+      [...params].filter(([key]) => key === "limit" || key === "cursor"),
+    ),
+  );
+
+  return {
+    ...page,
+    path: params.get("path") ?? "",
+    owner: ownerFromUrl(params),
+  };
+}
+
+export function knowledgeConnectionsFromUrl(
+  recordId: string,
+  params: URLSearchParams,
+): KnowledgeConnectionQuery {
+  requireKnowledgeQueryKeys(params, [
+    "direction",
+    "revision",
+    "limit",
+    "cursor",
+  ]);
+  const direction = params.get("direction");
+
+  if (direction !== "in" && direction !== "out")
+    throw new MaisterError(
+      "CONFIG",
+      "A connection direction of in or out is required",
+    );
+  const page = knowledgePageFromUrl(
+    new URLSearchParams([...params].filter(([key]) => key !== "direction")),
+  );
+
+  return {
+    ...page,
+    ...knowledgeRecordSelector(recordId, params.get("revision")),
+    direction,
+  };
 }

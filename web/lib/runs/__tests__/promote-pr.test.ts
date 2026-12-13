@@ -1,3 +1,5 @@
+import type { SQL } from "drizzle-orm";
+
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -32,6 +34,10 @@ import {
   resolveBaseRef,
   squashRunBranch,
 } from "@/lib/worktree";
+import {
+  executeScratchPublicationQuery,
+  type ScratchPublicationFixtureRow,
+} from "@/test-support/scratch-publication-query";
 
 // =============================================================================
 // M18 Phase 3 — RED until `promoteRun`'s `pull_request` branch lands (it throws
@@ -61,7 +67,7 @@ import {
 type Row = Record<string, unknown>;
 type Tables = {
   runs: Row[];
-  scratch_runs: Row[];
+  scratch_runs: ScratchPublicationFixtureRow[];
   workspaces: Row[];
   projects: Row[];
   // ADR-181 D5: the public name's `{task_key}` / `{slug}` come from the task.
@@ -134,7 +140,8 @@ const fakeDb: Record<string, unknown> = {
   select: selectChain,
   update: updateChain,
   insert: () => ({ values: async () => undefined }),
-  execute: async () => undefined,
+  execute: async (query: SQL) =>
+    executeScratchPublicationQuery(query, dbState.tables.scratch_runs),
   transaction: async <T>(fn: (tx: unknown) => Promise<T>): Promise<T> =>
     fn(fakeDb),
 };
@@ -530,6 +537,7 @@ function seedGithubScratchRun(): string {
     updatedAt: null,
     createdByUserId: "user-1",
     visibility: "project",
+    personalMemoryProtectedAt: null,
   });
   dbState.tables.projects.push({
     id: "project-1",

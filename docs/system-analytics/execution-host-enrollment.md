@@ -1,6 +1,6 @@
 # Enrollment and project access
 
-**Status:** Implemented under [ADR-238](../decisions/adr-238.md). Native installation and physical release evidence are tracked by [ADR-242](../decisions/adr-242.md).
+**Status:** Implemented under [ADR-238](../decisions/adr-238.md). Native installation and physical release evidence are tracked by [ADR-243](../decisions/adr-243.md).
 
 ## Purpose
 

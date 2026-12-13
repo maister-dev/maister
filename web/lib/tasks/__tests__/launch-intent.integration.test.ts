@@ -59,7 +59,11 @@ import { qualificationFixture } from "@/test-support/task-qualification";
 import { prepareTaskDeliveryAdmission } from "@/lib/tasks/qualification-admission";
 import { operationalContractFixture } from "@/test-support/operational-agent";
 import { git } from "@/test-support/git-fixture";
-import { seedTaskLaunchFixture } from "@/test-support/task-launch-admission";
+import {
+  bindPendingTaskLaunchFixture,
+  seedTaskLaunchFixture,
+} from "@/test-support/task-launch-admission";
+import { readTaskRunDecisionHistory } from "@/lib/knowledge-learning/decision-history";
 import { mkdtempReal } from "@/test-support/worktree-test-root";
 import {
   startMainPostgresTestDb,
@@ -900,6 +904,24 @@ it("LA04/05 freezes the answered nonblocking clarification actually used for exe
   ).effectivePrompt;
 
   expect(taskLaunchEffectivePrompt(intent.inputSnapshot)).toBe(originalPrompt);
+  const { runId } = await bindPendingTaskLaunchFixture(
+    database,
+    receipt.intentId,
+  );
+  const readChoices = () =>
+    database.db.transaction((tx) => readTaskRunDecisionHistory(tx, runId));
+  const consumed = await readChoices();
+
+  expect(consumed).toHaveLength(1);
+  const choice = consumed[0]!.evidence[0]!;
+
+  expect(choice.identity).toBe(`choice:${clarificationId}`);
+  expect(JSON.parse(choice.excerpt)).toMatchObject({
+    question: "Which behavior should the implementation preserve?",
+    acceptedResponse: { preserve: "original behavior" },
+    answeredBy: userId,
+    conditions: { source: "task_launch_input", version: 2 },
+  });
   await database.db
     .update(taskClarifications)
     .set({ answer: { preserve: "changed behavior" } })
@@ -911,6 +933,12 @@ it("LA04/05 freezes the answered nonblocking clarification actually used for exe
 
   expect(frozen.inputSnapshot).toEqual(intent.inputSnapshot);
   expect(taskLaunchEffectivePrompt(frozen.inputSnapshot)).toBe(originalPrompt);
+  const afterEdit = await readChoices();
+
+  expect(JSON.parse(afterEdit[0]!.evidence[0]!.excerpt)).toMatchObject({
+    acceptedResponse: { preserve: "original behavior" },
+    answeredBy: "unknown",
+  });
   expect(
     (
       await getTaskClarificationProjection(
@@ -920,6 +948,38 @@ it("LA04/05 freezes the answered nonblocking clarification actually used for exe
       )
     ).effectivePrompt,
   ).not.toBe(originalPrompt);
+
+  const { seedRun } = await import("@/test-support/execution-host-seed");
+  const restrictedRunId = await seedRun(database.db, {
+    projectId,
+    runKind: "agent",
+    status: "Done",
+  });
+
+  await database.db
+    .update(runs)
+    .set({
+      taskId,
+      knowledgeAccess: {
+        schemaVersion: 1,
+        state: "complete",
+        generation: 1,
+        restrictions: [{ kind: "project", projectId: randomUUID() }],
+      },
+    })
+    .where(eq(runs.id, restrictedRunId));
+  await database.db
+    .update(taskClarifications)
+    .set({
+      originRunId: restrictedRunId,
+      originKind: "agent_run",
+      originAgentId: "fixture-clarification-agent",
+      sourceHitlRequestId: randomUUID(),
+      questionSchema: {},
+      reTriggerMode: "agent",
+    })
+    .where(eq(taskClarifications.id, clarificationId));
+  expect(await readChoices()).toEqual([]);
 });
 
 it("LA05 refuses capability material changed after preview without storing that material in the decision", async () => {

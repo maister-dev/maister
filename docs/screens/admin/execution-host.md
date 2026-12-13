@@ -201,4 +201,4 @@ returning `404 PRECONDITION { reason: "run_unavailable" }` to the global admin.
   refreshes Active Slots and announces the observed state from
   `409 slot_already_settled`.
 
-The common installed command and native package links are specified in [ADR-242](../../decisions/adr-242.md).
+The common installed command and native package links are specified in [ADR-243](../../decisions/adr-243.md).

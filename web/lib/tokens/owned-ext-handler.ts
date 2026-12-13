@@ -25,6 +25,7 @@ export type OwnedExtOptions = Readonly<{
   admitInstallation?: true;
   admitLibrarian?: true;
   admitSpaceLibrarian?: true;
+  admitStudioScratchMemory?: true;
 }>;
 
 export async function handleOwnedExt(

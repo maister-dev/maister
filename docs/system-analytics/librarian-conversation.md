@@ -246,6 +246,12 @@ The signed-in owner submits `POST /api/librarian/cards/{cardId}/answer`. The ser
 Private question cards use the shared grammar and form UI with their existing owner, checkpoint and exact turn delivery. [R1 contract](structured-ask.md).
 
 
+### Shared Knowledge workspace (Implemented)
+
+Resolve the effective `memory-authoring` guide and applicable knowledge language before each eligible turn. Changes can require a new ACP session inside the same durable conversation. Existing Run and turn receipts preserve the revision they used.
+
+[Workspace contract](shared-knowledge-workspace.md).
+
 ## Expectations
 
 - **LCV-01:** Exactly one `librarian_conversations` row MUST exist per user and no route or tool may create a second, enforced by UNIQUE `librarian_conversations_user_uq` behind `getOrCreateConversation` (Implemented).

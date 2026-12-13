@@ -302,6 +302,50 @@ function schemaValidator(document, namespace, component) {
   return validate;
 }
 
+test("workspace lesson submissions preserve project and private owner contracts", () => {
+  const web = readContract("../docs/api/web.openapi.yaml");
+  const project = schemaValidator(web, "project-lesson", "WorkspaceLessonSelection");
+  const personal = schemaValidator(web, "personal-lesson", "WorkspacePersonalLessonSelection");
+  const decision = schemaValidator(web, "scratch-decision", "LibrarianCardDecisionBody");
+  const candidateId = "a".repeat(64);
+  const base = { previewToken: "token", idempotencyKey: "selection-1" };
+  const selected = { candidateId, target: { kind: "personal", id: "item", revision: 1 } };
+
+  assertValidExample(project, { ...base, selected: [{ candidateId }] });
+  assertValidExample(personal, { ...base, selected: [selected] });
+  assertValidExample(decision, { decision: "accept", expectedRevision: 1, edits: { candidateVersion: 2, target: null } });
+  assert.equal(project({ ...base, selected: [selected] }), false);
+  assert.equal(personal({ ...base, selected: [{ candidateId: "not-a-digest" }] }), false);
+  assert.equal(decision({ decision: "accept", expectedRevision: "1" }), false);
+  assert.equal(decision({ decision: "accept", expectedCandidateVersion: 2 }), false);
+});
+
+test("Space credentials are documented on all five native Knowledge read routes", () => {
+  const contract = readContract("../docs/api/external/operations.openapi.yaml");
+
+  for (const suffix of ["", "/{recordId}", "/folders", "/{recordId}/connections", "/results/{runId}/{revision}"])
+    assert.deepEqual(
+      contract.paths[`/api/v1/ext/knowledge${suffix}`].get.security.find((entry) =>
+        Object.hasOwn(entry, "spaceLibrarianTurnToken"),
+      ),
+      { spaceLibrarianTurnToken: [] },
+    );
+});
+
+test("note edits attach exact sources and repository selections pin an indexed snapshot", () => {
+  const web = readContract("../docs/api/web.openapi.yaml");
+  const valid = schemaValidator(web, "topic-source", "KnowledgeSourceSelection");
+  const edit = schemaValidator(web, "edit-topic-source", "DirectKnowledgeUpdateInput");
+  const section = { kind: "repository_section", id: "section", snapshotDigest: "a".repeat(64) };
+
+  assertValidExample(valid, { kind: "knowledge", id: "note", revision: 2 });
+  assertValidExample(edit, { expectedRevision: 2, reason: "Attach the reviewed section", idempotencyKey: "attach-source-1", sourceSelections: [section] });
+  assert.equal(valid({ kind: "repository_section", id: "section" }), false);
+  assert.equal(valid({ kind: "run_result", id: "run" }), false);
+  assert.equal(valid({ kind: "run", id: "run", revision: 2 }), false);
+  assert.equal(valid({ kind: "personal", id: "private", revision: 1 }), false);
+});
+
 test("interactive runner drafts remain exclusive to the browser contract", () => {
   const web = readContract("../docs/api/web.openapi.yaml");
   const external = readContract("../docs/api/external/operations.openapi.yaml");

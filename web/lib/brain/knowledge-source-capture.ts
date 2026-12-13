@@ -6,6 +6,7 @@ import type {
   KnowledgeTransaction,
 } from "./knowledge-access";
 import type { KnowledgePrincipal } from "./knowledge-types";
+import type { ScratchLessonWitnessOrigin } from "./lesson-source-authority";
 import type {
   KnowledgeSourceCapture,
   KnowledgeWitnessDto,
@@ -144,6 +145,7 @@ export async function captureKnowledgeSource(
 type RetainCapture = Readonly<{
   content: KnowledgeSourceCapture;
   restrictions: readonly KnowledgeAccessRestriction[];
+  scratchLessonSource?: ScratchLessonWitnessOrigin;
   actor: Readonly<{
     kind: "user" | "agent";
     id: string;
@@ -155,9 +157,9 @@ export async function retainSourceCapture(
   tx: KnowledgeTransaction,
   input: RetainCapture,
 ): Promise<{ sourceId: string; witnessId: string; duplicate: boolean }> {
-  const { content, restrictions, actor } = input;
+  const { content, restrictions, actor, scratchLessonSource } = input;
   const contentHash = sha256(content.content);
-  const path = `/native-capture/${contentDigest({ title: content.title, hash: contentHash, reportedSourceVersion: content.reportedSourceVersion ?? null, restrictions })}`;
+  const path = `/native-capture/${contentDigest({ title: content.title, hash: contentHash, reportedSourceVersion: content.reportedSourceVersion ?? null, restrictions, ...(scratchLessonSource && { scratchLessonSource }) })}`;
   const projectId =
     content.owner.kind === "project" ? content.owner.projectId : null;
   const companyId =
@@ -166,6 +168,7 @@ export async function retainSourceCapture(
     kind: "inline",
     content: content.content,
     reportedSourceVersion: content.reportedSourceVersion ?? null,
+    ...(scratchLessonSource && { scratchLessonSource }),
   };
 
   if (Buffer.byteLength(JSON.stringify(locator), "utf8") > 262144)

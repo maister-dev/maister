@@ -31,6 +31,7 @@ import {
   MessageImageAttachments,
   type DialogueAttachmentSummary,
 } from "@/components/attachments/message-image-attachments";
+import { LessonExtraction } from "@/components/brain/lesson-extraction";
 import { TranscriptCanvas } from "@/components/run-transcript/transcript-canvas";
 import { ScratchComposer } from "@/components/scratch/scratch-composer";
 import { ScratchBranchDialog } from "@/components/scratch/scratch-branch-dialog";
@@ -111,6 +112,7 @@ function scratchStatusTone(status: ScratchDialogStatus): StatusChipTone {
 type ScratchConversationProps = {
   runId: string;
   canAct: boolean;
+  lessonAudience?: "project" | "personal";
   compact?: boolean;
   productPresentation?: boolean;
   runnerLabel?: string;
@@ -140,6 +142,7 @@ export function ScratchConversation(
 function ScratchConversationView({
   runId,
   canAct,
+  lessonAudience,
   compact = false,
   productPresentation = false,
   runnerLabel,
@@ -990,6 +993,21 @@ function ScratchConversationView({
           labels={transcriptLabels}
           messages={messages}
           renderAttachments={renderMessageAttachments}
+          renderMessageActions={
+            lessonAudience && canAct
+              ? (message) =>
+                  message.role === "assistant" ||
+                  (message.role === "user" && message.delivery !== "queued") ? (
+                    <LessonExtraction
+                      runId={runId}
+                      scratch={{
+                        audience: lessonAudience,
+                        selection: { messageId: message.id },
+                      }}
+                    />
+                  ) : null
+              : undefined
+          }
           renderFlowActionResult={renderFlowActionResult}
           renderUserMessageAction={(messageId) => {
             const message = branchableMessages.get(messageId);

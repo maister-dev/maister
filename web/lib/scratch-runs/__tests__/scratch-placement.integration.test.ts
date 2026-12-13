@@ -31,10 +31,12 @@ import { NextRequest } from "next/server";
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import pino from "pino";
 
+import { createDirectKnowledgeRecord } from "@/lib/brain/knowledge-direct";
 import * as schema from "@/lib/db/schema";
 import { recordScratchTurnCheckpoint } from "@/lib/scratch-runs/turn-checkpoint";
 import { SessionInventoryPending } from "@/lib/execution-host/session-inventory";
 import { MaisterError } from "@/lib/errors";
+import { rememberPersonalMemory } from "@/lib/librarian/memory";
 import { redriveOwnedScratchCreate } from "@/lib/scratch-runs/create-recovery";
 import { rollbackScratchClaim } from "@/lib/scratch-runs/respawn";
 import {
@@ -56,6 +58,7 @@ import {
   fakeExecutionHosts,
   type FakeExecutionHost,
 } from "@/test-support/fake-execution-host";
+import { migrateTestDatabase } from "@/test-support/migrate-test-database";
 import {
   startMainPostgresTestDb,
   type StartedPostgresTestDb,
@@ -243,6 +246,17 @@ async function scratchAndSession(runId: string) {
 
 function payloadOf(call: { envelope: { payload: unknown } | null }) {
   return call.envelope?.payload as Record<string, unknown>;
+}
+
+function userPromptOf(call: { envelope: { payload: unknown } | null }): string {
+  const { prompt } = payloadOf(call);
+
+  if (typeof prompt !== "string") throw new Error("Expected a prompt payload");
+
+  // These fixtures send a single paragraph. Separate the optional guide.
+  return prompt.startsWith("## MAIster memory-authoring (")
+    ? prompt.slice(prompt.lastIndexOf("\n\n") + 2)
+    : prompt;
 }
 
 it("branches the frozen pre-request workspace and conversation into one independent fresh session", async () => {
@@ -793,8 +807,7 @@ it.each([
         .filter((call) => call.envelope?.fence.runId === createdRunId);
 
       expect(prompts).toHaveLength(marker ? 1 : 0);
-      if (marker)
-        expect(payloadOf(prompts[0])).toMatchObject({ prompt: marker });
+      if (marker) expect(userPromptOf(prompts[0])).toBe(marker);
     } finally {
       await worker?.stop();
       db = originalDb;
@@ -972,7 +985,7 @@ it.each(["succeeded", "refused", "private_sql_failure"] as const)(
 
       expect(recoveryPrompts).toHaveLength(outcome === "succeeded" ? 1 : 0);
       if (outcome === "succeeded")
-        expect(payloadOf(recoveryPrompts[0])).toMatchObject({ prompt });
+        expect(userPromptOf(recoveryPrompts[0])).toBe(prompt);
       else {
         const [restored] = await db
           .select()
@@ -1510,7 +1523,7 @@ describe("scratch run placement (ADR-166 Q1–Q3)", () => {
           fake
             .callsOf("sendPrompt")
             .slice(sentBefore)
-            .map((call) => payloadOf(call).prompt),
+            .map(userPromptOf),
         { timeout: 30_000, interval: 25 },
       )
       .toEqual(["queued before the crash", "continue after the crash"]);
@@ -1766,7 +1779,7 @@ describe("scratch retryable failure keeps the row in the queue (ADR-182 A4)", ()
     const resent = fake
       .callsOf("sendPrompt")
       .slice(sentBefore)
-      .map((call) => payloadOf(call).prompt);
+      .map(userPromptOf);
 
     expect(resent.at(-1)).toBe("retry me");
     // Same row, same place in the queue: no second copy of the message.
@@ -2160,5 +2173,238 @@ describe("Addressed Scratch preparation", () => {
       vi.unstubAllEnvs();
       resetResolverForTests();
     }
+  });
+});
+
+it("IT-KW-06 uses a project Scratch credential without letting personal context become shared", async () => {
+  const { GET: projectSearch } =
+    await import("@/app/api/v1/ext/knowledge/route");
+  const { GET: projectRead } =
+    await import("@/app/api/v1/ext/knowledge/[recordId]/route");
+  const { GET: personalSearch } =
+    await import("@/app/api/v1/ext/librarian/memory/route");
+  const { GET: personalRead } =
+    await import("@/app/api/v1/ext/librarian/memory/[itemId]/route");
+  const { PATCH: changeVisibility } =
+    await import("@/app/api/scratch-runs/[runId]/visibility/route");
+  const { POST: linkTask } =
+    await import("@/app/api/scratch-runs/[runId]/link-task/route");
+  const userProject = and(
+    eq(schema.projectMembers.projectId, projectId),
+    eq(schema.projectMembers.userId, USER_ID),
+  );
+  const ownerConversation = eq(schema.librarianConversations.userId, USER_ID);
+  const taskId = randomUUID();
+
+  await migrateTestDatabase(testDatabase.pool, {
+    migrationsFolder: "./lib/db/brain-migrations",
+    migrationsTable: "__drizzle_brain_migrations",
+  });
+  ({ hosts } = await fakeExecutionHosts(db, { fake }));
+  await db
+    .insert(schema.projectMembers)
+    .values({ projectId, userId: USER_ID, role: "owner" })
+    .onConflictDoUpdate({
+      target: [schema.projectMembers.projectId, schema.projectMembers.userId],
+      set: { role: "owner" },
+    });
+  await db
+    .update(schema.projects)
+    .set({ brainEnabled: true })
+    .where(eq(schema.projects.id, projectId));
+  await db.insert(schema.tasks).values({
+    id: taskId,
+    projectId,
+    number: 1,
+    title: "Destination",
+    prompt: "Review release",
+  });
+  const { record } = await createDirectKnowledgeRecord(
+    db,
+    { kind: "user", userId: USER_ID },
+    {
+      owner: { kind: "project", projectId },
+      kind: "lesson",
+      title: "Release checklist order",
+      content: "The release checklist starts with compatibility verification.",
+      idempotencyKey: randomUUID(),
+    },
+  );
+  const itemId = await rememberPersonalMemory(
+    USER_ID,
+    {
+      kind: "preference",
+      scope: "general",
+      content: "Start personal summaries with my next action.",
+    },
+    db,
+  );
+  const launch = launchScratchRunStaged(
+    {
+      body: { ...launchBody(), visibility: "private", prompt: "" },
+      userId: USER_ID,
+    },
+    { executionHosts: hosts },
+  );
+  let step = await launch.next();
+
+  while (!step.done) step = await launch.next();
+  const { runId } = step.value;
+  const { readScratchEvidence } =
+    await import("@/lib/knowledge-learning/scratch-evidence");
+  const resultEvidence = () =>
+    db.transaction((tx) =>
+      readScratchEvidence(tx, { runId, userId: USER_ID }, "personal", {
+        resultRevision: 1,
+      }),
+    );
+
+  await db.execute(sql`
+    INSERT INTO run_results(id,run_id,revision,validity,schema_ref,schema_version,schema_sha256,value,value_bytes,producer_kind,producer_ref,engine_version)
+    VALUES(${randomUUID()},${runId},1,'valid','result',1,${"a".repeat(64)},'{"verified":true}'::jsonb,17,'flow_node','work','3.15.0')
+  `);
+  expect(await resultEvidence()).toMatchObject([{ identity: "result:1" }]);
+  const create = fake
+    .callsOf("createSession")
+    .find((call) => call.envelope?.fence.runId === runId);
+  const servers = (
+    create?.envelope?.payload as
+      | { mcpServers?: { name: string; env?: Record<string, string> }[] }
+      | undefined
+  )?.mcpServers;
+  const credential = servers?.find(
+    ({ name }) => name === "maister-knowledge",
+  )?.env;
+  const token = credential?.MAISTER_PROJECT_TOKEN;
+
+  expect(credential?.MAISTER_MCP_TOOLSET).toBe("scratch-private-knowledge");
+  if (!token)
+    throw new Error("Scratch launch did not provision a knowledge credential");
+  const bearer = (route: string) =>
+    new NextRequest(`http://localhost/api/v1/ext/${route}`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+  const browser = (route: string, method: "PATCH" | "POST", body: unknown) =>
+    new Request(`http://localhost/api/scratch-runs/${runId}/${route}`, {
+      method,
+      headers: {
+        origin: "http://localhost",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify(body),
+    });
+  const context = { params: Promise.resolve({ runId }) };
+  const setVisibility = (visibility: "private" | "project") =>
+    changeVisibility(browser("visibility", "PATCH", { visibility }), context);
+  const searchProject = () =>
+    projectSearch(bearer("knowledge?q=release%20checklist"));
+  const searchPersonal = () =>
+    personalSearch(bearer("librarian/memory?q=personal%20summaries"));
+  let turnStarted = false;
+  const held = Promise.withResolvers<void>();
+
+  fake.setPromptBehavior(async () => {
+    turnStarted = true;
+    await held.promise;
+
+    return { stopReason: "end_turn", meta: null };
+  });
+  const activeTurn = Promise.allSettled([
+    sendScratchUserMessage({
+      runId,
+      body: { content: "Check release order", attachments: [] },
+      executionHosts: hosts,
+    }),
+  ]);
+
+  try {
+    await expect.poll(() => turnStarted, { timeout: 15_000 }).toBe(true);
+    const found = await searchProject();
+
+    expect(found.status, await found.clone().text()).toBe(200);
+    expect(await found.json()).toMatchObject({
+      items: [{ id: record.id, revision: 1 }],
+    });
+    const opened = await projectRead(
+      bearer(`knowledge/${record.id}?revision=1`),
+      {
+        params: Promise.resolve({ recordId: record.id }),
+      },
+    );
+
+    expect(opened.status, await opened.clone().text()).toBe(200);
+    const browserOnlyView = await personalSearch(
+      bearer("librarian/memory?view=pages"),
+    );
+
+    expect(browserOnlyView.status).toBe(422);
+    expect(await browserOnlyView.json()).toMatchObject({ code: "CONFIG" });
+    await db
+      .update(schema.librarianConversations)
+      .set({ memoryEnabledNextSegment: false })
+      .where(ownerConversation);
+    expect((await searchPersonal()).status).toBe(403);
+    await db
+      .update(schema.librarianConversations)
+      .set({ memoryEnabledNextSegment: true })
+      .where(ownerConversation);
+    expect((await setVisibility("project")).status).toBe(200);
+    expect((await searchProject()).status).toBe(200);
+    expect((await searchPersonal()).status).toBe(403);
+    expect((await setVisibility("private")).status).toBe(200);
+    const page = await personalRead(
+      bearer(`librarian/memory/${itemId}?revision=1`),
+      { params: Promise.resolve({ itemId }) },
+    );
+
+    expect(page.status, await page.clone().text()).toBe(200);
+    expect(await page.json()).toMatchObject({ itemId, revision: 1 });
+    expect(await resultEvidence()).toEqual([]);
+    await db
+      .update(schema.projectMembers)
+      .set({ role: "viewer" })
+      .where(userProject);
+    expect((await searchProject()).status).toBe(403);
+    expect((await searchPersonal()).status).toBe(403);
+  } finally {
+    await db
+      .update(schema.projectMembers)
+      .set({ role: "owner" })
+      .where(userProject);
+    held.resolve();
+    fake.setPromptBehavior(async () => ({
+      stopReason: "end_turn",
+      meta: null,
+    }));
+    await activeTurn;
+  }
+
+  expect(await activeTurn).toMatchObject([{ status: "fulfilled" }]);
+  const share = await setVisibility("project");
+  const attach = await linkTask(
+    browser("link-task", "POST", { taskId, confirmShare: true }),
+    context,
+  );
+
+  for (const response of [share, attach]) {
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({
+      code: "CONFLICT",
+      details: { reason: "scratch_personal_memory_protected" },
+    });
+  }
+  const [scratch] = await db
+    .select({
+      visibility: schema.scratchRuns.visibility,
+      task: schema.scratchRuns.linkedTaskId,
+      protection: schema.scratchRuns.personalMemoryProtectedAt,
+    })
+    .from(schema.scratchRuns)
+    .where(eq(schema.scratchRuns.runId, runId));
+
+  expect(scratch).toEqual({
+    visibility: "private",
+    task: null,
+    protection: expect.any(Date),
   });
 });

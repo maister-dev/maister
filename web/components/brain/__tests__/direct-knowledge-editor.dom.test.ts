@@ -10,6 +10,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { directKnowledgeOwnerChoices } from "@/lib/brain/knowledge-owner-selection";
 import { DirectKnowledgeEditor } from "@/components/brain/direct-knowledge-editor";
 import { KnowledgeRecordActions } from "@/components/brain/knowledge-decision-controls";
+import { ModalSurface } from "@/components/ui/modal";
 
 const mockPush = vi.fn();
 const mockRefresh = vi.fn();
@@ -207,7 +208,7 @@ it("validates visible-label fields and submits POST /api/knowledge/records on cr
     );
     change(
       host.querySelector<HTMLTextAreaElement>('textarea[name="content"]')!,
-      "Always set max_connections > pool size.",
+      "Always set max_connections > pool size.  \n",
     );
     change(
       host.querySelector<HTMLInputElement>('input[name="tags"]')!,
@@ -226,7 +227,7 @@ it("validates visible-label fields and submits POST /api/knowledge/records on cr
       kind: "lesson",
       basis: "observed",
       title: "Connection pool limit",
-      content: "Always set max_connections > pool size.",
+      content: "Always set max_connections > pool size.  \n",
       tags: ["postgres", "pooling"],
     });
     expect(onSuccess).toHaveBeenCalledWith(existingRecord);
@@ -296,10 +297,10 @@ it("submits PATCH /api/knowledge/[recordId] in edit mode and branches errors on 
     expect(JSON.parse(String(init?.body))).toMatchObject({
       expectedRevision: 3,
       title: "Initial title",
-      content: "Initial content",
       tags: [],
       reason: "Clarify PgBouncer defaults",
     });
+    expect(JSON.parse(String(init?.body))).not.toHaveProperty("content");
     expect(host.querySelector('[role="alert"]')?.textContent).toBe(
       "directEditor.errorStaleRevision",
     );
@@ -371,5 +372,118 @@ it("keeps a pending edit open and retries the same delivery after losing the res
   } finally {
     await act(async () => root.unmount());
     host.remove();
+  }
+});
+
+it("completes a wikilink with the authorized page path without replacing surrounding Markdown", async () => {
+  vi.useFakeTimers();
+  fetchMock.mockResolvedValueOnce(
+    Response.json({
+      items: [
+        { id: "rule", title: "Task status", path: "Engineering/Task status" },
+      ],
+    }),
+  );
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  const onClose = vi.fn();
+
+  document.body.append(host);
+  try {
+    await act(async () =>
+      root.render(
+        createElement(
+          ModalSurface,
+          { isOpen: true, onClose, title: "Edit note" },
+          createElement(DirectKnowledgeEditor, { record: existingRecord }),
+        ),
+      ),
+    );
+
+    const dialog = document.querySelector('[role="dialog"]')!;
+    const textarea = dialog.querySelector<HTMLTextAreaElement>(
+      'textarea[name="content"]',
+    )!;
+
+    change(textarea, "See [[Task]] for details.");
+    act(() => {
+      textarea.focus();
+      textarea.setSelectionRange(10, 10);
+      textarea.dispatchEvent(new Event("keyup", { bubbles: true }));
+    });
+    const loadingEscape = new KeyboardEvent("keydown", {
+      key: "Escape",
+      bubbles: true,
+      cancelable: true,
+    });
+
+    act(() => textarea.dispatchEvent(loadingEscape));
+    expect(loadingEscape.defaultPrevented).toBe(true);
+    expect(onClose).not.toHaveBeenCalled();
+    act(() => textarea.dispatchEvent(new Event("keyup", { bubbles: true })));
+    await act(() => vi.advanceTimersByTimeAsync(150));
+
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/knowledge?ownerKind=project&ownerId=proj-1&q=Task&limit=8",
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    );
+    const findSuggestion = () =>
+      [...dialog.querySelectorAll<HTMLElement>('[role="option"]')].find(
+        (option) => option.textContent?.includes("Task status"),
+      );
+    const placeCaret = () =>
+      act(() => {
+        textarea.setSelectionRange(10, 10);
+        textarea.dispatchEvent(new Event("keyup", { bubbles: true }));
+      });
+
+    expect(findSuggestion()).toBeDefined();
+    const escape = new KeyboardEvent("keydown", {
+      key: "Escape",
+      bubbles: true,
+      cancelable: true,
+    });
+
+    act(() => textarea.dispatchEvent(escape));
+    expect(escape.defaultPrevented).toBe(true);
+    expect(findSuggestion()).toBeUndefined();
+    expect(onClose).not.toHaveBeenCalled();
+
+    placeCaret();
+    act(() =>
+      textarea.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }),
+      ),
+    );
+    expect(document.activeElement).toBe(textarea);
+    expect(textarea.getAttribute("aria-activedescendant")).toBe(
+      findSuggestion()?.id,
+    );
+
+    textarea.focus();
+    change(textarea, "See [[Task|the team rule]] for details.");
+    placeCaret();
+    expect(findSuggestion()).toBeUndefined();
+
+    change(textarea, "See [[Task]] for details.");
+    placeCaret();
+    const suggestion = findSuggestion();
+
+    expect(suggestion).toBeDefined();
+    const activate = new MouseEvent("mousedown", {
+      bubbles: true,
+      cancelable: true,
+    });
+
+    act(() => suggestion!.dispatchEvent(activate));
+    expect(activate.defaultPrevented).toBe(true);
+    await act(async () => suggestion!.click());
+    expect(textarea.value).toBe(
+      "See [[Engineering/Task status|Task status]] for details.",
+    );
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+    vi.useRealTimers();
   }
 });

@@ -27,6 +27,7 @@ import { deleteRunCheckpointRefs } from "@/lib/flows/graph/workspace-checkpoint"
 import { assertCodeDeliveryAllowed } from "@/lib/agents/operational-guard";
 import {
   assertNativeProjectPublication,
+  lockScratchPublicationSource,
   projectPublicationPolicy,
 } from "@/lib/brain/knowledge-project-publication";
 import {
@@ -589,6 +590,7 @@ export function requireActionAllowed(
 
   if (
     options?.allowPausedBudgetRun === true &&
+    action?.disabledReason !== "scratch-personal-memory-protected" &&
     (ctx.run.status === "NeedsInput" || ctx.run.status === "NeedsInputIdle") &&
     id !== "stop" &&
     ctx.workspace !== null &&
@@ -3601,6 +3603,7 @@ export async function claimLifecycleOperation(args: {
       .select({
         id: runs.id,
         status: runs.status,
+        runKind: runs.runKind,
         agentKind: runs.agentKind,
         resultContract: runs.resultContract,
       })
@@ -3637,6 +3640,14 @@ export async function claimLifecycleOperation(args: {
     if (runStatus === "HumanWorking" && args.actorUserId !== undefined) {
       await requireReworkClaimOwner(args.runId, args.actorUserId, tx);
     }
+
+    if (
+      runRows[0]?.runKind === "scratch" &&
+      (args.operation === "exportBranch" ||
+        args.operation === "handoffBranch" ||
+        args.operation === "prOpen")
+    )
+      await lockScratchPublicationSource(tx, args.runId);
 
     if (args.replay) await args.replay.assertOwner(tx);
     const attemptId = args.replay?.attemptId ?? randomUUID();

@@ -12,7 +12,6 @@ import { eq } from "drizzle-orm";
 import { assertRunKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosure";
 import { usesStructuredKnowledgeContext } from "@/lib/run-results/contract";
 import { projectNativeFindings } from "@/lib/run-results/findings-projection";
-import { MaisterError } from "@/lib/errors";
 import { loadOperationalOutcome } from "@/lib/run-results/operational-projection";
 import * as schemaModule from "@/lib/db/schema";
 import { deriveResultStatus } from "@/lib/run-results/status";
@@ -65,6 +64,7 @@ export async function loadRunPublicResult(
   const runRows = (await db
     .select({
       status: runs.status,
+      runKind: runs.runKind,
       resultContract: runs.resultContract,
       knowledgeAccess: runs.knowledgeAccess,
       promotedHeadSha: runs.promotedHeadSha,
@@ -73,6 +73,7 @@ export async function loadRunPublicResult(
     .from(runs)
     .where(eq(runs.id, runId))) as {
     status: string;
+    runKind: string;
     resultContract: RunResultContract | null;
     knowledgeAccess: KnowledgeAccessCapture | null;
     promotedHeadSha: string | null;
@@ -81,15 +82,10 @@ export async function loadRunPublicResult(
   const run = runRows[0];
 
   if (!run) return null;
-  if (usesStructuredKnowledgeContext(run)) {
-    if (!recipient)
-      throw new MaisterError(
-        "CONFIG",
-        "Native execution material requires a current receiving principal",
-        { details: { reason: "native_recipient_required" } },
-      );
-    await assertRunKnowledgeDisclosure(db, recipient, runId);
-  }
+  const governed =
+    run.runKind === "scratch" || usesStructuredKnowledgeContext(run);
+
+  if (governed) await assertRunKnowledgeDisclosure(db, recipient, runId);
 
   const { resolvePublicResult } = await import("@/lib/run-results/ledger");
   const { newest, valid } = await resolvePublicResult(db, runId);
@@ -140,8 +136,7 @@ export async function loadRunPublicResult(
       run.status === "Done" && !run.promotedHeadSha && !run.mergeCommitSha,
   };
 
-  if (recipient && usesStructuredKnowledgeContext(run))
-    await assertRunKnowledgeDisclosure(db, recipient, runId);
+  if (governed) await assertRunKnowledgeDisclosure(db, recipient, runId);
 
   return result;
 }

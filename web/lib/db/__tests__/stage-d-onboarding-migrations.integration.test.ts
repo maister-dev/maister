@@ -10,7 +10,7 @@ import { startBarePostgresTestDb } from "@/test-support/pg-container";
 
 it("DB-ONB-03 upgrades populated pre-onboarding challenge and invitation rows", async () => {
   const migrationsFolder = resolve("lib/db/migrations");
-  const before = await createMigrationRootBefore(migrationsFolder, "0490_stage_d_enrollment_recovery_challenge");
+  const before = await createMigrationRootBefore(migrationsFolder, "0500_stage_d_enrollment_recovery_challenge");
   const fixture = await startBarePostgresTestDb({ databaseName: "stage_d_onboarding_migrations" });
   const hostInstance = randomUUID();
   const administrator = randomUUID();

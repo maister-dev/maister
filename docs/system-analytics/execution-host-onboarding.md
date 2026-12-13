@@ -1,6 +1,6 @@
 # Native execution-host onboarding
 
-**Status:** Implemented under [ADR-242](../decisions/adr-242.md). Native qualification and physical acceptance remain release gates.
+**Status:** Implemented under [ADR-243](../decisions/adr-243.md). Native qualification and physical acceptance remain release gates.
 
 ## Purpose
 
@@ -73,7 +73,7 @@ Readiness requires the active binding, matching runner and current negotiated ca
 - **ONB-06:** Native Windows (`win32-x64`, gated `win32-arm64`) packages pass Ed25519+SHA-256 verification, run under distinct least-privilege SCM accounts with service-specific ProgramData DACLs, reparse-point guards, `FILE_FLAG_FIRST_PIPE_INSTANCE` local-only named pipes with peer SID verification, and Job Object-backed process-tree ownership with positive retirement evidence (SQLite v26).
 - **ONB-07:** Admin invitation panel shows verified per-platform install links before issuance, renders `maister-supervisor start --web <origin>` in EN/RU with accessible copy feedback, and preserves single-disclosure token semantics, owner selection and `If-Match` cancellation.
 - **ONB-08:** Personal execution hosts and Project Settings → Execution hosts expose separate connection, offer, approval, pending-ack and runner readiness states with explicit actor-scoped next steps (owner / project admin / workload operator) and live SSE updates for selected runners.
-- **ONB-09:** Project-admin "Check runner" (`POST /api/projects/{slug}/settings/execution-host/v2/runner-checks`) requires explicit provider-check acknowledgement, serializes/dedupes and rate-limits across Web replicas via `0491`, conveys `runnerSupervisorInput` strictly in memory over the enrolled channel/private IPC (never persisted in Postgres `execution_host_read_relays`), executes in-process under `withSqliteFileLock`, and returns redacted reason, `runnerSmokeProfileDigest` and `checkedAt`.
+- **ONB-09:** Project-admin "Check runner" (`POST /api/projects/{slug}/settings/execution-host/v2/runner-checks`) requires explicit provider-check acknowledgement, serializes/dedupes and rate-limits across Web replicas via `0501`, conveys `runnerSupervisorInput` strictly in memory over the enrolled channel/private IPC (never persisted in Postgres `execution_host_read_relays`), executes in-process under `withSqliteFileLock`, and returns redacted reason, `runnerSmokeProfileDigest` and `checkedAt`.
 - **ONB-10:** `readProjectBindings` and `project-placement.ts` enforce identical readiness freshness predicates (`host_id`, `project_id`, `grant_revision`, `runner_id`, `observation_id`, `effective_profile_digest`, `projectRunnerRevision`, `expires_at > now`); older hosts lacking `checkProjectRunner` capability fail closed with `runner_check_unsupported` and actionable upgrade copy.
 - **ONB-11:** `TaskLaunchReceiptV2` (3-way schema parity) preserves specific safe Git/MCP/runner readiness details on `accepted` and `pendingSource` waits without dropping them; board launch popover gates runners against the selected enrolled host (noting interactive demand on preview), retains explicit pinned placement through claim/bind, and binds the terminal result to the actual assigned workload receipt.
 - **ONB-12:** Public EN/RU walkthroughs (`site-docs/`) match shipped CLI `--help`, UI copy, OS prerequisites, noninteractive POSIX/PowerShell stdin examples and workload credential procedures; `validate:docs:all`, `validate:contracts`, `site-docs:validate`, `site-docs links` and Stage D artifact/replica gates are green.
@@ -95,7 +95,7 @@ Readiness requires the active binding, matching runner and current negotiated ca
 
 The shared controller, disposable Web database and private workload fixture have local evidence. The Darwin arm64 build from the installer-phase revision was signed with a fixture key and verified before running its CLI help and release identity. The native Windows helper compiled for x64 and arm64. These checks establish source behavior or artifact identity. Each [native install matrix](../../.github/workflows/ci.yml) row needs an installed-service receipt. Physical acceptance begins with Apple Silicon and needs approval to use the designated Web environment.
 
-- [ADR-242](../decisions/adr-242.md)
+- [ADR-243](../decisions/adr-243.md)
 - [Requirement traceability](execution-host-onboarding-traceability.md)
 - [Machine HTTP contract](../api/execution-host-channel.openapi.yaml)
 - [Project settings stream](../api/async/execution-host-project-settings.asyncapi.yaml)

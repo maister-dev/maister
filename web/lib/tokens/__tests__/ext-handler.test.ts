@@ -33,12 +33,19 @@ const mocks = vi.hoisted(() => {
   };
 });
 
-vi.mock("pino", () => ({
-  default: vi.fn(() => ({
+vi.mock("pino", () => {
+  const logger = {
+    child() {
+      return this;
+    },
+    debug: vi.fn(),
     error: mocks.logError,
+    info: vi.fn(),
     warn: mocks.logWarn,
-  })),
-}));
+  };
+
+  return { default: vi.fn(() => logger) };
+});
 
 vi.mock("@/lib/db/client", () => ({
   getDb: mocks.getDb,

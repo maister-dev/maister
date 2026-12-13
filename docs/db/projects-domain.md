@@ -491,3 +491,16 @@ Migrations `0420` and `0425` allow one native project (`1 repo = 1 project`) to 
 ### Personal-token Human answer audit correlation (Designed)
 
 See the [R1 migration contract](../database-schema.md#structured-ask-and-personal-answer-persistence-designed).
+
+## Shared Knowledge workspace (Implemented)
+
+Each project carries a nullable knowledge-language choice and prospective lesson-suggestion generation. The installation default and current built-in or override revision pointers belong to the platform runtime singleton.
+
+| Table | Durable key and role |
+| --- | --- |
+| `memory_authoring_revisions` | `id` addresses an immutable application-built or override Markdown revision and digest. An override references its built-in base. |
+| `memory_authoring_decisions` | `installation_revision` records activation, publication or restoration and references the chosen guide revision. |
+
+The `maister_retain_task_lesson_generation` trigger snapshots an eligible task Run's activation generation on its first terminal domain event. The scheduling behavior is in the [event contract](../system-analytics/domain-events.md#shared-knowledge-workspace-implemented).
+
+[Workspace contract](../system-analytics/shared-knowledge-workspace.md).

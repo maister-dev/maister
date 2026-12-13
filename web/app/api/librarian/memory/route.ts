@@ -2,6 +2,9 @@ import "server-only";
 
 import { NextResponse, type NextRequest } from "next/server";
 
+import { privateJson } from "@/lib/api/private-json";
+import { personalSearchFromUrl } from "@/lib/personal-memory/page-http";
+import { searchPersonalMemoryPages } from "@/lib/personal-memory/page-reader";
 import { requireActiveSession } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
 import { invalidBody, librarianErrorResponse } from "@/lib/librarian/http";
@@ -11,11 +14,20 @@ import {
   rememberPersonalMemory,
 } from "@/lib/librarian/memory";
 
-export async function GET(): Promise<NextResponse> {
+export async function GET(request?: NextRequest): Promise<NextResponse> {
   try {
     const owner = await requireActiveSession();
 
-    return NextResponse.json(await listPersonalMemory(owner.id));
+    if (request?.nextUrl.searchParams.get("view") === "pages")
+      return privateJson(
+        await searchPersonalMemoryPages(
+          getDb(),
+          owner.id,
+          personalSearchFromUrl(request.nextUrl.searchParams),
+        ),
+      );
+
+    return privateJson(await listPersonalMemory(owner.id));
   } catch (error) {
     return librarianErrorResponse(error, "GET /api/librarian/memory");
   }
@@ -39,7 +51,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
 
     if (!item) throw new Error(`new librarian memory item ${itemId} missing`);
 
-    return NextResponse.json({ item }, { status: 201 });
+    return privateJson({ item, itemId, revision: item.revision }, 201);
   } catch (error) {
     return librarianErrorResponse(error, "POST /api/librarian/memory");
   }

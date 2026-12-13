@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 
@@ -109,6 +111,21 @@ try {
     "-e",
     "const r = await fetch('http://127.0.0.1:3000/login'); if (r.status !== 200) throw new Error('login HTTP ' + r.status); await r.arrayBuffer();",
   ]);
+  const expectedGuideDigest = createHash("sha256")
+    .update(await readFile(new URL("../lib/brain/skills/memory-authoring/SKILL.md", import.meta.url)))
+    .digest("hex");
+  const deliveredGuideDigest = await docker([
+    "exec", containerId, "node", "--import", "tsx",
+    "--import", "./scripts/_register-shim.mjs", "--input-type=module", "-e",
+    `import { getDb, closeDb } from "./lib/db/client.ts";
+     import { readMemoryAuthoringSettings } from "./lib/memory-authoring/settings.ts";
+     try {
+       const { authoringGuide } = await readMemoryAuthoringSettings(getDb());
+       if (authoringGuide.source !== "builtin") throw new Error("expected a built-in guide on a fresh installation");
+       console.log(authoringGuide.digest);
+     } finally { await closeDb(); }`,
+  ]);
+  assert.equal(deliveredGuideDigest.split("\n").at(-1), expectedGuideDigest, "production did not load the application-bundled guide");
   assert(
     (await readClientSessions()).length > 0,
     "production web opened no PostgreSQL sessions",

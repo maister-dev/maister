@@ -7,7 +7,7 @@ export const INSTALLATION_SCOPE_TOOLS = {
   "observatory:read": ["observatory_summary"],
   "memory:read": ["memory_recall"],
   "memory:propose": ["memory_propose"],
-  "knowledge:read": ["knowledge_search", "knowledge_get"],
+  "knowledge:read": ["knowledge_search", "knowledge_get", "knowledge_folders", "knowledge_connections", "knowledge_result_get"],
   "knowledge:propose": ["knowledge_propose"],
   "agent_memory:read": [
     "memory",

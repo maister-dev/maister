@@ -27,7 +27,7 @@ export function branchAncestorsVisibleSql(
     )
     SELECT 1 FROM ancestors LEFT JOIN scratch_runs parent ON parent.run_id=ancestors.id
       WHERE parent.project_id IS DISTINCT FROM ${projectId} OR
-        (parent.visibility='project' OR (parent.visibility='private' AND parent.created_by_user_id=${viewerUserId})) IS NOT TRUE
+        ((parent.visibility='project' AND parent.personal_memory_protected_at IS NULL) OR (parent.visibility IN ('private','project') AND parent.created_by_user_id=${viewerUserId})) IS NOT TRUE
   ))`;
 }
 
@@ -41,7 +41,7 @@ export function scratchRunVisibleSql(
   );
 
   const isProjectScoped = sql`COALESCE(${runsAlias}.project_id, ${scratchRunsAlias}.project_id) IS NOT NULL`;
-  const shared = sql`(${scratchRunsAlias}.visibility = 'project' AND ${isProjectScoped})`;
+  const shared = sql`(${scratchRunsAlias}.visibility = 'project' AND ${scratchRunsAlias}.personal_memory_protected_at IS NULL AND ${isProjectScoped})`;
   const visible =
     viewerUserId === null
       ? shared

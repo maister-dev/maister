@@ -135,29 +135,41 @@ type ImportCaps = {
   maxFileBytes: number;
 };
 
+function archiveLimitExceeded(message: string): MaisterError {
+  return new MaisterError("PRECONDITION", message, {
+    details: { reason: "payload_too_large" },
+  });
+}
+
 // Parse a zip blob into file entries WITHOUT trusting adm-zip's own extraction.
-// adm-zip loads the whole archive into memory but inflates an entry only on
-// getData(), so the UNCOMPRESSED caps are enforced BEFORE/AS each entry is
-// inflated — a zip bomb never materializes gigabytes. Directory entries skipped.
+// adm-zip 0.6.1 caps DEFLATED output at the central directory's declared size.
+// Validate declared sizes before handing them to the inflater.
 function readZipEntries(bytes: Uint8Array, caps: ImportCaps): ImportEntry[] {
-  let zip: AdmZip;
+  let archiveEntries: ReturnType<AdmZip["getEntries"]>;
 
   try {
-    zip = new AdmZip(Buffer.from(bytes));
+    archiveEntries = new AdmZip(Buffer.from(bytes)).getEntries();
   } catch (err) {
+    log.warn({ archiveBytes: bytes.length }, "[FIX] invalid ZIP directory");
+    throw new MaisterError("PRECONDITION", "Could not read the ZIP archive", {
+      cause: err,
+    });
+  }
+
+  if (
+    archiveEntries.some(({ attr }) => ((attr >>> 16) & 0o170000) === 0o120000)
+  ) {
+    log.warn({ archiveBytes: bytes.length }, "[FIX] refused ZIP symbolic link");
     throw new MaisterError(
       "PRECONDITION",
-      `could not read the zip archive: ${
-        err instanceof Error ? err.message : String(err)
-      }`,
+      "ZIP imports cannot contain symbolic links",
     );
   }
 
-  const fileEntries = zip.getEntries().filter((entry) => !entry.isDirectory);
+  const fileEntries = archiveEntries.filter((entry) => !entry.isDirectory);
 
   if (fileEntries.length > caps.maxEntries) {
-    throw new MaisterError(
-      "PRECONDITION",
+    throw archiveLimitExceeded(
       `zip has ${fileEntries.length} entries (max ${caps.maxEntries})`,
     );
   }
@@ -171,39 +183,42 @@ function readZipEntries(bytes: Uint8Array, caps: ImportCaps): ImportEntry[] {
     const declared = entry.header.size;
 
     if (declared > caps.maxFileBytes) {
-      throw new MaisterError(
-        "PRECONDITION",
+      throw archiveLimitExceeded(
         `entry ${JSON.stringify(entry.entryName)} declares ${declared} uncompressed bytes (max ${caps.maxFileBytes})`,
       );
     }
     declaredTotal += declared;
     if (declaredTotal > caps.maxBytes) {
-      throw new MaisterError(
-        "PRECONDITION",
+      throw archiveLimitExceeded(
         `zip declares ${declaredTotal}+ uncompressed bytes (max ${caps.maxBytes})`,
       );
     }
   }
 
-  // Pass 2: inflate with a running ACTUAL-bytes counter — a lying header is
-  // caught at the first entry whose real size breaches a cap, bounding peak
-  // memory to ~maxBytes + one entry rather than the full decompressed archive.
+  // Pass 2: enforce the actual byte counts and surface invalid members as archive errors.
   const entries: ImportEntry[] = [];
   let actualTotal = 0;
 
   for (const entry of fileEntries) {
-    const data = entry.getData();
+    let data: Buffer;
+
+    try {
+      data = entry.getData();
+    } catch (err) {
+      log.warn({ archiveBytes: bytes.length }, "[FIX] invalid ZIP member data");
+      throw new MaisterError("PRECONDITION", "Could not read a ZIP member", {
+        cause: err,
+      });
+    }
 
     if (data.length > caps.maxFileBytes) {
-      throw new MaisterError(
-        "PRECONDITION",
+      throw archiveLimitExceeded(
         `entry ${JSON.stringify(entry.entryName)} is ${data.length} bytes (max ${caps.maxFileBytes})`,
       );
     }
     actualTotal += data.length;
     if (actualTotal > caps.maxBytes) {
-      throw new MaisterError(
-        "PRECONDITION",
+      throw archiveLimitExceeded(
         `zip expands past the cap (max ${caps.maxBytes} uncompressed bytes)`,
       );
     }
@@ -430,8 +445,7 @@ export async function collectImportEntries(
       { byteLength: input.bytes.length, maxBytes: caps.maxBytes },
       "import rejected: archive blob over cap (pre-parse)",
     );
-    throw new MaisterError(
-      "PRECONDITION",
+    throw archiveLimitExceeded(
       `archive is ${input.bytes.length} bytes (max ${caps.maxBytes})`,
     );
   }

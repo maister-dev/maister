@@ -396,7 +396,12 @@ async function refuseGlobalOwnerAction(
 /** Shared bearer verification and identified-failure audit for project and owner-aware entry points. */
 export async function authenticateExtRequest(
   req: Request,
-  opts: Readonly<{ scopeLabel: string; endpoint: string; method: string }>,
+  opts: Readonly<{
+    scopeLabel: string;
+    endpoint: string;
+    method: string;
+    admitStudioScratchMemory?: true;
+  }>,
   d: ReturnType<typeof getDb>,
 ): Promise<TokenActor | NextResponse> {
   // 1. Extract bearer token.
@@ -448,6 +453,37 @@ export async function authenticateExtRequest(
     }
 
     throw err;
+  }
+
+  if (
+    actor.originKind === "scratch_personal_memory" &&
+    (!opts.admitStudioScratchMemory || req.method !== "GET")
+  ) {
+    await recordRequiredTokenAudit(
+      {
+        ...tokenAuditIdentity(actor),
+        projectId: null,
+        scopeUsed: opts.scopeLabel,
+        endpoint: opts.endpoint,
+        method: opts.method,
+        result: "error",
+        statusCode: 403,
+      },
+      d,
+    );
+    log.warn(
+      { tokenId: actor.tokenId, endpoint: opts.endpoint },
+      "[FIX:studio-memory-admission] projectless Scratch credential refused before resource lookup",
+    );
+
+    return NextResponse.json(
+      {
+        code: "UNAUTHORIZED",
+        message:
+          "This endpoint does not admit a Studio Scratch memory credential",
+      },
+      { status: 403, headers: { "Cache-Control": "private, no-store" } },
+    );
   }
 
   return actor;

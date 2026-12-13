@@ -1,5 +1,7 @@
 import "server-only";
 
+import type { MemoryAuthoringPatch } from "@/lib/memory-authoring/settings";
+
 import { sql, type SQL } from "drizzle-orm";
 import pino from "pino";
 
@@ -8,6 +10,7 @@ import { assertBrainSchemaApplied, isBrainSchemaApplied } from "./guard";
 
 import { getDb } from "@/lib/db/client";
 import { MaisterError } from "@/lib/errors";
+import { applyMemoryAuthoringPatch } from "@/lib/memory-authoring/settings";
 
 // Project Brain (ADR-122) platform embedding + distillation config, read from
 // the `platform_runtime_settings` singleton (mirrors getWebhookSettings). API
@@ -222,6 +225,7 @@ export async function reconcileBrainIndexJobs(
 export async function updateBrainSettings(
   patch: BrainSettingsPatch,
   db?: SettingsDb,
+  authoring?: Readonly<{ patch: MemoryAuthoringPatch; actorUserId: string }>,
 ): Promise<BrainSettings> {
   const handle = db ?? (getDb() as unknown as SettingsDb);
 
@@ -230,6 +234,13 @@ export async function updateBrainSettings(
   // that never ran `db:migrate:brain` that would surface as a raw 42P01
   // (500). Refuse with the exact command instead (PRECONDITION → 409).
   await assertBrainSchemaApplied(handle);
+  const updatesProviders = Object.keys(patch).length > 0;
+
+  if (authoring && !handle.transaction)
+    throw new MaisterError(
+      "PRECONDITION",
+      "An installation settings transaction is required",
+    );
 
   const apply = async (tx: SettingsTx): Promise<BrainSettings> => {
     const locked = await tx.execute(
@@ -239,6 +250,14 @@ export async function updateBrainSettings(
           FROM platform_runtime_settings WHERE id = 'singleton' FOR UPDATE`,
     );
     const old = rowToSettings((locked.rows ?? [])[0]);
+
+    if (authoring)
+      await applyMemoryAuthoringPatch(
+        tx,
+        authoring.patch,
+        authoring.actorUserId,
+      );
+    if (!updatesProviders) return old;
     const merged: BrainSettings = { ...old, ...patch };
 
     if (
@@ -305,7 +324,7 @@ export async function updateBrainSettings(
       ? await handle.transaction(apply)
       : await apply(handle);
 
-  if (merged.embeddingModel && merged.embeddingDimensions) {
+  if (updatesProviders && merged.embeddingModel && merged.embeddingDimensions) {
     try {
       await ensureEmbeddingIndex(
         handle,

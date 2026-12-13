@@ -227,7 +227,9 @@ export function InjectedMemoryDisclosure({
     itemKey: string;
   } | null>(null);
   const [expanded, setExpanded] = useState(defaultExpanded);
-  const [dismissedKeys, setDismissedKeys] = useState<readonly string[]>([]);
+  const [itemChanges, setItemChanges] = useState<
+    ReadonlyMap<string, "dismiss" | "forget">
+  >(() => new Map());
   const [staleItems, setStaleItems] = useState(
     () => new WeakSet<VisibleInjectedMemoryItemView>(),
   );
@@ -254,11 +256,13 @@ export function InjectedMemoryDisclosure({
             ),
         );
       } else {
-        setDismissedKeys((previous) =>
-          previous.includes(item.itemKey)
-            ? previous
-            : [...previous, item.itemKey],
-        );
+        setItemChanges((previous) => {
+          const last = previous.get(item.itemKey);
+
+          if (last === "dismiss" || last === change.action) return previous;
+
+          return new Map(previous).set(item.itemKey, change.action);
+        });
       }
     }
 
@@ -269,8 +273,25 @@ export function InjectedMemoryDisclosure({
     };
   }, [block]);
 
-  const activeItems = block.items.filter(
-    (item) => !dismissedKeys.includes(item.itemKey),
+  const activeItems = block.items.flatMap<InjectedMemoryItemView>(
+    (item, index) => {
+      switch (itemChanges.get(item.itemKey)) {
+        case "dismiss":
+          return [];
+        case "forget":
+          // A retained reference becomes a masked row when the server rechecks it.
+          return [
+            {
+              itemKey: `forgotten:${index}`,
+              scope: item.scope,
+              masked: true,
+              maskReason: "personal_memory_forgotten",
+            },
+          ];
+        default:
+          return [item];
+      }
+    },
   );
 
   if (activeItems.length === 0) return null;

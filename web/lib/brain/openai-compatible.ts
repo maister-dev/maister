@@ -66,6 +66,17 @@ type ProviderTarget = {
   readonly model: string;
 };
 
+function requireDistillModel(model: string | null): string {
+  if (!model) {
+    throw new MaisterError(
+      "CONFIG",
+      "distill_model is not configured — harvest distillation cannot run",
+    );
+  }
+
+  return model;
+}
+
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => {
     setTimeout(resolve, ms);
@@ -307,18 +318,12 @@ export function makeEmbeddingClient(
       prompt: string,
       opts?: { json?: boolean; maxTokens?: number },
     ): Promise<string> {
-      if (!cfg.distillModel) {
-        throw new MaisterError(
-          "CONFIG",
-          "distill_model is not configured — harvest distillation cannot run",
-        );
-      }
-
+      const model = requireDistillModel(cfg.distillModel);
       const json = (await request(
-        distillTarget(cfg.distillModel),
+        distillTarget(model),
         "/chat/completions",
         {
-          model: cfg.distillModel,
+          model,
           messages: [{ role: "user", content: prompt }],
           ...(opts?.json ? { response_format: { type: "json_object" } } : {}),
           // Cost bound — a runaway model must not emit unbounded output.
@@ -332,11 +337,9 @@ export function makeEmbeddingClient(
   };
 }
 
-// Lexical-only projects have no embedding client. Embedding callers receive
-// CONFIG when the platform provider has not been configured.
-export async function getBrainEmbeddingClient(
+async function loadBrainProviderConfig(
   db?: Parameters<typeof getBrainSettings>[0],
-): Promise<OpenAiCompatibleClient> {
+): Promise<EmbeddingClientConfig> {
   const s = await getBrainSettings(db);
 
   if (!isEmbeddingConfigured(s)) {
@@ -346,7 +349,7 @@ export async function getBrainEmbeddingClient(
     );
   }
 
-  return makeEmbeddingClient({
+  return {
     baseUrl: s.embeddingBaseUrl as string,
     embeddingModel: s.embeddingModel as string,
     embeddingDimensions: s.embeddingDimensions as number,
@@ -354,5 +357,23 @@ export async function getBrainEmbeddingClient(
     distillBaseUrl: s.distillBaseUrl,
     distillModel: s.distillModel,
     distillApiKeyRef: s.distillApiKeyRef,
-  });
+  };
+}
+
+// Lexical-only projects have no embedding client. Embedding callers receive
+// CONFIG when the platform provider has not been configured.
+export async function getBrainEmbeddingClient(
+  db?: Parameters<typeof getBrainSettings>[0],
+): Promise<OpenAiCompatibleClient> {
+  return makeEmbeddingClient(await loadBrainProviderConfig(db));
+}
+
+export async function getBrainDistillClient(
+  db: Parameters<typeof getBrainSettings>[0],
+): Promise<Pick<OpenAiCompatibleClient, "complete">> {
+  const config = await loadBrainProviderConfig(db);
+
+  requireDistillModel(config.distillModel);
+
+  return makeEmbeddingClient(config);
 }

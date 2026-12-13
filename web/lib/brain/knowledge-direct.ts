@@ -20,9 +20,16 @@ import {
   resolveKnowledgePrincipal,
 } from "./knowledge-access";
 import {
+  additionalKnowledgeRestrictions,
   lockKnowledgeReadConsumer,
   lockKnowledgeWriteConsumer,
 } from "./knowledge-disclosure";
+import {
+  bindWorkspaceSourceSelections,
+  hasNewWorkspaceSources,
+  knowledgeSourceSelectionSchema,
+  prepareWorkspaceSourceSelections,
+} from "./knowledge-workspace-sources";
 import { writeKnowledgeRevision } from "./knowledge-proposals";
 import {
   knowledgeOwnerActionPolicy,
@@ -45,6 +52,11 @@ import {
 import { knowledgeTimestamp } from "./knowledge-witnesses";
 import { KNOWLEDGE_KINDS } from "./record-types";
 import { getBrainSettings, isEmbeddingConfigured } from "./settings";
+import {
+  knowledgeActorSchema,
+  knowledgeFreshnessSchema,
+} from "./knowledge-read-types";
+import { knowledgeDraftSchema } from "./knowledge-types";
 
 import { installationCompany } from "@/lib/company/grants";
 import { ownerSchema } from "@/lib/company/types";
@@ -56,6 +68,17 @@ import {
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { contentDigest } from "@/lib/evaluations/digest";
 import { postgresTextSchema } from "@/lib/text-schema";
+import { normalizeKnowledgePath } from "@/lib/knowledge-markdown/codec";
+import {
+  knowledgePageAliasSchema,
+  knowledgePageTagSchema,
+  retainedPageMetadataSchema,
+} from "@/lib/knowledge-markdown/page-metadata-schema";
+import {
+  authoredPageFields,
+  samePageList,
+} from "@/lib/knowledge-markdown/page-fields";
+import { MAX_PATH_BYTES } from "@/lib/knowledge-markdown/paths";
 
 const log = pino({
   name: "brain:knowledge-direct",
@@ -67,7 +90,72 @@ const reasonSchema = postgresTextSchema
   .max(2000)
   .regex(/\S/, "An actionable reason is required");
 
-const tagSchema = postgresTextSchema.min(1).max(64);
+const sourceSelectionsSchema = z
+  .array(knowledgeSourceSelectionSchema)
+  .max(64)
+  .optional();
+const knowledgePageFields = {
+  path: postgresTextSchema.min(1).max(MAX_PATH_BYTES).nullable().optional(),
+  tags: z.array(knowledgePageTagSchema).max(10).optional(),
+  aliases: z.array(knowledgePageAliasSchema).max(20).optional(),
+  frontmatter: postgresTextSchema.max(16000).optional(),
+};
+
+function normalizedPageFields(input: {
+  path?: string | null;
+  tags?: readonly string[];
+  aliases?: readonly string[];
+  frontmatter?: string;
+}) {
+  return {
+    path:
+      typeof input.path === "string"
+        ? normalizeKnowledgePath(input.path)
+        : input.path,
+    tags: input.tags ? [...new Set(input.tags)] : undefined,
+    aliases: input.aliases ? [...new Set(input.aliases)] : undefined,
+    frontmatter: input.frontmatter,
+  };
+}
+
+function readRetainedFreshness(value: unknown) {
+  const stored = z
+    .object({
+      state: knowledgeFreshnessSchema.shape.state,
+      applicability: knowledgeFreshnessSchema.shape.applicability,
+      observedAt: z.string().nullable(),
+      sourceAt: z.string().nullable(),
+      capturedAt: z.string(),
+    })
+    .safeParse(value);
+
+  if (!stored.success)
+    throw new MaisterError(
+      "CONFIG",
+      "The retained knowledge freshness is invalid",
+    );
+
+  const capturedAt = knowledgeTimestamp(stored.data.capturedAt);
+
+  if (capturedAt === null)
+    throw new MaisterError(
+      "CONFIG",
+      "The retained knowledge freshness has no capture time",
+    );
+
+  return {
+    ...stored.data,
+    observedAt:
+      stored.data.observedAt === null
+        ? null
+        : knowledgeTimestamp(stored.data.observedAt),
+    sourceAt:
+      stored.data.sourceAt === null
+        ? null
+        : knowledgeTimestamp(stored.data.sourceAt),
+    capturedAt,
+  };
+}
 
 export const directKnowledgeCreateSchema = z
   .object({
@@ -76,7 +164,8 @@ export const directKnowledgeCreateSchema = z
     title: postgresTextSchema.min(1).max(256),
     content: postgresTextSchema.min(1).max(32000),
     basis: z.enum(["observed", "inferred", "unknown"]).optional(),
-    tags: z.array(tagSchema).max(10).optional(),
+    ...knowledgePageFields,
+    sourceSelections: sourceSelectionsSchema,
     idempotencyKey: knowledgeDeliveryKeySchema,
   })
   .strict();
@@ -84,9 +173,10 @@ export const directKnowledgeCreateSchema = z
 export const directKnowledgeUpdateSchema = z
   .object({
     expectedRevision: knowledgeRevisionSchema,
-    title: postgresTextSchema.min(1).max(256),
-    content: postgresTextSchema.min(1).max(32000),
-    tags: z.array(tagSchema).max(10).optional(),
+    title: postgresTextSchema.min(1).max(256).optional(),
+    content: postgresTextSchema.min(1).max(32000).optional(),
+    ...knowledgePageFields,
+    sourceSelections: sourceSelectionsSchema,
     reason: reasonSchema,
     idempotencyKey: knowledgeDeliveryKeySchema,
   })
@@ -146,11 +236,12 @@ function assertHumanDirectPrincipal(
   }
 }
 
-async function authorizeDirectEdit(
+export async function authorizeDirectEdit(
   tx: KnowledgeTransaction,
   principal: Extract<KnowledgePrincipal, { kind: "user" }>,
   owner: Owner,
   kind: DirectKnowledgeCreateInput["kind"],
+  restrictedRecordId?: string,
 ) {
   await authorizeKnowledge(tx, principal, owner, "knowledge:read");
   const proposeAuth = await authorizeKnowledge(
@@ -160,8 +251,20 @@ async function authorizeDirectEdit(
     "knowledge:propose",
   );
 
-  if (directKnowledgeRequiresReview(owner, kind)) {
+  const requiresReview = directKnowledgeRequiresReview(owner, kind);
+
+  if (requiresReview) {
     await authorizeKnowledge(tx, principal, owner, "knowledge:review");
+  }
+  if (restrictedRecordId) {
+    await assertRestrictedRecordActions(
+      tx,
+      restrictedRecordId,
+      proposeAuth.actor,
+      requiresReview
+        ? ["knowledge:propose", "knowledge:review"]
+        : ["knowledge:propose"],
+    );
   }
 
   return proposeAuth;
@@ -188,7 +291,7 @@ async function assertRestrictedRecordActions(
   }
 }
 
-async function enqueuePostCommitEmbed(
+export async function enqueuePostCommitEmbed(
   db: KnowledgeDatabase,
   owner: Owner,
   operation: string,
@@ -223,6 +326,18 @@ function handleContentHashConflict(
   operation: string,
 ): never {
   if (
+    isUniqueViolation(error, "brain_items_project_path_unique") ||
+    isUniqueViolation(error, "brain_items_company_path_unique")
+  ) {
+    log.debug(
+      { ownerKind, operation, reason: "knowledge_path_conflict" },
+      "knowledge path already in use",
+    );
+    throw new MaisterError("CONFLICT", "The knowledge path is already in use", {
+      details: { reason: "knowledge_path_conflict" },
+    });
+  }
+  if (
     isUniqueViolation(error, "brain_items_active_hash_uq") ||
     isUniqueViolation(error, "brain_items_company_active_hash_uq")
   ) {
@@ -233,6 +348,7 @@ function handleContentHashConflict(
     throw new MaisterError(
       "CONFLICT",
       "An active knowledge record with identical content already exists",
+      { details: { reason: "duplicate_content_hash" } },
     );
   }
 
@@ -243,6 +359,8 @@ export async function createDirectKnowledgeRecord(
   db: KnowledgeDatabase,
   principal: KnowledgePrincipal,
   input: DirectKnowledgeCreateInput,
+  afterWrite: (owner: Owner) => void | Promise<void> = (owner) =>
+    enqueuePostCommitEmbed(db, owner, "create"),
 ): Promise<DirectKnowledgeWriteResult> {
   assertHumanDirectPrincipal(principal, "create");
 
@@ -253,7 +371,8 @@ export async function createDirectKnowledgeRecord(
 
   const data = parsed.data;
   const basis = data.basis ?? "observed";
-  const tags = data.tags ?? [];
+  const page = normalizedPageFields(data);
+  const tags = page.tags ?? [];
   const digest = contentDigest({
     action: "create",
     owner: data.owner,
@@ -262,6 +381,18 @@ export async function createDirectKnowledgeRecord(
     content: data.content,
     basis,
     tags,
+    ...(page.path !== undefined ? { path: page.path } : {}),
+    ...(page.aliases !== undefined ? { aliases: page.aliases } : {}),
+    ...(page.frontmatter !== undefined
+      ? { frontmatter: page.frontmatter }
+      : {}),
+    ...(data.sourceSelections === undefined
+      ? {}
+      : {
+          sourceSelections: data.sourceSelections.map(
+            ({ label: _label, ...selection }) => selection,
+          ),
+        }),
   });
 
   log.debug(
@@ -348,8 +479,18 @@ export async function createDirectKnowledgeRecord(
       const recordId = randomUUID();
       const now = new Date().toISOString();
 
+      const { bindings, restrictions } = await prepareWorkspaceSourceSelections(
+        tx,
+        {
+          owner: data.owner,
+          principal,
+          selections: data.sourceSelections ?? [],
+        },
+      );
+
       try {
         await writeKnowledgeRevision(tx, {
+          principal,
           owner: data.owner,
           draft: {
             title: data.title,
@@ -367,10 +508,11 @@ export async function createDirectKnowledgeRecord(
           recordId,
           revision: 1,
           priorRevision: null,
-          restrictions: [],
+          restrictions,
           provenance: "human_direct",
           confidence: 1.0,
-          tags,
+          ...page,
+          ...authoredPageFields(data),
           freshness: {
             state: "current",
             applicability: basis === "observed" ? "known" : "unknown",
@@ -388,6 +530,13 @@ export async function createDirectKnowledgeRecord(
           "create",
         );
       }
+
+      if (bindings.length)
+        await bindWorkspaceSourceSelections(tx, {
+          recordId,
+          revision: 1,
+          bindings,
+        });
 
       await tx.execute(
         sql`INSERT INTO brain_direct_write_deliveries(project_id,company_id,principal_key,delivery_key,request_digest,record_id,revision) VALUES(${projectId},${companyId},${principalKey},${data.idempotencyKey},${digest},${recordId},${1})`,
@@ -416,7 +565,7 @@ export async function createDirectKnowledgeRecord(
   }
 
   if (!result.duplicate) {
-    await enqueuePostCommitEmbed(db, result.record.owner, "create");
+    await afterWrite(result.record.owner);
   }
 
   return result;
@@ -427,6 +576,9 @@ export async function updateDirectKnowledgeRecord(
   principal: KnowledgePrincipal,
   recordId: string,
   input: DirectKnowledgeUpdateInput,
+  afterWrite: (owner: Owner) => void | Promise<void> = (owner) =>
+    enqueuePostCommitEmbed(db, owner, "update"),
+  editedLinkOccurrences?: ReadonlySet<number>,
 ): Promise<DirectKnowledgeWriteResult> {
   assertHumanDirectPrincipal(principal, "update");
 
@@ -439,14 +591,25 @@ export async function updateDirectKnowledgeRecord(
     throw new MaisterError("CONFIG", "Invalid direct knowledge update input");
 
   const data = parsed.data;
+  const page = normalizedPageFields(data);
   const digest = contentDigest({
     action: "update",
     recordId,
     expectedRevision: data.expectedRevision,
-    title: data.title,
-    content: data.content,
-    tags: data.tags ?? null,
+    ...(data.title !== undefined ? { title: data.title } : {}),
+    ...(data.content !== undefined ? { content: data.content } : {}),
+    tags: page.tags ?? null,
     reason: data.reason,
+    ...(page.path !== undefined ? { path: page.path } : {}),
+    ...(page.aliases !== undefined ? { aliases: page.aliases } : {}),
+    ...(page.frontmatter !== undefined
+      ? { frontmatter: page.frontmatter }
+      : {}),
+    ...(data.sourceSelections?.length && {
+      sourceSelections: data.sourceSelections.map(
+        ({ label: _label, ...selection }) => selection,
+      ),
+    }),
   });
 
   log.debug(
@@ -477,21 +640,13 @@ export async function updateDirectKnowledgeRecord(
 
       const owner = knowledgeOwner(row);
       const kind = String(row.kind) as DirectKnowledgeCreateInput["kind"];
-      const authority = await authorizeDirectEdit(tx, principal, owner, kind);
-
-      if (row.visibility === "restricted") {
-        const requiredActions: KnowledgeAction[] =
-          directKnowledgeRequiresReview(owner, kind)
-            ? ["knowledge:propose", "knowledge:review"]
-            : ["knowledge:propose"];
-
-        await assertRestrictedRecordActions(
-          tx,
-          recordId,
-          authority.actor,
-          requiredActions,
-        );
-      }
+      const authority = await authorizeDirectEdit(
+        tx,
+        principal,
+        owner,
+        kind,
+        row.visibility === "restricted" ? recordId : undefined,
+      );
 
       const principalKey = `${authority.actor.kind}:${authority.actor.id}`;
       const { projectId, companyId, ownerId } = ownerColumns(owner);
@@ -557,15 +712,9 @@ export async function updateDirectKnowledgeRecord(
         );
       }
 
-      if (currentRevision === 2147483647)
-        throw new MaisterError(
-          "CONFLICT",
-          "Knowledge record revision is exhausted",
-        );
-
       const priorRevRow = (
         await tx.execute(
-          sql`SELECT basis FROM brain_record_revisions WHERE record_id=${recordId} AND revision=${currentRevision}`,
+          sql`SELECT basis, provenance, attribution, freshness, limitations, missing_evidence, proposal_id, assertion AS content, tags, aliases, frontmatter FROM brain_record_revisions WHERE record_id=${recordId} AND revision=${currentRevision}`,
         )
       ).rows[0];
       const basis = (
@@ -575,42 +724,142 @@ export async function updateDirectKnowledgeRecord(
           ? priorRevRow.basis
           : "unknown"
       ) as "observed" | "inferred" | "unknown";
-      const restrictions =
-        parseKnowledgeRestrictions(row.source_restrictions) ?? [];
+      const content = data.content ?? row.content;
+      const title = data.title ?? row.title;
+
+      if (
+        typeof content !== "string" ||
+        typeof title !== "string" ||
+        !priorRevRow
+      )
+        throw new MaisterError(
+          "CONFIG",
+          "The retained knowledge revision is invalid",
+        );
+      const metadataOnly = content === row.content;
+      const priorRestrictions = parseKnowledgeRestrictions(
+        row.source_restrictions,
+      );
+      const { bindings, restrictions: inherited } =
+        await prepareWorkspaceSourceSelections(tx, {
+          owner,
+          principal,
+          selections: data.sourceSelections ?? [],
+          recordId,
+        });
+      const restrictions = inherited.length
+        ? additionalKnowledgeRestrictions(owner, [
+            ...(priorRestrictions ?? []),
+            ...inherited,
+          ])
+        : priorRestrictions;
+      const priorPage = retainedPageMetadataSchema.parse(priorRevRow);
+      const fields = authoredPageFields(data, priorPage);
+      const retainDelivery = (revision: number) =>
+        tx.execute(
+          sql`INSERT INTO brain_direct_write_deliveries(project_id,company_id,principal_key,delivery_key,request_digest,record_id,revision)
+          VALUES(${projectId},${companyId},${principalKey},${data.idempotencyKey},${digest},${recordId},${revision})`,
+        );
+
+      if (
+        metadataOnly &&
+        title === row.title &&
+        (page.path === undefined || (page.path?.path ?? null) === row.path) &&
+        (fields.frontmatter === undefined ||
+          fields.frontmatter === (priorPage.frontmatter ?? "")) &&
+        (fields.tags === undefined ||
+          samePageList(fields.tags, priorPage.tags)) &&
+        (fields.aliases === undefined ||
+          samePageList(fields.aliases, priorPage.aliases)) &&
+        !editedLinkOccurrences?.size &&
+        contentDigest(restrictions) === contentDigest(priorRestrictions) &&
+        !(await hasNewWorkspaceSources(
+          tx,
+          recordId,
+          currentRevision,
+          data.sourceSelections ?? [],
+        ))
+      ) {
+        await retainDelivery(currentRevision);
+        const { record } = await readKnowledgeRecord(tx, principal, {
+          recordId,
+          revision: currentRevision,
+        });
+
+        log.debug(
+          { recordId, revision: currentRevision },
+          "[FIX] unchanged knowledge page kept its revision",
+        );
+
+        return { record, duplicate: true };
+      }
+      if (currentRevision === 2147483647)
+        throw new MaisterError(
+          "CONFLICT",
+          "Knowledge record revision is exhausted",
+        );
       const nextRevision = currentRevision + 1;
       const now = new Date().toISOString();
 
+      const retainedProvenance = z
+        .enum([
+          "submitted",
+          "human_direct",
+          "legacy_migration",
+          "legacy_writer",
+        ])
+        .parse(priorRevRow.provenance);
+      const draftMetadata = metadataOnly
+        ? {
+            missingEvidence: knowledgeDraftSchema.shape.missingEvidence.parse(
+              priorRevRow.missing_evidence,
+            ),
+            limitations: knowledgeDraftSchema.shape.limitations.parse(
+              priorRevRow.limitations,
+            ),
+          }
+        : { missingEvidence: [], limitations: [] };
+
       try {
         await writeKnowledgeRevision(tx, {
+          principal,
           owner,
           draft: {
-            title: data.title,
+            title,
             kind,
-            assertion: data.content,
+            assertion: content,
             basis,
             evidence: [],
-            missingEvidence: [],
-            limitations: [],
+            ...draftMetadata,
           },
           links: [],
-          proposalId: null,
-          attribution: authority.actor,
+          proposalId:
+            metadataOnly && typeof priorRevRow.proposal_id === "string"
+              ? priorRevRow.proposal_id
+              : null,
+          attribution: metadataOnly
+            ? knowledgeActorSchema.parse(priorRevRow.attribution)
+            : authority.actor,
           reviewer: authority.actor,
           recordId,
           revision: nextRevision,
           priorRevision: currentRevision,
           editReason: data.reason,
           restrictions,
-          provenance: "human_direct",
+          provenance: metadataOnly ? retainedProvenance : "human_direct",
           confidence: 1.0,
-          ...(data.tags !== undefined ? { tags: data.tags } : {}),
-          freshness: {
-            state: "current",
-            applicability: basis === "observed" ? "known" : "unknown",
-            observedAt: basis === "observed" ? now : null,
-            sourceAt: null,
-            capturedAt: now,
-          },
+          ...page,
+          ...fields,
+          ...(metadataOnly ? { preservePriorEvidence: true } : {}),
+          freshness: metadataOnly
+            ? readRetainedFreshness(priorRevRow.freshness)
+            : {
+                state: "current",
+                applicability: basis === "observed" ? "known" : "unknown",
+                observedAt: basis === "observed" ? now : null,
+                sourceAt: null,
+                capturedAt: now,
+              },
           originatingWork: null,
         });
       } catch (error) {
@@ -622,9 +871,14 @@ export async function updateDirectKnowledgeRecord(
         );
       }
 
-      await tx.execute(
-        sql`INSERT INTO brain_direct_write_deliveries(project_id,company_id,principal_key,delivery_key,request_digest,record_id,revision) VALUES(${projectId},${companyId},${principalKey},${data.idempotencyKey},${digest},${recordId},${nextRevision})`,
-      );
+      if (bindings.length)
+        await bindWorkspaceSourceSelections(tx, {
+          recordId,
+          revision: nextRevision,
+          bindings,
+        });
+
+      await retainDelivery(nextRevision);
 
       const updated = await readKnowledgeRecord(tx, principal, {
         recordId,
@@ -649,7 +903,7 @@ export async function updateDirectKnowledgeRecord(
   }
 
   if (!result.duplicate) {
-    await enqueuePostCommitEmbed(db, result.record.owner, "update");
+    await afterWrite(result.record.owner);
   }
 
   return result;

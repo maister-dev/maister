@@ -83,6 +83,7 @@ export type KnowledgePrincipal =
   | Readonly<{ kind: "token"; tokenId: string }>
   | Readonly<{ kind: "personal_read"; tokenId: string; userId: string }>
   | Readonly<{ kind: "librarian_read"; tokenId: string }>
+  | Readonly<{ kind: "scratch_read"; tokenId: string }>
   /** Server-only read inspection; no wire input accepts this principal. */
   | Readonly<{
       kind: "execution";

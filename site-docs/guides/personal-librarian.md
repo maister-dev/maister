@@ -83,6 +83,10 @@ Tell the librarian to remember a preference, goal, commitment, or fact. Inferred
 
 After a reset, MAIster excludes earlier segments until you ask the librarian to search earlier conversation history. To remove saved memories alongside history, forget those items in **Memory**.
 
+## Organize My Memory
+
+Open **Memory & Knowledge → My Memory** to search and organize your own pages. Use folders, tags, wikilinks and backlinks to navigate them. A page associated with a project stays private. Use **Personal memory language** to set the language of new generated personal drafts independently of the project's knowledge language.
+
 ## Privacy and failure signals
 
 Your conversation and personal memory belong to your account. Other users, including administrators, cannot browse them through the librarian interface. Task statements, comments, and clarification answers are project records visible to members with project read access. Ask the librarian to publish an excerpt when you want to share chat content on a task.

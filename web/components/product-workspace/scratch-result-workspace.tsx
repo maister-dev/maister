@@ -17,6 +17,7 @@ export function ScratchResultWorkspace({
   children,
   canAct,
   isOwn,
+  lessonAudience,
   productPresentation,
   runnerLabel,
   ...workspace
@@ -26,6 +27,7 @@ export function ScratchResultWorkspace({
 > & {
   canAct: boolean;
   isOwn: boolean;
+  lessonAudience?: "project" | "personal";
   productPresentation: boolean;
   runnerLabel?: string;
 }): ReactElement {
@@ -57,6 +59,7 @@ export function ScratchResultWorkspace({
       <div id="scratch-conversation" tabIndex={-1}>
         <ScratchConversation
           canAct={canAct}
+          lessonAudience={lessonAudience}
           productPresentation={productPresentation}
           runId={workspace.runId}
           runnerLabel={runnerLabel}

@@ -348,7 +348,7 @@ it("IT-CBE-06 inherited source restrictions are immutable, partition deduplicati
         [id, companyId, JSON.stringify(restrictions)],
       );
       await connection.query(
-        "INSERT INTO brain_record_revisions(record_id,revision,assertion,title,kind,basis,content_sha256,attribution,freshness,provenance,source_restrictions) SELECT id,1,content,title,kind,'inferred',encode(sha256(convert_to(content,'UTF8')),'hex'),$2::jsonb,$3::jsonb,'submitted',source_restrictions FROM brain_items WHERE id=$1",
+        "INSERT INTO brain_record_revisions(record_id,revision,assertion,title,kind,basis,content_sha256,attribution,freshness,provenance,source_restrictions,tags) SELECT id,1,content,title,kind,'inferred',encode(sha256(convert_to(content,'UTF8')),'hex'),$2::jsonb,$3::jsonb,'submitted',source_restrictions,tags FROM brain_items WHERE id=$1",
         [
           id,
           JSON.stringify({
@@ -537,9 +537,13 @@ it("IT-CBE-06 run-bound disclosure captures are durable, serialized and refuse u
   });
   const first = database.db.transaction(async (tx) => {
     const consumer = await lockKnowledgeReadConsumer(tx, principal);
+    const nestedConsumer = await lockKnowledgeReadConsumer(tx, principal);
 
-    await recordKnowledgeDisclosure(tx, consumer, [
+    await recordKnowledgeDisclosure(tx, nestedConsumer, [
       { kind: "company", companyId },
+    ]);
+    await recordKnowledgeDisclosure(tx, consumer, [
+      { kind: "project_context", projectId: project.id },
     ]);
     const backend = await tx.execute(sql`SELECT pg_backend_pid() AS pid`);
 
@@ -584,13 +588,14 @@ it("IT-CBE-06 run-bound disclosure captures are durable, serialized and refuse u
   expect(capture).toMatchObject({
     schemaVersion: 1,
     state: "complete",
-    generation: 3,
+    generation: 4,
     restrictions: expect.arrayContaining([
       { kind: "company", companyId },
+      { kind: "project_context", projectId: project.id },
       { kind: "project", projectId: project.id },
     ]),
   });
-  expect(capture.restrictions).toHaveLength(2);
+  expect(capture.restrictions).toHaveLength(3);
   await database.pool.query(
     "UPDATE project_tokens SET revoked_at=now() WHERE id=$1",
     [issued.tokenId],

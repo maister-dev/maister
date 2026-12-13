@@ -99,6 +99,7 @@ export async function authorizeRunBoundPublisher(
             and(
               eq(projectTokens.origin_kind, "product_scratch"),
               eq(runs.runKind, "scratch"),
+              isNull(scratchRuns.personalMemoryProtectedAt),
               eq(scratchRuns.createdByUserId, projectTokens.owner_user_id),
               sql`${projectTokens.name}=concat('product-scratch:', ${runs.id}, ':', ${executionAssignments.id}, ':', ${executionAssignments.epoch})`,
               sql`${scratchRuns.activePromptIntent}->'owner'->'ref'->>'assignmentId'=${executionAssignments.id}`,

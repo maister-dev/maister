@@ -44,7 +44,7 @@ export function transcriptStateId(
  * only allocator — so "read `next_sequence`, insert, bump" was safe purely by
  * being alone. With a second writer on the same scope, two readers of the same
  * `next_sequence` produce a hard unique violation on the paid dispatch path.
- * Both writers take THIS lock; contention is one row per scope.
+ * Both writers use the same allocator for each scope.
  */
 export async function lockTranscriptState(
   tx: Db,
@@ -53,6 +53,13 @@ export async function lockTranscriptState(
 ): Promise<TranscriptScopeState> {
   const id = transcriptStateId(runId, nodeAttemptId);
 
+  // Scratch permission and recovery writers lock the Run before appending.
+  // The lesson-audience trigger reads the Scratch row on message writes, so
+  // reserve it before taking the allocator. Other Run kinds have no such row.
+  await tx.execute(sql`
+    SELECT s.run_id FROM runs r JOIN scratch_runs s ON s.run_id=r.id
+    WHERE r.id=${runId} FOR KEY SHARE OF r FOR NO KEY UPDATE OF s
+  `);
   await tx
     .insert(runTranscriptStates)
     .values({

@@ -205,4 +205,4 @@ The platform default runner and providers use shared selection controls. Runner 
 
 ## Native host onboarding
 
-The planned selected-host and named-runner behavior follows [ADR-242](../decisions/adr-242.md).
+The planned selected-host and named-runner behavior follows [ADR-243](../decisions/adr-243.md).

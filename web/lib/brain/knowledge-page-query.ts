@@ -21,7 +21,7 @@ export function knowledgePageParams(
 
   for (const [key, value] of Object.entries(query)) {
     if (value === undefined) continue;
-    if (cursorKeys.includes(key)) {
+    if (cursorKeys.includes(key) || key === "tag") {
       for (const occurrence of typeof value === "string" ? [value] : value)
         params.append(key, occurrence);
     } else if (typeof value !== "string") {

@@ -15,7 +15,7 @@ import {
 import {
   getLibrarianConversationView,
   getLibrarianWorkView,
-  setMemoryEnabledNextSegment,
+  updateLibrarianMemoryPreferences,
 } from "@/lib/librarian/view";
 
 // ADR-185 (LCV-01, LAU-01, LAU-09): the caller's own conversation. The owner
@@ -39,8 +39,13 @@ export async function GET(request?: NextRequest): Promise<NextResponse> {
 }
 
 const patchSchema = z
-  .object({ memoryEnabledNextSegment: z.boolean() })
-  .strict();
+  .object({
+    memoryEnabledNextSegment: z.boolean().optional(),
+    personalMemoryLanguage: z.enum(["en", "ru"]).nullable().optional(),
+    suggestPersonalLessonsAfterScratch: z.boolean().optional(),
+  })
+  .strict()
+  .refine((input) => Object.keys(input).length > 0);
 
 export async function PATCH(request: NextRequest): Promise<NextResponse> {
   try {
@@ -50,14 +55,10 @@ export async function PATCH(request: NextRequest): Promise<NextResponse> {
     );
 
     if (!parsed.success)
-      return invalidBody("memoryEnabledNextSegment must be a boolean");
+      return invalidBody("Invalid personal memory preferences");
     const db = getDb() as unknown as Db;
 
-    await setMemoryEnabledNextSegment(
-      user.id,
-      parsed.data.memoryEnabledNextSegment,
-      db,
-    );
+    await updateLibrarianMemoryPreferences(user.id, parsed.data, db);
 
     return NextResponse.json(await getLibrarianConversationView(user.id, db));
   } catch (err) {

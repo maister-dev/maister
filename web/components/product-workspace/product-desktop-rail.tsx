@@ -38,16 +38,19 @@ export async function ProductDesktopRail({
   const priority = selectProductRailSections(sections);
 
   return (
-    <aside className="sticky top-[64px] z-10 hidden h-[calc(100vh-64px-36px)] flex-col self-start border-r border-line bg-paper pt-3 md:flex">
-      <div className="shrink-0">
-        <LeftRailNav
-          ariaLabel={t("sectionsLabel")}
-          badges={badges}
-          comingSoon={t("comingSoon")}
-          sections={priority}
-          variant="expanded"
-        />
-      </div>
+    <aside className="sticky top-[64px] z-10 hidden h-[calc(100vh-64px-36px)] flex-col gap-3 self-start border-r border-line bg-paper pt-3 md:flex">
+      {/* Keep LeftRailNav a direct child of the fixed-height flex column so its
+          `max-h-[45%]` resolves against the rail height rather than an
+          auto-height wrapper's own content height (which caps the nav at 45% of
+          itself and forces a scrollbar for any item count). */}
+      <LeftRailNav
+        ariaLabel={t("sectionsLabel")}
+        badges={badges}
+        className="px-1"
+        comingSoon={t("comingSoon")}
+        sections={priority}
+        variant="expanded"
+      />
       <ProjectRail
         archivedDiscussions={archivedDiscussions}
         canCreateSpace={canCreateSpace}

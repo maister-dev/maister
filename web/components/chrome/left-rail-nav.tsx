@@ -54,6 +54,7 @@ export interface LeftRailNavProps {
   activeSection?: RailSectionId | null;
   ariaLabel: string;
   badges?: RailBadges;
+  className?: string;
   comingSoon: string;
   sections: readonly LeftRailNavSection[];
   variant: "collapsed" | "expanded";
@@ -157,7 +158,7 @@ function LeftRailNavBody({
               key={section.id}
               aria-disabled="true"
               aria-label={section.label}
-              className="relative inline-flex h-9 w-9 cursor-default items-center justify-center rounded-[10px] text-mute opacity-60"
+              className="relative inline-flex h-9 w-9 shrink-0 cursor-default items-center justify-center rounded-[10px] text-mute opacity-60"
               title={`${section.label} · ${comingSoon}`}
             >
               <RailSectionIcon id={section.id} />
@@ -167,7 +168,7 @@ function LeftRailNavBody({
             <span
               key={section.id}
               aria-disabled="true"
-              className="flex cursor-default items-center gap-2.5 rounded-md px-2.5 py-[7px] text-[12.5px] text-mute opacity-60"
+              className="flex shrink-0 cursor-default items-center gap-2.5 rounded-md px-2.5 py-[7px] text-[12.5px] text-mute opacity-60"
               title={comingSoon}
             >
               <RailSectionIcon id={section.id} />
@@ -192,7 +193,7 @@ function LeftRailNavBody({
                 .filter(Boolean)
                 .join(" · ")}
               className={clsx(
-                "relative inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-[10px] transition-colors",
+                "relative inline-flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-[10px] transition-colors",
                 "hover:bg-ivory hover:text-ink",
                 isActive ? "bg-ivory text-ink" : "text-ink-2",
               )}
@@ -222,7 +223,7 @@ function LeftRailNavBody({
             key={section.id}
             aria-current={isActive ? "page" : undefined}
             className={clsx(
-              "flex cursor-pointer items-center gap-2.5 rounded-md px-2.5 py-[7px] text-[12.5px]",
+              "flex shrink-0 cursor-pointer items-center gap-2.5 rounded-md px-2.5 py-[7px] text-[12.5px]",
               "hover:bg-ivory hover:text-ink",
               isActive ? "bg-ivory font-semibold text-ink" : "text-ink-2",
             )}
@@ -296,11 +297,12 @@ export function LeftRailNavView(props: LeftRailNavProps): ReactElement {
        * leftovers; ADR-172 notes the rail is near the point of needing grouping,
        * and this is deliberately not that.
        */
-      className={
+      className={clsx(
         props.variant === "collapsed"
           ? "flex max-h-[45%] min-h-0 flex-col items-center gap-1 overflow-y-auto border-b border-line pb-2"
-          : "flex max-h-[45%] min-h-0 flex-col gap-px overflow-y-auto border-b border-line pb-3 pt-1.5"
-      }
+          : "flex max-h-[45%] min-h-0 flex-col gap-px overflow-y-auto border-b border-line pb-3 pt-1.5",
+        props.className,
+      )}
     >
       <LeftRailNavBody {...props} />
     </nav>
@@ -311,6 +313,7 @@ export function LeftRailNav({
   activeSection = null,
   ariaLabel,
   badges,
+  className,
   comingSoon,
   sections,
   variant,
@@ -323,6 +326,7 @@ export function LeftRailNav({
       activeSection={pathnameSection ?? activeSection}
       ariaLabel={ariaLabel}
       badges={badges}
+      className={className}
       comingSoon={comingSoon}
       sections={sections}
       variant={variant}

@@ -181,6 +181,7 @@ export async function loadWorkbenchGitFacts(args: {
     remotes,
     launched,
     queuedResume,
+    scratchMemory,
   ] = await Promise.all([
     run.status === "HumanWorking"
       ? openReworkClaimOwnerUserId(run.id, db)
@@ -198,6 +199,10 @@ export async function loadWorkbenchGitFacts(args: {
     run.runKind === "scratch" ? false : isLaunchedLineageRun(db, run.id),
     run.runKind === "flow" && run.status === "Pending"
       ? db.execute(sql`SELECT ${queuedConditionResumeExists(run.id)} AS queued`)
+      : null,
+    run.runKind === "scratch"
+      ? db.execute(sql`SELECT personal_memory_protected_at IS NOT NULL AS protected
+          FROM scratch_runs WHERE run_id=${run.id}`)
       : null,
   ]);
   const worktreePresent = workspace
@@ -239,6 +244,7 @@ export async function loadWorkbenchGitFacts(args: {
       scratchDialogStatus:
         (run.scratchDialogStatus as WorkbenchGitPolicyInput["scratchDialogStatus"]) ??
         null,
+      scratchMemoryProtected: scratchMemory?.rows[0]?.protected === true,
       hasWorkspace: workspace !== null,
       workspaceRemoved: workspace?.removedAt != null,
       workspaceArchived: workspace?.archivedBranch != null,

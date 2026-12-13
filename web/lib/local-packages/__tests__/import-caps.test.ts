@@ -77,6 +77,21 @@ describe("collectImportEntries uncompressed caps", () => {
     expect(result.entries.map((e) => e.path)).toContain("small.txt");
   });
 
+  it("refuses a zip symlink instead of importing its target name as a file", async () => {
+    const zip = new AdmZip();
+
+    zip.addFile("Pointer.md", Buffer.from("Policy.md"));
+    zip.getEntries()[0]!.attr = 0o120777 * 0x10000;
+
+    await expect(
+      collectImportEntries({
+        kind: "archive",
+        fileName: "notes.zip",
+        bytes: new Uint8Array(zip.toBuffer()),
+      }),
+    ).rejects.toMatchObject({ code: "PRECONDITION" });
+  });
+
   it("accepts a tar.gz whose entries fit under the caps", async () => {
     await writeFile(path.join(tmp, "small.txt"), "ok");
     const tarPath = path.join(tmp, "fine.tar.gz");

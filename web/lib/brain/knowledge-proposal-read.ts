@@ -11,7 +11,7 @@ import type { KnowledgeProposalList } from "./knowledge-write-types";
 import { sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 import pino from "pino";
-
+import { assertScratchLessonProposalSource } from "./lesson-source-authority";
 import {
   authorizeKnowledge,
   knowledgeOwner,
@@ -168,6 +168,7 @@ async function readProposal(
     owner,
     action,
   );
+  await assertScratchLessonProposalSource(tx, proposalId);
   let access = await authorizeSourceRestrictions(tx, principal, [owner]);
 
   access = await authorizeSourceRestrictions(

@@ -3,6 +3,7 @@ import "server-only";
 import { eq } from "drizzle-orm";
 import { NextRequest, NextResponse } from "next/server";
 
+import { requireKnowledgeQueryKeys } from "@/lib/brain/knowledge-url";
 import { getDb } from "@/lib/db/client";
 import { librarianTurns } from "@/lib/db/schema";
 import { isMaisterError } from "@/lib/errors";
@@ -12,6 +13,9 @@ import {
   rememberFromLibrarianTurn,
 } from "@/lib/librarian/memory";
 import { tokenAuditIdentity } from "@/lib/tokens/audit";
+import { handlePersonalMemoryRead } from "@/lib/personal-memory/ext-read";
+import { personalSearchFromUrl } from "@/lib/personal-memory/page-http";
+import { searchPersonalMemoryPages } from "@/lib/personal-memory/page-reader";
 import {
   handleExt,
   httpStatusForExtCode,
@@ -19,6 +23,29 @@ import {
 } from "@/lib/tokens/ext-handler";
 
 const ENDPOINT = "POST /api/v1/ext/librarian/memory";
+
+export async function GET(request: NextRequest): Promise<NextResponse> {
+  return handlePersonalMemoryRead(
+    request,
+    "GET /api/v1/ext/librarian/memory",
+    async (db, ownerId, authorize) => {
+      const query = request.nextUrl.searchParams;
+
+      requireKnowledgeQueryKeys(
+        query,
+        ["q", "tag", "limit", "cursor"],
+        ["tag"],
+      );
+
+      return searchPersonalMemoryPages(
+        db,
+        ownerId,
+        personalSearchFromUrl(query),
+        authorize,
+      );
+    },
+  );
+}
 
 export async function POST(request: NextRequest): Promise<NextResponse> {
   const db = getDb();

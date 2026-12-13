@@ -15,6 +15,7 @@ import { readVaultRevision, unavailableMemory } from "./store";
 import { memoryLookupKey, parseMemoryStructure } from "./structure";
 
 import { installationProjectAccess } from "@/lib/agents/installation-authority";
+import { projectOnlyBrainItemPolicy } from "@/lib/brain/lesson-source-authority";
 import { isBrainSchemaApplied } from "@/lib/brain/guard";
 import {
   authorizeKnowledgeRevisionRead,
@@ -135,7 +136,7 @@ async function entityLink(
       await tx.execute<{ project_id: string }>(sql`
       SELECT p.id AS project_id FROM brain_items item JOIN projects p ON p.id=item.project_id
       WHERE item.id=${link.target} AND p.archived_at IS NULL AND item.status='active'
-        AND item.visibility='owner_grants' AND coalesce(item.source_restrictions,'[]'::jsonb)='[]'::jsonb
+        AND ${projectOnlyBrainItemPolicy("item")}
         AND ${context.authority ? installationProjectAccess(context.authority, sql`p.id`, "readBrain") : sql`true`}
       FOR SHARE OF item,p
     `)

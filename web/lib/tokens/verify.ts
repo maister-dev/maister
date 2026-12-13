@@ -62,6 +62,9 @@ export type TokenActor = {
   agentId: string | null;
   actorLabel: string;
   scopes: string[];
+  originKind?: NonNullable<
+    (typeof schemaModule.projectTokens.$inferSelect)["origin_kind"]
+  >;
   // Server-stamped immutable Run identity for new machine credentials; only
   // fully unstamped live legacy rows use their reserved-name decoder.
   // Delegation reads the parent here, never from the request body.
@@ -138,23 +141,46 @@ export async function verifyToken(
   const hasRunOrigin =
     row.origin_kind !== null && row.origin_kind !== undefined;
 
+  const projectlessScratchRead =
+    row.origin_kind === "scratch_personal_memory" &&
+    row.project_id === null &&
+    tokenKind === "user" &&
+    ownerUserId !== null &&
+    agentId === null &&
+    Array.isArray(row.scopes) &&
+    row.scopes.length === 1 &&
+    row.scopes[0] === "scratch:personal-memory:read";
+
   if (
     hasRunBinding !== hasRunOrigin ||
     (hasRunOrigin &&
       (!row.bound_run_id ||
-        !row.project_id ||
-        !["orchestrator_run", "agent_run", "product_scratch", "scratch_question"].includes(row.origin_kind) ||
-        ((row.origin_kind === "orchestrator_run" || row.origin_kind === "product_scratch" || row.origin_kind === "scratch_question") &&
-          (tokenKind !== "project" || agentId !== null)) ||
-        (row.origin_kind === "agent_run" &&
-          (tokenKind !== "agent" || agentId === null))))
+        (!projectlessScratchRead &&
+          (!row.project_id ||
+            ![
+              "orchestrator_run",
+              "agent_run",
+              "product_scratch",
+              "scratch_question",
+              "scratch_knowledge",
+            ].includes(row.origin_kind) ||
+            ((row.origin_kind === "orchestrator_run" ||
+              row.origin_kind === "product_scratch" ||
+              row.origin_kind === "scratch_question" ||
+              row.origin_kind === "scratch_knowledge") &&
+              (tokenKind !== "project" || agentId !== null)) ||
+            (row.origin_kind === "agent_run" &&
+              (tokenKind !== "agent" || agentId === null))))))
   )
     throw new TokenAuthError("invalid");
 
   if (
     hasRunBinding &&
+    !projectlessScratchRead &&
     !(await runHostGrantStillApplies(d, {
-      tokenId: row.id, runId: row.bound_run_id, projectId: row.project_id,
+      tokenId: row.id,
+      runId: row.bound_run_id,
+      projectId: row.project_id,
     }))
   )
     throw new TokenAuthError("revoked", "The Run's host grant has changed", {
@@ -499,6 +525,7 @@ export async function verifyToken(
             ? `space_librarian:${ownerUserId}`
             : `token:${row.name}`,
     scopes: (row.scopes as string[]) ?? ["*"],
+    ...(hasRunOrigin && { originKind: row.origin_kind }),
     boundRunId: hasRunBinding
       ? row.bound_run_id
       : parseBoundRunId(row.name ?? ""),

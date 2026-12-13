@@ -4,6 +4,7 @@ import type { BrainItemKind, BrainSourceRef } from "./schema";
 
 import { sql, type SQL } from "drizzle-orm";
 
+import { projectOnlyBrainItemPolicy } from "./lesson-source-authority";
 import { toVectorLiteral } from "./codec";
 import {
   buildFtsMatchPredicateSql,
@@ -163,8 +164,7 @@ async function rankOwnedItems(
   const baseFilter = sql`
     i.project_id = ${q.projectId}
     AND i.status = 'active'
-    AND i.visibility = 'owner_grants'
-    AND (i.source_restrictions IS NULL OR i.source_restrictions = '[]'::jsonb)
+    AND ${projectOnlyBrainItemPolicy("i")}
     AND (i.expires_at IS NULL OR i.expires_at > now())
     ${kindClause}
     ${confClause}

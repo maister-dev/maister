@@ -3,7 +3,7 @@ import "server-only";
 import type { SupervisorDiagnostics } from "@/lib/execution-host";
 import type { Logger } from "pino";
 
-import { eq } from "drizzle-orm";
+import { eq, isNull } from "drizzle-orm";
 import pino from "pino";
 
 import { ADAPTER_IDS, type AdapterId } from "@/lib/acp-runners/adapter-support";
@@ -67,11 +67,9 @@ function sameReasons(
  *    defaults an admin had deliberately deleted.
  * 2. Recompute readiness for ALL runner rows; persist only when status/reasons
  *    changed.
- * 3. Create the `platform_runtime_settings` singleton (pointing at the first
- *    enabled Ready runner in adapter preference order, the native default of
- *    an adapter before its other runners) when none exists yet —
- *    `default_runner_id` is NOT NULL, so the pre-config state is an absent
- *    singleton, not a null column.
+ * 3. Fill an absent platform default with the first enabled Ready runner in
+ *    adapter preference order, the native default of an adapter before its
+ *    other runners. Installation settings can exist before a runner is ready.
  *
  * Never auto-deletes. When diagnostics are unavailable (null) it is a no-op so a
  * transient supervisor outage does not clobber last-known readiness to NotReady.
@@ -196,7 +194,7 @@ export async function reconcilePlatformRunners(args: {
     .from(platformRuntimeSettings)
     .where(eq(platformRuntimeSettings.id, "singleton"));
 
-  if (runtimeRows.length > 0) return;
+  if (runtimeRows[0]?.defaultRunnerId) return;
 
   let chosenDefault: string | null = null;
 
@@ -227,7 +225,11 @@ export async function reconcilePlatformRunners(args: {
   await db
     .insert(platformRuntimeSettings)
     .values({ id: "singleton", defaultRunnerId: chosenDefault })
-    .onConflictDoNothing();
+    .onConflictDoUpdate({
+      target: platformRuntimeSettings.id,
+      set: { defaultRunnerId: chosenDefault, updatedAt: new Date() },
+      setWhere: isNull(platformRuntimeSettings.defaultRunnerId),
+    });
 
   log.info(
     { defaultRunnerId: chosenDefault },

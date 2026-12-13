@@ -29,6 +29,10 @@ import {
   settleLibrarianOperation,
   type LibrarianOperationResult,
 } from "@/lib/librarian/operations";
+import {
+  decidePersonalScratchLesson,
+  type ScratchLessonEdits,
+} from "@/lib/personal-memory/scratch-lessons";
 import { promoteRun } from "@/lib/runs/promote";
 import { rememberAcceptedSuggestion } from "@/lib/librarian/memory";
 import { respondToHitl } from "@/lib/services/hitl";
@@ -174,10 +178,26 @@ export async function decideLibrarianCard(
     };
     decision: "accept" | "reject";
     expectedRevision?: number;
+    edits?: ScratchLessonEdits;
   },
   db: Db = getDb(),
 ): Promise<LibrarianOperationResult> {
   const card = await loadOwnedCard(input.cardId, input.user.id, db);
+
+  if (card.sourceScratchRunId) {
+    return decidePersonalScratchLesson(db, {
+      runId: card.sourceScratchRunId,
+      cardId: card.id,
+      userId: input.user.id,
+      decision: input.decision,
+      edits: input.edits,
+    });
+  }
+  if (input.edits)
+    throw new MaisterError(
+      "CONFIG",
+      "Editable candidates require a Scratch-origin suggestion",
+    );
 
   if (card.kind === "question")
     throw new MaisterError(
@@ -304,6 +324,7 @@ export async function decideLibrarianCard(
   }
   await assertCardTargetUnchanged(card, proposal, input.user.id, db);
 
+  if (card.segmentId === null) throw changed();
   const [turn] = await db
     .select({ id: librarianTurns.id })
     .from(librarianTurns)

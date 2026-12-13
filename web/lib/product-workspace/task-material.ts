@@ -299,7 +299,7 @@ export async function attachProductTaskMaterial(
     let lockedScratch:
       | Pick<
           typeof scratchRuns.$inferSelect,
-          "runId" | "visibility" | "linkedTaskId"
+          "runId" | "visibility" | "linkedTaskId" | "personalMemoryProtectedAt"
         >
       | undefined;
 
@@ -309,6 +309,7 @@ export async function attachProductTaskMaterial(
           runId: scratchRuns.runId,
           visibility: scratchRuns.visibility,
           linkedTaskId: scratchRuns.linkedTaskId,
+          personalMemoryProtectedAt: scratchRuns.personalMemoryProtectedAt,
         })
         .from(scratchRuns)
         .where(eq(scratchRuns.runId, run.id))
@@ -376,6 +377,7 @@ export async function attachProductTaskMaterial(
         runId: run.id,
         viewerUserId: viewer.id,
         visibility: lockedScratch.visibility,
+        personalMemoryProtectedAt: lockedScratch.personalMemoryProtectedAt,
         confirmShare,
       });
     const materials: Omit<

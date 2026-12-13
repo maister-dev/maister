@@ -1,8 +1,11 @@
 import "server-only";
 
+import type { KnowledgeAccessRestriction } from "@/lib/company/types";
+
 import { sql, type SQL } from "drizzle-orm";
 
 import { sha256 } from "./codec";
+import { canonicalKnowledgeRestrictions } from "./knowledge-disclosure";
 
 import { MaisterError } from "@/lib/errors";
 
@@ -20,9 +23,15 @@ export async function captureChunkEvidence(
     sourceId: string;
     sourceVersion: string | null;
     content: string;
+    sourceRestrictions?: readonly KnowledgeAccessRestriction[];
+    anchor?: Readonly<{ stableId: string; path: string; range: unknown }>;
   }>,
 ): Promise<void> {
-  const locator = { kind: "inline", content: input.content };
+  const locator = {
+    kind: "inline",
+    content: input.content,
+    ...(input.anchor ? { indexedSection: input.anchor } : {}),
+  };
 
   if (
     Buffer.byteLength(input.content, "utf8") > 262144 ||
@@ -80,7 +89,10 @@ export async function captureChunkEvidence(
   if (typeof observation?.id !== "string")
     throw new MaisterError("CONFLICT", "Evidence observation was not retained");
   const selector = `chunk:${input.chunkId}`;
-  const restrictions = [{ kind: "project", projectId: input.projectId }];
+  const restrictions = canonicalKnowledgeRestrictions([
+    { kind: "project", projectId: input.projectId },
+    ...(input.sourceRestrictions ?? []),
+  ]);
   const witnessInsert = await db.execute(sql`
     INSERT INTO brain_evidence_witnesses(observation_id,source_version,content_sha256,selector,restrictions,capture_locator)
     VALUES(${observation.id},${input.sourceVersion},${contentHash},${selector},${JSON.stringify(restrictions)}::jsonb,${JSON.stringify(locator)}::jsonb)

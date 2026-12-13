@@ -6,6 +6,8 @@ import type { Db } from "@/lib/execution-host/db";
 import type { LibrarianMessageRow, LibrarianTurnRow } from "@/lib/db/schema";
 import type { LibrarianSubject } from "./types";
 
+import { randomUUID } from "node:crypto";
+
 import { and, asc, desc, eq, gt, inArray, or, sql } from "drizzle-orm";
 
 import { privateQuestionView, resolvedPrivateQuestionView } from "./questions";
@@ -32,13 +34,14 @@ import {
   type LibrarianOperationView,
   type LibrarianRelatedTaskView,
 } from "./read-models";
+import { visibleLibrarianTurnSources } from "./disclosed-context";
+
 import {
   listDialogueAttachmentsByOwners,
   toDialogueAttachmentSummaries,
 } from "@/lib/attachments/dialogue-attachments";
-import { visibleLibrarianTurnSources } from "./disclosed-context";
-
 import { loadInjectedMemoryForViewer } from "@/lib/brain/injected-memory-read";
+import { personalMemoryDependenciesReadable } from "@/lib/personal-memory/dependencies";
 import {
   librarianCards,
   librarianConversations,
@@ -50,6 +53,7 @@ import {
   librarianTurns,
   domainEvents,
   projects,
+  platformRuntimeSettings,
   runs,
   tasks,
   users,
@@ -224,7 +228,15 @@ export async function librarianMessageDtos(
             sourceProjectIds: librarianMemoryItems.sourceProjectIds,
           })
           .from(librarianMemoryItems)
-          .where(inArray(librarianMemoryItems.id, referencedMemoryIds))
+          .where(
+            and(
+              inArray(librarianMemoryItems.id, referencedMemoryIds),
+              personalMemoryDependenciesReadable(
+                librarianMemoryItems.sourceRefs,
+                librarianMemoryItems.userId,
+              ),
+            ),
+          )
       : [];
   const visibleMemoryIds = new Set(
     memoryRows
@@ -422,94 +434,104 @@ export async function librarianMessageDtos(
         })
       : new Map();
 
-  return Promise.all(rows.map(async (row) => {
-    const masked = rowMasked.get(row.id) ?? false;
-    const update = row.updateId ? updateById.get(row.updateId) : null;
-    const task = update?.taskId ? taskById.get(update.taskId) : null;
-    const slug = task ? visibleSlugs.get(task.projectId) : null;
-    const run = update?.runId
-      ? runById.get(update.runId)
-      : task
-        ? latestRunByTaskId.get(task.id)
+  return Promise.all(
+    rows.map(async (row) => {
+      const masked = rowMasked.get(row.id) ?? false;
+      const update = row.updateId ? updateById.get(row.updateId) : null;
+      const task = update?.taskId ? taskById.get(update.taskId) : null;
+      const slug = task ? visibleSlugs.get(task.projectId) : null;
+      const run = update?.runId
+        ? runById.get(update.runId)
+        : task
+          ? latestRunByTaskId.get(task.id)
+          : null;
+      const workspace = run ? workspaceByRunId.get(run.id) : null;
+      const stage = task
+        ? deriveWorkStage({
+            taskStatus: task.status,
+            taskStage: task.stage,
+            triageStatus: task.triageStatus,
+            runStatus: run?.status ?? null,
+            runKind: run?.runKind ?? null,
+            promotionState: workspace?.promotionState ?? null,
+            workspaceRemoved: !!workspace?.removedAt,
+            blockingRelationCount: 0,
+            openBlockingClarificationCount: 0,
+            progress: null,
+          })
         : null;
-    const workspace = run ? workspaceByRunId.get(run.id) : null;
-    const stage = task
-      ? deriveWorkStage({
-          taskStatus: task.status,
-          taskStage: task.stage,
-          triageStatus: task.triageStatus,
-          runStatus: run?.status ?? null,
-          runKind: run?.runKind ?? null,
-          promotionState: workspace?.promotionState ?? null,
-          workspaceRemoved: !!workspace?.removedAt,
-          blockingRelationCount: 0,
-          openBlockingClarificationCount: 0,
-          progress: null,
-        })
-      : null;
-    const projectKey = task ? keyByProjectId.get(task.projectId) : null;
+      const projectKey = task ? keyByProjectId.get(task.projectId) : null;
 
-    const card = row.cardId ? byCardId.get(row.cardId) : null;
+      const card = row.cardId ? byCardId.get(row.cardId) : null;
 
-    return librarianMessageDto(row, {
-      masked,
-      card:
-        row.authorKind === "librarian" &&
-        !masked &&
-        card &&
-        card.questionTurnId === row.turnId &&
-        card.segmentId === row.segmentId
-          ? await resolvedPrivateQuestionView(db, card, ownerId, row.sourceProjectIds)
-          : null,
-      turnVariant: row.turnId
-        ? ownerTurnVariantById.get(row.turnId)
-        : undefined,
-      attachments:
-        row.authorKind === "owner" && !masked
-          ? toDialogueAttachmentSummaries(
-              attachmentsByMessageId.get(row.id),
-              (id) => ({
-                previewUrl: `/api/librarian/attachments/${id}`,
-                downloadUrl: `/api/librarian/attachments/${id}?view=original`,
-              }),
-            )
+      return librarianMessageDto(row, {
+        masked,
+        card:
+          row.authorKind === "librarian" &&
+          !masked &&
+          card &&
+          card.questionTurnId === row.turnId &&
+          card.segmentId === row.segmentId
+            ? await resolvedPrivateQuestionView(
+                db,
+                card,
+                ownerId,
+                row.sourceProjectIds,
+              )
+            : null,
+        turnVariant: row.turnId
+          ? ownerTurnVariantById.get(row.turnId)
+          : undefined,
+        attachments:
+          row.authorKind === "owner" && !masked
+            ? toDialogueAttachmentSummaries(
+                attachmentsByMessageId.get(row.id),
+                (id) => ({
+                  previewUrl: `/api/librarian/attachments/${id}`,
+                  downloadUrl: `/api/librarian/attachments/${id}?view=original`,
+                }),
+              )
+            : [],
+        usedMemoryItemIds: row.turnId
+          ? Object.keys(
+              snapshotByTurnId.get(row.turnId)?.memoryItemRevisions ?? {},
+            ).filter((id) => visibleMemoryIds.has(id))
           : [],
-      usedMemoryItemIds: row.turnId
-        ? Object.keys(
-            snapshotByTurnId.get(row.turnId)?.memoryItemRevisions ?? {},
-          ).filter((id) => visibleMemoryIds.has(id))
-        : [],
-      injectedMemory:
-        row.authorKind === "librarian" && !masked && row.turnId
-          ? (injectedMemoryByTurnId.get(row.turnId) ?? null)
-          : null,
-      update:
-        update && !masked
-          ? {
-              updateId: update.id,
-              eventKind: update.kind,
-              task: task
-                ? {
-                    taskId: task.id,
-                    available: !!slug,
-                    taskKey: projectKey ? `${projectKey}-${task.number}` : null,
-                    title: slug ? task.title : null,
-                    projectSlug: slug ?? null,
-                    status: slug ? task.status : null,
-                    workStage: slug ? (stage?.stage ?? null) : null,
-                  }
-                : null,
-              runId: run?.id ?? null,
-              runStatus: run?.status ?? null,
-              workStage: stage?.stage ?? null,
-              promotedKind: stage?.promotedKind ?? null,
-              occurredAt:
-                occurredAtByEventId.get(update.domainEventId)?.toISOString() ??
-                update.createdAt.toISOString(),
-            }
-          : null,
-    });
-  }));
+        injectedMemory:
+          row.authorKind === "librarian" && !masked && row.turnId
+            ? (injectedMemoryByTurnId.get(row.turnId) ?? null)
+            : null,
+        update:
+          update && !masked
+            ? {
+                updateId: update.id,
+                eventKind: update.kind,
+                task: task
+                  ? {
+                      taskId: task.id,
+                      available: !!slug,
+                      taskKey: projectKey
+                        ? `${projectKey}-${task.number}`
+                        : null,
+                      title: slug ? task.title : null,
+                      projectSlug: slug ?? null,
+                      status: slug ? task.status : null,
+                      workStage: slug ? (stage?.stage ?? null) : null,
+                    }
+                  : null,
+                runId: run?.id ?? null,
+                runStatus: run?.status ?? null,
+                workStage: stage?.stage ?? null,
+                promotedKind: stage?.promotedKind ?? null,
+                occurredAt:
+                  occurredAtByEventId
+                    .get(update.domainEventId)
+                    ?.toISOString() ?? update.createdAt.toISOString(),
+              }
+            : null,
+      });
+    }),
+  );
 }
 
 export function librarianTurnDto(
@@ -607,6 +629,9 @@ export type LibrarianConversationView = {
     lastSeq: string;
     historyGeneration?: number;
     memoryEnabledNextSegment: boolean;
+    personalMemoryLanguage?: "en" | "ru" | null;
+    effectivePersonalMemoryLanguage?: "en" | "ru";
+    suggestPersonalLessonsAfterScratch?: boolean;
     createdAt: string;
   };
   segment: { id: string; ordinal: number; startedAt: string };
@@ -777,6 +802,10 @@ async function librarianConversationCommon(
           librarianMessageIds: queued.map((row) => row.id),
         })
       : new Map();
+  const [installation] = await db
+    .select({ language: platformRuntimeSettings.knowledgeLanguage })
+    .from(platformRuntimeSettings)
+    .where(eq(platformRuntimeSettings.id, "singleton"));
 
   return {
     conversation: {
@@ -787,6 +816,11 @@ async function librarianConversationCommon(
       lastSeq: conversation.lastSeq.toString(),
       historyGeneration: conversation.historyGeneration,
       memoryEnabledNextSegment: conversation.memoryEnabledNextSegment,
+      personalMemoryLanguage: conversation.personalMemoryLanguage,
+      effectivePersonalMemoryLanguage:
+        conversation.personalMemoryLanguage ?? installation?.language ?? "en",
+      suggestPersonalLessonsAfterScratch:
+        conversation.personalLessonGeneration !== null,
       createdAt: conversation.createdAt.toISOString(),
     },
     segment: {
@@ -822,12 +856,41 @@ export async function setMemoryEnabledNextSegment(
   enabled: boolean,
   db: Db,
 ): Promise<void> {
+  await updateLibrarianMemoryPreferences(
+    ownerId,
+    { memoryEnabledNextSegment: enabled },
+    db,
+  );
+}
+
+export async function updateLibrarianMemoryPreferences(
+  ownerId: string,
+  input: {
+    memoryEnabledNextSegment?: boolean;
+    personalMemoryLanguage?: "en" | "ru" | null;
+    suggestPersonalLessonsAfterScratch?: boolean;
+  },
+  db: Db,
+): Promise<void> {
   await db.transaction(async (tx) => {
     const { conversation } = await lockOwnerConversation(tx, ownerId);
+    const enabled = input.suggestPersonalLessonsAfterScratch;
 
     await tx
       .update(librarianConversations)
-      .set({ memoryEnabledNextSegment: enabled, updatedAt: new Date() })
+      .set({
+        memoryEnabledNextSegment: input.memoryEnabledNextSegment,
+        personalMemoryLanguage: input.personalMemoryLanguage,
+        ...(enabled !== undefined && {
+          personalLessonGeneration: enabled
+            ? (conversation.personalLessonGeneration ?? randomUUID())
+            : null,
+          personalLessonEnabledAt: enabled
+            ? (conversation.personalLessonEnabledAt ?? new Date())
+            : null,
+        }),
+        updatedAt: new Date(),
+      })
       .where(eq(librarianConversations.id, conversation.id));
   });
 }

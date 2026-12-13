@@ -497,6 +497,18 @@ export default async function ProjectBoardPage({
         })
       : null;
 
+  const configBanner =
+    tab !== "settings" && isAdmin ? (
+      <div className={tab === "brain" ? "mt-3" : "mb-2"}>
+        <ConfigPersistBanner
+          key={slug}
+          actorUserId={user.id}
+          exportRevision={project.configExportRevision.toString()}
+          slug={slug}
+        />
+      </div>
+    ) : null;
+
   return (
     <>
       {panel &&
@@ -628,16 +640,7 @@ export default async function ProjectBoardPage({
       />
 
       <div className="mb-3">
-        {tab !== "settings" && isAdmin ? (
-          <div className="mb-2">
-            <ConfigPersistBanner
-              key={slug}
-              actorUserId={user.id}
-              exportRevision={project.configExportRevision.toString()}
-              slug={slug}
-            />
-          </div>
-        ) : null}
+        {tab !== "brain" ? configBanner : null}
         <ProjectWorkspaces
           active={pageData.activeExecutions}
           attemptLimit={workspacePageLimit(one(search.workspaceAttempts))}
@@ -854,6 +857,7 @@ export default async function ProjectBoardPage({
           {tBrain("tabUnavailable")}
         </p>
       ) : null}
+      {tab === "brain" ? configBanner : null}
       {tab === "mcps" ? (
         <McpPanel
           bindings={mcpPanelData.bindings}

@@ -68,6 +68,7 @@ const REFRESH_COALESCE_MS = 400;
 // the C19 policy tokens). Anything else falls back to the error code.
 const KNOWN_REASONS = new Set([
   "native_publication_source_policy",
+  "scratch_personal_memory_protected",
   "public_name_fixed",
   "public_branch_template_invalid",
   "clean_worktree",

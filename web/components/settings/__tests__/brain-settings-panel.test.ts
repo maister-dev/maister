@@ -1,3 +1,4 @@
+import type { MemoryAuthoringSettings } from "@/lib/memory-authoring/settings";
 import type { BrainSettings } from "@/lib/brain/settings";
 
 import { createElement } from "react";
@@ -20,8 +21,13 @@ const EMPTY: BrainSettings = {
   distillApiKeyRef: null,
 };
 
-function render(settings: BrainSettings): string {
-  return renderToStaticMarkup(createElement(BrainSettingsPanel, { settings }));
+function render(
+  settings: BrainSettings,
+  authoring?: MemoryAuthoringSettings,
+): string {
+  return renderToStaticMarkup(
+    createElement(BrainSettingsPanel, { settings, authoring }),
+  );
 }
 
 describe("BrainSettingsPanel (admin platform)", () => {
@@ -61,5 +67,30 @@ describe("BrainSettingsPanel (admin platform)", () => {
     expect(html).toContain('value="https://api.glm.test/v1"');
     expect(html).toContain('value="glm-distill"');
     expect(html).toContain('value="env:GLM_API_KEY"');
+  });
+  it("KW-07 shows the revision and exposes replacement and restore actions", () => {
+    const builtin = {
+      text: "Original glossary rule.",
+      revision: "builtin:1",
+      source: "builtin" as const,
+      digest: "a".repeat(64),
+    };
+    const html = render(EMPTY, {
+      builtinAuthoringGuide: builtin,
+      authoringGuide: {
+        ...builtin,
+        text: "Replacement guide.",
+        revision: "override:1",
+        source: "override",
+      },
+      installationRevision: 2,
+      knowledgeLanguage: "ru",
+    });
+
+    expect(html).toContain("Replacement guide.");
+    expect(html).toContain("override:1");
+    expect(html).toContain("settings.memoryAuthoringCompare");
+    expect(html).toContain("settings.memoryAuthoringPublish");
+    expect(html).toContain("settings.memoryAuthoringRestore");
   });
 });

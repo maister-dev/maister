@@ -5,16 +5,27 @@ import type { DirectKnowledgeOwnerChoice } from "@/lib/brain/knowledge-owner-sel
 import type { KnowledgeRecordDto } from "@/lib/brain/knowledge-read-types";
 import type { KnowledgeBasis, KnowledgeKind } from "@/lib/brain/record-types";
 import type { Owner } from "@/lib/company/types";
+import type { KnowledgeSourceSelection } from "@/lib/brain/knowledge-workspace-sources";
+import type { WorkspaceSourceSelection } from "./workspace-source-picker";
 
 import { useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 
+import { KnowledgeBodyField } from "./knowledge-body-field";
+import { WorkspaceSourcePicker } from "./workspace-source-picker";
+import {
+  WorkspacePageFields,
+  workspaceMetadataPatch,
+  workspacePageMetadata,
+} from "./workspace-page-fields";
+
 import { useFeedback } from "@/components/feedback/feedback-provider";
 import { Button } from "@/components/ui/button";
 import { SelectField } from "@/components/ui/select-field";
-import { TextareaField, TextField } from "@/components/ui/text-field";
+import { TextField } from "@/components/ui/text-field";
 import { knowledgeOwnerValue } from "@/lib/brain/knowledge-owner-selection";
+import { pageAuthoringFrontmatter } from "@/lib/knowledge-markdown/page-fields";
 import { knowledgeRecordSchema } from "@/lib/brain/knowledge-read-types";
 import { errorCodeFromUnknown } from "@/lib/error-presentation";
 import { isMaisterErrorCode, MaisterError } from "@/lib/errors-core";
@@ -27,6 +38,9 @@ export interface DirectKnowledgeEditorProps {
   onCancel?: () => void;
   onPendingChange?: (pending: boolean) => void;
   className?: string;
+  initialTitle?: string;
+  initialPath?: string;
+  sourceSelections?: readonly KnowledgeSourceSelection[];
 }
 
 type DirectDelivery = Readonly<{ input: string; key: string }>;
@@ -108,6 +122,12 @@ function directErrorMessageKey(error: unknown): string {
   if (code === "CONFLICT" && reason === "idempotency_payload_mismatch") {
     return "directEditor.errorIdempotencyMismatch";
   }
+  if (code === "CONFLICT" && reason === "knowledge_path_conflict") {
+    return "workspace.pathConflict";
+  }
+  if (code === "CONFLICT" && reason === "knowledge_source_changed") {
+    return "workspace.sourceSelectionChanged";
+  }
   if (code === "CONFLICT") {
     return "directEditor.errorDuplicateContent";
   }
@@ -139,11 +159,14 @@ function ownerOptionLabel(
 export function DirectKnowledgeEditor({
   className,
   fixedOwner,
+  initialTitle = "",
+  initialPath = "",
   onCancel,
   onPendingChange,
   onSuccess,
   owners = [],
   record,
+  sourceSelections,
 }: DirectKnowledgeEditorProps): ReactElement {
   const t = useTranslations("knowledge");
   const router = useRouter();
@@ -158,15 +181,29 @@ export function DirectKnowledgeEditor({
   const [basis, setBasis] = useState<KnowledgeBasis>(
     record?.basis ?? "observed",
   );
-  const [title, setTitle] = useState(record?.title ?? "");
+  const [title, setTitle] = useState(record?.title ?? initialTitle);
   const [content, setContent] = useState(record?.assertion ?? "");
-  const initialTags = record?.tags?.join(", ") ?? "";
-  const [tagsRaw, setTagsRaw] = useState(initialTags);
+  const initialMetadata = workspacePageMetadata(
+    record && {
+      ...record,
+      frontmatter: pageAuthoringFrontmatter(
+        record.frontmatter,
+        record.assertion,
+      ),
+    },
+  );
+  const [metadata, setMetadata] = useState(() => ({
+    ...initialMetadata,
+    path: record?.path ?? initialPath,
+  }));
   const selectedChoice = owners.find(
     (choice) => choice.value === selectedOwner,
   );
+  const activeOwner = record?.owner ?? fixedOwner ?? selectedChoice?.owner;
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
+  const [additionalSources, setAdditionalSources] =
+    useState<WorkspaceSourceSelection>({});
 
   const [ownerError, setOwnerError] = useState<string | null>(null);
   const [titleError, setTitleError] = useState<string | null>(null);
@@ -190,7 +227,7 @@ export function DirectKnowledgeEditor({
     const trimmedContent = content.trim();
     const trimmedReason = reason.trim();
 
-    const resolvedOwner = record?.owner ?? selectedChoice?.owner;
+    const resolvedOwner = record?.owner ?? fixedOwner ?? selectedChoice?.owner;
 
     let invalid = false;
 
@@ -213,24 +250,33 @@ export function DirectKnowledgeEditor({
 
     if (invalid || !resolvedOwner) return;
 
-    const tags = tagsRaw
-      .split(",")
-      .map((tag) => tag.trim())
-      .filter((tag) => tag.length > 0);
-
     setBusy(true);
     onPendingChange?.(true);
 
     let mutationId = "direct-knowledge-editor";
 
     try {
+      const page = workspaceMetadataPatch(
+        initialMetadata,
+        metadata,
+        pageAuthoringFrontmatter(
+          record?.frontmatter,
+          record?.assertion,
+          content,
+        ),
+      );
+
       if (record) {
+        const sources = Object.values(additionalSources).map(
+          ({ source }) => source,
+        );
         const bodyBase = {
           expectedRevision: record.revision,
           title: trimmedTitle,
-          content: trimmedContent,
-          ...(tagsRaw !== initialTags ? { tags } : {}),
+          ...(record.assertion !== content && { content }),
+          ...page,
           reason: trimmedReason,
+          ...(sources.length > 0 && { sourceSelections: sources }),
         };
         const idempotencyKey = nextDeliveryKey(deliveryRef, {
           recordId: record.id,
@@ -258,9 +304,10 @@ export function DirectKnowledgeEditor({
           owner: resolvedOwner,
           kind,
           title: trimmedTitle,
-          content: trimmedContent,
+          content,
           basis,
-          ...(tags.length > 0 ? { tags } : {}),
+          ...page,
+          ...(sourceSelections?.length && { sourceSelections }),
         };
         const idempotencyKey = nextDeliveryKey(deliveryRef, bodyBase);
 
@@ -334,10 +381,12 @@ export function DirectKnowledgeEditor({
         <div className="grid gap-3 sm:grid-cols-2">
           <SelectField
             isRequired
-            isDisabled={busy || !selectedChoice}
+            isDisabled={busy || (!selectedChoice && !fixedOwner)}
             label={t("directEditor.kindLabel")}
             name="kind"
-            options={(selectedChoice?.kinds ?? []).map((k) => ({
+            options={(
+              selectedChoice?.kinds ?? (fixedOwner ? ["lesson" as const] : [])
+            ).map((k) => ({
               value: k,
               label: t(`kindValue.${k}`),
             }))}
@@ -375,7 +424,7 @@ export function DirectKnowledgeEditor({
         }}
       />
 
-      <TextareaField
+      <KnowledgeBodyField
         isRequired
         errorMessage={contentError}
         font="sans"
@@ -383,8 +432,10 @@ export function DirectKnowledgeEditor({
         label={t("directEditor.contentLabel")}
         maxLength={32000}
         name="content"
+        pageId={record?.id}
         placeholder={t("directEditor.contentPlaceholder")}
         rows={5}
+        scope={activeOwner}
         value={content}
         onChange={(val) => {
           setContent(val);
@@ -392,15 +443,27 @@ export function DirectKnowledgeEditor({
         }}
       />
 
-      <TextField
-        font="mono"
-        isDisabled={busy}
-        label={t("directEditor.tagsLabel")}
-        name="tags"
-        placeholder={t("directEditor.tagsPlaceholder")}
-        value={tagsRaw}
-        onChange={setTagsRaw}
+      <WorkspacePageFields
+        disabled={busy}
+        value={metadata}
+        workspace={
+          activeOwner?.kind === "project"
+            ? { projectId: activeOwner.projectId }
+            : undefined
+        }
+        onChange={setMetadata}
       />
+
+      {record?.owner.kind === "project" && (
+        <WorkspaceSourcePicker
+          isDisabled={busy}
+          projectId={record.owner.projectId}
+          recordId={record.id}
+          selected={additionalSources}
+          title={t("workspace.attachSources")}
+          onSelectionChange={setAdditionalSources}
+        />
+      )}
 
       {isEdit ? (
         <TextField

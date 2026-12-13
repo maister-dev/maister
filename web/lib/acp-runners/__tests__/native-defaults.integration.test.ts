@@ -99,7 +99,10 @@ describe("reconcilePlatformRunners (integration)", () => {
     expect(ids).toEqual(["claude-code"]);
   });
 
-  it("sets the platform-default singleton to the first Ready native default when absent", async () => {
+  it("fills an absent runner without overwriting existing installation settings", async () => {
+    await db
+      .insert(platformRuntimeSettings)
+      .values({ id: "singleton", knowledgeLanguage: "ru" });
     await reconcilePlatformRunners({
       db,
       diagnostics: diagnostics(["codex", "claude"]),
@@ -112,6 +115,7 @@ describe("reconcilePlatformRunners (integration)", () => {
 
     // Deterministic adapter preference: claude > codex.
     expect(settings[0]?.defaultRunnerId).toBe("claude-code");
+    expect(settings[0]?.knowledgeLanguage).toBe("ru");
   });
 
   it("never auto-deletes a materialized runner when its adapter goes unavailable; readiness drops to NotReady", async () => {

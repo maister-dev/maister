@@ -1,6 +1,7 @@
 import "server-only";
 
-import { NextRequest, NextResponse } from "next/server";
+import type { NextRequest, NextResponse } from "next/server";
+
 import pino from "pino";
 import { z } from "zod";
 
@@ -14,6 +15,11 @@ import {
 } from "@/lib/brain/settings";
 import { getDb } from "@/lib/db/client";
 import { isMaisterError, MaisterError } from "@/lib/errors";
+import { privateJson, readPrivateJson } from "@/lib/api/private-json";
+import {
+  readMemoryAuthoringSettings,
+  skillChangeSchema,
+} from "@/lib/memory-authoring/settings";
 
 // Admin-only platform Project-Brain embedding + distillation config (ADR-122),
 // mirroring the webhook-settings admin route: the singleton
@@ -45,9 +51,32 @@ function statusForCode(code: string): number {
 
 function errorResponse(err: unknown): NextResponse {
   if (isMaisterError(err)) {
-    return NextResponse.json(
-      { code: err.code, message: err.message },
-      { status: statusForCode(err.code) },
+    const reason = err.details?.reason;
+
+    if (reason === "json_body_too_large") {
+      log.warn(
+        { reason, status: 413 },
+        "[FIX] admin Brain settings body refused",
+      );
+
+      return privateJson(
+        { code: err.code, message: err.message, details: { reason } },
+        413,
+      );
+    }
+
+    return privateJson(
+      {
+        code: err.code,
+        message: err.message,
+        ...(err.details?.reason === "stale_authoring_settings" && {
+          details: {
+            reason: err.details.reason,
+            currentRevision: err.details.currentRevision,
+          },
+        }),
+      },
+      statusForCode(err.code),
     );
   }
 
@@ -56,18 +85,7 @@ function errorResponse(err: unknown): NextResponse {
     "admin brain settings error",
   );
 
-  return NextResponse.json(
-    { code: "CRASH", message: "internal error" },
-    { status: 500 },
-  );
-}
-
-async function parseJson(req: NextRequest): Promise<unknown> {
-  try {
-    return await req.json();
-  } catch {
-    throw new MaisterError("CONFIG", "invalid JSON body");
-  }
+  return privateJson({ code: "CRASH", message: "internal error" }, 500);
 }
 
 const patchSchema = z
@@ -88,6 +106,14 @@ const patchSchema = z
     distillBaseUrl: z.string().url().nullable().optional(),
     distillModel: z.string().min(1).nullable().optional(),
     distillApiKeyRef: z.string().regex(ENV_REF_RE).nullable().optional(),
+    knowledgeLanguage: z.enum(["en", "ru"]).optional(),
+    expectedInstallationRevision: z
+      .number()
+      .int()
+      .positive()
+      .max(2147483647)
+      .optional(),
+    skillChange: skillChangeSchema.optional(),
   })
   .strict();
 
@@ -96,7 +122,12 @@ export async function GET(): Promise<NextResponse> {
     await requireGlobalRole("admin");
     await assertBrainSchemaApplied(getDb());
 
-    return NextResponse.json(await getBrainSettings(), { status: 200 });
+    const db = getDb();
+
+    return privateJson({
+      ...(await getBrainSettings(db)),
+      ...(await readMemoryAuthoringSettings(db)),
+    });
   } catch (err) {
     return errorResponse(err);
   }
@@ -104,10 +135,12 @@ export async function GET(): Promise<NextResponse> {
 
 export async function PATCH(req: NextRequest): Promise<NextResponse> {
   try {
-    await requireGlobalRole("admin");
-    await assertBrainSchemaApplied(getDb());
+    const admin = await requireGlobalRole("admin");
+    const db = getDb();
 
-    const body = await parseJson(req);
+    await assertBrainSchemaApplied(db);
+
+    const body = await readPrivateJson(req);
     const parsed = patchSchema.safeParse(body);
 
     if (!parsed.success) {
@@ -117,9 +150,39 @@ export async function PATCH(req: NextRequest): Promise<NextResponse> {
       );
     }
 
-    const updated = await updateBrainSettings(parsed.data);
+    const {
+      knowledgeLanguage,
+      expectedInstallationRevision,
+      skillChange,
+      ...providerPatch
+    } = parsed.data;
+    const modifiesAuthoring =
+      knowledgeLanguage !== undefined || skillChange !== undefined;
 
-    return NextResponse.json(updated, { status: 200 });
+    if (modifiesAuthoring && expectedInstallationRevision === undefined)
+      throw new MaisterError(
+        "CONFIG",
+        "The expected installation revision is required",
+      );
+    const authoring =
+      modifiesAuthoring && expectedInstallationRevision !== undefined
+        ? {
+            actorUserId: admin.id,
+            patch: {
+              knowledgeLanguage,
+              expectedInstallationRevision,
+              skillChange,
+            },
+          }
+        : undefined;
+
+    await readMemoryAuthoringSettings(db);
+    const updated = await updateBrainSettings(providerPatch, db, authoring);
+
+    return privateJson({
+      ...updated,
+      ...(await readMemoryAuthoringSettings(db)),
+    });
   } catch (err) {
     return errorResponse(err);
   }

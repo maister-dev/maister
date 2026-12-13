@@ -14,7 +14,7 @@ import pino from "pino";
 import { assertNativeWorkspaceMode } from "./knowledge-workspace-policy";
 import { knowledgeWriteLockSql } from "./knowledge-write-lock";
 import { lockCurrentNativeKnowledgeToken } from "./knowledge-token-lock";
-
+import { lockScratchKnowledgeContext } from "@/lib/scratch-runs/knowledge-credential";
 import {
   knowledgeAccessCaptureSchema,
   knowledgeRestrictionsSchema,
@@ -113,6 +113,19 @@ export async function lockKnowledgeReadConsumer(
 
     return { runId: null, librarianTurnId: turnId, capture };
   }
+  if (principal.kind === "scratch_read") {
+    const { run_id: runId } = await lockScratchKnowledgeContext(
+      tx,
+      principal.tokenId,
+    );
+
+    await tx.execute(sql`
+      UPDATE runs SET knowledge_access='{"schemaVersion":2,"state":"complete","generation":1,"restrictions":[]}'::jsonb
+      WHERE id=${runId} AND knowledge_access IS NULL
+    `);
+
+    return lockRunKnowledgeReadConsumer(tx, runId);
+  }
   if (principal.kind === "execution")
     return lockRunKnowledgeReadConsumer(tx, principal.runId);
   const token = await lockCurrentNativeKnowledgeToken(tx, principal.tokenId);
@@ -173,6 +186,7 @@ export async function lockKnowledgeWriteConsumer(
   if (
     principal.kind === "execution" ||
     principal.kind === "librarian_read" ||
+    principal.kind === "scratch_read" ||
     principal.kind === "personal_read"
   )
     throw new MaisterError(
@@ -215,7 +229,35 @@ export async function recordKnowledgeDisclosure(
   consumer: KnowledgeReadConsumer,
   restrictions: readonly KnowledgeAccessRestriction[],
 ): Promise<void> {
-  if (consumer === null) return;
+  if (consumer === null || restrictions.length === 0) return;
+  const [row] = (
+    await tx.execute(
+      consumer.runId === null
+        ? sql`SELECT knowledge_access FROM librarian_turns WHERE id=${consumer.librarianTurnId} FOR NO KEY UPDATE`
+        : sql`SELECT knowledge_access FROM runs WHERE id=${consumer.runId} FOR NO KEY UPDATE`,
+    )
+  ).rows;
+  const current = knowledgeAccessCaptureSchema.safeParse(
+    row?.knowledge_access === null && consumer.runId === null
+      ? consumer.capture
+      : row?.knowledge_access,
+  );
+
+  if (!current.success || current.data.state !== "complete")
+    throw new MaisterError(
+      "PRECONDITION",
+      "Native knowledge source capture changed during disclosure",
+      { details: { reason: "knowledge_capture_profile_required" } },
+    );
+  if (current.data.generation !== consumer.capture.generation)
+    log.debug(
+      {
+        runId: consumer.runId,
+        previousGeneration: consumer.capture.generation,
+        generation: current.data.generation,
+      },
+      "native knowledge disclosure merges the current capture",
+    );
   const installation =
     consumer.runId === null
       ? null
@@ -254,7 +296,7 @@ export async function recordKnowledgeDisclosure(
     await captureInstallationProjects(tx, consumer.runId, projects);
   }
   const combined = canonicalKnowledgeRestrictions([
-    ...consumer.capture.restrictions,
+    ...current.data.restrictions,
     ...restrictions,
   ]);
 
@@ -264,21 +306,21 @@ export async function recordKnowledgeDisclosure(
       "Native knowledge source capture reached its bound; narrow the requested work",
       { details: { reason: "knowledge_capture_limit" } },
     );
-  if (contentDigest(combined) === contentDigest(consumer.capture.restrictions))
+  if (contentDigest(combined) === contentDigest(current.data.restrictions))
     return;
-  if (consumer.capture.generation === 2147483647)
+  if (current.data.generation === 2147483647)
     throw new MaisterError(
       "PRECONDITION",
       "Native knowledge capture generation is exhausted",
     );
   const capture: KnowledgeAccessCapture = {
-    ...consumer.capture,
+    ...current.data,
     schemaVersion: combined.some(
       ({ kind }) => kind === "agent_vault_revision_v1",
     )
       ? 2
-      : consumer.capture.schemaVersion,
-    generation: consumer.capture.generation + 1,
+      : current.data.schemaVersion,
+    generation: current.data.generation + 1,
     restrictions: combined,
   };
 

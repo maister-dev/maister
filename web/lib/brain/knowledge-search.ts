@@ -14,10 +14,13 @@ import type {
   KnowledgeSummaryDto,
 } from "./knowledge-read-types";
 import type { KnowledgeAccessWalk } from "./knowledge-restrictions";
+import type { KnowledgeWorkspaceReadScope } from "./knowledge-query-policy";
 
 import { sql } from "drizzle-orm";
 import pino from "pino";
+import { z } from "zod";
 
+import { retainKnowledgeNavigation } from "./knowledge-navigation-receipts";
 import {
   buildFtsMatchPredicateSql,
   buildFtsRankSql,
@@ -38,6 +41,7 @@ import {
   type RetrievalMode,
 } from "./hybrid-search";
 import { resolveKnowledgePrincipal } from "./knowledge-access";
+import { splitForEmbedding } from "./chunk";
 import {
   decodeKnowledgeCursor,
   decodeRankedKnowledgeCursor,
@@ -53,7 +57,10 @@ import {
   knowledgeSearchSchema,
   knowledgeSummarySchema,
 } from "./knowledge-read-types";
-import { knowledgeReadPolicyCte } from "./knowledge-query-policy";
+import {
+  knowledgeReadPolicyCte,
+  knowledgeWorkspaceOwnerPolicy,
+} from "./knowledge-query-policy";
 import { readKnowledgeRecord } from "./knowledge-records";
 import {
   restrictionsForKnowledgeAccess,
@@ -61,9 +68,10 @@ import {
 } from "./knowledge-restrictions";
 import { getBrainEmbeddingClient } from "./openai-compatible";
 import { getBrainSettings, isEmbeddingConfigured } from "./settings";
-import { toVectorLiteral } from "./codec";
+import { normalizedKnowledgeTagSql, sha256, toVectorLiteral } from "./codec";
 
 import {
+  isSpaceCompanyKnowledgeEnabled,
   lockSpaceKnowledgeRead,
   recordSpaceKnowledgeRead,
 } from "@/lib/spaces/knowledge-disclosure";
@@ -79,12 +87,15 @@ const log = pino({
 
 export type KnowledgeSearchSummaryDto = KnowledgeSummaryDto & {
   snippet?: readonly HighlightSnippetSegment[];
+  matchedBy?: readonly HybridLegName[];
+  semanticPassage?: Readonly<{ ordinal: number; text: string }>;
+  position: number;
 };
 
 export type KnowledgePage = Readonly<{
   items: readonly KnowledgeSearchSummaryDto[];
   nextCursor: string | null;
-  retrievalMode?: RetrievalMode;
+  retrievalMode: RetrievalMode;
 }>;
 
 export type KnowledgeNumberedPage = Readonly<{
@@ -98,25 +109,37 @@ export type KnowledgeNumberedPage = Readonly<{
 
 function searchSelection(
   input: KnowledgeSearch,
-  selected: readonly string[] | null,
+  scope?: KnowledgeWorkspaceReadScope,
 ): SQL {
   const conditions: SQL[] = [
     sql`i.status='active'`,
     sql`(i.expires_at IS NULL OR i.expires_at > now())`,
   ];
 
-  if (selected?.length)
+  if (scope)
     conditions.push(
-      sql`i.project_id IN (${sql.join(
-        selected.map((id) => sql`${id}`),
-        sql`, `,
-      )})`,
+      knowledgeWorkspaceOwnerPolicy(
+        scope,
+        sql`i.project_id`,
+        sql`i.company_id`,
+      ),
     );
 
   if (input.owner?.kind === "company")
     conditions.push(sql`i.company_id=${input.owner.companyId}`);
   if (input.owner?.kind === "project")
     conditions.push(sql`i.project_id=${input.owner.projectId}`);
+  if (input.tags?.length) {
+    conditions.push(sql`
+      NOT EXISTS (
+        SELECT FROM jsonb_array_elements_text(${JSON.stringify(input.tags)}::jsonb) wanted(tag)
+        WHERE NOT EXISTS (
+          SELECT FROM jsonb_array_elements_text(i.tags) stored(tag)
+          WHERE ${normalizedKnowledgeTagSql(sql`stored.tag`)} = wanted.tag
+        )
+      )
+    `);
+  }
   if (input.kind !== undefined) conditions.push(sql`i.kind=${input.kind}`);
   if (input.confirmation !== undefined)
     conditions.push(
@@ -174,6 +197,7 @@ export function rankedKnowledgeCte(
   selection: SQL,
   input: KnowledgeSearch,
   embedResult: EmbedQueryFallbackResult,
+  workspaceScope?: Parameters<typeof knowledgeReadPolicyCte>[2],
 ): { cte: SQL; activeLegs: HybridLegName[] } {
   const normalized = normalizeSearchQuery(input.q);
   const tsQuery = buildMultilingualTsQuerySql(normalized);
@@ -200,6 +224,7 @@ export function rankedKnowledgeCte(
     const probePolicy = knowledgeReadPolicyCte(
       identity,
       sql`i.id IN (SELECT id FROM probed_records)`,
+      workspaceScope,
     );
 
     vectorMatches = sql`
@@ -254,6 +279,7 @@ export function rankedKnowledgeCte(
   const policy = knowledgeReadPolicyCte(
     identity,
     sql`i.id IN (SELECT id FROM matched_ids)`,
+    workspaceScope,
   );
   const rank = (matches: SQL): SQL => sql`
     SELECT m.id, dense_rank() OVER (ORDER BY m.score DESC) AS rnk
@@ -270,11 +296,11 @@ export function rankedKnowledgeCte(
         SELECT id FROM vector_matches WHERE NOT authorized UNION SELECT id FROM fts_matches UNION SELECT id FROM trigram_matches
       ),
       eligible AS MATERIALIZED (
-        ${policy} SELECT i.id, i.created_at,
+        ${policy} SELECT i.id, i.created_at, i.current_revision, i.content_hash,
           to_char(i.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS at
         FROM knowledge_readable_records i
         UNION
-        SELECT i.id, i.created_at,
+        SELECT i.id, i.created_at, i.current_revision, i.content_hash,
           to_char(i.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS at
         FROM vector_matches v JOIN brain_items i USING(id) WHERE v.authorized
       ),
@@ -282,7 +308,11 @@ export function rankedKnowledgeCte(
       fts_leg AS (${rank(sql`fts_matches`)}),
       trgm_leg AS (${rank(sql`trigram_matches`)}),
       scored AS (
-        SELECT i.id, i.created_at, i.at, round((
+        SELECT i.id, i.created_at, i.at, i.current_revision, i.content_hash,
+          array_remove(ARRAY[CASE WHEN v.id IS NOT NULL THEN 'vector' END,
+            CASE WHEN f.id IS NOT NULL THEN 'fts' END,
+            CASE WHEN t.id IS NOT NULL THEN 'trigram' END]::text[],NULL) AS matched_by,
+          round((
           COALESCE(${RRF_WEIGHTS.vector}::numeric / (${RRF_K} + v.rnk), 0)
           + COALESCE(${RRF_WEIGHTS.fts}::numeric / (${RRF_K} + f.rnk), 0)
           + COALESCE(${RRF_WEIGHTS.trigram}::numeric / (${RRF_K} + t.rnk), 0)
@@ -293,9 +323,69 @@ export function rankedKnowledgeCte(
   };
 }
 
+/** Select the exact best segment for each visible vector hit in the ranking statement. */
+function vectorPassageJoin(embedding: EmbedQueryFallbackResult | null): SQL {
+  if (embedding?.mode !== "hybrid") {
+    return sql`LEFT JOIN (SELECT NULL::integer AS ordinal, NULL::text AS hash WHERE false) passage ON true`;
+  }
+
+  const dimensions = sql.raw(String(embedding.dimensions));
+  const queryVector = sql`${toVectorLiteral(embedding.vector)}::vector(${dimensions})`;
+
+  return sql`LEFT JOIN LATERAL (
+    WITH current_segments AS MATERIALIZED (
+      SELECT e.split_ordinal, e.source_hash, e.vector
+      FROM brain_embeddings e
+      WHERE page_hit.matched_by @> ARRAY['vector']::text[]
+        AND e.item_id=page_hit.id AND e.content_hash=page_hit.content_hash
+        AND e.embedding_model=${embedding.model}
+        AND e.embedding_dimensions=${embedding.dimensions}
+    )
+    SELECT split_ordinal AS ordinal, source_hash AS hash
+    FROM current_segments
+    ORDER BY (vector::vector(${dimensions})) <=> ${queryVector}, split_ordinal
+    LIMIT 1
+  ) passage ON true`;
+}
+
+const vectorPassageWitness = z.object({
+  passage_ordinal: z.number().int().nonnegative(),
+  passage_hash: z.string().regex(/^[0-9a-f]{64}$/),
+});
+
+function readSemanticPassage(
+  record: KnowledgeRecordDto,
+  row: Record<string, unknown>,
+): KnowledgeSearchSummaryDto["semanticPassage"] {
+  const witness = vectorPassageWitness.safeParse(row);
+  const ordinal = witness.success ? witness.data.passage_ordinal : undefined;
+  const text =
+    ordinal === undefined || record.assertionTruncated
+      ? undefined
+      : splitForEmbedding(record.assertion)[ordinal];
+
+  if (
+    witness.success &&
+    text &&
+    Buffer.from(text, "utf8").toString("utf8") === text &&
+    sha256(text) === witness.data.passage_hash
+  ) {
+    return { ordinal: witness.data.passage_ordinal, text };
+  }
+
+  log.debug(
+    { recordId: record.id, revision: record.revision, ordinal },
+    "[FIX:KW-09] embedding passage could not be verified against the authorized revision",
+  );
+
+  return undefined;
+}
+
 function summarizeKnowledge(
   record: KnowledgeRecordDto,
   query: string,
+  position: number,
+  row: Record<string, unknown>,
 ): KnowledgeSearchSummaryDto {
   const assertionPreview = truncateUtf16(record.assertion, 1000);
   const baseSummary = knowledgeSummarySchema.parse({
@@ -303,6 +393,7 @@ function summarizeKnowledge(
     owner: record.owner,
     revision: record.revision,
     title: record.title,
+    path: record.path,
     assertionPreview,
     assertionTruncated:
       record.assertionTruncated ||
@@ -316,15 +407,83 @@ function summarizeKnowledge(
     conflict: record.conflict,
     updatedAt: record.updatedAt,
   });
+  const matchedBy =
+    row.matched_by == null ? undefined : searchLegs.parse(row.matched_by);
+  const semanticPassage = matchedBy?.includes("vector")
+    ? readSemanticPassage(record, row)
+    : undefined;
   const snippet =
-    query.trim().length > 0
+    query.trim().length > 0 && (!semanticPassage || matchedBy?.length !== 1)
       ? buildSafeHighlightSnippet(record.assertion, query, 240)
       : [];
 
   return {
     ...baseSummary,
+    position,
+    ...(matchedBy && { matchedBy }),
+    ...(semanticPassage && { semanticPassage }),
     ...(snippet.length > 0 ? { snippet } : {}),
   };
+}
+
+const searchLegs = z.array(z.enum(["vector", "fts", "trigram"]));
+const rankedHead = z.object({
+  id: z.string(),
+  current_revision: z.number().int().positive(),
+  content_hash: z.string(),
+});
+const movedHead = new MaisterError(
+  "CONFLICT",
+  "Knowledge changed during search. Retry to see the current revisions.",
+  {
+    details: { reason: "search_head_changed" },
+  },
+);
+
+async function lockRankedHeads(
+  tx: KnowledgeTransaction,
+  rows: readonly Record<string, unknown>[],
+): Promise<void> {
+  const heads = rows.map((row) => rankedHead.parse(row));
+
+  if (heads.length === 0) return;
+  const ids = sql.join(
+    heads.map(({ id }) => sql`${id}`),
+    sql`,`,
+  );
+  const current = z.array(rankedHead).parse(
+    (
+      await tx.execute(sql`
+    SELECT id,current_revision,content_hash FROM brain_items WHERE id IN (${ids}) ORDER BY id FOR SHARE
+  `)
+    ).rows,
+  );
+  const byId = new Map(current.map((row) => [row.id, row]));
+
+  if (
+    heads.some((head) => {
+      const locked = byId.get(head.id);
+
+      return (
+        locked?.current_revision !== head.current_revision ||
+        locked.content_hash !== head.content_hash
+      );
+    })
+  )
+    throw movedHead;
+}
+
+async function stableHeadTransaction<T>(
+  db: KnowledgeDatabase,
+  read: (tx: KnowledgeTransaction) => Promise<T>,
+): Promise<T> {
+  try {
+    return await db.transaction(read);
+  } catch (error) {
+    if (error !== movedHead) throw error;
+
+    return db.transaction(read);
+  }
 }
 
 /** SQL filters source closure before LIMIT; only disclosed rows become signed page anchors. */
@@ -394,7 +553,7 @@ async function readKnowledgeSearchPage(
     : await embedKnowledgeQuery(db, filters.q);
 
   try {
-    return await db.transaction(async (tx) => {
+    return await stableHeadTransaction(db, async (tx) => {
       await tx.execute(
         sql`SELECT set_config('statement_timeout', ${String(options?.statementTimeoutMs ?? 10000)}, true)`,
       );
@@ -402,20 +561,24 @@ async function readKnowledgeSearchPage(
       const selected = spaceRead
         ? await lockSpaceKnowledgeRead(tx, spaceRead)
         : null;
+      const allowCompany = spaceRead
+        ? await isSpaceCompanyKnowledgeEnabled(tx, spaceRead.turnId)
+        : false;
 
       const retrievalMode = await resolveRetrievalMode(tx, embedResult);
 
       if (selected) {
         if (
           filters.owner &&
-          (filters.owner.kind !== "project" ||
-            !selected.includes(filters.owner.projectId))
+          (filters.owner.kind === "project"
+            ? !selected.includes(filters.owner.projectId)
+            : !allowCompany)
         )
           throw unavailableKnowledgeReference();
 
-        if (selected.length === 0) {
+        if (selected.length === 0 && !allowCompany) {
           return {
-            page: { items: [], nextCursor: null },
+            page: { items: [], nextCursor: null, retrievalMode },
             scoresById: new Map<string, number>(),
             restrictionsById: new Map(),
           };
@@ -443,8 +606,17 @@ async function readKnowledgeSearchPage(
         retrievalScope,
       );
       const scope = spaceRead
-        ? contentDigest({ nativeScope, turnId: spaceRead.turnId, selected })
+        ? contentDigest({
+            nativeScope,
+            turnId: spaceRead.turnId,
+            selected,
+            allowCompany,
+          })
         : nativeScope;
+
+      const workspaceScope = selected
+        ? { projects: selected, company: allowCompany }
+        : undefined;
 
       let rows: Array<Record<string, unknown>>;
       let upper: string;
@@ -467,7 +639,8 @@ async function readKnowledgeSearchPage(
           );
         const policy = knowledgeReadPolicyCte(
           identity,
-          searchSelection(parsed.data, selected),
+          searchSelection(parsed.data, workspaceScope),
+          workspaceScope,
         );
         const after =
           cursor === null
@@ -476,7 +649,7 @@ async function readKnowledgeSearchPage(
 
         rows = (
           await tx.execute(
-            sql`${policy} SELECT i.id,to_char(i.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS at FROM knowledge_readable_records i WHERE i.created_at<=${upper}::timestamptz AND ${after} ORDER BY i.created_at DESC,i.id DESC LIMIT ${filters.limit + 1}`,
+            sql`${policy} SELECT i.id,i.current_revision,i.content_hash,to_char(i.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS at FROM knowledge_readable_records i WHERE i.created_at<=${upper}::timestamptz AND ${after} ORDER BY i.created_at DESC,i.id DESC LIMIT ${filters.limit + 1}`,
           )
         ).rows;
       } else {
@@ -497,9 +670,10 @@ async function readKnowledgeSearchPage(
 
         const ranking = rankedKnowledgeCte(
           identity,
-          sql`${searchSelection(parsed.data, selected)} AND i.created_at<=${upper}::timestamptz`,
+          sql`${searchSelection(parsed.data, workspaceScope)} AND i.created_at<=${upper}::timestamptz`,
           parsed.data,
           embedResult,
+          workspaceScope,
         );
 
         activeLegs = ranking.activeLegs;
@@ -510,15 +684,22 @@ async function readKnowledgeSearchPage(
 
         rows = (
           await tx.execute(sql`
-          ${ranking.cte}
-          SELECT s.id, s.at, s.score_scaled::text AS score_scaled FROM scored s
-          WHERE ${after}
-          ORDER BY s.score_scaled DESC, s.created_at DESC, s.id DESC
-          LIMIT ${filters.limit + 1}
+          ${ranking.cte}, page_items AS (
+            SELECT s.id,s.current_revision,s.content_hash,s.matched_by,s.at,s.score_scaled,s.created_at
+            FROM scored s WHERE ${after}
+            ORDER BY s.score_scaled DESC, s.created_at DESC, s.id DESC
+            LIMIT ${filters.limit + 1}
+          )
+          SELECT page_hit.id,page_hit.current_revision,page_hit.content_hash,page_hit.matched_by,page_hit.at,
+            page_hit.score_scaled::text AS score_scaled,passage.ordinal AS passage_ordinal,passage.hash AS passage_hash
+          FROM page_items page_hit
+          ${vectorPassageJoin(embedResult)}
+          ORDER BY page_hit.score_scaled DESC,page_hit.created_at DESC,page_hit.id DESC
         `)
         ).rows;
       }
 
+      await lockRankedHeads(tx, rows.slice(0, filters.limit));
       const items: KnowledgeSearchSummaryDto[] = [];
       const scoresById = new Map<string, number>();
       const restrictionsById = new Map<
@@ -540,9 +721,10 @@ async function readKnowledgeSearchPage(
         const row = rows[index]!;
         const result = await readKnowledgeRecord(tx, principal, {
           recordId: String(row.id),
+          revision: Number(row.current_revision),
         });
         const { record } = result;
-        const summary = summarizeKnowledge(record, filters.q);
+        const summary = summarizeKnowledge(record, filters.q, index + 1, row);
         const visited = [
           ...new Set([...access.visited, ...result.access.visited]),
         ];
@@ -574,6 +756,7 @@ async function readKnowledgeSearchPage(
           );
         }
         const restrictions = restrictionsForKnowledgeAccess(result.access);
+
         restrictionsById.set(summary.id, restrictions);
         if (spaceRead) disclosed.push({ ...summary, restrictions });
         access = { visited, remaining: 256 - visited.length };
@@ -607,9 +790,25 @@ async function readKnowledgeSearchPage(
           consumer,
           restrictionsForKnowledgeAccess(access),
         );
+        await retainKnowledgeNavigation(
+          tx,
+          consumer,
+          "search",
+          { query: filters.q, tags: filters.tags, retrievalMode },
+          items.map(({ id, revision, position, matchedBy, title }) => ({
+            kind: "knowledge",
+            id,
+            revision,
+            position,
+            matchedBy,
+            label: title,
+          })),
+        );
       }
       if (spaceRead && selected)
-        await recordSpaceKnowledgeRead(tx, spaceRead, selected, disclosed);
+        await recordSpaceKnowledgeRead(tx, spaceRead, selected, disclosed, {
+          allowCompanyKnowledge: allowCompany,
+        });
       log.debug(
         {
           ownerKind: filters.owner?.kind ?? "all",
@@ -618,6 +817,8 @@ async function readKnowledgeSearchPage(
           limit: filters.limit,
           retrievalMode,
           count: items.length,
+          semanticPassageCount: items.filter((item) => item.semanticPassage)
+            .length,
           hasContinuation: nextCursor !== null,
           durationMs: Date.now() - startedAt,
         },
@@ -628,7 +829,7 @@ async function readKnowledgeSearchPage(
         page: {
           items,
           nextCursor,
-          ...(items.length > 0 ? { retrievalMode } : {}),
+          retrievalMode,
         },
         scoresById,
         restrictionsById,
@@ -659,7 +860,7 @@ export async function searchKnowledgeNumberedPage(
   const embedResult = await embedKnowledgeQuery(db, filters.q);
 
   try {
-    return await db.transaction(async (tx) => {
+    return await stableHeadTransaction(db, async (tx) => {
       await tx.execute(sql`SET LOCAL statement_timeout='10s'`);
       await tx.execute(sql`SET LOCAL lock_timeout='5s'`);
       const consumer = await lockKnowledgeReadConsumer(tx, principal);
@@ -669,11 +870,11 @@ export async function searchKnowledgeNumberedPage(
         "knowledge:read",
       );
       const retrievalMode = await resolveRetrievalMode(tx, embedResult);
-      const selection = sql`${searchSelection(parsed.data, null)} AND i.created_at <= transaction_timestamp()`;
+      const selection = sql`${searchSelection(parsed.data)} AND i.created_at <= transaction_timestamp()`;
       const cte = embedResult
         ? rankedKnowledgeCte(identity, selection, parsed.data, embedResult).cte
         : sql`${knowledgeReadPolicyCte(identity, selection)}, scored AS (
-            SELECT id, created_at, 0::bigint AS score_scaled FROM knowledge_readable_records
+            SELECT id,created_at,current_revision,content_hash,NULL::text[] AS matched_by,0::bigint AS score_scaled FROM knowledge_readable_records
           )`;
       const rows = (
         await tx.execute(sql`
@@ -683,28 +884,42 @@ export async function searchKnowledgeNumberedPage(
                  greatest(1, ceil(count(*)::numeric / ${filters.limit})::int) AS pages
           FROM scored
         )
-        SELECT p.total, p.pages, least(p.pages, ${safeRequestedPage}::numeric) AS page, r.id
+        SELECT p.total,p.pages,least(p.pages, ${safeRequestedPage}::numeric) AS page,
+          page_hit.id,page_hit.current_revision,page_hit.content_hash,page_hit.matched_by,
+          passage.ordinal AS passage_ordinal,passage.hash AS passage_hash
         FROM page_count p
         LEFT JOIN LATERAL (
-          SELECT s.id,s.created_at,s.score_scaled FROM scored s
+          SELECT s.id,s.created_at,s.current_revision,s.content_hash,s.matched_by,s.score_scaled FROM scored s
           ORDER BY s.score_scaled DESC,s.created_at DESC,s.id DESC
           LIMIT ${filters.limit} OFFSET ((least(p.pages, ${safeRequestedPage}::numeric) - 1) * ${filters.limit})
-        ) r ON true
-        ORDER BY r.score_scaled DESC,r.created_at DESC,r.id DESC
+        ) page_hit ON true
+        ${vectorPassageJoin(embedResult)}
+        ORDER BY page_hit.score_scaled DESC,page_hit.created_at DESC,page_hit.id DESC
       `)
       ).rows;
       const total = Number(rows[0]!.total);
       const pageCount = Number(rows[0]!.pages);
       const page = Number(rows[0]!.page);
       const items: KnowledgeSearchSummaryDto[] = [];
+
+      await lockRankedHeads(
+        tx,
+        rows.filter((row) => row.id !== null),
+      );
       let access: KnowledgeAccessWalk = { visited: [], remaining: 256 };
 
       for (const row of rows) {
         if (row.id === null) continue;
         const result = await readKnowledgeRecord(tx, principal, {
           recordId: String(row.id),
+          revision: Number(row.current_revision),
         });
-        const summary = summarizeKnowledge(result.record, filters.q);
+        const summary = summarizeKnowledge(
+          result.record,
+          filters.q,
+          (page - 1) * filters.limit + items.length + 1,
+          row,
+        );
         const visited = [
           ...new Set([...access.visited, ...result.access.visited]),
         ];
@@ -726,6 +941,8 @@ export async function searchKnowledgeNumberedPage(
           pageCount,
           total,
           count: items.length,
+          semanticPassageCount: items.filter((item) => item.semanticPassage)
+            .length,
         },
         "structured knowledge numbered page searched",
       );

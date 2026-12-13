@@ -159,8 +159,10 @@ export function decideSessionMode(input: {
   conversationEpoch: number;
   runnerId: string;
   runnerSnapshot: RunnerSnapshot;
+  authoringCompatible?: boolean;
 }): "resume" | "new" {
   if (!input.acpSessionId || input.sessionEpoch === null) return "new";
+  if (input.authoringCompatible === false) return "new";
   if (input.sessionEpoch !== input.conversationEpoch) return "new";
   if (input.sessionRunnerId !== input.runnerId) return "new";
   if (!isDeepStrictEqual(input.sessionRunnerSnapshot, input.runnerSnapshot))

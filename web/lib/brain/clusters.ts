@@ -6,6 +6,7 @@ import type { OpenAiCompatibleClient } from "./openai-compatible";
 import { sql, type SQL } from "drizzle-orm";
 import pino from "pino";
 
+import { projectOnlyBrainItemPolicy } from "./lesson-source-authority";
 import { sha256 } from "./codec";
 import { BRAIN_POLICY } from "./policy";
 
@@ -91,7 +92,7 @@ export async function listMemoryClusters(
       FROM brain_items i
       JOIN brain_embeddings e ON e.item_id = i.id
       WHERE i.project_id = ${args.projectId}
-        AND i.status = 'active' AND i.visibility = 'owner_grants' AND (i.source_restrictions IS NULL OR i.source_restrictions='[]'::jsonb)
+        AND i.status = 'active' AND ${projectOnlyBrainItemPolicy("i")}
         AND i.kind IN (${sql.join(
           kinds.map((kind) => sql`${kind}`),
           sql`, `,

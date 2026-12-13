@@ -221,10 +221,13 @@ async function launch(mcpIds: string[]): Promise<string> {
   return step.value.runId;
 }
 
-function mcpServersOfLastCreate(): Array<{ name: string }> {
+function mcpServersOfLastCreate(): Array<{
+  name: string;
+  env?: Record<string, string>;
+}> {
   const creates = fake.callsOf("createSession");
   const payload = creates.at(-1)?.envelope?.payload as {
-    mcpServers?: Array<{ name: string }>;
+    mcpServers?: Array<{ name: string; env?: Record<string, string> }>;
   };
 
   return payload?.mcpServers ?? [];
@@ -246,6 +249,40 @@ describe("scratch launch takes the shared MCP gate (ADR-179 D17)", () => {
     expect(mcpServersOfLastCreate().map((s) => s.name)).toContain(
       "trusted-stdio",
     );
+    expect(
+      mcpServersOfLastCreate().find(({ name }) => name === "maister-knowledge")
+        ?.env,
+    ).toMatchObject({ MAISTER_MCP_TOOLSET: "scratch-private-knowledge" });
+    const grants = await db
+      .select({
+        origin: schema.projectTokens.origin_kind,
+        scopes: schema.projectTokens.scopes,
+        userId: schema.projectTokens.owner_user_id,
+      })
+      .from(schema.projectTokens)
+      .where(eq(schema.projectTokens.bound_run_id, runId));
+
+    expect(grants).toContainEqual({
+      origin: "scratch_knowledge",
+      scopes: ["scratch:knowledge:read"],
+      userId: USER_ID,
+    });
+    const [run] = await db
+      .select({
+        guide: schema.runs.memoryAuthoringRevisionId,
+        delivery: schema.runs.memoryAuthoringCommandId,
+      })
+      .from(schema.runs)
+      .where(eq(schema.runs.id, runId));
+    const prompt = fake.callsOf("sendPrompt").at(-1)?.envelope;
+
+    expect(run?.guide).toMatch(/^builtin:/);
+    expect(run?.delivery).toBe(prompt?.command.id);
+    expect(prompt?.payload).toMatchObject({
+      prompt: expect.stringContaining(
+        `## MAIster memory-authoring (${run?.guide})`,
+      ),
+    });
     expect(await withheldOf(runId)).toEqual([]);
   });
 

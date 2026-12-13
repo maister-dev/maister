@@ -29,7 +29,7 @@ import {
 } from "./prompt-owner";
 import { admitFrozenScratchPrompt } from "./prompt-intent";
 import { lockScratchRunRows } from "./turn-completion";
-
+import { recordRunMemoryAuthoringDelivery } from "@/lib/memory-authoring/run-context";
 import { currentBudgetTermination } from "@/lib/runs/budget-termination";
 import { createHitlRequest } from "@/lib/runs/hitl-create";
 import { getDb } from "@/lib/db/client";
@@ -1259,6 +1259,13 @@ async function sendAndProjectScratchPrompt(
       },
     );
 
+    if (args.prompt.includes("## MAIster memory-authoring ("))
+      await recordRunMemoryAuthoringDelivery(
+        db,
+        args.runId,
+        handle.commandId,
+        args.prompt,
+      );
     promptResult = (await waitForScratchPrompt(
       db,
       execution.client,

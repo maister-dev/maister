@@ -5,6 +5,7 @@ import type { BoundClient } from "@/lib/execution-host/client";
 import type { PromptOwnerAdmission } from "@/lib/execution-host/ledger";
 import type { SendPromptInput } from "@/lib/execution-host";
 import type { ScratchPromptOwner } from "./prompt-owner";
+import type { SQL } from "drizzle-orm";
 
 import { and, eq, ne, notInArray, or, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
@@ -16,8 +17,12 @@ import { readScratchQuestionMediaForPrompt } from "./question-media-delivery";
 import { recordScratchTurnCheckpoint } from "./turn-checkpoint";
 import { lockScratchRunRows } from "./turn-completion";
 
-import { authorizeRunsKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosure";
-import { authorizeScratchAmbientSources } from "@/lib/brain/scratch-ambient-sources";
+import {
+  formatMemoryAuthoringContext,
+  readMemoryAuthoringSettings,
+} from "@/lib/memory-authoring/settings";
+import { retainRunMemoryAuthoringInTransaction } from "@/lib/memory-authoring/run-context";
+import { authorizeRunKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosure";
 import { unavailableKnowledgeReference } from "@/lib/brain/knowledge-restrictions";
 import { executionCommands, runMessages, scratchRuns } from "@/lib/db/schema";
 import { PromptPayloadSchema } from "@/lib/execution-host/command-request";
@@ -99,6 +104,25 @@ export function scratchOwnerFromIntent(
   }
 }
 
+function activeScratchKnowledgeCredential(runId: string): SQL {
+  return sql`SELECT 1 FROM project_tokens t
+    WHERE t.bound_run_id=${runId} AND t.origin_kind IN ('scratch_knowledge','scratch_personal_memory')
+      AND t.revoked_at IS NULL AND t.expires_at>clock_timestamp()`;
+}
+
+/** Register the bundle for credentials issued before this control-plane process started. */
+export async function prepareScratchPromptAuthoring(
+  db: Db,
+  runId: string,
+): Promise<void> {
+  const { rows } = await db.execute(sql`
+    SELECT 1 FROM runs WHERE id=${runId} AND memory_authoring_revision_id IS NULL
+      AND EXISTS(${activeScratchKnowledgeCredential(runId)})
+  `);
+
+  if (rows.length) await readMemoryAuthoringSettings(db);
+}
+
 /** Caller has written the winning Running state in this same transaction. */
 export async function freezeScratchPromptIntent(
   tx: Db,
@@ -116,13 +140,42 @@ export async function freezeScratchPromptIntent(
     input.hostSessionId,
     input.owner,
   );
+  const runId = input.client.assignment.runId;
+  const { rows } = await tx.execute(
+    sql`${activeScratchKnowledgeCredential(runId)} LIMIT 1`,
+  );
+  const guide = rows.length
+    ? formatMemoryAuthoringContext(
+        await retainRunMemoryAuthoringInTransaction(tx, runId),
+      )
+    : null;
+  const prompt = guide
+    ? `${guide}\n\n${input.payload.prompt}`
+    : input.payload.prompt;
+  const blocks = input.payload.contentBlocks;
+  const first = blocks?.[0];
+  const payload = guide
+    ? {
+        ...input.payload,
+        prompt,
+        ...(blocks && {
+          contentBlocks:
+            first?.type === "text"
+              ? [
+                  { ...first, text: `${guide}\n\n${first.text}` },
+                  ...blocks.slice(1),
+                ]
+              : [{ type: "text" as const, text: prompt }, ...blocks],
+        }),
+      }
+    : input.payload;
   const intent = readScratchPromptIntent({
     version: 1,
     owner: admission.owner,
     logicalOperationKey: admission.logicalOperationKey,
     hostSessionId: input.hostSessionId,
     sourceMessageId: input.sourceMessageId,
-    payload: input.payload,
+    payload,
   });
 
   await scratchIntentSender(tx, intent);
@@ -162,6 +215,7 @@ export async function admitFrozenScratchPrompt(
     .select({
       intent: scratchRuns.activePromptIntent,
       ambientSources: scratchRuns.ambientSources,
+      personalMemoryProtectedAt: scratchRuns.personalMemoryProtectedAt,
       branchSourceRunId: scratchRuns.branchSourceRunId,
       launcherId: scratchRuns.createdByUserId,
     })
@@ -200,23 +254,27 @@ export async function admitFrozenScratchPrompt(
       },
     );
   const senderUserId = await scratchIntentSender(tx, intent);
-  if (scratch?.branchSourceRunId) {
-    const actor = senderUserId ?? scratch.launcherId;
-    if (!actor) throw unavailableKnowledgeReference();
-    await authorizeRunsKnowledgeDisclosure(
-      tx, { kind: "user", userId: actor }, [client.assignment.runId],
-    );
-  }
-  if (scratch?.ambientSources != null) {
+
+  if (
+    scratch &&
+    (scratch.branchSourceRunId != null || scratch.ambientSources != null ||
+      scratch.personalMemoryProtectedAt != null)
+  ) {
     const initial =
       intent.owner.ref.variant === "initial" ||
       intent.owner.ref.variant === "package_initial";
-    const actor = senderUserId ?? (initial ? scratch.launcherId : null);
+    const actor =
+      senderUserId ??
+      (initial ||
+      ((scratch.personalMemoryProtectedAt || scratch.branchSourceRunId) && scratch.ambientSources == null)
+        ? scratch.launcherId
+        : null);
+
     if (!actor) throw unavailableKnowledgeReference();
-    await authorizeScratchAmbientSources(
+    await authorizeRunKnowledgeDisclosure(
       tx,
       { kind: "user", userId: actor },
-      scratch.ambientSources,
+      client.assignment.runId,
     );
   }
 
@@ -290,7 +348,10 @@ async function scratchIntentSender(
 ): Promise<string | null> {
   if (!intent.sourceMessageId) return null;
   const [source] = await tx
-    .select({ senderUserId: runMessages.senderUserId, operationId: runMessages.viaOperationId })
+    .select({
+      senderUserId: runMessages.senderUserId,
+      operationId: runMessages.viaOperationId,
+    })
     .from(runMessages)
     .where(
       and(
@@ -305,10 +366,23 @@ async function scratchIntentSender(
 
   if (!source) throw new PromptOwnerInvariantError("scratch_intent_source");
   const { runId, assignmentId, assignmentEpoch } = intent.owner.ref;
-  const attachments = await readScratchQuestionMediaForPrompt(tx, { runId, assignmentId, assignmentEpoch, operationId: source.operationId });
+  const attachments = await readScratchQuestionMediaForPrompt(tx, {
+    runId,
+    assignmentId,
+    assignmentEpoch,
+    operationId: source.operationId,
+  });
+
   for (const attachment of attachments) {
-    if (!intent.payload.contentBlocks?.some((block) => block.type === "runtime_object" && block.objectId === attachment.value))
+    if (
+      !intent.payload.contentBlocks?.some(
+        (block) =>
+          block.type === "runtime_object" &&
+          block.objectId === attachment.value,
+      )
+    )
       throw new PromptOwnerInvariantError("scratch_intent_source");
   }
+
   return source.senderUserId;
 }

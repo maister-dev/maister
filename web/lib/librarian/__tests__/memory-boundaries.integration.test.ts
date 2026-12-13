@@ -22,7 +22,10 @@ import {
   appendConversationMessage,
   lockOwnerConversation,
 } from "@/lib/librarian/conversation";
-import { rememberFromLibrarianTurn } from "@/lib/librarian/memory";
+import {
+  rememberFromLibrarianTurn,
+  rememberPersonalMemory,
+} from "@/lib/librarian/memory";
 import { retrieveLibrarianContext } from "@/lib/librarian/retrieval";
 import {
   acknowledgeLibrarianReset,
@@ -64,7 +67,7 @@ afterAll(async () => {
 });
 
 describe("IT-LMM-04 IT-LMM-05 IT-LMM-07 IT-LMM-08: personal history boundaries", () => {
-  it("IT-EDGE-LMM-01: a summary writer is fenced after reset acknowledgement", async () => {
+  it("IT-EDGE-LMM-01: fences a summary writer after reset and withholds its summary after loss of a private source", async () => {
     const db = database.db;
     const ownerId = await seedActiveUser(db);
     const turnId = await seedLibrarianTurn(db, ownerId);
@@ -72,6 +75,20 @@ describe("IT-LMM-04 IT-LMM-05 IT-LMM-07 IT-LMM-08: personal history boundaries",
       lockOwnerConversation(tx as never, ownerId),
     );
     const messageId = randomUUID();
+    const privateItem = await rememberPersonalMemory(
+      ownerId,
+      {
+        kind: "preference",
+        scope: "general",
+        content: "Keep X",
+      },
+      db,
+    );
+
+    await db.execute(sql`
+      INSERT INTO librarian_memory_read_receipts(user_id,consumer_kind,consumer_id,turn_id,item_id,revision,forget_generation)
+      VALUES(${ownerId},'librarian',${turnId},${turnId},${privateItem},1,0)
+    `);
 
     await db.insert(librarianMessages).values({
       id: messageId,
@@ -129,16 +146,21 @@ describe("IT-LMM-04 IT-LMM-05 IT-LMM-07 IT-LMM-08: personal history boundaries",
     );
 
     expect(summaries.rows).toHaveLength(1);
-    const retrieved = await retrieveLibrarianContext(db as never, {
-      ownerId,
-      segmentId: segment.id,
-      beforeSeq: 2n,
-      forgetGeneration: 0,
-      historyGeneration: 0,
-      useMemory: false,
-    });
+    const retrieve = () =>
+      retrieveLibrarianContext(db as never, {
+        ownerId,
+        segmentId: segment.id,
+        beforeSeq: 2n,
+        forgetGeneration: 0,
+        historyGeneration: 0,
+        useMemory: false,
+      });
 
-    expect(retrieved.summaries).toHaveLength(1);
+    expect((await retrieve()).summaries).toHaveLength(1);
+    await db.execute(
+      sql`DELETE FROM librarian_memory_items WHERE id=${privateItem}`,
+    );
+    expect((await retrieve()).summaries).toHaveLength(0);
   });
 
   it("reset waits for an admitted old-segment operation and withdraws queued work", async () => {

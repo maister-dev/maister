@@ -1,8 +1,10 @@
 # Fix Plan: Stage D review remediation
 
+The local remediation checklist is complete. The Stage D implementation plan tracks the remaining hosted and physical qualification.
+
 **Created** 2026-12-04 14:01 MSK
 **Problem** Local Stage D qualification passed on the reviewed branch, but the branch review exposed compatibility, recovery, placement, operator UX, and qualification failures outside those fixtures.
-**Scope** All 29 findings from the review of `073159c05`, checked against the rebased branch at `9dad4e7cb`. The initial integration target was master `9debf605a`. The final candidate incorporates master `644f6853d`. Product requirements and external gates are in the [Stage D plan](plans/feature-stage-d-supervisor-enrollment-placement.md) and the [Stage D traceability matrix](../docs/system-analytics/execution-host-stage-d-traceability.md).
+**Scope** All 29 findings from the review of `073159c05`, checked against the rebased branch at `9dad4e7cb`. The initial integration target was master `9debf605a`. The final candidate incorporates master `644f6853d`. Product requirements and external gates are in the [Stage D plan](../plans/feature-stage-d-supervisor-enrollment-placement.md) and the [Stage D traceability matrix](../../docs/system-analytics/execution-host-stage-d-traceability.md).
 
 ## Analysis
 
@@ -199,4 +201,4 @@ pnpm validate:docs:all
 pnpm --filter maister-web db:erd --check
 ```
 
-Run the installed Linux/OCI artifact, production TLS/Chromium and compatibility commands from the [Stage D verification section](plans/feature-stage-d-supervisor-enrollment-placement.md#verification-commands). Record a fresh final candidate manifest, Build ID, checkout SHA, proxy topology and checksummed transcript. Execute hosted workflows and physical network acceptance when those environments are available and authorized. Retain one receipt per scenario with the evidence required by F13.
+Run the installed Linux/OCI artifact, production TLS/Chromium and compatibility commands from the [Stage D verification section](../plans/feature-stage-d-supervisor-enrollment-placement.md#verification-commands). Record a fresh final candidate manifest, Build ID, checkout SHA, proxy topology and checksummed transcript. Execute hosted workflows and physical network acceptance when those environments are available and authorized. Retain one receipt per scenario with the evidence required by F13.

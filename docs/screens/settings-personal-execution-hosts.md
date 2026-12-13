@@ -1,6 +1,6 @@
 # Settings → Personal execution hosts
 
-**Status:** Designed in [ADR-242](../decisions/adr-242.md) for onboarding status.
+**Status:** Designed in [ADR-243](../decisions/adr-243.md) for onboarding status.
 
 The signed-in host owner sees their personal hosts and offers to current project memberships. The row shows the authenticated connection state and each offer's approval and application state. The owner can offer or withdraw access. Direct the owner to the project administrator for approval of the current repository revision and to the workload operator for Git and provider setup.
 
