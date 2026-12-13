@@ -8,6 +8,7 @@ export const operatorCommands = Object.freeze(["pause", "resume", "rotate", "unp
 const maxInvitationBytes = 514;
 
 function invitationText(data) {
+  // TextDecoder consumes a leading UTF-8 BOM from Windows PowerShell.
   const result = new TextDecoder("utf-8", { fatal: true }).decode(data).replace(/\r?\n$/u, "");
   if (!invitationIds(result))
     throw new Error("Expected a versioned MAIster invitation");
@@ -16,16 +17,21 @@ function invitationText(data) {
 
 export async function readInvitationStdin(input = stdin, signal) {
   if (input.isTTY) throw new Error("Supply --invitation-stdin from a pipe or file");
-  const chunks = [];
+  const data = Buffer.alloc(maxInvitationBytes);
   let bytes = 0;
   signal?.throwIfAborted();
-  for await (const chunk of signal ? addAbortSignal(signal, input) : input) {
-    const data = Buffer.from(chunk);
-    bytes += data.length;
-    if (bytes > maxInvitationBytes) throw new Error("Enrollment invitation exceeds the stdin limit");
-    chunks.push(data);
+  try {
+    for await (const chunk of signal ? addAbortSignal(signal, input) : input) {
+      const length = Buffer.byteLength(chunk);
+      if (bytes + length > maxInvitationBytes) throw new Error("Enrollment invitation exceeds the stdin limit");
+      if (typeof chunk === "string") data.write(chunk, bytes);
+      else data.set(chunk, bytes);
+      bytes += length;
+    }
+    return invitationText(data.subarray(0, bytes));
+  } finally {
+    data.fill(0);
   }
-  return invitationText(Buffer.concat(chunks, bytes));
 }
 
 export async function promptInvitation(signal, input = stdin, output = stderr) {

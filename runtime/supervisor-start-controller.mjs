@@ -1,8 +1,10 @@
 import { setTimeout as delay } from "node:timers/promises";
 
+/** @param {string} input */
 export function supervisorWebOrigin(input) {
   const url = URL.parse(input);
-  if (url?.protocol !== "https:" || url.port || (input !== url.origin && input !== url.origin + "/"))
+  const authority = input.toLowerCase().replace(/\/$/u, "").replace(/:443$/u, "");
+  if (url?.protocol !== "https:" || url.port || authority !== url.origin)
     throw new Error("Start requires the canonical HTTPS Web origin on port 443");
   return url.origin;
 }
@@ -49,12 +51,17 @@ export async function startSupervisor(manager, options) {
     });
   }
   const deadline = performance.now() + timeoutMs;
+  // A restarted service publishes "connecting" after loading its state. Give
+  // that first write a short window to supersede an earlier terminal refusal.
+  const refreshBy = Math.min(deadline, performance.now() + 5_000);
   do {
     signal.throwIfAborted();
     const status = await manager.status(signal);
-    if (status.connection === "connected" && status.instance === origin)
+    if (status.connection === "connected") {
+      if (status.instance !== origin) throw new Error("The connected supervisor belongs to a different origin.");
       return status;
-    if (status.connection === "refused" && (status.refusedAt ?? 0) >= startedAt)
+    }
+    if (status.connection === "refused" && ((status.refusedAt ?? 0) >= startedAt || performance.now() + 500 >= refreshBy))
       throw new Error(`Web refused the connection (${status.reason}). Check maister-supervisor status.`);
     await delay(Math.min(500, Math.max(0, deadline - performance.now())), undefined, { signal });
   } while (performance.now() < deadline);
@@ -84,6 +91,9 @@ export async function stopSupervisor(manager, options) {
       }
       await delay(Math.min(1000, Math.max(0, deadline - performance.now())), undefined, { signal });
     } while (performance.now() < deadline);
-    throw new Error(`Workload is still active (${evidence.held} retained slot claim(s)). New admission is paused. Retry service stop after work finishes.`);
+    const reason = evidence.held > 0
+      ? `Workload is still active (${evidence.held} retained slot claim(s)).`
+      : "The workload has not confirmed a safe stop. Check for active work or a runner check.";
+    throw new Error(`${reason} New admission is paused. Retry service stop after work finishes.`);
   });
 }

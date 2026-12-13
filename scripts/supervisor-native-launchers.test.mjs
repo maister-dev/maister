@@ -12,6 +12,9 @@ test("IT-ONB-05 launchd and systemd service definitions retain distinct owners a
     { uid: 311, gid: 311 }, { uid: 312, gid: 312 });
   const connector = services["dev.imaister.supervisor.connector"];
   const workload = services["dev.imaister.supervisor.workload"];
+  for (const body of [workload, connector]) assert.match(body, /<key>Umask<\/key><integer>63<\/integer>/u);
+  assert.match(connector, /--env-file=\/opt\/maister-supervisor\/connector-tls.env/u);
+  assert.doesNotMatch(workload, /connector-tls.env/u);
   assert.match(connector, /<key>UserName<\/key><string>_maisterconnector<\/string>/u);
   assert.match(connector, /<key>KeepAlive<\/key><dict><key>Crashed<\/key><true\/><\/dict>/u);
   assert.match(workload, /<key>PATH<\/key><string>\/opt\/node\/bin:\/opt\/maister-supervisor\/current\/supervisor\/node_modules\/\.bin:/u);

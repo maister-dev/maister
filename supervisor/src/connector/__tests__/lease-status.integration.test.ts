@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
@@ -71,10 +71,11 @@ it(
         checkedAt: Date.now(),
       } as const;
 
-      async function status(command = "status") {
+      async function status(command = "status", preloads: string[] = []) {
         const { stdout } = await exec(
           process.execPath,
           [
+            ...preloads,
             "--import",
             import.meta.resolve("tsx"),
             resolve("src/main.ts"),
@@ -114,6 +115,17 @@ it(
       );
 
       try {
+        const oldBoot = join(directory, "channel-" + randomUUID() + ".sqlite");
+        const activeBoot = join(directory, "channel-" + witness.connectorBootId + ".sqlite");
+        await writeFile(oldBoot, "");
+        for (const path of [oldBoot, activeBoot]) await utimes(path, 1, 1);
+        const releaseOther = ownConnectorGeneration(directory, randomUUID());
+        await releaseOther();
+        await expect(stat(oldBoot)).rejects.toMatchObject({ code: "ENOENT" });
+        expect((await stat(activeBoot)).isFile()).toBe(true);
+        const denyPidProbe = 'process.kill = () => { throw Object.assign(new Error("foreign PID"), { code: "EPERM" }); };';
+        expect(await status("status", ["--import", "data:text/javascript," + encodeURIComponent(denyPidProbe)]))
+          .toMatchObject({ connection: "disconnected", hostId });
         expect(await status()).toMatchObject({
           connection: "connected",
           hostId,

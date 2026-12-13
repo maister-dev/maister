@@ -2,6 +2,9 @@ import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { dirname, join } from "node:path";
 import { chmod, chown, lstat, mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { parseEnv } from "node:util";
+
+import { publishSystemFile } from "./supervisor-install-lock.mjs";
 
 const launchctl = "/bin/launchctl";
 const dscl = "/usr/bin/dscl";
@@ -12,6 +15,7 @@ const connector = "dev.imaister.supervisor.connector";
 const jobs = [connector, workload];
 const plistPath = (job) => `/Library/LaunchDaemons/${job}.plist`;
 const logDirectory = "/var/log/maister-supervisor";
+const connectorTLSPath = (current) => join(dirname(current), "connector-tls.env");
 
 export const darwinPaths = {
   connectorUser, workloadUser,
@@ -52,7 +56,12 @@ export function macStartWorkload() {
   enable(workload);
 }
 
-export function macStartConnector() {
+export async function macStartConnector(current, settings) {
+  const gid = Number(run("/usr/bin/id", ["-g", connectorUser]).trim());
+  if (!Number.isInteger(gid) || gid < 300 || gid > 499 ||
+      listIds(directoryService, "/Groups", "PrimaryGroupID").get(connectorUser) !== gid)
+    throw new Error("The connector requires its dedicated service group");
+  await installConnectorTLS(current, gid, settings);
   enable(connector);
 }
 
@@ -195,7 +204,7 @@ export function darwinLaunchdDefinitions(current, node, workloadIdentity, connec
   };
   return Object.fromEntries([
     [workload, {
-      Label: workload, RunAtLoad: true, KeepAlive: { Crashed: true },
+      Label: workload, RunAtLoad: true, KeepAlive: { Crashed: true }, Umask: 0o077,
       WorkingDirectory: workloadState, EnvironmentVariables: workloadEnv,
       ProgramArguments: [current + "/deploy/maister-supervisor-workload-darwin.sh",
         current + "/runtime/maister-workload-bootstrap", socket, String(connectorIdentity.uid),
@@ -204,9 +213,9 @@ export function darwinLaunchdDefinitions(current, node, workloadIdentity, connec
       StandardOutPath: `${logDirectory}/workload.log`,
     }],
     [connector, {
-      Label: connector, UserName: connectorUser, RunAtLoad: true, KeepAlive: { Crashed: true },
+      Label: connector, UserName: connectorUser, RunAtLoad: true, KeepAlive: { Crashed: true }, Umask: 0o077,
       WorkingDirectory: connectorState, EnvironmentVariables: connectorEnv,
-      ProgramArguments: [node, "--use-system-ca", "--use-env-proxy", entry, "--connector"],
+      ProgramArguments: [node, "--env-file=" + connectorTLSPath(current), "--use-system-ca", "--use-env-proxy", entry, "--connector"],
       ThrottleInterval: 10, ExitTimeOut: 30, StandardErrorPath: `${logDirectory}/connector.log`,
       StandardOutPath: `${logDirectory}/connector.log`,
     }],
@@ -215,7 +224,28 @@ export function darwinLaunchdDefinitions(current, node, workloadIdentity, connec
     `<plist version="1.0">${plistValue(definition)}</plist>\n`]));
 }
 
-export async function installDarwinLaunchers(current, node, scratchPath) {
+// Keep allowlisted proxy values out of the public launchd plist and command line.
+async function installConnectorTLS(current, gid, settings) {
+  const destination = connectorTLSPath(current);
+  const data = Object.entries(settings).map(([key, value]) => {
+    const line = key + "='" + value + "'\n";
+    if (/[\r\n']/u.test(value) || parseEnv(line)[key] !== value)
+      throw new Error("Encode special characters in the connector TLS setting " + key);
+    return line;
+  }).join("");
+  const staged = destination + "." + randomUUID();
+  await writeFile(staged, data, { mode: 0o600, flag: "wx", flush: true });
+  try {
+    await chown(staged, 0, gid);
+    await chmod(staged, 0o640);
+    await rename(staged, destination);
+  } catch (error) {
+    await unlink(staged);
+    throw error;
+  }
+}
+
+export async function installDarwinLaunchers(current, node, scratchPath, settings) {
   const jobs = await lstat("/Library/LaunchDaemons");
   if (!jobs.isDirectory() || jobs.uid !== 0 || (jobs.mode & 0o022))
     throw new Error("LaunchDaemons require a protected root-owned directory");
@@ -225,6 +255,7 @@ export async function installDarwinLaunchers(current, node, scratchPath) {
     throw new Error("LaunchDaemon logs require a protected root-owned directory");
   const connectorIdentity = await provisionAccount(connectorUser, darwinPaths.connectorState, current, scratchPath);
   const workloadIdentity = await provisionAccount(workloadUser, darwinPaths.workloadState, current, scratchPath);
+  await installConnectorTLS(current, connectorIdentity.gid, settings);
   for (const [job, definition] of Object.entries(darwinLaunchdDefinitions(current, node, workloadIdentity, connectorIdentity))) {
     const path = plistPath(job);
     let installed;
@@ -240,10 +271,6 @@ export async function installDarwinLaunchers(current, node, scratchPath) {
       if (service(job) !== null)
         throw new Error("Stop the installed LaunchDaemon before updating its definition");
     }
-    const staging = `${scratchPath}/${job}.plist`;
-    await writeFile(staging, definition, { mode: 0o644, flag: "wx" });
-    run("/usr/bin/plutil", ["-lint", staging]);
-    await chmod(staging, 0o644);
-    await rename(staging, path);
+    await publishSystemFile(path, definition, (staged) => run("/usr/bin/plutil", ["-lint", staged]));
   }
 }

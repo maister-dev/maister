@@ -28,7 +28,7 @@ import {
 } from "../runtime/supervisor-release-verification.mjs";
 
 import { operatorCommands, promptInvitation, readInvitationStdin } from "../runtime/supervisor-console.mjs";
-import { withInstallationTransition } from "./supervisor-install-lock.mjs";
+import { publishSystemFile, withInstallationTransition } from "./supervisor-install-lock.mjs";
 import { startSupervisor, stopSupervisor, supervisorWebOrigin } from "../runtime/supervisor-start-controller.mjs";
 import {
   assertMacServicesStopped, darwinPaths, installDarwinLaunchers, macServiceStatus,
@@ -269,7 +269,7 @@ function posixManager(signal = new AbortController().signal) {
     prepareEnrollment: (origin, signal) => queryConnector(["prepare-start", origin], signal),
     async startConnector() {
       await queryConnector(["finish-stop"], signal);
-      if (isMac) macStartConnector();
+      if (isMac) await macStartConnector(current, await connectorTlsEnvironment());
       else {
         systemctl("enable", "--now", workloadSocket);
         systemctl("enable", "--now", connectorService);
@@ -536,14 +536,19 @@ async function installVerifiedService(releaseDir, verificationKey, upgrade, expe
     }
     await bindInstalledNode(existingVersion ? version : contents, stage, node, previousVersion);
     if (!existingVersion) await rename(contents, version);
-    if (isMac) await installDarwinLaunchers(current, node, stage);
+    if (isMac) await installDarwinLaunchers(current, node, stage, await connectorTlsEnvironment());
     else {
+      await assertProtectedReleaseDirectory(unitDir);
       for (const unit of managedUnits) {
         const template = await readFile(join(version, "deploy", unit), "utf8");
         const generated = template.replaceAll("@MAISTER_NODE@", node).replaceAll("@MAISTER_NODE_BIN@", dirname(node));
-        const stagedUnit = join(stage, unit);
-        await writeFile(stagedUnit, generated, { mode: 0o644, flag: "wx" });
-        await rename(stagedUnit, join(unitDir, unit));
+        const destination = join(unitDir, unit);
+        const info = await existingStat(destination);
+        if (info && (!info.isFile() || info.uid !== 0 || (info.mode & 0o022)))
+          throw new Error("The existing supervisor unit is not protected: " + unit);
+        if (info && await readFile(destination, "utf8") === generated) continue;
+        if (info || installed) requireStoppedSupervisor();
+        await publishSystemFile(destination, generated);
       }
     }
     if (!installed) await symlink(version, current);
@@ -568,9 +573,7 @@ async function installVerifiedService(releaseDir, verificationKey, upgrade, expe
       await rename(next, launcher);
     }
     if (isMac && !await existingStat(macPathEntry)) {
-      const stagedPath = join(stage, "supervisor-path");
-      await writeFile(stagedPath, dirname(launcher) + "\n", { mode: 0o644, flag: "wx" });
-      await rename(stagedPath, macPathEntry);
+      await publishSystemFile(macPathEntry, dirname(launcher) + "\n");
     }
     if (!isMac) systemctl("daemon-reload");
     process.stdout.write(
@@ -669,13 +672,11 @@ async function main() {
     });
     return;
   }
-  if (args.length === 0 && (command === "pause" || command === "resume")) {
-    if (runWithNativeAuthorization([command])) return;
-    await posixManager().transition(() => connectorCommand([command]));
-    return;
-  }
-  if (command === "rotate" || command === "unpair" || command === "set-slots") {
-    await connectorCommand([command, ...args]);
+  if ((args.length === 0 && operatorCommands.includes(command)) ||
+      (command === "set-slots" && args.length === 1 && /^\d{1,4}$/u.test(args[0]))) {
+    if (runWithNativeAuthorization([command, ...args])) return;
+    await assertProtectedReleaseDirectory(installation);
+    await posixManager().transition(() => connectorCommand([command, ...args]));
     return;
   }
   throw new Error(

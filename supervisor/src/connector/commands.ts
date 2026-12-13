@@ -2,6 +2,7 @@ import { join } from "node:path";
 import { parseArgs } from "node:util";
 
 import { readInvitationStdin } from "../../../runtime/supervisor-console.mjs";
+import { supervisorWebOrigin } from "../../../runtime/supervisor-start-controller.mjs";
 
 import { withSqliteFileLock } from "../sqlite-file-lock";
 
@@ -22,27 +23,13 @@ function output(value: unknown): void {
   process.stdout.write(JSON.stringify(value) + "\n");
 }
 
-function canonicalEnrollmentOrigin(input: string): string {
-  try {
-    const url = new URL(input);
-    if (
-      url.protocol === "https:" &&
-      !url.port &&
-      (input === url.origin || input === url.origin + "/")
-    )
-      return url.origin;
-  } catch {
-    // Do not retain the URL parser error because it includes the input.
-  }
-  throw new Error("Enrollment requires a canonical HTTPS origin on port 443");
-}
-
 function processExists(pid: number): boolean {
   try {
     process.kill(pid, 0);
     return true;
   } catch (error) {
-    if (error instanceof Error && "code" in error && error.code === "ESRCH") return false;
+    if (error instanceof Error && "code" in error &&
+        (error.code === "ESRCH" || error.code === "EPERM")) return false;
     throw error;
   }
 }
@@ -52,7 +39,7 @@ export async function runConnectorCommand(args: string[]): Promise<void> {
   const [command, ...options] = args;
   const directory = await connectorDirectory();
   if (command === "prepare-start" && options.length === 1) {
-    const origin = canonicalEnrollmentOrigin(options[0]);
+    const origin = supervisorWebOrigin(options[0]);
     const enrollment = await withSqliteFileLock(
       join(directory, "connector"), () => prepareConnectorStart(directory, origin));
     output({ enrollment });
@@ -80,8 +67,8 @@ export async function runConnectorCommand(args: string[]): Promise<void> {
     let connection: "disconnected" | "connected" | "connecting" | "refused" = "disconnected";
     let lease: Readonly<{ mode: string; generation: string; checkedAt: string }> | undefined;
     if (current?.connection === "refused") connection = "refused";
-    else if (current && current.checkedAt <= Date.now() && processExists(current.pid) &&
-      connectorGenerationLive(directory, current.connectorBootId)) {
+    else if (current && current.checkedAt <= Date.now() &&
+      connectorGenerationLive(directory, current.connectorBootId) && processExists(current.pid)) {
       connection = "connecting";
       if (current.connection === "connected" && current.expiresAt >= Date.now()) {
         const workload = await workloadIdentity().catch((error: unknown) => {
@@ -139,7 +126,7 @@ export async function runConnectorCommand(args: string[]): Promise<void> {
       throw new Error(
         "Usage: maister-supervisor enroll --instance HTTPS_ORIGIN --invitation-stdin --slots 1",
       );
-    const origin = canonicalEnrollmentOrigin(values.instance);
+    const origin = supervisorWebOrigin(values.instance);
     const invitation = await readInvitationStdin();
     const credential = await withSqliteFileLock(
       join(directory, "connector"),
@@ -152,7 +139,7 @@ export async function runConnectorCommand(args: string[]): Promise<void> {
     const { values } = parseArgs({ args: options, options: { instance: { type: "string" } } });
     if (!values.instance)
       throw new Error("Usage: maister-supervisor prepare-conversion --instance HTTPS_ORIGIN");
-    const origin = canonicalEnrollmentOrigin(values.instance);
+    const origin = supervisorWebOrigin(values.instance);
     output(await withSqliteFileLock(join(directory, "connector"), () => prepareConnectorConversion(directory, origin)));
     return;
   }

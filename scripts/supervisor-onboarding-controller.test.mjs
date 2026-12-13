@@ -5,7 +5,30 @@ import { join } from "node:path";
 import test from "node:test";
 
 import { withInstallationTransition } from "../deploy/supervisor-install-lock.mjs";
-import { startSupervisor, stopSupervisor } from "../runtime/supervisor-start-controller.mjs";
+import { startSupervisor, stopSupervisor, supervisorWebOrigin } from "../runtime/supervisor-start-controller.mjs";
+
+test("canonical Web authority permits HTTPS case and the default port only", () => {
+  assert.equal(supervisorWebOrigin("HTTPS://MAISTER.example.test:443/"), "https://maister.example.test");
+  for (const invalid of ["http://host", "https://host:444", "https://a@host", "https://host/a/..", "https://host?", "https://host#"])
+    assert.throws(() => supervisorWebOrigin(invalid), /HTTPS/u);
+});
+
+test("start rejects a different connection and lets a new attempt supersede an old refusal", async () => {
+  const origin = "https://maister.example.test";
+  const options = { origin, invitation: assert.fail, signal: AbortSignal.timeout(3_000), timeoutMs: 1_000 };
+  const manager = {
+    transition: (effect) => effect(),
+    startWorkload: async () => {},
+    startConnector: async () => {},
+    prepareEnrollment: async () => ({ enrollment: "enrolled" }),
+  };
+  const foreign = { connection: "connected", instance: "https://different.example.test" };
+  const old = { connection: "refused", refusedAt: 1, reason: "credential_revoked" };
+  await assert.rejects(startSupervisor({ ...manager, status: async () => foreign }, options), /different origin/u);
+  const attempts = [old, { connection: "connected", instance: origin }];
+  assert.equal((await startSupervisor({ ...manager, status: async () => attempts.shift() }, options)).instance, origin);
+  await assert.rejects(startSupervisor({ ...manager, status: async () => old }, { ...options, timeoutMs: 1 }), /credential_revoked/u);
+});
 
 test("IT-EDGE-ONB-02 another start can enroll while the first CLI waits for input", async () => {
   const directory = await mkdtemp(join(tmpdir(), "maister-start-lock-"));
@@ -64,4 +87,8 @@ test("IT-ONB-02 stop pauses admission and refuses to stop a busy workload", asyn
     /still active \(1 retained slot claim/,
   );
   assert.deepEqual(events, ["paused"]);
+  await assert.rejects(
+    () => stopSupervisor({ ...manager, stopEvidence: async () => ({ quiescent: false, held: 0 }) }, { timeoutMs: 1 }),
+    /runner check/u,
+  );
 });

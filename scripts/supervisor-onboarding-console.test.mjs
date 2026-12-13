@@ -4,6 +4,13 @@ import test from "node:test";
 import { PassThrough, Readable } from "node:stream";
 import { readInvitationStdin } from "../runtime/supervisor-console.mjs";
 
+test("PowerShell UTF-8 BOM and CRLF are accepted on a bounded invitation pipe", async () => {
+  const id = "cb2e0f25-1de1-4f45-913e-0b90d285db98";
+  const token = ["eh1", id, id, "c".repeat(43)].join(".");
+  const stream = Readable.from([Buffer.from([0xef]), Buffer.from([0xbb, 0xbf]), Buffer.from(token + "\r\n")]);
+  assert.equal(await readInvitationStdin(stream), token);
+});
+
 test("rejects malformed invitation IDs before writing pending state", async () => {
   const id = "cb2e0f25-1de1-4f45-913e-0b90d285db98";
   const bad = "a".repeat(36);
