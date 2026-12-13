@@ -1,7 +1,6 @@
 import { createHash, createPublicKey } from "node:crypto";
 
-const inviteTokenPattern =
-  /^eh1\.([0-9a-f-]{36})\.([0-9a-f-]{36})\.([A-Za-z0-9_-]{43})$/u;
+import { invitationIds } from "./enrollment-invitation.mjs";
 
 export const machineProofActions = [
   "authenticate",
@@ -85,11 +84,10 @@ export function parseEnrollmentInvitation(invitation: string):
       digest: string;
     }
   | undefined {
-  const match = inviteTokenPattern.exec(invitation);
+  const match = invitationIds(invitation);
   if (!match) return undefined;
   return {
-    instanceId: match[1],
-    inviteId: match[2],
+    ...match,
     digest: createHash("sha256").update(invitation).digest("hex"),
   };
 }

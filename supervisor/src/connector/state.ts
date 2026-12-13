@@ -237,7 +237,9 @@ export async function saveConnectorState(
   directory: string,
   state: ConnectorState,
 ): Promise<void> {
-  await writeConnectorRecord(directory, "state.json", state);
+  const checked = stateShape.safeParse(state);
+  if (!checked.success) throw new Error("Refusing to persist invalid connector state");
+  await writeConnectorRecord(directory, "state.json", checked.data);
 }
 
 export async function readLocalSlotClaims(directory: string, hostId: string): Promise<LocalSlotClaims> {

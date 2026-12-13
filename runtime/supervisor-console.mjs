@@ -1,12 +1,14 @@
 import { stdin, stderr } from "node:process";
 
+import { invitationIds } from "./enrollment-invitation.mjs";
+
 export const operatorCommands = Object.freeze(["pause", "resume", "rotate", "unpair"]);
 
 const maxInvitationBytes = 514;
 
 function invitationText(data) {
   const result = new TextDecoder("utf-8", { fatal: true }).decode(data).replace(/\r?\n$/u, "");
-  if (!/^eh1\.[0-9a-f-]{36}\.[0-9a-f-]{36}\.[A-Za-z0-9_-]{43}$/u.test(result))
+  if (!invitationIds(result))
     throw new Error("Expected a versioned MAIster invitation");
   return result;
 }

@@ -1,9 +1,20 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import test from "node:test";
+import { Readable } from "node:stream";
+import { readInvitationStdin } from "../runtime/supervisor-console.mjs";
+
+test("rejects malformed invitation IDs before writing pending state", async () => {
+  const id = "cb2e0f25-1de1-4f45-913e-0b90d285db98";
+  const bad = "a".repeat(36);
+  for (const ids of [[bad, id], [id, bad]]) {
+    const token = ["eh1", ...ids, "c".repeat(43)].join(".");
+    await assert.rejects(readInvitationStdin(Readable.from([Buffer.from(token)])), /Expected a versioned/);
+  }
+});
 
 const fixture = String.raw`
-import os, pty, select, subprocess, sys, termios
+import os, pty, select, subprocess, sys, termios, uuid
 
 master, slave = pty.openpty()
 before = termios.tcgetattr(slave)
@@ -18,7 +29,7 @@ script = """
       else process.exitCode = 8;
     }
 """
-invite = 'eh1.' + 'a' * 36 + '.' + 'b' * 36 + '.' + 'c' * 43
+invite = 'eh1.' + str(uuid.uuid4()) + '.' + str(uuid.uuid4()) + '.' + 'c' * 43
 for interrupt in (False, True):
     child = subprocess.Popen(
         [sys.argv[1], '--input-type=module', '--eval', script],

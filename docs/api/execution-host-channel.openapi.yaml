@@ -134,7 +134,10 @@ paths:
               schema:
                 $ref: "#/components/schemas/Problem"
         "409":
-          description: Stale generation, conflicting attempt or duplicate receive
+          description: >
+            Stale generation, conflicting attempt or duplicate receive. Only
+            invitation_already_used proves a different attempt committed this
+            invitation and permits replacement of the pending attempt.
           content:
             application/json:
               schema:
@@ -213,7 +216,10 @@ paths:
               schema:
                 $ref: "#/components/schemas/Problem"
         "409":
-          description: enrollment_pending_redemption or enrollment_identity_conflict
+          description: >
+            enrollment_pending_redemption retains the attempt. invitation_already_used
+            proves consumption by another attempt. Preserve local identity on
+            enrollment_identity_conflict.
           content:
             application/json:
               schema:

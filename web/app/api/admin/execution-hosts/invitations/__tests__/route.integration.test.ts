@@ -1217,7 +1217,7 @@ it("IT-HCH-02 IT-ONB-09 recovers headless enrollment and rotation across certifi
     workload.listen(workloadSocket);
     await once(workload, "listening");
 
-    const run = (args: string[], trusted?: string, token = invitation) => {
+    const run = (args: string[], trusted?: string, token = invitation, directory = root) => {
       const child = exec(
         process.execPath,
         [
@@ -1232,7 +1232,7 @@ it("IT-HCH-02 IT-ONB-09 recovers headless enrollment and rotation across certifi
             PATH: process.env.PATH,
             HOME: root,
             NODE_ENV: "production",
-            MAISTER_CONNECTOR_STATE_DIRECTORY: root,
+            MAISTER_CONNECTOR_STATE_DIRECTORY: directory,
             MAISTER_WORKLOAD_SOCKET: workloadSocket,
             HTTPS_PROXY: `http://127.0.0.1:${proxyPort}`,
             NODE_USE_ENV_PROXY: "1",
@@ -1289,6 +1289,14 @@ it("IT-HCH-02 IT-ONB-09 recovers headless enrollment and rotation across certifi
     });
     const receipt = JSON.parse((await run(args, certFile)).stdout);
     expect(redemptionStatuses).toEqual([403, 403, 403, 201, 200]);
+    const other = await mkdtemp(join(root, "another-connector-"));
+    await expect(run(args, certFile, invitation, other)).rejects.toMatchObject({
+      stderr: expect.stringContaining("invitation_already_used"),
+    });
+    expect(JSON.parse((await run(["status"], certFile, invitation, other)).stdout).enrollment).toBe("unenrolled");
+    await expect(run(args, certFile, expired.invitation, other)).rejects.toMatchObject({
+      stderr: expect.stringContaining("invitation_expired"),
+    });
     expect(
       (
         await database.pool.query(
@@ -3061,6 +3069,7 @@ it("IT-EDGE-HEN-01 redeems one racing key and recovers only its proven committed
   const winnerIndex = responses.findIndex(
     (response) => response.status === 201,
   );
+  expect(await responses[1 - winnerIndex].json()).toMatchObject({ reason: "invitation_already_used" });
   expect((await send(enroll, enrollPath, initial[winnerIndex])).status).toBe(
     401,
   );
@@ -3957,17 +3966,17 @@ it("IT-ONB-03 IT-EDGE-ONB-03 IT-EDGE-ONB-04 recovers a committed credential with
   const identity = { instanceId, attemptId: randomUUID(), hostKey: "eh_" + randomUUID(), storeId: randomUUID() };
   const key = generateKeyPairSync("ed25519");
   const publicKey = key.publicKey.export({ type: "spki", format: "der" }).toString("base64url");
-  async function prove(action: "enroll" | "recoverEnrollment", path: string) {
+  async function prove(action: "enroll" | "recoverEnrollment", path: string, attemptId = identity.attemptId) {
     const pending = await send(challenge, "/api/execution-host/v1/challenge", {
-      instanceId, action, attemptId: identity.attemptId,
+      instanceId, action, attemptId,
     });
     expect(pending.status).toBe(200);
     const { challengeId, nonce } = await pending.json();
     const bytes = JSON.stringify(["maister-execution-host-proof-v1", action, "POST", path,
-      instanceId, origin, challengeId, nonce, identity.attemptId, identity.hostKey,
+      instanceId, origin, challengeId, nonce, attemptId, identity.hostKey,
       identity.storeId, invitationDigest, publicKey]);
     return {
-      ...identity, challengeId, publicKey,
+      ...identity, attemptId, challengeId, publicKey,
       signature: sign(null, Buffer.from(bytes), key.privateKey).toString("base64url"),
     };
   }
@@ -3983,6 +3992,9 @@ it("IT-ONB-03 IT-EDGE-ONB-03 IT-EDGE-ONB-04 recovers a committed credential with
   await database.pool.query("UPDATE execution_host_invitations SET issued_at=now()-interval '2 minutes', consumed_at=now()-interval '90 seconds', expires_at=now()-interval '1 minute' WHERE id=$1", [inviteId]);
   await database.pool.query("UPDATE users SET account_status='disabled' WHERE id=$1", [actorId]);
 
+  const spent = await send(recover, path, { ...(await prove("recoverEnrollment", path, randomUUID())), invitationDigest });
+  expect(spent.status).toBe(409);
+  expect(await spent.json()).toMatchObject({ reason: "invitation_already_used" });
   const proof = { ...(await prove("recoverEnrollment", path)), invitationDigest };
   const reply = await send(recover, path, proof);
   expect(reply.status).toBe(200);

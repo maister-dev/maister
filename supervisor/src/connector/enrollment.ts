@@ -78,9 +78,16 @@ export class ConnectorRequestError extends Error {
     readonly operation: string,
   ) {
     super(
-      `Host credential ${operation} rejected (HTTP ${status}${reason ? `, ${reason}` : ""})`,
+      reason === "invitation_already_used" && status === 409
+        ? "Invitation already used (invitation_already_used). Ask an administrator for a new invitation and restart."
+        : `Host credential ${operation} rejected (HTTP ${status}${reason ? `, ${reason}` : ""})`,
     );
   }
+}
+
+function replaceableInvitation(error: ConnectorRequestError): boolean {
+  return (error.status === 403 && (error.reason === "invitation_cancelled" || error.reason === "invitation_expired")) ||
+    (error.status === 409 && error.reason === "invitation_already_used");
 }
 
 export function workloadIdentity(): Promise<z.infer<typeof workloadIdentityShape>> {
@@ -336,10 +343,9 @@ export async function prepareConnectorStart(directory: string, origin: string): 
     if ((error.operation === "enroll/recover" && error.status === 409 && error.reason === "enrollment_pending_redemption") ||
         (error.operation === "challenge" && error.status === 400 && error.reason === "invalid_challenge_request"))
       return "pending";
-    if (error.operation === "enroll/recover" && error.status === 403 &&
-        (error.reason === "invitation_cancelled" || error.reason === "invitation_expired")) {
+    if (error.operation === "enroll/recover" && replaceableInvitation(error)) {
       await saveConnectorState(directory, { ...state, enrollment: undefined });
-      log.info({ instanceId: enrollment.instanceId, reason: error.reason }, "cleared unused enrollment attempt");
+      log.info({ instanceId: enrollment.instanceId, reason: error.reason }, "[FIX:onboarding] cleared rejected enrollment attempt");
       return "unenrolled";
     }
     throw error;
@@ -440,16 +446,14 @@ export async function enrollConnector(
   } catch (error) {
     if (
       error instanceof ConnectorRequestError &&
-      error.status === 403 &&
-      ((error.operation === "enroll" &&
-        (error.reason === "invitation_cancelled" || error.reason === "invitation_expired")) ||
+      ((error.operation === "enroll" && replaceableInvitation(error)) ||
         // A prior exchange could have committed before a response was lost.
-        (!state.enrollment && exchanges === 1 &&
+        (error.status === 403 && !state.enrollment && exchanges === 1 &&
           ((error.operation === "challenge" && error.reason === "instance_mismatch") ||
             (error.operation === "enroll" && error.reason === "invitation_invalid"))))
     ) {
       await saveConnectorState(directory, { ...state, slots, enrollment: undefined });
-      log.info({ instanceId: token.instanceId, reason: error.reason }, "cleared unconsumed host enrollment");
+      log.info({ instanceId: token.instanceId, reason: error.reason }, "[FIX:onboarding] cleared rejected enrollment attempt");
     }
     throw error;
   }

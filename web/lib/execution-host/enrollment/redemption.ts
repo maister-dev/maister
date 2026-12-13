@@ -274,6 +274,13 @@ function assertConversionIdentity(invite: typeof executionHostInvitations.$infer
   return conversion;
 }
 
+function committedReceipt(invite: typeof executionHostInvitations.$inferSelect, attemptId: string) {
+  if (!invite.attemptId || !invite.redeemedHostId || !invite.redeemedCredentialId) throw identityConflict();
+  if (invite.attemptId !== attemptId)
+    throw new EnrollmentProblem(409, "invitation_already_used", "Ask an administrator for a new invitation");
+  return { hostId: invite.redeemedHostId, credentialId: invite.redeemedCredentialId };
+}
+
 export async function recoverCommittedEnrollment(db: Db, input: RecoveryProof) {
   const instanceOrigin = configuredOrigin();
   const signing = decodeProofKey(input);
@@ -295,10 +302,9 @@ export async function recoverCommittedEnrollment(db: Db, input: RecoveryProof) {
       return { problem: unconsumedInvitationProblem(invite, now) ??
         new EnrollmentProblem(409, "enrollment_pending_redemption", "Continue with the original invitation") } as const;
     }
-    if (invite.attemptId !== input.attemptId || !invite.redeemedHostId || !invite.redeemedCredentialId)
-      throw identityConflict();
+    const receipt = committedReceipt(invite, input.attemptId);
     const credential = await recoverRedemption(
-      tx, input, invite.redeemedHostId, invite.redeemedCredentialId, invite.ownerUserId,
+      tx, input, receipt.hostId, receipt.credentialId, invite.ownerUserId,
     );
     return { credential } as const;
   });
@@ -360,19 +366,14 @@ export async function redeemInvitation(db: Db, input: Proof) {
         .delete(executionHostChallenges)
         .where(eq(executionHostChallenges.id, challenge.id));
       if (invite.consumedAt) {
-        if (
-          invite.attemptId !== input.attemptId ||
-          !invite.redeemedHostId ||
-          !invite.redeemedCredentialId
-        )
-          throw identityConflict();
+        const receipt = committedReceipt(invite, input.attemptId);
         return {
           created: false,
           body: await recoverRedemption(
             tx,
             input,
-            invite.redeemedHostId,
-            invite.redeemedCredentialId,
+            receipt.hostId,
+            receipt.credentialId,
           ),
         };
       }
