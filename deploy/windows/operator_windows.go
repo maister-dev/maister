@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -37,12 +38,7 @@ func activateRelease(p paths, build string) error {
 		return errors.New("only the verified installed build can activate its launcher")
 	}
 	shim := filepath.Join(p.Release, "maister-supervisor.exe")
-	if _, err := os.Lstat(shim); errors.Is(err, os.ErrNotExist) {
-		err = copyExecutable(full, shim)
-		if err != nil {
-			return err
-		}
-	} else if err != nil {
+	if err := copyExecutable(full, shim); err != nil {
 		return err
 	}
 	staged, err := os.CreateTemp(p.Release, ".current-*.json")
@@ -59,18 +55,30 @@ func activateRelease(p paths, build string) error {
 	if err != nil || closeErr != nil {
 		return errors.Join(err, closeErr)
 	}
+	if err := publishFile(path, filepath.Join(p.Release, "current.json")); err != nil {
+		return err
+	}
+	return setMachinePath(p.Release)
+}
+
+func publishFile(path, target string) error {
 	source, err := windows.UTF16PtrFromString(path)
 	if err != nil {
 		return err
 	}
-	destination, err := windows.UTF16PtrFromString(filepath.Join(p.Release, "current.json"))
+	destination, err := windows.UTF16PtrFromString(target)
 	if err != nil {
 		return err
 	}
-	if err := windows.MoveFileEx(source, destination, windows.MOVEFILE_WRITE_THROUGH|windows.MOVEFILE_REPLACE_EXISTING); err != nil {
+	attributes, err := windows.GetFileAttributes(destination)
+	if err == nil {
+		if attributes&(windows.FILE_ATTRIBUTE_REPARSE_POINT|windows.FILE_ATTRIBUTE_DIRECTORY|windows.FILE_ATTRIBUTE_DEVICE) != 0 {
+			return errors.New("installed operator requires regular files")
+		}
+	} else if !errors.Is(err, windows.ERROR_FILE_NOT_FOUND) {
 		return err
 	}
-	return setMachinePath(p.Release)
+	return windows.MoveFileEx(source, destination, windows.MOVEFILE_WRITE_THROUGH|windows.MOVEFILE_REPLACE_EXISTING)
 }
 
 func setMachinePath(directory string) error {
@@ -119,15 +127,19 @@ func copyExecutable(from, to string) error {
 		return err
 	}
 	defer source.Close()
-	destination, err := os.OpenFile(to, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0755)
+	destination, err := os.CreateTemp(filepath.Dir(to), ".launcher-*.exe")
 	if err != nil {
 		return err
 	}
+	defer os.Remove(destination.Name())
 	_, copied := io.Copy(destination, source)
 	if copied == nil {
 		copied = destination.Sync()
 	}
-	return errors.Join(copied, destination.Close())
+	if err := errors.Join(copied, destination.Close()); err != nil {
+		return err
+	}
+	return publishFile(destination.Name(), to)
 }
 
 func runOperator(args []string) (int, error) {
@@ -158,6 +170,10 @@ func runOperator(args []string) (int, error) {
 			command.Env = append(command.Env, value)
 		}
 	}
+	// Console Ctrl-C reaches both processes. Let Node restore the terminal before exiting.
+	interrupt := make(chan os.Signal, 1)
+	signal.Notify(interrupt, os.Interrupt)
+	defer signal.Stop(interrupt)
 	if err := command.Run(); err != nil {
 		var exit *exec.ExitError
 		if errors.As(err, &exit) {

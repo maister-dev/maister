@@ -51,6 +51,11 @@ function serviceActive(name) {
   return JSON.parse(native(["status", name])) === true;
 }
 
+function connectorStatus(running, signal) {
+  // Only the service identity can inspect enrollment state.
+  return running ? control("status", signal) : { connection: "disconnected", enrollment: "unknown" };
+}
+
 /** @returns {import("../runtime/supervisor-start-controller.mjs").ServiceManager} */
 function manager(signal) {
   const { Release } = JSON.parse(native(["paths"]));
@@ -68,7 +73,7 @@ function manager(signal) {
       native(["enable", workload]);
       native(["enable", connector]);
     },
-    status: (signal) => serviceActive(connector) ? control("status", signal) : { connection: "disconnected" },
+    status: (signal) => connectorStatus(serviceActive(connector), signal),
     workloadRunning: () => serviceActive(workload),
     async pauseAdmission(signal) {
       if (!serviceActive(connector)) native(["start-drained", connector]);
@@ -118,7 +123,7 @@ async function install(args) {
         { timeout: 120_000, stdio: "inherit", windowsHide: true });
       const manifest = JSON.parse(await readFile(join(contents, "supervisor", "release-manifest.json"), "utf8"));
       const { target, buildId, release } = manifest;
-      if (target !== `win32-${process.arch}` || !/^[a-f0-9-]{36}$/u.test(buildId) ||
+      if (target !== `win32-${process.arch}` || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/u.test(buildId) ||
         archiveName !== `maister-supervisor-${release}-${target}-${buildId}.tar.gz` ||
         (values["build-id"] !== undefined && values["build-id"] !== buildId))
         throw new Error("The signed package does not match this Windows target or approved build");
@@ -159,7 +164,7 @@ export async function runWindowsLauncher(command, args) {
   if (command === "install-service") return install(args);
   if (command === "status" && args.length === 0) {
     const services = { workload: serviceActive(workload), connector: serviceActive(connector) };
-    const status = services.connector ? await control("status") : { connection: "disconnected", enrollment: "unknown" };
+    const status = await connectorStatus(services.connector);
     process.stdout.write(JSON.stringify({ ...status, services }) + "\n");
     return;
   }

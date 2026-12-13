@@ -215,7 +215,9 @@ try {
   const artifact = `maister-supervisor-${manifest.release}-${manifest.target}-${manifest.buildId}.tar.gz`;
   const archive = join(root, artifact);
   execFileSync(
-    "tar",
+    process.platform === "win32"
+      ? join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe")
+      : "tar",
     [
       "-czf",
       archive,

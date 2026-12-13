@@ -666,12 +666,15 @@ jobs:
         run: go test -mod=readonly ./...
         working-directory: deploy/windows
       - run: pnpm --filter @maister/supervisor test:unit src/__tests__/workspace-platform.test.ts
+      - name: Validate launchd definitions and terminal input
+        if: runner.os == 'macOS'
+        run: pnpm test:supervisor-onboarding
       - name: Verify signed native artifact and installed service boundary
         shell: bash
         run: |
           set -o pipefail
           pnpm qualify:supervisor:native-install "$GITHUB_SHA" "${{ matrix.target }}" | tee native-install.jsonl
-      - uses: actions/upload-artifact@v7.0.1
+      - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
           name: supervisor-native-install-${{ matrix.target }}

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"net"
 	"os"
 	"os/exec"
@@ -27,6 +28,7 @@ import (
 )
 
 const (
+	releasePolicy = "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FRFX;;;BU)"
 	workloadName  = "MAIsterWorkload"
 	connectorName = "MAIsterConnector"
 	workloadPipe  = `\\.\pipe\MAIsterSupervisorWorkload`
@@ -80,10 +82,7 @@ func protectedDirectory(path, dacl string) error {
 	}
 	attributes := windows.SecurityAttributes{Length: uint32(unsafe.Sizeof(windows.SecurityAttributes{})), SecurityDescriptor: sd}
 	err = windows.CreateDirectory(name, &attributes)
-	if err == nil {
-		return nil
-	}
-	if !errors.Is(err, windows.ERROR_ALREADY_EXISTS) {
+	if err != nil && !errors.Is(err, windows.ERROR_ALREADY_EXISTS) {
 		return fmt.Errorf("create protected directory: %w", err)
 	}
 	return verifyDirectory(name, sd)
@@ -114,31 +113,94 @@ func verifyDirectory(name *uint16, expectedSD *windows.SECURITY_DESCRIPTOR) erro
 	if !owner.IsWellKnown(windows.WinBuiltinAdministratorsSid) && !owner.IsWellKnown(windows.WinLocalSystemSid) {
 		return errors.New("protected installation and state require an administrator-owned directory")
 	}
+	return verifyPolicy(existing, expectedSD)
+}
+
+type fileRights struct {
+	local, files, directories windows.ACCESS_MASK
+}
+
+// NTFS can split an inheritable generic grant into effective and inherit-only ACEs.
+// Compare every grant in all three scopes, accepting only explicit allow ACEs.
+func directoryRights(sd *windows.SECURITY_DESCRIPTOR) (map[string]fileRights, error) {
+	acl, _, err := sd.DACL()
+	if err != nil || acl == nil {
+		return nil, errors.New("protected directory requires an explicit DACL")
+	}
+	rights := make(map[string]fileRights)
+	for i := uint32(0); i < uint32(acl.AceCount); i++ {
+		var ace *windows.ACCESS_ALLOWED_ACE
+		if err := windows.GetAce(acl, i, &ace); err != nil {
+			return nil, err
+		}
+		flags := ace.Header.AceFlags
+		if ace.Header.AceType != windows.ACCESS_ALLOWED_ACE_TYPE ||
+			flags&^(windows.CONTAINER_INHERIT_ACE|windows.OBJECT_INHERIT_ACE|windows.INHERIT_ONLY_ACE) != 0 {
+			return nil, errors.New("unexpected protected directory ACE")
+		}
+		sid := (*windows.SID)(unsafe.Pointer(&ace.SidStart)).String()
+		mask := ace.Mask
+		if mask&windows.GENERIC_READ != 0 {
+			mask = mask&^windows.GENERIC_READ | windows.FILE_GENERIC_READ
+		}
+		if mask&windows.GENERIC_EXECUTE != 0 {
+			mask = mask&^windows.GENERIC_EXECUTE | windows.FILE_GENERIC_EXECUTE
+		}
+		grant := rights[sid]
+		if flags&windows.INHERIT_ONLY_ACE == 0 {
+			grant.local |= mask
+		}
+		if flags&windows.OBJECT_INHERIT_ACE != 0 {
+			grant.files |= mask
+		}
+		if flags&windows.CONTAINER_INHERIT_ACE != 0 {
+			grant.directories |= mask
+		}
+		rights[sid] = grant
+	}
+	return rights, nil
+}
+
+func verifyPolicy(existing, expectedSD *windows.SECURITY_DESCRIPTOR) error {
 	control, _, err := existing.Control()
 	if err != nil {
 		return err
 	}
-	_, actual, haveACL := strings.Cut(existing.String(), "D:")
-	_, expected, expectACL := strings.Cut(expectedSD.String(), "D:")
-	if control&windows.SE_DACL_PROTECTED == 0 || !haveACL || !expectACL || actual != expected {
+	actual, err := directoryRights(existing)
+	if err != nil {
+		return err
+	}
+	expected, err := directoryRights(expectedSD)
+	if err != nil {
+		return err
+	}
+	if control&windows.SE_DACL_PROTECTED == 0 || !maps.Equal(actual, expected) {
 		return errors.New("the existing protected directory has an unexpected access policy")
 	}
 	return nil
 }
 
 func installRoot(p paths) error {
-	return protectedDirectory(p.Release, "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;GRGX;;;BU)")
+	return protectedDirectory(p.Release, releasePolicy)
 }
 
 func provision(p paths, release, node string) error {
 	if !filepath.IsAbs(release) || !filepath.IsAbs(node) {
 		return errors.New("release and Node must be absolute paths")
 	}
-	parent := filepath.Join(p.Release, "releases")
-	if !strings.EqualFold(filepath.Dir(release), parent) {
+	build := filepath.Base(release)
+	if !buildID.MatchString(build) || !strings.EqualFold(release, filepath.Join(p.Release, "releases", build)) ||
+		!strings.EqualFold(node, filepath.Join(release, "runtime", "node.exe")) {
 		return errors.New("the service release must be under the verified installation")
 	}
+	if err := installRoot(p); err != nil {
+		return err
+	}
 	helper := filepath.Join(release, "runtime", "maister-supervisor-native.exe")
+	full, err := os.Executable()
+	if err != nil || !strings.EqualFold(full, helper) {
+		return errors.New("only the installed build can provision its services")
+	}
 	services, err := mgr.Connect()
 	if err != nil {
 		return err
@@ -201,6 +263,20 @@ func reconfigureStopped(service *mgr.Service, helper string, config mgr.Config, 
 	return service.UpdateConfig(config)
 }
 
+func stableStatus(ctx context.Context, service *mgr.Service) (svc.Status, error) {
+	for {
+		status, err := service.Query()
+		if err != nil || status.State != svc.StartPending && status.State != svc.StopPending {
+			return status, err
+		}
+		select {
+		case <-ctx.Done():
+			return svc.Status{}, fmt.Errorf("%s service transition: %w", service.Name, ctx.Err())
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+}
+
 func serviceAction(name, operation string) error {
 	if name != workloadName && name != connectorName {
 		return errors.New("unknown installed service")
@@ -211,15 +287,25 @@ func serviceAction(name, operation string) error {
 	}
 	defer m.Disconnect()
 	service, err := m.OpenService(name)
+	if errors.Is(err, windows.ERROR_SERVICE_DOES_NOT_EXIST) {
+		switch operation {
+		case "status":
+			return json.NewEncoder(os.Stdout).Encode(false)
+		case "disable", "stop":
+			return nil
+		}
+	}
 	if err != nil {
 		return err
 	}
 	defer service.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	status, err := stableStatus(ctx, service)
+	if err != nil {
+		return err
+	}
 	if operation == "status" {
-		status, err := service.Query()
-		if err != nil {
-			return err
-		}
 		return json.NewEncoder(os.Stdout).Encode(status.State == svc.Running)
 	}
 	if operation == "enable" || operation == "disable" {
@@ -232,10 +318,6 @@ func serviceAction(name, operation string) error {
 			config.StartType = mgr.StartAutomatic
 		}
 		return service.UpdateConfig(config)
-	}
-	status, err := service.Query()
-	if err != nil {
-		return err
 	}
 	expected := svc.Running
 	if operation == "start-drained" && status.State == svc.Stopped {
@@ -251,8 +333,7 @@ func serviceAction(name, operation string) error {
 	if err != nil {
 		return err
 	}
-	timeout := time.Now().Add(30 * time.Second)
-	for time.Now().Before(timeout) {
+	for {
 		status, err = service.Query()
 		if err != nil {
 			return err
@@ -260,9 +341,12 @@ func serviceAction(name, operation string) error {
 		if status.State == expected {
 			return nil
 		}
-		time.Sleep(100 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("%s did not reach the requested service state", name)
+		case <-time.After(100 * time.Millisecond):
+		}
 	}
-	return fmt.Errorf("%s did not reach the requested service state", name)
 }
 
 type pipeHandle interface{ Fd() uintptr }
@@ -374,6 +458,8 @@ func relayConnection(ctx context.Context, client net.Conn, target string, expect
 	}
 	go copyHalf(upstream, client)
 	go copyHalf(client, upstream)
+	// Both endpoints are byte-mode named pipes. go-winio supports half-close
+	// only on message-mode pipes, so EOF here is a full disconnect.
 	select {
 	case <-ctx.Done():
 	case <-finished:
@@ -454,6 +540,9 @@ func run(args []string) error {
 	case len(args) >= 2 && strings.HasPrefix(args[0], "job-"):
 		return jobCommand(args)
 	case len(args) == 3 && args[0] == "replace":
+		if err := verifyConnectorState(p, p.ConnectorState); err != nil {
+			return err
+		}
 		return replaceState(p.ConnectorState, args[1], args[2])
 	case len(args) == 2 && args[0] == "verify-state":
 		return verifyConnectorState(p, args[1])
@@ -470,7 +559,6 @@ func run(args []string) error {
 func main() {
 	path, err := os.Executable()
 	if err == nil && strings.EqualFold(filepath.Base(path), "maister-supervisor.exe") {
-		var stderrErr error
 		code, stderrErr := runOperator(os.Args[1:])
 		if stderrErr != nil {
 			fmt.Fprintln(os.Stderr, "MAIster Windows launcher:", stderrErr)
@@ -487,7 +575,24 @@ func childCommand(node, release, state, mode string, arguments ...string) *exec.
 	flags := []string{"--use-system-ca", "--use-env-proxy", filepath.Join(release, "supervisor", "dist", "main.js"), mode}
 	command := exec.Command(node, append(flags, arguments...)...)
 	command.Dir = state
-	command.Env = append(os.Environ(), "NODE_ENV=production", "HOME="+state, "USERPROFILE="+state)
+	search := []string{filepath.Dir(node)}
+	if mode == "--service-gate" && len(arguments) > 0 && arguments[0] == "--workload-pipe" {
+		search = append(search, filepath.Join(release, "supervisor", "node_modules", ".bin"))
+	}
+	for _, value := range os.Environ() {
+		key, data, _ := strings.Cut(value, "=")
+		switch strings.ToUpper(key) {
+		case "NODE_OPTIONS", "NODE_PATH", "NODE_ENV", "HOME", "USERPROFILE":
+			continue
+		case "PATH":
+			if data != "" {
+				search = append(search, data)
+			}
+		default:
+			command.Env = append(command.Env, value)
+		}
+	}
+	command.Env = append(command.Env, "PATH="+strings.Join(search, ";"), "NODE_ENV=production", "HOME="+state, "USERPROFILE="+state)
 	return command
 }
 

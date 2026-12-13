@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -19,10 +20,10 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unsafe"
 
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/svc"
+	"golang.org/x/sys/windows/svc/mgr"
 )
 
 type serviceHandler struct {
@@ -104,9 +105,34 @@ func (s serviceHandler) serve(ctx context.Context, ready chan<- struct{}, args [
 		return fmt.Errorf("protect the inherited service token: %w", err)
 	}
 	if s.name == workloadName {
+		if err := requirePrivatePeer(s.paths.ConnectorState); err != nil {
+			return err
+		}
 		return s.runWorkload(ctx, sid, ready)
 	}
+	if err := requirePrivatePeer(s.paths.WorkloadState); err != nil {
+		return err
+	}
 	return s.runConnectorBroker(ctx, sid, ready, args)
+}
+
+// Test denial under the real service token before starting children.
+func requirePrivatePeer(directory string) error {
+	name, err := windows.UTF16PtrFromString(directory)
+	if err != nil {
+		return err
+	}
+	handle, err := windows.CreateFile(name, windows.FILE_LIST_DIRECTORY,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
+		nil, windows.OPEN_EXISTING, windows.FILE_FLAG_OPEN_REPARSE_POINT|windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
+	if errors.Is(err, windows.ERROR_ACCESS_DENIED) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("verify peer directory isolation: %w", err)
+	}
+	windows.CloseHandle(handle)
+	return errors.New("service can read the other service's private directory")
 }
 
 func token() (string, error) {
@@ -126,30 +152,50 @@ func serviceClient(connection net.Conn, serviceName string) error {
 	if err := windows.GetNamedPipeClientProcessId(windows.Handle(pipe.Fd()), &peer); err != nil {
 		return err
 	}
-	manager, err := windows.OpenSCManager(nil, nil, windows.SC_MANAGER_CONNECT)
+	status, err := serviceStatus(serviceName)
 	if err != nil {
 		return err
+	}
+	if peer == 0 || peer != status.ProcessId || status.State != svc.Running {
+		return errors.New("pipe peer is outside the corresponding SCM service")
+	}
+	return nil
+}
+
+func serviceStatus(serviceName string) (svc.Status, error) {
+	manager, err := windows.OpenSCManager(nil, nil, windows.SC_MANAGER_CONNECT)
+	if err != nil {
+		return svc.Status{}, err
 	}
 	defer windows.CloseServiceHandle(manager)
 	name, err := windows.UTF16PtrFromString(serviceName)
 	if err != nil {
-		return err
+		return svc.Status{}, err
 	}
-	service, err := windows.OpenService(manager, name, windows.SERVICE_QUERY_STATUS)
+	handle, err := windows.OpenService(manager, name, windows.SERVICE_QUERY_STATUS)
 	if err != nil {
-		return err
+		return svc.Status{}, err
 	}
-	defer windows.CloseServiceHandle(service)
-	var status windows.SERVICE_STATUS_PROCESS
-	var bytesNeeded uint32
-	if err := windows.QueryServiceStatusEx(service, windows.SC_STATUS_PROCESS_INFO, (*byte)(unsafe.Pointer(&status)),
-		uint32(unsafe.Sizeof(status)), &bytesNeeded); err != nil {
-		return err
+	service := mgr.Service{Name: serviceName, Handle: handle}
+	defer service.Close()
+	return service.Query()
+}
+
+func waitForConnector(ctx context.Context) error {
+	for {
+		status, err := serviceStatus(connectorName)
+		if err != nil {
+			return err
+		}
+		if status.State == svc.Running && status.ProcessId == uint32(os.Getpid()) {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(30 * time.Millisecond):
+		}
 	}
-	if peer == 0 || peer != status.ProcessId || status.CurrentState != windows.SERVICE_RUNNING {
-		return errors.New("pipe peer is outside the corresponding SCM service")
-	}
-	return nil
 }
 
 func serviceEnv(dir, release, pipe string, command *exec.Cmd) {
@@ -261,8 +307,55 @@ func (b *connectorBroker) command(args ...string) *exec.Cmd {
 	return command
 }
 
+// CLI commands use stdin for enrollment and keep stderr private. They need a
+// separate kill-on-close job from the long-running connector.
+func runControl(ctx context.Context, command *exec.Cmd) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	job, err := createKillJob(nil)
+	if err != nil {
+		return nil, err
+	}
+	var output, diagnostic bytes.Buffer
+	command.Stdout, command.Stderr = &output, &diagnostic
+	if err := command.Start(); err != nil {
+		windows.CloseHandle(job)
+		return nil, err
+	}
+	if err := assignProcess(job, uint32(command.Process.Pid)); err != nil {
+		windows.CloseHandle(job)
+		command.Process.Kill()
+		command.Wait()
+		return nil, err
+	}
+	var once sync.Once
+	closeJob := func() { once.Do(func() { windows.CloseHandle(job) }) }
+	cancel := context.AfterFunc(ctx, closeJob)
+	defer cancel()
+	defer closeJob()
+	if err := command.Wait(); err != nil {
+		var exit *exec.ExitError
+		if errors.As(err, &exit) {
+			exit.Stderr = diagnostic.Bytes()
+		}
+		return nil, err
+	}
+	return output.Bytes(), nil
+}
+
+func (b *connectorBroker) clearMarker() error {
+	err := os.Remove(filepath.Join(b.paths.ConnectorState, "start-connector"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
+}
+
 // Return only known public diagnostics. Child stderr can contain private data.
 func (b *connectorBroker) control(ctx context.Context, client net.Conn) {
+	ctx, cancel := context.WithTimeout(ctx, 22*time.Second)
+	defer cancel()
 	if err := client.SetDeadline(time.Now().Add(23 * time.Second)); err != nil {
 		return
 	}
@@ -293,7 +386,7 @@ func (b *connectorBroker) control(ctx context.Context, client net.Conn) {
 			answer.Encode(response{Reason: "The enrolled connector did not stop"})
 			return
 		}
-		if err := os.Remove(filepath.Join(b.paths.ConnectorState, "start-connector")); err != nil && !errors.Is(err, os.ErrNotExist) {
+		if err := b.clearMarker(); err != nil {
 			answer.Encode(response{Reason: "Could not disable automatic connector restart"})
 			return
 		}
@@ -313,11 +406,17 @@ func (b *connectorBroker) control(ctx context.Context, client net.Conn) {
 	if req.Action == "enroll" {
 		command.Stdin = strings.NewReader(req.Invitation + "\n")
 	}
-	output, err := command.Output()
+	output, err := runControl(ctx, command)
 	if err != nil || len(output) > 4096 || !json.Valid(output) {
 		log.Printf("local connector operation %s failed: %v", req.Action, err)
 		answer.Encode(response{Reason: connectorRefusal(err)})
 		return
+	}
+	if req.Action == "unpair" {
+		if err := b.clearMarker(); err != nil {
+			answer.Encode(response{Reason: "Could not clear connector startup after unpair"})
+			return
+		}
 	}
 	answer.Encode(response{Result: json.RawMessage(output)})
 }
@@ -343,21 +442,45 @@ func (s serviceHandler) runConnectorBroker(ctx context.Context, sid *windows.SID
 	}
 	broker := &connectorBroker{serviceHandler: s}
 	defer broker.stop()
-	// A workload-only stop needs the connector SID and private pipe, even after a failed first start.
-	// Persist the admission fence before an existing startup marker can reconnect to Web.
-	if len(args) == 2 && args[1] == "drain" {
-		if err := broker.command("pause-for-stop").Run(); err != nil {
+	drain := len(args) == 2 && args[1] == "drain"
+	if drain {
+		if _, err := runControl(ctx, broker.command("pause-for-stop")); err != nil {
 			return fmt.Errorf("pause admission before broker recovery: %w", err)
 		}
 	}
-	if _, err := os.Stat(filepath.Join(s.paths.ConnectorState, "start-connector")); err == nil {
-		if err := broker.start(ctx); err != nil {
-			return err
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
+	// The workload verifies our running SCM PID. Bind the control pipe first,
+	// then wait for SCM to acknowledge Running before using the relay.
+	started := make(chan struct{})
+	control := make(chan error, 1)
+	go func() {
+		control <- serveReadyPipe(ctx, controlPipe, allowOnly(sid, "BA"), ready, func(client net.Conn) {
+			select {
+			case <-ctx.Done():
+				return
+			case <-started:
+				broker.control(ctx, client)
+			}
+		})
+	}()
+	probe, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	if err := waitForConnector(probe); err != nil {
 		return err
 	}
-	return serveReadyPipe(ctx, controlPipe, allowOnly(sid, "BA"), ready, func(client net.Conn) {
-		broker.control(ctx, client)
-	})
+	if !drain {
+		if _, err := os.Stat(filepath.Join(s.paths.ConnectorState, "start-connector")); err == nil {
+			if err := broker.start(ctx); err != nil {
+				return err
+			}
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	close(started)
+	select {
+	case err := <-control:
+		return err
+	case err := <-relay:
+		return err
+	}
 }

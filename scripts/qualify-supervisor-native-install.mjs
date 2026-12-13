@@ -88,13 +88,20 @@ try {
   if (windows) {
     // Simulate interruption between SCM starts. Stop must acquire private drain evidence.
     const helper = join(installedPath, "releases", buildId, "runtime", "maister-supervisor-native.exe");
+    const { ConnectorState } = JSON.parse(run(helper, ["paths"]));
+    run(helper, ["verify-state", ConnectorState], { expectError: /requires the connector service identity/u });
+    // Each service verifies actual access denial to its peer's state under the SCM token before Running.
     run(helper, ["start", "MAIsterWorkload"]);
     const services = () => JSON.parse(run(cli, ["status"], { cwd: scratch })).services;
     assert.deepEqual(services(), { workload: true, connector: false });
     run(cli, ["service", "stop"], { cwd: scratch });
     assert.deepEqual(services(), { workload: false, connector: false });
+    assert.equal(JSON.parse(run(cli, ["status"], { cwd: scratch })).enrollment, "unknown");
     // Exercise the stopped-service update path on the same signed build.
+    const shim = join(installedPath, cli);
+    writeFileSync(shim, "interrupted install");
     run(node, [...installation, "--build-id", buildId], { admin: true });
+    assert.ok(readFileSync(shim).equals(readFileSync(helper)), "reinstall must repair the launcher");
   } else {
     const rebound = node + "-rebound";
     run("/usr/bin/install", ["-m", "0755", process.execPath, rebound], { admin: true });

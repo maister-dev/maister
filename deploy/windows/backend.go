@@ -40,6 +40,7 @@ func connectorRefusal(err error) string {
 		for _, reason := range []string{
 			"invitation_expired", "invitation_cancelled", "instance_mismatch", "invitation_invalid",
 			"invitation_already_used", "enrollment_identity_conflict", "TLS certificate validation failed",
+			"credential_revoked", "enrollment_pending_redemption", "workload_store_conflict",
 			"Expected a versioned MAIster invitation", "different origin or workload store", "temporarily unavailable",
 		} {
 			if strings.Contains(string(exit.Stderr), reason) {

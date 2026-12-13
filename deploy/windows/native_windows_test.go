@@ -1,0 +1,79 @@
+//go:build windows
+
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestProtectedDirectoryPolicy(t *testing.T) {
+	expected, err := securityDescriptor(releasePolicy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		users string
+		valid bool
+	}{
+		{"(A;OICI;GRGX;;;BU)", true},
+		{"(A;;FRFX;;;BU)(A;OICIIO;GRGX;;;BU)", true},
+		{"(A;OICI;GRGWGX;;;BU)", false},
+		{"(A;;FRFX;;;BU)", false},
+		{"(A;OICI;FRFX;;;WD)", false},
+	} {
+		actual, err := securityDescriptor("O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)" + tc.users)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if (verifyPolicy(actual, expected) == nil) != tc.valid {
+			t.Errorf("unexpected policy decision for %s", tc.users)
+		}
+	}
+}
+
+func TestOperatorUpgrade(t *testing.T) {
+	dir := t.TempDir()
+	source, target := filepath.Join(dir, "source.exe"), filepath.Join(dir, "shim.exe")
+	for _, value := range []string{"first", "second"} {
+		if err := os.WriteFile(source, []byte(value), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := copyExecutable(source, target); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := os.ReadFile(target); err != nil || string(got) != value {
+			t.Fatalf("installed %q, %v", got, err)
+		}
+	}
+	if err := copyExecutable(source, dir); err == nil {
+		t.Fatal("directory accepted as a launcher")
+	}
+}
+
+func TestPinnedServiceRuntime(t *testing.T) {
+	t.Setenv("NoDe_OpTions", "bad")
+	t.Setenv("Node_Path", "bad")
+	t.Setenv("Path", "system-tools")
+	dir := t.TempDir()
+	node := filepath.Join(dir, "runtime", "node.exe")
+	command := childCommand(node, dir, dir, "--service-gate", "--workload-pipe")
+	found := false
+	for _, value := range command.Env {
+		name, data, _ := strings.Cut(value, "=")
+		switch strings.ToUpper(name) {
+		case "NODE_PATH", "NODE_OPTIONS":
+			t.Fatalf("inherited %s", name)
+		case "PATH":
+			if found || data != filepath.Dir(node)+";"+filepath.Join(dir, "supervisor", "node_modules", ".bin")+";system-tools" {
+				t.Fatal("service tool search path was not pinned")
+			}
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("missing search path")
+	}
+}
