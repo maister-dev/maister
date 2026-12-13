@@ -198,4 +198,4 @@ Use “This launch” to review one-run choices. The separately labeled project 
 
 ## Native host onboarding
 
-The planned selected-host and named-runner behavior follows [ADR-243](../../decisions/adr-243.md).
+The enrolled supervisor selector displays the selected project runner verdict below the choice. Preview registers demand for the selected runners. During source verification the dialog shows the safe current wait detail. After binding, use the actual assigned host ID and the linked Run ID to check the result, even when another machine shares its display name. See [placement](../../system-analytics/execution-host-placement.md) and [ADR-243](../../decisions/adr-243.md).

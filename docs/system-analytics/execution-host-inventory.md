@@ -6,7 +6,7 @@
 
 Show administrators which machines are available and why. Project and owner surfaces see only the fields and counts authorized for their scope.
 
-The [native onboarding contract](execution-host-onboarding.md) distinguishes a live authenticated lease from the current project binding and selected runner evidence.
+The [native onboarding contract](execution-host-onboarding.md) distinguishes a live authenticated lease from the current project binding and selected runner evidence. For a visible project the owner sees whether the current offer awaits approval, needs approval for a changed source, awaits installation on this delivery generation, or has been confirmed. Withdrawing a former offer does not expose the project's current readiness.
 
 ## Domain entities
 

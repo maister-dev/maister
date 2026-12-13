@@ -44,10 +44,13 @@ Successful stops return `{ ok, runId, runStatus, supervisorStopped }` with
 only operational fields.
 
 The instance invitation form uses the [admin invitation API](../../api/web.openapi.yaml).
-The issue response supplies a one-time token. The form gives the operator a
-headless enrollment command that reads that token from standard input and
-starts the installed service. Cancellation sends the original invitation
-revision in `If-Match`.
+Before issuance, platform links open the localized installation instructions.
+The administrator selects a personal owner by email or explicitly chooses the
+shared instance. The issue response supplies a one-time token in a focused
+field. The copy button copies only `maister-supervisor start --web <origin>`.
+The operator pastes the token at the hidden prompt. Scripts can use
+`--invitation-stdin`. Cancellation sends the original invitation revision in
+`If-Match`.
 
 The host inventory shows 20 rows by default with first/next navigation. The page cursor is tied to the active administrator. The inventory stream sends revision pointers. The browser refreshes the authorized page on change and removes the inventory when it receives a scope reset. Drain and resume compare the displayed enrollment revision. Revocation confirmation names the host label and host key before sending the revision-checked request.
 
@@ -201,4 +204,4 @@ returning `404 PRECONDITION { reason: "run_unavailable" }` to the global admin.
   refreshes Active Slots and announces the observed state from
   `409 slot_already_settled`.
 
-The common installed command and native package links are specified in [ADR-243](../../decisions/adr-243.md).
+The common installed command and installation links are specified in [ADR-243](../../decisions/adr-243.md).

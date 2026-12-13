@@ -8,6 +8,8 @@ An instance administrator invites a machine to this MAIster instance. Host autho
 
 The workload keeps an approved SCP-style SSH repository locator in its original Git form. A relative path remains relative to the remote account. The current grant and applied source revision authorize the selected repository. A named runner is ready only after its installed MCP façade completes a bounded, authenticated HTTPS check against the enrolled Web origin. The probe carries a purpose-limited proof for the current binding and lease. The connector key and workload credentials stay local.
 
+A first, definitive `403 instance_mismatch` at challenge or `403 invitation_invalid` at redemption clears a newly created attempt. If an earlier exchange may have committed, preserve its key. Recovery first proves the original attempt and returns `409 enrollment_pending_redemption` when the token is still needed. The operator re-enters the original invitation only for an unused exchange.
+
 An expired or cancelled invitation is replaceable only after the instance proves it was never consumed. The connector clears that pending exchange and retains the local store and any pending conversion. An ambiguous reply retains its key and attempt. After a lost reply, the connector can prove possession of the original key and recover the committed receipt without resending the invitation. The installer pins the signed build for the host and uses an independently trusted verification key.
 
 The installed controller and tokenless committed recovery are specified in [native execution-host onboarding](execution-host-onboarding.md).

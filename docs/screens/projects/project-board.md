@@ -412,4 +412,4 @@ See the [Product workspace screen](product-workspace.md) for view switching and 
 
 ## Native host onboarding
 
-The planned selected-host and named-runner behavior follows [ADR-243](../../decisions/adr-243.md).
+The [launch dialog](../chrome/launch-dialog.md#native-host-onboarding) retains the explicit per-Run host selection and presents the actual assignment. The project administrator manages approval and the selected runner check in [Execution hosts](project-settings-execution-hosts.md).

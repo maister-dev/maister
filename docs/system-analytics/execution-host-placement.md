@@ -23,6 +23,10 @@ Migration [0457](../../web/lib/db/migrations/0457_stage_d_host_registry.sql) exp
 
 ## State machine
 
+[Migration 0502](../../web/lib/db/migrations/0502_stage_d_source_waits.sql) stores one safe source observation per request separately from the immutable admission witness. The source worker locks the pending request and compares its state version and database observation time. The authorized current receipt can report `git_source_unavailable`, `binding_pending` or `host_disconnected`. Auto shows a specific reason only when candidates agree. A fresh admission replay still returns the original receipt. Promotion and terminal outcomes supersede the observation.
+
+For enrolled hosts, require both `checkProjectRunner` and `project.runner.smoke-check.v1`. The project settings view and board preview return `runner_check_unsupported` until the operator upgrades and reconnects an older host. A configured runner is selectable for preview. The versioned catalog reports `Unknown` independently of the direct supervisor's diagnostics. Only the matching project evidence can authorize dispatch. Protected inputs additionally require `workspace.protected-inputs.v1`.
+
 A source-pending request reserves the ordinary task, with no host or pool debit. Once source and current authority are verified, acceptance records the immutable intent. A feasible scheduler claim attaches the host and reserved Run ID, then the Run transaction transfers its provisional debit. Positive quiescence releases the debit. Ambiguous delivery retains it.
 
 A trusted direct host needs a configured finite slot limit to receive work

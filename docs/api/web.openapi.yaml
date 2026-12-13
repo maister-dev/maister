@@ -31085,6 +31085,11 @@ paths:
     post:
       operationId: stageDCheckProjectRunner
       summary: Request a bounded named runner check on an authorized execution host
+      description: >-
+        Use the runnerRevision from selectedRunnerReadiness and the ETag from
+        the same settings response. Consent covers one host and runner revision.
+        Reload and reconfirm after a conflict. A successful provider check still
+        requires fresh Git and facade observations before dispatch.
       x-implementation-status: Implemented
       security:
         - sessionCookie: []

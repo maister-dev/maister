@@ -13,8 +13,9 @@ import { saveConnectorLeaseStatus, saveConnectorState } from "../state";
 
 const exec = promisify(execFile);
 
-it.skipIf(process.platform === "win32")(
+it(
   "IT-EDGE-ONB-05 status requires a fresh lease, live connector and matching workload boot",
+  { skip: process.platform === "win32", timeout: 20_000 },
   async () => {
     const directory = await mkdtemp("/tmp/maister-lease-status-");
     const socket = join(directory, "w.sock");
@@ -147,5 +148,4 @@ it.skipIf(process.platform === "win32")(
       await rm(directory, { force: true, recursive: true });
     }
   },
-  20_000,
 );

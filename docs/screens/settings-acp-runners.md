@@ -205,4 +205,4 @@ The platform default runner and providers use shared selection controls. Runner 
 
 ## Native host onboarding
 
-The planned selected-host and named-runner behavior follows [ADR-243](../decisions/adr-243.md).
+In **Project settings → Execution hosts**, the administrator selects a runner and confirms the provider request beside one host. The confirmation covers the displayed runner revision and project settings ETag. A new selection or changed revision requires fresh consent. The row shows progress, earliest retry time and the result for this host. A provider response alone cannot establish Git and façade access. Selected-runner changes invalidate the live view via SSE. See [ADR-243](../decisions/adr-243.md) and [onboarding](../system-analytics/execution-host-onboarding.md).

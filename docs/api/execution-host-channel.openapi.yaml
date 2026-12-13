@@ -1554,6 +1554,10 @@ components:
           minItems: 1
           uniqueItems: true
         capabilities:
+          description: >-
+            The operation checkProjectRunner requires project.runner.smoke-check.v1.
+            Work requiring protected workspace inputs needs workspace.protected-inputs.v1.
+            Both are negotiated independently of OS and architecture.
           type: array
           maxItems: 128
           items:
