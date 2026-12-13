@@ -13,7 +13,7 @@ import { workspaceEvidenceDigest } from "../../runtime/workspace-prepare";
 
 import { withSqliteFileLock } from "./sqlite-file-lock";
 import { SupervisorError } from "./types";
-import { executeWorkspaceGit } from "./workspace-source";
+import { nativeGitPath, executeWorkspaceGit } from "./workspace-source";
 import { isUnderRoot } from "./workspace-roots";
 
 function workspaceRefused(message: string): SupervisorError {
@@ -214,7 +214,7 @@ export async function prepareGitWorktree(args: {
     ]);
     if (
       observedCommit !== commit ||
-      commonDirectory !== join(repositoryPath, ".git")
+      nativeGitPath(commonDirectory) !== join(repositoryPath, ".git")
     )
       throw workspaceRefused(
         "the retained worktree differs from the pinned Git source",

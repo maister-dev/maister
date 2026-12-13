@@ -1,14 +1,79 @@
 import { execFileSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import { expect, it, vi } from "vitest";
 
 import { PROTECTED_WORKSPACE_INPUTS } from "../../../runtime/execution-host-control";
+import { WORKSPACE_INPUT_MANIFEST_NAME } from "../../../runtime/workspace-input-policy";
+import { prepareGitWorktree } from "../prepare-owned-workspace";
+import { withPreparedGitIndex } from "../workspace-git-index";
+import { materializeWorkspaceFlowAssets } from "../workspace-input-materialization";
+import { observePreparedGitHead } from "../workspace-status";
 import * as context from "../session-process-context";
 import * as groups from "../workload-process-group";
 import { recoverWorkspaceWorkload } from "../workspace-workload";
 import { describeHostProcessWorkload } from "../workload-profile";
 import { workspaceShellLaunch } from "../workspace-platform";
+
+it("IT-EDGE-ONB-07 prepares and verifies a native linked worktree and rejects a foreign cache", async () => {
+  const managedRoot = await realpath(await mkdtemp(join(tmpdir(), "native worktree ")));
+  try {
+    const source = join(managedRoot, "source");
+    const workspacePath = join(managedRoot, "checkout");
+    execFileSync("git", ["init", "-q", source]);
+    execFileSync("git", ["-C", source, "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+      "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-qm", "fixture"]);
+    const commit = execFileSync("git", ["-C", source, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+    const { repositoryPath } = await prepareGitWorktree({
+      source, managedRoot, workspacePath, commit, assertOwner() {},
+    });
+    const workspace = {
+      id: randomUUID(), runId: randomUUID(), projectSlug: "test", kind: "git_worktree",
+      path: workspacePath, realPath: workspacePath, repoPath: repositoryPath,
+      runDir: managedRoot, contextMounts: null, adoptedAt: new Date().toISOString(), releasedAt: null,
+    };
+    expect(await observePreparedGitHead(workspace)).toEqual({ commit, ref: "HEAD" });
+    const git = ["-C", workspacePath];
+    const readIndex = async (path: string) => (await readFile(path)).subarray(0, 4).toString();
+    expect(await withPreparedGitIndex(workspace, git, readIndex)).toBe("DIRC");
+    const foreign = { ...workspace, repoPath: source };
+    await expect(observePreparedGitHead(foreign)).rejects.toThrow("checkout identity");
+    await expect(withPreparedGitIndex(foreign, git, readIndex)).rejects.toThrow("index has changed");
+  } finally {
+    await rm(managedRoot, { recursive: true, force: true });
+  }
+});
+
+it("materializes sealed executable Flow assets for native Bash and refuses altered bytes", async () => {
+  const inputDirectory = await realpath(await mkdtemp(join(tmpdir(), "native asset ")));
+  try {
+    const bytes = "#!/bin/bash\nprintf verified\n";
+    const hash = (text: string) => createHash("sha256").update(text).digest("hex");
+    const manifest = JSON.stringify({
+      version: 1, workspaceInputDigest: "a".repeat(64),
+      files: [{ path: "flow/setup.sh", objectId: randomUUID(), sha256: hash(bytes), executable: true }],
+    });
+    const path = join(inputDirectory, "flow", "setup.sh");
+    const mode = process.platform === "win32" ? 0o444 : 0o555;
+    await mkdir(join(inputDirectory, "flow"));
+    await writeFile(join(inputDirectory, WORKSPACE_INPUT_MANIFEST_NAME), manifest, { mode: 0o444 });
+    await writeFile(path, bytes, { mode });
+    await chmod(path, mode);
+    const options = { inputDirectory, manifestDigest: hash(manifest), commandDirectory: join(inputDirectory, "command") };
+    const cwd = await materializeWorkspaceFlowAssets(options);
+    const launch = workspaceShellLaunch("./setup.sh");
+    expect(execFileSync(launch.binary, launch.arguments, { cwd, encoding: "utf8" })).toBe("verified");
+    await chmod(path, 0o600);
+    await writeFile(path, "changed");
+    await chmod(path, mode);
+    await expect(materializeWorkspaceFlowAssets(options)).rejects.toThrow("digest verification");
+  } finally {
+    await rm(inputDirectory, { recursive: true, force: true });
+  }
+});
 
 it("runs Flow Bash syntax using the native installation and limits protected input support", () => {
   const profile = describeHostProcessWorkload(

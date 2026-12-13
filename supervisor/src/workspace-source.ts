@@ -2,7 +2,7 @@ import type { WorkspaceSourceRefPage } from "../../runtime/workspace-prepare";
 import type { GitPreviewObjectEnvironment } from "../../runtime/git-preview-objects";
 
 import { execFile } from "node:child_process";
-import { isAbsolute } from "node:path";
+import { isAbsolute, sep } from "node:path";
 import { promisify } from "node:util";
 
 import { z } from "zod";
@@ -55,6 +55,11 @@ export const WorkspaceRepositoryId = OpaqueId;
 export type WorkspaceSources = Pick<ReadonlyMap<string, string>, "get" | "size"> & {
   revision?: (repositoryId: string) => string | undefined;
 };
+
+/** Translate Git's path separators only. Keep aliases visible to physical identity checks. */
+export function nativeGitPath(path: string): string {
+  return path.replaceAll("/", sep);
+}
 
 export async function executeWorkspaceGit(
   args: readonly string[],
