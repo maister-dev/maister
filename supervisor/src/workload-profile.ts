@@ -9,6 +9,8 @@ import type { SupervisorRelease } from "./release-manifest";
 import type { ExecutionHostOutboxContinuity } from "../../runtime/execution-host-hello";
 import { artifactExecutionOperations, artifactWireVersions } from "./artifact-execution-profile";
 
+export const RUNNER_EPOCH_PATH = "/_workload/runner-checks/epoch";
+export const RUNNER_EPOCH_HEADER = "x-maister-runner-epoch";
 export const WORKLOAD_PROFILE_PATH = "/_workload/profile/v1";
 const identifier = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/u);
 const version = z.string().min(1).max(128);

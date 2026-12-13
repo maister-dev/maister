@@ -18,7 +18,7 @@ import {
   enrollmentProofBytes,
   parseEnrollmentInvitation,
 } from "../../../runtime/execution-host-enrollment";
-import { WORKLOAD_PROFILE_PATH, workloadProfileShape, type WorkloadProfile } from "../workload-profile";
+import { RUNNER_EPOCH_PATH, WORKLOAD_PROFILE_PATH, workloadProfileShape, type WorkloadProfile } from "../workload-profile";
 
 import {
   credentialShape,
@@ -94,6 +94,10 @@ export function workloadIdentity(): Promise<z.infer<typeof workloadIdentityShape
   return readPrivateWorkloadProof("/_workload/identity", (value) => workloadIdentityShape.parse(value));
 }
 
+export function runnerCheckEpoch(): Promise<string> {
+  return readPrivateWorkloadProof(RUNNER_EPOCH_PATH, (value) => z.strictObject({ epoch: z.uuid() }).parse(value).epoch);
+}
+
 export async function confirmWorkloadQuiescence() {
   try {
     return await readPrivateWorkloadProof(
@@ -120,7 +124,7 @@ export async function readWorkloadProfile(): Promise<WorkloadProfile | null> {
 }
 
 function readPrivateWorkloadProof<Value>(
-  path: "/_workload/identity" | "/_workload/conversion" | "/_workload/quiescence" | typeof WORKLOAD_PROFILE_PATH,
+  path: "/_workload/identity" | "/_workload/conversion" | "/_workload/quiescence" | typeof WORKLOAD_PROFILE_PATH | typeof RUNNER_EPOCH_PATH,
   parse: (value: unknown) => Value,
 ): Promise<Value> {
   const socketPath = process.env.MAISTER_WORKLOAD_SOCKET;

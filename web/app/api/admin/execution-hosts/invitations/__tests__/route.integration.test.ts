@@ -716,7 +716,15 @@ it("IT-HCH-02 IT-ONB-09 recovers headless enrollment and rotation across certifi
         );
         return;
       }
+      if (request.url === "/_workload/runner-checks/epoch") {
+        response.end(JSON.stringify({ epoch: fixtureBootId }));
+        return;
+      }
       if (request.url === "/_workload/runner-checks") {
+        if (request.headers["x-maister-runner-epoch"] !== fixtureBootId) {
+          response.writeHead(409).end();
+          return;
+        }
         const chunks: Buffer[] = [];
         request.on("data", (chunk: Buffer) => chunks.push(chunk));
         request.once("end", () => {

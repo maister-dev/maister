@@ -1,18 +1,23 @@
 import type { FastifyInstance } from "fastify";
 import type { HostState } from "./host-state";
 
+import { randomUUID } from "node:crypto";
+
 import { readProjectRunnerCheckWorkloadInput } from "../../runtime/execution-host-runner-check";
 import { runnerSmokeProfileDigest } from "../../runtime/runner-smoke-profile";
 
 import { runNamedRunnerSmoke, SmokeRetirementError } from "./adapter-smoke";
 import { adapterSmokeCachePath } from "./adapter-smoke-cache";
 import { RunnerLaunchSchema } from "./types";
+import { RUNNER_EPOCH_HEADER, RUNNER_EPOCH_PATH } from "./workload-profile";
 
 export function registerProjectRunnerCheck(
   app: FastifyInstance,
   host: HostState,
   runtimeRoot: string,
-): () => boolean {
+): { busy: () => boolean; fenceIdleChecks: () => boolean } {
+  let epoch = randomUUID();
+  app.get(RUNNER_EPOCH_PATH, async () => ({ epoch }));
   let active = 0;
   let uncertain = false;
 
@@ -35,6 +40,11 @@ export function registerProjectRunnerCheck(
         return reply.code(400).send({ reason: "invalid_runner_check_profile" });
       if (host.getProjectRepositoryRevision(repositoryId) !== grantRevision)
         return reply.code(409).send({ reason: "project_binding_required" });
+      // No yield between validating the pre-admission epoch and joining the active set.
+      if (request.headers[RUNNER_EPOCH_HEADER] !== epoch) {
+        request.log.info({ runnerId: runner.data.runnerId }, "[FIX:onboarding] refused drained runner check");
+        return reply.code(409).send({ reason: "runner_check_drained" });
+      }
       active++;
       const status = await runNamedRunnerSmoke(
         runner.data,
@@ -74,5 +84,13 @@ export function registerProjectRunnerCheck(
     },
   );
 
-  return () => uncertain || active > 0;
+  const busy = () => uncertain || active > 0;
+  return {
+    busy,
+    fenceIdleChecks() {
+      if (busy()) return false;
+      epoch = randomUUID();
+      return true;
+    },
+  };
 }

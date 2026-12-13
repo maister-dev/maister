@@ -268,7 +268,7 @@ export async function start(
   const app = Fastify({ logger: loggerConfig });
   const hostState = bootExecutionHost({ runtimeRoot: root, logger });
   if (listener.kind === "workload") {
-    const checkingRunner = registerProjectRunnerCheck(app, hostState, root);
+    const runnerChecks = registerProjectRunnerCheck(app, hostState, root);
     const executionEnvironment = await observeProcessEnvironment();
     const identity = {
       hostKey: hostState.hostKey,
@@ -291,15 +291,15 @@ export async function start(
     });
     app.get("/_workload/quiescence", async (_req, reply) => {
       if (!hostState.runtimeStorageAvailable()) return reply.code(503).send();
-      if (checkingRunner() || registry.size() > 0 || hostState.pendingSessionProcesses().length > 0 ||
-          hostState.outstandingWorkspaceWorkloads()) return reply.code(409).send();
+      if (registry.size() > 0 || hostState.pendingSessionProcesses().length > 0 ||
+          hostState.outstandingWorkspaceWorkloads() || !runnerChecks.fenceIdleChecks()) return reply.code(409).send();
       return reply.send(identity);
     });
     app.get("/_workload/conversion", async (_req, reply) => {
       if (!hostState.runtimeStorageAvailable()) return reply.code(503).send();
       const outbox = hostState.runtimeEventOutboxStats();
       const next = hostState.nextRuntimeEventPosition();
-      if (checkingRunner() || registry.size() !== 0 || hostState.pendingSessionProcesses().length !== 0 ||
+      if (runnerChecks.busy() || registry.size() !== 0 || hostState.pendingSessionProcesses().length !== 0 ||
         outbox.unacknowledgedCount !== 0 || outbox.acknowledgedThrough === null ||
         next.streamId !== outbox.streamId ||
         BigInt(next.sequence) !== BigInt(outbox.acknowledgedThrough) + 1n)

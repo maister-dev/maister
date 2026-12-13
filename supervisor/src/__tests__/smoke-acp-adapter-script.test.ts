@@ -9,6 +9,7 @@ import Fastify from "fastify";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { runnerSmokeProfileDigest } from "../../../runtime/runner-smoke-profile";
+import { executeWorkloadControl } from "../connector/read-dispatch";
 import { openHostState } from "../host-state";
 import { registerProjectRunnerCheck } from "../runner-smoke-engine";
 import { adapterSmokeCachePath, readAdapterSmokeCache } from "../adapter-smoke-cache";
@@ -168,7 +169,7 @@ describe("smoke ACP adapter CLI helpers", () => {
     const workload = Fastify();
 
     try {
-      const checking = registerProjectRunnerCheck(workload, host, runtimeRoot);
+      const checks = registerProjectRunnerCheck(workload, host, runtimeRoot);
       const runner = {
         version: 1,
         runnerId: "named-claude",
@@ -186,14 +187,16 @@ describe("smoke ACP adapter CLI helpers", () => {
         profileDigest,
         runner,
       };
-      const check = () =>
-        workload.inject({
-          method: "POST",
-          url: "/_workload/runner-checks",
-          payload,
-        });
+      const path = process.platform === "win32"
+        ? "\\\\.\\pipe\\maister-smoke-" + host.bootId : join(runtimeRoot, "runner.sock");
+      await workload.listen({ path });
+      vi.stubEnv("MAISTER_WORKLOAD_SOCKET", path);
+      const check = (admit = async (): Promise<void> => {}) => executeWorkloadControl(
+        { operation: "checkProjectRunner", arguments: [payload] }, AbortSignal.timeout(10_000),
+        undefined, undefined, admit,
+      );
 
-      expect((await check()).statusCode).toBe(409);
+      expect((await check()).status).toBe(409);
       host.applyProjectBinding({
         kind: "install",
         projectId: "project",
@@ -204,18 +207,24 @@ describe("smoke ACP adapter CLI helpers", () => {
         locator: "git@example.test:repo.git",
         ref: "refs/heads/main",
       });
+      // Pause after the connector has admitted the check, before IPC delivery.
+      const late = await check(async () => {
+        expect(checks.fenceIdleChecks()).toBe(true);
+      });
+      expect(late).toEqual({ status: 409, body: { reason: "runner_check_drained" } });
       if (process.platform !== "win32") {
-        expect((await check()).json()).toMatchObject({
+        expect((await check()).body).toMatchObject({
           readiness: "runner_configuration_unavailable",
         });
         await chmod(credentialPath, 0o600);
       }
       const pending = check().then((response) => response);
-      await vi.waitFor(() => expect(checking()).toBe(true), { interval: 1 });
+      await vi.waitFor(() => expect(checks.busy()).toBe(true), { interval: 1 });
+      expect(checks.fenceIdleChecks()).toBe(false);
       const response = await pending;
-      expect(checking()).toBe(false);
+      expect(checks.fenceIdleChecks()).toBe(true);
 
-      expect(response.json()).toEqual({
+      expect(response.body).toEqual({
         runnerId: runner.runnerId,
         readiness: "ready",
         runnerSmokeProfileDigest: profileDigest,
@@ -229,7 +238,7 @@ describe("smoke ACP adapter CLI helpers", () => {
       expect((await stat(cache)).mode & 0o777).toBe(0o600);
       if (process.platform !== "win32") {
         await chmod(credentialPath, 0o644);
-        expect((await check()).json()).toMatchObject({ readiness: "runner_configuration_unavailable" });
+        expect((await check()).body).toMatchObject({ readiness: "runner_configuration_unavailable" });
         expect((await readFile(cache, "utf8"))).not.toContain(profileDigest);
       }
     } finally {

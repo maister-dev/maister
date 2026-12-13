@@ -38,6 +38,8 @@ import {
 import { readObjectTransferOffer } from "../../../runtime/execution-host-object-transfer";
 import { deliveryAuthorization } from "../../../runtime/execution-host-http-proof";
 
+import { RUNNER_EPOCH_HEADER } from "../workload-profile";
+import { runnerCheckEpoch } from "./enrollment";
 import { prepareObjectSend, receiveObjectUpload } from "./object-data";
 
 const log = pino({ name: "execution-host-read-dispatch" });
@@ -116,6 +118,8 @@ export async function executeWorkloadControl(
   admitLocalSlot?: SlotAdmission,
   delivery?: Readonly<{ scope: ExecutionDeliveryScope; connector: ObjectDataConnector; serverClock: () => number }>,
 ): Promise<ExecutionHostReadResult> {
+  // A successful drain invalidates checks that passed the pause guard but have not reached the workload.
+  const epoch = request.operation === "checkProjectRunner" ? await runnerCheckEpoch() : undefined;
   await admitLocalSlot?.(request, connection);
   const socketPath = process.env.MAISTER_WORKLOAD_SOCKET;
   if (!socketPath)
@@ -154,6 +158,7 @@ export async function executeWorkloadControl(
         signal,
         method,
         headers: {
+          ...(epoch ? { [RUNNER_EPOCH_HEADER]: epoch } : {}),
           ...(hostKey === undefined
             ? {}
             : { [EXECUTION_HOST_KEY_HEADER]: hostKey }),
