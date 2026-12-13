@@ -85,6 +85,10 @@ try {
   run(node, [...installation, "--build-id", randomUUID()], { admin: true, expectError: /does not match/u });
   run(node, [...installation, "--build-id", buildId], { admin: true });
   managedServices = true;
+  if (windows) {
+    // Reconfigure both stopped SCM services, including a retry after partial provisioning.
+    run(node, [...installation, "--build-id", buildId], { admin: true });
+  }
 
   if (process.platform === "darwin")
     assert.equal(readFileSync("/etc/paths.d/maister-supervisor", "utf8").trim(), installedPath);

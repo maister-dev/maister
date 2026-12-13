@@ -146,7 +146,7 @@ func provision(p paths, release, node string) error {
 	defer services.Disconnect()
 	for _, name := range []string{workloadName, connectorName} {
 		config := mgr.Config{
-			DisplayName: name, StartType: mgr.StartManual, ServiceStartName: "NT SERVICE\\" + name,
+			DisplayName: name, ServiceType: windows.SERVICE_WIN32_OWN_PROCESS, StartType: mgr.StartManual, ServiceStartName: "NT SERVICE\\" + name,
 			SidType: windows.SERVICE_SID_TYPE_UNRESTRICTED, Description: "MAIster enrolled execution host",
 		}
 		if name == connectorName {
@@ -190,6 +190,9 @@ func reconfigureStopped(service *mgr.Service, helper string, config mgr.Config, 
 	before, err := service.Config()
 	if err != nil {
 		return err
+	}
+	if before.ServiceType != config.ServiceType {
+		return errors.New("existing service must own its process")
 	}
 	if !strings.EqualFold(before.ServiceStartName, config.ServiceStartName) {
 		return errors.New("existing service has a different execution identity")

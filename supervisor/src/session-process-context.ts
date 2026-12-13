@@ -1,6 +1,8 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync, readlinkSync } from "node:fs";
 
+import { z } from "zod";
+
 import { invokeWindowsSupervisorNative } from "./windows-process-job";
 
 import { SupervisorError } from "./types";
@@ -10,12 +12,32 @@ export type HostProcessContext = Readonly<{
   pidNamespace: string;
 }>;
 
+const windowsBoot = z.string().regex(/^(?!0{32}$)[a-f0-9]{32}$/u);
+const posixBoot = z.guid();
+const linuxNamespace = z.string().regex(/^pid:\[[1-9][0-9]{0,19}\]$/u);
+const workspaceGroup = {
+  group: z.int().positive(),
+  physicalKey: z.string().regex(/^[a-f0-9]{64}$/u),
+};
+const windowsWitness = z.strictObject({
+  ...workspaceGroup, osBootIdentity: windowsBoot, pidNamespace: z.literal("win32"),
+  processOwnerToken: z.string().regex(/^[a-f0-9]{32}$/u),
+});
+const posixWitness = z.strictObject({
+  ...workspaceGroup, osBootIdentity: posixBoot, pidNamespace: z.union([linuxNamespace, z.literal("darwin")]),
+  processOwnerToken: z.undefined().optional(),
+});
+
+export function workspaceProcessSchema(context: HostProcessContext) {
+  return context.pidNamespace === "win32" ? windowsWitness : posixWitness;
+}
+
 /** Positive OS identity, independent of a Supervisor restart or its in-memory registry. */
 export function readHostProcessContext(): HostProcessContext {
   try {
     if (process.platform === "win32") {
       const id = invokeWindowsSupervisorNative(["boot-id"]);
-      if (!/^[a-f0-9]{32}$/u.test(id) || /^0+$/u.test(id))
+      if (!windowsBoot.safeParse(id).success)
         throw new Error("Windows returned an invalid boot identity");
       return { osBootIdentity: id, pidNamespace: "win32" };
     }
@@ -30,12 +52,7 @@ export function readHostProcessContext(): HostProcessContext {
             }).trim()
           : null;
 
-    if (
-      !boot ||
-      !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
-        boot,
-      )
-    ) {
+    if (!boot || !posixBoot.safeParse(boot).success) {
       throw new SupervisorError(
         "EXECUTOR_UNAVAILABLE",
         "Host OS boot identity is unavailable; physical process retirement cannot be verified",
@@ -51,7 +68,7 @@ export function readHostProcessContext(): HostProcessContext {
 
     if (
       process.platform === "linux" &&
-      !/^pid:\[[1-9][0-9]{0,19}\]$/.test(namespace)
+      !linuxNamespace.safeParse(namespace).success
     ) {
       throw new SupervisorError(
         "EXECUTOR_UNAVAILABLE",

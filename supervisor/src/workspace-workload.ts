@@ -38,7 +38,7 @@ import { STRUCTURED_ASK_UPLOAD_OBJECT_NAME } from "../../runtime/object-integrit
 import { SupervisorError } from "./types";
 import { isUnconfirmedWorkspaceReceipt } from "./host-state";
 import { workspaceShellLaunch } from "./workspace-platform";
-import { readHostProcessContext } from "./session-process-context";
+import { readHostProcessContext, workspaceProcessSchema } from "./session-process-context";
 import {
   materializeWorkspaceFlowAssets,
   readRetainedWorkspaceInput,
@@ -511,16 +511,6 @@ export async function runWorkspaceWorkload(
   };
 }
 
-const persistedProcess = z
-  .object({
-    group: z.number().int().positive(),
-  processOwnerToken: z.string().regex(/^[a-f0-9]{32}$/u).optional(),
-    physicalKey: z.string().regex(/^[a-f0-9]{64}$/),
-    osBootIdentity: z.string().uuid(),
-    pidNamespace: z.string().min(1).max(64),
-  })
-  .strict();
-
 /** A supervisor restart never repeats a shell that may have passed its gate. */
 export async function recoverWorkspaceWorkload(
   receipt: CommandReceiptRow,
@@ -534,8 +524,8 @@ export async function recoverWorkspaceWorkload(
   if (isUnconfirmedWorkspaceReceipt(receipt) && witness === undefined) return null;
   let quiescence: WorkspaceWorkloadResult["quiescence"] = "proved";
   if (witness !== undefined && workspaceProcessRetired !== true) {
-    const process = persistedProcess.safeParse(witness);
     const current = readHostProcessContext();
+    const process = workspaceProcessSchema(current).safeParse(witness);
 
     if (!process.success) quiescence = "uncertain";
     else if (process.data.osBootIdentity === current.osBootIdentity) {

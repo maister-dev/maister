@@ -22,6 +22,7 @@ import { SupervisorError } from "./types";
 import { reuseSqliteStatements } from "./sqlite-statements";
 import {
   readHostProcessContext,
+  workspaceProcessSchema,
   type HostProcessContext,
 } from "./session-process-context";
 import { commandReceiptPayloadV2 } from "./command-event";
@@ -2767,13 +2768,12 @@ export function openHostState(opts: OpenHostStateOptions = {}): HostState {
     },
     recordWorkspaceWorkloadProcess(commandId, group, physicalKey, ownerToken) {
       return storage.write(() => {
-        if (!Number.isSafeInteger(group) || group <= 0 || (process.platform === "win32") !== Boolean(ownerToken) ||
-            (ownerToken !== undefined && !/^[a-f0-9]{32}$/u.test(ownerToken)))
-          throw new HostRuntimeEventError("command_invariant_conflict", "Workload process group is invalid");
-        const witness = {
-          group, physicalKey, osBootIdentity: processContext.osBootIdentity, pidNamespace: processContext.pidNamespace,
-          ...(ownerToken ? { processOwnerToken: ownerToken } : {}),
-        };
+        const witness = workspaceProcessSchema(processContext).safeParse({
+          group, physicalKey, ...processContext,
+          ...(ownerToken !== undefined ? { processOwnerToken: ownerToken } : {}),
+        });
+        if (!witness.success)
+          throw new HostRuntimeEventError("command_invariant_conflict", "Workload process witness is invalid");
         const updated = db.prepare(`
           UPDATE command_receipts SET body_json=json_set(body_json, '$.workspaceProcess', json(?))
           WHERE command_id=? AND kind='workspace.run' AND phase='accepted'
@@ -2795,7 +2795,7 @@ export function openHostState(opts: OpenHostStateOptions = {}): HostState {
               WHERE owned.id=json_extract(command_receipts.body_json, '$.workspaceTarget.handle')
                 AND operation.operation_claim_id IS NOT NULL
             )
-        `).run(JSON.stringify(witness), commandId, physicalKey);
+        `).run(JSON.stringify(witness.data), commandId, physicalKey);
 
         return updated.changes === 1;
       });
