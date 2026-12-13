@@ -26,6 +26,7 @@ import { WebSocket } from "ws";
 import { and, desc, eq, isNull, sql } from "drizzle-orm";
 
 import { canonicalCommandJson } from "../../../../../../../runtime/command-json";
+import { PROJECT_RUNNER_CHECK_CAPABILITY } from "../../../../../../../runtime/execution-host-runner-check";
 import { runnerSmokeProfileDigest } from "../../../../../../../runtime/runner-smoke-profile";
 import { WORKLOAD_WEB_ORIGIN_HEADER } from "../../../../../../../runtime/execution-host-address";
 import {
@@ -297,7 +298,7 @@ it("IT-HCH-02 recovers headless enrollment and rotation across certificate refus
   const { invitation, inviteId } = await result.json();
   const expired = await (await issueInvitation()).json();
   await database.pool.query(
-    "UPDATE execution_host_invitations SET issued_at=now()-interval '2 minutes', consumed_at=now()-interval '90 seconds', expires_at=now()-interval '1 minute' WHERE id=$1",
+    "UPDATE execution_host_invitations SET issued_at=now()-interval '2 minutes', expires_at=now()-interval '1 minute' WHERE id=$1",
     [expired.inviteId],
   );
   const cancelled = await (await issueInvitation()).json();
@@ -705,7 +706,7 @@ it("IT-HCH-02 recovers headless enrollment and rotation across certificate refus
           backend: workloadBackend,
           supervisor: { release: "0.0.1-fixture-workload", buildId: fixtureBootId, revision: "b".repeat(40) },
           supportedWireVersions: [1],
-          operations: [...executionHostWssOperations, facadeHttpsProbeCapability, "future-provider-only"],
+          operations: [...executionHostWssOperations, PROJECT_RUNNER_CHECK_CAPABILITY, facadeHttpsProbeCapability, "future-provider-only"],
         }));
         return;
       }
@@ -713,6 +714,19 @@ it("IT-HCH-02 recovers headless enrollment and rotation across certificate refus
         response.end(
           JSON.stringify({ hostKey, storeId, bootId: fixtureBootId }),
         );
+        return;
+      }
+      if (request.url === "/_workload/runner-checks") {
+        const chunks: Buffer[] = [];
+        request.on("data", (chunk: Buffer) => chunks.push(chunk));
+        request.once("end", () => {
+          const { runner, profileDigest } = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+          const ready = runner.model === "fixture-model";
+          response.end(JSON.stringify({
+            runnerId: runner.runnerId, readiness: ready ? "ready" : "runner_configuration_unavailable",
+            runnerSmokeProfileDigest: ready ? profileDigest : null, checkedAt: new Date().toISOString(),
+          }));
+        });
         return;
       }
       if (request.url === "/_workload/project-bindings") {
@@ -1346,6 +1360,7 @@ it("IT-HCH-02 recovers headless enrollment and rotation across certificate refus
         createOutboundExecutionHostTransport(hostId, requestingGateway),
       quiesce: () => {},
       drain: requestingGateway.shutdown,
+      checkProjectRunner: requestingGateway.checkProjectRunner,
       readExecutionHost: requestingGateway.read,
       openExecutionHostObject: requestingGateway.openObject,
       subscribeExecutionHostReceive: requestingGateway.subscribeReceive,
@@ -1460,6 +1475,24 @@ it("IT-HCH-02 recovers headless enrollment and rotation across certificate refus
       .set({ updatedAt: new Date() }).where(eq(platformAcpRunners.id, runnerId));
     await rerunReadiness();
     await expect.poll(readiness, { timeout: 8_000, interval: 200 }).toMatchObject({ reason: "runner_smoke_required" });
+    // IT-ONB-09 Exercise relay persistence, authenticated transport and private workload IPC.
+    const { POST: checkRunner } = await import("@/app/api/projects/[slug]/settings/execution-host/v2/runner-checks/route");
+    async function checkNamedRunner(id: string) {
+      const version = await readBindings(new Request(projectUrl + "?runnerId=" + id), projectParams);
+      const etag = version.headers.get("etag");
+      if (!etag) throw new Error("Missing runner settings revision");
+      const response = await checkRunner(new Request(projectUrl + "/runner-checks", {
+        method: "POST", headers: { origin, "if-match": etag, "content-type": "application/json" },
+        body: JSON.stringify({ hostId: receipt.hostId, runnerId: id, acknowledgeProviderCheck: true }),
+      }), projectParams);
+      const evidence = await response.json();
+      expect(response.status, JSON.stringify(evidence)).toBe(200);
+      expect(Object.keys(evidence).sort()).toEqual(["checkedAt", "readiness", "runnerId", "runnerSmokeProfileDigest"]);
+      return evidence;
+    }
+    await expect(checkNamedRunner(runnerId)).resolves.toMatchObject({
+      runnerId, readiness: "ready", runnerSmokeProfileDigest: runnerProfile,
+    });
     namedProfiles.push({ profileDigest: runnerProfile, checkedAt });
     await rerunReadiness();
     await expect.poll(readiness, { timeout: 8_000, interval: 200 }).toMatchObject({ reason: null });
@@ -2512,6 +2545,14 @@ it("IT-HCH-02 recovers headless enrollment and rotation across certificate refus
     expect(createFrames).toEqual([createEnvelope, createEnvelope]);
     expect(facadeOriginFrames).toEqual([origin, origin]);
     await expectBindingAck("install", 4n);
+    const failedRunnerId = randomUUID();
+    await database.db.insert(platformAcpRunners).values({
+      id: failedRunnerId, adapter: "opencode", capabilityAgent: "opencode",
+      model: "fixture-failure", provider: { kind: "agent_native" },
+    });
+    await expect(checkNamedRunner(failedRunnerId)).resolves.toMatchObject({
+      runnerId: failedRunnerId, readiness: "runner_configuration_unavailable", runnerSmokeProfileDigest: null,
+    });
     await expect(requestingGateway.read(receipt.hostId, repositoryRead)).resolves.toMatchObject({
       status: 200,
       body: { repositoryId: project.id, commit: privateHead },

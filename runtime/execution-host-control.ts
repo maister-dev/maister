@@ -1031,6 +1031,7 @@ export function readWssReply(value: unknown): ExecutionHostControlReply {
   const operation =
     payload?.operation === "acknowledgeRuntimeEvents" ||
     payload?.operation === "applyProjectBinding" ||
+    payload?.operation === "checkProjectRunner" ||
     payload?.operation === "openRuntimeObjectContent" ||
     payload?.operation === "uploadRuntimeObject"
       ? payload.operation
