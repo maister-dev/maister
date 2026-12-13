@@ -317,7 +317,7 @@ async function startInstalled(args) {
   try {
     const result = await startSupervisor(posixManager(controller.signal), {
       origin, signal: controller.signal,
-      invitation: values["invitation-stdin"] ? readInvitationStdin : () => promptInvitation(controller.signal),
+      invitation: values["invitation-stdin"] ? () => readInvitationStdin(process.stdin, controller.signal) : () => promptInvitation(controller.signal),
     });
     process.stdout.write(JSON.stringify(result) + "\n");
   } finally {

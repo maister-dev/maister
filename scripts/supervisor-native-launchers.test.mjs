@@ -23,6 +23,9 @@ test("IT-ONB-05 launchd and systemd service definitions retain distinct owners a
   const read = (file) => readFileSync(new URL(`../deploy/${file}`, import.meta.url), "utf8");
   assert.match(read("maister-supervisor-connector.service"), /^RestartPreventExitStatus=78$/mu);
   assert.match(read("maister-supervisor-workload.service"), /^Environment=PATH=@MAISTER_NODE_BIN@:\/opt\/maister-supervisor\/current\/supervisor\/node_modules\/\.bin:/mu);
+  const unit = read("maister-supervisor-workload.service");
+  assert.match(unit, /^ProtectSystem=strict$/mu);
+  assert.match(unit, /^PrivateTmp=true$/mu);
   const socket = read("maister-supervisor-workload.socket");
   assert.match(socket, /^SocketMode=0600$/mu);
   assert.match(socket, /^SocketUser=maister-connector$/mu);

@@ -101,6 +101,13 @@ try {
     cwd: scratch, expectError: /Expected a versioned MAIster invitation/u,
   });
   assert.match(run(cli, ["status"], { cwd: scratch }), /"connection"\s*:\s*"disconnected"/u);
+  if (process.platform === "linux") {
+    const pid = run("systemctl", ["show", "--property=MainPID", "--value", "maister-supervisor-workload.service"]).trim();
+    assert.match(pid, /^[1-9][0-9]*$/u);
+    // Exercise the actual service mount namespace as the workload user.
+    run("nsenter", ["--target", pid, "--mount", "--", "runuser", "-u", "maister-workload", "--", node, "-e",
+      "const fs=require('node:fs'); fs.rmdirSync(fs.mkdtempSync('/tmp/maister-smoke-'))"], { admin: true });
+  }
   if (!windows) {
     const connectorDir = mac ? "/var/db/maister-supervisor-connector" : "/var/lib/maister-supervisor-connector";
     run("sudo", ["-u", mac ? "_maisterworkload" : "maister-workload", "test", "!", "-r", connectorDir]);

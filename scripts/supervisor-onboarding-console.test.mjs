@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import test from "node:test";
-import { Readable } from "node:stream";
+import { PassThrough, Readable } from "node:stream";
 import { readInvitationStdin } from "../runtime/supervisor-console.mjs";
 
 test("rejects malformed invitation IDs before writing pending state", async () => {
@@ -11,6 +11,16 @@ test("rejects malformed invitation IDs before writing pending state", async () =
     const token = ["eh1", ...ids, "c".repeat(43)].join(".");
     await assert.rejects(readInvitationStdin(Readable.from([Buffer.from(token)])), /Expected a versioned/);
   }
+});
+
+test("IT-EDGE-ONB-01 abort interrupts an open invitation pipe without waiting for EOF", { timeout: 1500 }, async () => {
+  const pipe = new PassThrough();
+  const controller = new AbortController();
+  const pending = readInvitationStdin(pipe, controller.signal);
+  pipe.write("partial");
+  controller.abort();
+  await assert.rejects(pending, { code: "ABORT_ERR" });
+  assert.equal(pipe.destroyed, true);
 });
 
 const fixture = String.raw`

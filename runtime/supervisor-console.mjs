@@ -1,4 +1,5 @@
 import { stdin, stderr } from "node:process";
+import { addAbortSignal } from "node:stream";
 
 import { invitationIds } from "./enrollment-invitation.mjs";
 
@@ -13,11 +14,12 @@ function invitationText(data) {
   return result;
 }
 
-export async function readInvitationStdin(input = stdin) {
+export async function readInvitationStdin(input = stdin, signal) {
   if (input.isTTY) throw new Error("Supply --invitation-stdin from a pipe or file");
   const chunks = [];
   let bytes = 0;
-  for await (const chunk of input) {
+  signal?.throwIfAborted();
+  for await (const chunk of signal ? addAbortSignal(signal, input) : input) {
     const data = Buffer.from(chunk);
     bytes += data.length;
     if (bytes > maxInvitationBytes) throw new Error("Enrollment invitation exceeds the stdin limit");

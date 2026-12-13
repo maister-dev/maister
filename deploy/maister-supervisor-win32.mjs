@@ -170,7 +170,7 @@ export async function runWindowsLauncher(command, args) {
       if (!values.web) throw new Error("Usage: maister-supervisor start --web HTTPS_ORIGIN [--invitation-stdin]");
       const result = await startSupervisor(services, {
         origin: supervisorWebOrigin(values.web), signal: abort.signal,
-        invitation: values["invitation-stdin"] ? readInvitationStdin : () => promptInvitation(abort.signal),
+        invitation: values["invitation-stdin"] ? () => readInvitationStdin(process.stdin, abort.signal) : () => promptInvitation(abort.signal),
       });
       process.stdout.write(JSON.stringify(result) + "\n");
       return;

@@ -22,6 +22,7 @@ Restart=on-failure
 RestartSec=3
 NoNewPrivileges=true
 ProtectSystem=strict
+PrivateTmp=true
 ProtectHome=true
 UMask=0077
 KillMode=mixed
