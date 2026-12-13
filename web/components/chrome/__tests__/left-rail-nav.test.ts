@@ -120,6 +120,24 @@ describe("LeftRail navigation", () => {
     expect(html).toContain('viewBox="0 0 24 24"');
     expect(html).not.toContain("M6.9 1.7h2.2");
   });
+
+  it("merges an optional className onto the nav without dropping its adaptive cap", () => {
+    const html = renderToStaticMarkup(
+      createElement(LeftRailNavView, {
+        activeSection: "inbox",
+        ariaLabel: "Sections",
+        className: "px-1",
+        comingSoon: "Coming soon",
+        sections,
+        variant: "expanded",
+      }),
+    );
+    const navTag = html.match(/<nav\b[^>]*>/)?.[0] ?? "";
+
+    expect(navTag).toContain("max-h-[45%]");
+    expect(navTag).toContain("overflow-y-auto");
+    expect(navTag).toContain("px-1");
+  });
 });
 
 // T5.7 (ADR-169 D7). The two counters are separate populations, and the tone is
