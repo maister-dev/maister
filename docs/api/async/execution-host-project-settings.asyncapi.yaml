@@ -18,6 +18,14 @@ channels:
           minLength: 1
           maxLength: 128
     subscribe:
+      bindings:
+        http:
+          type: request
+          method: GET
+          query:
+            type: object
+            properties:
+              runnerId: { type: string, minLength: 1, maxLength: 128 }
       operationId: stageDProjectHostSettingsStream
       message:
         name: ProjectExecutionHostSettingsEvent

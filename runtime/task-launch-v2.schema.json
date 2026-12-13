@@ -1572,6 +1572,21 @@
             "enum": [
               null
             ]
+          },
+          "queueReason": {
+            "type": "string",
+            "enum": [
+              "launch_capacity_wait",
+              "launch_parent_capacity_wait",
+              "launch_execution_host_capacity",
+              "launch_execution_host_limit_required",
+              "launch_execution_host_unavailable",
+              "launch_execution_host_draining",
+              "host_pressured",
+              "project_binding_required",
+              "host_transport_operations_unavailable",
+              "launch_runner_readiness_required"
+            ]
           }
         }
       },
@@ -1675,6 +1690,21 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 128
+          },
+          "queueReason": {
+            "type": "string",
+            "enum": [
+              "launch_capacity_wait",
+              "launch_parent_capacity_wait",
+              "launch_execution_host_capacity",
+              "launch_execution_host_limit_required",
+              "launch_execution_host_unavailable",
+              "launch_execution_host_draining",
+              "host_pressured",
+              "project_binding_required",
+              "host_transport_operations_unavailable",
+              "launch_runner_readiness_required"
+            ]
           }
         }
       },

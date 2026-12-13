@@ -120,6 +120,19 @@ test("Stage D v2 launch contract keeps source-pending fields distinct from froze
     assert.equal(validate({ ...pending, intentId: pending.requestId }), false);
     assert.equal(validate({ ...pending, runId: null }), false);
     assert.equal(validate({ ...pending, kind: "accepted" }), false);
-    assert.equal(ajv.compile(shared.receipt)(pending), validate(pending));
+    const accepted = {
+      schemaVersion: 2, requestId: "request", stateVersion: 2, kind: "accepted",
+      intentId: "request", acceptedAt: pending.requestedAt, settingsDigest: "0".repeat(64),
+      placement: pending.placement, runId: null, actualExecutionHostId: null,
+      queueReason: "launch_runner_readiness_required", readinessDetail: "runner_smoke_required",
+    };
+    const { readinessDetail, ...placed } = accepted;
+    const bound = { ...placed, kind: "bound", actualExecutionHostId: "host" };
+    for (const contract of [validate, ajv.compile(shared.receipt)]) {
+      for (const receipt of [pending, accepted, bound])
+        assert.equal(contract(receipt), true, JSON.stringify(contract.errors));
+      assert.equal(contract({ ...accepted, queueReason: "unknown" }), false);
+      assert.equal(contract({ ...bound, readinessDetail }), false);
+    }
   }
 });
