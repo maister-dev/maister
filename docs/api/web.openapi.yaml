@@ -23815,7 +23815,11 @@ paths:
             text/event-stream:
               schema:
                 type: string
-                description: SSE receipt frames carry TaskLaunchReceiptV2 and use stateVersion as the event ID.
+                description: >
+                  SSE receipt frames carry TaskLaunchReceiptV2 and use stateVersion as the event ID.
+                  While pendingSource, a change in readinessDetail emits another frame with the
+                  same ID. Refresh the current receipt on every frame. Only a mutation advances
+                  the version used for cancel and replace.
           headers:
             Location:
               description: Authorized intent status resource.
