@@ -47,6 +47,7 @@ import { respondToHitl } from "@/lib/services/hitl";
 import { fakeExecutionHosts } from "@/test-support/fake-execution-host";
 import { createAgentFlowTaskLaunchSource } from "@/lib/agents/flow-launch-authority";
 import { cancelInteractiveTaskLaunch } from "@/lib/tasks/launch-cancel";
+import { enrolledLaunchRunnerPreview, selectInteractiveProjectHost } from "@/lib/execution-host/project-placement";
 import * as lifecycle from "@/lib/server-lifecycle";
 import { seedProjectRow } from "@/test-support/execution-host-seed";
 import { seedReadyProjectSupervisor } from "@/test-support/retained-outbound-host";
@@ -426,6 +427,23 @@ describe("launchAgentRun — agent drives a flow (M39, ADR-106)", () => {
     });
     // This host can run ordinary worktrees but lacks protected workspace inputs.
     const mounted = await seedProjectRow(testDatabase.db);
+    const { rows: [revision] } = await pool.query<{ id: string; manifest: object }>(
+      "SELECT id, manifest FROM flow_revisions WHERE flow_ref_id='bugfix'",
+    );
+    await pool.query(`UPDATE flow_revisions SET manifest=jsonb_set(
+      jsonb_set(manifest, '{compat,engine_min}', '"3.4.0"'), '{nodes,0,settings}', $2::jsonb) WHERE id=$1`,
+      [revision.id, JSON.stringify({ context_repos: [{ project: mounted.slug }] })]);
+    const preview = () => enrolledLaunchRunnerPreview(testDatabase.db, projectId, hostId, ["afl-runner"], revision.id);
+    await expect(preview()).resolves.toMatchObject({ readiness: "host_transport_operations_unavailable" });
+    await expect(selectInteractiveProjectHost(testDatabase.db, projectId, "afl-runner", { kind: "anyEligible" },
+      { flowRevisionId: revision.id })).rejects.toMatchObject({ code: "EXECUTOR_UNAVAILABLE" });
+    vi.stubEnv("MAISTER_CONTEXT_MOUNT_ENABLED", "false");
+    try {
+      await expect(preview()).resolves.toMatchObject({ readiness: "ready" });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    await pool.query("UPDATE flow_revisions SET manifest=$2 WHERE id=$1", [revision.id, revision.manifest]);
     await pool.query("UPDATE agent_project_links SET context_repos=$2 WHERE project_id=$1 AND agent_id='pkg:standalone'",
       [projectId, JSON.stringify([{ project: mounted.slug }])]);
     expect((await launch("pkg:standalone")).status).toBe(503);

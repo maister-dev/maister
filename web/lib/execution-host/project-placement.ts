@@ -16,6 +16,8 @@ import {
 } from "@/lib/db/schema";
 import { declareStageDPlacementWriter } from "@/lib/db/stage-d-writer-capability";
 import { MaisterError, isMaisterError } from "@/lib/errors";
+import { contextMountEnabled } from "@/lib/instance-config";
+import { capabilityBearingSettings } from "@/lib/flows/enforcement";
 import { compileManifest } from "@/lib/flows/graph/compile";
 import { flowTraversalRequirements } from "@/lib/flows/graph/traversal-requirements";
 import { parseExecutableStoredFlowManifest } from "@/lib/flows/manifest-parser";
@@ -99,7 +101,7 @@ async function supportsWorkspaceDemand(
   const checkpoint = operations.includes("checkpointSession");
   if (protectedInputs && checkpoint) return true;
   if (!protectedInputs && demand.readOnlyCheckout) return false;
-  if (!protectedInputs && demand.agentId) {
+  if (!protectedInputs && contextMountEnabled() && demand.agentId) {
     const [link] = await db.select({ contexts: agentProjectLinks.contextRepos }).from(agentProjectLinks)
       .where(and(eq(agentProjectLinks.projectId, demand.projectId), eq(agentProjectLinks.agentId, demand.agentId)));
     if (link?.contexts?.length) return false;
@@ -111,9 +113,15 @@ async function supportsWorkspaceDemand(
   const manifest = parseExecutableStoredFlowManifest(flow.manifest, {
     code: "CONFIG", surface: "project-host-placement", manifestLabel: "accepted Flow revision",
   });
-  if (!protectedInputs && manifest.nodes?.some((node) =>
-    (node.type === "cli" || node.type === "check") && node.input?.form_answers)) return false;
-  return checkpoint || !flowTraversalRequirements(compileManifest(manifest)).ownedPrompts;
+  const graph = compileManifest(manifest);
+  if (!protectedInputs) {
+    const contexts = contextMountEnabled();
+    for (const node of graph.nodes.values()) {
+      if ((node.nodeType === "cli" || node.nodeType === "check") && node.input?.form_answers) return false;
+      if (contexts && capabilityBearingSettings(node.nodeType, node.settings)?.context_repos?.length) return false;
+    }
+  }
+  return checkpoint || !flowTraversalRequirements(graph).ownedPrompts;
 }
 
 async function enrolledPlacementEvidence(db: Db, host: ExecutionHost, demand: PlacementDemand) {
