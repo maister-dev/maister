@@ -3,21 +3,27 @@
 import type { ReactElement } from "react";
 import type { PersonalHostInventory } from "@/lib/execution-host/personal-inventory";
 
-import { useState } from "react";
+import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 
+import { ConfirmDeleteDialog } from "@/components/feedback/confirm-delete-dialog";
 import { SelectField } from "@/components/ui/select-field";
 import { Button } from "@/components/ui/button";
 
 export function PersonalExecutionHosts({
   inventory,
+  origin,
 }: {
   inventory: PersonalHostInventory;
-}): ReactElement | null {
+  origin: string | null;
+}): ReactElement {
   const t = useTranslations("settings.personalExecutionHosts");
   const router = useRouter();
   const [host, setHost] = useState(inventory.hosts[0]?.id ?? "");
+  const [refreshing, startTransition] = useTransition();
+  const [withdrawRevision, setWithdrawRevision] = useState<string | null>(null);
+  const refresh = () => startTransition(() => router.refresh());
   const [project, setProject] = useState("");
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<
@@ -41,11 +47,27 @@ export function PersonalExecutionHosts({
   );
   const selectedHost = inventory.hosts.find(({ id }) => id === host);
 
-  if (!inventory.hosts.length) return null;
+  const selectedProject = projects.find(({ id }) => id === project);
+  const withdrawing = offer && !offer.withdrawn;
+  const disabled = busy || refreshing;
+  const webOrigin =
+    origin?.startsWith("https://") && !new URL(origin).port ? origin : null;
+  const firstHost = inventory.hosts[0]?.id ?? "";
+
+  // A server refresh can remove the currently selected host or project.
+  if (!selectedHost && host !== firstHost) {
+    setHost(firstHost);
+    setProject("");
+    setResult(null);
+    setWithdrawRevision(null);
+  } else if (project && !selectedProject) {
+    setProject("");
+    setResult(null);
+    setWithdrawRevision(null);
+  }
 
   async function change(): Promise<void> {
-    if (!host || !project) return;
-    const withdraw = offer && !offer.withdrawn;
+    if (!selectedHost || !selectedProject || disabled) return;
 
     setBusy(true);
     setResult(null);
@@ -53,16 +75,18 @@ export function PersonalExecutionHosts({
       const response = await fetch(
         `/api/me/execution-hosts/${encodeURIComponent(host)}/offers/${encodeURIComponent(project)}`,
         {
-          method: withdraw ? "DELETE" : "PUT",
+          method: withdrawing ? "DELETE" : "PUT",
           headers: { "If-Match": `"${offer?.revision ?? "0"}"` },
         },
       );
 
-      setResult(response.ok ? (withdraw ? "withdrawn" : "offered") : "failed");
+      setResult(
+        response.ok ? (withdrawing ? "withdrawn" : "offered") : "failed",
+      );
     } catch {
       setResult("failed");
     } finally {
-      router.refresh();
+      refresh();
       setBusy(false);
     }
   }
@@ -70,63 +94,119 @@ export function PersonalExecutionHosts({
   return (
     <section className="mb-5 rounded-[16px] border border-line bg-paper px-7 py-5">
       <h2 className="mb-2 text-sm font-semibold">{t("title")}</h2>
-      <p className="mb-3 text-sm text-mute">{t("description")}</p>
+      <p className="mb-3 text-sm text-mute">
+        {t(inventory.hosts.length ? "description" : "empty")}
+      </p>
+      <ul className="mb-3 divide-y divide-line text-sm">
+        {inventory.hosts.map((item) => (
+          <li key={item.id} className="py-2">
+            <strong>{item.label}</strong>{" "}
+            {item.connected
+              ? t("connection.connected")
+              : webOrigin
+                ? t("connection.disconnected", { origin: webOrigin })
+                : t("disconnectedHelp")}
+            <ul className="mt-1 text-mute">
+              {inventory.offers
+                .filter((entry) => entry.hostId === item.id && !entry.withdrawn)
+                .map((entry) => {
+                  const visible = inventory.projects.find(
+                    ({ id }) => id === entry.projectId,
+                  );
+
+                  return (
+                    <li key={entry.projectId}>
+                      {visible ? (
+                        <>
+                          <strong>{visible.name}</strong> · {t(entry.approval)}
+                        </>
+                      ) : (
+                        t("formerProject", { id: entry.projectId })
+                      )}
+                    </li>
+                  );
+                })}
+            </ul>
+          </li>
+        ))}
+      </ul>
       <div className="flex flex-wrap items-end gap-3">
-        <SelectField
-          disabled={busy}
-          label={t("host")}
-          options={inventory.hosts.map(({ id, label }) => ({
-            value: id,
-            label,
-          }))}
-          value={host}
-          onChange={(id) => {
-            setHost(id);
-            setProject("");
-            setResult(null);
-          }}
-        />
-        <SelectField
-          disabled={busy}
-          label={t("project")}
-          options={projects.map(({ id, name }) => ({ value: id, label: name }))}
-          value={project}
-          onChange={(id) => {
-            setProject(id);
-            setResult(null);
-          }}
-        />
+        {selectedHost ? (
+          <>
+            <SelectField
+              disabled={disabled}
+              label={t("host")}
+              options={inventory.hosts.map(({ id, label }) => ({
+                value: id,
+                label,
+              }))}
+              value={host}
+              onChange={(id) => {
+                setHost(id);
+                setProject("");
+                setResult(null);
+                setWithdrawRevision(null);
+              }}
+            />
+            <SelectField
+              disabled={disabled}
+              label={t("project")}
+              options={projects.map(({ id, name }) => ({
+                value: id,
+                label: name,
+              }))}
+              value={project}
+              onChange={(id) => {
+                setProject(id);
+                setResult(null);
+                setWithdrawRevision(null);
+              }}
+            />
+            <Button
+              disabled={disabled || !selectedProject}
+              variant={withdrawing ? "danger-soft" : "primary"}
+              onClick={() =>
+                withdrawing
+                  ? setWithdrawRevision(offer.revision)
+                  : void change()
+              }
+            >
+              {t(withdrawing ? "withdraw" : "offer")}
+            </Button>
+            {selectedProject &&
+            withdrawing &&
+            withdrawRevision === offer.revision ? (
+              <ConfirmDeleteDialog
+                body={t("withdrawConfirm", {
+                  host: selectedHost.label,
+                  project: selectedProject.name,
+                })}
+                busy={disabled}
+                cancelLabel={t("cancel")}
+                confirmLabel={t("withdraw")}
+                error={null}
+                testId="withdraw-execution-host"
+                title={t("withdraw")}
+                onClose={() => setWithdrawRevision(null)}
+                onConfirm={() => {
+                  setWithdrawRevision(null);
+                  void change();
+                }}
+              />
+            ) : null}
+          </>
+        ) : null}
         <Button
-          disabled={busy || !host || !project}
-          type="button"
-          onClick={() => void change()}
-        >
-          {t(offer && !offer.withdrawn ? "withdraw" : "offer")}
-        </Button>
-        <Button
-          disabled={busy}
-          type="button"
+          disabled={disabled}
           variant="secondary"
           onClick={() => {
             setResult(null);
-            router.refresh();
+            refresh();
           }}
         >
-          {t("refresh")}
+          {t(refreshing ? "refreshing" : "refresh")}
         </Button>
       </div>
-      {selectedHost ? (
-        <p className="mt-2 text-sm text-mute">
-          {t(
-            `connection.${selectedHost.connected ? "connected" : "disconnected"}`,
-          )}
-        </p>
-      ) : null}
-      {offer &&
-      !offer.withdrawn &&
-      inventory.projects.some(({ id }) => id === project) ? (
-        <p className="mt-2 text-sm text-mute">{t(offer.approval)}</p>
-      ) : null}
       {result ? (
         <p
           className="mt-2 text-sm"

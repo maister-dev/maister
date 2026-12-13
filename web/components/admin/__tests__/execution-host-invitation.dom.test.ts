@@ -15,6 +15,7 @@ it("IT-ONB-07 IT-ONB-04 requires an owner and separates the issued token from th
   const token = "one-time-private-invitation";
 
   vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
+    if (init.method === "DELETE") return new Response(null, { status: 204 });
     requests.push(JSON.parse(String(init.body)));
 
     return Response.json(
@@ -58,12 +59,23 @@ it("IT-ONB-07 IT-ONB-04 requires an owner and separates the issued token from th
             : "/operations/execution-hosts";
 
         expect(
-          Array.from(container.querySelectorAll("a"), (link) => link.href),
-        ).toEqual(
-          ["macos", "linux", "windows"].map(
-            (os) => "https://docs.imaister.dev" + guide + "#" + os,
+          Array.from(container.querySelectorAll("a"), (link) =>
+            decodeURI(link.href),
           ),
+        ).toEqual(
+          [
+            locale === "ru"
+              ? "установка-проверенного-cli"
+              : "install-the-verified-cli",
+            "macos",
+            "linux",
+            "windows",
+          ].map((os) => "https://docs.imaister.dev" + guide + "#" + os),
         );
+        for (const link of container.querySelectorAll("a")) {
+          expect(link.target).toBe("_blank");
+          expect(link.rel).toBe("noopener noreferrer");
+        }
         const name = container.querySelector("input")!;
         const submit = container.querySelector<HTMLButtonElement>(
           'button[type="submit"]',
@@ -97,6 +109,13 @@ it("IT-ONB-07 IT-ONB-04 requires an owner and separates the issued token from th
         expect(container.textContent).not.toContain(token);
         expect(container.querySelector("input")?.value).toBe(token);
         expect(document.activeElement).toBe(container.querySelector("input"));
+        const cancel = [...container.querySelectorAll("button")].find(
+          (button) => button.textContent === copy.cancel,
+        )!;
+
+        await act(async () => cancel.click());
+        expect(document.activeElement).toBe(container.querySelector("input"));
+        expect(container.querySelector("input")?.value).toBe("Laptop");
       } finally {
         act(() => root.unmount());
         container.remove();

@@ -18,6 +18,11 @@ it("IT-ONB-08 scopes consent and feedback to one host and the displayed runner r
   const writes: unknown[] = [];
 
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  let getCount = 0;
+  let streamCount = 0;
+  let disconnect: () => void = () => {
+    throw new Error("Missing settings stream");
+  };
   let refresh: () => void = () => {
     throw new Error("Missing settings stream");
   };
@@ -25,8 +30,28 @@ it("IT-ONB-08 scopes consent and feedback to one host and the displayed runner r
   vi.stubGlobal(
     "EventSource",
     class {
+      static CLOSED = 2;
+      readyState = 1;
+      onerror?: () => void;
+      onopen?: () => void;
       onmessage?: (event: MessageEvent<string>) => void;
       constructor() {
+        streamCount++;
+        disconnect = () => {
+          this.readyState = 2;
+          this.onerror?.();
+        };
+        queueMicrotask(() => {
+          this.onopen?.();
+          this.onmessage?.(
+            new MessageEvent("message", {
+              data: JSON.stringify({
+                type: "projectHostSettingsChanged",
+                viewRevision: "initial",
+              }),
+            }),
+          );
+        });
         refresh = () =>
           this.onmessage?.(
             new MessageEvent("message", {
@@ -41,6 +66,7 @@ it("IT-ONB-08 scopes consent and feedback to one host and the displayed runner r
     },
   );
   let runnerRevision = revision;
+  let checkedAt: string | null = "2030-12-31T12:00:00Z";
   let status = 200;
   let result = "ready";
   let observation = "runner_smoke_required";
@@ -50,9 +76,12 @@ it("IT-ONB-08 scopes consent and feedback to one host and the displayed runner r
   vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
     if (init.method === "POST") {
       writes.push(JSON.parse(String(init.body)));
+      if (status === 200) checkedAt = null;
 
       return Response.json({ readiness: result }, { status });
     }
+
+    getCount++;
 
     return Response.json(
       {
@@ -70,7 +99,7 @@ it("IT-ONB-08 scopes consent and feedback to one host and the displayed runner r
             runnerId: "code",
             runnerRevision,
             readiness: observation,
-            checkedAt: observation === "ready" ? "2031-01-01T12:00:00Z" : null,
+            checkedAt,
             checkCapable: true,
             checkInProgress: hostId === "south" && inProgress,
             cooldownUntil: hostId === "south" ? cooldown : null,
@@ -91,6 +120,7 @@ it("IT-ONB-08 scopes consent and feedback to one host and the displayed runner r
     await act(async () =>
       root.render(createElement(NextIntlClientProvider, provider)),
     );
+    expect(getCount).toBe(1);
     const [north, south] = container.querySelectorAll<HTMLInputElement>(
       'input[type="checkbox"]',
     );
@@ -122,6 +152,7 @@ it("IT-ONB-08 scopes consent and feedback to one host and the displayed runner r
     );
     const copy = messages.board.executionHostSettings;
     const feedback = () => south.closest("li")!.textContent;
+
     await act(async () => south.click());
     status = 202;
     inProgress = true;
@@ -136,6 +167,7 @@ it("IT-ONB-08 scopes consent and feedback to one host and the displayed runner r
     await act(async () => checkButton(south).click());
     expect(feedback()).toContain("You can check again");
     cooldown = null;
+    checkedAt = "2031-01-01T11:00:00Z";
     await act(async () => refresh());
     expect(feedback()).not.toContain("You can check again");
     expect(south.disabled).toBe(false);
@@ -146,9 +178,21 @@ it("IT-ONB-08 scopes consent and feedback to one host and the displayed runner r
     expect(feedback()).toContain(copy.checkNeedsSetup);
     // Another administrator succeeds without changing the settings ETag.
     observation = "ready";
+    checkedAt = "2031-01-01T12:00:00Z";
     await act(async () => refresh());
     expect(feedback()).toContain(copy.readiness.ready);
     expect(feedback()).not.toContain(copy.checkNeedsSetup);
+    await act(async () => disconnect());
+    expect(container.textContent).toContain(copy.liveUnavailable);
+    expect(south.disabled).toBe(true);
+    const reload = [...container.querySelectorAll("button")].find(
+      (button) => button.textContent === copy.reload,
+    )!;
+
+    await act(async () => reload.click());
+    expect(streamCount).toBe(2);
+    expect(container.textContent).not.toContain(copy.liveUnavailable);
+    expect(south.disabled).toBe(false);
   } finally {
     act(() => root.unmount());
     container.remove();

@@ -2077,6 +2077,8 @@
       "automatic": "Any eligible supervisor",
       "save": "Save placement",
       "approve": "Approve repository access",
+      "removeConfirm": "Remove repository access for {host}? The project will no longer be able to start new work on this host.",
+      "cancel": "Cancel",
       "approveNewSource": "Approve current repository revision",
       "remove": "Remove access",
       "empty": "Enrolled instance hosts and personal hosts offered to this project appear here.",
@@ -2125,7 +2127,7 @@
       },
       "checkRunnerLabel": "Runner to check",
       "checkAcknowledgement": "Allow a provider request for {runner} on {host}",
-      "checkCooldown": "You can check again at {time}.",
+      "checkCooldown": "You can check again at",
       "checkRunner": "Check runner",
       "checkingRunner": "Checking runner…",
       "checkSubmitted": "The runner responded. Project readiness updates after Git and Web access checks.",
@@ -2500,9 +2502,14 @@
   "settings": {
     "personalExecutionHosts": {
       "title": "Personal execution hosts",
-      "description": "A project administrator must approve repository access before a shared host can run project work.",
+      "description": "Offer your host to a project. A project administrator must approve repository access before it can run project work.",
       "host": "Execution host",
       "project": "Project",
+      "withdrawConfirm": "Withdraw {host} from {project}? This also removes repository access.",
+      "cancel": "Cancel",
+      "empty": "Ask an instance administrator to issue an invitation with you as the host owner.",
+      "refreshing": "Refreshing status…",
+      "disconnectedHelp": "Disconnected. Ask the instance administrator for the Web address shown in the invitation panel.",
       "formerProject": "Former project {id}",
       "offer": "Offer to project",
       "withdraw": "Withdraw offer",
@@ -2511,13 +2518,13 @@
       "failed": "Could not change the offer. Review the latest settings and retry.",
       "connection": {
         "connected": "Connected to Web",
-        "disconnected": "Disconnected. On the host, run maister-supervisor start again."
+        "disconnected": "Disconnected. On the host, run maister-supervisor start --web {origin}"
       },
       "refresh": "Refresh status",
       "sourceChanged": "Ask a project administrator to approve the new Git source in Project settings → Execution hosts.",
       "pendingApply": "Approved. Wait for the supervisor to confirm the repository on this connection, then refresh status.",
       "approved": "Repository confirmed. Ask a project administrator to select the runner and click Check runner on this host in Project settings → Execution hosts.",
-      "awaitingApproval": "Ask the project administrator to approve repository access in Execution hosts."
+      "awaitingApproval": "Ask the project administrator to click Approve repository access in Project settings → Execution hosts."
     },
     "requestFailed": "Could not save the settings. Try again.",
     "title": "Settings",
@@ -3063,7 +3070,7 @@
       "replaced": "Launch replaced",
       "settled": "Run finished"
     },
-    "stageDSourceDeadline": "Repository ref {ref} · verification deadline {deadline}",
+    "stageDSourceDeadline": "Repository ref {ref} · verification deadline",
     "stageDOriginalRun": "Original Run {run} was removed.",
     "stageDSuccessor": "Open replacement request",
     "executionHostDefaultNamed": "Default · {name}",

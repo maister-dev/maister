@@ -47,6 +47,7 @@ import {
 import { useTranslations } from "next-intl";
 import clsx from "clsx";
 
+import { VersionedTaskLaunchStatus } from "./versioned-task-launch-status";
 import { useTaskLaunchIntent } from "./use-task-launch-intent";
 import { TaskEnforcementRefusalNotice } from "./task-enforcement-refusal-notice";
 import {
@@ -80,7 +81,6 @@ import {
 import { describeScheduledLaunchTime } from "@/lib/scheduled-launches/time";
 import { useIsClient } from "@/lib/use-is-client";
 import { TASK_LAUNCH_V2_MEDIA_TYPE, type TaskLaunchLifecycle } from "@/lib/tasks/launch-v2-receipt";
-import Link from "next/link";
 
 type LaunchFlowOption = {
   id: string;
@@ -771,18 +771,6 @@ function LaunchPopoverContent({
     forceRelaunch ? "concurrent" : "ordinary",
   );
   const busy = localBusy || intent.busy;
-  const versionedRequestId = intent.versionedReceipt?.requestId;
-  const refreshLaunchReceipt = intent.refresh;
-  useEffect(() => {
-    if (!open || !versionedRequestId || intent.busy) return;
-    const source = new EventSource(`/api/task-launch-intents/${encodeURIComponent(versionedRequestId)}`);
-    source.addEventListener("receipt", () => { void refreshLaunchReceipt(); });
-    source.addEventListener("access-ended", () => {
-      source.close();
-      void refreshLaunchReceipt();
-    });
-    return () => source.close();
-  }, [open, versionedRequestId, intent.busy, refreshLaunchReceipt]);
   const [replacementDraft, setReplacement] = useState<{
     intentId: string;
     stateVersion: number;
@@ -844,6 +832,7 @@ function LaunchPopoverContent({
   >({});
   const [flowId, setFlowId] = useState("");
   const [executionHostId, setExecutionHostId] = useState<string>();
+  const [projectDefault, setProjectDefault] = useState<TaskLaunchPlacementPolicy>();
   const previewHostId = scheduleMode ? undefined : executionHostId;
   const [flowRunnerDraft, setFlowRunnerDraft] =
     useState<FlowRunnerDraft | null>(null);
@@ -998,6 +987,7 @@ function LaunchPopoverContent({
         const target = payload.defaultTargetBranch ?? fallback;
 
         setOptions(payload);
+        setProjectDefault(payload.placementV2);
         setFlowId(payload.selectedFlowId);
         setPreviewSelection({
           flowId: payload.selectedFlowId,
@@ -1107,6 +1097,7 @@ function LaunchPopoverContent({
         const resolvedRunnerId =
           flowRunnerDraft?.primaryRunnerId ?? payload.selectedRunnerId ?? "";
 
+        if (!previewHostId) setProjectDefault(payload.placementV2);
         setOptions({
           ...payload,
           selectedFlowId: options.selectedFlowId,
@@ -1661,9 +1652,6 @@ function LaunchPopoverContent({
     : [];
   const branchOptions: Array<SelectOption<string>> =
     options?.branches.map((branch) => ({ id: branch, label: branch })) ?? [];
-  const defaultHost = options?.executionHostOptions?.hosts.find(
-    ({ id }) => id === options.executionHostOptions?.defaultExecutionHostId,
-  );
   const enrolledChoices = [...new Map([...(options?.enrolledChoices ?? []), ...(extraHosts?.hosts ?? [])]
     .map((host) => [host.id, host])).values()];
   const assignedId = intent.versionedReceipt?.kind === "bound" ? intent.versionedReceipt.actualExecutionHostId : null;
@@ -1697,16 +1685,21 @@ function LaunchPopoverContent({
       if (!controller.signal.aborted) setLoadingHosts(false);
     }
   }
+  const defaultHostId = projectDefault?.kind === "pinned"
+    ? projectDefault.executionHostId : options?.executionHostOptions?.defaultExecutionHostId;
+  const defaultHost = defaultHostId && [options?.selectedHostRunner, ...enrolledChoices, ...(options?.executionHostOptions?.hosts ?? [])]
+    .find((host) => host?.id === defaultHostId);
+  const automaticDefault = projectDefault?.kind === "anyEligible";
   const hostOptions: Array<SelectOption<string>> = options?.executionHostOptions || options?.placementV2 || enrolledChoices.length
     ? [
         {
           id: "default",
-          label: options?.placementV2?.kind === "anyEligible" && !executionHostId
+          label: automaticDefault
             ? t("executionHostAutomatic") : defaultHost
             ? t("executionHostDefaultNamed", { name: defaultHost.displayName })
             : t("executionHostDefault"),
         },
-        ...(enrolledChoices.length || options?.placementV2
+        ...(!automaticDefault && (enrolledChoices.length || options?.placementV2)
           ? [{ id: "anyEligible", label: t("executionHostAutomatic") }] : []),
         ...(options?.executionHostOptions?.hosts ?? []).map(({ id, displayName }) => ({
           id,
@@ -1930,73 +1923,21 @@ function LaunchPopoverContent({
           </p>
         ) : null}
         {tracking && intent.versionedReceipt ? (
-          <div className="flex flex-col gap-3" aria-live="polite">
-            <p>{t(`stageDStatus.${intent.versionedLifecycle?.settlement ? "settled" : intent.versionedReceipt.kind}`)}</p>
-            {["pendingSource", "held", "expired"].includes(intent.versionedReceipt.kind) && intent.versionedLifecycle ? (
-              <p>{t("stageDSourceDeadline", {
-                ref: intent.versionedLifecycle.source.requestedRef,
-                deadline: new Date(intent.versionedLifecycle.source.deadline).toLocaleString(),
-              })}</p>
-            ) : null}
-            {"reason" in intent.versionedReceipt && intent.versionedReceipt.kind !== "pendingSource" &&
-              intent.versionedReceipt.kind !== "replaced" && intent.versionedReceipt.kind !== "cancelled" ? (
-                <p>{t(taskLaunchReasonKey(intent.versionedReceipt.reason))}</p>
-              ) : null}
-            {"readinessDetail" in intent.versionedReceipt && intent.versionedReceipt.readinessDetail ? (
-              <p>{t(`stageDWait.${intent.versionedReceipt.readinessDetail}`)}</p>
-            ) : (intent.versionedReceipt.kind === "accepted" || intent.versionedReceipt.kind === "bound") && intent.versionedReceipt.queueReason ? (
-              <p>{t(`stageDWait.${intent.versionedReceipt.queueReason}`)}</p>
-            ) : null}
-            {intent.versionedLifecycle?.settlement && !intent.versionedLifecycle.settlement.runId ? (
-              <p>{t("stageDOriginalRun", { run: intent.versionedLifecycle.settlement.originalRunId })}</p>
-            ) : null}
-            {intent.versionedReceipt.kind === "bound" ? (
-              <>
-                <p className="break-all">
-                  {t("stageDAssignedHost", { host: assignedName ?? intent.versionedReceipt.actualExecutionHostId })}
-                  {assignedName && assignedName !== assignedId ? <code className="ml-2 text-xs">{assignedId}</code> : null}
-                </p>
-                {intent.versionedReceipt.runId ? (
-                  <Link className="break-all underline" href={`/runs/${intent.versionedReceipt.runId}`}>
-                    {t("stageDOpenRun")} <code>{intent.versionedReceipt.runId}</code>
-                  </Link>
-                ) : null}
-              </>
-            ) : null}
-            {intent.uncertain ? <p role="alert">{t("admission.uncertain")}</p> :
-              intent.errorReason ? <p role="alert">{t(taskLaunchReasonKey(intent.errorReason))}</p> : null}
-            <div className="flex flex-wrap gap-2">
-              {intent.uncertain ? (
-                <Button type="button" disabled={busy} onClick={() => void intent.retryRequest()}>{t("admission.retryRequest")}</Button>
-              ) : <Button type="button" disabled={busy} onClick={() => void intent.refresh()}>{t("stageDRefresh")}</Button>}
-              {(!intent.attempt && !intent.versionedLifecycle?.settlement && ["pendingSource", "accepted", "held", "bound"].includes(intent.versionedReceipt.kind) &&
-                !(intent.versionedReceipt.kind === "bound" && intent.versionedReceipt.runId)) ? (
-                  <Button type="button" disabled={busy} onClick={() => {
-                    const receipt = intent.versionedReceipt;
-                    if (receipt) void intent.submit(`/api/task-launch-intents/${encodeURIComponent(receipt.requestId)}/cancel`,
-                      { expectedStateVersion: receipt.stateVersion }, TASK_LAUNCH_V2_MEDIA_TYPE);
-                  }}>{t("stageDCancel")}</Button>
-                ) : null}
-              {!intent.attempt && !intent.versionedLifecycle?.settlement && (["pendingSource", "held", "accepted"].includes(intent.versionedReceipt.kind) ||
-                (intent.versionedReceipt.kind === "bound" && !intent.versionedReceipt.runId)) ? (
-                <Button type="button" disabled={busy} onClick={() => {
-                  const receipt = intent.versionedReceipt;
-                  if (!receipt) return;
-                  setReplacement({ intentId: receipt.requestId, stateVersion: receipt.stateVersion, versioned: true });
-                  if ("placement" in receipt) setExecutionHostId(receipt.placement.kind === "pinned"
-                    ? receipt.placement.executionHostId : "anyEligible");
-                  setOptions(null);
-                  setOptionsError(false);
-                }}>{t("stageDReplace")}</Button>
-              ) : null}
-              {intent.versionedReceipt.kind === "replaced" && intent.versionedReceipt.successorRequestId ? (
-                <Button type="button" disabled={busy} onClick={() => void intent.refresh()}>{t("stageDSuccessor")}</Button>
-              ) : null}
-              {intent.versionedLifecycle?.settlement || ["cancelled", "expired", "failed", "replaced"].includes(intent.versionedReceipt.kind) ? (
-                <Button type="button" disabled={busy} onClick={() => { intent.clearCompleted(); setOptions(null); }}>{t("stageDNewLaunch")}</Button>
-              ) : null}
-            </div>
-          </div>
+          <VersionedTaskLaunchStatus
+            assignedName={assignedName}
+            busy={busy}
+            intent={intent}
+            open={open}
+            receipt={intent.versionedReceipt}
+            onReplace={(receipt) => {
+              setReplacement({ intentId: receipt.requestId, stateVersion: receipt.stateVersion, versioned: true });
+              if ("placement" in receipt) setExecutionHostId(receipt.placement.kind === "pinned"
+                ? receipt.placement.executionHostId : "anyEligible");
+              setOptions(null);
+              setOptionsError(false);
+            }}
+            onReset={() => { intent.clearCompleted(); setOptions(null); }}
+          />
         ) : tracking ? (
           <TaskLaunchIntentStatus
             busy={intent.busy}
@@ -2128,7 +2069,7 @@ function LaunchPopoverContent({
                     disabled={busy || pending || savingBinding !== null}
                     label={t("executionHost")}
                     options={hostOptions}
-                    value={executionHostId ?? "default"}
+                    value={automaticDefault && executionHostId === "anyEligible" ? "default" : executionHostId ?? "default"}
                     onChange={(value) => {
                       setOptionsError(false);
                       setExecutionHostId(
@@ -2136,7 +2077,7 @@ function LaunchPopoverContent({
                       );
                     }}
                   />
-                  {options.selectedHostRunner ? <p className="text-sm text-mute" role="status">
+                  {!previewPending && !optionsError && options.selectedHostRunner ? <p className="text-sm text-mute" role="status">
                     {t(`stageDWait.${options.selectedHostRunner.readiness}`)}
                   </p> : null}
                   {moreHostCursor ? <Button type="button" size="sm" variant="secondary" disabled={busy || loadingHosts}

@@ -5,6 +5,8 @@ import type { FormEvent, ReactElement } from "react";
 import { useLocale } from "next-intl";
 import { useEffect, useRef, useState } from "react";
 
+import { Button } from "@/components/ui/button";
+import { TextField } from "@/components/ui/text-field";
 import { CopyButton } from "@/components/run-transcript/copy-button";
 import { SelectField } from "@/components/ui/select-field";
 import { LocalTime } from "@/components/ui/local-time";
@@ -67,10 +69,16 @@ export function ExecutionHostInvitation({
   const [issued, setIssued] = useState<Invitation | null>(null);
   const [pending, setPending] = useState(false);
   const [message, setMessage] = useState<keyof Copy | null>(null);
+  const name = useRef<HTMLInputElement>(null);
   const token = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    if (!issued) return;
+    if (!issued) {
+      if (message === "cancelled" || message === "expired")
+        name.current?.focus();
+
+      return;
+    }
     token.current?.focus();
     const timeout = setTimeout(
       () => {
@@ -81,7 +89,7 @@ export function ExecutionHostInvitation({
     );
 
     return () => clearTimeout(timeout);
-  }, [issued]);
+  }, [issued, message]);
 
   async function generate(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
@@ -153,12 +161,29 @@ export function ExecutionHostInvitation({
     <section className="space-y-3 rounded-[14px] border border-line bg-paper px-5 py-4">
       <h2 className="text-[17px] font-semibold text-ink">{copy.title}</h2>
       <div className="space-y-1 text-sm">
-        <p>{copy.installation}</p>
+        <a
+          className="underline"
+          href={
+            guide +
+            (locale === "ru"
+              ? "#установка-проверенного-cli"
+              : "#install-the-verified-cli")
+          }
+          rel="noopener noreferrer"
+          target="_blank"
+        >
+          {copy.installation}
+        </a>
         <p className="text-mute">{copy.releaseInstructions}</p>
         <ul className="flex flex-wrap gap-3">
           {(["macos", "linux", "windows"] as const).map((platform) => (
             <li key={platform}>
-              <a className="underline" href={`${guide}#${platform}`}>
+              <a
+                className="underline"
+                href={`${guide}#${platform}`}
+                rel="noopener noreferrer"
+                target="_blank"
+              >
                 {copy[platform]}
               </a>
             </li>
@@ -180,43 +205,40 @@ export function ExecutionHostInvitation({
             </div>
           </div>
           <p className="text-mute">{copy.instructions}</p>
-          <label className="block">
-            {copy.token}
-            <input
-              ref={token}
-              readOnly
-              className="mt-1 block w-full rounded border border-line px-3 py-2 font-mono"
-              value={issued.invitation}
-              onFocus={(event) => event.target.select()}
-            />
-          </label>
+          <TextField
+            readOnly
+            autoComplete="off"
+            inputRef={token}
+            label={copy.token}
+            spellCheck={false}
+            value={issued.invitation}
+            onFocus={(event) => event.target.select()}
+          />
           <p className="text-mute">
             {copy.expiresAt} <LocalTime iso={issued.expiresAt} />
           </p>
-          <button
-            className="rounded border border-line px-3 py-2 disabled:opacity-50"
+          <Button
             disabled={pending}
             type="button"
             onClick={() => void cancel()}
           >
             {copy.cancel}
-          </button>
+          </Button>
         </div>
       ) : (
         <form
           className="flex flex-wrap items-end gap-3 text-sm"
           onSubmit={generate}
         >
-          <label>
-            {copy.hostLabel}
-            <input
-              required
-              className="mt-1 block rounded border border-line px-3 py-2"
-              maxLength={128}
-              value={label}
-              onChange={(event) => setLabel(event.target.value)}
-            />
-          </label>
+          <TextField
+            required
+            disabled={pending}
+            inputRef={name}
+            label={copy.hostLabel}
+            maxLength={128}
+            value={label}
+            onChange={setLabel}
+          />
           <SelectField
             disabled={pending}
             label={copy.ownerId}
@@ -231,17 +253,24 @@ export function ExecutionHostInvitation({
             value={owner}
             onChange={setOwner}
           />
-          <button
-            className="rounded border border-line px-3 py-2 disabled:opacity-50"
+          <Button
             disabled={pending || !label.trim() || !owner}
             type="submit"
+            variant="primary"
           >
             {copy.generate}
-          </button>
+          </Button>
         </form>
       )}
       {message && (
-        <p className="text-sm text-mute" role="status">
+        <p
+          className="text-sm text-mute"
+          role={
+            message === "expired" || message === "cancelled"
+              ? "status"
+              : "alert"
+          }
+        >
           {copy[message]}
         </p>
       )}

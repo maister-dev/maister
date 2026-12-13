@@ -21,6 +21,7 @@ vi.mock("next-intl", () => ({
   useTranslations: (namespace: string) => (key: string, values?: Record<string, string | number>) =>
     key === "admission.actualSupervisorAtEpoch" && values
       ? `${values.displayName} (${values.assignmentEpoch})`
+      : key === "executionHostDefaultNamed" && values ? "Default · " + String(values.name)
       : key === "stageDAssignedHost" && values ? String(values.host) : `${namespace}.${key}`,
 }));
 
@@ -34,7 +35,7 @@ class AttentionSource extends EventTarget {
     AttentionSource.instances.push(this);
   }
 
-  close(): void {}
+  close = vi.fn();
 
   tick(): void {
     this.dispatchEvent(
@@ -429,6 +430,7 @@ it.each(["legacy", "pinned"] as const)("uses the dedicated concurrent operation 
 
   vi.stubGlobal("fetch", fetcher);
   await open(true);
+  if (profile === "pinned") expect(document.body.textContent).toContain("Default · Build supervisor");
   await click("launch.createRun");
   const post = fetcher.mock.calls.find(
     ([url]) => url === "/api/task-launch-intents/concurrent",
@@ -442,6 +444,41 @@ it.each(["legacy", "pinned"] as const)("uses the dedicated concurrent operation 
     expect(new Headers(post?.[1]?.headers).get("content-type")).toBe(TASK_LAUNCH_V2_MEDIA_TYPE);
     expect(JSON.parse(String(post![1]?.body))).toMatchObject({ placement });
   }
+});
+
+it("IT-ONB-11 shows one automatic placement and hides the last runner verdict when changing hosts", async () => {
+  const host = { id: "laptop", displayName: "Laptop" };
+  const preview = Promise.withResolvers<Response>();
+  const initial = { ...options, placementV2: { kind: "anyEligible" }, enrolledChoices: [host] };
+  const fetcher = vi.fn(async (url: string) => {
+    if (url.includes("executionHostId=laptop"))
+      return Response.json({
+        ...initial,
+        placementV2: { kind: "pinned", executionHostId: host.id },
+        selectedHostRunner: { ...host, readiness: "ready" },
+      });
+
+    return url.includes("flowId=") ? preview.promise : Response.json(initial);
+  });
+
+  vi.stubGlobal("fetch", fetcher);
+  await open();
+  const chooseHost = (label: string) => act(async () => {
+    const choices = [...document.querySelectorAll("option")].filter((item) => item.textContent === label);
+
+    expect(choices).toHaveLength(1);
+    const select = choices[0].closest("select")!;
+
+    select.value = choices[0].value;
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+
+  await chooseHost("Laptop");
+  expect(document.body.textContent).toContain("launch.stageDWait.ready");
+  await chooseHost("launch.executionHostAutomatic");
+  expect(document.body.textContent).not.toContain("launch.stageDWait.ready");
+  await act(async () => preview.resolve(Response.json(initial)));
+  expect(document.body.textContent).not.toContain("launch.stageDWait.ready");
 });
 
 it("IT-ONB-11 finds a request from another tab and offers a new ordinary launch after its Run settles", async () => {
@@ -497,6 +534,7 @@ it("IT-ONB-11 finds a request from another tab and offers a new ordinary launch 
   settled = true;
   await click("launch.stageDRefresh");
   expect(document.body.textContent).toContain("launch.stageDStatus.settled");
+  expect(stream.close).toHaveBeenCalled();
   expect(document.body.textContent).toContain("Laptop");
   expect(document.body.textContent).toContain("host-1");
   expect(document.querySelector('a[href="/runs/run-1"]')?.textContent).toContain("run-1");
