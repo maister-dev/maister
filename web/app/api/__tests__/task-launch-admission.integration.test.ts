@@ -4,9 +4,11 @@ import { randomUUID } from "node:crypto";
 import { rm } from "node:fs/promises";
 import path from "node:path";
 
+import Ajv from "ajv";
 import { NextRequest } from "next/server";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 
+import launchContract from "../../../../runtime/task-launch-v2.schema.json";
 import { POST } from "@/app/api/task-launch-intents/route";
 import { POST as CONCURRENT } from "@/app/api/task-launch-intents/concurrent/route";
 import { GET as TASK_OPTIONS } from "@/app/api/task-launch-intents/options/route";
@@ -504,6 +506,21 @@ it("IT-HPL-02 promotes one pending source witness and serializes two claims agai
       intentId: original.requestId, stateVersion: 2, actualExecutionHostId: null, runId: null });
     expect(await (await replacement()).json()).toEqual(original);
     expect(await (await launch()).json()).toEqual(predecessor);
+
+    await db.transaction(async (tx) => {
+      await declareStageDPlacementWriter(tx);
+      await tx.update(taskLaunchIntents).set({ reason: "runner_smoke_required", stateVersion: sql`${taskLaunchIntents.stateVersion} + 1` })
+        .where(eq(taskLaunchIntents.id, original.requestId));
+    });
+    const queued = await GET(new Request(`http://localhost/api/task-launch-intents/${original.requestId}`, {
+      headers: { Accept: media },
+    }), { params: Promise.resolve({ intentId: original.requestId }) });
+    const receipt = await queued.json();
+    expect(receipt).toMatchObject({
+      kind: "accepted", queueReason: "launch_runner_readiness_required", readinessDetail: "runner_smoke_required",
+    });
+    const validate = new Ajv({ strict: false, validateFormats: false }).compile(launchContract.receipt);
+    expect(validate(receipt), JSON.stringify(validate.errors)).toBe(true);
 
     const secondTask = await body();
     const secondPreview = await TASK_OPTIONS(new Request(
