@@ -98,6 +98,17 @@ export async function runConnectorCommand(args: string[]): Promise<void> {
     }
     output({
       connection,
+      ...(lease ? {
+        projectReadiness: "check_in_web",
+        nextSteps: [
+          ...(paused ? ["Host owner: run maister-supervisor resume to allow new work."] : []),
+          "Personal host owner: offer the host in Settings > Personal execution hosts.",
+          "Project administrator: approve repository access in Project settings > Execution hosts.",
+          "Host operator: grant the workload account Git read access to the approved branch and configure the adapter.",
+          "Project administrator: select the runner, confirm the provider request and choose Check runner on this host.",
+          "When ready, select this host in the board Run dialog.",
+        ],
+      } : {}),
       ...(lease ? { lease } : {}),
       ...(current?.connection === "refused" ? { reason: current.reason, refusedAt: current.checkedAt } : {}),
       enrollment: unpaired

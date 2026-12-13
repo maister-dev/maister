@@ -5,6 +5,7 @@ import { getTranslations } from "next-intl/server";
 import { forbidden } from "next/navigation";
 
 import { ExecutionHostStatus } from "@/components/admin/execution-host-status";
+import { listExecutionHostOwnerOptions } from "@/lib/users";
 import { ExecutionHostInvitation } from "@/components/admin/execution-host-invitation";
 import { ExecutionHostInventoryLive } from "@/components/admin/execution-host-inventory-live";
 import { isMaisterError } from "@/lib/errors";
@@ -53,10 +54,12 @@ export default async function AdminExecutionHostPage({
 
       <ExecutionHostInventoryLive initialRevision={status.hostInventoryRevision}>
       <ExecutionHostInvitation
+        owners={await listExecutionHostOwnerOptions()}
         copy={{
           title: t("invitation.title"),
           hostLabel: t("invitation.hostLabel"),
           ownerId: t("invitation.ownerId"),
+          instanceOwner: t("invitation.instanceOwner"),
           generate: t("invitation.generate"),
           cancel: t("invitation.cancel"),
           expiresAt: t("invitation.expiresAt"),

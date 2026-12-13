@@ -63,7 +63,8 @@ it.skipIf(process.platform === "win32")("IT-EDGE-ONB-05 status requires a fresh 
     expect(await status()).toMatchObject({ connection: "disconnected", hostId });
     const release = ownConnectorGeneration(directory, witness.connectorBootId);
     try {
-      expect(await status()).toMatchObject({ connection: "connected", hostId });
+      expect(await status()).toMatchObject({ connection: "connected", hostId, projectReadiness: "check_in_web",
+        nextSteps: expect.arrayContaining([expect.stringContaining("Check runner")]) });
       workloadBootId = randomUUID();
       expect(await status()).toMatchObject({ connection: "connecting", hostId });
     } finally {

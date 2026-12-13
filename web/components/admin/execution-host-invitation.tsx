@@ -5,6 +5,7 @@ import type { FormEvent, ReactElement } from "react";
 import { useLocale } from "next-intl";
 
 import { CopyButton } from "@/components/run-transcript/copy-button";
+import { SelectField } from "@/components/ui/select-field";
 import { LocalTime } from "@/components/ui/local-time";
 
 import { useEffect, useRef, useState } from "react";
@@ -24,6 +25,7 @@ type Copy = Readonly<
     | "title"
     | "hostLabel"
     | "ownerId"
+    | "instanceOwner"
     | "generate"
     | "cancel"
     | "expiresAt"
@@ -54,11 +56,13 @@ function responseStatus(response: Response): "refused" | "conflict" | "failed" {
 
 export function ExecutionHostInvitation({
   copy,
+  owners,
 }: {
+  owners: readonly { value: string; label: string }[];
   copy: Copy;
 }): ReactElement {
   const [label, setLabel] = useState("");
-  const [ownerId, setOwnerId] = useState("");
+  const [owner, setOwner] = useState("");
   const locale = useLocale();
   const [issued, setIssued] = useState<Invitation | null>(null);
   const [pending, setPending] = useState(false);
@@ -80,14 +84,15 @@ export function ExecutionHostInvitation({
 
   async function generate(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
+    if (!owner) return;
     setPending(true);
     setMessage(null);
     try {
       const response = await fetch(invitationPath, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ label, owner: ownerId.trim()
-          ? { kind: "personal", userId: ownerId.trim() } : { kind: "instance" } }),
+        body: JSON.stringify({ label, owner: owner === "instance"
+          ? { kind: "instance" } : { kind: "personal", userId: owner.slice("personal:".length) } }),
         cache: "no-store",
       });
       if (!response.ok) {
@@ -187,14 +192,13 @@ export function ExecutionHostInvitation({
               className="mt-1 block rounded border border-line px-3 py-2"
             />
           </label>
-          <label>
-            {copy.ownerId}
-            <input maxLength={128} value={ownerId} onChange={(event) => setOwnerId(event.target.value)}
-              className="mt-1 block rounded border border-line px-3 py-2" />
-          </label>
+          <SelectField label={copy.ownerId} value={owner} onChange={setOwner}
+            placeholder={copy.ownerId} disabled={pending}
+            options={[{ value: "instance", label: copy.instanceOwner },
+              ...owners.map(({ value, label }) => ({ value: `personal:${value}`, label }))]} />
           <button
             type="submit"
-            disabled={pending || !label.trim()}
+            disabled={pending || !label.trim() || !owner}
             className="rounded border border-line px-3 py-2 disabled:opacity-50"
           >
             {copy.generate}

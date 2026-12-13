@@ -55,12 +55,16 @@ export function PersonalExecutionHosts({ inventory }: { inventory: PersonalHostI
       <Button type="button" disabled={busy || !host || !project} onClick={() => void change()}>
         {t(offer && !offer.withdrawn ? "withdraw" : "offer")}
       </Button>
+      <Button type="button" variant="secondary" disabled={busy} onClick={() => {
+        setResult(null);
+        router.refresh();
+      }}>{t("refresh")}</Button>
     </div>
     {selectedHost ? <p className="mt-2 text-sm text-mute">
       {t(`connection.${selectedHost.connected ? "connected" : "disconnected"}`)}
     </p> : null}
     {offer && !offer.withdrawn && inventory.projects.some(({ id }) => id === project)
-      ? <p className="mt-2 text-sm text-mute">{t(offer.approved ? "approved" : "awaitingApproval")}</p>
+      ? <p className="mt-2 text-sm text-mute">{t(offer.approval)}</p>
       : null}
     {result ? <p className="mt-2 text-sm" role={result === "failed" ? "alert" : "status"}>{t(result)}</p> : null}
   </section>;

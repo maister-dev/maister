@@ -5,6 +5,7 @@ import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { requiredProjectRunOperations } from "../../../../../../../../../runtime/execution-host-control";
 import { facadeHttpsProbeCapability } from "../../../../../../../../../runtime/execution-host-facade-probe";
 import { projectRunnerRevision } from "@/lib/acp-runners/readiness";
+import { readPersonalHostInventory } from "@/lib/execution-host/personal-inventory";
 import { enrolledLaunchRunnerPreview } from "@/lib/execution-host/project-placement";
 import { executionProfileDigest, refreshProjectRunnerReadiness } from "@/lib/execution-host/project-run-readiness";
 import { closeDb } from "@/lib/db/client";
@@ -65,6 +66,7 @@ it("IT-ONB-10 IT-EDGE-ONB-08 authorizes only the approved project source and rec
   const { PUT: offer, DELETE: withdraw } =
     await import("@/app/api/me/execution-hosts/[id]/offers/[projectId]/route");
   const owner = await seedActiveUser(database.db);
+  const inventory = () => readPersonalHostInventory(database.db, { id: owner, role: "member" });
   const projectAdmin = await seedActiveUser(database.db);
   const project = await seedProjectRow(database.db);
   await database.db
@@ -163,6 +165,7 @@ it("IT-ONB-10 IT-EDGE-ONB-08 authorizes only the approved project source and rec
     ).status,
   ).toBe(200);
   auth.userId = projectAdmin;
+  expect((await inventory()).offers).toMatchObject([{ approval: "awaitingApproval" }]);
   const available = await settings();
   expect(await available.json()).toMatchObject({
     bindings: [{ hostId, offerId: "1", sourceRevision: "1", state: "offered" }],
@@ -288,9 +291,11 @@ it("IT-ONB-10 IT-EDGE-ONB-08 authorizes only the approved project source and rec
     await tx.update(executionHostProjectGrants).set({ bindingAckGeneration: null, bindingAckAction: null })
       .where(eq(executionHostProjectGrants.hostId, hostId));
   });
+  expect((await inventory()).offers).toMatchObject([{ approval: "pendingApply" }]);
   await expect(enrolledLaunchRunnerPreview(database.db, project.id, hostId, [runnerId]))
     .resolves.toMatchObject({ readiness: "binding_pending" });
   await recordLocalBinding(1n);
+  expect((await inventory()).offers).toMatchObject([{ approval: "approved" }]);
   const connected = await readSelected();
   const checkTag = connected.headers.get("etag");
   if (!checkTag) throw new Error("Selected runner response has no revision");

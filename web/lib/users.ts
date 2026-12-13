@@ -305,6 +305,11 @@ async function buildUserFilters(
   };
 }
 
+export async function listExecutionHostOwnerOptions(): Promise<Array<{ value: string; label: string }>> {
+  return db().select({ value: users.id, label: users.email }).from(users)
+    .where(eq(users.accountStatus, "active")).orderBy(users.email, users.id);
+}
+
 export async function listAdminUsers(
   input: ListAdminUsersInput = {},
 ): Promise<AdminUserListItem[]> {
