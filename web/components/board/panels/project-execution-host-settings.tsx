@@ -35,9 +35,7 @@ export function ProjectExecutionHostSettings({
     key:
       | "checkSubmitted"
       | "checkNeedsSetup"
-      | "checkPending"
       | "checkUnsupported"
-      | "checkRateLimited"
       | "checkFailed";
   } | null>(null);
   const runnerQuery = runnerId
@@ -186,12 +184,11 @@ export function ProjectExecutionHostSettings({
               ? "checkSubmitted"
               : "checkNeedsSetup",
         });
-      } else if (response.status === 202)
-        setCheckMessage({ scope, key: "checkPending" });
-      else if (response.status === 426)
+      } else if (response.status === 202 || response.status === 429) {
+        // The refresh below owns in-progress and cooldown feedback, including expiry.
+        return;
+      } else if (response.status === 426)
         setCheckMessage({ scope, key: "checkUnsupported" });
-      else if (response.status === 429)
-        setCheckMessage({ scope, key: "checkRateLimited" });
       else if (response.status === 409) setError("refreshRequired");
       else {
         if ([401, 403].includes(response.status)) setSnapshot(null);

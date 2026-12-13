@@ -2131,7 +2131,6 @@
       "checkSubmitted": "The runner responded. Project readiness updates after Git and Web access checks.",
       "checkNeedsSetup": "The runner check failed. Ask the host operator to set up the runner and its credentials, then check again.",
       "checkPending": "A runner check is in progress.",
-      "checkRateLimited": "Wait for the current runner check cooldown, then retry.",
       "checkUnsupported": "Ask the host operator to upgrade the supervisor to a build with project runner checks.",
       "checkFailed": "Could not check the runner. Ask the host operator to check the supervisor status, then retry.",
       "workloadSetup": "Set up workload access"

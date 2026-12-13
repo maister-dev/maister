@@ -317,7 +317,19 @@ it("IT-EDGE-HPL-11 IT-ONB-11 preserves the concurrent placement and discovers th
     expect(receipt).toMatchObject({ kind: "pendingSource", placement: forced.placement });
     expect(await (await CONCURRENT(write("/concurrent", forced, forceKey))).json()).toEqual(receipt);
     expect((await POST(write("", forced, forceKey))).status).toBe(409);
-    await reconcilePendingTaskLaunchSources(db);
+    const stream = await reading(receipt.requestId, "text/event-stream");
+    const reader = stream.body!.getReader();
+    const nextFrame = async () => new TextDecoder().decode((await reader.read()).value);
+    try {
+      expect(await nextFrame()).toContain("waiting_for_source_verification");
+      await reconcilePendingTaskLaunchSources(db);
+      const update = await nextFrame();
+      expect(update).toContain("git_source_unavailable");
+      expect(update).toContain('"stateVersion":' + receipt.stateVersion);
+      expect(update).not.toContain("private diagnostic");
+    } finally {
+      await reader.cancel();
+    }
     expect(await (await reading(receipt.requestId, media)).json()).toMatchObject({
       kind: "pendingSource", readinessDetail: "git_source_unavailable",
     });

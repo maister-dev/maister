@@ -41,12 +41,15 @@ it("IT-ONB-08 scopes consent and feedback to one host and the displayed runner r
     },
   );
   let runnerRevision = revision;
+  let status = 200;
+  let inProgress = false;
+  let cooldown: string | null = null;
 
   vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
     if (init.method === "POST") {
       writes.push(JSON.parse(String(init.body)));
 
-      return Response.json({ readiness: "ready" });
+      return Response.json({ readiness: "ready" }, { status });
     }
 
     return Response.json(
@@ -66,8 +69,8 @@ it("IT-ONB-08 scopes consent and feedback to one host and the displayed runner r
             runnerRevision,
             readiness: "runner_smoke_required",
             checkCapable: true,
-            checkInProgress: false,
-            cooldownUntil: null,
+            checkInProgress: hostId === "south" && inProgress,
+            cooldownUntil: hostId === "south" ? cooldown : null,
           },
         })),
       },
@@ -114,6 +117,25 @@ it("IT-ONB-08 scopes consent and feedback to one host and the displayed runner r
     expect(north.closest("li")?.textContent).not.toContain(
       messages.board.executionHostSettings.checkSubmitted,
     );
+    const copy = messages.board.executionHostSettings;
+    const feedback = () => south.closest("li")!.textContent;
+    await act(async () => south.click());
+    status = 202;
+    inProgress = true;
+    await act(async () => checkButton(south).click());
+    expect(feedback()).toContain(copy.checkPending);
+    inProgress = false;
+    await act(async () => refresh());
+    expect(feedback()).not.toContain(copy.checkPending);
+    await act(async () => south.click());
+    status = 429;
+    cooldown = "2031-01-01T12:00:00Z";
+    await act(async () => checkButton(south).click());
+    expect(feedback()).toContain("You can check again");
+    cooldown = null;
+    await act(async () => refresh());
+    expect(feedback()).not.toContain("You can check again");
+    expect(south.disabled).toBe(false);
   } finally {
     act(() => root.unmount());
     container.remove();

@@ -453,6 +453,8 @@ it("IT-ONB-11 finds a request from another tab and offers a new ordinary launch 
   };
   const source = { requestedRef: pending.requestedRef, deadline: pending.deadline };
   let settled = false;
+  const stale = Promise.withResolvers<Response>();
+  let reads = 0;
   const fetcher = vi.fn(async (url: string, init?: RequestInit) => {
     if (url.startsWith("/api/runs/launch-options?"))
       return Response.json({
@@ -462,6 +464,10 @@ it("IT-ONB-11 finds a request from another tab and offers a new ordinary launch 
           receipt: { ...pending, readinessDetail: "git_source_unavailable" }, source } } : {}),
       });
     if (url === "/api/task-launch-intents/existing") {
+      if (!settled) {
+        if (++reads === 1) return stale.promise;
+        return Response.json({ schemaVersion: 1, source, receipt: { ...pending, readinessDetail: "binding_pending" } });
+      }
       expect(new Headers(init?.headers).get("accept")).toBe(TASK_LAUNCH_LIFECYCLE_MEDIA_TYPE);
       return Response.json({
         schemaVersion: 1, source, receipt: {
@@ -478,6 +484,16 @@ it("IT-ONB-11 finds a request from another tab and offers a new ordinary launch 
   await open();
   expect(document.body.textContent).toContain("launch.stageDStatus.pendingSource");
   expect(document.body.textContent).toContain("launch.stageDWait.git_source_unavailable");
+  const stream = AttentionSource.instances.find(({ url }) => url.includes("/task-launch-intents/existing"))!;
+  await act(async () => {
+    stream.dispatchEvent(new Event("receipt"));
+    stream.dispatchEvent(new Event("receipt"));
+  });
+  expect(reads).toBe(2);
+  await act(async () => stale.resolve(Response.json({
+    schemaVersion: 1, source, receipt: { ...pending, readinessDetail: "git_source_unavailable" },
+  })));
+  expect(document.body.textContent).toContain("launch.stageDWait.binding_pending");
   settled = true;
   await click("launch.stageDRefresh");
   expect(document.body.textContent).toContain("launch.stageDStatus.settled");

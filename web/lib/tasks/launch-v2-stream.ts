@@ -24,8 +24,8 @@ export function versionedTaskLaunchStream(
     async start(controller) {
       const opened = Date.now();
       let heartbeat = opened;
-      let version = initial.stateVersion;
-      controller.enqueue(text.encode(sseFrame({ event: "receipt", id: version, data: initial })));
+      let sent = initial;
+      controller.enqueue(text.encode(sseFrame({ event: "receipt", id: initial.stateVersion, data: initial })));
       try {
         while (!signal.aborted && Date.now() < opened + holdMs) {
           await runEventWakeBus.waitForProjection(1_000, signal);
@@ -33,9 +33,13 @@ export function versionedTaskLaunchStream(
           const receipt = await versionedTaskLaunchForUser(db, requestId, userId);
           if (!receipt) break;
           if ((controller.desiredSize ?? 0) <= 0) continue;
-          if (receipt.stateVersion > version) {
-            version = receipt.stateVersion;
-            controller.enqueue(text.encode(sseFrame({ event: "receipt", id: version, data: receipt })));
+          // Source observations can change without advancing the request's mutation version.
+          const changedWait = receipt.stateVersion === sent.stateVersion &&
+            receipt.kind === "pendingSource" && sent.kind === "pendingSource" &&
+            receipt.readinessDetail !== sent.readinessDetail;
+          if (receipt.stateVersion > sent.stateVersion || changedWait) {
+            sent = receipt;
+            controller.enqueue(text.encode(sseFrame({ event: "receipt", id: receipt.stateVersion, data: receipt })));
             heartbeat = Date.now();
           } else if (Date.now() >= heartbeat + heartbeatMs) {
             controller.enqueue(text.encode(": heartbeat\n\n"));
