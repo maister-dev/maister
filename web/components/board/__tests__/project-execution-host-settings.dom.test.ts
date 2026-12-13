@@ -5,48 +5,92 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 
-import { ProjectExecutionHostSettings } from "@/components/board/panels/project-execution-host-settings";
 import messages from "../../../messages/en.json";
+
+import { ProjectExecutionHostSettings } from "@/components/board/panels/project-execution-host-settings";
 
 it("IT-ONB-08 scopes consent and feedback to one host and the displayed runner revision", async () => {
   const container = document.createElement("div");
+
   document.body.append(container);
   const root = createRoot(container);
   const revision = "a".repeat(64);
   const writes: unknown[] = [];
+
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  let refresh: () => void = () => { throw new Error("Missing settings stream"); };
-  vi.stubGlobal("EventSource", class {
-    onmessage?: (event: MessageEvent<string>) => void;
-    constructor() {
-      refresh = () => this.onmessage?.(new MessageEvent("message", {
-        data: JSON.stringify({ type: "projectHostSettingsChanged", viewRevision: "updated" }),
-      }));
-    }
-    close(): void {}
-  });
+  let refresh: () => void = () => {
+    throw new Error("Missing settings stream");
+  };
+
+  vi.stubGlobal(
+    "EventSource",
+    class {
+      onmessage?: (event: MessageEvent<string>) => void;
+      constructor() {
+        refresh = () =>
+          this.onmessage?.(
+            new MessageEvent("message", {
+              data: JSON.stringify({
+                type: "projectHostSettingsChanged",
+                viewRevision: "updated",
+              }),
+            }),
+          );
+      }
+      close(): void {}
+    },
+  );
   let runnerRevision = revision;
+
   vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
     if (init.method === "POST") {
       writes.push(JSON.parse(String(init.body)));
+
       return Response.json({ readiness: "ready" });
     }
-    return Response.json({
-      placement: { kind: "inherit" }, directHosts: [], defaultRunnerId: "code",
-      runnerChoices: [{ id: "code", label: "Code" }], viewRevision: "initial",
-      bindings: ["north", "south"].map((hostId) => ({
-        hostId, displayName: hostId, state: "applied", connectionState: "connected",
-        selectedRunnerReadiness: { runnerId: "code", runnerRevision, readiness: "runner_smoke_required",
-          checkCapable: true, checkInProgress: false, cooldownUntil: null },
-      })),
-    }, { headers: { etag: '"project-1"' } });
+
+    return Response.json(
+      {
+        placement: { kind: "inherit" },
+        directHosts: [],
+        defaultRunnerId: "code",
+        runnerChoices: [{ id: "code", label: "Code" }],
+        viewRevision: "initial",
+        bindings: ["north", "south"].map((hostId) => ({
+          hostId,
+          displayName: hostId,
+          state: "applied",
+          connectionState: "connected",
+          selectedRunnerReadiness: {
+            runnerId: "code",
+            runnerRevision,
+            readiness: "runner_smoke_required",
+            checkCapable: true,
+            checkInProgress: false,
+            cooldownUntil: null,
+          },
+        })),
+      },
+      { headers: { etag: '"project-1"' } },
+    );
   });
   try {
-    await act(async () => root.render(createElement(NextIntlClientProvider, {
-      locale: "en", messages, timeZone: "UTC", children: createElement(ProjectExecutionHostSettings, { slug: "course" }),
-    })));
-    const [north, south] = container.querySelectorAll<HTMLInputElement>('input[type="checkbox"]');
-    const checkButton = (box: HTMLInputElement) => box.closest("li")!.querySelector("button")!;
+    const provider = {
+      locale: "en",
+      messages,
+      timeZone: "UTC",
+      children: createElement(ProjectExecutionHostSettings, { slug: "course" }),
+    };
+
+    await act(async () =>
+      root.render(createElement(NextIntlClientProvider, provider)),
+    );
+    const [north, south] = container.querySelectorAll<HTMLInputElement>(
+      'input[type="checkbox"]',
+    );
+    const checkButton = (box: HTMLInputElement) =>
+      box.closest("li")!.querySelector("button")!;
+
     await act(async () => north.click());
     expect(checkButton(north).disabled).toBe(false);
     expect(checkButton(south).disabled).toBe(true);
@@ -56,9 +100,20 @@ it("IT-ONB-08 scopes consent and feedback to one host and the displayed runner r
     expect(checkButton(north).disabled).toBe(true);
     await act(async () => south.click());
     await act(async () => checkButton(south).click());
-    expect(writes).toEqual([{ hostId: "south", runnerId: "code", runnerRevision, acknowledgeProviderCheck: true }]);
-    expect(south.closest("li")?.textContent).toContain(messages.board.executionHostSettings.checkSubmitted);
-    expect(north.closest("li")?.textContent).not.toContain(messages.board.executionHostSettings.checkSubmitted);
+    expect(writes).toEqual([
+      {
+        hostId: "south",
+        runnerId: "code",
+        runnerRevision,
+        acknowledgeProviderCheck: true,
+      },
+    ]);
+    expect(south.closest("li")?.textContent).toContain(
+      messages.board.executionHostSettings.checkSubmitted,
+    );
+    expect(north.closest("li")?.textContent).not.toContain(
+      messages.board.executionHostSettings.checkSubmitted,
+    );
   } finally {
     act(() => root.unmount());
     container.remove();

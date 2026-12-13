@@ -3,12 +3,11 @@
 import type { FormEvent, ReactElement } from "react";
 
 import { useLocale } from "next-intl";
+import { useEffect, useRef, useState } from "react";
 
 import { CopyButton } from "@/components/run-transcript/copy-button";
 import { SelectField } from "@/components/ui/select-field";
 import { LocalTime } from "@/components/ui/local-time";
-
-import { useEffect, useRef, useState } from "react";
 
 const invitationPath = "/api/admin/execution-hosts/invitations";
 
@@ -51,6 +50,7 @@ type Copy = Readonly<
 function responseStatus(response: Response): "refused" | "conflict" | "failed" {
   if (response.status === 401 || response.status === 403) return "refused";
   if (response.status === 409) return "conflict";
+
   return "failed";
 }
 
@@ -79,6 +79,7 @@ export function ExecutionHostInvitation({
       },
       Math.max(0, Date.parse(issued.expiresAt) - Date.now()),
     );
+
     return () => clearTimeout(timeout);
   }, [issued]);
 
@@ -91,17 +92,26 @@ export function ExecutionHostInvitation({
       const response = await fetch(invitationPath, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ label, owner: owner === "instance"
-          ? { kind: "instance" } : { kind: "personal", userId: owner.slice("personal:".length) } }),
+        body: JSON.stringify({
+          label,
+          owner:
+            owner === "instance"
+              ? { kind: "instance" }
+              : { kind: "personal", userId: owner.slice("personal:".length) },
+        }),
         cache: "no-store",
       });
+
       if (!response.ok) {
         setMessage(responseStatus(response));
+
         return;
       }
       const etag = response.headers.get("etag");
+
       if (!etag) throw new Error("The invitation response has no revision");
       const invitation: Omit<Invitation, "etag"> = await response.json();
+
       setIssued({ ...invitation, etag });
     } catch {
       setMessage("failed");
@@ -123,6 +133,7 @@ export function ExecutionHostInvitation({
           cache: "no-store",
         },
       );
+
       setMessage(response.ok ? "cancelled" : responseStatus(response));
       if (response.ok || [401, 403, 409].includes(response.status))
         setIssued(null);
@@ -134,7 +145,9 @@ export function ExecutionHostInvitation({
   }
 
   const guide = `https://docs.imaister.dev/${locale === "ru" ? "ru/" : ""}operations/execution-hosts`;
-  const command = issued ? `maister-supervisor start --web ${issued.instanceOrigin}` : "";
+  const command = issued
+    ? `maister-supervisor start --web ${issued.instanceOrigin}`
+    : "";
 
   return (
     <section className="space-y-3 rounded-[14px] border border-line bg-paper px-5 py-4">
@@ -143,8 +156,13 @@ export function ExecutionHostInvitation({
         <p>{copy.installation}</p>
         <p className="text-mute">{copy.releaseInstructions}</p>
         <ul className="flex flex-wrap gap-3">
-          {(["macos", "linux", "windows"] as const).map((platform) =>
-            <li key={platform}><a href={`${guide}#${platform}`} className="underline">{copy[platform]}</a></li>)}
+          {(["macos", "linux", "windows"] as const).map((platform) => (
+            <li key={platform}>
+              <a className="underline" href={`${guide}#${platform}`}>
+                {copy[platform]}
+              </a>
+            </li>
+          ))}
         </ul>
       </div>
       {issued ? (
@@ -152,8 +170,13 @@ export function ExecutionHostInvitation({
           <div>
             <div>{copy.command}</div>
             <div className="mt-1 flex items-center gap-2">
-              <pre className="overflow-x-auto rounded bg-ivory p-2">{command}</pre>
-              <CopyButton text={command} labels={{ copy: copy.copy, copied: copy.copied }} />
+              <pre className="overflow-x-auto rounded bg-ivory p-2">
+                {command}
+              </pre>
+              <CopyButton
+                labels={{ copy: copy.copy, copied: copy.copied }}
+                text={command}
+              />
             </div>
           </div>
           <p className="text-mute">{copy.instructions}</p>
@@ -162,51 +185,63 @@ export function ExecutionHostInvitation({
             <input
               ref={token}
               readOnly
-              onFocus={(event) => event.target.select()}
-              value={issued.invitation}
               className="mt-1 block w-full rounded border border-line px-3 py-2 font-mono"
+              value={issued.invitation}
+              onFocus={(event) => event.target.select()}
             />
           </label>
-          <p className="text-mute">{copy.expiresAt} <LocalTime iso={issued.expiresAt} /></p>
+          <p className="text-mute">
+            {copy.expiresAt} <LocalTime iso={issued.expiresAt} />
+          </p>
           <button
-            type="button"
-            disabled={pending}
-            onClick={() => void cancel()}
             className="rounded border border-line px-3 py-2 disabled:opacity-50"
+            disabled={pending}
+            type="button"
+            onClick={() => void cancel()}
           >
             {copy.cancel}
           </button>
         </div>
       ) : (
         <form
-          onSubmit={generate}
           className="flex flex-wrap items-end gap-3 text-sm"
+          onSubmit={generate}
         >
           <label>
             {copy.hostLabel}
             <input
               required
+              className="mt-1 block rounded border border-line px-3 py-2"
               maxLength={128}
               value={label}
               onChange={(event) => setLabel(event.target.value)}
-              className="mt-1 block rounded border border-line px-3 py-2"
             />
           </label>
-          <SelectField label={copy.ownerId} value={owner} onChange={setOwner}
-            placeholder={copy.ownerId} disabled={pending}
-            options={[{ value: "instance", label: copy.instanceOwner },
-              ...owners.map(({ value, label }) => ({ value: `personal:${value}`, label }))]} />
+          <SelectField
+            disabled={pending}
+            label={copy.ownerId}
+            options={[
+              { value: "instance", label: copy.instanceOwner },
+              ...owners.map(({ value, label }) => ({
+                value: `personal:${value}`,
+                label,
+              })),
+            ]}
+            placeholder={copy.ownerId}
+            value={owner}
+            onChange={setOwner}
+          />
           <button
-            type="submit"
-            disabled={pending || !label.trim() || !owner}
             className="rounded border border-line px-3 py-2 disabled:opacity-50"
+            disabled={pending || !label.trim() || !owner}
+            type="submit"
           >
             {copy.generate}
           </button>
         </form>
       )}
       {message && (
-        <p role="status" className="text-sm text-mute">
+        <p className="text-sm text-mute" role="status">
           {copy[message]}
         </p>
       )}
