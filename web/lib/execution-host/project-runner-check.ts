@@ -10,7 +10,7 @@ import { and, eq, sql } from "drizzle-orm";
 import pino from "pino";
 
 import {
-  PROJECT_RUNNER_CHECK_CAPABILITY, PROJECT_RUNNER_CHECK_TIMEOUT_MS, readProjectRunnerCheckEvidence,
+  PROJECT_RUNNER_CHECK_TIMEOUT_MS, readProjectRunnerCheckEvidence,
 } from "../../../runtime/execution-host-runner-check";
 import { runnerSmokeProfileDigest } from "../../../runtime/runner-smoke-profile";
 import { projectRunnerRevision } from "@/lib/acp-runners/readiness";
@@ -25,6 +25,7 @@ import { databaseNow } from "./enrollment/invitations";
 import { readActiveDeliveryLease } from "./enrollment/session-lease";
 import { requireAppliedProjectBinding } from "./project-binding-delivery";
 import { getProjectBindingSettings } from "./project-bindings";
+import { supportsRunnerCheck } from "./project-readiness-predicate";
 import { noteInteractiveRunnerDemand } from "./project-run-readiness";
 
 const log = pino({ name: "execution-host-runner-check" });
@@ -42,8 +43,7 @@ function conflict() {
 }
 
 export function supportsProjectRunnerCheck(lease: ActiveDeliveryLease): boolean {
-  return lease.effectiveOperations.includes("checkProjectRunner")
-    && lease.effectiveOperations.includes(PROJECT_RUNNER_CHECK_CAPABILITY);
+  return supportsRunnerCheck(lease.effectiveOperations);
 }
 
 function runnerProfile(runner: Runner) {
@@ -112,7 +112,7 @@ export async function checkProjectRunner(
     if (!lease) throw conflict();
     if (!supportsProjectRunnerCheck(lease)) return { kind: "unsupported" } as const;
     const [runner] = await tx.select().from(platformAcpRunners).where(eq(platformAcpRunners.id, runnerId)).for("share");
-    if (!runner?.enabled) throw conflict();
+    if (!runner?.enabled || projectRunnerRevision(runner) !== request.runnerRevision) throw conflict();
     const now = await databaseNow(tx);
     const profileDigest = runnerSmokeProfileDigest(runnerProfile(runner));
     const reference: Reference = {
@@ -132,6 +132,12 @@ export async function checkProjectRunner(
     await tx.insert(table).values(values).onConflictDoUpdate({
       target: [table.hostId, table.projectId, table.grantRevision, table.runnerId], set: values,
     });
+    await declareStageDHostRegistryWriter(tx);
+    const readiness = executionHostProjectReadiness;
+    await tx.update(readiness).set({ expiresAt: sql`statement_timestamp()` })
+      .where(and(eq(readiness.hostId, hostId), eq(readiness.projectId, scope.projectId),
+        eq(readiness.runnerId, runnerId), eq(readiness.grantRevision, BigInt(reference.grantRevision)),
+        sql`${readiness.checkedAt} < statement_timestamp() AND ${readiness.expiresAt} > statement_timestamp()`));
     return { kind: "claimed", lease, relay: { operation: "checkProjectRunner", arguments: [reference] } satisfies ProjectRunnerCheckRelay } as const;
   });
   if (claim.kind !== "claimed") return claim;
@@ -149,22 +155,16 @@ export async function checkProjectRunner(
       await runnerCheckWorkloadControl(tx, current, relay);
       const [released] = await tx.update(executionHostRunnerCheckLocks)
         .set({ inFlightToken: null, inFlightUntil: null, lastReason: evidence.readiness,
-          lastCheckedAt: new Date(evidence.checkedAt) })
+          lastCheckedAt: sql`clock_timestamp()` })
         .where(and(claimScope(hostId, reference), eq(executionHostRunnerCheckLocks.inFlightToken, reference.claimId)))
         .returning({ hostId: executionHostRunnerCheckLocks.hostId });
       if (!released) throw conflict();
-      await declareStageDHostRegistryWriter(tx);
-      const readiness = executionHostProjectReadiness;
-      await tx.update(readiness).set({ expiresAt: sql`statement_timestamp()` })
-        .where(and(eq(readiness.hostId, hostId), eq(readiness.projectId, scope.projectId),
-          eq(readiness.runnerId, runnerId), eq(readiness.grantRevision, BigInt(reference.grantRevision)),
-          sql`${readiness.checkedAt} < statement_timestamp() AND ${readiness.expiresAt} > statement_timestamp()`));
       await noteInteractiveRunnerDemand(tx, scope.projectId, [runnerId]);
     });
     log.info({ hostId, projectId: scope.projectId, runnerId, reason: evidence.readiness }, "named workload runner check completed");
     return { kind: "checked", evidence } as const;
   } finally {
-    await db.update(executionHostRunnerCheckLocks).set({ inFlightToken: null, inFlightUntil: null })
+    await db.update(executionHostRunnerCheckLocks).set({ inFlightToken: null, inFlightUntil: null, lastCheckedAt: sql`clock_timestamp()` })
       .where(and(claimScope(hostId, reference), eq(executionHostRunnerCheckLocks.inFlightToken, reference.claimId)));
   }
 }

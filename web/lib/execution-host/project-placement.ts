@@ -6,7 +6,7 @@ import type { TaskLaunchPlacementPolicy } from "@/lib/tasks/launch-schema";
 
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 
-import { missingProjectRunOperations, PROTECTED_WORKSPACE_INPUTS } from "../../../runtime/execution-host-control";
+import { PROTECTED_WORKSPACE_INPUTS } from "../../../runtime/execution-host-control";
 import { PROJECT_DEFAULT_RUNNER_READINESS } from "../../../runtime/execution-host-project-binding";
 import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
 import {
@@ -27,7 +27,7 @@ import { reservedHostOccupancy } from "./host-capacity-evidence";
 import { executionProfileDigest, noteInteractiveRunnerDemand } from "./project-run-readiness";
 import { projectRunnerRevision } from "@/lib/acp-runners/readiness";
 import { z } from "zod";
-import { matchesProjectRunnerEvidence } from "./project-readiness-predicate";
+import { matchesProjectRunnerEvidence, runnerTransportRefusal } from "./project-readiness-predicate";
 import { usesHostWorkspacePreparation } from "./workspace-preparation";
 
 type Intent = typeof taskLaunchIntents.$inferSelect;
@@ -115,8 +115,8 @@ async function supportsWorkspaceDemand(
 async function enrolledPlacementEvidence(db: Db, host: ExecutionHost, demand: PlacementDemand) {
   const lease = await readActiveDeliveryLease(db, host.id);
   if (!lease) return { reason: "launch_execution_host_unavailable" } as const;
-  if (missingProjectRunOperations(lease.effectiveOperations).length)
-    return { reason: "host_transport_operations_unavailable" } as const;
+  const refusal = runnerTransportRefusal(lease.effectiveOperations);
+  if (refusal) return { reason: refusal } as const;
   if (!await supportsWorkspaceDemand(db, demand, lease.effectiveOperations))
     return { reason: "host_transport_operations_unavailable" } as const;
   const [scoped] = await db.select({ enrollment: executionHostEnrollments, observed: executionHostObservations })
@@ -126,8 +126,12 @@ async function enrolledPlacementEvidence(db: Db, host: ExecutionHost, demand: Pl
   if (!scoped || scoped.observed.ownerSlots === null) return { reason: "launch_execution_host_unavailable" } as const;
   if (scoped.enrollment.drainRequestedAt) return { reason: "launch_execution_host_draining" } as const;
   const total = Math.min(scoped.observed.ownerSlots, scoped.enrollment.slotCeiling ?? scoped.observed.ownerSlots);
-  const source = await readLaunchSourceHost(db, demand.projectId, host.id);
-  if (!source.binding || source.binding.sessionId !== lease.sessionId)
+  const source = await readLaunchSourceHost(db, demand.projectId, host.id).catch((error: unknown) => {
+    if (isMaisterError(error) && error.code === "EXECUTOR_UNAVAILABLE" &&
+        error.details?.reason === "launch_source_host_unavailable") return null;
+    throw error;
+  });
+  if (!source?.binding || source.binding.sessionId !== lease.sessionId)
     return { reason: "project_binding_required" } as const;
   const runnerIds = [...new Set(demand.runnerIds)];
   const profile = executionProfileDigest(lease);

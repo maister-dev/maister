@@ -43,7 +43,7 @@ export type ProjectBindingOutcome = "applied" | "replayed" | "stale" | "conflict
 
 export const PROJECT_DEFAULT_RUNNER_READINESS = [
   "ready", "host_disconnected", "binding_pending", "runner_unselected",
-  "probe_pending", "host_transport_operations_unavailable", "runner_disabled",
+  "probe_pending", "runner_check_unsupported", "host_transport_operations_unavailable", "runner_disabled",
   "runner_diagnostics_unavailable", "runner_adapter_unavailable",
   "runner_configuration_unavailable", "runner_smoke_required", "git_source_unavailable",
   "facade_toolset_unavailable", "facade_https_proof_required", "facade_web_unreachable", "host_readiness_probe_unavailable",

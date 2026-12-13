@@ -6,7 +6,7 @@ import { requiredProjectRunOperations } from "../../../../../../../../../runtime
 import { facadeHttpsProbeCapability } from "../../../../../../../../../runtime/execution-host-facade-probe";
 import { projectRunnerRevision } from "@/lib/acp-runners/readiness";
 import { enrolledLaunchRunnerPreview } from "@/lib/execution-host/project-placement";
-import { executionProfileDigest } from "@/lib/execution-host/project-run-readiness";
+import { executionProfileDigest, refreshProjectRunnerReadiness } from "@/lib/execution-host/project-run-readiness";
 import { closeDb } from "@/lib/db/client";
 import {
   executionHostEnrollments,
@@ -60,7 +60,7 @@ afterAll(async () => {
   await database?.stop();
 });
 
-it("authorizes only the approved project source and rechecks the offer revision on a new binding", async () => {
+it("IT-ONB-10 IT-EDGE-ONB-08 authorizes only the approved project source and rechecks the offer revision on a new binding", async () => {
   const { GET, PATCH } = await import("../route");
   const { PUT: offer, DELETE: withdraw } =
     await import("@/app/api/me/execution-hosts/[id]/offers/[projectId]/route");
@@ -256,16 +256,16 @@ it("authorizes only the approved project source and rechecks the offer revision 
   const checkUrl = `${settingsUrl}?runnerId=${runnerId}`;
   const readSelected = () => GET(new Request(checkUrl), params);
   const selected = await readSelected();
-  expect(await selected.json()).toMatchObject({
+  const selectedBody = await selected.json();
+  expect(selectedBody).toMatchObject({
     bindings: [{ hostId, connectionState: "disconnected", selectedRunnerReadiness: {
       runnerId, readiness: "host_disconnected", checkCapable: false,
     } }],
   });
-  const checkTag = selected.headers.get("etag");
-  if (!checkTag) throw new Error("Selected runner response has no revision");
-  const input = { hostId, runnerId, acknowledgeProviderCheck: true as const };
+
+  const input = { hostId, runnerId, runnerRevision: selectedBody.bindings[0].selectedRunnerReadiness.runnerRevision, acknowledgeProviderCheck: true as const };
   const checkRequest = (body: object) => new Request(`${settingsUrl}/runner-checks`, {
-    method: "POST", headers: { origin, "content-type": "application/json", "if-match": checkTag }, body: JSON.stringify(body),
+    method: "POST", headers: { origin, "content-type": "application/json", "if-match": selected.headers.get("etag")! }, body: JSON.stringify(body),
   });
   expect((await runCheck(checkRequest({ ...input, acknowledgeProviderCheck: false }), params)).status).toBe(400);
 
@@ -283,7 +283,17 @@ it("authorizes only the approved project source and rechecks the offer revision 
     await tx.insert(executionHostObservations).values({ hostId, observationId, observedAt: new Date(),
       ownerSlots: 2, descriptor: { source: "enrolled" } });
   });
+  await database.db.transaction(async (tx) => {
+    await declareStageDHostRegistryWriter(tx);
+    await tx.update(executionHostProjectGrants).set({ bindingAckGeneration: null, bindingAckAction: null })
+      .where(eq(executionHostProjectGrants.hostId, hostId));
+  });
+  await expect(enrolledLaunchRunnerPreview(database.db, project.id, hostId, [runnerId]))
+    .resolves.toMatchObject({ readiness: "binding_pending" });
+  await recordLocalBinding(1n);
   const connected = await readSelected();
+  const checkTag = connected.headers.get("etag");
+  if (!checkTag) throw new Error("Selected runner response has no revision");
   expect(await connected.json()).toMatchObject({ bindings: [{ hostId, connectionState: "connected",
     selectedRunnerReadiness: { runnerId, readiness: "probe_pending", checkCapable: true } }] });
   expect(await (await readSelected()).text()).not.toContain(providerSecret);
@@ -301,6 +311,21 @@ it("authorizes only the approved project source and rechecks the offer revision 
     return { status: 200, body: { runnerId, readiness: "ready", checkedAt: new Date().toISOString(),
       runnerSmokeProfileDigest: relay.arguments[0].profileDigest } };
   });
+  await expect(checkProjectRunner(database.db, actor, checkTag, { ...input, runnerRevision: "0".repeat(64) }, dispatch))
+    .rejects.toMatchObject({ details: { reason: "settings_revision_mismatch" } });
+  expect(dispatch).not.toHaveBeenCalled();
+  const probeStarted = Promise.withResolvers<void>();
+  const releaseProbe = Promise.withResolvers<void>();
+  const active = await readActiveDeliveryLease(database.db, hostId);
+  if (!active) throw new Error("Missing lease");
+  const staleProbe = refreshProjectRunnerReadiness(database.db, active, {
+    project_id: project.id, runner_id: runnerId,
+  }, async () => {
+    probeStarted.resolve();
+    await releaseProbe.promise;
+    return { status: 503, body: {} };
+  });
+  await Promise.race([probeStarted.promise, staleProbe]);
   const firstCheck = checkProjectRunner(database.db, actor, checkTag, input, dispatch);
   try {
     await Promise.race([started.promise, firstCheck]);
@@ -316,6 +341,10 @@ it("authorizes only the approved project source and rechecks the offer revision 
     kind: "rateExceeded", retryAfter: expect.any(Number),
   });
   expect(dispatch).toHaveBeenCalledTimes(1);
+  releaseProbe.resolve();
+  await staleProbe;
+  expect(await database.db.select().from(executionHostProjectReadiness)
+    .where(eq(executionHostProjectReadiness.runnerId, runnerId))).toEqual([]);
   const lease = await readActiveDeliveryLease(database.db, hostId);
   const [currentRunner] = await database.db.select().from(platformAcpRunners).where(eq(platformAcpRunners.id, runnerId));
   if (!lease || !currentRunner) throw new Error("Fixture lost its runner or delivery lease");
@@ -346,6 +375,15 @@ it("authorizes only the approved project source and rechecks the offer revision 
       .where(and(eq(readiness.hostId, hostId), eq(readiness.runnerId, runnerId)));
   });
   await expectReadiness("probe_pending");
+  await database.db.transaction(async (tx) => {
+    await declareStageDHostRegistryWriter(tx);
+    await tx.update(executionHostDelivery).set({
+      effectiveOperations: lease.effectiveOperations.filter((op) => op !== "project.runner.smoke-check.v1"),
+    }).where(eq(executionHostDelivery.hostId, hostId));
+  });
+  await expectReadiness("runner_check_unsupported");
+  await expect(checkProjectRunner(database.db, actor, checkTag, input, dispatch)).resolves.toEqual({ kind: "unsupported" });
+  expect(dispatch).toHaveBeenCalledTimes(1);
   const credential = await issueOrchestratorRunToken({ projectId: project.id, runId });
   await expect(verifyToken(credential.secret)).resolves.toMatchObject({ boundRunId: runId });
   const approvedTag = (await settings()).headers.get("etag");

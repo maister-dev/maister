@@ -399,9 +399,17 @@ export async function acceptHttpsFrames(
       const eventAck = executionHostEventAckRelaySchema.safeParse(
         relay.request,
       );
-      const result = relay.request.operation === "checkProjectRunner"
-        ? readProjectRunnerCheckResult(relay.request, reply.payload.result)
-        : reply.payload.result;
+      let result = reply.payload.result;
+      if (relay.request.operation === "checkProjectRunner") {
+        try {
+          result = readProjectRunnerCheckResult(relay.request, result);
+        } catch (error) {
+          if (!isMaisterError(error) || error.details?.reason !== "host_readiness_probe_unavailable") throw error;
+          // A local refusal completes this relay. Never persist the raw reply or abort other frames.
+          log.warn({ hostId: lease.hostId, status: result.status }, "runner check returned no usable evidence");
+          result = { status: 503, body: { reason: "host_readiness_probe_unavailable" } };
+        }
+      }
       if (relay.request.operation === "openRuntimeObjectContent") {
         if (
           relay.transferClaimed ||

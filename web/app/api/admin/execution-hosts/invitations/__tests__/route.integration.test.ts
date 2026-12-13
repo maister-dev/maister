@@ -252,7 +252,7 @@ it("IT-EDGE-HBI-02 invalidates quiet lease expiry without releasing the occupied
   }
 }, 13_000);
 
-it("IT-HCH-02 recovers headless enrollment and rotation across certificate refusal and lost HTTPS replies", async () => {
+it("IT-HCH-02 IT-ONB-09 recovers headless enrollment and rotation across certificate refusal and lost HTTPS replies", async () => {
   const connector = await connectorFixtureEntry();
   const { POST: issue } = await import("../route");
   const { POST: challenge } =
@@ -1486,14 +1486,20 @@ it("IT-HCH-02 recovers headless enrollment and rotation across certificate refus
     await expect.poll(readiness, { timeout: 8_000, interval: 200 }).toMatchObject({ reason: "runner_smoke_required" });
     // IT-ONB-09 Exercise relay persistence, authenticated transport and private workload IPC.
     const { POST: checkRunner } = await import("@/app/api/projects/[slug]/settings/execution-host/v2/runner-checks/route");
-    async function checkNamedRunner(id: string) {
+    async function requestNamedRunner(id: string) {
       const version = await readBindings(new Request(projectUrl + "?runnerId=" + id), projectParams);
       const etag = version.headers.get("etag");
       if (!etag) throw new Error("Missing runner settings revision");
-      const response = await checkRunner(new Request(projectUrl + "/runner-checks", {
+      const settings = await version.json();
+      const runnerRevision = settings.bindings.find((binding: { hostId: string }) =>
+        binding.hostId === receipt.hostId)?.selectedRunnerReadiness?.runnerRevision;
+      return checkRunner(new Request(projectUrl + "/runner-checks", {
         method: "POST", headers: { origin, "if-match": etag, "content-type": "application/json" },
-        body: JSON.stringify({ hostId: receipt.hostId, runnerId: id, acknowledgeProviderCheck: true }),
+        body: JSON.stringify({ hostId: receipt.hostId, runnerId: id, runnerRevision, acknowledgeProviderCheck: true }),
       }), projectParams);
+    }
+    async function checkNamedRunner(id: string) {
+      const response = await requestNamedRunner(id);
       const evidence = await response.json();
       expect(response.status, JSON.stringify(evidence)).toBe(200);
       expect(Object.keys(evidence).sort()).toEqual(["checkedAt", "readiness", "runnerId", "runnerSmokeProfileDigest"]);
@@ -2554,6 +2560,18 @@ it("IT-HCH-02 recovers headless enrollment and rotation across certificate refus
     expect(createFrames).toEqual([createEnvelope, createEnvelope]);
     expect(facadeOriginFrames).toEqual([origin, origin]);
     await expectBindingAck("install", 4n);
+    const pausedRunnerId = randomUUID();
+    await database.db.insert(platformAcpRunners).values({
+      id: pausedRunnerId, adapter: "opencode", capabilityAgent: "opencode",
+      model: "fixture-model", provider: { kind: "agent_native" },
+    });
+    const refused = await requestNamedRunner(pausedRunnerId);
+    expect(refused.status, JSON.stringify(await refused.json())).toBe(503);
+    await run(["resume"]);
+    await expect.poll(activeLease, { timeout: 15_000, interval: 100 }).toEqual([
+      { generation: "5", credential_generation: "2", mode: "httpsPoll" },
+    ]);
+    await expectBindingAck("install", 5n);
     const failedRunnerId = randomUUID();
     await database.db.insert(platformAcpRunners).values({
       id: failedRunnerId, adapter: "opencode", capabilityAgent: "opencode",
@@ -2571,7 +2589,7 @@ it("IT-HCH-02 recovers headless enrollment and rotation across certificate refus
       hostId: receipt.hostId,
       grantRevision: "1",
     });
-    await expectBindingAck("remove", 4n);
+    await expectBindingAck("remove", 5n);
     await expect(requestingGateway.read(receipt.hostId, repositoryRead))
       .rejects.toMatchObject({ details: { reason: "project_binding_required" } });
     expect(repositoryReads).toHaveLength(3);
@@ -2589,14 +2607,14 @@ it("IT-HCH-02 recovers headless enrollment and rotation across certificate refus
       kind: "approveBinding",
       binding: { hostId: receipt.hostId, repositoryId: project.id, sourceRevision: "1" },
     });
-    await expectBindingAck("install", 4n);
+    await expectBindingAck("install", 5n);
     const [newGrant] = await database.db.select().from(executionHostProjectGrants)
       .where(and(eq(executionHostProjectGrants.projectId, project.id), eq(executionHostProjectGrants.hostId, receipt.hostId),
         isNull(executionHostProjectGrants.revokedAt)));
     expect(newGrant.revision).toBeGreaterThan(1n);
     await expect(assertAcceptedTaskLaunchHost(database.db, project.id, receipt.hostId)).resolves.toBeUndefined();
     await changeTestBinding({ kind: "removeBinding", hostId: receipt.hostId, grantRevision: newGrant.revision.toString() });
-    await expectBindingAck("remove", 4n);
+    await expectBindingAck("remove", 5n);
     const fallbackEventId = randomUUID();
     runtimeEvent = {
       ...runtimeEvent,
@@ -2836,12 +2854,12 @@ it("IT-HCH-02 recovers headless enrollment and rotation across certificate refus
         interval: 250,
       });
       expect(await activeLease()).toEqual([
-        { generation: "4", credential_generation: "2", mode: "httpsPoll" },
+        { generation: "5", credential_generation: "2", mode: "httpsPoll" },
       ]);
       await vi.waitFor(
         async () => {
           expect(await activeLease()).toEqual([
-            { generation: "5", credential_generation: "2", mode: "wss" },
+            { generation: "6", credential_generation: "2", mode: "wss" },
           ]);
         },
         { timeout: 55_000, interval: 250 },
@@ -2862,7 +2880,7 @@ it("IT-HCH-02 recovers headless enrollment and rotation across certificate refus
       expect(promoted.status).toBe(200);
       expect(await promoted.json()).toEqual({ host: hostKey, probe: "fresh" });
       expect(await activeLease()).toEqual([
-        { generation: "5", credential_generation: "2", mode: "wss" },
+        { generation: "6", credential_generation: "2", mode: "wss" },
       ]);
       expect(await readCursor()).toEqual({
         last_contiguous_sequence: "1",
@@ -3910,7 +3928,7 @@ it("IT-HEN-01 issues private instance-bound invitations and fences cancellation 
   expect((await cancel('"1"')).status).toBe(403);
 });
 
-it("IT-ONB-03 IT-EDGE-ONB-03 recovers a committed credential without the invitation after issuer deactivation", async () => {
+it("IT-ONB-03 IT-EDGE-ONB-03 IT-EDGE-ONB-04 recovers a committed credential without the invitation after issuer deactivation", async () => {
   const { POST: issue } = await import("../route");
   const { POST: challenge } = await import("@/app/api/execution-host/v1/challenge/route");
   const { POST: enroll } = await import("@/app/api/execution-host/v1/enroll/route");
@@ -3953,6 +3971,11 @@ it("IT-ONB-03 IT-EDGE-ONB-03 recovers a committed credential without the invitat
       signature: sign(null, Buffer.from(bytes), key.privateKey).toString("base64url"),
     };
   }
+  const path = "/api/execution-host/v1/enroll/recover";
+  const { POST: recover } = await import("@/app/api/execution-host/v1/enroll/recover/route");
+  const beforeCommit = await send(recover, path, { ...(await prove("recoverEnrollment", path)), invitationDigest });
+  expect(beforeCommit.status).toBe(409);
+  expect(await beforeCommit.json()).toMatchObject({ reason: "enrollment_pending_redemption" });
   const enrollPath = "/api/execution-host/v1/enroll";
   const started = await send(enroll, enrollPath, { ...(await prove("enroll", enrollPath)), invitation });
   expect(started.status).toBe(201);
@@ -3960,9 +3983,7 @@ it("IT-ONB-03 IT-EDGE-ONB-03 recovers a committed credential without the invitat
   await database.pool.query("UPDATE execution_host_invitations SET issued_at=now()-interval '2 minutes', consumed_at=now()-interval '90 seconds', expires_at=now()-interval '1 minute' WHERE id=$1", [inviteId]);
   await database.pool.query("UPDATE users SET account_status='disabled' WHERE id=$1", [actorId]);
 
-  const path = "/api/execution-host/v1/enroll/recover";
   const proof = { ...(await prove("recoverEnrollment", path)), invitationDigest };
-  const { POST: recover } = await import("@/app/api/execution-host/v1/enroll/recover/route");
   const reply = await send(recover, path, proof);
   expect(reply.status).toBe(200);
   expect(await reply.json()).toEqual(committed);

@@ -11,7 +11,7 @@ import { randomUUID } from "node:crypto";
 import { and, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 
-import { missingProjectRunOperations } from "../../../runtime/execution-host-control";
+import { runnerTransportRefusal } from "./project-readiness-predicate";
 import { facadeHttpsProbeCapability } from "../../../runtime/execution-host-facade-probe";
 import { runnerSmokeProfileDigest } from "../../../runtime/runner-smoke-profile";
 import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
@@ -19,6 +19,7 @@ import { evaluateRunnerReadiness, projectRunnerRevision } from "@/lib/acp-runner
 import { runnerSupervisorInput } from "@/lib/acp-runners/spawn-intent";
 import {
   executionHostObservations,
+  executionHostRunnerCheckLocks,
   executionHostDeliveryNonces,
   executionHostProjectReadiness,
   platformAcpRunners,
@@ -123,8 +124,8 @@ async function observeCandidate(
   lease: ActiveDeliveryLease,
   read: Read,
 ): Promise<string | null> {
-  if (missingProjectRunOperations(lease.effectiveOperations).length)
-    return "host_transport_operations_unavailable";
+  const refusal = runnerTransportRefusal(lease.effectiveOperations);
+  if (refusal) return refusal;
   if (!lease.effectiveOperations.includes(facadeHttpsProbeCapability))
     return "facade_https_proof_required";
   if (!runner.enabled) return "runner_disabled";
@@ -197,6 +198,14 @@ export async function refreshProjectRunnerReadiness(
     if (!currentRunner || projectRunnerRevision(currentRunner) !== runnerRevision) return;
     const currentBinding = await requireAppliedProjectBinding(tx, hostId, projectId);
     if (currentBinding.revision !== binding.revision || currentBinding.digest !== binding.digest) return;
+    // Both writers take the scheduler lock. Use Web time, never the workload clock.
+    const checks = executionHostRunnerCheckLocks;
+    const [superseded] = await tx.select({ id: checks.hostId }).from(checks).where(and(
+      eq(checks.hostId, hostId), eq(checks.projectId, projectId), eq(checks.runnerId, runnerId),
+      eq(checks.grantRevision, BigInt(binding.revision)),
+      sql`(${checks.inFlightUntil} > statement_timestamp() OR ${checks.lastCheckedAt} >= ${checkedAt.toISOString()}::timestamptz)`,
+    ));
+    if (superseded) return;
     const values = {
       hostId,
       projectId,
@@ -224,7 +233,7 @@ export async function refreshProjectRunnerReadiness(
         executionHostProjectReadiness.runnerId,
       ],
       set: values,
-      setWhere: sql`${executionHostProjectReadiness.checkedAt} <= ${checkedAt}`,
+      setWhere: sql`${executionHostProjectReadiness.checkedAt} <= ${checkedAt.toISOString()}::timestamptz`,
     });
   });
 }

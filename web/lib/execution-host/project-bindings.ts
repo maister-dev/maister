@@ -25,10 +25,9 @@ import { declareStageDHostRegistryWriter } from "@/lib/db/stage-d-writer-capabil
 import { MaisterError } from "@/lib/errors";
 import { takeSchedulerLock } from "@/lib/scheduler";
 import { assertTaskLaunchUserAuthority } from "@/lib/tasks/launch-authority";
-import { missingProjectRunOperations } from "../../../runtime/execution-host-control";
-import { PROJECT_RUNNER_CHECK_CAPABILITY } from "../../../runtime/execution-host-runner-check";
+
 import { projectRunnerRevision } from "@/lib/acp-runners/readiness";
-import { matchesProjectRunnerEvidence } from "./project-readiness-predicate";
+import { matchesProjectRunnerEvidence, runnerTransportRefusal, supportsRunnerCheck } from "./project-readiness-predicate";
 import { executionProfileDigest, noteInteractiveRunnerDemand } from "./project-run-readiness";
 import { databaseNow } from "./enrollment/invitations";
 import { hasActiveDeliveryLease } from "./enrollment/session-lease";
@@ -227,7 +226,8 @@ function runnerReadiness(row: HostBinding, runner: Runner): {
     return result("host_disconnected");
   if (!row.acknowledged) return result("binding_pending");
   if (!runner.enabled) return result("runner_disabled");
-  if (missingProjectRunOperations(row.operations).length) return result("host_transport_operations_unavailable");
+  const refusal = runnerTransportRefusal(row.operations);
+  if (refusal) return result(refusal);
   const profile = executionProfileDigest({
     generation: BigInt(row.delivery_generation), mode: row.delivery_mode, effectiveOperations: row.operations,
   });
@@ -323,7 +323,7 @@ function projectBindingSettings(
         checkedAt: selected.probe ? new Date(selected.probe.checkedAt).toISOString() : null,
         expiresAt: selected.probe ? new Date(selected.probe.expiresAt).toISOString() : null,
         checkCapable: state === "applied" && row.connected && row.acknowledged && selectedRunner.enabled &&
-          Boolean(row.operations?.includes("checkProjectRunner") && row.operations.includes(PROJECT_RUNNER_CHECK_CAPABILITY)),
+          Boolean(row.operations && supportsRunnerCheck(row.operations)),
         checkInProgress: row.check_in_progress,
         cooldownUntil: row.cooldown_until ? new Date(row.cooldown_until).toISOString() : null,
       } : null,
@@ -362,30 +362,36 @@ export async function getProjectBindingSettings(
     const [defaults] = await tx.select({ runnerId: sql<string | null>`coalesce(${projects.defaultRunnerId}, ${platformRuntimeSettings.defaultRunnerId})` })
       .from(projects).leftJoin(platformRuntimeSettings, eq(platformRuntimeSettings.id, "singleton"))
       .where(eq(projects.id, projectId));
-    const runners = await tx.select().from(platformAcpRunners).orderBy(platformAcpRunners.id);
+    const ids = [defaults?.runnerId, selectedId].filter((id): id is string => Boolean(id));
+    const runners = ids.length ? await tx.select().from(platformAcpRunners)
+      .where(inArray(platformAcpRunners.id, ids)) : [];
     const defaultRunner = runners.find((runner) => runner.id === defaults?.runnerId);
     const selectedRunner = selectedId === null ? defaultRunner : runners.find((runner) => runner.id === selectedId);
     if (refreshRunnerDemand && selectedRunner && selectedRunner.id !== defaultRunner?.id)
       await noteInteractiveRunnerDemand(tx, projectId, [selectedRunner.id]);
     const scopedIds = [...new Set([defaultRunner?.id, selectedRunner?.id].filter((value) => value !== undefined))];
     const rows = await readProjectBindings(tx, projectId, scopedIds, selectedRunner?.id);
-    const eligible = after ? rows.filter(({ host_id }) => host_id > after.id) : rows;
-    const page = eligible.slice(0, projectHostPageLimit);
-    const tail = page.at(-1);
+
     const directIds = await eligibleDirectHostIds(tx, project.id);
     const directHosts = directIds.length ? await tx.select({ id: executionHosts.id, displayName: executionHosts.displayName })
       .from(executionHosts).where(inArray(executionHosts.id, [...directIds])).orderBy(executionHosts.id) : [];
     const pin = rows.find(({ host_id }) => host_id === project.defaultExecutionHostId);
-    const settings = projectBindingSettings(project, rows, await readBindingRevisions(tx, projectId), page, defaultRunner, selectedRunner);
-    const runnerChoices = runners.filter((runner) => runner.enabled)
+    const settings = projectBindingSettings(project, rows, await readBindingRevisions(tx, projectId), rows, defaultRunner, selectedRunner);
+    const viewStates = settings.body.bindings;
+    const eligible = after ? viewStates.filter(({ hostId }) => hostId > after.id) : viewStates;
+    const page = eligible.slice(0, projectHostPageLimit);
+    const tail = page.at(-1);
+    const choices = await tx.select({ id: platformAcpRunners.id, adapter: platformAcpRunners.adapter, model: platformAcpRunners.model })
+      .from(platformAcpRunners).where(eq(platformAcpRunners.enabled, true)).orderBy(platformAcpRunners.id);
+    const runnerChoices = choices
       .map(({ id: runnerId, adapter, model }) => ({ id: runnerId, label: `${runnerId} · ${adapter} · ${model}` }));
-    const viewStates = projectBindingSettings(project, rows, [], rows, defaultRunner, selectedRunner).body.bindings;
+
     return {
       etag: settings.etag,
       body: {
-        ...settings.body, directHosts, runnerChoices, defaultRunnerId: defaultRunner?.id ?? null,
+        ...settings.body, bindings: page, directHosts, runnerChoices, defaultRunnerId: defaultRunner?.id ?? null,
         pinnedHostLabel: pin?.display_name ?? directHosts.find(({ id }) => id === project.defaultExecutionHostId)?.displayName ?? null,
-        nextCursor: tail && eligible.length > page.length ? signProjectHostCursor(scope, { id: tail.host_id }) : null,
+        nextCursor: tail && eligible.length > page.length ? signProjectHostCursor(scope, { id: tail.hostId }) : null,
         viewRevision: workspaceEvidenceDigest({ authority: settings.etag, directHosts, runnerChoices, states: viewStates }),
       },
     };

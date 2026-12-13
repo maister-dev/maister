@@ -215,7 +215,7 @@ function runnerPreviewErrorFields(err: unknown): {
   return { code: "CRASH", message: String(err) };
 }
 
-function runnerCatalogEntry(row: Record<string, any>): RunnerCatalogEntry {
+function runnerCatalogEntry(row: typeof platformAcpRunners.$inferSelect): RunnerCatalogEntry {
   return {
     id: row.id,
     adapter: row.adapter,
@@ -771,7 +771,7 @@ async function readLaunchOptions(
     projectDefault:
       (project.executionPolicyDefault as ExecutionPolicy | null) ?? null,
   });
-  const safeRunners = runnerRows.map((runner: Record<string, any>) => ({
+  const safeRunners = runnerRows.map((runner: typeof platformAcpRunners.$inferSelect) => ({
     id: runner.id,
     label: runner.id,
     adapter: runner.adapter,
@@ -779,7 +779,7 @@ async function readLaunchOptions(
     model: runner.model,
     providerKind: runnerProviderKind(runner.provider),
     permissionPolicy: runner.permissionPolicy,
-    readinessStatus: runner.readinessStatus,
+    readinessStatus: versioned ? "Unknown" : runner.readinessStatus,
     readinessReasons: versioned ? [] : runner.readinessReasons,
     enabled: runner.enabled,
     pinnedModel: {

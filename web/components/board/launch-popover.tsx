@@ -2113,9 +2113,6 @@ function LaunchPopoverContent({
             ) : null}
 
             <div className="grid gap-3 md:grid-cols-2">
-              {options?.selectedHostRunner && !scheduleMode ? <p className="text-sm text-mute" role="status">
-                {t(`stageDWait.${options.selectedHostRunner.readiness}`)}
-              </p> : null}
               {hostOptions.length > 1 && !scheduleMode ? (
                 <div className="flex min-w-0 flex-col gap-1">
                   <span className={fieldLabelClass}>{t("executionHost")}</span>
@@ -2131,6 +2128,9 @@ function LaunchPopoverContent({
                       );
                     }}
                   />
+                  {options.selectedHostRunner ? <p className="text-sm text-mute" role="status">
+                    {t(`stageDWait.${options.selectedHostRunner.readiness}`)}
+                  </p> : null}
                   {moreHostCursor ? <Button type="button" size="sm" variant="secondary" disabled={busy || loadingHosts}
                     onClick={() => void loadMoreHosts()}>{t("executionHostMore")}</Button> : null}
                 </div>

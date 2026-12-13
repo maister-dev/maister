@@ -30931,7 +30931,7 @@ paths:
                             runnerId: { type: string, minLength: 1, maxLength: 128 }
                             runnerRevision: { type: string, pattern: '^[a-f0-9]{64}$' }
                             profileDigest: { type: string, nullable: true, pattern: '^[a-f0-9]{64}$' }
-                            readiness: { type: string, enum: [ready, host_disconnected, binding_pending, runner_unselected, probe_pending, host_transport_operations_unavailable, runner_disabled, runner_diagnostics_unavailable, runner_adapter_unavailable, runner_configuration_unavailable, runner_smoke_required, git_source_unavailable, facade_toolset_unavailable, facade_https_proof_required, facade_web_unreachable, host_readiness_probe_unavailable] }
+                            readiness: { type: string, enum: [ready, host_disconnected, binding_pending, runner_unselected, probe_pending, runner_check_unsupported, host_transport_operations_unavailable, runner_disabled, runner_diagnostics_unavailable, runner_adapter_unavailable, runner_configuration_unavailable, runner_smoke_required, git_source_unavailable, facade_toolset_unavailable, facade_https_proof_required, facade_web_unreachable, host_readiness_probe_unavailable] }
                             checkedAt: { type: string, format: date-time, nullable: true }
                             expiresAt: { type: string, format: date-time, nullable: true }
                             checkCapable: { type: boolean }
@@ -30941,7 +30941,7 @@ paths:
                           type: string
                           nullable: true
                           description: Redacted readiness for the project's effective default runner. Null while the current repository binding is pending approval or application.
-                          enum: [null, ready, host_disconnected, binding_pending, runner_unselected, probe_pending, host_transport_operations_unavailable, runner_disabled, runner_diagnostics_unavailable, runner_adapter_unavailable, runner_configuration_unavailable, runner_smoke_required, git_source_unavailable, facade_toolset_unavailable, facade_https_proof_required, facade_web_unreachable, host_readiness_probe_unavailable]
+                          enum: [null, ready, host_disconnected, binding_pending, runner_unselected, probe_pending, runner_check_unsupported, host_transport_operations_unavailable, runner_disabled, runner_diagnostics_unavailable, runner_adapter_unavailable, runner_configuration_unavailable, runner_smoke_required, git_source_unavailable, facade_toolset_unavailable, facade_https_proof_required, facade_web_unreachable, host_readiness_probe_unavailable]
           headers:
             ETag:
               schema:
@@ -31104,10 +31104,11 @@ paths:
             schema:
               type: object
               additionalProperties: false
-              required: [hostId, runnerId, acknowledgeProviderCheck]
+              required: [hostId, runnerId, runnerRevision, acknowledgeProviderCheck]
               properties:
                 hostId: { type: string, minLength: 1, maxLength: 128 }
                 runnerId: { type: string, minLength: 1, maxLength: 128 }
+                runnerRevision: { type: string, pattern: "^[a-f0-9]{64}$" }
                 acknowledgeProviderCheck: { type: boolean, enum: [true] }
       responses:
         "200":
@@ -31120,7 +31121,7 @@ paths:
                 required: [runnerId, readiness, runnerSmokeProfileDigest, checkedAt]
                 properties:
                   runnerId: { type: string }
-                  readiness: { type: string, enum: [ready, host_disconnected, binding_pending, runner_unselected, probe_pending, host_transport_operations_unavailable, runner_disabled, runner_diagnostics_unavailable, runner_adapter_unavailable, runner_configuration_unavailable, runner_smoke_required, git_source_unavailable, facade_toolset_unavailable, facade_https_proof_required, facade_web_unreachable, host_readiness_probe_unavailable] }
+                  readiness: { type: string, enum: [ready, host_disconnected, binding_pending, runner_unselected, probe_pending, runner_check_unsupported, host_transport_operations_unavailable, runner_disabled, runner_diagnostics_unavailable, runner_adapter_unavailable, runner_configuration_unavailable, runner_smoke_required, git_source_unavailable, facade_toolset_unavailable, facade_https_proof_required, facade_web_unreachable, host_readiness_probe_unavailable] }
                   runnerSmokeProfileDigest: { type: string, nullable: true, pattern: '^[a-f0-9]{64}$' }
                   checkedAt: { type: string, format: date-time }
         "202":
@@ -62243,7 +62244,7 @@ components:
           properties:
             readinessDetail:
               type: string
-              enum: [ready, host_disconnected, binding_pending, runner_unselected, probe_pending, host_transport_operations_unavailable, runner_disabled, runner_diagnostics_unavailable, runner_adapter_unavailable, runner_configuration_unavailable, runner_smoke_required, git_source_unavailable, facade_toolset_unavailable, facade_https_proof_required, facade_web_unreachable, host_readiness_probe_unavailable, waiting_for_source_verification, project_binding_required]
+              enum: [ready, host_disconnected, binding_pending, runner_unselected, probe_pending, runner_check_unsupported, host_transport_operations_unavailable, runner_disabled, runner_diagnostics_unavailable, runner_adapter_unavailable, runner_configuration_unavailable, runner_smoke_required, git_source_unavailable, facade_toolset_unavailable, facade_https_proof_required, facade_web_unreachable, host_readiness_probe_unavailable, waiting_for_source_verification, project_binding_required]
             schemaVersion:
               type: integer
               minimum: 2
@@ -62315,7 +62316,7 @@ components:
           properties:
             readinessDetail:
               type: string
-              enum: [ready, host_disconnected, binding_pending, runner_unselected, probe_pending, host_transport_operations_unavailable, runner_disabled, runner_diagnostics_unavailable, runner_adapter_unavailable, runner_configuration_unavailable, runner_smoke_required, git_source_unavailable, facade_toolset_unavailable, facade_https_proof_required, facade_web_unreachable, host_readiness_probe_unavailable, waiting_for_source_verification, project_binding_required]
+              enum: [ready, host_disconnected, binding_pending, runner_unselected, probe_pending, runner_check_unsupported, host_transport_operations_unavailable, runner_disabled, runner_diagnostics_unavailable, runner_adapter_unavailable, runner_configuration_unavailable, runner_smoke_required, git_source_unavailable, facade_toolset_unavailable, facade_https_proof_required, facade_web_unreachable, host_readiness_probe_unavailable, waiting_for_source_verification, project_binding_required]
             schemaVersion:
               type: integer
               minimum: 2

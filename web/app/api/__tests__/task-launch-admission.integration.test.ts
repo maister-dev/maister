@@ -262,7 +262,7 @@ it("API-HPL-04 reserves one source-pending automatic task request and replays it
   });
 });
 
-it("IT-EDGE-HPL-11 preserves the concurrent placement and discovers the authorized ordinary request", async () => {
+it("IT-EDGE-HPL-11 IT-ONB-11 preserves the concurrent placement and discovers the authorized ordinary request", async () => {
   const db = database.db;
   const media = "application/vnd.maister.task-launch.v2+json";
   const lifecycleMedia = "application/vnd.maister.task-launch.lifecycle.v1+json";

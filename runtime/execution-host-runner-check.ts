@@ -11,13 +11,15 @@ const id = (value: unknown): value is string => typeof value === "string" && /^[
 export type ProjectRunnerCheckInput = Readonly<{
   hostId: string;
   runnerId: string;
+  runnerRevision: string;
   acknowledgeProviderCheck: true;
 }>;
 
 export function readProjectRunnerCheckInput(value: unknown): ProjectRunnerCheckInput | null {
-  const input = exactRecord(value, ["hostId", "runnerId", "acknowledgeProviderCheck"]);
-  if (!input || !id(input.hostId) || !id(input.runnerId) || input.acknowledgeProviderCheck !== true) return null;
-  return { hostId: input.hostId, runnerId: input.runnerId, acknowledgeProviderCheck: true };
+  const input = exactRecord(value, ["hostId", "runnerId", "runnerRevision", "acknowledgeProviderCheck"]);
+  if (!input || !id(input.hostId) || !id(input.runnerId) || typeof input.runnerRevision !== "string" ||
+      !digest.test(input.runnerRevision) || input.acknowledgeProviderCheck !== true) return null;
+  return { hostId: input.hostId, runnerId: input.runnerId, runnerRevision: input.runnerRevision, acknowledgeProviderCheck: true };
 }
 
 export type ProjectRunnerCheckRelay = Readonly<{
