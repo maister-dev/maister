@@ -32,7 +32,7 @@ type serviceHandler struct {
 	paths   paths
 }
 
-func (s serviceHandler) Execute(_ []string, requests <-chan svc.ChangeRequest, changes chan<- svc.Status) (bool, uint32) {
+func (s serviceHandler) Execute(args []string, requests <-chan svc.ChangeRequest, changes chan<- svc.Status) (bool, uint32) {
 	changes <- svc.Status{State: svc.StartPending, CheckPoint: 1, WaitHint: 8000}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -48,7 +48,7 @@ func (s serviceHandler) Execute(_ []string, requests <-chan svc.ChangeRequest, c
 	log.SetOutput(file)
 	done := make(chan error, 1)
 	ready := make(chan struct{})
-	go func() { done <- s.serve(ctx, ready) }()
+	go func() { done <- s.serve(ctx, ready, args) }()
 	select {
 	case err := <-done:
 		log.Printf("startup failed: %v", err)
@@ -91,7 +91,7 @@ func (s serviceHandler) Execute(_ []string, requests <-chan svc.ChangeRequest, c
 	}
 }
 
-func (s serviceHandler) serve(ctx context.Context, ready chan<- struct{}) error {
+func (s serviceHandler) serve(ctx context.Context, ready chan<- struct{}, args []string) error {
 	sid, err := currentSID()
 	if err != nil {
 		return err
@@ -106,7 +106,7 @@ func (s serviceHandler) serve(ctx context.Context, ready chan<- struct{}) error 
 	if s.name == workloadName {
 		return s.runWorkload(ctx, sid, ready)
 	}
-	return s.runConnectorBroker(ctx, sid, ready)
+	return s.runConnectorBroker(ctx, sid, ready, args)
 }
 
 func token() (string, error) {
@@ -253,6 +253,14 @@ func (b *connectorBroker) stop() error {
 	return b.outbound.stop()
 }
 
+func (b *connectorBroker) command(args ...string) *exec.Cmd {
+	dir := b.paths.ConnectorState
+	command := childCommand(b.node, b.release, dir, "--connector-cli", args...)
+	serviceEnv(dir, b.release, relayPipe, command)
+	command.Env = append(command.Env, "MAISTER_CONNECTOR_STATE_DIRECTORY="+dir)
+	return command
+}
+
 // Return only known public diagnostics. Child stderr can contain private data.
 func (b *connectorBroker) control(ctx context.Context, client net.Conn) {
 	if err := client.SetDeadline(time.Now().Add(23 * time.Second)); err != nil {
@@ -301,10 +309,7 @@ func (b *connectorBroker) control(ctx context.Context, client net.Conn) {
 			return
 		}
 	}
-	dir := b.paths.ConnectorState
-	command := childCommand(b.node, b.release, dir, "--connector-cli", args...)
-	serviceEnv(dir, b.release, relayPipe, command)
-	command.Env = append(command.Env, "MAISTER_CONNECTOR_STATE_DIRECTORY="+dir)
+	command := b.command(args...)
 	if req.Action == "enroll" {
 		command.Stdin = strings.NewReader(req.Invitation + "\n")
 	}
@@ -317,7 +322,7 @@ func (b *connectorBroker) control(ctx context.Context, client net.Conn) {
 	answer.Encode(response{Result: json.RawMessage(output)})
 }
 
-func (s serviceHandler) runConnectorBroker(ctx context.Context, sid *windows.SID, ready chan<- struct{}) error {
+func (s serviceHandler) runConnectorBroker(ctx context.Context, sid *windows.SID, ready chan<- struct{}, args []string) error {
 	peer, err := serviceSID(workloadName)
 	if err != nil {
 		return err
@@ -338,6 +343,13 @@ func (s serviceHandler) runConnectorBroker(ctx context.Context, sid *windows.SID
 	}
 	broker := &connectorBroker{serviceHandler: s}
 	defer broker.stop()
+	// A workload-only stop needs the connector SID and private pipe, even after a failed first start.
+	// Persist the admission fence before an existing startup marker can reconnect to Web.
+	if len(args) == 2 && args[1] == "drain" {
+		if err := broker.command("pause-for-stop").Run(); err != nil {
+			return fmt.Errorf("pause admission before broker recovery: %w", err)
+		}
+	}
 	if _, err := os.Stat(filepath.Join(s.paths.ConnectorState, "start-connector")); err == nil {
 		if err := broker.start(ctx); err != nil {
 			return err

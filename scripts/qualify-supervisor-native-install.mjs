@@ -86,6 +86,13 @@ try {
   run(node, [...installation, "--build-id", buildId], { admin: true });
   managedServices = true;
   if (windows) {
+    // Simulate interruption between SCM starts. Stop must acquire private drain evidence.
+    const helper = join(installedPath, "releases", buildId, "runtime", "maister-supervisor-native.exe");
+    run(helper, ["start", "MAIsterWorkload"]);
+    const services = () => JSON.parse(run(cli, ["status"], { cwd: scratch })).services;
+    assert.deepEqual(services(), { workload: true, connector: false });
+    run(cli, ["service", "stop"], { cwd: scratch });
+    assert.deepEqual(services(), { workload: false, connector: false });
     // Exercise the stopped-service update path on the same signed build.
     run(node, [...installation, "--build-id", buildId], { admin: true });
   } else {

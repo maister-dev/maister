@@ -70,7 +70,10 @@ function manager(signal) {
     },
     status: (signal) => serviceActive(connector) ? control("status", signal) : { connection: "disconnected" },
     workloadRunning: () => serviceActive(workload),
-    pauseAdmission: (signal) => control("pause-for-stop", signal),
+    async pauseAdmission(signal) {
+      if (!serviceActive(connector)) native(["start-drained", connector]);
+      await control("pause-for-stop", signal);
+    },
     stopEvidence: (signal) => control("stop-evidence", signal),
     async stopServices() {
       native(["disable", connector]);

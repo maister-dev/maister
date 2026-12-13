@@ -238,7 +238,9 @@ func serviceAction(name, operation string) error {
 		return err
 	}
 	expected := svc.Running
-	if operation == "start" && status.State == svc.Stopped {
+	if operation == "start-drained" && status.State == svc.Stopped {
+		err = service.Start("drain")
+	} else if operation == "start" && status.State == svc.Stopped {
 		err = service.Start()
 	} else if operation == "stop" {
 		expected = svc.Stopped
@@ -437,6 +439,8 @@ func run(args []string) error {
 			return errors.New("unknown native service")
 		}
 		return svc.Run(args[1], serviceHandler{args[1], args[2], args[3], p})
+	case slices.Equal(args, []string{"start-drained", connectorName}):
+		return serviceAction(connectorName, "start-drained")
 	case len(args) == 2 && slices.Contains([]string{"start", "stop", "status", "enable", "disable"}, args[0]):
 		return serviceAction(args[1], args[0])
 	case slices.Equal(args, []string{"control"}):
