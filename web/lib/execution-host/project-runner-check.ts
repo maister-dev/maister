@@ -23,7 +23,7 @@ import { runnerSmokeProfileDigest } from "../../../runtime/runner-smoke-profile"
 import { databaseNow } from "./enrollment/invitations";
 import { readActiveDeliveryLease } from "./enrollment/session-lease";
 import { requireAppliedProjectBinding } from "./project-binding-delivery";
-import { getProjectBindingSettings } from "./project-bindings";
+import { getProjectBindingSettings, isProjectBindingETag } from "./project-bindings";
 import { supportsRunnerCheck } from "./project-readiness-predicate";
 import { noteInteractiveRunnerDemand } from "./project-run-readiness";
 
@@ -190,6 +190,7 @@ export async function checkProjectRunner(
   request: ProjectRunnerCheckInput,
   dispatch: Dispatch,
 ) {
+  if (!isProjectBindingETag(etag)) throw conflict();
   const { hostId, runnerId } = request;
   const claim = await db.transaction(async (tx) => {
     await takeSchedulerLock(tx);
@@ -300,7 +301,7 @@ export async function checkProjectRunner(
 
   log.info(
     { hostId, projectId: scope.projectId, runnerId },
-    "[FIX:onboarding] invalidated previous project runner evidence",
+    "invalidated previous project runner evidence",
   );
   try {
     const result = readProjectRunnerCheckResult(
@@ -351,7 +352,8 @@ export async function checkProjectRunner(
     );
 
     return { kind: "checked", evidence } as const;
-  } finally {
+  } catch (error) {
+    log.warn({ hostId, projectId: scope.projectId, runnerId }, "releasing unsettled project runner check");
     await db
       .update(executionHostRunnerCheckLocks)
       .set({
@@ -365,5 +367,7 @@ export async function checkProjectRunner(
           eq(executionHostRunnerCheckLocks.inFlightToken, reference.claimId),
         ),
       );
+
+    throw error;
   }
 }

@@ -414,7 +414,7 @@ describe("launchAgentRun — agent drives a flow (M39, ADR-106)", () => {
     expect((await pool.query("SELECT id FROM runs WHERE project_id=$1", [projectId])).rows).toEqual([]);
 
     const { hostId } = await seedReadyProjectSupervisor(testDatabase.db, {
-      projectId, adminId: actorUserId, runnerId: "afl-runner", slots: 2,
+      projectId, adminId: actorUserId, runnerId: "afl-runner", slots: 3,
     });
     const { fake } = await fakeExecutionHosts(testDatabase.db);
     const base = (await exec("git", ["-C", repoPath, "rev-parse", "refs/heads/main"])).stdout.trim();
@@ -450,8 +450,20 @@ describe("launchAgentRun — agent drives a flow (M39, ADR-106)", () => {
     await pool.query("UPDATE projects SET execution_host_auto_placement=false, default_execution_host_id=$2 WHERE id=$1",
       [projectId, hostId]);
     expect((await launch("pkg:standalone")).status).toBe(503);
+    const cron = () => launchAgentRun({
+      agentId: "pkg:standalone", projectId, trigger: { source: "cron" }, db,
+    });
+    await expect(cron()).rejects.toMatchObject({
+      code: "EXECUTOR_UNAVAILABLE", details: { reason: "host_transport_operations_unavailable" },
+    });
     expect((await pool.query("SELECT id FROM runs WHERE project_id=$1", [projectId])).rows).toEqual([]);
     await pool.query("UPDATE agent_project_links SET context_repos=NULL WHERE project_id=$1 AND agent_id='pkg:standalone'", [projectId]);
+    const scheduled = await cron();
+    if (!("runId" in scheduled)) throw new Error("Expected the scheduled Agent Run to start");
+    expect((await pool.query(`
+      SELECT assignment.execution_host_id FROM execution_assignments assignment
+      JOIN execution_host_slot_reservations slot ON slot.assignment_id=assignment.id
+      WHERE assignment.run_id=$1`, [scheduled.runId])).rows).toEqual([{ execution_host_id: hostId }]);
     await pool.query("UPDATE projects SET execution_host_auto_placement=true, default_execution_host_id=NULL WHERE id=$1", [projectId]);
     const started = [];
     for (const id of ["pkg:driver", "pkg:standalone"]) {

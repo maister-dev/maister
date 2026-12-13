@@ -1737,10 +1737,21 @@ async function launchAgentRunWithAdmission(
   }
 
   const hostDb = _db as unknown as ExecutionDb;
-  const placementPolicy = input.trigger.source === "manual" && !acceptedExecution &&
-    !input.taskId && !input.parentRunId && input.workspaceMode !== "shared" &&
-    !input.retryClaim && !input.consensusAdmission && ctx.effective.parsed.kind === "code_delivery"
-    ? await interactiveProjectPlacementPolicy(hostDb, ctx.project) : null;
+  const isShared = input.workspaceMode === "shared" && input.rootRunId != null;
+  const sharedRoot =
+    isShared && input.rootRunId
+      ? await readAddressedSharedRoot(hostDb, input.rootRunId)
+      : null;
+  // Only standalone manual launches opt into automatic placement. A pinned outbound
+  // host, including an inherited workspace owner, always needs admission evidence.
+  const allowAutoPlacement = input.trigger.source === "manual" && !input.taskId &&
+    !input.parentRunId && input.workspaceMode !== "shared" && !input.retryClaim && !input.consensusAdmission;
+  const placementPolicy = !acceptedExecution && ctx.effective.parsed.kind === "code_delivery"
+    ? await interactiveProjectPlacementPolicy(hostDb, {
+      ...ctx.project,
+      defaultExecutionHostId: sharedRoot?.executionHostId ?? ctx.project.defaultExecutionHostId,
+      executionHostAutoPlacement: allowAutoPlacement && ctx.project.executionHostAutoPlacement,
+    }) : null;
   const currentResolution =
     acceptedExecution?.runtime.resolution ??
     (await resolveRunnerForAgent(
@@ -1924,11 +1935,6 @@ async function launchAgentRunWithAdmission(
     }
   }
 
-  const isShared = input.workspaceMode === "shared" && input.rootRunId != null;
-  const sharedRoot =
-    isShared && input.rootRunId
-      ? await readAddressedSharedRoot(hostDb, input.rootRunId)
-      : null;
   const runnerIds = [resolution.runnerId];
   const workspaceDemand = { agentId: input.agentId, readOnlyCheckout: workspace === "repo_read" };
   const interactivePlacement = placementPolicy
@@ -1956,6 +1962,10 @@ async function launchAgentRunWithAdmission(
         details: { reason: "host_ineligible" },
       },
     );
+  if (selectedHost?.kind === "outbound" && !acceptedExecution && interactivePlacement?.hostId !== selectedHost.id)
+    throw new MaisterError("EXECUTOR_UNAVAILABLE", "The selected host needs a project placement", {
+      details: { reason: "project_binding_required" },
+    });
   const hostPreparesWorkspace =
     selectedHost !== null && usesHostWorkspacePreparation(selectedHost);
 

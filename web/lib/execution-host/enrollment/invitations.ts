@@ -119,7 +119,6 @@ export async function issueInvitation(
   const ownerUserId =
     input.owner.kind === "personal" ? input.owner.userId : null;
   const issued = await db.transaction(async (tx) => {
-    await lockInvitationPrincipals(tx, actorId, ownerUserId);
     await tx
       .insert(executionHostInstances)
       .values({
@@ -139,6 +138,7 @@ export async function issueInvitation(
         "AUTH_URL differs from the execution host enrollment origin",
       );
 
+    await lockInvitationPrincipals(tx, actorId, ownerUserId);
     const conversion = readDirectHostConversion(input.directConversion);
     if (conversion) await lockConvertibleDirectHost(tx, conversion);
     const inviteId = randomUUID();
@@ -186,7 +186,6 @@ export async function cancelInvitation(
 ): Promise<string> {
   const instanceOrigin = configuredOrigin();
   const { revision, changed } = await db.transaction(async (tx) => {
-    await lockInvitationPrincipals(tx, actorId, null);
     const [invite] = await tx
       .select({
         revision: executionHostInvitations.revision,
@@ -207,6 +206,7 @@ export async function cancelInvitation(
       )
       .for("update", { of: executionHostInvitations });
 
+    await lockInvitationPrincipals(tx, actorId, null);
     if (invite?.revokedAt && invite.revision === expectedRevision + 1)
       return { revision: invite.revision, changed: false };
 

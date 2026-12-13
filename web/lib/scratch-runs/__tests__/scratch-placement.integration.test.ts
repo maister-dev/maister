@@ -33,6 +33,7 @@ import pino from "pino";
 
 import { createDirectKnowledgeRecord } from "@/lib/brain/knowledge-direct";
 import * as schema from "@/lib/db/schema";
+import { declareStageDHostRegistryWriter } from "@/lib/db/stage-d-writer-capability";
 import { recordScratchTurnCheckpoint } from "@/lib/scratch-runs/turn-checkpoint";
 import { SessionInventoryPending } from "@/lib/execution-host/session-inventory";
 import { MaisterError } from "@/lib/errors";
@@ -2049,6 +2050,24 @@ describe("Addressed Scratch preparation", () => {
           expect.objectContaining({ kind: "workspace.prepare", state: "queued", attempts: 0 }),
         ]);
       await expect(launch().next()).rejects.toMatchObject({ details: { reason: "launch_execution_host_capacity" } });
+
+      // An Auto selection can lose runner evidence between its base observation and slot reservation.
+      const stale = await seedReadyProjectSupervisor(db, scope);
+      const staged = launch();
+      expect(await staged.next()).toMatchObject({ done: false, value: { stage: "precondition" } });
+      expect(heads.at(-1)).toBe(stale.hostId);
+      await db.transaction(async (tx) => {
+        await declareStageDHostRegistryWriter(tx);
+        await tx.update(schema.executionHostProjectReadiness).set({ reason: "runner_smoke_required" })
+          .where(eq(schema.executionHostProjectReadiness.hostId, stale.hostId));
+      });
+      const replacement = await seedReadyProjectSupervisor(db, scope);
+      const result = await staged.next();
+      if (!result.done) throw new Error("Expected a revalidated Scratch placement");
+      expect(heads.at(-1)).toBe(replacement.hostId);
+      expect(await db.select({ hostId: schema.executionAssignments.executionHostId })
+        .from(schema.executionAssignments).where(eq(schema.executionAssignments.runId, result.value.runId)))
+        .toEqual([{ hostId: replacement.hostId }]);
     } finally {
       transport.mockRestore();
       await db.update(schema.projects).set({

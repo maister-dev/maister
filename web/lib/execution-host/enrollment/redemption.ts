@@ -281,37 +281,55 @@ function committedReceipt(invite: typeof executionHostInvitations.$inferSelect, 
   return { hostId: invite.redeemedHostId, credentialId: invite.redeemedCredentialId };
 }
 
+/** Commit a verified challenge exactly once, even when the signed operation is refused. */
+async function consumeEnrollmentProof<T>(
+  db: Db,
+  input: EnrollmentProof,
+  proof: Parameters<typeof lockSignedEnrollmentChallenge>[2],
+  execute: (tx: Transaction, expiresAt: Date) => Promise<T>,
+): Promise<T> {
+  const outcome = await db.transaction(async (tx) => {
+    await lockInstance(tx, input.instanceId, proof.instanceOrigin);
+    const challenge = await lockSignedEnrollmentChallenge(tx, input, proof);
+    await tx.delete(executionHostChallenges).where(eq(executionHostChallenges.id, challenge.id));
+    try {
+      // The savepoint rolls back any partial identity writes without restoring the challenge.
+      return { value: await tx.transaction((operation) => execute(operation, challenge.expiresAt)) };
+    } catch (error) {
+      if (error instanceof EnrollmentProblem || (isMaisterError(error) && error.code === "UNAUTHORIZED"))
+        return { problem: error };
+      if (isUniqueViolation(error)) return { problem: identityConflict() };
+      throw error;
+    }
+  });
+  if ("problem" in outcome) throw outcome.problem;
+  return outcome.value;
+}
+
 export async function recoverCommittedEnrollment(db: Db, input: RecoveryProof) {
   const instanceOrigin = configuredOrigin();
   const signing = decodeProofKey(input);
-  const result = await db.transaction(async (tx) => {
-    await lockInstance(tx, input.instanceId, instanceOrigin);
-    const challenge = await lockSignedEnrollmentChallenge(tx, input, {
-      action: "recoverEnrollment", instanceOrigin, invitationDigest: input.invitationDigest, signing,
-    });
+  const credential = await consumeEnrollmentProof(db, input, {
+    action: "recoverEnrollment", instanceOrigin, invitationDigest: input.invitationDigest, signing,
+  }, async (tx, expiresAt) => {
     const [invite] = await tx.select().from(executionHostInvitations).where(and(
       eq(executionHostInvitations.instanceId, input.instanceId),
       eq(executionHostInvitations.secretDigest, input.invitationDigest),
     )).for("update");
     const now = await databaseNow(tx);
-    if (challenge.expiresAt <= now) throw invalidProof();
+    if (expiresAt <= now) throw invalidProof();
     if (!invite) throw identityConflict();
-    await tx.delete(executionHostChallenges).where(eq(executionHostChallenges.id, challenge.id));
     if (!invite.consumedAt) {
       assertConversionIdentity(invite, input);
-      return { problem: unconsumedInvitationProblem(invite, now) ??
-        new EnrollmentProblem(409, "enrollment_pending_redemption", "Continue with the original invitation") } as const;
+      throw unconsumedInvitationProblem(invite, now) ??
+        new EnrollmentProblem(409, "enrollment_pending_redemption", "Continue with the original invitation");
     }
     const receipt = committedReceipt(invite, input.attemptId);
-    const credential = await recoverRedemption(
-      tx, input, receipt.hostId, receipt.credentialId, invite.ownerUserId,
-    );
-    return { credential } as const;
+    return recoverRedemption(tx, input, receipt.hostId, receipt.credentialId, invite.ownerUserId);
   });
-  if ("problem" in result) throw result.problem;
-  log.info({ hostId: result.credential.hostId, credentialId: result.credential.credentialId },
+  log.info({ hostId: credential.hostId, credentialId: credential.credentialId },
     "execution host recovered committed enrollment receipt");
-  return result.credential;
+  return credential;
 }
 
 export async function redeemInvitation(db: Db, input: Proof) {
@@ -326,13 +344,9 @@ export async function redeemInvitation(db: Db, input: Proof) {
     );
   const signing = decodeProofKey(input);
 
-  try {
-    const result = await db.transaction(async (tx) => {
-      await lockInstance(tx, input.instanceId, instanceOrigin);
-      const challenge = await lockSignedEnrollmentChallenge(tx, input, {
-        action: "enroll", instanceOrigin, invitationDigest: token.digest, signing,
-      });
-
+  const result = await consumeEnrollmentProof(db, input,
+    { action: "enroll", instanceOrigin, invitationDigest: token.digest, signing },
+    async (tx, expiresAt) => {
       const [invite] = await tx
         .select()
         .from(executionHostInvitations)
@@ -357,14 +371,10 @@ export async function redeemInvitation(db: Db, input: Proof) {
         invite.ownerUserId,
       );
       const now = await databaseNow(tx);
-      if (challenge.expiresAt <= now) throw invalidProof();
+      if (expiresAt <= now) throw invalidProof();
       const unused = !invite.consumedAt && unconsumedInvitationProblem(invite, now);
       if (unused) throw unused;
 
-      // Deleting the challenge and mutating the invitation must commit together.
-      await tx
-        .delete(executionHostChallenges)
-        .where(eq(executionHostChallenges.id, challenge.id));
       if (invite.consumedAt) {
         const receipt = committedReceipt(invite, input.attemptId);
         return {
@@ -431,19 +441,16 @@ export async function redeemInvitation(db: Db, input: Proof) {
           credentialGeneration: "1",
         },
       };
-    });
+    },
+  );
 
-    log.info(
-      {
-        inviteId: token.inviteId,
-        hostId: result.body.hostId,
-        created: result.created,
-      },
-      "execution host enrollment proven",
-    );
-    return result;
-  } catch (error) {
-    if (isUniqueViolation(error)) throw identityConflict();
-    throw error;
-  }
+  log.info(
+    {
+      inviteId: token.inviteId,
+      hostId: result.body.hostId,
+      created: result.created,
+    },
+    "execution host enrollment proven",
+  );
+  return result;
 }

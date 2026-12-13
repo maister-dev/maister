@@ -106,6 +106,12 @@ export async function pendingProjectRunnerReadiness(
       AND binding.binding_ack_generation = ${lease.generation.toString()}::bigint
       AND binding.binding_ack_action = 'install' AND binding.revoked_at IS NULL
       AND project.execution_host_source_revision::text = binding.source_revision
+      AND NOT EXISTS (
+        SELECT 1 FROM execution_host_runner_check_locks claim
+        WHERE claim.host_id = binding.host_id AND claim.project_id = project.id
+          AND claim.grant_revision = binding.revision AND claim.runner_id = runner.id
+          AND claim.in_flight_until > statement_timestamp()
+      )
       AND (readiness.expires_at IS NULL OR readiness.expires_at <= statement_timestamp()
           + make_interval(secs=>${readinessRefreshLeadMs / 1_000})
         OR readiness.observation_id <> observed.observation_id

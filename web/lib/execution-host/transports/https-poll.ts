@@ -1,4 +1,3 @@
-import { readProjectRunnerCheckResult, runnerCheckWorkloadControl } from "../project-runner-check";
 import "server-only";
 
 import type { ExecutionHostControlCommand } from "../../../../runtime/execution-host-control";
@@ -8,6 +7,8 @@ import type { Db } from "@/lib/execution-host/db";
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import pino from "pino";
 import { z } from "zod";
+
+import { readProjectRunnerCheckResult, runnerCheckWorkloadControl } from "../project-runner-check";
 
 import {
   HOST_CONTROL_MAX_BYTES,

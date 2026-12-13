@@ -45,6 +45,7 @@ import {
 import {
   executionCommands,
   executionEventStreams,
+  executionHostEnrollments,
   executionHostProjectGrants,
   executionHostProjectReadiness,
   executionRuntimeObjects,
@@ -3078,6 +3079,7 @@ it("IT-EDGE-HEN-01 redeems one racing key and recovers only its proven committed
     (response) => response.status === 201,
   );
   expect(await responses[1 - winnerIndex].json()).toMatchObject({ reason: "invitation_already_used" });
+  expect((await send(enroll, enrollPath, initial[1 - winnerIndex])).status).toBe(401);
   expect((await send(enroll, enrollPath, initial[winnerIndex])).status).toBe(
     401,
   );
@@ -4000,9 +4002,11 @@ it("IT-ONB-03 IT-EDGE-ONB-03 IT-EDGE-ONB-04 recovers a committed credential with
   await database.pool.query("UPDATE execution_host_invitations SET issued_at=now()-interval '2 minutes', consumed_at=now()-interval '90 seconds', expires_at=now()-interval '1 minute' WHERE id=$1", [inviteId]);
   await database.pool.query("UPDATE users SET account_status='disabled' WHERE id=$1", [actorId]);
 
-  const spent = await send(recover, path, { ...(await prove("recoverEnrollment", path, randomUUID())), invitationDigest });
+  const spentProof = { ...(await prove("recoverEnrollment", path, randomUUID())), invitationDigest };
+  const spent = await send(recover, path, spentProof);
   expect(spent.status).toBe(409);
   expect(await spent.json()).toMatchObject({ reason: "invitation_already_used" });
+  expect((await send(recover, path, spentProof)).status).toBe(401);
   const proof = { ...(await prove("recoverEnrollment", path)), invitationDigest };
   const reply = await send(recover, path, proof);
   expect(reply.status).toBe(200);
@@ -4011,9 +4015,22 @@ it("IT-ONB-03 IT-EDGE-ONB-03 IT-EDGE-ONB-04 recovers a committed credential with
   const second = await send(recover, path, { ...(await prove("recoverEnrollment", path)), invitationDigest });
   expect(await second.json()).toEqual(committed);
   await database.pool.query("UPDATE users SET account_status='disabled' WHERE id=$1", [ownerId]);
-  const refused = await send(recover, path, { ...(await prove("recoverEnrollment", path)), invitationDigest });
+  const ownerProof = { ...(await prove("recoverEnrollment", path)), invitationDigest };
+  const refused = await send(recover, path, ownerProof);
   expect(refused.status).toBe(403);
   expect(await refused.json()).toMatchObject({ reason: "host_owner_inactive" });
+  expect((await send(recover, path, ownerProof)).status).toBe(401);
+  await database.pool.query("UPDATE users SET account_status='active' WHERE id=$1", [ownerId]);
+  await database.db.transaction(async (tx) => {
+    await declareStageDHostRegistryWriter(tx);
+    await tx.update(executionHostEnrollments).set({ credentialRevokedAt: new Date() })
+      .where(eq(executionHostEnrollments.hostId, committed.hostId));
+  });
+  const revokedProof = { ...(await prove("recoverEnrollment", path)), invitationDigest };
+  const revoked = await send(recover, path, revokedProof);
+  expect(revoked.status).toBe(403);
+  expect(await revoked.json()).toMatchObject({ reason: "credential_revoked" });
+  expect((await send(recover, path, revokedProof)).status).toBe(401);
   expect((await database.pool.query(
     "SELECT id FROM execution_host_credentials WHERE host_id=$1", [committed.hostId],
   )).rows).toEqual([{ id: committed.credentialId }]);

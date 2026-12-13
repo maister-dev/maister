@@ -4,10 +4,11 @@ import { afterAll, beforeAll, expect, it, vi } from "vitest";
 
 import { requiredProjectRunOperations } from "../../../../../../../../../runtime/execution-host-control";
 import { facadeHttpsProbeCapability } from "../../../../../../../../../runtime/execution-host-facade-probe";
+import * as lifecycle from "@/lib/server-lifecycle";
 import { projectRunnerRevision } from "@/lib/acp-runners/readiness";
 import { readPersonalHostInventory } from "@/lib/execution-host/personal-inventory";
 import { enrolledLaunchRunnerPreview } from "@/lib/execution-host/project-placement";
-import { executionProfileDigest, refreshProjectRunnerReadiness } from "@/lib/execution-host/project-run-readiness";
+import { executionProfileDigest, noteInteractiveRunnerDemand, pendingProjectRunnerReadiness, refreshProjectRunnerReadiness } from "@/lib/execution-host/project-run-readiness";
 import { closeDb } from "@/lib/db/client";
 import {
   executionHostEnrollments,
@@ -268,10 +269,9 @@ it("IT-ONB-10 IT-EDGE-ONB-08 authorizes only the approved project source and rec
   });
 
   const input = { hostId, runnerId, runnerRevision: selectedBody.bindings[0].selectedRunnerReadiness.runnerRevision, acknowledgeProviderCheck: true as const };
-  const checkRequest = (body: object) => new Request(`${settingsUrl}/runner-checks`, {
-    method: "POST", headers: { origin, "content-type": "application/json", "if-match": selected.headers.get("etag")! }, body: JSON.stringify(body),
+  const checkRequest = (body: object, etag: string) => new Request(`${settingsUrl}/runner-checks`, {
+    method: "POST", headers: { origin, "content-type": "application/json", "if-match": etag }, body: JSON.stringify(body),
   });
-  expect((await runCheck(checkRequest({ ...input, acknowledgeProviderCheck: false }), params)).status).toBe(400);
 
   const observationId = randomUUID();
   await database.db.transaction(async (tx) => {
@@ -300,7 +300,8 @@ it("IT-ONB-10 IT-EDGE-ONB-08 authorizes only the approved project source and rec
   const connected = await readSelected();
   const checkTag = connected.headers.get("etag");
   if (!checkTag) throw new Error("Selected runner response has no revision");
-  expect(await connected.json()).toMatchObject({ bindings: [{ hostId, connectionState: "connected",
+  const connectedView = await connected.json();
+  expect(connectedView).toMatchObject({ bindings: [{ hostId, connectionState: "connected",
     selectedRunnerReadiness: { runnerId, readiness: "probe_pending", checkCapable: true } }] });
   expect(await (await readSelected()).text()).not.toContain(providerSecret);
   const actor = { projectId: project.id, actorId: projectAdmin };
@@ -317,8 +318,32 @@ it("IT-ONB-10 IT-EDGE-ONB-08 authorizes only the approved project source and rec
     return { status: 200, body: { runnerId, readiness: "ready", checkedAt: new Date().toISOString(),
       runnerSmokeProfileDigest: relay.arguments[0].profileDigest } };
   });
-  await expect(checkProjectRunner(database.db, actor, checkTag, { ...input, runnerRevision: "0".repeat(64) }, dispatch))
-    .rejects.toMatchObject({ details: { reason: "settings_revision_mismatch" } });
+  const gateway = vi.spyOn(lifecycle, "applicationLifecycle").mockReturnValue({
+    checkProjectRunner: dispatch, quiesce() {}, async drain() {},
+  });
+  const check = () => runCheck(checkRequest(input, checkTag), params);
+  expect((await runCheck(checkRequest({ ...input, acknowledgeProviderCheck: false }, checkTag), params)).status).toBe(400);
+  const { GET: stream } = await import("../stream/route");
+  const openStream = () => stream(new Request(settingsUrl + "/stream?runnerId=" + runnerId,
+    { signal: AbortSignal.timeout(10_000) }), params);
+  auth.userId = owner;
+  expect((await check()).status).toBe(403);
+  expect((await openStream()).status).toBe(403);
+  auth.userId = projectAdmin;
+  const foreign = checkRequest(input, checkTag);
+  foreign.headers.set("origin", "https://other.example.test");
+  expect((await runCheck(foreign, params)).status).toBe(403);
+  const malformed = checkRequest(input, checkTag);
+  malformed.headers.set("if-match", "*");
+  expect((await runCheck(malformed, params)).status).toBe(409);
+  expect((await runCheck(checkRequest({ ...input, runnerRevision: "0".repeat(64) }, checkTag), params)).status).toBe(409);
+  expect((await runCheck(checkRequest({ ...input, extra: "a".repeat(65536) }, checkTag), params)).status).toBe(413);
+  const feed = await openStream();
+  expect(feed.status).toBe(200);
+  const reader = feed.body?.getReader();
+  if (!reader) throw new Error("Missing project host stream");
+  const event = async () => new TextDecoder().decode((await reader.read()).value);
+  expect(await event()).toContain(connectedView.viewRevision);
   expect(dispatch).not.toHaveBeenCalled();
   const probeStarted = Promise.withResolvers<void>();
   const releaseProbe = Promise.withResolvers<void>();
@@ -332,20 +357,35 @@ it("IT-ONB-10 IT-EDGE-ONB-08 authorizes only the approved project source and rec
     return { status: 503, body: {} };
   });
   await Promise.race([probeStarted.promise, staleProbe]);
-  const firstCheck = checkProjectRunner(database.db, actor, checkTag, input, dispatch);
+  const firstCheck = check();
   try {
-    await Promise.race([started.promise, firstCheck]);
-    await expect(checkProjectRunner(database.db, actor, checkTag, input, dispatch)).resolves.toEqual({ kind: "pending" });
-    expect(await (await readSelected()).json()).toMatchObject({ bindings: [{
-      selectedRunnerReadiness: { checkInProgress: true },
-    }] });
+    await Promise.race([started.promise, firstCheck.then((result) => {
+      throw new Error("Runner check refused before dispatch with status " + result.status);
+    })]);
+    expect(await pendingProjectRunnerReadiness(database.db, active)).toBeUndefined();
+    const inProgress = await check();
+    expect(inProgress.status).toBe(202);
+    expect(await inProgress.json()).toEqual({ reason: "runner_check_in_progress" });
+    const checking = await (await readSelected()).json();
+    expect(checking).toMatchObject({ bindings: [{ selectedRunnerReadiness: { checkInProgress: true } }] });
+    expect(checking.viewRevision).not.toBe(connectedView.viewRevision);
+    expect(await event()).toContain(checking.viewRevision);
+    const otherRunner = randomUUID();
+    await database.db.insert(platformAcpRunners).values({ id: otherRunner, adapter: "claude", capabilityAgent: "claude",
+      provider: { kind: "anthropic" }, model: "other-model", env: {} });
+    await noteInteractiveRunnerDemand(database.db, project.id, [otherRunner]);
+    expect(await pendingProjectRunnerReadiness(database.db, active)).toEqual({ project_id: project.id, runner_id: otherRunner });
   } finally {
     finishCheck.resolve();
+    await reader.cancel();
   }
-  await expect(firstCheck).resolves.toMatchObject({ kind: "checked", evidence: { runnerId, readiness: "ready" } });
-  await expect(checkProjectRunner(database.db, actor, checkTag, input, dispatch)).resolves.toMatchObject({
-    kind: "rateExceeded", retryAfter: expect.any(Number),
-  });
+  const response = await firstCheck;
+  expect(response.status).toBe(200);
+  expect(await response.json()).toMatchObject({ runnerId, readiness: "ready" });
+  const cooldown = await check();
+  expect(cooldown.status).toBe(429);
+  expect(await cooldown.json()).toEqual({ reason: "runner_check_rate_limited" });
+  expect(Number(cooldown.headers.get("retry-after"))).toBeGreaterThan(0);
   expect(dispatch).toHaveBeenCalledTimes(1);
   releaseProbe.resolve();
   await staleProbe;
@@ -415,7 +455,10 @@ it("IT-ONB-10 IT-EDGE-ONB-08 authorizes only the approved project source and rec
     }).where(eq(executionHostDelivery.hostId, hostId));
   });
   await expectReadiness("runner_check_unsupported");
-  await expect(checkProjectRunner(database.db, actor, checkTag, input, dispatch)).resolves.toEqual({ kind: "unsupported" });
+  const unsupported = await check();
+  expect(unsupported.status).toBe(426);
+  expect(await unsupported.json()).toEqual({ reason: "runner_check_unsupported" });
+  gateway.mockRestore();
   expect(dispatch).toHaveBeenCalledTimes(2);
   const credential = await issueOrchestratorRunToken({ projectId: project.id, runId });
   await expect(verifyToken(credential.secret)).resolves.toMatchObject({ boundRunId: runId });

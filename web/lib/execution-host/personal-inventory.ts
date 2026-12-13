@@ -62,6 +62,7 @@ export async function readPersonalHostInventory(
         ELSE 'pendingApply' END AS approval
     FROM execution_host_project_offers offer
     JOIN execution_host_enrollments host ON host.host_id = offer.host_id
+    JOIN execution_hosts registered ON registered.id = offer.host_id AND registered.retired_at IS NULL
     JOIN projects project ON project.id = offer.project_id
     LEFT JOIN execution_host_project_grants grant_row ON grant_row.host_id = offer.host_id
       AND grant_row.project_id = offer.project_id AND grant_row.offer_revision = offer.revision

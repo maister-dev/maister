@@ -302,6 +302,7 @@ function projectBindingSettings(
             ? "applied"
             : "pendingApply";
     const selected = selectedRunner ? runnerReadiness(row, selectedRunner) : null;
+    const probe = state === "applied" ? selected?.probe : null;
     return {
       hostId: row.host_id,
       displayName: row.display_name,
@@ -319,9 +320,9 @@ function projectBindingSettings(
       selectedRunnerReadiness: selectedRunner && selected ? {
         runnerId: selectedRunner.id, runnerRevision: selected.runnerRevision,
         readiness: state === "applied" ? selected.readiness : "binding_pending" as const,
-        profileDigest: selected.probe?.profileDigest ?? null,
-        checkedAt: selected.probe ? new Date(selected.probe.checkedAt).toISOString() : null,
-        expiresAt: selected.probe ? new Date(selected.probe.expiresAt).toISOString() : null,
+        profileDigest: probe?.profileDigest ?? null,
+        checkedAt: probe ? new Date(probe.checkedAt).toISOString() : null,
+        expiresAt: probe ? new Date(probe.expiresAt).toISOString() : null,
         checkCapable: state === "applied" && row.connected && row.acknowledged && selectedRunner.enabled &&
           Boolean(row.operations && supportsRunnerCheck(row.operations)),
         checkInProgress: row.check_in_progress,
@@ -429,6 +430,10 @@ async function setPlacement(
   return BigInt(revision);
 }
 
+export function isProjectBindingETag(value: string | null): value is string {
+  return value !== null && /^"[1-9][0-9]{0,15}:[a-f0-9]{64}"$/u.test(value);
+}
+
 export async function changeProjectBinding(
   db: Db,
   authority: Authority,
@@ -436,7 +441,7 @@ export async function changeProjectBinding(
   mutation: Mutation,
 ): Promise<string> {
   const { projectId, actorId } = authority;
-  if (!ifMatch || !/^"[1-9][0-9]{0,15}:[a-f0-9]{64}"$/u.test(ifMatch))
+  if (!isProjectBindingETag(ifMatch))
     throw settingsConflict(
       "settings_revision_mismatch",
       "Use the current project host settings ETag",

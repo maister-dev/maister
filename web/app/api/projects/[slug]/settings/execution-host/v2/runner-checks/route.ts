@@ -5,8 +5,9 @@ import { privateErrorResponse, privateJson } from "@/lib/api/private-json";
 import { getDb } from "@/lib/db/client";
 import { MaisterError } from "@/lib/errors";
 import { checkProjectRunner } from "@/lib/execution-host/project-runner-check";
+import { readBoundedJson } from "@/lib/http/bounded-json";
 import { applicationLifecycle } from "@/lib/server-lifecycle";
-import { assertInteractiveLaunchOrigin, readInteractiveLaunchPreview } from "@/lib/tasks/launch-http";
+import { assertInteractiveLaunchOrigin } from "@/lib/tasks/launch-http";
 
 import { projectBindingRouteAuthority } from "../authority";
 
@@ -16,7 +17,7 @@ export async function POST(request: Request, { params }: ProjectBindingRouteCont
   try {
     const actor = await projectBindingRouteAuthority(params, request);
     assertInteractiveLaunchOrigin(request);
-    const input = readProjectRunnerCheckInput(await readInteractiveLaunchPreview(request));
+    const input = readProjectRunnerCheckInput(await readBoundedJson(request, 65_536));
     if (!input)
       throw new MaisterError("CONFIG", "Confirm the provider check and select a host and runner");
     const dispatch = applicationLifecycle()?.checkProjectRunner;
