@@ -380,6 +380,28 @@ async function installedNode() {
   }
 }
 
+async function bindInstalledNode(target, stage, node, activeVersion) {
+  const wrapper = `#!/bin/sh\nexec /usr/bin/env -u NODE_OPTIONS -u NODE_PATH ${node} ${current}/deploy/maister-supervisor.mjs "$@"\n`;
+  const bindings = [
+    { path: "node.path", data: node + "\n", mode: 0o644 },
+    { path: "deploy/maister-supervisor-cli", data: wrapper, mode: 0o755 },
+  ];
+  const updates = [];
+  for (const { path, data, mode } of bindings) {
+    const destination = join(target, path);
+    const info = await existingStat(destination);
+    if (info && (!info.isFile() || info.uid !== 0 || info.nlink !== 1 || (info.mode & 0o022)))
+      throw new Error("Unexpected installed Node binding at " + destination);
+    if (info && (info.mode & 0o7777) === mode && await readFile(destination, "utf8") === data) continue;
+    const staged = join(stage, basename(path));
+    await writeFile(staged, data, { mode, flag: "wx" });
+    updates.push({ staged, destination });
+  }
+  // Recheck both files independently so an interrupted rebind is repairable on retry.
+  if (updates.length && target === activeVersion) requireStoppedSupervisor();
+  for (const { staged, destination } of updates) await rename(staged, destination);
+}
+
 async function installService(releaseDir, verificationKey, upgrade, expectedBuild) {
   requirePosixAdministrator();
   process.umask(0o022);
@@ -493,7 +515,10 @@ async function installVerifiedService(releaseDir, verificationKey, upgrade, expe
         oldTarget !== join(current, "deploy/maister-supervisor.mjs"))
       throw new Error(`The supervisor launcher path is already in use: ${launcher}`);
     if (!isMac) await createAccounts();
-    if (await existingStat(version)) {
+    const existingVersion = await existingStat(version);
+    if (existingVersion) {
+      await assertProtectedReleaseDirectory(version);
+      await assertProtectedReleaseDirectory(join(version, "deploy"));
       if (
         (await readFile(join(version, "archive.sha256"), "utf8")) !==
         digest + "\n"
@@ -508,12 +533,9 @@ async function installVerifiedService(releaseDir, verificationKey, upgrade, expe
         mode: 0o644,
       });
       await chmod(join(contents, "deploy/maister-supervisor.mjs"), 0o755);
-      await writeFile(join(contents, "node.path"), node + "\n", { mode: 0o644, flag: "wx" });
-      await writeFile(join(contents, "deploy/maister-supervisor-cli"),
-        `#!/bin/sh\nexec /usr/bin/env -u NODE_OPTIONS -u NODE_PATH ${node} ${current}/deploy/maister-supervisor.mjs "$@"\n`,
-        { mode: 0o755, flag: "wx" });
-      await rename(contents, version);
     }
+    await bindInstalledNode(existingVersion ? version : contents, stage, node, previousVersion);
+    if (!existingVersion) await rename(contents, version);
     if (isMac) await installDarwinLaunchers(current, node, stage);
     else {
       for (const unit of managedUnits) {

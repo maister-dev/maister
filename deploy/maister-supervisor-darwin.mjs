@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
-import { dirname } from "node:path";
-import { chmod, chown, lstat, mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { dirname, join } from "node:path";
+import { chmod, chown, lstat, mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 
 const launchctl = "/bin/launchctl";
 const dscl = "/usr/bin/dscl";
@@ -75,51 +76,92 @@ export function assertMacServicesStopped() {
     throw new Error("Stop the installed LaunchDaemons before replacing the supervisor release");
 }
 
-function listIds(record, attr) {
-  return new Map(run(dscl, [".", "-list", record, attr]).trim().split("\n")
+function directoryService(...args) {
+  return run(dscl, [".", ...args]);
+}
+
+function listIds(directory, record, attr) {
+  return new Map(directory("-list", record, attr).trim().split("\n")
     .filter(Boolean).map((line) => {
       const [name, id] = line.trim().split(/\s+/u);
       return [name, Number(id)];
     }));
 }
 
-async function provisionAccount(name, home) {
-  const users = listIds("/Users", "UniqueID");
-  const groups = listIds("/Groups", "PrimaryGroupID");
-  const user = `/Users/${name}`;
-  const group = `/Groups/${name}`;
-  let uid = users.get(name);
-  let gid = groups.get(name);
-  if (uid === undefined || gid === undefined) {
-    if (uid !== undefined)
-      throw new Error(`The system account ${name} exists without its dedicated group`);
-    const used = new Set([...users.values(), ...groups.values()]);
-    if (gid === undefined) {
-      gid = Array.from({ length: 200 }, (_, index) => index + 300).find((id) => !used.has(id));
-      if (gid === undefined) throw new Error("No unused system service account ID is available");
-      run(dscl, [".", "-create", group, "PrimaryGroupID", String(gid)]);
+function accountFields(directory, path) {
+  return new Map(directory("-read", path).split("\n").flatMap((line) => {
+    const field = /^(?:dsAttrTypeNative:)?(\w+): (.*)$/u.exec(line);
+    return field ? [[field[1], field[2]]] : [];
+  }));
+}
+
+// Only a root-owned reservation and matching directory UUIDs authorize completing missing fields.
+export async function ensureDarwinIdentity(name, home, root, scratch, directory = directoryService) {
+  const users = listIds(directory, "/Users", "UniqueID");
+  const groups = listIds(directory, "/Groups", "PrimaryGroupID");
+  const exists = (kind) => directory("-list", kind).split("\n").some((line) => line.trim() === name);
+  const hasUser = exists("/Users");
+  const hasGroup = exists("/Groups");
+  const journal = join(root, name + ".pending");
+  let pending;
+  try {
+    const info = await lstat(journal);
+    if (!info.isFile() || info.uid !== process.getuid() || info.nlink !== 1 || (info.mode & 0o777) !== 0o600)
+      throw new Error("Unexpected service identity reservation permissions");
+    pending = JSON.parse(await readFile(journal, "utf8"));
+    if (pending.name !== name || pending.home !== home ||
+        ![pending.user, pending.group].every((id) => /^[A-F0-9-]{36}$/u.test(id)))
+      throw new Error("Invalid service identity reservation");
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+    if (hasUser !== hasGroup) throw new Error("Unrecognized incomplete service identity " + name);
+    if (!hasUser) {
+      const used = new Set([...users.values(), ...groups.values()]);
+      const id = Array.from({ length: 200 }, (_, index) => index + 300).find((id) => !used.has(id));
+      if (id === undefined) throw new Error("No unused system service account ID is available");
+      pending = { name, home, id, user: randomUUID().toUpperCase(), group: randomUUID().toUpperCase() };
+      const staging = join(scratch, name + ".reservation");
+      await writeFile(staging, JSON.stringify(pending), { flag: "wx", mode: 0o600, flush: true });
+      await rename(staging, journal);
     }
-    if (used.has(gid) && [...users.values()].includes(gid))
-      throw new Error(`Service account ID ${gid} is already in use`);
-    uid = gid;
-    run(dscl, [".", "-create", user, "UniqueID", String(uid)]);
   }
-  if (!Number.isInteger(uid) || !Number.isInteger(gid) || uid < 300 || uid > 499 || gid !== uid)
-    throw new Error(`The existing service identity ${name} does not match its dedicated system account`);
-  if ([...users].some(([account, id]) => account !== name && id === uid) ||
-      [...groups].some(([account, id]) => account !== name && id === gid))
-    throw new Error(`The existing service identity ${name} shares an ID`);
-  const properties = {
-    PrimaryGroupID: String(gid), NFSHomeDirectory: home,
+  const id = pending?.id ?? users.get(name);
+  if (!Number.isInteger(id) || id < 300 || id > 499)
+    throw new Error("Unexpected system account ID for " + name);
+  if ([...users, ...groups].some(([account, value]) => account !== name && value === id))
+    throw new Error("Service identity " + name + " shares an ID");
+
+  const changes = [];
+  function check(path, present, uuid, properties) {
+    const fields = present ? accountFields(directory, path) : new Map();
+    if (present && pending && fields.get("GeneratedUID") !== uuid)
+      throw new Error("Unexpected service record UUID for " + name);
+    if (!present) changes.push([path, "GeneratedUID", uuid]);
+    for (const [key, value] of Object.entries(properties)) {
+      if (pending && !fields.has(key)) changes.push([path, key, value]);
+      else if (fields.get(key) !== value)
+        throw new Error("Service identity " + name + " has an unexpected " + key);
+    }
+  }
+  check("/Groups/" + name, hasGroup, pending?.group, { PrimaryGroupID: String(id) });
+  check("/Users/" + name, hasUser, pending?.user, {
+    UniqueID: String(id), PrimaryGroupID: String(id), NFSHomeDirectory: home,
     UserShell: "/usr/bin/false", Password: "*", IsHidden: "1",
-  };
-  for (const [key, value] of Object.entries(properties)) {
-    if (users.has(name)) {
-      const read = run(dscl, [".", "-read", user, key]).trim();
-      if (read !== `${key}: ${value}`)
-        throw new Error(`The existing service account ${name} has an unexpected ${key}`);
-    } else run(dscl, [".", "-create", user, key, value]);
+  });
+  for (const change of changes) directory("-create", ...change);
+  if (pending) {
+    for (const [path, key, value] of changes) {
+      if (directory("-read", path, key).trim().replace(/^dsAttrTypeNative:/u, "") !== key + ": " + value)
+        throw new Error("Directory service did not persist " + key + " for " + name);
+    }
+    await unlink(journal);
   }
+  return id;
+}
+
+async function provisionAccount(name, home, current, scratch) {
+  const uid = await ensureDarwinIdentity(name, home, dirname(current), scratch);
+  const gid = uid;
   await mkdir(home, { mode: 0o700, recursive: true });
   const info = await lstat(home);
   if (!info.isDirectory() || (info.uid !== 0 && info.uid !== uid) || (info.mode & 0o077))
@@ -181,8 +223,8 @@ export async function installDarwinLaunchers(current, node, scratchPath) {
   const logs = await lstat(logDirectory);
   if (!logs.isDirectory() || logs.uid !== 0 || (logs.mode & 0o022))
     throw new Error("LaunchDaemon logs require a protected root-owned directory");
-  const connectorIdentity = await provisionAccount(connectorUser, darwinPaths.connectorState);
-  const workloadIdentity = await provisionAccount(workloadUser, darwinPaths.workloadState);
+  const connectorIdentity = await provisionAccount(connectorUser, darwinPaths.connectorState, current, scratchPath);
+  const workloadIdentity = await provisionAccount(workloadUser, darwinPaths.workloadState, current, scratchPath);
   for (const [job, definition] of Object.entries(darwinLaunchdDefinitions(current, node, workloadIdentity, connectorIdentity))) {
     const path = plistPath(job);
     let installed;

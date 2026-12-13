@@ -88,6 +88,13 @@ try {
   if (windows) {
     // Exercise the stopped-service update path on the same signed build.
     run(node, [...installation, "--build-id", buildId], { admin: true });
+  } else {
+    const rebound = node + "-rebound";
+    run("/usr/bin/install", ["-m", "0755", process.execPath, rebound], { admin: true });
+    run(rebound, [...installation, "--build-id", buildId], { admin: true });
+    const current = "/opt/maister-supervisor/current";
+    assert.equal(readFileSync(join(current, "node.path"), "utf8").trim(), rebound);
+    assert.ok(readFileSync(join(current, "deploy/maister-supervisor-cli"), "utf8").includes(" " + rebound + " "));
   }
 
   if (process.platform === "darwin")
