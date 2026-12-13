@@ -281,11 +281,15 @@ it("IT-EDGE-HPL-11 preserves the concurrent placement and discovers the authoriz
   vi.stubEnv("MAISTER_SUPERVISOR_URL", "http://127.0.0.1:1");
   vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_MAX_CONCURRENT_RUNS", "2");
   await db.update(executionHosts).set({ capabilities: await healthyDirectCapabilities(host) }).where(eq(executionHosts.id, fixtureHostId));
+  let gitBlocked = true;
   setDefaultTransportForTests({
     ...fixtureTransport,
-    resolveWorkspaceRevision: async (repositoryId, ref) => ({
-      repositoryId, ref, commit: await git(fixture.repo, "rev-parse", "--verify", ref),
-    }),
+    resolveWorkspaceRevision: async (repositoryId, ref) => {
+      if (gitBlocked) throw new MaisterError("EXECUTOR_UNAVAILABLE", "private diagnostic", {
+        details: { reason: "source_commit_unavailable" },
+      });
+      return { repositoryId, ref, commit: await git(fixture.repo, "rev-parse", "--verify", ref) };
+    },
   });
   const base = "http://localhost/api/task-launch-intents";
   const options = (taskId: string, accept = media) => TASK_OPTIONS(new Request(
@@ -313,6 +317,12 @@ it("IT-EDGE-HPL-11 preserves the concurrent placement and discovers the authoriz
     expect(receipt).toMatchObject({ kind: "pendingSource", placement: forced.placement });
     expect(await (await CONCURRENT(write("/concurrent", forced, forceKey))).json()).toEqual(receipt);
     expect((await POST(write("", forced, forceKey))).status).toBe(409);
+    await reconcilePendingTaskLaunchSources(db);
+    expect(await (await reading(receipt.requestId, media)).json()).toMatchObject({
+      kind: "pendingSource", readinessDetail: "git_source_unavailable",
+    });
+    expect(await (await CONCURRENT(write("/concurrent", forced, forceKey))).json()).toEqual(receipt);
+    gitBlocked = false;
     await reconcilePendingTaskLaunchSources(db);
     const [stored] = (await database.pool.query(`
       SELECT request.reservation_lane, intent.reservation_lane AS intent_lane

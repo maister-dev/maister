@@ -6362,6 +6362,12 @@ table task_launch_requests {
   }
 }
 
+table task_launch_source_waits {
+  request_id text [pk, not null]
+  detail text [not null]
+  observed_at "timestamp with time zone" [not null]
+}
+
 table task_qualifications {
   id text [pk, not null, default: `gen_random_uuid()::text`]
   project_id text [not null]
@@ -8673,6 +8679,8 @@ ref task_launch_requests_project_id_projects_id_fk: task_launch_requests.project
 ref task_launch_requests_task_id_tasks_id_fk: task_launch_requests.task_id > tasks.id [delete: restrict, update: no action]
 
 ref task_launch_requests_policy_host_id_execution_hosts_id_fk: task_launch_requests.policy_host_id > execution_hosts.id [delete: restrict, update: no action]
+
+ref task_launch_source_waits_request_id_task_launch_requests_id_fk: task_launch_source_waits.request_id > task_launch_requests.id [delete: cascade, update: no action]
 
 ref task_qualifications_project_id_projects_id_fk: task_qualifications.project_id > projects.id [delete: cascade, update: no action]
 

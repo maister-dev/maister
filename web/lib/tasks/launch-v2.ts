@@ -14,7 +14,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 
 import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
-import { projects, taskLaunchHostReservations, taskLaunchIntents, taskLaunchRequests, tasks } from "@/lib/db/schema";
+import { projects, taskLaunchHostReservations, taskLaunchIntents, taskLaunchRequests, taskLaunchSourceWaits, tasks } from "@/lib/db/schema";
 import { declareStageDPlacementWriter } from "@/lib/db/stage-d-writer-capability";
 import { databaseNow } from "@/lib/execution-host/enrollment/invitations";
 import { assertUpgradeMaintenanceAllows } from "@/lib/maintenance/upgrade-fence";
@@ -275,7 +275,14 @@ async function requestLifecycle(db: Db, row: LaunchEnvelope): Promise<TaskLaunch
       ...(terminal.successorRequestId ? { successorRequestId: terminal.successorRequestId } : {}),
     });
   }
-  if (row.state === "pending_source") return project(initialRequestReceipt(row));
+  if (row.state === "pending_source") {
+    const [wait] = await db.select({ detail: taskLaunchSourceWaits.detail }).from(taskLaunchSourceWaits)
+      .where(eq(taskLaunchSourceWaits.requestId, row.id));
+    const receipt = initialRequestReceipt(row);
+    if (!wait) return project(receipt);
+    const readinessDetail = taskLaunchReadinessDetailSchema.exclude(["ready"]).parse(wait.detail);
+    return project({ ...receipt, readinessDetail });
+  }
   const [accepted] = await db.select({
     id: taskLaunchIntents.id, state: taskLaunchIntents.state, reason: taskLaunchIntents.reason,
     stateVersion: taskLaunchIntents.stateVersion,

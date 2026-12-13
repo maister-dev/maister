@@ -4415,6 +4415,13 @@ export const taskLaunchRequests = pgTable(
   }),
 );
 
+// A transient source probe never mutates the immutable launch request or its replay receipt.
+export const taskLaunchSourceWaits = pgTable("task_launch_source_waits", {
+  requestId: text("request_id").primaryKey().references(() => taskLaunchRequests.id, { onDelete: "cascade" }),
+  detail: text("detail").notNull(),
+  observedAt: timestamp("observed_at", { withTimezone: true }).notNull(),
+});
+
 export const taskLaunchIntents = pgTable(
   "task_launch_intents",
   {

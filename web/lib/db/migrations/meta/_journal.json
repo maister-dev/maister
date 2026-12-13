@@ -3487,6 +3487,13 @@
       "when": 1797007782059,
       "tag": "0501_stage_d_runner_readiness_checks",
       "breakpoints": true
+    },
+    {
+      "idx": 502,
+      "version": "7",
+      "when": 1797161499665,
+      "tag": "0502_stage_d_source_waits",
+      "breakpoints": true
     }
   ]
 }

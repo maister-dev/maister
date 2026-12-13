@@ -1,12 +1,13 @@
 import "server-only";
 
+import type { MaisterError } from "@/lib/errors";
 import type { Db } from "@/lib/execution-host/db";
 
 import { and, asc, eq, sql } from "drizzle-orm";
 import pino from "pino";
 import { z } from "zod";
 
-import { projects, taskLaunchRequests, tasks } from "@/lib/db/schema";
+import { projects, taskLaunchRequests, taskLaunchSourceWaits, tasks } from "@/lib/db/schema";
 import { declareStageDPlacementWriter } from "@/lib/db/stage-d-writer-capability";
 import { runEventWakeBus } from "@/lib/execution-host/events/run-wake";
 import { isMaisterError } from "@/lib/errors";
@@ -18,6 +19,7 @@ import { taskLaunchPolicyNeutralPreview } from "./launch-resolution";
 import { interactiveTaskLaunchV2BodySchema, storedTaskLaunchTokenOriginSchema, taskLaunchPlacementSchema } from "./launch-schema";
 import { assertTaskLaunchTokenAuthority, storedTaskLaunchTokenPrincipal } from "./launch-token";
 import { launchSourceHostIds, readLaunchSourceHost } from "./launch-source-authority";
+import { taskLaunchReadinessDetailSchema } from "./launch-v2-receipt";
 import { versionedLaunchPayloadDigest } from "./launch-v2";
 
 const log = pino({ name: "task-launch-source", level: process.env.LOG_LEVEL ?? "info" });
@@ -59,7 +61,37 @@ async function finishPendingSource(
   return changed;
 }
 
-async function resolvePendingSource(db: Db, row: PendingRequest, expired: boolean): Promise<void> {
+type WaitDetail = Exclude<z.infer<typeof taskLaunchReadinessDetailSchema>, "ready">;
+
+function sourceWaitDetail(error: MaisterError): WaitDetail {
+  const reason = error.details?.reason;
+  if (reason === "source_commit_unavailable") return "git_source_unavailable";
+  if (reason === "launch_source_host_unavailable")
+    return isMaisterError(error.cause) && error.cause.details?.reason === "project_binding_required"
+      ? "binding_pending" : "host_disconnected";
+  const parsed = taskLaunchReadinessDetailSchema.safeParse(reason);
+  return parsed.success && parsed.data !== "ready" ? parsed.data : "waiting_for_source_verification";
+}
+
+async function recordSourceWait(db: Db, row: PendingRequest, started: string, detail: WaitDetail): Promise<void> {
+  const waits = taskLaunchSourceWaits;
+  const changed = await db.transaction(async (tx) => {
+    const [pending] = await tx.select({ id: taskLaunchRequests.id }).from(taskLaunchRequests).where(and(
+      eq(taskLaunchRequests.id, row.id), eq(taskLaunchRequests.state, "pending_source"),
+      eq(taskLaunchRequests.stateVersion, row.stateVersion),
+    )).for("update");
+    if (!pending) return false;
+    const [prior] = await tx.select({ detail: waits.detail }).from(waits).where(eq(waits.requestId, row.id));
+    const values = { requestId: row.id, detail, observedAt: sql`${started}::timestamptz` };
+    const updated = await tx.insert(waits).values(values).onConflictDoUpdate({
+      target: waits.requestId, set: values, setWhere: sql`${waits.observedAt} < excluded.observed_at`,
+    }).returning({ id: waits.requestId });
+    return updated.length > 0 && (prior?.detail ?? "waiting_for_source_verification") !== detail;
+  });
+  if (changed) runEventWakeBus.wakeProjection();
+}
+
+async function resolvePendingSource(db: Db, row: PendingRequest, expired: boolean, started: string): Promise<void> {
   if (expired) {
     await finishPendingSource(db, row, "launch_source_deadline_expired");
     return;
@@ -109,6 +141,7 @@ async function resolvePendingSource(db: Db, row: PendingRequest, expired: boolea
     const policy = taskLaunchPlacementSchema.parse(row.policyKind === "pinned"
       ? { kind: "pinned", executionHostId: row.policyHostId }
       : { kind: row.policyKind });
+    const reasons = new Set<WaitDetail>();
     for (const hostId of await launchSourceHostIds(db, row.projectId, policy)) {
       try {
         const sourceHost = await readLaunchSourceHost(db, row.projectId, hostId);
@@ -123,9 +156,12 @@ async function resolvePendingSource(db: Db, row: PendingRequest, expired: boolea
         if (error.details?.reason === "launch_request_state_changed") return;
         if (error.code !== "EXECUTOR_UNAVAILABLE" && error.details?.reason !== "project_binding_required" &&
           error.details?.reason !== "shared_root_host_conflict") throw error;
+        reasons.add(sourceWaitDetail(error));
         log.debug({ requestId: row.id, hostId, reason: error.details?.reason, code: error.code }, "source host skipped");
       }
     }
+    const [only] = reasons;
+    await recordSourceWait(db, row, started, reasons.size === 1 ? only : "waiting_for_source_verification");
   } catch (error) {
     if (!isMaisterError(error) || !["UNAUTHORIZED", "CONFLICT", "CONFIG", "PRECONDITION"].includes(error.code)) throw error;
     await finishPendingSource(db, row, String(error.details?.reason ?? "launch_source_requires_review"));
@@ -135,7 +171,7 @@ async function resolvePendingSource(db: Db, row: PendingRequest, expired: boolea
 /** Read-only source probes may race. Promotion and terminal outcomes compare the original request revision. */
 export async function reconcilePendingTaskLaunchSources(db: Db, cursor?: SourceCursor): Promise<SourceCursor | undefined> {
   const rows = await db.select({
-    row: taskLaunchRequests, expired: sql<boolean>`${taskLaunchRequests.sourceDeadline} <= statement_timestamp()`,
+    row: taskLaunchRequests, started: sql<string>`statement_timestamp()::text`, expired: sql<boolean>`${taskLaunchRequests.sourceDeadline} <= statement_timestamp()`,
   }).from(taskLaunchRequests).where(and(
     eq(taskLaunchRequests.state, "pending_source"),
     cursor ? sql`(${taskLaunchRequests.sourceDeadline}, ${taskLaunchRequests.id}) >
@@ -143,7 +179,7 @@ export async function reconcilePendingTaskLaunchSources(db: Db, cursor?: SourceC
   )).orderBy(asc(taskLaunchRequests.sourceDeadline), asc(taskLaunchRequests.id)).limit(readBatchSize);
   for (let offset = 0; offset < rows.length; offset += 4) {
     const batch = rows.slice(offset, offset + 4);
-    const outcomes = await Promise.allSettled(batch.map(({ row, expired }) => resolvePendingSource(db, row, expired)));
+    const outcomes = await Promise.allSettled(batch.map(({ row, expired, started }) => resolvePendingSource(db, row, expired, started)));
     outcomes.forEach((outcome, index) => {
       if (outcome.status === "rejected")
         log.error({ err: outcome.reason, requestId: batch[index].row.id }, "task launch source reconciliation failed");
