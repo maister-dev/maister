@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os/exec"
+	"strings"
 	"time"
 )
 
@@ -30,4 +32,20 @@ func waitForBackend(ctx context.Context, exited <-chan error, probe func(context
 		case <-time.After(50 * time.Millisecond):
 		}
 	}
+}
+
+func connectorRefusal(err error) string {
+	var exit *exec.ExitError
+	if errors.As(err, &exit) {
+		for _, reason := range []string{
+			"invitation_expired", "invitation_cancelled", "instance_mismatch", "invitation_invalid",
+			"invitation_already_used", "enrollment_identity_conflict", "TLS certificate validation failed",
+			"Expected a versioned MAIster invitation", "different origin or workload store", "temporarily unavailable",
+		} {
+			if strings.Contains(string(exit.Stderr), reason) {
+				return "Connector refused: " + reason
+			}
+		}
+	}
+	return "The connector refused the operation. Check service status and the protected service log."
 }

@@ -254,18 +254,6 @@ func (b *connectorBroker) stop() error {
 }
 
 // Return only known public diagnostics. Child stderr can contain private data.
-func connectorRefusal(err error) string {
-	var exit *exec.ExitError
-	if errors.As(err, &exit) {
-		for _, reason := range []string{"invitation_expired", "invitation_cancelled", "instance_mismatch", "invitation_invalid", "enrollment_identity_conflict", "TLS certificate validation failed", "Expected a versioned MAIster invitation", "different origin or workload store", "temporarily unavailable"} {
-			if strings.Contains(string(exit.Stderr), reason) {
-				return "Connector refused: " + reason
-			}
-		}
-	}
-	return "The connector refused the operation. Check service status and the protected service log."
-}
-
 func (b *connectorBroker) control(ctx context.Context, client net.Conn) {
 	if err := client.SetDeadline(time.Now().Add(23 * time.Second)); err != nil {
 		return

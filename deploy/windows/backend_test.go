@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io/fs"
+	"os/exec"
 	"testing"
 	"time"
 )
@@ -35,5 +36,12 @@ func TestDelayedPrivatePipe(t *testing.T) {
 	err = waitForBackend(ctx, exited, func(context.Context) error { t.Fatal("probed past deadline"); return nil })
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancellation: %v", err)
+	}
+}
+
+func TestSpentInvitationRefusal(t *testing.T) {
+	err := &exec.ExitError{Stderr: []byte("private diagnostic (invitation_already_used)")}
+	if got := connectorRefusal(err); got != "Connector refused: invitation_already_used" {
+		t.Fatalf("expected only the safe spent invitation reason, got %q", got)
 	}
 }

@@ -86,12 +86,16 @@ try {
   run(node, [...installation, "--build-id", buildId], { admin: true });
   managedServices = true;
   if (windows) {
-    // Reconfigure both stopped SCM services, including a retry after partial provisioning.
+    // Exercise the stopped-service update path on the same signed build.
     run(node, [...installation, "--build-id", buildId], { admin: true });
   }
 
   if (process.platform === "darwin")
     assert.equal(readFileSync("/etc/paths.d/maister-supervisor", "utf8").trim(), installedPath);
+  const help = run(cli, ["--help"], { cwd: scratch });
+  assert.match(help, /pause\|resume/u);
+  for (const command of ["set-slots", "prepare-conversion", "enroll"])
+    assert.equal(help.includes("|" + command), !windows);
   assert.match(run(cli, ["start", "--help"], { cwd: scratch }), /maister-supervisor start --web HTTPS_ORIGIN/u);
   run(cli, ["start", "--web", "https://maister-native.invalid", "--invitation-stdin"], {
     cwd: scratch, expectError: /Expected a versioned MAIster invitation/u,
@@ -101,6 +105,8 @@ try {
     const connectorDir = mac ? "/var/db/maister-supervisor-connector" : "/var/lib/maister-supervisor-connector";
     run("sudo", ["-u", mac ? "_maisterworkload" : "maister-workload", "test", "!", "-r", connectorDir]);
   }
+  assert.equal(JSON.parse(run(cli, ["pause"], { cwd: scratch })).paused, true);
+  assert.equal(JSON.parse(run(cli, ["resume"], { cwd: scratch })).paused, false);
   run(cli, ["service", "stop"], { cwd: scratch });
   managedServices = false;
   console.log(JSON.stringify({ revision, target, osRelease: release(), node: process.version, buildId, digest,
