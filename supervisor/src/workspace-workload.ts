@@ -37,6 +37,7 @@ import { STRUCTURED_ASK_UPLOAD_OBJECT_NAME } from "../../runtime/object-integrit
 
 import { SupervisorError } from "./types";
 import { isUnconfirmedWorkspaceReceipt } from "./host-state";
+import { workspaceShellLaunch } from "./workspace-platform";
 import { readHostProcessContext } from "./session-process-context";
 import {
   materializeWorkspaceFlowAssets,
@@ -348,7 +349,7 @@ export async function runWorkspaceWorkload(
     contextMounts,
     readOnlyFiles: Object.values(answerFiles),
     ...(contextMounts.length ? { contextRoot: join(runDirectory, "context") } : {}),
-  }, { binary: "bash", arguments: ["-c", command] });
+  }, workspaceShellLaunch(command));
   assertOwner();
   let processGroup: number | undefined;
   let outputDirectory: string | undefined;

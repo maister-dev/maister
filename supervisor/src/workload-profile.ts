@@ -1,6 +1,8 @@
 import { PROJECT_RUNNER_CHECK_CAPABILITY } from "../../runtime/execution-host-runner-check";
 import { z } from "zod";
 
+import { PROTECTED_WORKSPACE_INPUTS } from "../../runtime/execution-host-control";
+import { supportsProtectedWorkspaceInputs, workspaceShell } from "./workspace-platform";
 import { isRuntimeEventWatermark } from "../../runtime/execution-host-reads";
 import { facadeHttpsProbeCapability } from "../../runtime/execution-host-facade-probe";
 import type { SupervisorRelease } from "./release-manifest";
@@ -39,6 +41,7 @@ export function describeHostProcessWorkload(
   release: SupervisorRelease | null,
   outboxContinuity: ExecutionHostOutboxContinuity,
 ): WorkloadProfile {
+  const shell = workspaceShell();
   return {
     profileVersion: 1,
     ...identity,
@@ -49,7 +52,11 @@ export function describeHostProcessWorkload(
       revision: release.revision,
     } } : {}),
     supportedWireVersions: [...artifactWireVersions],
-    operations: [...artifactExecutionOperations, facadeHttpsProbeCapability, PROJECT_RUNNER_CHECK_CAPABILITY],
+    operations: [
+      ...artifactExecutionOperations.filter((name) => shell || name !== "sendWorkspaceWorkload"),
+      facadeHttpsProbeCapability, PROJECT_RUNNER_CHECK_CAPABILITY,
+      ...(supportsProtectedWorkspaceInputs() ? [PROTECTED_WORKSPACE_INPUTS] : []),
+    ],
     outboxContinuity,
   };
 }

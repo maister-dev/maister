@@ -576,6 +576,8 @@ export const EXECUTION_HOST_CONTROL_PROTOCOL = "maister.execution-host.v1";
 
 export const HTTPS_POLL_LEDGER_CAPABILITY = "delivery.https-poll.ledger.v1";
 
+export const PROTECTED_WORKSPACE_INPUTS = "workspace.protected-inputs.v1";
+
 export const requiredProjectRunOperations = [
   "health",
   "capabilities",

@@ -661,6 +661,11 @@ jobs:
           cache: true
           cache_dependency_path: pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile
+      - name: Test Windows service startup and peer refusal
+        if: runner.os == 'Windows'
+        run: go test -mod=readonly ./...
+        working-directory: deploy/windows
+      - run: pnpm --filter @maister/supervisor test:unit src/__tests__/workspace-platform.test.ts
       - name: Verify signed native artifact and installed service boundary
         shell: bash
         run: |

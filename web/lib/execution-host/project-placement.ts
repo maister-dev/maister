@@ -6,11 +6,11 @@ import type { TaskLaunchPlacementPolicy } from "@/lib/tasks/launch-schema";
 
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 
-import { missingProjectRunOperations } from "../../../runtime/execution-host-control";
+import { missingProjectRunOperations, PROTECTED_WORKSPACE_INPUTS } from "../../../runtime/execution-host-control";
 import { PROJECT_DEFAULT_RUNNER_READINESS } from "../../../runtime/execution-host-project-binding";
 import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
 import {
-  executionAssignments, executionHostEnrollments, executionHostObservations, executionHostPressure,
+  agentProjectLinks, executionAssignments, executionHostEnrollments, executionHostObservations, executionHostPressure,
   executionHostProjectGrants, executionHostProjectReadiness, executionHosts, flowRevisions, platformAcpRunners, projects, taskLaunchHostReservations,
   taskLaunchIntents,
 } from "@/lib/db/schema";
@@ -38,6 +38,8 @@ type PlacementDemand = Readonly<{
   runnerIds: readonly string[];
   intentId?: string;
   flowRevisionId?: string;
+  agentId?: string;
+  readOnlyCheckout?: boolean;
   policyKind?: "anyEligible" | "pinned";
 }>;
 type Candidate = Readonly<{
@@ -86,17 +88,28 @@ async function occupancy(db: Db, hostId: string, exceptIntentId: string | undefi
   return { occupied: current.occupied, lastAssigned: Number(current.last_assigned) };
 }
 
-async function requiresSessionCheckpoint(db: Db, flowRevisionId: string | undefined): Promise<boolean> {
-  if (!flowRevisionId) return true;
+async function supportsWorkspaceDemand(
+  db: Db, demand: PlacementDemand, operations: readonly string[],
+): Promise<boolean> {
+  const protectedInputs = operations.includes(PROTECTED_WORKSPACE_INPUTS);
+  const checkpoint = operations.includes("checkpointSession");
+  if (protectedInputs && checkpoint) return true;
+  if (!protectedInputs && demand.readOnlyCheckout) return false;
+  if (!protectedInputs && demand.agentId) {
+    const [link] = await db.select({ contexts: agentProjectLinks.contextRepos }).from(agentProjectLinks)
+      .where(and(eq(agentProjectLinks.projectId, demand.projectId), eq(agentProjectLinks.agentId, demand.agentId)));
+    if (link?.contexts?.length) return false;
+  }
+  if (!demand.flowRevisionId) return checkpoint;
   const [flow] = await db.select({ manifest: flowRevisions.manifest })
-    .from(flowRevisions).where(eq(flowRevisions.id, flowRevisionId));
-  if (!flow) return true;
+    .from(flowRevisions).where(eq(flowRevisions.id, demand.flowRevisionId));
+  if (!flow) return false;
   const manifest = parseExecutableStoredFlowManifest(flow.manifest, {
-    code: "CONFIG",
-    surface: "project-host-placement",
-    manifestLabel: "accepted Flow revision",
+    code: "CONFIG", surface: "project-host-placement", manifestLabel: "accepted Flow revision",
   });
-  return flowTraversalRequirements(compileManifest(manifest)).ownedPrompts;
+  if (!protectedInputs && manifest.nodes?.some((node) =>
+    (node.type === "cli" || node.type === "check") && node.input?.form_answers)) return false;
+  return checkpoint || !flowTraversalRequirements(compileManifest(manifest)).ownedPrompts;
 }
 
 async function enrolledPlacementEvidence(db: Db, host: ExecutionHost, demand: PlacementDemand) {
@@ -104,7 +117,7 @@ async function enrolledPlacementEvidence(db: Db, host: ExecutionHost, demand: Pl
   if (!lease) return { reason: "launch_execution_host_unavailable" } as const;
   if (missingProjectRunOperations(lease.effectiveOperations).length)
     return { reason: "host_transport_operations_unavailable" } as const;
-  if (!lease.effectiveOperations.includes("checkpointSession") && await requiresSessionCheckpoint(db, demand.flowRevisionId))
+  if (!await supportsWorkspaceDemand(db, demand, lease.effectiveOperations))
     return { reason: "host_transport_operations_unavailable" } as const;
   const [scoped] = await db.select({ enrollment: executionHostEnrollments, observed: executionHostObservations })
     .from(executionHostEnrollments).innerJoin(executionHostObservations,
@@ -172,6 +185,8 @@ function taskDemand(intent: Intent, policyKind?: PlacementDemand["policyKind"]):
     projectId: intent.projectId, intentId: intent.id,
     runnerIds: intent.settingsSnapshot.sessions.map(({ runnerId }) => runnerId),
     flowRevisionId: intent.settingsSnapshot.flowRevisionId ?? undefined,
+    agentId: intent.settingsSnapshot.agentId ?? undefined,
+    readOnlyCheckout: intent.settingsSnapshot.workspace === "repo_read",
     policyKind,
   };
 }

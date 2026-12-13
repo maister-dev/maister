@@ -180,12 +180,17 @@ func (s serviceHandler) runWorkload(ctx context.Context, sid *windows.SID, ready
 	defer owner.terminate()
 	childDone := owner.done
 	probe, stop := context.WithTimeout(ctx, 6*time.Second)
-	dial, err := dialProtected(probe, back, sid)
+	err = waitForBackend(probe, childDone, func(deadline context.Context) error {
+		dial, err := dialProtected(deadline, back, sid)
+		if err != nil {
+			return err
+		}
+		return dial.Close()
+	})
 	stop()
 	if err != nil {
 		return err
 	}
-	dial.Close()
 	front := make(chan error, 1)
 	go func() {
 		front <- serveReadyPipe(ctx, workloadPipe, allowOnly(sid, peer.String()), ready, func(client net.Conn) {
@@ -248,6 +253,19 @@ func (b *connectorBroker) stop() error {
 	return b.outbound.stop()
 }
 
+// Return only known public diagnostics. Child stderr can contain private data.
+func connectorRefusal(err error) string {
+	var exit *exec.ExitError
+	if errors.As(err, &exit) {
+		for _, reason := range []string{"invitation_expired", "invitation_cancelled", "instance_mismatch", "invitation_invalid", "enrollment_identity_conflict", "TLS certificate validation failed", "Expected a versioned MAIster invitation", "different origin or workload store", "temporarily unavailable"} {
+			if strings.Contains(string(exit.Stderr), reason) {
+				return "Connector refused: " + reason
+			}
+		}
+	}
+	return "The connector refused the operation. Check service status and the protected service log."
+}
+
 func (b *connectorBroker) control(ctx context.Context, client net.Conn) {
 	if err := client.SetDeadline(time.Now().Add(23 * time.Second)); err != nil {
 		return
@@ -305,7 +323,7 @@ func (b *connectorBroker) control(ctx context.Context, client net.Conn) {
 	output, err := command.Output()
 	if err != nil || len(output) > 4096 || !json.Valid(output) {
 		log.Printf("local connector operation %s failed: %v", req.Action, err)
-		answer.Encode(response{Reason: "The connector refused the operation. Check service status and the protected service log."})
+		answer.Encode(response{Reason: connectorRefusal(err)})
 		return
 	}
 	answer.Encode(response{Result: json.RawMessage(output)})

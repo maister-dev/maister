@@ -40,6 +40,7 @@ import {
 } from "../../../runtime/execution-host-hello";
 import {
   EXECUTION_HOST_CONTROL_PROTOCOL,
+  PROTECTED_WORKSPACE_INPUTS,
   HTTPS_POLL_LEDGER_CAPABILITY,
   HTTPS_POLL_EVENTS_CAPABILITY,
 } from "../../../runtime/execution-host-control";
@@ -748,6 +749,7 @@ export async function runConnectorChannel(): Promise<void> {
         const capabilities = profile
           ? [
               ...artifactExecutionOperations.filter((operation) => profile.operations.includes(operation)),
+              ...(profile.operations.includes(PROTECTED_WORKSPACE_INPUTS) ? [PROTECTED_WORKSPACE_INPUTS] : []),
               ...(profile.operations.includes(PROJECT_RUNNER_CHECK_CAPABILITY) ? [PROJECT_RUNNER_CHECK_CAPABILITY] : []),
               ...(profile.operations.includes(facadeHttpsProbeCapability) ? [facadeHttpsProbeCapability] : []),
               HTTPS_POLL_LEDGER_CAPABILITY,
