@@ -9,7 +9,7 @@ import type { Logger } from "pino";
 
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
-import { mkdir, mkdtemp, open, realpath, rm } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, open, realpath, rm } from "node:fs/promises";
 import { join } from "node:path";
 
 import { z } from "zod";
@@ -176,16 +176,20 @@ async function resolveWorkloadCommand(
   }
 }
 
-async function readDeclaredResult(
+export async function readDeclaredResult(
   path: string,
 ): Promise<
   { kind: "absent" | "invalid" } | { kind: "present"; bytes: Buffer }
 > {
   let file: Awaited<ReturnType<typeof open>>;
+  let metadata;
   try {
+    metadata = await lstat(path, { bigint: true });
+    if (!metadata.isFile() || metadata.nlink !== 1n || await realpath(path) !== path)
+      return { kind: "invalid" };
     file = await open(
       path,
-      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+      constants.O_RDONLY | (process.platform === "win32" ? 0 : constants.O_NOFOLLOW | constants.O_NONBLOCK),
     );
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT")
@@ -196,7 +200,9 @@ async function readDeclaredResult(
   }
   const buffer = Buffer.alloc(262_145);
   try {
-    if (!(await file.stat()).isFile()) return { kind: "invalid" };
+    const opened = await file.stat({ bigint: true });
+    if (!opened.isFile() || opened.nlink !== 1n || opened.dev !== metadata.dev || opened.ino !== metadata.ino)
+      return { kind: "invalid" };
     let length = 0;
     while (length < buffer.length) {
       const { bytesRead } = await file.read(

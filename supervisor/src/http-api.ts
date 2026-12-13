@@ -1,3 +1,4 @@
+import { nativeEnvironment } from "./workspace-adapter-environment";
 import { bundledWindowsAdapter, nativeAdapterLaunch, windowsExecutableCandidates } from "./native-adapter-launch";
 import type { ImmutableObjectReference } from "../../runtime/command-evidence";
 import type { ServerResponse } from "node:http";
@@ -575,12 +576,13 @@ const PROBE_ALLOWED_ENV_NAMES = new Set([
   "SHELL",
   "TERM",
   "SystemRoot",
+  "SYSTEMROOT",
   "PATHEXT",
 ]);
 
 function sanitizedProbeEnv(): NodeJS.ProcessEnv {
   return Object.fromEntries(
-    Object.entries(process.env).filter(
+    Object.entries(nativeEnvironment(process.env)).filter(
       ([name]) =>
         PROBE_ALLOWED_ENV_NAMES.has(name) ||
         name.startsWith("LC_") ||

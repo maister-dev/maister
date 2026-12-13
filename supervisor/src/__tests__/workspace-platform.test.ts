@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { chmod, link, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -14,7 +14,7 @@ import { materializeWorkspaceFlowAssets } from "../workspace-input-materializati
 import { observePreparedGitHead } from "../workspace-status";
 import * as context from "../session-process-context";
 import * as groups from "../workload-process-group";
-import { recoverWorkspaceWorkload } from "../workspace-workload";
+import { readDeclaredResult, recoverWorkspaceWorkload } from "../workspace-workload";
 import { describeHostProcessWorkload } from "../workload-profile";
 import { workspaceShellLaunch } from "../workspace-platform";
 
@@ -122,5 +122,22 @@ it("reconciles Windows workspace receipts only with a valid boot and Job witness
   } finally {
     inspect.mockRestore();
     read.mockRestore();
+  }
+});
+
+it("accepts a private declared result and rejects hard links and redirected output directories", async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "native result ")));
+  try {
+    const original = join(root, "output.json");
+    const redirected = join(root, "redirected");
+    await writeFile(original, "{}");
+    expect(await readDeclaredResult(original)).toEqual({ kind: "present", bytes: Buffer.from("{}") });
+    await symlink(root, redirected, process.platform === "win32" ? "junction" : "dir");
+    expect(await readDeclaredResult(join(redirected, "output.json"))).toEqual({ kind: "invalid" });
+    const copy = join(root, "copy");
+    await link(original, copy);
+    expect(await readDeclaredResult(copy)).toEqual({ kind: "invalid" });
+  } finally {
+    await rm(root, { recursive: true, force: true });
   }
 });

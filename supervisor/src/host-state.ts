@@ -136,7 +136,7 @@ export type ReceiptRetirementOutcome =
     };
 export const EXECUTION_HOST_PROTOCOL_VERSION = 1;
 // `PRAGMA user_version` of the state file; bumped with every migration below.
-export const HOST_STATE_SCHEMA_VERSION = 26;
+export const HOST_STATE_SCHEMA_VERSION = 27;
 
 /** Native retirement survives registry loss. Released identities share the receipt tombstone's permanent retention and cannot reactivate. */
 export type SessionProcessObligation = Readonly<{
@@ -724,7 +724,7 @@ CREATE TABLE IF NOT EXISTS session_process_obligations (
   process_group INTEGER CHECK (process_group IS NULL OR typeof(process_group)='integer' AND process_group > 0),
   process_owner_kind TEXT NOT NULL DEFAULT 'posix_pgid' CHECK (process_owner_kind IN ('posix_pgid','win32_job')),
   process_owner_token TEXT CHECK ((process_owner_kind='posix_pgid' AND process_owner_token IS NULL)
-    OR (process_owner_kind='win32_job' AND length(process_owner_token)=32 AND process_owner_token NOT GLOB '*[^0-9a-f]*')),
+    OR (process_owner_kind='win32_job' AND typeof(process_owner_token)='text' AND length(process_owner_token)=32 AND process_owner_token NOT GLOB '*[^0-9a-f]*')),
   os_boot_identity TEXT,
   pid_namespace TEXT,
   retired_os_boot_identity TEXT,
@@ -1346,15 +1346,34 @@ function applySchema(
           CHECK (process_owner_kind IN ('posix_pgid','win32_job'));
           ALTER TABLE session_process_obligations ADD COLUMN process_owner_token TEXT
           CHECK ((process_owner_kind='posix_pgid' AND process_owner_token IS NULL)
-            OR (process_owner_kind='win32_job' AND length(process_owner_token)=32 AND process_owner_token NOT GLOB '*[^0-9a-f]*'));`);
+            OR (process_owner_kind='win32_job' AND typeof(process_owner_token)='text' AND length(process_owner_token)=32 AND process_owner_token NOT GLOB '*[^0-9a-f]*'));`);
       }
-      db.exec("PRAGMA user_version = 26; COMMIT");
+      db.exec("PRAGMA user_version = 27; COMMIT");
+    } catch (error) {
+      if (db.isTransaction) db.exec("ROLLBACK");
+      throw error;
+    }
+  } else if (userVersion === 26) {
+    // v26 allowed a NULL Windows token through SQL three-valued logic. Never invent a witness.
+    const columns = `command_id,run_id,assignment_id,epoch,host_session_id,process_group,
+      process_owner_kind,process_owner_token,os_boot_identity,pid_namespace,retired_os_boot_identity,
+      phase,registered_at,retired_at`;
+    try {
+      db.exec(`BEGIN IMMEDIATE;
+        ALTER TABLE session_process_obligations RENAME TO prior_process_obligations;
+        DROP INDEX session_process_pending_run_idx;
+        DROP INDEX session_process_active_group_uq;
+        DROP INDEX session_process_run_idx;
+        ${SESSION_PROCESS_SCHEMA}
+        INSERT INTO session_process_obligations (${columns}) SELECT ${columns} FROM prior_process_obligations;
+        DROP TABLE prior_process_obligations;
+        PRAGMA user_version = 27;
+        COMMIT;`);
     } catch (error) {
       if (db.isTransaction) db.exec("ROLLBACK");
       throw error;
     }
   }
-
 }
 
 type StoredProjectBinding = {

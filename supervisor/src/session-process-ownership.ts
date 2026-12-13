@@ -120,6 +120,10 @@ export function startGatedSessionProcess(
       child.off("message", onMessage);
       child.off("disconnect", onDisconnect);
       child.off("exit", onExit);
+      // Before ready, no execute message could have authorized a Windows adapter.
+      // Only the gate child needs to exit. A missing token after authorization is never sufficient.
+      if (error && process.platform === "win32" && !authorized && !record.processOwnerToken)
+        delete record.processGroup;
       if (error) reject(error);
       else resolve();
     };
@@ -169,6 +173,15 @@ export function startGatedSessionProcess(
         return finish();
       }
       if (message.kind !== "ready" || authorized) return;
+      if (process.platform === "win32") {
+        const token = "processOwnerToken" in message ? message.processOwnerToken : undefined;
+        if (typeof token !== "string" || !/^[a-f0-9]{32}$/u.test(token)) {
+          finish(new SupervisorError("SPAWN", "The Windows session gate did not prove Job Object ownership"));
+          return;
+        }
+        // Cleanup needs the witness even if the fence changed or registration fails.
+        record.processOwnerToken = token;
+      }
       const current = state.getFence(record.runId);
       const owner = registry.get(record.sessionId);
 
@@ -194,14 +207,8 @@ export function startGatedSessionProcess(
         );
       }
       if (process.platform === "win32") {
-        const token = "processOwnerToken" in message ? message.processOwnerToken : undefined;
-        if (typeof token !== "string" || !/^[a-f0-9]{32}$/u.test(token)) {
-          finish(new SupervisorError("SPAWN", "The Windows session gate did not prove Job Object ownership"));
-          return;
-        }
         try {
-          register(token);
-          record.processOwnerToken = token;
+          register(record.processOwnerToken);
         } catch (error) {
           finish(error);
           return;

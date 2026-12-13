@@ -1,3 +1,4 @@
+import { nativeEnvironment } from "./workspace-adapter-environment";
 import { spawn } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
 
@@ -28,7 +29,7 @@ const HOST_ENVIRONMENT =
 
 function selectWorkloadEnvironment(): Record<string, string> {
   return Object.fromEntries(
-    Object.entries(process.env).filter(
+    Object.entries(nativeEnvironment(process.env)).filter(
       (entry): entry is [string, string] =>
         typeof entry[1] === "string" &&
         !entry[1].startsWith("()") &&

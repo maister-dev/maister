@@ -3,7 +3,7 @@ import type { RuntimeEventPublisher } from "./runtime-event-publisher";
 import type { Logger } from "pino";
 import type { WorkspaceResolution } from "./workspace-registry";
 import { nativeAdapterLaunch } from "./native-adapter-launch";
-import { workspaceAdapterEnvironment } from "./workspace-adapter-environment";
+import { nativeEnvironment, workspaceAdapterEnvironment } from "./workspace-adapter-environment";
 import { protectWorkspaceProcess } from "./workspace-read-only-process";
 import type { Readable } from "node:stream";
 import type { SessionRegistry } from "./registry";
@@ -125,36 +125,22 @@ export function buildChildEnv(
       ? claudeModelOptions(request.executor.model)
       : {};
 
-  const hostEnv = opts.hostEnvironment ?? process.env;
+  const layers = [opts.hostEnvironment ?? process.env, request.executor.env ?? {}, request.adapterLaunch?.env ?? {}];
+  const environment = Object.fromEntries(layers.flatMap((layer) =>
+    Object.entries(nativeEnvironment(layer)).filter(([name]) =>
+      !/^MAISTER_(?:WORKLOAD_CREDENTIAL_ROOT$|MCP_SECRET_|PROJECT_TOKEN$|ACCESS_TOKEN$)/iu.test(name),
+    ),
+  ));
   const credentialRoot = process.env.MAISTER_WORKLOAD_CREDENTIAL_ROOT;
   const anthropicKey =
-    request.executor.agent === "claude" &&
-    credentialRoot &&
-    !hostEnv.ANTHROPIC_API_KEY &&
-    !hostEnv.ANTHROPIC_AUTH_TOKEN &&
-    !request.executor.env?.ANTHROPIC_API_KEY &&
-    !request.executor.env?.ANTHROPIC_AUTH_TOKEN &&
-    !request.adapterLaunch?.env?.ANTHROPIC_API_KEY &&
-    !request.adapterLaunch?.env?.ANTHROPIC_AUTH_TOKEN &&
-    !hostEnv.ANTHROPIC_BASE_URL &&
-    !request.executor.env?.ANTHROPIC_BASE_URL &&
-    !request.adapterLaunch?.env?.ANTHROPIC_BASE_URL
+    request.executor.agent === "claude" && credentialRoot &&
+    !Object.keys(environment).some((key) => /^ANTHROPIC_(?:API_KEY|AUTH_TOKEN|BASE_URL)$/iu.test(key))
       ? workloadAnthropicCredential(credentialRoot)
       : undefined;
 
   return {
-    ...Object.fromEntries(
-      Object.entries(hostEnv).filter(
-        ([name]) =>
-          name !== "MAISTER_WORKLOAD_CREDENTIAL_ROOT" &&
-          !name.startsWith("MAISTER_MCP_SECRET_") &&
-          name !== "MAISTER_PROJECT_TOKEN" &&
-          name !== "MAISTER_ACCESS_TOKEN",
-      ),
-    ),
+    ...environment,
     ...(anthropicKey ? { ANTHROPIC_API_KEY: anthropicKey } : {}),
-    ...(request.executor.env ?? {}),
-    ...(request.adapterLaunch?.env ?? {}),
     ...(opts.capabilityProfilePath
       ? { MAISTER_CAPABILITY_PROFILE_PATH: opts.capabilityProfilePath }
       : {}),
