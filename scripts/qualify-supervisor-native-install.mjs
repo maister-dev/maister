@@ -21,7 +21,8 @@ const scratch = mkdtempSync(join(tmpdir(), "maister-native-candidate-"));
 const windows = process.platform === "win32";
 const mac = process.platform === "darwin";
 const node = windows ? process.execPath : "/opt/maister-native-fixture/bin/node";
-const installedPath = windows ? join(process.env.ProgramFiles, "MAIster Supervisor") : "/usr/local/bin";
+const installedPath = windows ? join(process.env.ProgramFiles, "MAIster Supervisor") :
+  process.platform === "darwin" ? "/opt/maister-supervisor/bin" : "/usr/local/bin";
 const installDirectory = join(scratch, "verified");
 const publicKeyPath = join(scratch, "verification.pem");
 const candidates = join(scratch, "candidates");
@@ -85,6 +86,8 @@ try {
   run(node, [...installation, "--build-id", buildId], { admin: true });
   managedServices = true;
 
+  if (process.platform === "darwin")
+    assert.equal(readFileSync("/etc/paths.d/maister-supervisor", "utf8").trim(), installedPath);
   assert.match(run(cli, ["start", "--help"], { cwd: scratch }), /maister-supervisor start --web HTTPS_ORIGIN/u);
   run(cli, ["start", "--web", "https://maister-native.invalid", "--invitation-stdin"], {
     cwd: scratch, expectError: /Expected a versioned MAIster invitation/u,

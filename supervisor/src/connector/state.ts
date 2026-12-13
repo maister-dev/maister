@@ -28,6 +28,7 @@ const stateShape = z.strictObject({
   version: z.literal(1),
   slots: slotCount,
   paused: z.boolean(),
+  pausedForStop: z.literal(true).optional(),
   pendingConversion: z.strictObject({
     origin: z.url(),
     witness: z.custom<DirectHostConversion>((value) => readDirectHostConversion(value) !== null),

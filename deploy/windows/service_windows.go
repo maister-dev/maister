@@ -290,7 +290,7 @@ func (b *connectorBroker) control(ctx context.Context, client net.Conn) {
 	case "prepare-start":
 		args = append(args, req.Origin)
 	default:
-		if !slices.Contains([]string{"status", "stop-evidence", "pause", "resume", "rotate", "unpair"}, req.Action) {
+		if !slices.Contains([]string{"status", "stop-evidence", "pause-for-stop", "finish-stop", "pause", "resume", "rotate", "unpair"}, req.Action) {
 			answer.Encode(response{Reason: "Invalid native connector command"})
 			return
 		}

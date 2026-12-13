@@ -50,6 +50,7 @@ import {
 import { executionHostPollReadOperations } from "../../../runtime/execution-host-reads";
 import { facadeHttpsProbeCapability } from "../../../runtime/execution-host-facade-probe";
 import { readInstalledSupervisorRelease } from "../release-manifest";
+import { ownConnectorGeneration } from "./generation";
 import { artifactExecutionOperations, artifactWireVersions } from "../artifact-execution-profile";
 import { LOCAL_SLOT_CLAIMS_CAPABILITY } from "../../../runtime/execution-host-slot-claims";
 
@@ -687,6 +688,7 @@ export async function runConnectorChannel(): Promise<void> {
   const packageRelease = readInstalledSupervisorRelease();
   const daemonEnvironment = await observeProcessEnvironment();
   const connectorBootId = randomUUID();
+  const releaseGeneration = ownConnectorGeneration(directory, connectorBootId);
   let failures = 0;
   let previousDelivery: DeliverySession | undefined;
   try {
@@ -951,5 +953,6 @@ export async function runConnectorChannel(): Promise<void> {
   } finally {
     process.removeListener("SIGTERM", onSignal);
     process.removeListener("SIGINT", onSignal);
+    await releaseGeneration();
   }
 }

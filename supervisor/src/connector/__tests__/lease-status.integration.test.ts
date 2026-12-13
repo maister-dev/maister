@@ -8,6 +8,7 @@ import { promisify } from "node:util";
 
 import { expect, it } from "vitest";
 
+import { ownConnectorGeneration } from "../generation";
 import { saveConnectorLeaseStatus, saveConnectorState } from "../state";
 
 const exec = promisify(execFile);
@@ -42,18 +43,33 @@ it.skipIf(process.platform === "win32")("IT-EDGE-ONB-05 status requires a fresh 
       pid: process.pid, connectorBootId: randomUUID(), sessionId: randomUUID(),
       generation: "1", mode: "wss", checkedAt: Date.now(),
     } as const;
-    async function status() {
+    async function status(command = "status") {
       const { stdout } = await exec(
         process.execPath,
-        ["--import", import.meta.resolve("tsx"), resolve("src/main.ts"), "--connector-cli", "status"],
+        ["--import", import.meta.resolve("tsx"), resolve("src/main.ts"), "--connector-cli", command],
         { env: { ...process.env, MAISTER_CONNECTOR_STATE_DIRECTORY: directory, MAISTER_WORKLOAD_SOCKET: socket } },
       );
       return JSON.parse(stdout);
     }
+    // A timed-out stop and retry restore only their own pause.
+    await status("pause-for-stop");
+    await status("pause-for-stop");
+    expect(await status("finish-stop")).toEqual({ paused: false });
+    await status("pause");
+    await status("pause-for-stop");
+    expect(await status("finish-stop")).toEqual({ paused: true });
+    await status("resume");
     await saveConnectorLeaseStatus(directory, { ...witness, expiresAt: Date.now() + 10_000 });
-    expect(await status()).toMatchObject({ connection: "connected", hostId });
-    workloadBootId = randomUUID();
-    expect(await status()).toMatchObject({ connection: "connecting", hostId });
+    expect(await status()).toMatchObject({ connection: "disconnected", hostId });
+    const release = ownConnectorGeneration(directory, witness.connectorBootId);
+    try {
+      expect(await status()).toMatchObject({ connection: "connected", hostId });
+      workloadBootId = randomUUID();
+      expect(await status()).toMatchObject({ connection: "connecting", hostId });
+    } finally {
+      await release();
+    }
+    expect(await status()).toMatchObject({ connection: "disconnected", hostId });
     await saveConnectorLeaseStatus(directory, { ...witness, pid: 2_000_000_000, expiresAt: Date.now() + 10_000 });
     expect(await status()).toMatchObject({ connection: "disconnected", hostId });
   } finally {

@@ -14,6 +14,7 @@
     "validate:knowledge-workspace-coverage": "node scripts/validate-requirement-coverage.mjs --group knowledge-workspace",
     "validate:stage-d-coverage": "node scripts/validate-requirement-coverage.mjs --group stage-d",
     "validate:supervisor-onboarding-coverage": "node scripts/validate-requirement-coverage.mjs --group supervisor-onboarding",
+    "test:supervisor-onboarding": "node --test scripts/supervisor-native-launchers.test.mjs scripts/supervisor-onboarding-console.test.mjs scripts/supervisor-onboarding-controller.test.mjs",
     "test:stage-d-evidence": "node --test scripts/stage-d-qualification.test.mjs",
     "validate:ui-compliance-coverage": "node scripts/validate-requirement-coverage.mjs --group ui-compliance",
     "validate:studio-catalog-coverage": "node scripts/validate-requirement-coverage.mjs --group studio-catalog",

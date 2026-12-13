@@ -37,7 +37,8 @@ import {
 
 const isMac = process.platform === "darwin";
 const installation = "/opt/maister-supervisor";
-const launcher = "/usr/local/bin/maister-supervisor";
+const launcher = isMac ? join(installation, "bin/maister-supervisor") : "/usr/local/bin/maister-supervisor";
+const macPathEntry = "/etc/paths.d/maister-supervisor";
 const startHelp = "Usage: maister-supervisor start --web HTTPS_ORIGIN [--invitation-stdin]";
 const help = startHelp + "\n       maister-supervisor status|service start|service stop|install-service|enroll|prepare-conversion|rotate|unpair|pause|resume|set-slots";
 const releases = join(installation, "releases");
@@ -255,7 +256,8 @@ async function waitForWorkload(signal) {
   throw new Error(`The workload unit did not activate (${previous}). Check maister-supervisor status.`);
 }
 
-function posixManager(signal) {
+/** @returns {import("../runtime/supervisor-start-controller.mjs").ServiceManager} */
+function posixManager(signal = new AbortController().signal) {
   return {
     transition: (operation) => withInstallationTransition(join(installation, "installation-transition.lock"), operation, signal),
     async startWorkload() {
@@ -265,6 +267,7 @@ function posixManager(signal) {
     },
     prepareEnrollment: (origin, signal) => queryConnector(["prepare-start", origin], signal),
     async startConnector() {
+      await queryConnector(["finish-stop"], signal);
       if (isMac) macStartConnector();
       else {
         systemctl("enable", "--now", workloadSocket);
@@ -276,17 +279,16 @@ function posixManager(signal) {
     ),
     status: (signal) => queryConnector(["status"], signal),
     workloadRunning,
-    pauseAdmission: (signal) => queryConnector(["pause"], signal),
-    resumeAdmission: (signal) => queryConnector(["resume"], signal),
+    pauseAdmission: (signal) => queryConnector(["pause-for-stop"], signal),
     stopEvidence: (signal) => queryConnector(["stop-evidence"], signal),
-    async stopServices(resumeAdmission = false) {
+    async stopServices() {
       if (isMac) macStopServices();
       else {
         systemctl("disable", "--now", connectorService);
         systemctl("disable", "--now", workloadSocket);
         systemctl("stop", workloadService);
       }
-      if (resumeAdmission) await queryConnector(["resume"], signal);
+      await queryConnector(["finish-stop"], signal);
     },
   };
 }
@@ -470,6 +472,25 @@ async function installVerifiedService(releaseDir, verificationKey, upgrade, expe
       );
     }
     if (replacing) requireStoppedSupervisor();
+    // Validate the entire privileged command path before accounts, units or activation.
+    const commandDirectories = isMac ? [dirname(launcher)] : ["/usr", "/usr/local", dirname(launcher)];
+    for (const directory of commandDirectories) {
+      if (!await existingStat(directory)) await mkdir(directory, { mode: 0o755 });
+      await assertProtectedReleaseDirectory(directory);
+    }
+    if (isMac) {
+      await assertProtectedReleaseDirectory(dirname(macPathEntry));
+      const entry = await existingStat(macPathEntry);
+      if (entry && (!entry.isFile() || entry.uid !== 0 || (entry.mode & 0o022) ||
+          await readFile(macPathEntry, "utf8") !== dirname(launcher) + "\n"))
+        throw new Error("The MAIster system PATH entry is already in use");
+    }
+    const installedLauncher = await existingStat(launcher);
+    const launcherTarget = join(current, "deploy/maister-supervisor-cli");
+    const oldTarget = installedLauncher?.isSymbolicLink() ? await readlink(launcher) : null;
+    if (installedLauncher && oldTarget !== launcherTarget &&
+        oldTarget !== join(current, "deploy/maister-supervisor.mjs"))
+      throw new Error(`The supervisor launcher path is already in use: ${launcher}`);
     if (!isMac) await createAccounts();
     if (await existingStat(version)) {
       if (
@@ -515,27 +536,18 @@ async function installVerifiedService(releaseDir, verificationKey, upgrade, expe
       await rename(candidateLink, current);
     }
 
-    const installedLauncher = await existingStat(launcher);
-    const launcherTarget = join(current, "deploy/maister-supervisor-cli");
-    if (installedLauncher) {
-      if (!installedLauncher.isSymbolicLink())
-        throw new Error(`The supervisor launcher path is already in use: ${launcher}`);
-      const oldTarget = await readlink(launcher);
-      if (oldTarget !== launcherTarget) {
-        if (oldTarget !== join(current, "deploy/maister-supervisor.mjs"))
-          throw new Error(`The supervisor launcher path is already in use: ${launcher}`);
-        const next = join(dirname(launcher), `.maister-supervisor-${buildId}`);
-        await symlink(launcherTarget, next);
-        try {
-          await rename(next, launcher);
-        } finally {
-          await rm(next, { force: true });
-        }
-      }
-    } else {
-      await mkdir(dirname(launcher), { mode: 0o755, recursive: true });
-      await assertProtectedReleaseDirectory(dirname(launcher));
-      await symlink(launcherTarget, launcher);
+    if (oldTarget !== launcherTarget) {
+      const next = join(dirname(launcher), `.maister-supervisor-${buildId}`);
+      // Only replace our own interrupted launcher publication.
+      if (await existingStat(next)) {
+        if (await readlink(next) !== launcherTarget) throw new Error("Unexpected staged supervisor link");
+      } else await symlink(launcherTarget, next);
+      await rename(next, launcher);
+    }
+    if (isMac && !await existingStat(macPathEntry)) {
+      const stagedPath = join(stage, "supervisor-path");
+      await writeFile(stagedPath, dirname(launcher) + "\n", { mode: 0o644, flag: "wx" });
+      await rename(stagedPath, macPathEntry);
     }
     if (!isMac) systemctl("daemon-reload");
     process.stdout.write(

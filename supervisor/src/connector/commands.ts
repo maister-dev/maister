@@ -6,6 +6,7 @@ import { readInvitationStdin } from "../../../runtime/supervisor-console.mjs";
 import { withSqliteFileLock } from "../sqlite-file-lock";
 
 import { confirmWorkloadQuiescence, enrollConnector, prepareConnectorConversion, prepareConnectorStart, workloadIdentity } from "./enrollment";
+import { connectorGenerationLive } from "./generation";
 import { rotateConnectorCredential } from "./rotation";
 import { unpairConnector } from "./unpair";
 import {
@@ -79,7 +80,8 @@ export async function runConnectorCommand(args: string[]): Promise<void> {
     let connection: "disconnected" | "connected" | "connecting" | "refused" = "disconnected";
     let lease: Readonly<{ mode: string; generation: string; checkedAt: string }> | undefined;
     if (current?.connection === "refused") connection = "refused";
-    else if (current && current.checkedAt <= Date.now() && processExists(current.pid)) {
+    else if (current && current.checkedAt <= Date.now() && processExists(current.pid) &&
+      connectorGenerationLive(directory, current.connectorBootId)) {
       connection = "connecting";
       if (current.connection === "connected" && current.expiresAt >= Date.now()) {
         const workload = await workloadIdentity().catch((error: unknown) => {
@@ -159,11 +161,16 @@ export async function runConnectorCommand(args: string[]): Promise<void> {
     );
     return;
   }
-  if ((command === "pause" || command === "resume") && options.length === 0) {
-    const paused = command === "pause";
-    await withSqliteFileLock(join(directory, "connector"), async () => {
+  if (["pause", "resume", "pause-for-stop", "finish-stop"].includes(command) && options.length === 0) {
+    const paused = await withSqliteFileLock(join(directory, "connector"), async () => {
       const state = await readConnectorState(directory);
-      await saveConnectorState(directory, { ...state, paused });
+      if (command === "finish-stop" && !state.pausedForStop) return state.paused;
+      if (command === "pause-for-stop" && state.paused) return true;
+      const next = command === "pause" || command === "pause-for-stop";
+      await saveConnectorState(directory, {
+        ...state, paused: next, pausedForStop: command === "pause-for-stop" ? true : undefined,
+      });
+      return next;
     });
     output({ paused });
     return;

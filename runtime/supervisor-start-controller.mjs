@@ -7,7 +7,25 @@ export function supervisorWebOrigin(input) {
   return url.origin;
 }
 
-/** A native manager supplies transition locking, fixed service actions and protected state access. */
+/**
+ * @typedef {{enrollment: string, connection: string, instance?: string, reason?: string, refusedAt?: number}} LocalStatus
+ * @typedef {object} ServiceManager
+ * @property {<T>(effect: () => Promise<T>) => Promise<T>} transition
+ * @property {() => Promise<void>} startWorkload
+ * @property {(origin: string, signal: AbortSignal) => Promise<{enrollment: string}>} prepareEnrollment
+ * @property {(origin: string, token: string, signal: AbortSignal) => Promise<unknown>} enroll
+ * @property {() => Promise<void>} startConnector
+ * @property {(signal: AbortSignal) => Promise<LocalStatus>} status
+ * @property {() => boolean} workloadRunning
+ * @property {(signal?: AbortSignal) => Promise<unknown>} pauseAdmission
+ * @property {(signal?: AbortSignal) => Promise<{quiescent: boolean, held: number}>} stopEvidence
+ * @property {() => Promise<void>} stopServices
+ */
+
+/**
+ * @param {ServiceManager} manager
+ * @param {{origin: string, signal: AbortSignal, invitation: () => Promise<string>, timeoutMs?: number}} options
+ */
 export async function startSupervisor(manager, options) {
   const { origin, signal, invitation, timeoutMs = 45_000 } = options;
   const startedAt = Date.now();
@@ -43,7 +61,10 @@ export async function startSupervisor(manager, options) {
   throw new Error("Timed out waiting for an authenticated Web connection. The enabled service can retry. Check maister-supervisor status.");
 }
 
-/** Pause and prove the workload is idle before changing a native service. */
+/**
+ * @param {ServiceManager} manager
+ * @param {{signal?: AbortSignal, timeoutMs?: number}} options
+ */
 export async function stopSupervisor(manager, options) {
   const { signal, timeoutMs = 30_000 } = options;
   await manager.transition(async () => {
@@ -51,15 +72,14 @@ export async function stopSupervisor(manager, options) {
       await manager.stopServices();
       return;
     }
-    const before = await manager.status(signal);
-    if (!before.paused) await manager.pauseAdmission(signal);
+    await manager.pauseAdmission(signal);
     const deadline = performance.now() + timeoutMs;
     let evidence;
     do {
       signal?.throwIfAborted();
       evidence = await manager.stopEvidence(signal);
       if (evidence.quiescent) {
-        await manager.stopServices(!before.paused);
+        await manager.stopServices();
         return;
       }
       await delay(Math.min(1000, Math.max(0, deadline - performance.now())), undefined, { signal });

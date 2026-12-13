@@ -173,12 +173,15 @@ export function darwinLaunchdDefinitions(current, node, workloadIdentity, connec
 }
 
 export async function installDarwinLaunchers(current, node, scratchPath) {
-  const connectorIdentity = await provisionAccount(connectorUser, darwinPaths.connectorState);
-  const workloadIdentity = await provisionAccount(workloadUser, darwinPaths.workloadState);
+  const jobs = await lstat("/Library/LaunchDaemons");
+  if (!jobs.isDirectory() || jobs.uid !== 0 || (jobs.mode & 0o022))
+    throw new Error("LaunchDaemons require a protected root-owned directory");
   await mkdir(logDirectory, { recursive: true, mode: 0o750 });
   const logs = await lstat(logDirectory);
   if (!logs.isDirectory() || logs.uid !== 0 || (logs.mode & 0o022))
     throw new Error("LaunchDaemon logs require a protected root-owned directory");
+  const connectorIdentity = await provisionAccount(connectorUser, darwinPaths.connectorState);
+  const workloadIdentity = await provisionAccount(workloadUser, darwinPaths.workloadState);
   for (const [job, definition] of Object.entries(darwinLaunchdDefinitions(current, node, workloadIdentity, connectorIdentity))) {
     const path = plistPath(job);
     let installed;

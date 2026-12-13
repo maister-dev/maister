@@ -1259,17 +1259,26 @@ it("IT-HCH-02 recovers headless enrollment and rotation across certificate refus
       "--slots",
       "2",
     ];
+    const [version, instance, id, secret] = invitation.split(".");
+    await expect(run(args, certFile, [version, randomUUID(), id, secret].join("."))).rejects.toMatchObject({
+      stderr: expect.stringContaining("instance_mismatch"),
+    });
+    expect(JSON.parse((await run(["status"])).stdout).enrollment).toBe("unenrolled");
+    await expect(run(args, certFile, [version, instance, randomUUID(), secret].join("."))).rejects.toMatchObject({
+      stderr: expect.stringContaining("invitation_invalid"),
+    });
+    expect(JSON.parse((await run(["status"])).stdout).enrollment).toBe("unenrolled");
     await expect(run(args, certFile, expired.invitation)).rejects.toMatchObject({
       stderr: expect.stringContaining("invitation_expired"),
     });
     await expect(run(args, certFile, cancelled.invitation)).rejects.toMatchObject({
       stderr: expect.stringContaining("invitation_cancelled"),
     });
-    expect(redemptionStatuses).toEqual([403, 403]);
+    expect(redemptionStatuses).toEqual([403, 403, 403]);
     await expect(run(args)).rejects.toMatchObject({
       stderr: expect.stringContaining("TLS certificate validation failed"),
     });
-    expect(redemptionStatuses).toEqual([403, 403]);
+    expect(redemptionStatuses).toEqual([403, 403, 403]);
     const file = join(root, "state.json");
     const pending = await readFile(file, "utf8");
     expect(pending).not.toContain(invitation);
@@ -1279,7 +1288,7 @@ it("IT-HCH-02 recovers headless enrollment and rotation across certificate refus
       slots: 2,
     });
     const receipt = JSON.parse((await run(args, certFile)).stdout);
-    expect(redemptionStatuses).toEqual([403, 403, 201, 200]);
+    expect(redemptionStatuses).toEqual([403, 403, 403, 201, 200]);
     expect(
       (
         await database.pool.query(

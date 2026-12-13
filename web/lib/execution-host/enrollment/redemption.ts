@@ -344,7 +344,7 @@ export async function redeemInvitation(db: Db, input: Proof) {
           Buffer.from(token.digest, "hex"),
         )
       )
-        throw invalidProof();
+        throw new EnrollmentProblem(403, "invitation_invalid", "Paste the complete invitation for this instance");
       await lockInvitationPrincipals(
         tx,
         invite.issuedByUserId,

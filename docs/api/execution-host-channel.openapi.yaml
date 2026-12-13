@@ -122,6 +122,9 @@ paths:
                 $ref: "#/components/schemas/Problem"
         "403":
           description: >
+            After signature verification an unknown invitation or incorrect digest
+            returns invitation_invalid. Only an initial definitive rejection can
+            discard a new attempt. Preserve the key after ambiguous delivery.
             An authenticated unconsumed invitation that is expired or cancelled
             returns invitation_expired or invitation_cancelled. The original
             proven attempt may recover a consumed invitation past its expiry.

@@ -430,17 +430,23 @@ export async function enrollConnector(
   }
 
   const pending = enrollment;
+  let exchanges = 0;
   let credential: Awaited<ReturnType<typeof exchangeKey>>;
   try {
-    credential = await retryCredentialExchange(token.instanceId, () =>
-      exchangeKey(pending, { kind: "redeem", invitation }),
-    );
+    credential = await retryCredentialExchange(token.instanceId, () => {
+      exchanges++;
+      return exchangeKey(pending, { kind: "redeem", invitation });
+    });
   } catch (error) {
     if (
       error instanceof ConnectorRequestError &&
-      error.operation === "enroll" &&
       error.status === 403 &&
-      (error.reason === "invitation_cancelled" || error.reason === "invitation_expired")
+      ((error.operation === "enroll" &&
+        (error.reason === "invitation_cancelled" || error.reason === "invitation_expired")) ||
+        // A prior exchange could have committed before a response was lost.
+        (!state.enrollment && exchanges === 1 &&
+          ((error.operation === "challenge" && error.reason === "instance_mismatch") ||
+            (error.operation === "enroll" && error.reason === "invitation_invalid"))))
     ) {
       await saveConnectorState(directory, { ...state, slots, enrollment: undefined });
       log.info({ instanceId: token.instanceId, reason: error.reason }, "cleared unconsumed host enrollment");

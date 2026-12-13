@@ -51,6 +51,7 @@ function serviceActive(name) {
   return JSON.parse(native(["status", name])) === true;
 }
 
+/** @returns {import("../runtime/supervisor-start-controller.mjs").ServiceManager} */
 function manager(signal) {
   const { Release } = JSON.parse(native(["paths"]));
   return {
@@ -62,20 +63,21 @@ function manager(signal) {
     prepareEnrollment: (origin, signal) => control("prepare-start", signal, { origin }),
     enroll: (origin, invitation, signal) => control("enroll", signal, { origin, invitation }),
     async startConnector() {
+      await control("finish-stop", signal);
       await control("start-connector", signal);
       native(["enable", workload]);
       native(["enable", connector]);
     },
     status: (signal) => serviceActive(connector) ? control("status", signal) : { connection: "disconnected" },
     workloadRunning: () => serviceActive(workload),
-    pauseAdmission: (signal) => control("pause", signal),
+    pauseAdmission: (signal) => control("pause-for-stop", signal),
     stopEvidence: (signal) => control("stop-evidence", signal),
-    async stopServices(resumeAdmission = false) {
+    async stopServices() {
       native(["disable", connector]);
       native(["disable", workload]);
       if (serviceActive(connector)) {
         await control("stop-connector", signal);
-        if (resumeAdmission) await control("resume", signal);
+        await control("finish-stop", signal);
       }
       native(["stop", connector]);
       native(["stop", workload]);
