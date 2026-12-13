@@ -21,7 +21,7 @@ vi.mock("next-intl", () => ({
   useTranslations: (namespace: string) => (key: string, values?: Record<string, string | number>) =>
     key === "admission.actualSupervisorAtEpoch" && values
       ? `${values.displayName} (${values.assignmentEpoch})`
-      : `${namespace}.${key}`,
+      : key === "stageDAssignedHost" && values ? String(values.host) : `${namespace}.${key}`,
 }));
 
 class AttentionSource extends EventTarget {
@@ -444,7 +444,7 @@ it.each(["legacy", "pinned"] as const)("uses the dedicated concurrent operation 
   }
 });
 
-it("finds a request from another tab and offers a new ordinary launch after its Run settles", async () => {
+it("IT-ONB-11 finds a request from another tab and offers a new ordinary launch after its Run settles", async () => {
   const placement = { kind: "anyEligible" };
   const pending = {
     schemaVersion: 2, requestId: "existing", stateVersion: 1, kind: "pendingSource",
@@ -457,7 +457,9 @@ it("finds a request from another tab and offers a new ordinary launch after its 
     if (url.startsWith("/api/runs/launch-options?"))
       return Response.json({
         ...options, placementV2: placement,
-        ...(!settled ? { activeVersionedLaunch: { schemaVersion: 1, receipt: pending, source } } : {}),
+        enrolledChoices: [{ id: "host-1", displayName: "Laptop" }],
+        ...(!settled ? { activeVersionedLaunch: { schemaVersion: 1,
+          receipt: { ...pending, readinessDetail: "git_source_unavailable" }, source } } : {}),
       });
     if (url === "/api/task-launch-intents/existing") {
       expect(new Headers(init?.headers).get("accept")).toBe(TASK_LAUNCH_LIFECYCLE_MEDIA_TYPE);
@@ -475,9 +477,14 @@ it("finds a request from another tab and offers a new ordinary launch after its 
   vi.stubGlobal("fetch", fetcher);
   await open();
   expect(document.body.textContent).toContain("launch.stageDStatus.pendingSource");
+  expect(document.body.textContent).toContain("launch.stageDWait.git_source_unavailable");
   settled = true;
   await click("launch.stageDRefresh");
   expect(document.body.textContent).toContain("launch.stageDStatus.settled");
+  expect(document.body.textContent).toContain("Laptop");
+  expect(document.body.textContent).toContain("host-1");
+  expect(document.querySelector('a[href="/runs/run-1"]')?.textContent).toContain("run-1");
+  expect(document.body.textContent).not.toContain("launch.stageDWait.git_source_unavailable");
   expect(document.body.textContent).not.toContain("launch.stageDCancel");
   await click("launch.stageDNewLaunch");
   await click("launch.createRun");

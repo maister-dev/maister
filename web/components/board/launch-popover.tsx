@@ -1666,6 +1666,11 @@ function LaunchPopoverContent({
   );
   const enrolledChoices = [...new Map([...(options?.enrolledChoices ?? []), ...(extraHosts?.hosts ?? [])]
     .map((host) => [host.id, host])).values()];
+  const assignedId = intent.versionedReceipt?.kind === "bound" ? intent.versionedReceipt.actualExecutionHostId : null;
+  const assignedName = assignedId
+    ? [options?.assignedHost, options?.selectedHostRunner, ...enrolledChoices]
+      .find((host) => host?.id === assignedId)?.displayName
+    : undefined;
   const moreHostCursor = extraHosts ? extraHosts.nextCursor : options?.enrolledChoicesCursor;
   async function loadMoreHosts(): Promise<void> {
     if (!moreHostCursor || loadingHosts) return;
@@ -1947,12 +1952,15 @@ function LaunchPopoverContent({
             ) : null}
             {intent.versionedReceipt.kind === "bound" ? (
               <>
-                <p>{t("stageDAssignedHost", { host: enrolledChoices.find(({ id }) =>
-                  id === (intent.versionedReceipt?.kind === "bound" && intent.versionedReceipt.actualExecutionHostId))?.displayName
-                  ?? (options?.assignedHost?.id === intent.versionedReceipt.actualExecutionHostId ? options.assignedHost.displayName : null)
-                  ?? (options?.selectedHostRunner?.id === intent.versionedReceipt.actualExecutionHostId
-                    ? options.selectedHostRunner.displayName : intent.versionedReceipt.actualExecutionHostId) })}</p>
-                {intent.versionedReceipt.runId ? <Link href={`/runs/${intent.versionedReceipt.runId}`}>{t("stageDOpenRun")}</Link> : null}
+                <p className="break-all">
+                  {t("stageDAssignedHost", { host: assignedName ?? intent.versionedReceipt.actualExecutionHostId })}
+                  {assignedName && assignedName !== assignedId ? <code className="ml-2 text-xs">{assignedId}</code> : null}
+                </p>
+                {intent.versionedReceipt.runId ? (
+                  <Link className="break-all underline" href={`/runs/${intent.versionedReceipt.runId}`}>
+                    {t("stageDOpenRun")} <code>{intent.versionedReceipt.runId}</code>
+                  </Link>
+                ) : null}
               </>
             ) : null}
             {intent.uncertain ? <p role="alert">{t("admission.uncertain")}</p> :
