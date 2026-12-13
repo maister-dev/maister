@@ -12,6 +12,8 @@ The workload SQLite store owns the host key and store ID. The connector's protec
 
 ## State machine
 
+Connection proves that Web can reach the connector. Project readiness also requires a current grant, Git access and evidence for the selected runner. A stale process or boot witness cannot establish a live connection.
+
 ```mermaid
 stateDiagram-v2
     [*] --> Installed
@@ -30,6 +32,8 @@ Service transitions take the installation lock before the connector writer lock.
 
 ### Recover a committed exchange
 
+Web consumes each verified challenge once. A signed business refusal rolls back changes inside a savepoint and commits consumption of the proof. Recovery requests a fresh challenge for the same attempt and key.
+
 ```mermaid
 sequenceDiagram
     participant C as Connector
@@ -46,6 +50,8 @@ sequenceDiagram
 A successful recovery has no host creation effect. An unused invitation still requires its token for initial redemption. An ambiguous failure retains the pending attempt.
 
 ### Check a runner and bind a Run
+
+The probe scheduler skips active manual claims. It checks the claim again after I/O to fence earlier probes. The workload shares matching checks within a process and locks each exact profile separately across processes. Cache updates hold the shared lock briefly, outside provider calls.
 
 ```mermaid
 sequenceDiagram
@@ -75,12 +81,12 @@ The claim expires any current readiness witness. Web rejects background probes s
 - **ONB-03:** `POST /api/execution-host/v1/challenge` accepts `action: "recoverEnrollment"` and `POST /api/execution-host/v1/enroll/recover` verifies fresh one-use Ed25519 proof bound to `(origin, instanceId, challengeId, nonce, attemptId, hostKey, storeId, invitationDigest, publicKey)` without raw invitation token, returning `200 Credential` only for a committed active credential whose `ownerUserId` is active.
 - **ONB-04:** The connector stores the invitation digest, attempt and private key in protected local state. The token stays out of argv, shell history, environment, logs and telemetry. The connector opens the delivery channel. The workload owns its Git and runner credentials, processes and SQLite store.
 - **ONB-05:** Native macOS (`darwin-arm64`, `darwin-x64`) and Linux (`linux-x64`, `linux-arm64`) packages install admin-owned immutable code with a pinned verified Node path available to packaged adapters, distinct restricted service accounts, connector-only `0600` Unix socket, and terminal-refusal non-restart policy. A stopped same-build reinstall repairs the CLI and service Node paths together. macOS resumes incomplete accounts only with installer reservations and matching record UUIDs. Linux keeps private temporary storage writable under `ProtectSystem=strict`.
-- **ONB-06:** Native Windows (`win32-x64`, gated `win32-arm64`) packages pass Ed25519+SHA-256 verification, run under distinct least-privilege SCM accounts with service-specific ProgramData DACLs, reparse-point guards, `FILE_FLAG_FIRST_PIPE_INSTANCE` local-only named pipes with peer SID verification, and Job Object-backed process-tree ownership with positive retirement evidence (SQLite v26).
+- **ONB-06:** Native Windows (`win32-x64`, gated `win32-arm64`) packages pass Ed25519+SHA-256 verification, run under distinct least-privilege SCM accounts with service-specific ProgramData DACLs, reparse-point guards, `FILE_FLAG_FIRST_PIPE_INSTANCE` local-only named pipes with peer SID verification, and Job Object-backed process-tree ownership with positive retirement evidence (SQLite v27).
 - **ONB-07:** The EN/RU invitation panel links to platform installation and signature verification instructions before issuance. The administrator explicitly selects an active personal owner or shared instance. The issued view separates the copyable `maister-supervisor start --web <origin>` command from the single-disclosure invitation and preserves conditional cancellation.
 - **ONB-08:** The personal view separates connection, offer, approval, source change and pending acknowledgement. The project view uses SSE for the selected runner, scopes provider consent and results to the host and runner revision, clears expired progress and cooldown messages and superseded check results on a live refresh, and tells the owner, project administrator or workload operator what to do next.
 - **ONB-09:** Project-admin `POST /api/projects/{slug}/settings/execution-host/v2/runner-checks` requires the project ETag, host, runner, displayed runner revision and provider acknowledgement. Migration 0501 serializes claims across Web replicas. The relay stores a reference and resolves the private runner descriptor only for delivery. The workload checks the exact profile under its local lock and returns redacted readiness, runner ID, digest and check time.
 - **ONB-10:** `readProjectBindings` and `project-placement.ts` enforce identical readiness freshness predicates (`host_id`, `project_id`, `grant_revision`, `runner_id`, `observation_id`, `effective_profile_digest`, `projectRunnerRevision`, `expires_at > now`); older hosts lacking `checkProjectRunner` capability fail closed with `runner_check_unsupported` and actionable upgrade copy.
-- **ONB-11:** The pinned board preview registers demand for the selected runners. Versioned launch receipts preserve safe details during source verification and accepted waits. Migration 0502 keeps these observations separate from immutable replay. A change to a pending Git wait emits a receipt even at the same `stateVersion`. Claim revalidates the selected host before binding. Physical acceptance correlates the resulting Run, actual host and workload result.
+- **ONB-11:** The pinned board preview registers demand for the selected runners. Versioned launch receipts preserve safe details during source verification and accepted waits. Migration 0502 keeps these observations separate from immutable replay. Migration 0503 restricts stored details to allowed wait reasons. A change to a pending Git wait emits a receipt even at the same `stateVersion`. Claim revalidates the selected host before binding. Physical acceptance correlates the resulting Run, actual host and workload result.
 - **ONB-12:** Public EN/RU walkthroughs (`site-docs/`) match shipped CLI `--help`, UI copy, OS prerequisites, noninteractive POSIX/PowerShell stdin examples and workload credential procedures; `validate:docs:all`, `validate:contracts`, `site-docs:validate`, `site-docs links` and Stage D artifact/replica gates are green.
 
 ## Edge cases
@@ -98,7 +104,7 @@ The claim expires any current readiness witness. Web rejects background probes s
 
 ## Linked artifacts
 
-The shared controller, disposable Web database and private workload fixture have local evidence. The Darwin arm64 fixture build from revision `135e334a5` passed signature and checksum verification, CLI help and release identity checks. Its packaged Claude adapter reported its version on an isolated workload search path. No provider request or service installation was part of this package check. The native Windows helper compiled for x64 and arm64. These checks establish source behavior or artifact identity. Each [native install matrix](../../.github/workflows/ci.yml) row needs an installed-service receipt. Physical acceptance begins with an installed Apple Silicon Mac against the designated Web environment. Record the build ID, archive digest, Web revision and timestamp, first host ID, explicit board selection, Run ID, assigned host and result observed on that workload. Stop and restart, verify the same single inventory row and an advanced lease without a prompt. Then exercise the identical command and identity recovery on native Linux and Windows. Record OS version and CPU for each target. A cross-build or a local TLS fixture alone cannot qualify a platform.
+The shared controller, disposable Web database and private workload fixture have local evidence. The [qualification record](../../.ai-factory/plans/feature-supervisor-onboarding.md#review-reconciliation-and-qualification) identifies the disposable Darwin arm64 build used for signature, checksum, CLI help and release identity checks. No provider request or service installation was part of this package check. The native Windows helper compiled for x64 and arm64. These checks establish source behavior or artifact identity. Each [native install matrix](../../.github/workflows/ci.yml) row needs an installed-service receipt. Physical acceptance begins with an installed Apple Silicon Mac against the designated Web environment. Record the build ID, archive digest, Web revision and timestamp, first host ID, explicit board selection, Run ID, assigned host and result observed on that workload. Stop and restart, verify the same single inventory row and an advanced lease without a prompt. Then exercise the identical command and identity recovery on native Linux and Windows. Record OS version and CPU for each target. A cross-build or a local TLS fixture alone cannot qualify a platform.
 
 - [ADR-243](../decisions/adr-243.md)
 - [Requirement traceability](execution-host-onboarding-traceability.md)

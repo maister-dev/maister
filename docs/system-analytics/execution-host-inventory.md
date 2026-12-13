@@ -1,6 +1,6 @@
 # Execution-host inventory and compatibility
 
-**Status:** Designed under [ADR-238](../decisions/adr-238.md).
+**Status:** Implemented for the paths exercised in the [Stage D matrix](execution-host-stage-d-traceability.md). The remaining scenarios are Designed under [ADR-238](../decisions/adr-238.md) and require separate qualification.
 
 ## Purpose
 

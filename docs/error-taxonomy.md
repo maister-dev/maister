@@ -1112,18 +1112,23 @@ Full login-error vocabulary (`pending`, `disabled`, `domain_not_allowed`, `group
 
 ## Execution-host onboarding reasons (Implemented)
 
-| Boundary | Safe reason | Operator action |
-| --- | --- | --- |
-| First exchange | `instance_mismatch`, `invitation_invalid` | Check the invitation and Web origin. Preserve an earlier ambiguous attempt. |
-| Enrollment | `invitation_expired`, `invitation_cancelled` | When Web proves non-consumption, request a new invitation. |
-| Recovery | `enrollment_pending_redemption`, `enrollment_identity_conflict` | Keep the original attempt. For a pending redemption, use the original invitation. For a conflict, verify the instance and local workload store. |
-| Credential | `credential_revoked`, `host_owner_inactive` | Contact the instance administrator. |
-| Placement | `project_binding_required`, `host_transport_operations_unavailable`, `launch_runner_readiness_required` | Approve the current project binding, verify the connection capability, and check the exact selected runner. |
-| Runner consent | `settings_revision_mismatch` | Reload project settings and confirm the current host and runner revision. |
-| Runner check | `runner_check_in_progress`, `runner_check_rate_limited`, `runner_check_unsupported` | Wait for the matching check or the indicated retry time. Upgrade a host whose connector does not advertise the operation. |
-| Project state | `ready`, `host_disconnected`, `binding_pending`, `runner_unselected`, `probe_pending` | Verify the lease and the selected runner after the project grant is applied. |
-| Runner probe | `runner_disabled`, `runner_diagnostics_unavailable`, `runner_adapter_unavailable`, `runner_configuration_unavailable`, `runner_smoke_required` | Check the named profile, installation and authentication in the workload service account. |
-| Git or façade | `git_source_unavailable`, `facade_toolset_unavailable`, `facade_https_proof_required`, `facade_web_unreachable`, `host_readiness_probe_unavailable` | Check workload Git access, the installed façade and outbound TLS to Web. |
+| Boundary | Safe reason | Error code | HTTP | Operator action |
+| --- | --- | --- | --- | --- |
+| First exchange | `instance_mismatch`, `invitation_invalid` | — | 403 | Check the invitation and Web origin. Preserve an earlier ambiguous attempt. |
+| Enrollment | `invitation_expired`, `invitation_cancelled` | — | 403 | When Web proves non-consumption, request a new invitation. |
+| Challenge | `invalid_enrollment_proof` | — | 401 | Obtain a fresh challenge for the same attempt. A verified refusal consumes the previous proof. |
+| Enrollment | `invitation_already_used` | — | 409 | Another attempt committed. Ask the instance administrator for a new invitation. |
+| Enrollment | `enrollment_body_too_large` | — | 413 | Use the installed client and send only the expected enrollment fields. |
+| Enrollment | `upgrade_maintenance_fence` | — | 503 | Preserve the pending identity and retry after the Web upgrade. |
+| Source | `waiting_for_source_verification` | Receipt | — | Follow the pending request until Git verification completes. Check workload Git access if the wait persists. |
+| Recovery | `enrollment_pending_redemption`, `enrollment_identity_conflict` | — | 409 | Keep the original attempt. For a pending redemption, use the original invitation. For a conflict, verify the instance and local workload store. |
+| Credential | `credential_revoked`, `host_owner_inactive` | — | 403 | Contact the instance administrator. |
+| Placement | `project_binding_required`, `host_transport_operations_unavailable`, `launch_runner_readiness_required` | Receipt | — | Approve the current project binding, verify the connection capability, and check the exact selected runner. |
+| Runner consent | `settings_revision_mismatch` | `CONFLICT` | 409 | Reload project settings and confirm the current host and runner revision. |
+| Runner check | `runner_check_in_progress`, `runner_check_rate_limited`, `runner_check_unsupported` | — | 202, 429, 426 | Wait for the matching check or the indicated retry time. Upgrade a host whose connector does not advertise the operation. |
+| Project state | `ready`, `host_disconnected`, `binding_pending`, `runner_unselected`, `probe_pending` | Project state | 200 | Verify the lease and the selected runner after the project grant is applied. |
+| Runner probe | `runner_disabled`, `runner_diagnostics_unavailable`, `runner_adapter_unavailable`, `runner_configuration_unavailable`, `runner_smoke_required` | Readiness detail | 200 | Check the named profile, installation and authentication in the workload service account. |
+| Git or façade | `git_source_unavailable`, `facade_toolset_unavailable`, `facade_https_proof_required`, `facade_web_unreachable`, `host_readiness_probe_unavailable` | Readiness detail | 200 | Check workload Git access, the installed façade and outbound TLS to Web. |
 
 The [onboarding contract](system-analytics/execution-host-onboarding.md) owns the authorization and recovery rules.
 

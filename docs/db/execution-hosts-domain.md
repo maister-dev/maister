@@ -377,9 +377,9 @@ the existing Stage C commands. A current assignment and a verified host
 receipt identify each preparation effect. Installation bytes remain on the
 execution host. See the [migration sequence](../database-schema.md#studio-package-delivery-project-agent-profiles-and-human-questions).
 
-## Onboarding additions (Designed)
+## Onboarding additions (Implemented)
 
-The enrollment and challenge rows retain the existing Stage D lineage. The new runner-check claim and readiness profile bind an exact approved source and runner.
+The enrollment and challenge rows retain the existing Stage D lineage. Migration 0500 permits recovery challenges. Migration 0501 binds the runner-check claim and readiness profile to an exact approved source and runner. Migrations 0502 and 0503 store one mutable, constrained wait detail per request while preserving immutable replay.
 
 ```mermaid
 erDiagram
@@ -387,6 +387,7 @@ erDiagram
     EXECUTION_HOST_ENROLLMENTS ||--o{ EXECUTION_HOST_PROJECT_GRANTS : scopes
     EXECUTION_HOST_PROJECT_GRANTS ||--o{ EXECUTION_HOST_PROJECT_READINESS : verifies
     EXECUTION_HOST_PROJECT_GRANTS ||--o{ EXECUTION_HOST_RUNNER_CHECK_LOCKS : fences
+    TASK_LAUNCH_REQUESTS ||--o| TASK_LAUNCH_SOURCE_WAITS : observes
 ```
 
 See [native execution-host onboarding](../system-analytics/execution-host-onboarding.md).
