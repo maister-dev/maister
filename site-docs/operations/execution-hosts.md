@@ -41,7 +41,7 @@ The host contract provides:
 5. The host operator gives the workload access to [Git and the runner](#workload). The owner can use **Refresh status** to see when the supervisor has confirmed the repository. In the project’s execution host settings, the project administrator selects the runner, confirms the provider request beside this host and selects **Check runner**. Wait for **Ready to run this project with the selected runner**. The successful runner check verifies model access. The project readiness checks also verify the approved Git branch and outbound access from the installed MCP façade to Web.
 6. Open a task on the board and select **Run**. Select the host by name in the supervisor picker and launch the task. The pending launch shows its assigned supervisor when placement completes. Open the Run and verify its result. Record the Run ID, assigned host ID and result. Compare the assigned host ID with `hostId` in `maister-supervisor status`. A pinned launch waits for that host when its readiness or capacity changes.
 
-If the host is connected but the binding is still pending, the project administrator should verify that approval covers the displayed source. The host operator should rerun the start command if the host has disconnected. The board updates the wait reason while it verifies the source. If a runner check is active, wait for it to finish. During cooldown, retry at the time shown. If Git fails, fix access to the exact approved branch under the workload identity. If runner access fails, fix the adapter or provider credentials and run **Check runner** again.
+If the host is connected but the binding is still pending, the project administrator should verify that approval covers the displayed source. The host operator should rerun the start command if the host has disconnected. The board updates the wait reason while it verifies the source. If a runner check is active, wait for it to finish. During cooldown, retry at the time shown. If Git fails, fix access to the exact approved branch under the workload identity. If runner access fails, the workload operator fixes the adapter or provider credentials. After a failed or interrupted check, the project administrator must run **Check runner** again, even if an earlier check passed.
 
 ### Install the verified CLI
 
@@ -58,6 +58,8 @@ sudo /opt/node/bin/node ./verified/deploy/maister-supervisor.mjs install-service
 
 The installer creates the system launchd jobs and adds `/opt/maister-supervisor/bin` through `/etc/paths.d/maister-supervisor`. Open a new login shell and verify that `command -v maister-supervisor` prints `/opt/maister-supervisor/bin/maister-supervisor`. The command can request administrator permission in the terminal when it starts or stops them.
 
+If installation stops during account creation, repeat the same verified install command. If the installer reports conflicting accounts, ask the system administrator to check the service identities before retrying.
+
 ### Linux
 
 Use the archive for your architecture on a systemd host. Install a supported, root-owned Node.js executable on a protected system path. Use your actual Node path in the installation command.
@@ -67,7 +69,7 @@ sudo /opt/node/bin/node ./verified/deploy/maister-supervisor.mjs install-service
   --release-dir ./candidate --verification-key ./trusted.pem --build-id BUILD_UUID
 ```
 
-The installer adds the command, two systemd services, and their private workload socket. The command can request sudo permission in the terminal.
+The installer adds the command, two systemd services, and their private workload socket. The command can request sudo permission in the terminal. The workload uses private temporary storage for runner checks.
 
 ### Windows
 
@@ -78,7 +80,7 @@ node .\verified\deploy\maister-supervisor.mjs install-service `
   --release-dir .\candidate --verification-key .\trusted.pem --build-id BUILD_UUID
 ```
 
-The installer provisions the workload and connector as separate Windows services and adds the CLI to the machine path. Open a new elevated terminal to refresh `PATH`, then run the shared start command above. Install Git for Windows system-wide with Bash at `%ProgramFiles%\Git\bin\bash.exe`. Put Git and any additional adapters on the machine path before starting the services. Run `maister-supervisor --help` for Windows commands. To retry installation, stop the services first and keep the original service accounts. Windows currently declines work requiring a read-only checkout, protected context repositories or protected form answers for shell steps. Select a host that supports those protections for such tasks.
+The installer provisions the workload and connector as separate Windows services and adds the CLI to the machine path. Open a new elevated terminal to refresh `PATH`, then run the shared start command above. Install Git for Windows system-wide with Bash at `%ProgramFiles%\Git\bin\bash.exe`. Put Git and any additional adapters on the machine path before starting the services. Run `maister-supervisor --help` for Windows commands. Use Bash scripts with a shebang for executable Flow assets. If only the workload started, run `maister-supervisor service stop` to recover the connector and check that work has finished. To retry installation, stop the services first and keep the original service accounts. Windows currently declines work requiring a read-only checkout, protected context repositories or protected form answers for shell steps. Select a host that supports those protections for such tasks.
 
 ## Workload
 
@@ -102,7 +104,8 @@ For Claude with the Anthropic provider, provision the API key from your secret s
 - Run `maister-supervisor status` to check service, enrollment and connection. A connected host reports `projectReadiness` as `check_in_web`. Check the exact project and runner in project settings.
 - Run the same `maister-supervisor start --web https://maister.example.com` command after stopping or rebooting. An enrolled host reuses its host identity and credential. With an active connection the command returns successfully without prompting.
 - Use `maister-supervisor service stop` to stop the services and preserve enrollment and workload state. If active work or a runner check prevents a safe stop, admission stays paused. Let the work finish and retry the stop. A manual `maister-supervisor pause` survives a restart. Use `maister-supervisor resume` to accept work again. When upgrading, stop first and rerun `install-service` with the new signed candidate and `--upgrade`.
-- Ctrl-C cancels terminal input or waiting. If service startup already completed, the services keep running. Retry the same command after an interruption or network error. A committed enrollment can recover with its original key even when the invitation has expired. If the exchange never committed, enter the same invitation when prompted. If the format is invalid, paste the complete invitation again. If Web reports `invitation_already_used`, ask the instance administrator for a fresh invitation and repeat the start command. For an identity conflict, preserve the local state and ask the administrator to check the existing host. If Web confirms an unused invitation has expired or been cancelled, ask the instance administrator for a replacement. For a revoked host or a different Web origin, ask the administrator to check the existing registration before changing anything.
+- On macOS and Linux, stop the services before moving Node. Rerun the verified `install-service` command for the same build using the new protected Node path.
+- Ctrl-C cancels terminal input or waiting, including an open input pipe. If service startup already completed, the services keep running. Retry the same command after an interruption or network error. A committed enrollment can recover with its original key even when the invitation has expired. If the exchange never committed, enter the same invitation when prompted. If the format is invalid, paste the complete invitation again. If Web reports `invitation_already_used`, ask the instance administrator for a fresh invitation and repeat the start command. For an identity conflict, preserve the local state and ask the administrator to check the existing host. If Web confirms an unused invitation has expired or been cancelled, ask the instance administrator for a replacement. For a revoked host or a different Web origin, ask the administrator to check the existing registration before changing anything.
 
 For automation, send the invitation on standard input through your secret store. These examples use a restricted temporary file containing just the invitation. Remove the file using your secret store cleanup after the command finishes.
 
