@@ -1,3 +1,4 @@
+import { TASK_LAUNCH_HOST_READINESS_DETAILS } from "../../../runtime/execution-host-project-binding";
 import type { ExecutionHostDescriptor } from "../../../runtime/execution-host-descriptor";
 import type { ExecutionHostHello } from "../../../runtime/execution-host-hello";
 import type { ExecutionHostRelayOperation } from "../../../runtime/execution-host-control";
@@ -4420,7 +4421,10 @@ export const taskLaunchSourceWaits = pgTable("task_launch_source_waits", {
   requestId: text("request_id").primaryKey().references(() => taskLaunchRequests.id, { onDelete: "cascade" }),
   detail: text("detail").notNull(),
   observedAt: timestamp("observed_at", { withTimezone: true }).notNull(),
-});
+}, (table) => ({
+  detailCheck: check("task_launch_source_waits_detail_ck",
+    inLiteralList(table.detail, TASK_LAUNCH_HOST_READINESS_DETAILS.filter((detail) => detail !== "ready"))),
+}));
 
 export const taskLaunchIntents = pgTable(
   "task_launch_intents",
