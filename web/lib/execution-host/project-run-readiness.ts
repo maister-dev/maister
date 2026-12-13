@@ -120,6 +120,7 @@ export async function pendingProjectRunnerReadiness(
 async function observeCandidate(
   db: Db,
   runner: Runner,
+  projectId: string,
   binding: Awaited<ReturnType<typeof requireAppliedProjectBinding>>,
   lease: ActiveDeliveryLease,
   read: Read,
@@ -129,6 +130,20 @@ async function observeCandidate(
   if (!lease.effectiveOperations.includes(facadeHttpsProbeCapability))
     return "facade_https_proof_required";
   if (!runner.enabled) return "runner_disabled";
+  const profile = runnerSupervisorInput({ snapshot: { ...runner, providerKind: runner.provider.kind } });
+  const expectedDigest = runnerSmokeProfileDigest(profile);
+  const checks = executionHostRunnerCheckLocks;
+  const [check] = await db.select({ reason: checks.lastReason }).from(checks).where(and(
+    eq(checks.hostId, lease.hostId), eq(checks.projectId, projectId),
+    eq(checks.grantRevision, BigInt(binding.revision)), eq(checks.runnerId, runner.id),
+    eq(checks.profileDigest, expectedDigest),
+  ));
+  // The host can still report a cached success when a newer request failed before acquiring its lock.
+  if (check && check.reason !== "ready") {
+    if (check.reason === "runner_adapter_unavailable" || check.reason === "runner_configuration_unavailable")
+      return check.reason;
+    return "runner_smoke_required";
+  }
   const diagnosticResult = await read({ operation: "diagnostics", arguments: [true] });
   const diagnostic = SupervisorDiagnosticsSchema.safeParse(diagnosticResult.body);
   if (diagnosticResult.status !== 200 || !diagnostic.success)
@@ -138,8 +153,6 @@ async function observeCandidate(
     return adapter?.version && adapter.smoke.status === "error" ? "runner_configuration_unavailable" : "runner_adapter_unavailable";
   if (evaluateRunnerReadiness({ runner, diagnostics: diagnostic.data }).status !== "Ready")
     return "runner_configuration_unavailable";
-  const profile = runnerSupervisorInput({ snapshot: { ...runner, providerKind: runner.provider.kind } });
-  const expectedDigest = runnerSmokeProfileDigest(profile);
   const observation = adapter.smoke.attestedRunnerProfiles?.find(({ profileDigest }) => profileDigest === expectedDigest);
   const checked = Date.parse(observation?.checkedAt ?? "");
   if (!Number.isFinite(checked) || Math.abs(Date.now() - checked) > smokeLifetimeMs)
@@ -183,7 +196,7 @@ export async function refreshProjectRunnerReadiness(
   const checkedAt = await databaseNowFromRead(db);
   let reason: string | null;
   try {
-    reason = await observeCandidate(db, runner, binding, lease, read);
+    reason = await observeCandidate(db, runner, projectId, binding, lease, read);
   } catch (error) {
     if (!isMaisterError(error) || error.code !== "EXECUTOR_UNAVAILABLE") throw error;
     reason = "host_readiness_probe_unavailable";

@@ -15,6 +15,7 @@ import {
   executionHostDelivery,
   executionHostObservations,
   executionHostProjectReadiness,
+  executionHostRunnerCheckLocks,
   platformAcpRunners,
   executionHostProjectGrants,
   executionHosts,
@@ -368,6 +369,33 @@ it("IT-ONB-10 IT-EDGE-ONB-08 authorizes only the approved project source and rec
     expect(await enrolledLaunchRunnerPreview(database.db, project.id, hostId, [runnerId])).toMatchObject({ readiness: reason });
   }
   await expectReadiness("git_source_unavailable");
+  // A failure before local cache invalidation must supersede the old positive attestation.
+  const clearCooldown = () => database.db.update(executionHostRunnerCheckLocks).set({ cooldownUntil: null })
+    .where(eq(executionHostRunnerCheckLocks.runnerId, runnerId));
+  await clearCooldown();
+  await expect(checkProjectRunner(database.db, actor, checkTag, input, async () => ({
+    status: 200, body: { runnerId, readiness: "runner_configuration_unavailable",
+      checkedAt: new Date().toISOString(), runnerSmokeProfileDigest: null },
+  }))).resolves.toMatchObject({ kind: "checked" });
+  const probe = vi.fn(async () => ({ status: 503, body: {} }));
+  const refresh = () => refreshProjectRunnerReadiness(database.db, lease, {
+    project_id: project.id, runner_id: runnerId,
+  }, probe);
+  await refresh();
+  expect(probe).not.toHaveBeenCalled();
+  await expectReadiness("runner_configuration_unavailable");
+  await clearCooldown();
+  await expect(checkProjectRunner(database.db, actor, checkTag, input, dispatch)).resolves.toMatchObject({ kind: "checked" });
+  await refresh();
+  expect(probe).toHaveBeenCalledOnce();
+  await expectReadiness("runner_diagnostics_unavailable");
+  await clearCooldown();
+  await expect(checkProjectRunner(database.db, actor, checkTag, input, async () => {
+    throw new Error("delivery interrupted");
+  })).rejects.toThrow("delivery interrupted");
+  await refresh();
+  expect(probe).toHaveBeenCalledOnce();
+  await expectReadiness("runner_smoke_required");
   await database.db.transaction(async (tx) => {
     await declareStageDHostRegistryWriter(tx);
     await tx.update(readiness).set({ effectiveProfileDigest: "b".repeat(64) })
@@ -388,7 +416,7 @@ it("IT-ONB-10 IT-EDGE-ONB-08 authorizes only the approved project source and rec
   });
   await expectReadiness("runner_check_unsupported");
   await expect(checkProjectRunner(database.db, actor, checkTag, input, dispatch)).resolves.toEqual({ kind: "unsupported" });
-  expect(dispatch).toHaveBeenCalledTimes(1);
+  expect(dispatch).toHaveBeenCalledTimes(2);
   const credential = await issueOrchestratorRunToken({ projectId: project.id, runId });
   await expect(verifyToken(credential.secret)).resolves.toMatchObject({ boundRunId: runId });
   const approvedTag = (await settings()).headers.get("etag");

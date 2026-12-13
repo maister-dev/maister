@@ -247,6 +247,9 @@ export async function checkProjectRunner(
       projectId: scope.projectId,
       grantRevision: BigInt(binding.revision),
       profileDigest,
+      // Lost delivery, a failed check or an abandoned claim must never revive an older success.
+      lastReason: "runner_smoke_required",
+      lastCheckedAt: sql`clock_timestamp()`,
       inFlightToken: reference.claimId,
       inFlightUntil: new Date(now.getTime() + claimLeaseMs),
       cooldownUntil: new Date(now.getTime() + cooldownMs),
@@ -297,7 +300,7 @@ export async function checkProjectRunner(
 
   log.info(
     { hostId, projectId: scope.projectId, runnerId },
-    "checking named workload runner",
+    "[FIX:onboarding] invalidated previous project runner evidence",
   );
   try {
     const result = readProjectRunnerCheckResult(

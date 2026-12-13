@@ -32,6 +32,8 @@ export function ProjectExecutionHostSettings({
   const [checking, setChecking] = useState<string | null>(null);
   const [checkMessage, setCheckMessage] = useState<{
     scope: string;
+    hostId: string;
+    checkedAt: string | null;
     key:
       | "checkSubmitted"
       | "checkNeedsSetup"
@@ -74,6 +76,14 @@ export function ProjectExecutionHostSettings({
         if (!controller.signal.aborted) {
           view.current = body.viewRevision;
           setSnapshot({ body, etag });
+          setCheckMessage((message) => {
+            if (!message) return null;
+            const runner = body.bindings.find((binding) => binding.hostId === message.hostId)?.selectedRunnerReadiness;
+
+            return runner && !runner.checkInProgress && (runner.checkedAt ?? null) === message.checkedAt
+              ? message
+              : null;
+          });
           setError((current) => (current === "requestFailed" ? null : current));
         }
       })
@@ -157,6 +167,9 @@ export function ProjectExecutionHostSettings({
   ): Promise<void> {
     if (!snapshot || consent !== scope || checking || error || liveProblem)
       return;
+    const checkedAt = snapshot.body.bindings.find((binding) => binding.hostId === hostId)?.selectedRunnerReadiness?.checkedAt ?? null;
+    const feedback = { scope, hostId, checkedAt };
+
     setChecking(hostId);
     setCheckMessage(null);
     try {
@@ -178,7 +191,7 @@ export function ProjectExecutionHostSettings({
         const evidence = (await response.json()) as { readiness: string };
 
         setCheckMessage({
-          scope,
+          ...feedback,
           key:
             evidence.readiness === "ready"
               ? "checkSubmitted"
@@ -188,14 +201,14 @@ export function ProjectExecutionHostSettings({
         // The refresh below owns in-progress and cooldown feedback, including expiry.
         return;
       } else if (response.status === 426)
-        setCheckMessage({ scope, key: "checkUnsupported" });
+        setCheckMessage({ ...feedback, key: "checkUnsupported" });
       else if (response.status === 409) setError("refreshRequired");
       else {
         if ([401, 403].includes(response.status)) setSnapshot(null);
-        setCheckMessage({ scope, key: "checkFailed" });
+        setCheckMessage({ ...feedback, key: "checkFailed" });
       }
     } catch {
-      setCheckMessage({ scope, key: "checkFailed" });
+      setCheckMessage({ ...feedback, key: "checkFailed" });
     } finally {
       setConsent(null);
       setChecking(null);
@@ -384,6 +397,7 @@ export function ProjectExecutionHostSettings({
                       ) : null}
                       {readinessCurrent &&
                       checkMessage?.scope === scope &&
+                      checkMessage.checkedAt === (runner.checkedAt ?? null) &&
                       !runner.checkInProgress ? (
                         <p className="mt-2 text-sm" role="status">
                           {t(checkMessage.key)}

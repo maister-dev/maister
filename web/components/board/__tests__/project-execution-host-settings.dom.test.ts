@@ -42,6 +42,8 @@ it("IT-ONB-08 scopes consent and feedback to one host and the displayed runner r
   );
   let runnerRevision = revision;
   let status = 200;
+  let result = "ready";
+  let observation = "runner_smoke_required";
   let inProgress = false;
   let cooldown: string | null = null;
 
@@ -49,7 +51,7 @@ it("IT-ONB-08 scopes consent and feedback to one host and the displayed runner r
     if (init.method === "POST") {
       writes.push(JSON.parse(String(init.body)));
 
-      return Response.json({ readiness: "ready" }, { status });
+      return Response.json({ readiness: result }, { status });
     }
 
     return Response.json(
@@ -67,7 +69,8 @@ it("IT-ONB-08 scopes consent and feedback to one host and the displayed runner r
           selectedRunnerReadiness: {
             runnerId: "code",
             runnerRevision,
-            readiness: "runner_smoke_required",
+            readiness: observation,
+            checkedAt: observation === "ready" ? "2031-01-01T12:00:00Z" : null,
             checkCapable: true,
             checkInProgress: hostId === "south" && inProgress,
             cooldownUntil: hostId === "south" ? cooldown : null,
@@ -136,6 +139,16 @@ it("IT-ONB-08 scopes consent and feedback to one host and the displayed runner r
     await act(async () => refresh());
     expect(feedback()).not.toContain("You can check again");
     expect(south.disabled).toBe(false);
+    status = 200;
+    result = "runner_configuration_unavailable";
+    await act(async () => south.click());
+    await act(async () => checkButton(south).click());
+    expect(feedback()).toContain(copy.checkNeedsSetup);
+    // Another administrator succeeds without changing the settings ETag.
+    observation = "ready";
+    await act(async () => refresh());
+    expect(feedback()).toContain(copy.readiness.ready);
+    expect(feedback()).not.toContain(copy.checkNeedsSetup);
   } finally {
     act(() => root.unmount());
     container.remove();
