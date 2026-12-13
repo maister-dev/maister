@@ -15,7 +15,7 @@ Environment=NODE_ENV=production
 Environment=HOME=/var/lib/maister-supervisor-workload
 Environment=MAISTER_RUNTIME_ROOT=/var/lib/maister-supervisor-workload
 Environment=MAISTER_WORKLOAD_CREDENTIAL_ROOT=/var/lib/maister-supervisor-workload
-Environment=PATH=/opt/maister-supervisor/current/supervisor/node_modules/.bin:/usr/local/bin:/usr/bin:/bin
+Environment=PATH=@MAISTER_NODE_BIN@:/opt/maister-supervisor/current/supervisor/node_modules/.bin:/usr/local/bin:/usr/bin:/bin
 EnvironmentFile=-/etc/maister-supervisor/workload.env
 ExecStart=@MAISTER_NODE@ /opt/maister-supervisor/current/supervisor/dist/main.js --workload-socket
 Restart=on-failure

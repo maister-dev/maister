@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { dirname } from "node:path";
 import { chmod, chown, lstat, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 
 const launchctl = "/bin/launchctl";
@@ -144,7 +145,7 @@ export function darwinLaunchdDefinitions(current, node, workloadIdentity, connec
   const workloadEnv = {
     NODE_ENV: "production", HOME: workloadState, MAISTER_RUNTIME_ROOT: workloadState,
     MAISTER_WORKLOAD_CREDENTIAL_ROOT: workloadState,
-    PATH: "/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin",
+    PATH: `${dirname(node)}:${current}/supervisor/node_modules/.bin:/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin`,
   };
   const connectorEnv = {
     NODE_ENV: "production", HOME: connectorState, MAISTER_CONNECTOR_STATE_DIRECTORY: connectorState,

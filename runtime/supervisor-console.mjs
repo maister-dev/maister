@@ -1,5 +1,7 @@
 import { stdin, stderr } from "node:process";
 
+export const operatorCommands = Object.freeze(["pause", "resume", "rotate", "unpair"]);
+
 const maxInvitationBytes = 514;
 
 function invitationText(data) {

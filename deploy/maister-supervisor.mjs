@@ -27,7 +27,7 @@ import {
   verifySupervisorArchive,
 } from "../runtime/supervisor-release-verification.mjs";
 
-import { promptInvitation, readInvitationStdin } from "../runtime/supervisor-console.mjs";
+import { operatorCommands, promptInvitation, readInvitationStdin } from "../runtime/supervisor-console.mjs";
 import { withInstallationTransition } from "./supervisor-install-lock.mjs";
 import { startSupervisor, stopSupervisor, supervisorWebOrigin } from "../runtime/supervisor-start-controller.mjs";
 import {
@@ -40,7 +40,8 @@ const installation = "/opt/maister-supervisor";
 const launcher = isMac ? join(installation, "bin/maister-supervisor") : "/usr/local/bin/maister-supervisor";
 const macPathEntry = "/etc/paths.d/maister-supervisor";
 const startHelp = "Usage: maister-supervisor start --web HTTPS_ORIGIN [--invitation-stdin]";
-const help = startHelp + "\n       maister-supervisor status|service start|service stop|install-service|enroll|prepare-conversion|rotate|unpair|pause|resume|set-slots";
+const help = startHelp + "\n       maister-supervisor status|service start|service stop|install-service|" +
+  operatorCommands.join("|") + (process.platform === "win32" ? "" : "|enroll|prepare-conversion|set-slots");
 const releases = join(installation, "releases");
 const current = join(installation, "current");
 const unitDir = "/etc/systemd/system";
@@ -517,7 +518,7 @@ async function installVerifiedService(releaseDir, verificationKey, upgrade, expe
     else {
       for (const unit of managedUnits) {
         const template = await readFile(join(version, "deploy", unit), "utf8");
-        const generated = template.replaceAll("@MAISTER_NODE@", node);
+        const generated = template.replaceAll("@MAISTER_NODE@", node).replaceAll("@MAISTER_NODE_BIN@", dirname(node));
         const stagedUnit = join(stage, unit);
         await writeFile(stagedUnit, generated, { mode: 0o644, flag: "wx" });
         await rename(stagedUnit, join(unitDir, unit));
@@ -646,13 +647,12 @@ async function main() {
     });
     return;
   }
-  if (
-    command === "rotate" ||
-    command === "unpair" ||
-    command === "set-slots" ||
-    command === "pause" ||
-    command === "resume"
-  ) {
+  if (args.length === 0 && (command === "pause" || command === "resume")) {
+    if (runWithNativeAuthorization([command])) return;
+    await posixManager().transition(() => connectorCommand([command]));
+    return;
+  }
+  if (command === "rotate" || command === "unpair" || command === "set-slots") {
     await connectorCommand([command, ...args]);
     return;
   }

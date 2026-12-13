@@ -6,12 +6,14 @@ import test from "node:test";
 import { darwinLaunchdDefinitions } from "../deploy/maister-supervisor-darwin.mjs";
 
 test("IT-ONB-05 launchd and systemd service definitions retain distinct owners and private endpoints", () => {
-  const services = darwinLaunchdDefinitions("/opt/maister-supervisor/current", "/usr/local/bin/node",
+  const services = darwinLaunchdDefinitions("/opt/maister-supervisor/current", "/opt/node/bin/node",
     { uid: 311, gid: 311 }, { uid: 312, gid: 312 });
   const connector = services["dev.imaister.supervisor.connector"];
   const workload = services["dev.imaister.supervisor.workload"];
   assert.match(connector, /<key>UserName<\/key><string>_maisterconnector<\/string>/u);
   assert.match(connector, /<key>KeepAlive<\/key><dict><key>Crashed<\/key><true\/><\/dict>/u);
+  assert.match(workload, /<key>PATH<\/key><string>\/opt\/node\/bin:\/opt\/maister-supervisor\/current\/supervisor\/node_modules\/\.bin:/u);
+  assert.doesNotMatch(connector, /node_modules/u);
   assert.doesNotMatch(workload, /MAISTER_CONNECTOR_STATE_DIRECTORY/u);
   assert.match(workload, /workload.sock<\/string><string>312<\/string><string>311<\/string><string>311<\/string>/u);
   if (process.platform === "darwin") {
@@ -20,6 +22,7 @@ test("IT-ONB-05 launchd and systemd service definitions retain distinct owners a
   }
   const read = (file) => readFileSync(new URL(`../deploy/${file}`, import.meta.url), "utf8");
   assert.match(read("maister-supervisor-connector.service"), /^RestartPreventExitStatus=78$/mu);
+  assert.match(read("maister-supervisor-workload.service"), /^Environment=PATH=@MAISTER_NODE_BIN@:\/opt\/maister-supervisor\/current\/supervisor\/node_modules\/\.bin:/mu);
   const socket = read("maister-supervisor-workload.socket");
   assert.match(socket, /^SocketMode=0600$/mu);
   assert.match(socket, /^SocketUser=maister-connector$/mu);

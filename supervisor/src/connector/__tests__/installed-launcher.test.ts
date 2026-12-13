@@ -19,5 +19,9 @@ it("IT-ONB-01 prints installed start help without privileges or a configured ser
     expect(result.status).toBe(0);
     expect(result.stdout).toContain("start --web");
     expect(result.stdout).toContain("--invitation-stdin");
+    if (args.length === 1) {
+      expect(result.stdout).toContain("pause|resume");
+      expect(result.stdout.includes("set-slots")).toBe(process.platform !== "win32");
+    }
   }
 });

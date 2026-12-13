@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
 import { supervisorArchiveName, verifySupervisorArchive } from "../runtime/supervisor-release-verification.mjs";
-import { promptInvitation, readInvitationStdin } from "../runtime/supervisor-console.mjs";
+import { operatorCommands, promptInvitation, readInvitationStdin } from "../runtime/supervisor-console.mjs";
 import { withInstallationTransition } from "./supervisor-install-lock.mjs";
 import { startSupervisor, stopSupervisor, supervisorWebOrigin } from "../runtime/supervisor-start-controller.mjs";
 
@@ -182,8 +182,8 @@ export async function runWindowsLauncher(command, args) {
         await services.startConnector();
       });
     }
-    if (args.length === 0 && ["pause", "resume", "rotate", "unpair"].includes(command)) {
-      process.stdout.write(JSON.stringify(await control(command, abort.signal)) + "\n");
+    if (args.length === 0 && operatorCommands.includes(command)) {
+      process.stdout.write(JSON.stringify(await services.transition(() => control(command, abort.signal))) + "\n");
       return;
     }
     throw new Error("Use start --web, status, service start|stop, pause, resume, rotate, unpair or install-service on Windows");
