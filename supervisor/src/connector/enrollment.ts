@@ -349,7 +349,7 @@ export async function prepareConnectorStart(directory: string, origin: string): 
       return "pending";
     if (error.operation === "enroll/recover" && replaceableInvitation(error)) {
       await saveConnectorState(directory, { ...state, enrollment: undefined });
-      log.info({ instanceId: enrollment.instanceId, reason: error.reason }, "[FIX:onboarding] cleared rejected enrollment attempt");
+      log.info({ instanceId: enrollment.instanceId, reason: error.reason }, "cleared rejected enrollment attempt");
       return "unenrolled";
     }
     throw error;
@@ -457,7 +457,7 @@ export async function enrollConnector(
             (error.operation === "enroll" && error.reason === "invitation_invalid"))))
     ) {
       await saveConnectorState(directory, { ...state, slots, enrollment: undefined });
-      log.info({ instanceId: token.instanceId, reason: error.reason }, "[FIX:onboarding] cleared rejected enrollment attempt");
+      log.info({ instanceId: token.instanceId, reason: error.reason }, "cleared rejected enrollment attempt");
     }
     throw error;
   }

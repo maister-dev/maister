@@ -55,6 +55,7 @@ import {
 } from "./adapter-smoke-cache";
 import { withSqliteFileLock as withAdapterSmokeCacheLock } from "./sqlite-file-lock";
 import { provisionRunnerLaunch } from "./runner-provisioner";
+import { workspaceAdapterEnvironment } from "./workspace-adapter-environment";
 import { buildChildEnv } from "./spawn";
 import { readSessionModels } from "./session-models";
 
@@ -91,6 +92,7 @@ type SmokeAdapterOptions = {
   readonly capabilityEnforcement?: boolean;
   readonly runner?: RunnerLaunch;
   readonly deadline?: number;
+  readonly signal?: AbortSignal;
 };
 
 type PermissionProbeObservation = {
@@ -663,10 +665,15 @@ export async function smokeAdapter(
         : Math.max(1, options.deadline - performance.now()),
     );
   const provisioned = provisionRunnerLaunch(runner);
-  const childEnv = buildChildEnv(provisioned);
+  const childEnv = buildChildEnv(provisioned, {
+    hostEnvironment: options.runner ? workspaceAdapterEnvironment(adapter, process.env) : undefined,
+  });
   const cwd = await mkdtemp(join(tmpdir(), `maister-acp-smoke-${adapter}-`));
   let child: ChildProcess | undefined;
   let ownerToken: string | undefined;
+  const abort = (): void => {
+    if (child && !childIsDead(child)) signalChild(child, "SIGKILL");
+  };
   let stderrTail = "";
   let stderrDone: Promise<void> = Promise.resolve();
 
@@ -693,6 +700,7 @@ export async function smokeAdapter(
     ];
     const gated = process.platform === "win32";
 
+    options.signal?.throwIfAborted();
     child = gated
       ? spawn(process.execPath, [SESSION_PROCESS_GATE_PATH], {
           cwd,
@@ -706,6 +714,7 @@ export async function smokeAdapter(
           stdio: ["pipe", "pipe", "pipe"],
           detached: true,
         });
+    options.signal?.addEventListener("abort", abort, { once: true });
     if (gated) {
       const gate = child;
 
@@ -930,8 +939,9 @@ export async function smokeAdapter(
     };
   } catch (err) {
     if (child) {
-      await terminate(child, ownerToken);
+      const failed = child;
       child = undefined;
+      await terminate(failed, ownerToken);
     }
     await Promise.race([
       stderrDone,
@@ -957,6 +967,7 @@ export async function smokeAdapter(
     };
   } finally {
     try {
+      options.signal?.removeEventListener("abort", abort);
       if (child) await terminate(child, ownerToken);
     } finally {
       await rm(cwd, { recursive: true, force: true });
@@ -964,17 +975,27 @@ export async function smokeAdapter(
   }
 }
 
+// One active provider call per workload profile. Other profiles share only short cache mutations.
+const runningProfiles = new Map<string, Promise<SmokeResult>>();
+
 export async function runNamedRunnerSmoke(
   runner: RunnerLaunch,
   cachePath: string,
+  signal?: AbortSignal,
 ): Promise<SmokeResult> {
-  return withAdapterSmokeCacheLock(
-    cachePath,
+  const runnerProfileDigest = runnerSmokeProfileDigest(runner);
+  const key = cachePath + "." + runnerProfileDigest;
+  const existing = runningProfiles.get(key);
+  if (existing) return existing;
+  const write = (entries: Parameters<typeof writeAdapterSmokeCache>[1]) =>
+    withAdapterSmokeCacheLock(cachePath, () => writeAdapterSmokeCache(cachePath, entries), 5_000);
+  const check = withAdapterSmokeCacheLock(
+    key,
     async () => {
-      const runnerProfileDigest = runnerSmokeProfileDigest(runner);
+      signal?.throwIfAborted();
 
       // Revoke before provisioning. A failure or crash cannot retain an old positive receipt.
-      await writeAdapterSmokeCache(cachePath, [
+      await write([
         {
           adapter: runner.adapter,
           status: "error",
@@ -985,10 +1006,11 @@ export async function runNamedRunnerSmoke(
       const result = await smokeAdapter(runner.adapter, {
         runner,
         deadline: performance.now() + 55_000,
+        signal,
       });
 
       if (result.status !== "ok") return result;
-      await writeAdapterSmokeCache(cachePath, [
+      await write([
         {
           adapter: runner.adapter,
           status: result.status,
@@ -1004,4 +1026,10 @@ export async function runNamedRunnerSmoke(
     },
     5_000,
   );
+  runningProfiles.set(key, check);
+  try {
+    return await check;
+  } finally {
+    runningProfiles.delete(key);
+  }
 }

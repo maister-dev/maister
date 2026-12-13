@@ -6,7 +6,7 @@ import { exactRecord } from "./execution-host-reads";
 export const PROJECT_RUNNER_CHECK_CAPABILITY = "project.runner.smoke-check.v1";
 export const PROJECT_RUNNER_CHECK_TIMEOUT_MS = 75_000;
 const digest = /^[a-f0-9]{64}$/u;
-const id = (value: unknown): value is string => typeof value === "string" && /^[A-Za-z0-9_.:-]{1,128}$/u.test(value);
+const id = (value: unknown): value is string => typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/u.test(value);
 
 export type ProjectRunnerCheckInput = Readonly<{
   hostId: string;
@@ -61,7 +61,8 @@ export type ProjectRunnerCheckEvidence = Readonly<{
 export function readProjectRunnerCheckEvidence(value: unknown): ProjectRunnerCheckEvidence | null {
   const input = exactRecord(value, ["runnerId", "readiness", "runnerSmokeProfileDigest", "checkedAt"]);
   if (!input || !id(input.runnerId) || typeof input.checkedAt !== "string" ||
-      !Number.isFinite(Date.parse(input.checkedAt)) ||
+      input.checkedAt.length !== 24 || !Number.isFinite(Date.parse(input.checkedAt)) ||
+      new Date(input.checkedAt).toISOString() !== input.checkedAt ||
       (input.runnerSmokeProfileDigest !== null &&
         (typeof input.runnerSmokeProfileDigest !== "string" || !digest.test(input.runnerSmokeProfileDigest)))) return null;
   const readiness = PROJECT_DEFAULT_RUNNER_READINESS.find((state) => state === input.readiness);

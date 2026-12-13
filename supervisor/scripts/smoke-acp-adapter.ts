@@ -117,11 +117,12 @@ async function smokeAndCache(args: CliArgs): Promise<SmokeResult[]> {
     process.stdout.write(`${JSON.stringify(result)}\n`);
     return [result];
   }
+  const cache = args.cachePath;
   const results: SmokeResult[] = [];
 
   for (const adapter of args.adapters) {
-    if (args.cachePath && args.readOnlySession && !args.capabilityEnforcement) {
-      await invalidateAdapterReadOnlySmokeCache(args.cachePath, adapter);
+    if (cache && args.readOnlySession && !args.capabilityEnforcement) {
+      await withAdapterSmokeCacheLock(cache, () => invalidateAdapterReadOnlySmokeCache(cache, adapter));
     }
 
     const result = await smokeAdapter(adapter, {
@@ -137,9 +138,9 @@ async function smokeAndCache(args: CliArgs): Promise<SmokeResult[]> {
     process.stdout.write(`${JSON.stringify(result)}\n`);
   }
 
-  if (args.cachePath) {
-    await writeAdapterSmokeCache(
-      args.cachePath,
+  if (cache) {
+    await withAdapterSmokeCacheLock(cache, () => writeAdapterSmokeCache(
+      cache,
       results.map((result) => ({
         adapter: result.adapter,
         status: result.status,
@@ -155,7 +156,7 @@ async function smokeAndCache(args: CliArgs): Promise<SmokeResult[]> {
           : {}),
         ...(result.steering ? { steering: result.steering } : {}),
       })),
-    );
+    ));
   }
 
   return results;
@@ -178,7 +179,7 @@ async function main(): Promise<void> {
   const args: CliArgs = { ...parsed, runner };
   const namedOnly = runner && !args.readOnlySession && !args.capabilityEnforcement;
   const results = args.cachePath && !namedOnly
-    ? await withAdapterSmokeCacheLock(args.cachePath, () => smokeAndCache(args))
+    ? await withAdapterSmokeCacheLock(args.cachePath + ".generic", () => smokeAndCache(args))
     : await smokeAndCache(args);
 
   if (

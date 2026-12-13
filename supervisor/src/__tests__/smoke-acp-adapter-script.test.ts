@@ -136,8 +136,24 @@ describe("smoke ACP adapter CLI helpers", () => {
     await invoke(binaryPath);
     const baseline = (await readAdapterSmokeCache(cachePath)).entries.opencode;
     expect(baseline).toMatchObject({ status: "ok" });
-    await invoke(binaryPath, otherRunnerPath);
-    await invoke(binaryPath, runnerPath);
+    const gated = await fixtureBinary(fixturePath, ["--named-runner-access"]);
+    cleanupDirs.push(dirname(gated));
+    const waiting = join(dirname(gated), "waiting");
+    const release = join(dirname(gated), "release");
+    const source = await readFile(gated, "utf8");
+    await writeFile(gated, source.replace("process.argv.push", `
+      const fs = await import("node:fs");
+      fs.writeFileSync(${JSON.stringify(waiting)}, "");
+      while (!fs.existsSync(${JSON.stringify(release)})) await new Promise(resolve => setTimeout(resolve, 10));
+      process.argv.push`));
+    const pending = invoke(gated, runnerPath);
+    try {
+      await vi.waitFor(() => stat(waiting), { timeout: 5000 });
+      await invoke(binaryPath, otherRunnerPath);
+    } finally {
+      await writeFile(release, "");
+      await pending;
+    }
     expect((await readAdapterSmokeCache(cachePath)).entries.opencode?.attestedRunnerProfiles).toEqual([
       { profileDigest: runnerSmokeProfileDigest(runner), checkedAt: expect.any(String) },
       { profileDigest: runnerSmokeProfileDigest(otherRunner), checkedAt: expect.any(String) },

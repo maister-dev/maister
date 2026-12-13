@@ -16,6 +16,12 @@ export function registerProjectRunnerCheck(
   host: HostState,
   runtimeRoot: string,
 ): { busy: () => boolean; fenceIdleChecks: () => boolean } {
+  const shutdown = new AbortController();
+  const inflight = new Set<Promise<unknown>>();
+  app.addHook("preClose", async () => {
+    shutdown.abort();
+    await Promise.allSettled(inflight);
+  });
   let epoch = randomUUID();
   app.get(RUNNER_EPOCH_PATH, async () => ({ epoch }));
   let active = 0;
@@ -41,15 +47,18 @@ export function registerProjectRunnerCheck(
       if (host.getProjectRepositoryRevision(repositoryId) !== grantRevision)
         return reply.code(409).send({ reason: "project_binding_required" });
       // No yield between validating the pre-admission epoch and joining the active set.
-      if (request.headers[RUNNER_EPOCH_HEADER] !== epoch) {
-        request.log.info({ runnerId: runner.data.runnerId }, "[FIX:onboarding] refused drained runner check");
+      if (shutdown.signal.aborted || request.headers[RUNNER_EPOCH_HEADER] !== epoch) {
+        request.log.info({ runnerId: runner.data.runnerId }, "refused drained runner check");
         return reply.code(409).send({ reason: "runner_check_drained" });
       }
       active++;
-      const status = await runNamedRunnerSmoke(
+      const check = runNamedRunnerSmoke(
         runner.data,
         adapterSmokeCachePath(runtimeRoot),
-      )
+        shutdown.signal,
+      );
+      inflight.add(check);
+      const status = await check
         .then((result) => result.status)
         .catch((error: unknown) => {
           if (error instanceof SmokeRetirementError) uncertain = true;
@@ -64,6 +73,7 @@ export function registerProjectRunnerCheck(
           return "error" as const;
         })
         .finally(() => {
+          inflight.delete(check);
           active--;
         });
 
