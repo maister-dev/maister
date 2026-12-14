@@ -146,7 +146,7 @@ it("DB-ONB-10 preserves scoped readiness, a pinned launch and its source wait th
   }
 }, 120_000);
 
-it("IT-EDGE-HBA-09 upgrades invitation and rotated credential rows while fencing browser account authority", async () => {
+it("IT-EDGE-HBA-09 preserves pending enrollment, conversion and rotation evidence through the additive upgrade", async () => {
   const migrationsFolder = resolve("lib/db/migrations");
   const fixture = await startBarePostgresTestDb({
     databaseName: "stage_d_browser_authorization_migrations",
@@ -155,7 +155,16 @@ it("IT-EDGE-HBA-09 upgrades invitation and rotated credential rows while fencing
   const ownerId = randomUUID();
   const hostId = randomUUID();
   const storeId = randomUUID();
+  const convertedHostId = randomUUID();
+  const convertedStoreId = randomUUID();
+  const convertedCredentialId = randomUUID();
+  const conversionAttempt = randomUUID();
+  const rotationAttempt = randomUUID();
   const digest = "b".repeat(64);
+  const conversion = {
+    hostKey: `eh_${convertedHostId}`, storeId: convertedStoreId, streamId: randomUUID(),
+    acknowledgedThrough: "3", publicKey: "conversion-fixture-key",
+  };
   const preceding = await createMigrationRootThrough(
     migrationsFolder,
     "0503_stage_d_source_wait_detail",
@@ -170,15 +179,25 @@ it("IT-EDGE-HBA-09 upgrades invitation and rotated credential rows while fencing
       await tx.execute(sql`INSERT INTO execution_host_instances (id,instance_id,origin)
         VALUES ('singleton',${instanceId},'https://browser.example.test')`);
       await tx.execute(sql`INSERT INTO execution_hosts (id,host_key,kind,display_name,transport)
-        VALUES (${hostId},${"eh_" + hostId},'outbound','Migration fixture','{"kind":"outbound"}')`);
+        VALUES (${hostId},${"eh_" + hostId},'outbound','Migration fixture','{"kind":"outbound"}'),
+          (${convertedHostId},${conversion.hostKey},'outbound','Converted fixture','{"kind":"outbound"}')`);
       await tx.execute(sql`INSERT INTO execution_host_enrollments (host_id,instance_id,owner_user_id,store_id)
-        VALUES (${hostId},${instanceId},${ownerId},${storeId})`);
+        VALUES (${hostId},${instanceId},${ownerId},${storeId}),
+          (${convertedHostId},${instanceId},NULL,${convertedStoreId})`);
       await tx.execute(sql`INSERT INTO execution_host_credentials
         (id,host_id,generation,public_key,key_fingerprint,state,revoked_at)
         VALUES (${randomUUID()},${hostId},1,'fixture-key',${digest},'revoked',now()),
-               (${randomUUID()},${hostId},2,'fixture-key-2',${"c".repeat(64)},'active',NULL)`);
+               (${randomUUID()},${hostId},2,'fixture-key-2',${"c".repeat(64)},'active',NULL),
+               (${convertedCredentialId},${convertedHostId},1,${conversion.publicKey},${"d".repeat(64)},'active',NULL)`);
+      await tx.execute(sql`INSERT INTO execution_host_credentials
+        (id,host_id,generation,public_key,key_fingerprint,state,rotation_attempt,expires_at)
+        VALUES (${randomUUID()},${hostId},3,'fixture-key-3',${"e".repeat(64)},'pending',${rotationAttempt},now()+interval '5 minutes')`);
       await tx.execute(sql`INSERT INTO execution_host_invitations (id,instance_id,issued_by_user_id,label,secret_digest,expires_at)
         VALUES (${randomUUID()},${instanceId},${ownerId},'existing invitation',${digest},now()+interval '5 minutes')`);
+      await tx.execute(sql`INSERT INTO execution_host_invitations
+        (id,instance_id,issued_by_user_id,label,secret_digest,expires_at,consumed_at,redeemed_host_id,redeemed_credential_id,attempt_id,direct_conversion)
+        VALUES (${randomUUID()},${instanceId},${ownerId},'converted invitation',${"f".repeat(64)},now()+interval '5 minutes',
+          now(),${convertedHostId},${convertedCredentialId},${conversionAttempt},${JSON.stringify(conversion)}::jsonb)`);
     });
     await migrate(fixture.db, { migrationsFolder });
     await migrate(fixture.db, { migrationsFolder });
@@ -207,22 +226,34 @@ it("IT-EDGE-HBA-09 upgrades invitation and rotated credential rows while fencing
     expect(
       (
         await fixture.pool.query(
-          "SELECT generation,state FROM execution_host_credentials WHERE host_id=$1 ORDER BY generation",
+          "SELECT generation,state,rotation_attempt FROM execution_host_credentials WHERE host_id=$1 ORDER BY generation",
           [hostId],
         )
       ).rows,
     ).toEqual([
-      { generation: "1", state: "revoked" },
-      { generation: "2", state: "active" },
+      { generation: "1", state: "revoked", rotation_attempt: null },
+      { generation: "2", state: "active", rotation_attempt: null },
+      { generation: "3", state: "pending", rotation_attempt: rotationAttempt },
     ]);
     expect(
       (
         await fixture.pool.query(
-          "SELECT secret_digest FROM execution_host_invitations WHERE instance_id=$1",
+          `SELECT secret_digest,redeemed_host_id,redeemed_credential_id,attempt_id,direct_conversion
+           FROM execution_host_invitations WHERE instance_id=$1 ORDER BY secret_digest`,
           [instanceId],
         )
       ).rows,
-    ).toEqual([{ secret_digest: digest }]);
+    ).toEqual([
+      { secret_digest: digest, redeemed_host_id: null, redeemed_credential_id: null, attempt_id: null, direct_conversion: null },
+      { secret_digest: "f".repeat(64), redeemed_host_id: convertedHostId, redeemed_credential_id: convertedCredentialId,
+        attempt_id: conversionAttempt, direct_conversion: conversion },
+    ]);
+    const legacyChallenge = await fixture.pool.query(
+      `INSERT INTO execution_host_challenges (id,instance_id,action,attempt_id,nonce,expires_at)
+       VALUES ($1,$2,'recoverEnrollment',$1,$3,now()+interval '1 minute') RETURNING action`,
+      [randomUUID(), instanceId, "d".repeat(43)],
+    );
+    expect(legacyChallenge.rows).toEqual([{ action: "recoverEnrollment" }]);
     for (const [assignment, expected] of [
       ["last_login_at=now()", "1"],
       ["account_status='disabled'", "2"],
