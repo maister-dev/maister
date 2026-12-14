@@ -1,0 +1,80 @@
+asyncapi: 2.6.0
+info:
+  title: MAIster personal execution-host authorization state
+  version: 1.0.0
+  description: Owner-scoped state and safe connection evidence under ADR-244.
+defaultContentType: application/json
+channels:
+  /api/me/host-authorization/stream:
+    description: Reauthorize the session and flow before each frame. End each connection after at most
+      60 seconds.
+    x-sse-heartbeat:
+      intervalSeconds: 15
+      comment: heartbeat
+    subscribe:
+      operationId: stageDBrowserAuthStateEvents
+      message:
+        oneOf:
+          - name: HostAuthorizationState
+            payload:
+              $ref: "#/components/schemas/HostAuthorizationState"
+          - name: HostAuthorizationAccessEnded
+            payload:
+              $ref: "#/components/schemas/HostAuthorizationAccessEnded"
+components:
+  schemas:
+    HostAuthorizationState:
+      type: object
+      additionalProperties: false
+      required:
+        - type
+        - revision
+        - state
+        - occurredAt
+      properties:
+        type:
+          type: string
+          enum:
+            - hostAuthorizationState
+        revision:
+          type: string
+          pattern: ^[1-9][0-9]{0,18}$
+        state:
+          type: string
+          enum:
+            - reviewing
+            - approved
+            - rejected
+            - cancelled
+            - expired
+            - policy_invalid
+            - committed
+            - already_registered
+            - disconnected
+            - connected
+        hostId:
+          type: string
+          minLength: 1
+          maxLength: 128
+        connected:
+          type: boolean
+        occurredAt:
+          type: string
+          format: date-time
+    HostAuthorizationAccessEnded:
+      type: object
+      additionalProperties: false
+      required:
+        - type
+        - reason
+      properties:
+        type:
+          type: string
+          enum:
+            - hostAuthorizationAccessEnded
+        reason:
+          type: string
+          enum:
+            - session_ended
+            - authority_ended
+            - outcome_expired

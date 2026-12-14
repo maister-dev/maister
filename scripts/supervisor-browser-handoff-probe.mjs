@@ -1,0 +1,142 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { createServer as createHttpServer } from "node:http";
+import { createServer as createHttpsServer } from "node:https";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+
+const requireWeb = createRequire(new URL("../web/package.json", import.meta.url));
+const { chromium } = requireWeb("@playwright/test");
+
+test("IT-HBA-08 Darwin loopback identifies a separate client process and its principal", {
+  skip: process.platform !== "darwin",
+}, (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "maister-host-browser-peer-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const executable = join(directory, "darwin-peer-probe");
+  const source = new URL("./supervisor-browser-peer-darwin-probe.c", import.meta.url);
+  execFileSync("/usr/bin/clang", ["-Wall", "-Wextra", "-Werror", decodeURIComponent(source.pathname), "-o", executable]);
+  const result = execFileSync(executable, { encoding: "utf8", timeout: 10_000 });
+  assert.equal(result.trim(), "matching_tcp_principal=1 matching_tcp_peer=1 wrong_tcp_peer=0");
+});
+
+async function listen(t, server) {
+  // Only disposable loopback listeners are used by this feasibility fixture.
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  t.after(async () => {
+    await new Promise((resolve, reject) => {
+      server.close((error) => error ? reject(error) : resolve());
+      server.closeAllConnections();
+    });
+  });
+  return server.address().port;
+}
+
+function page(response, script, referrerPolicy = "no-referrer") {
+  const cspNonce = randomBytes(18).toString("base64url");
+  response.writeHead(200, {
+    "Content-Type": "text/html; charset=utf-8",
+    "Cache-Control": "no-store",
+    "Content-Security-Policy": `default-src 'none'; script-src 'nonce-${cspNonce}'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'`,
+    "Referrer-Policy": referrerPolicy,
+  });
+  response.end(`<!doctype html><title>MAIster handoff fixture</title><script nonce="${cspNonce}">${script}</script>`);
+}
+
+test("IT-EDGE-HBA-05 disposable Chromium requires Web provenance and tab continuity on loopback return", async (t) => {
+  const tls = mkdtempSync(join(tmpdir(), "maister-host-browser-probe-"));
+  t.after(() => rmSync(tls, { recursive: true, force: true }));
+  const cert = join(tls, "cert.pem");
+  const key = join(tls, "key.pem");
+  execFileSync("openssl", [
+    "req", "-x509", "-newkey", "rsa:2048", "-sha256", "-nodes", "-days", "1",
+    "-subj", "/CN=localhost", "-addext", "subjectAltName=IP:127.0.0.1",
+    "-keyout", key, "-out", cert,
+  ], { stdio: "ignore" });
+
+  const tabNonce = randomBytes(32).toString("base64url");
+  const publicCandidate = randomBytes(32).toString("base64url");
+  let webOrigin;
+  let loopbackOrigin;
+  let bound = false;
+
+  const local = createHttpServer(async (request, response) => {
+    const returnPath = `/return?candidate=${publicCandidate}`;
+    if (request.method === "GET" && request.url === "/start" && request.headers["sec-fetch-site"] === "none") {
+      page(response, `sessionStorage.setItem("handoff", ${JSON.stringify(tabNonce)});
+        location.replace(${JSON.stringify(webOrigin)});`);
+    } else if (request.method === "GET" && request.url === returnPath && request.headers.referer === `${webOrigin}/`) {
+      page(response, `const nonce = sessionStorage.getItem("handoff");
+        sessionStorage.removeItem("handoff");
+        if (nonce !== null) {
+          fetch("/settle", {method: "POST", headers: {"Content-Type":"application/json"},
+            body: JSON.stringify({nonce})}).then((result) => {
+            if (result.ok) location.replace(${JSON.stringify(`${webOrigin}/connected`)});
+          });
+        }`);
+    } else if (request.method === "POST" && request.url === "/settle" &&
+        request.headers.origin === loopbackOrigin && request.headers["sec-fetch-site"] === "same-origin") {
+      const chunks = [];
+      let size = 0;
+      for await (const chunk of request) {
+        size += chunk.length;
+        if (size > 128) {
+          response.writeHead(413).end();
+          return;
+        }
+        chunks.push(chunk);
+      }
+      let nonce;
+      try {
+        ({ nonce } = JSON.parse(Buffer.concat(chunks).toString("utf8")));
+      } catch {
+        response.writeHead(400).end();
+        return;
+      }
+      if (nonce !== tabNonce || bound) {
+        response.writeHead(403).end();
+      } else {
+        bound = true;
+        response.writeHead(204).end();
+      }
+    } else {
+      response.writeHead(403).end();
+    }
+  });
+  const web = createHttpsServer({ key: readFileSync(key), cert: readFileSync(cert) }, (request, response) => {
+    if (request.url === "/") {
+      page(response, `location.replace(${JSON.stringify(`${loopbackOrigin}/return?candidate=${publicCandidate}`)});`, "origin");
+    } else {
+      response.writeHead(200, { "Content-Type": "text/plain", "Cache-Control": "no-store" }).end("connected");
+    }
+  });
+  loopbackOrigin = `http://127.0.0.1:${await listen(t, local)}`;
+  webOrigin = `https://127.0.0.1:${await listen(t, web)}`;
+
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  const unrelated = await context.newPage();
+  const directReply = await unrelated.goto(`${loopbackOrigin}/return?candidate=${publicCandidate}`);
+  assert.equal(directReply.status(), 403);
+  await unrelated.goto(webOrigin, { waitUntil: "commit" });
+  await unrelated.waitForURL(`${loopbackOrigin}/return?candidate=${publicCandidate}`);
+  assert.equal(bound, false);
+
+  const launched = await context.newPage();
+  const sawSecretInUrl = [];
+  launched.on("request", (request) => {
+    if (request.url().includes(tabNonce)) sawSecretInUrl.push(true);
+  });
+  await launched.goto(`${loopbackOrigin}/start`, { waitUntil: "commit" });
+  await launched.waitForURL(`${webOrigin}/connected`, { timeout: 5_000 });
+  assert.equal(bound, true);
+  assert.deepEqual(sawSecretInUrl, []);
+});

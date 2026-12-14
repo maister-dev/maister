@@ -30321,6 +30321,291 @@ paths:
                 message: invalid value
                 details:
                   reason: invalid_value
+  /api/host-authorization/candidate:
+    post:
+      operationId: stageDBrowserAuthCandidate
+      description: Create a non-authorizing candidate cookie. The candidate needs a matching signed bind.
+      parameters:
+        - name: Origin
+          in: header
+          required: true
+          schema:
+            type: string
+            format: uri
+            maxLength: 2048
+        - name: Sec-Fetch-Site
+          in: header
+          required: false
+          schema:
+            type: string
+            enum:
+              - same-origin
+        - name: X-Maister-Host-Auth
+          in: header
+          required: true
+          schema:
+            type: string
+            enum:
+              - "1"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/HostBrowserCandidateRequest"
+      responses:
+        "201":
+          description: Successful operation
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum:
+                  - no-store
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HostBrowserCandidate"
+        "400":
+          $ref: "#/components/responses/HostBrowser400"
+        "403":
+          $ref: "#/components/responses/HostBrowser403"
+        "404":
+          $ref: "#/components/responses/HostBrowser404"
+        "413":
+          $ref: "#/components/responses/HostBrowser413"
+        "429":
+          $ref: "#/components/responses/HostBrowser429"
+  /api/me/host-authorization/review:
+    post:
+      operationId: stageDBrowserAuthReview
+      description: Requires a currently active eligible MAIster browser session. Authorization headers are
+        refused.
+      parameters:
+        - name: Origin
+          in: header
+          required: true
+          schema:
+            type: string
+            format: uri
+            maxLength: 2048
+        - name: Sec-Fetch-Site
+          in: header
+          required: false
+          schema:
+            type: string
+            enum:
+              - same-origin
+        - name: X-Maister-Host-Auth
+          in: header
+          required: true
+          schema:
+            type: string
+            enum:
+              - "1"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/HostBrowserReviewRequest"
+      responses:
+        "200":
+          description: Successful operation
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum:
+                  - no-store
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HostBrowserReview"
+        "400":
+          $ref: "#/components/responses/HostBrowser400"
+        "401":
+          $ref: "#/components/responses/HostBrowser401"
+        "403":
+          $ref: "#/components/responses/HostBrowser403"
+        "404":
+          $ref: "#/components/responses/HostBrowser404"
+        "409":
+          $ref: "#/components/responses/HostBrowser409"
+        "410":
+          $ref: "#/components/responses/HostBrowser410"
+        "413":
+          $ref: "#/components/responses/HostBrowser413"
+        "429":
+          $ref: "#/components/responses/HostBrowser429"
+  /api/me/host-authorization/decision:
+    post:
+      operationId: stageDBrowserAuthDecision
+      description: Requires a currently active eligible MAIster browser session. Authorization headers are
+        refused.
+      parameters:
+        - name: Origin
+          in: header
+          required: true
+          schema:
+            type: string
+            format: uri
+            maxLength: 2048
+        - name: Sec-Fetch-Site
+          in: header
+          required: false
+          schema:
+            type: string
+            enum:
+              - same-origin
+        - name: X-Maister-Host-Auth
+          in: header
+          required: true
+          schema:
+            type: string
+            enum:
+              - "1"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/HostBrowserDecisionRequest"
+      responses:
+        "200":
+          description: Successful operation
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum:
+                  - no-store
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HostBrowserDecision"
+        "400":
+          $ref: "#/components/responses/HostBrowser400"
+        "401":
+          $ref: "#/components/responses/HostBrowser401"
+        "403":
+          $ref: "#/components/responses/HostBrowser403"
+        "404":
+          $ref: "#/components/responses/HostBrowser404"
+        "409":
+          $ref: "#/components/responses/HostBrowser409"
+        "410":
+          $ref: "#/components/responses/HostBrowser410"
+        "413":
+          $ref: "#/components/responses/HostBrowser413"
+        "429":
+          $ref: "#/components/responses/HostBrowser429"
+  /api/me/host-authorization/stream:
+    get:
+      operationId: stageDBrowserAuthStream
+      description: Bounded SSE of safe state revisions. Requires the current browser session and bound
+        flow or outcome cookie.
+      responses:
+        "200":
+          description: Stream closes after at most 60 seconds. Heartbeat is a comment with no event id.
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum:
+                  - no-store
+          content:
+            text/event-stream:
+              schema:
+                type: string
+        "401":
+          $ref: "#/components/responses/HostBrowser401"
+        "403":
+          $ref: "#/components/responses/HostBrowser403"
+        "404":
+          $ref: "#/components/responses/HostBrowser404"
+  /api/admin/execution-hosts/personal-registration:
+    get:
+      operationId: stageDGetPersonalHostRegistrationPolicy
+      description: Requires an active global administrator browser session.
+      responses:
+        "200":
+          description: Successful operation
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum:
+                  - no-store
+            ETag:
+              schema:
+                type: string
+                pattern: ^"[1-9][0-9]{0,18}"$
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PersonalHostRegistrationPolicy"
+        "401":
+          $ref: "#/components/responses/HostBrowser401"
+        "403":
+          $ref: "#/components/responses/HostBrowser403"
+    put:
+      operationId: stageDUpdatePersonalHostRegistrationPolicy
+      description: Requires an active global administrator browser session and the current policy revision.
+      parameters:
+        - name: Origin
+          in: header
+          required: true
+          schema:
+            type: string
+            format: uri
+            maxLength: 2048
+        - name: Sec-Fetch-Site
+          in: header
+          required: false
+          schema:
+            type: string
+            enum:
+              - same-origin
+        - name: If-Match
+          in: header
+          required: true
+          schema:
+            type: string
+            pattern: ^"[1-9][0-9]{0,18}"$
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PersonalHostRegistrationPolicyRequest"
+      responses:
+        "200":
+          description: Successful operation
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum:
+                  - no-store
+            ETag:
+              schema:
+                type: string
+                pattern: ^"[1-9][0-9]{0,18}"$
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PersonalHostRegistrationPolicy"
+        "400":
+          $ref: "#/components/responses/HostBrowser400UpdatePersonalHostRegistrationPolicy"
+        "401":
+          $ref: "#/components/responses/HostBrowser401"
+        "403":
+          $ref: "#/components/responses/HostBrowser403"
+        "412":
+          $ref: "#/components/responses/HostBrowser412"
+        "413":
+          $ref: "#/components/responses/HostBrowser413"
   /api/admin/execution-hosts:
     get:
       operationId: stageDInventory
@@ -34252,6 +34537,97 @@ components:
       description: Caller request key scoped by `(principal, operation, resource, canonicalPayloadDigest)`.
       schema: { type: string, minLength: 8, maxLength: 128, pattern: "^[A-Za-z0-9._:-]+$" }
   responses:
+    HostBrowser400:
+      description: Authorization refused
+      x-authorization-reasons:
+        - invalid_request
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/HostBrowserError"
+    HostBrowser403:
+      description: Authorization refused
+      x-authorization-reasons:
+        - interactive_origin_required
+        - personal_registration_ineligible
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/HostBrowserError"
+    HostBrowser404:
+      description: Authorization refused
+      x-authorization-reasons:
+        - authorization_unavailable
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/HostBrowserError"
+    HostBrowser413:
+      description: Authorization refused
+      x-authorization-reasons:
+        - enrollment_body_too_large
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/HostBrowserError"
+    HostBrowser429:
+      description: Authorization refused
+      x-authorization-reasons:
+        - browser_auth_rate_limited
+      headers:
+        Retry-After:
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 60
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/HostBrowserError"
+    HostBrowser401:
+      description: Authorization refused
+      x-authorization-reasons:
+        - authentication_required
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/HostBrowserError"
+    HostBrowser409:
+      description: Authorization refused
+      x-authorization-reasons:
+        - authorization_already_claimed
+        - review_revision_stale
+        - decision_nonce_invalid
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/HostBrowserError"
+    HostBrowser410:
+      description: Authorization refused
+      x-authorization-reasons:
+        - authorization_expired
+        - authorization_terminal
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/HostBrowserError"
+    HostBrowser400UpdatePersonalHostRegistrationPolicy:
+      description: Authorization refused
+      x-authorization-reasons:
+        - invalid_request
+        - instance_origin_invalid
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/HostBrowserError"
+    HostBrowser412:
+      description: Authorization refused
+      x-authorization-reasons:
+        - policy_revision_mismatch
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/HostBrowserError"
     WorkspaceInvalid:
       description: The request fields are invalid.
       content:
@@ -35116,6 +35492,256 @@ components:
         application/json:
           schema: { $ref: "#/components/schemas/SpaceErrorBody" }
   schemas:
+    HostBrowserCandidateRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - publicLaunchRef
+      properties:
+        publicLaunchRef:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{43}$
+    HostBrowserCandidate:
+      type: object
+      additionalProperties: false
+      required:
+        - candidateId
+        - publicChallenge
+        - loopbackPort
+        - launchGeneration
+        - flowToken
+        - expiresAt
+      properties:
+        candidateId:
+          type: string
+          format: uuid
+        publicChallenge:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{43}$
+        loopbackPort:
+          type: integer
+          minimum: 1024
+          maximum: 65535
+        launchGeneration:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{43}$
+        flowToken:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{43}$
+        expiresAt:
+          type: string
+          format: date-time
+    HostBrowserReviewRequest:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required:
+            - mode
+            - flowToken
+          properties:
+            mode:
+              type: string
+              enum:
+                - bound
+            flowToken:
+              type: string
+              pattern: ^[A-Za-z0-9_-]{43}$
+        - type: object
+          additionalProperties: false
+          required:
+            - mode
+            - userCode
+          properties:
+            mode:
+              type: string
+              enum:
+                - manual
+            userCode:
+              type: string
+              minLength: 1
+              maxLength: 32
+    HostBrowserReview:
+      type: object
+      additionalProperties: false
+      required:
+        - reviewId
+        - reviewRevision
+        - decisionNonce
+        - displayDigest
+        - display
+        - expiresAt
+        - state
+      properties:
+        reviewId:
+          type: string
+          format: uuid
+        reviewRevision:
+          type: integer
+          minimum: 1
+          maximum: 2147483647
+        decisionNonce:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{43}$
+        displayDigest:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+        display:
+          type: object
+          additionalProperties: false
+          required:
+            - label
+            - platform
+            - arch
+            - keyFingerprint
+            - userCode
+          properties:
+            label:
+              type: string
+              minLength: 1
+              maxLength: 128
+            platform:
+              type: string
+              enum:
+                - darwin
+                - linux
+                - win32
+            arch:
+              type: string
+              enum:
+                - arm64
+                - x64
+            keyFingerprint:
+              type: string
+              pattern: ^[0-9a-f]{64}$
+            userCode:
+              type: string
+              pattern: ^[A-HJ-NP-Z2-9]{4}(?:-[A-HJ-NP-Z2-9]{4}){2}$
+        expiresAt:
+          type: string
+          format: date-time
+        state:
+          type: string
+          enum:
+            - reviewing
+            - approved
+    HostBrowserDecisionRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - reviewId
+        - reviewRevision
+        - decisionNonce
+        - expectedDisplayDigest
+        - decision
+      properties:
+        reviewId:
+          type: string
+          format: uuid
+        reviewRevision:
+          type: integer
+          minimum: 1
+          maximum: 2147483647
+        decisionNonce:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{43}$
+        expectedDisplayDigest:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+        decision:
+          type: string
+          enum:
+            - connect
+            - reject
+    HostBrowserDecision:
+      type: object
+      additionalProperties: false
+      required:
+        - state
+        - reviewRevision
+        - settledAt
+        - outcomeExpiresAt
+      properties:
+        state:
+          type: string
+          enum:
+            - approved
+            - rejected
+        reviewRevision:
+          type: integer
+          minimum: 1
+          maximum: 2147483647
+        settledAt:
+          type: string
+          format: date-time
+        outcomeExpiresAt:
+          type: string
+          format: date-time
+    PersonalHostRegistrationPolicyRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - enabled
+      properties:
+        enabled:
+          type: boolean
+    PersonalHostRegistrationPolicy:
+      type: object
+      additionalProperties: false
+      required:
+        - enabled
+        - policyRevision
+        - instanceId
+        - instanceOrigin
+        - updatedAt
+      properties:
+        enabled:
+          type: boolean
+        policyRevision:
+          type: string
+          pattern: ^[1-9][0-9]{0,18}$
+        instanceId:
+          type: string
+          minLength: 1
+          maxLength: 128
+          nullable: true
+        instanceOrigin:
+          type: string
+          format: uri
+          maxLength: 2048
+          nullable: true
+        updatedAt:
+          type: string
+          format: date-time
+          nullable: true
+    HostBrowserError:
+      type: object
+      additionalProperties: false
+      required:
+        - code
+        - message
+        - details
+      properties:
+        code:
+          type: string
+          minLength: 1
+          maxLength: 64
+        message:
+          type: string
+          minLength: 1
+          maxLength: 512
+        details:
+          type: object
+          additionalProperties: false
+          required:
+            - reason
+          properties:
+            reason:
+              type: string
+              minLength: 1
+              maxLength: 128
+            currentRevision:
+              type: string
+              pattern: ^[1-9][0-9]{0,18}$
     CBWorkspaceReference:
       type: object
       additionalProperties: false

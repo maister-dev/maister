@@ -1,5 +1,7 @@
 # Native execution-host onboarding traceability
 
+The separate [browser authorization traceability matrix](execution-host-browser-authorization-traceability.md) covers the proposed personal registration path.
+
 The [onboarding contract](execution-host-onboarding.md) owns behavior. The [plan](../../.ai-factory/plans/feature-supervisor-onboarding.md) defines the implementation and acceptance topology. Implemented identifies the behavior exercised by the primary regression at its stated layer. Planned identifies a remaining platform, authorization or release qualification. A DOM or disposable database test cannot establish physical support. The pinned admission fixture and the board interaction test jointly exercise IT-ONB-11. IT-ONB-09 uses disposable Web gateways and private fixture IPC. Native denial, service restart, real adapter credentials, independent replicas and physical Run correlation still require release evidence. T10 and T11 retain the independent replica and board gates after their local regressions pass. T12 covers guide authoring. ONB-12 also requires the native artifact and replica checks in T13 and T14. The [release gates](execution-host-onboarding.md#linked-artifacts) apply independently.
 
 | Requirement | Contract and enforcement | Tasks | Primary test | Status |

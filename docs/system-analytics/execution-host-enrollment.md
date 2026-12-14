@@ -6,6 +6,8 @@
 
 An instance administrator invites a machine to this MAIster instance. Host authority and project access have separate lifetimes. Git credentials and adapter subscriptions stay with the host workload identity.
 
+[Personal browser authorization](execution-host-browser-authorization.md) defines a planned second way to establish an outbound personal enrollment with this same credential and project access model.
+
 The workload keeps an approved SCP-style SSH repository locator in its original Git form. A relative path remains relative to the remote account. The current grant and applied source revision authorize the selected repository. A named runner is ready only after its installed MCP façade completes a bounded, authenticated HTTPS check against the enrolled Web origin. The probe carries a purpose-limited proof for the current binding and lease. The connector key and workload credentials stay local.
 
 The terminal, connector and Web share the issued invitation grammar. Both IDs are lowercase UUIDv4 values and the secret is the unpadded base64url encoding of 32 bytes. Reject malformed input before writing a pending attempt. Validate the protected state before replacing its previous contents.

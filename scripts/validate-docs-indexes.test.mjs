@@ -129,7 +129,12 @@ const ONBOARDING = {
   traceabilityFile: "execution-host-onboarding-traceability.md",
   documents: [["execution-host-onboarding.md", "ONB-01", "EDGE-ONB-01"]],
 };
-const GROUPS = [STAGE_B, M51, RUN_TRACE, LIBRARIAN, OPERATIONAL, AGENT_ACTIVITY, COMPANY, SPACES, MEDIA, STAGE_D, ONBOARDING];
+const HOST_BROWSER_AUTHORIZATION = {
+  label: "Personal execution-host browser authorization",
+  traceabilityFile: "execution-host-browser-authorization-traceability.md",
+  documents: [["execution-host-browser-authorization.md", "HBA-01", "EDGE-HBA-01"]],
+};
+const GROUPS = [STAGE_B, M51, RUN_TRACE, LIBRARIAN, OPERATIONAL, AGENT_ACTIVITY, COMPANY, SPACES, MEDIA, STAGE_D, ONBOARDING, HOST_BROWSER_AUTHORIZATION];
 
 function documentBody(requirement, edge, traceability = "") {
   return `# Fixture\n\n## Purpose\n\nText.\n\n## Domain entities\n\n- Entity.\n\n## State machine\n\nText.\n\n## Process flows\n\nText.\n\n## Expectations\n\n- **${requirement}:** Contract.\n\n## Edge cases\n\n- **${edge}:** Case.\n\n## Linked artifacts\n\n- [Artifact](artifact.md)\n${traceability}`;

@@ -142,6 +142,7 @@ One row per file — this table is the **canonical index** of the folder
 | Execution-host inventory | [Inventory and compatibility](execution-host-inventory.md) | Host metadata, scope, connected state and readiness. Implemented paths and open scenarios are listed in the [matrix](execution-host-stage-d-traceability.md). |
 | Stage D execution-host evidence | [Traceability matrix](execution-host-stage-d-traceability.md) | Planned requirements, enforcing tasks and primary tests. |
 | Native execution-host onboarding | [Onboarding](execution-host-onboarding.md) | Implemented. Installed start, credential recovery, OS isolation and project readiness. Native release gates pending. |
+| Personal execution-host browser authorization | [Browser authorization](execution-host-browser-authorization.md) · [Traceability](execution-host-browser-authorization-traceability.md) | Designed. Instance policy, interactive consent and signed activation. |
 | Native onboarding evidence | [Traceability](execution-host-onboarding-traceability.md) | Requirements, tasks and primary test evidence. |
 | Execution event plane | [`execution-event-plane.md`](execution-event-plane.md) | Durable manager-owned execution event ingestion, host outbox/replay/ACK, ordering, fencing, redaction, and browser projection cutover (ADR-167, Implemented). |
 | ACP context | [`acp-context.md`](acp-context.md) | Context measurement, compaction lifecycle and typed overflow (ADR-215, Implemented). |
