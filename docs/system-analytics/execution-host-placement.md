@@ -40,6 +40,8 @@ until an eligible supervisor is available.
 
 ## Process flows
 
+An owner who [connects a personal computer](execution-host-browser-authorization.md) can start the existing project-offer flow. A Run still requires project consent, current applied source and runner readiness, and a valid selection through the normal admission path.
+
 Board, external API, MCP and scheduled admissions converge on the same request identity. The scheduler ranks feasible requests under the existing lock and rechecks assignment, eligibility, readiness and limits. It rotates equal-ranked Flow and Agent pools for the same last slot and wakes after a committed release or readiness change. The claim pins shared-worktree children and re-entry to the retained owner. Company and Librarian admission use their existing authorities.
 
 The launch worker also discovers parked Runs with a durable resume request when a Web process restarts or misses a wake. A partial PostgreSQL index serves this scan by pool. The scheduler rechecks eligibility and claims the original host under its admission lock before a resume can dispatch.

@@ -3456,6 +3456,7 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
       "Provision disposable browser qualification roots and installed daemons; the snapshot operations target only the fixture's temporary SQLite, WAL and workspace state.",
       [
         ["launch", "node:child_process.spawn", "spawn"],
+        ["invokeBrowser", "node:child_process.spawn", "spawn", "process.execPath"],
         ["<module>", "node:fs/promises.mkdtemp", "write"],
         ["qualifyBetweenReplicas", "node:child_process.execFile", "spawn", "openssl"],
         ["qualifyBetweenReplicas", "node:fs/promises.readFile", "read"],

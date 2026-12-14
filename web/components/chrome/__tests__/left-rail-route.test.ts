@@ -68,6 +68,8 @@ const PREFIXES: Array<[string, RailSectionId | null]> = [
   // is the decided answer rather than an omission.
   ["/account", null],
   ["/account/password", null],
+  // Opened by the supervisor desktop handoff or verification link.
+  ["/connect-computer", null],
   ["/access-denied", null],
   ["/access-denied/execution-host", null],
   // The admin index itself has no page of its own.

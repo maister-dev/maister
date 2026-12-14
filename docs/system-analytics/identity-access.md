@@ -125,6 +125,8 @@ sequenceDiagram
     end
 ```
 
+[Personal host browser authorization](execution-host-browser-authorization.md) derives ownership from the same live session. PostgreSQL advances `account_security_revision` when status, global role or password security changes. Browser host authorization checks this revision before it can activate a host.
+
 ### Personal settings update (Implemented)
 
 ```mermaid

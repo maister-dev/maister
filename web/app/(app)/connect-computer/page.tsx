@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import type { ReactElement } from "react";
 
 import { getTranslations } from "next-intl/server";
@@ -11,6 +12,12 @@ import {
 import { requireActiveSession } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
 import { readPersonalRegistrationPolicy } from "@/lib/execution-host/enrollment/personal-registration-policy";
+
+export async function generateMetadata(): Promise<Metadata> {
+  const t = await getTranslations("connectComputer");
+
+  return { title: t("title") };
+}
 
 export default async function ConnectComputerPage({
   searchParams,

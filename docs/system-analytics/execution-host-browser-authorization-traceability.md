@@ -4,9 +4,9 @@ The [domain contract](execution-host-browser-authorization.md) owns the guarante
 
 | Requirement | Contract boundary | Tasks | Primary test | Status |
 | --- | --- | --- | --- | --- |
-| HBA-01 | [Expectation](execution-host-browser-authorization.md#expectations) | T01, T04, T05, T20 | IT-HBA-01 | Planned |
+| HBA-01 | [Expectation](execution-host-browser-authorization.md#expectations) | T01, T04, T05, T20 | IT-HBA-01 | Implemented |
 | HBA-02 | [Expectation](execution-host-browser-authorization.md#expectations) | T03, T04, T06, T07 | IT-HBA-02 | Planned |
-| HBA-03 | [Expectation](execution-host-browser-authorization.md#expectations) | T03, T07, T08 | UT-HBA-03, IT-HBA-03 | Planned |
+| HBA-03 | [Expectation](execution-host-browser-authorization.md#expectations) | T03, T07, T08 | UT-HBA-03, IT-HBA-03 | Implemented |
 | HBA-04 | [Expectation](execution-host-browser-authorization.md#expectations) | T04, T08 | UT-HBA-04, IT-HBA-04 | Planned |
 | HBA-05 | [Expectation](execution-host-browser-authorization.md#expectations) | T03, T05, T09 | IT-HBA-05 | Planned |
 | HBA-06 | [Expectation](execution-host-browser-authorization.md#expectations) | T04, T07, T10, T22 | IT-HBA-06 | Planned |

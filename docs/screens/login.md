@@ -21,6 +21,7 @@ When accessing a MAIster instance, I want to sign in with my organization's iden
 - **Entry:** direct `/login`, proxy redirect from unauthenticated `(app)` routes (`?callbackUrl=...`), `GET /api/auth/session-invalidated?reason=...`, or RP-Initiated Logout return.
 - **Exit:** local login → `resolveLandingRoute(callbackUrl, role)`; external SSO → IdP authorize → Auth.js callback → `GET /api/auth/post-login?next=...` → `resolveLandingRoute(safeNext, role)`.
 - **Retry:** An external sign-in refusal returns to the login error banner with the validated destination recovered from the Auth.js flow cookie. Retry keeps that destination, including its query and fragment. Invalid destinations fall back to the role landing page.
+- [Connect computer](connect-computer.md) resumes through the existing sign-in flow. The return path carries at most an opaque flow reference. Enter or compare the confirmation code on the authorization screen after signing in.
 
 ## Layout & regions
 

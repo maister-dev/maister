@@ -34,6 +34,8 @@ The HTTPS profile can activate after three Upgrade-only refusals, resets or time
 
 ## Process flows
 
+[Personal browser enrollment](execution-host-browser-authorization.md) and invitation enrollment establish the same connector credential. Each uses the existing signed channel challenge to request a fresh lease after enrollment or restart.
+
 The live host prefers WSS and can switch to HTTPS after authenticated same-origin negotiation establishes an upgrade-only refusal. It keeps one receive outstanding during execution. Both modes prioritize cancellation, human input and receipts over bulk traffic. A reconnect first reconciles the committed command ID and payload digest, then resumes events and acknowledges contiguous progress. Byte ranges use a bounded data lane under the applicable authorization and integrity contract.
 
 Prompt dispatch preserves the v2 immutable request and exact session target through the private workload socket. Native receipts and canonical prompt events carry the same request digest. The `checkpointSession` operation routes the committed checkpoint command through that socket on either mode. Web validates the session ID and monotonic receipt before exposing a Flow question. A downlevel channel that omits this operation can accept CLI-only Flows. Project Runs with ACP actions or sessions wait for a capable lease.

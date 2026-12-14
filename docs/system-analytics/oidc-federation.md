@@ -80,6 +80,8 @@ sequenceDiagram
     end
 ```
 
+[Connect computer](../screens/connect-computer.md) uses this existing provider callback. Its narrow return path keeps the browser flow reference while MAIster checks account eligibility after sign-in. Approval remains a separate action in the active MAIster session.
+
 ### OIDC Back-Channel Logout 1.0 and loop-free invalidation (`OIDC-T05`, `OIDC-T08`) (Implemented)
 
 The IdP posts a signed `logout_token` directly to MAIster; subsequent browser requests detect the revocation on the live DB lookup and clear stale cookies cleanly before landing on `/login`.

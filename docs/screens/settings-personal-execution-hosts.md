@@ -20,6 +20,8 @@ whether its repository is approved and withdraw access when I stop sharing it.
 
 ## Navigation
 
+After [connecting a computer](connect-computer.md), **Offer to a project** opens this block with the exact owned host selected. A missing or revoked host clears the selection and focuses the block heading.
+
 Open **Settings** from the [left rail](chrome/left-rail.md). A project administrator
 reviews the offer separately in [Project settings → Execution hosts](projects/project-settings-execution-hosts.md).
 After approval and runner verification, select the host on the [project board](projects/project-board.md).

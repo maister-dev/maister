@@ -28,21 +28,33 @@ The host contract provides:
 
 ## Connect an execution host
 
-1. [Verify the signed CLI](#install-the-verified-cli) and install it for [macOS](#macos), [Linux](#linux) or [Windows](#windows).
-2. Ask an instance administrator to open **Settings → Execution hosts** and enter a **Host name**. Under **Host owner**, the administrator selects your email for a personal host or **Instance (shared host)** for a shared machine, then selects **Generate one-time invitation**. Ask for the invitation and the start command through a private channel.
-3. Open a terminal on the host and run the command from the panel. Use the Web address shown there.
+1. [Verify and install the CLI](#install-the-verified-cli) for your OS and architecture. Personal browser authorization requires a compatible Web release and CLI. An instance administrator enables **Personal host registration** under **Settings → Execution hosts**. An active member or administrator can then connect a personal computer without a per-computer invitation.
+2. Open a terminal on the computer and run the command against the HTTPS address you use for MAIster.
 
    ```bash
    maister-supervisor start --web https://maister.example.com
    ```
 
-   Paste the invitation at the hidden prompt and press Enter. The connector opens an outbound connection over port 443 using WSS or authenticated HTTPS long polling. The CLI waits for authentication. Enrollment needs no source checkout, Docker, SSH tunnel or Web restart.
+   Your OS may ask for permission to start the installed services. Where automatic browser opening is available, MAIster opens the default browser in your desktop session. If a window does not open, visit the verification address shown in the terminal and enter the code. You can do this on another device.
+3. Sign in if needed. Check the instance, account, computer name, platform, fingerprint and matching confirmation code. Select **Connect computer**. Only approve a request you started. The CLI waits for an authenticated connection. The computer appears under **Personal execution hosts** and can be offered to a project. Project or repository access still requires separate approval.
 4. For a personal host, open **Settings → Personal execution hosts** in the left rail. Select your host and project, then choose **Offer to project**. The project administrator opens **Settings → Execution hosts** on the project board, verifies the repository and tracked branch and selects **Approve repository access**. You can use **Refresh status** in your personal host list to see when the supervisor confirms the repository.
 5. **Connected to Web** confirms the connection. To run project work, the host operator must also configure [Git and the runner](#workload). In the project's execution host settings, the project administrator selects the runner, confirms the provider request beside this host and selects **Check runner**. Wait for **Ready to run this project with the selected runner**. MAIster verifies model access, the approved Git branch and outbound access from the installed MCP façade to Web.
 6. On the board, choose **Launch** on a new task or **Run again** on a previous task. In **Supervisor**, select this host by name, then choose **Launch**. A pinned launch waits for that host if readiness or capacity changes.
 7. Check the assigned supervisor and host ID in the launch dialog. Choose **Open Run** and verify the result. Record the Run ID, assigned host ID and result. Compare the assigned host ID with `hostId` in `maister-supervisor status`.
 
 If the host is connected but the binding is still pending, the project administrator should verify that approval covers the displayed source. If the host has disconnected, the host operator runs the start command shown in **Personal execution hosts** or the invitation panel. If live updates stop, the project administrator selects **Reload execution hosts** in the project settings. The board updates the wait reason while it verifies the source. If a runner check is active, wait for it to finish. During cooldown, retry at the time shown. If Git fails, fix access to the exact approved branch under the workload identity. If runner access fails, the workload operator fixes the adapter or provider credentials. After a failed or interrupted check, the project administrator must run **Check runner** again, even if an earlier check passed.
+
+### Connect with an administrator invitation
+
+Use an invitation for an instance-managed host, a build without browser authorization or non-interactive setup. The instance administrator chooses a personal or shared owner and generates a single-use invitation in **Settings → Execution hosts**. Get the invitation through a private channel. On a current build, run:
+
+```bash
+maister-supervisor start --web https://maister.example.com --invitation
+```
+
+Paste the full invitation at the hidden prompt. Older builds use the start command without that flag. Use standard input with a secret store for scripts. Both workflows connect outbound using WSS or authenticated HTTPS long polling on port 443. The connector creates and keeps its private key locally. The workload account owns Git and provider access.
+
+If a browser request expires, is cancelled, or is rejected, start again from your computer. After a network interruption, repeat the same command and keep the connector state so it can recover a successful registration. If you see a different account, cancel and sign in with the intended owner. Ask an instance administrator to revoke an unexpected registration.
 
 ### Install the verified CLI
 
