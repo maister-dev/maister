@@ -32,7 +32,7 @@ it("UT-HBA-04 derives an attempt-bound display code with distinct lookup and bin
   ).not.toBe(code);
   expect(
     new Set(Object.values(keys).map((key) => key.toString("hex"))).size,
-  ).toBe(4);
+  ).toBe(3);
   const normalized = normalizeBrowserAuthorizationCode(
     code.toLowerCase().replaceAll("-", " "),
   );

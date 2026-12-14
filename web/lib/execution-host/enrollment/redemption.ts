@@ -200,6 +200,8 @@ export async function readActiveEnrollmentReceipt(
   const [owner] = ownerId
     ? await tx.select({ status: users.accountStatus }).from(users).where(eq(users.id, ownerId)).for("share")
     : [];
+  // Revocation and rotation update the enrollment before its credentials.
+  // Separate lock queries preserve that order independently of the join plan.
   const [binding] = await tx
     .select({
       hostId: executionHosts.id,
@@ -208,40 +210,38 @@ export async function readActiveEnrollmentReceipt(
       storeId: executionHostEnrollments.storeId,
       ownerUserId: executionHostEnrollments.ownerUserId,
       revokedAt: executionHostEnrollments.credentialRevokedAt,
-      credentialId: executionHostCredentials.id,
-      publicKey: executionHostCredentials.publicKey,
-      generation: executionHostCredentials.generation,
-      state: executionHostCredentials.state,
     })
-    .from(executionHostCredentials)
-    .innerJoin(
-      executionHostEnrollments,
-      eq(executionHostCredentials.hostId, executionHostEnrollments.hostId),
-    )
+    .from(executionHostEnrollments)
     .innerJoin(
       executionHosts,
       eq(executionHostEnrollments.hostId, executionHosts.id),
     )
-    .where(
-      and(
-        eq(executionHosts.id, redeemedHostId),
-        eq(executionHostCredentials.id, redeemedCredentialId),
-      ),
-    )
-    .for("share", { of: [executionHostCredentials, executionHostEnrollments] });
+    .where(eq(executionHostEnrollments.hostId, redeemedHostId))
+    .for("share", { of: executionHostEnrollments });
 
   if (
     !binding ||
     binding.hostKey !== input.hostKey ||
     binding.storeId !== input.storeId ||
     binding.instanceId !== input.instanceId ||
-    binding.publicKey !== input.publicKey ||
     (ownerId !== undefined && binding.ownerUserId !== ownerId)
   )
     throw identityConflict();
+  const [credential] = await tx
+    .select({
+      id: executionHostCredentials.id,
+      publicKey: executionHostCredentials.publicKey,
+      generation: executionHostCredentials.generation,
+      state: executionHostCredentials.state,
+    })
+    .from(executionHostCredentials)
+    .where(and(eq(executionHostCredentials.hostId, binding.hostId), eq(executionHostCredentials.id, redeemedCredentialId)))
+    .for("share");
+
+  if (!credential || credential.publicKey !== input.publicKey) throw identityConflict();
   if (ownerId && owner?.status !== "active")
     throw new EnrollmentProblem(403, "host_owner_inactive", "The personal host owner must have an active account");
-  if (binding.revokedAt || binding.state !== "active")
+  if (binding.revokedAt || credential.state !== "active")
     throw new EnrollmentProblem(
       403,
       "credential_revoked",
@@ -250,8 +250,8 @@ export async function readActiveEnrollmentReceipt(
   return {
     instanceId: binding.instanceId,
     hostId: binding.hostId,
-    credentialId: binding.credentialId,
-    credentialGeneration: binding.generation.toString(),
+    credentialId: credential.id,
+    credentialGeneration: credential.generation.toString(),
   };
 }
 

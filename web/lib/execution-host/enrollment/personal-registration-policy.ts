@@ -6,6 +6,7 @@ import { eq } from "drizzle-orm";
 import pino from "pino";
 import { z } from "zod";
 
+import { configuredBrowserAuthorizationKeys } from "./browser-crypto";
 import {
   assertEnrollmentInstanceOrigin,
   configuredOrigin,
@@ -88,6 +89,7 @@ export async function setPersonalRegistrationPolicy(
 ): Promise<PersonalRegistrationPolicy> {
   assertUpgradeMaintenanceAllows("host_enrollment");
   const origin = configuredOrigin();
+  if (input.enabled) configuredBrowserAuthorizationKeys();
 
   const result = await db.transaction(async (tx) => {
     await ensureExecutionHostInstance(tx, origin);

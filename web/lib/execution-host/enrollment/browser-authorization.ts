@@ -9,7 +9,7 @@ import {
   timingSafeEqual,
 } from "node:crypto";
 
-import { and, count, eq, gte, inArray, sql } from "drizzle-orm";
+import { and, count, eq, gt, gte, sql } from "drizzle-orm";
 import pino from "pino";
 import { z } from "zod";
 
@@ -20,7 +20,7 @@ import {
   deriveBrowserAuthorizationCode,
   digestBrowserAuthorizationCode,
 } from "./browser-crypto";
-import { chargeHostAuthorizationBudget } from "./browser-limits";
+import { chargeHostAuthorizationBudget, chargeHostAuthorizationTransactionBudget } from "./browser-limits";
 import { configuredOrigin } from "./instance";
 import { databaseNow } from "./invitations";
 import { EnrollmentProblem } from "./problem";
@@ -205,6 +205,7 @@ export async function browserAuthorizationOptions(
       "browser_auth_protocol_unsupported",
       "Update the CLI or use an administrator invitation",
     );
+  configuredBrowserAuthorizationKeys();
   const serverTime = await db.transaction(databaseNow);
 
   return {
@@ -362,7 +363,6 @@ export async function beginBrowserAuthorization(
   db: Db,
   input: z.infer<typeof browserBeginInput>,
 ) {
-  await chargeHostAuthorizationBudget(db, "browserBegin", "shared");
   const displayDigest = browserAuthorizationPayloadDigest({
     label: input.label,
     platform: input.platform,
@@ -475,12 +475,9 @@ export async function beginBrowserAuthorization(
         .where(
           and(
             eq(authorizations.instanceId, input.instanceId),
-            inArray(authorizations.state, [
-              "pending",
-              "browser_bound",
-              "reviewing",
-              "approved",
-            ]),
+            eq(authorizations.policyRevision, context.instance.personalRegistrationPolicyRevision),
+            gt(authorizations.expiresAt, now),
+            sql`${authorizations.state} IN ('pending','browser_bound','reviewing','approved')`,
           ),
         );
 
@@ -491,6 +488,7 @@ export async function beginBrowserAuthorization(
           "Retry the request after the indicated delay",
           5,
         );
+      await chargeHostAuthorizationTransactionBudget(tx, "browserBegin", "shared");
       const id = randomUUID();
       const [created] = await tx
         .insert(authorizations)
@@ -732,7 +730,12 @@ export function browserAuthorizationStatus(
       const now = await databaseNow(tx);
 
       if (context.challengeExpiresAt <= now) throw expiredChallenge();
-      if (!row) throw authorizationConflict();
+      if (!row) {
+        // Committed receipts outlive retirement of unused attempts.
+        if (input.authorizationId !== null)
+          return { state: "terminal", reason: "authorization_expired" };
+        throw authorizationConflict();
+      }
       if (row.state === "committed")
         return {
           state: "committed",
@@ -784,7 +787,10 @@ export function cancelBrowserAuthorization(
           .delete(candidates)
           .where(eq(candidates.authorizationId, row.id));
       } else {
-        if (input.authorizationId !== null) throw authorizationConflict();
+        if (input.authorizationId !== null) return { state: "expired" };
+        // A disabled policy fences any previously signed creation and needs no cancellation marker.
+        if (!context.instance.personalRegistrationEnabled) return { state: "cancelled" };
+        await chargeHostAuthorizationTransactionBudget(tx, "browserCancelBeforeBegin", "shared");
         // This terminal marker has no browser presentation or human-supplied display to disclose.
         const id = randomUUID();
 

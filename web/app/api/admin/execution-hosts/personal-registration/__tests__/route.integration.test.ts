@@ -26,6 +26,7 @@ vi.mock("@/auth", () => ({ auth: () => ({ user }) }));
 
 beforeAll(async () => {
   vi.stubEnv("AUTH_URL", origin);
+  vi.stubEnv("AUTH_SECRET", "disposable-browser-registration-fixture");
   database = await startMainPostgresTestDb({
     databaseName: "stage_d_registration_policy",
   });
@@ -88,6 +89,23 @@ it("IT-HBA-01 defaults off and serializes the first enable with the first invita
     user.id = adminId;
   }
 
+  for (const [variable, value, reason] of [
+    ["AUTH_SECRET", undefined, "enrollment_unavailable"],
+    ["MAISTER_UPGRADE_MAINTENANCE", "1", "upgrade_maintenance_fence"],
+  ] as const) {
+    const before = process.env[variable];
+    try {
+      vi.stubEnv(variable, value);
+      const refused = await PUT(settingsRequest('"1"', true));
+      expect(refused.status).toBe(503);
+      expect(refused.headers.get("Retry-After")).toBe("5");
+      expect(await refused.json()).toMatchObject({ details: { reason } });
+    } finally {
+      vi.stubEnv(variable, before);
+    }
+  }
+  expect((await GET(new Request(endpoint))).headers.get("ETag")).toBe('"1"');
+
   const [enabled, invitation] = await Promise.all([
     PUT(settingsRequest('"1"', true)),
     issueInvitation(database.db, adminId, {
@@ -129,4 +147,23 @@ it("IT-HBA-01 defaults off and serializes the first enable with the first invita
   ).rejects.toMatchObject({
     details: { reason: "admin_user_delete_referenced" },
   });
+  await database.pool.query("UPDATE execution_host_instances SET personal_registration_updated_by_user_id=NULL WHERE id='singleton'");
+
+  for (const column of ["reviewed_by_user_id", "approved_by_user_id"] as const) {
+    const authorizationId = randomUUID();
+    await database.pool.query(`INSERT INTO execution_host_browser_authorizations (
+       id,instance_id,attempt_id,public_launch_ref,host_key,store_id,public_key,key_fingerprint,
+       display_label,platform,arch,protocol_version,display_digest,request_digest,discovery_at,policy_revision,
+       presentation_mode,state,expires_at,settled_at,${column}
+     ) VALUES ($1,$2,$1,$1,'fixture-host',$1,'fixture-key',$3,'Fixture','darwin','arm64',1,
+       $3,$3,now(),4,'manual','cancelled',now()+interval '1 minute',now(),$4)`,
+    [authorizationId, policy.instanceId, "d".repeat(64), pendingId]);
+    try {
+      await expect(hardDeleteAdminUser({ adminUserId: adminId, targetUserId: pendingId })).rejects.toMatchObject({
+        details: { reason: "admin_user_delete_referenced" },
+      });
+    } finally {
+      await database.pool.query("DELETE FROM execution_host_browser_authorizations WHERE id=$1", [authorizationId]);
+    }
+  }
 });

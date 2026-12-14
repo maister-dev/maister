@@ -4,13 +4,12 @@ import { createHmac, hkdfSync } from "node:crypto";
 
 import { canonicalCommandJson } from "../../../../runtime/command-json";
 
-import { MaisterError } from "@/lib/errors";
+import { EnrollmentProblem } from "./problem";
 
 type BrowserAuthorizationKeys = Readonly<{
   code: Buffer;
   lookup: Buffer;
   binding: Buffer;
-  audit: Buffer;
 }>;
 
 type CodeContext = Readonly<{
@@ -34,7 +33,6 @@ export function deriveBrowserAuthorizationKeys(
     code: key("code-derive"),
     lookup: key("code-lookup"),
     binding: key("session-bind"),
-    audit: key("audit"),
   };
 }
 
@@ -42,9 +40,8 @@ export function configuredBrowserAuthorizationKeys(): BrowserAuthorizationKeys {
   const secret = process.env.AUTH_SECRET;
 
   if (!secret)
-    throw new MaisterError(
-      "CONFIG",
-      "Set AUTH_SECRET before enabling personal registration",
+    throw new EnrollmentProblem(
+      503, "enrollment_unavailable", "Browser authorization is temporarily unavailable", 5,
     );
 
   return deriveBrowserAuthorizationKeys(

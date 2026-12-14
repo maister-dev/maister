@@ -7,6 +7,8 @@ import { isMaisterError } from "@/lib/errors";
 
 import { EnrollmentProblem } from "./problem";
 
+const browserOperation = /^browser(?:Options|Begin|Bind|Status|Complete|Cancel)$/u;
+
 const log = pino({ name: "execution-host-enrollment-http" });
 
 export function enrollmentJson(body: unknown, status: number): Response {
@@ -61,7 +63,9 @@ export function enrollmentError(
       );
     if (error.code === "CONFIG")
       return enrollmentJson(
-        { reason: "invalid_enrollment_request", message: error.message },
+        { reason: browserOperation.test(operation) && error.details?.reason === "instance_origin_invalid"
+            ? "instance_origin_invalid"
+            : "invalid_enrollment_request", message: error.message },
         400,
       );
   }
@@ -69,11 +73,13 @@ export function enrollmentError(
     { operation, ...queryErrorDiagnostics(error) },
     "execution host enrollment request failed",
   );
-  return enrollmentJson(
+  const response = enrollmentJson(
     {
       reason: "enrollment_unavailable",
       message: "The enrollment service is temporarily unavailable",
     },
     503,
   );
+  if (browserOperation.test(operation)) response.headers.set("Retry-After", "5");
+  return response;
 }

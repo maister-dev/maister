@@ -550,6 +550,7 @@ describe("scheduler system sweeps", () => {
 
     await runSystemSweep();
 
+    expect(sweepHostBrowserAuthorizationMock).toHaveBeenCalledOnce();
     expect(runWorkspaceGcSweepMock).toHaveBeenCalledTimes(1);
     expect(sweepTaskLaunchPreparationCleanupMock).toHaveBeenCalledTimes(1);
     expect(runWorkspaceReconciliationSweepMock).toHaveBeenCalledTimes(1);

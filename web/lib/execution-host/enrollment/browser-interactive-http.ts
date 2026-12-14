@@ -5,7 +5,8 @@ import pino from "pino";
 import { configuredOrigin } from "./instance";
 import { EnrollmentProblem } from "./problem";
 
-import { privateErrorResponse, privateJson } from "@/lib/api/private-json";
+import { privateJson } from "@/lib/api/private-json";
+import { queryErrorDiagnostics } from "@/lib/db/pg-error";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 
 const log = pino({
@@ -61,15 +62,17 @@ export function hostBrowserPrivateError(
     const code =
       error.status === 403
         ? "UNAUTHORIZED"
-        : error.status === 400
-          ? "CONFIG"
-          : "PRECONDITION";
+        : error.status === 503
+          ? "EXECUTOR_UNAVAILABLE"
+          : error.status === 400
+            ? "CONFIG"
+            : "PRECONDITION";
     const response = privateJson(
       { code, message: error.message, details: { reason: error.reason } },
       error.status,
     );
 
-    if (error.status === 429)
+    if (error.status === 429 || error.status === 503)
       response.headers.set("Retry-After", String(error.retryAfterSeconds ?? 5));
 
     return response;
@@ -131,7 +134,53 @@ export function hostBrowserPrivateError(
         "host authorization request refused",
       );
     }
+    if (error.code === "UNAUTHORIZED") {
+      return privateJson(
+        {
+          code: error.code,
+          message: error.message,
+          details: { reason: reason ?? "personal_registration_ineligible" },
+        },
+        403,
+      );
+    }
+    if (error.code === "CONFIG") {
+      const safeReason =
+        reason === "instance_origin_invalid" || reason === "json_body_too_large"
+          ? reason
+          : "invalid_request";
+      return privateJson(
+        {
+          code: error.code,
+          message: error.message,
+          details: { reason: safeReason },
+        },
+        safeReason === "json_body_too_large" ? 413 : 400,
+      );
+    }
+    if (reason === "upgrade_maintenance_fence")
+      return hostBrowserPrivateError(
+        new EnrollmentProblem(
+          503,
+          "upgrade_maintenance_fence",
+          error.message,
+          5,
+        ),
+        route,
+      );
   }
 
-  return privateErrorResponse(error, route);
+  log.error(
+    { route, ...queryErrorDiagnostics(error) },
+    "[FIX] browser authorization service unavailable",
+  );
+  return hostBrowserPrivateError(
+    new EnrollmentProblem(
+      503,
+      "enrollment_unavailable",
+      "Browser authorization is temporarily unavailable",
+      5,
+    ),
+    route,
+  );
 }

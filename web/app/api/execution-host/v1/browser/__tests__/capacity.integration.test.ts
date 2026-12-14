@@ -138,8 +138,28 @@ it("IT-HBA-02 reserves browser recovery and existing delivery capacity under con
   const blocked = competing.find(({ status }) => status === 429);
 
   expect(await blocked?.json()).toMatchObject({ reason: "challenge_limit" });
-  expect((await challengeFor("browserStatus")).status).toBe(200);
+  await database.pool.query(
+    `INSERT INTO execution_host_challenges (id,instance_id,action,attempt_id,nonce,expires_at)
+     SELECT gen_random_uuid()::text,$1,'browserStatus',gen_random_uuid()::text,'fixture',now()+interval '1 minute'
+     FROM generate_series(1,31)`,
+    [instanceId],
+  );
+  const recovery = await Promise.all([
+    challengeFor("browserStatus"),
+    challengeFor("browserComplete"),
+  ]);
+  expect(recovery.map(({ status }) => status).sort()).toEqual([200, 429]);
+  expect(await recovery.find(({ status }) => status === 429)?.json()).toMatchObject({ reason: "challenge_limit" });
+  await database.pool.query(
+    `INSERT INTO execution_host_challenges (id,instance_id,action,attempt_id,nonce,expires_at)
+     SELECT gen_random_uuid()::text,$1,'authenticate',gen_random_uuid()::text,'fixture',now()+interval '1 minute'
+     FROM generate_series(1,895)`,
+    [instanceId],
+  );
   expect((await challengeFor("authenticate")).status).toBe(200);
+  const full = await challengeFor("beginRotation");
+  expect(full.status).toBe(429);
+  expect(await full.json()).toMatchObject({ reason: "challenge_limit" });
 });
 
 it("IT-EDGE-HBA-04 refuses saturated public intake before waiting on an independent instance lock", async () => {
@@ -250,8 +270,13 @@ it("IT-EDGE-HBA-04 retires bounded batches in expiry order and skips a locked at
 it("IT-EDGE-HBA-04 bounds distinct database buckets even when expiry cleanup is delayed", async () => {
   await database.pool.query(`
     INSERT INTO execution_host_browser_rate_limits (bucket_kind,bucket_key_hash,window_start,hits,expires_at)
-    SELECT 'browserManualAccount',ordinal::text,now()-interval '1 day',1,now()-interval '1 hour'
+    SELECT 'browserManualAccount',ordinal::text,now(),1,now()+interval '1 hour'
     FROM generate_series(1,4095) AS ordinal
+  `);
+  await database.pool.query(`
+    INSERT INTO execution_host_browser_rate_limits (bucket_kind,bucket_key_hash,window_start,hits,expires_at)
+    SELECT 'browserManualAccount','old-'||ordinal,now()-interval '1 day',1,now()-interval '1 hour'
+    FROM generate_series(1,100) AS ordinal
   `);
   const results = await Promise.allSettled([
     chargeHostAuthorizationBudget(
