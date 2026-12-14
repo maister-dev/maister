@@ -113,6 +113,10 @@ export async function createSupervisorBrowserHandoff(input, verifyPeer, signal) 
   signal.addEventListener("abort",close,{once:true});
   timer = setTimeout(close,30_000);
   localOrigin = `http://${loopbackAddress}:${address.port}`;
+  if (signal.aborted) {
+    close();
+    signal.throwIfAborted();
+  }
   return {
     attachment:{mode:"loopback",loopbackPort:address.port,launchGeneration,previousLaunchGeneration:null},
     async present(publicLaunchRef,openBrowser,bindCandidate) {

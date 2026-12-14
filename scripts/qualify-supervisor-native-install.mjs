@@ -65,6 +65,13 @@ try {
   writeFileSync(checksumPath, "tampered");
   await assert.rejects(verifySupervisorArchive(archive, publicKeyPath));
   writeFileSync(checksumPath, originalChecksum);
+  const signaturePath = checksumPath + ".sig";
+  const originalSignature = readFileSync(signaturePath);
+  const damagedSignature = Buffer.from(originalSignature);
+  damagedSignature[0] ^= 1;
+  writeFileSync(signaturePath, damagedSignature);
+  await assert.rejects(verifySupervisorArchive(archive, publicKeyPath));
+  writeFileSync(signaturePath, originalSignature);
   mkdirSync(installDirectory);
   const tar = windows ? join(process.env.SystemRoot, "System32", "tar.exe") : "tar";
   run(tar, ["-xzf", archive, "-C", installDirectory]);
@@ -75,7 +82,8 @@ try {
   assert.equal(manifest.buildId, buildId);
   accessSync(join(installDirectory, "runtime", "supervisor-browser-handoff.mjs"), constants.R_OK);
   accessSync(join(installDirectory, "deploy", "supervisor-browser-parent.mjs"), constants.R_OK);
-  if (!windows) accessSync(join(installDirectory, "runtime", "maister-browser-peer"), constants.X_OK);
+  if (windows) accessSync(join(installDirectory, "runtime", "maister-supervisor-native.exe"), constants.R_OK);
+  else accessSync(join(installDirectory, "runtime", "maister-browser-peer"), constants.X_OK);
 
   if (!windows) {
     if (mac) {

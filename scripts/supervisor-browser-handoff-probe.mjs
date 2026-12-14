@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { createServer as createHttpServer } from "node:http";
+import { createServer as createHttpServer, request as localRequest } from "node:http";
 import { createServer as createHttpsServer } from "node:https";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -11,6 +11,40 @@ import test from "node:test";
 
 const requireWeb = createRequire(new URL("../web/package.json", import.meta.url));
 const { chromium } = requireWeb("@playwright/test");
+
+test("IT-EDGE-HBA-05 the listener rejects foreign peer and origin input, then closes if the opener fails", async (t) => {
+  const { createSupervisorBrowserHandoff } = await import("../runtime/supervisor-browser-handoff.mjs");
+  const signal = AbortSignal.timeout(10_000);
+  let samePrincipal = false;
+  const desktop = await createSupervisorBrowserHandoff("https://fixture.example.test", () => samePrincipal, signal);
+  t.after(desktop.close);
+  const local = `http://127.0.0.1:${desktop.attachment.loopbackPort}`;
+  function send(path, { method = "GET", headers = {}, body } = {}) {
+    return new Promise((resolve, reject) => {
+      const request = localRequest(local + path, { method, headers }, (response) => {
+        response.resume();
+        response.on("end", () => resolve({ status: response.statusCode, headers: response.headers }));
+      });
+      request.on("error", reject);
+      request.end(body);
+    });
+  }
+  const browser = { "sec-fetch-site": "none", "sec-fetch-mode": "navigate", "sec-fetch-dest": "document" };
+  await assert.rejects(desktop.present(randomBytes(32).toString("base64url"), async () => {
+    assert.equal((await send("/start", { headers: browser })).status, 403);
+    samePrincipal = true;
+    assert.equal((await send("/start", { headers: { ...browser, host: "foreign.example.test" } })).status, 403);
+    const accepted = await send("/start", { headers: browser });
+    assert.equal(accepted.status, 200);
+    assert.equal(accepted.headers["referrer-policy"], "no-referrer");
+    assert.match(accepted.headers["content-security-policy"], /frame-ancestors 'none'/u);
+    assert.equal((await send("/settle", { method: "POST", headers: {
+      origin: "https://foreign.example.test", "sec-fetch-site": "cross-site", "content-type": "application/json",
+    }, body: "{}" })).status, 403);
+    throw new Error("The disposable opener failed");
+  }, assert.fail), /disposable opener failed/u);
+  await assert.rejects(send("/start"));
+});
 
 test("IT-HBA-08 Darwin loopback identifies a separate client process and its principal", {
   skip: process.platform !== "darwin",

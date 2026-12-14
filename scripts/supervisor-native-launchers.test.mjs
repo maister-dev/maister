@@ -9,6 +9,24 @@ import test from "node:test";
 import { darwinLaunchdDefinitions, ensureDarwinIdentity } from "../deploy/maister-supervisor-darwin.mjs";
 import { browserControlFrames, createDesktopControl } from "../deploy/supervisor-browser-parent.mjs";
 
+test("IT-EDGE-HBA-05 root and SSH never reconstruct an operator desktop from SUDO_USER", {
+  skip: process.platform !== "darwin" && process.platform !== "linux",
+}, () => {
+  const source = new URL("../deploy/supervisor-browser-parent.mjs", import.meta.url).href;
+  const code = `
+    import { trustedPosixBrowserPeerHelper } from ${JSON.stringify(source)};
+    Object.defineProperty(process.stdin, "isTTY", { value: true });
+    Object.defineProperty(process.stderr, "isTTY", { value: true });
+    process.env.SUDO_USER = "fixture-desktop";
+    process.getuid = () => 0;
+    if (await trustedPosixBrowserPeerHelper("/missing-fixture") !== null) throw new Error("root opened a browser");
+    process.getuid = () => 42;
+    process.env.SSH_CONNECTION = "fixture";
+    if (await trustedPosixBrowserPeerHelper("/missing-fixture") !== null) throw new Error("SSH opened a browser");
+  `;
+  execFileSync(process.execPath, ["--input-type=module", "-e", code], { timeout: 5000 });
+});
+
 test("IT-HBA-08 desktop controller receives Ctrl-C while awaiting the local browser", async () => {
   const inbound = new PassThrough();
   const outbound = new PassThrough();
