@@ -55,8 +55,11 @@ const browserAttemptShape = z.strictObject({
   authorizationId: z.uuid().optional(),
   expiresAt: z.iso.datetime().optional(),
   presentationPending: z.literal(true).optional(),
+  replacement: browserPresentationShape.optional(),
   cancelRequested: z.literal(true).optional(),
-});
+}).refine(({ authorizationId, presentation, presentationPending, replacement }) =>
+  !replacement || (Boolean(authorizationId) && !presentationPending && presentation.mode === "loopback" &&
+    replacement.previousLaunchGeneration === presentation.launchGeneration));
 const browserEnrollmentShape = z.strictObject({
   ...enrollmentIdentity,
   kind: z.literal("browser"),

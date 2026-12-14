@@ -250,7 +250,7 @@ export async function post(
     await response.body?.cancel();
     throw new RetryableEnrollmentError(
       `Enrollment ${path} is temporarily unavailable (HTTP ${response.status})`,
-      retry && /^\d{1,2}$/u.test(retry) ? Math.min(60, Math.max(1,Number(retry))) : undefined,
+      retry && /^\d{1,6}$/u.test(retry) ? Math.min(60, Math.max(1,Number(retry))) : undefined,
     );
   }
   if (response.status >= 300 && response.status < 400) {

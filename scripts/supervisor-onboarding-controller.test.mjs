@@ -101,13 +101,20 @@ test("IT-HBA-07 one interactive start presents the code and a follower joins its
   const signal = AbortSignal.timeout(3_000);
   const entered = Promise.withResolvers();
   const approved = Promise.withResolvers();
+  const followerContended = Promise.withResolvers();
   let enrolled = false;
   let connected = false;
   let begins = 0;
   let presentations = 0;
+  const progress = [];
+  let steps = 0;
   const manager = {
     transition:(effect, abortSignal = signal) => withInstallationTransition(join(directory,"service"),effect,abortSignal),
-    coordinateStart:(effect) => withStartCoordinator(join(directory,"browser"),effect),
+    async coordinateStart(effect) {
+      const outcome = await withStartCoordinator(join(directory, "browser"), effect);
+      if (!outcome.acquired) followerContended.resolve();
+      return outcome;
+    },
     startWorkload:async()=>{},
     workloadRunning:async()=>true,
     prepareEnrollment:async()=>({enrollment:enrolled?"enrolled":"unenrolled"}),
@@ -116,7 +123,12 @@ test("IT-HBA-07 one interactive start presents the code and a follower joins its
       begins++;
       return {state:"present",pollIntervalSeconds:0,expiresAt:new Date(Date.now()+2_000).toISOString()};
     },
-    async advanceBrowser() { enrolled=true; return {state:"enrolled"}; },
+    onBrowserProgress: (state) => { progress.push(state); },
+    async advanceBrowser() {
+      if (++steps < 3) return { state: "retry", pollIntervalSeconds: 0, approvalConfirmed: true };
+      enrolled = true;
+      return {state:"enrolled"};
+    },
     cancelBrowser:assert.fail,
     status:async()=>({connection:connected?"connected":"disconnected",instance:origin}),
   };
@@ -129,14 +141,64 @@ test("IT-HBA-07 one interactive start presents the code and a follower joins its
     const leader = startSupervisor(manager,settings);
     await entered.promise;
     const follower = startSupervisor(manager,settings);
+    await Promise.race([
+      followerContended.promise,
+      follower.then(() => assert.fail("The follower finished without contending for the leader's lock")),
+    ]);
     approved.resolve();
     assert.deepEqual(await leader,await follower);
     await startSupervisor(manager,{...settings,presentBrowser:assert.fail});
     assert.equal(begins,1);
     assert.equal(presentations,1);
+    assert.deepEqual(progress, ["approved", "registered"]);
   } finally {
     approved.resolve();
     await rm(directory,{recursive:true,force:true});
+  }
+});
+
+test("IT-HBA-07 a waiting follower returns when the leader ends before enrolling", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "maister-failed-start-"));
+  const origin = "https://maister.example.test";
+  const controller = new AbortController();
+  const signal = AbortSignal.any([AbortSignal.timeout(5_000), controller.signal]);
+  const presenting = Promise.withResolvers();
+  const followerContended = Promise.withResolvers();
+  const presentationResult = Promise.withResolvers();
+  const manager = {
+    transition: (effect) => effect(),
+    async coordinateStart(effect) {
+      const outcome = await withStartCoordinator(join(directory, "browser"), effect);
+      if (!outcome.acquired) followerContended.resolve();
+      return outcome;
+    },
+    startWorkload: async () => {},
+    prepareEnrollment: async () => ({ enrollment: "unenrolled" }),
+    beginBrowser: async () => ({ state: "present", expiresAt: new Date(Date.now() + 30_000).toISOString() }),
+    advanceBrowser: assert.fail,
+    cancelBrowser: assert.fail,
+    status: async () => ({ connection: "disconnected" }),
+  };
+  const common = { origin, signal, invitation: assert.fail };
+  try {
+    const leader = assert.rejects(startSupervisor(manager, {
+      ...common,
+      presentBrowser() {
+        presenting.resolve();
+        return presentationResult.promise;
+      },
+    }), /the test desktop refused presentation/u);
+    await presenting.promise;
+    const follower = assert.rejects(startSupervisor(manager, { ...common, presentBrowser: assert.fail }),
+      /other start command ended before browser authorization completed/u);
+    await Promise.race([followerContended.promise, follower.then(() => assert.fail("Follower never reached the contended lock"))]);
+    presentationResult.reject(new Error("the test desktop refused presentation"));
+    await leader;
+    await follower;
+  } finally {
+    presentationResult.resolve();
+    controller.abort();
+    await rm(directory, { recursive: true, force: true });
   }
 });
 
@@ -168,6 +230,32 @@ test("IT-EDGE-HBA-07 interruption uses an independent bounded cancellation signa
   abort.abort(new Error("fixture interrupted"));
   await assert.rejects(pending,/abort|interrupted/iu);
   assert.equal(cancellation,1);
+});
+
+test("IT-EDGE-HBA-07 an interrupted start preserves an uncertain cancellation for recovery", async () => {
+  const controller = new AbortController();
+  const presented = Promise.withResolvers();
+  const origin = "https://maister.example.test";
+  const pending = startSupervisor({
+    transition: (effect) => effect(),
+    startWorkload: async () => {},
+    workloadRunning: async () => true,
+    prepareEnrollment: async () => ({ enrollment: "unenrolled" }),
+    beginBrowser: async () => ({ state: "present", pollIntervalSeconds: 5, expiresAt: new Date(Date.now() + 60_000).toISOString() }),
+    advanceBrowser: assert.fail,
+    async cancelBrowser(_origin, _revision, signal) {
+      assert.equal(signal.aborted, false);
+      return { state: "retry", pollIntervalSeconds: 1 };
+    },
+  }, {
+    origin, signal: controller.signal, invitation: assert.fail, presentBrowser: () => presented.resolve(),
+  });
+  await presented.promise;
+  controller.abort();
+  await assert.rejects(pending, {
+    code: "ABORT_ERR",
+    message: "Browser authorization was interrupted. The next start will settle the saved attempt.",
+  });
 });
 
 test("IT-EDGE-HBA-07 the cross-process start lock is released when its owner crashes", async () => {
@@ -245,4 +333,36 @@ test("IT-EDGE-HBA-07 service stop fences activation while the browser is open", 
   await stopSupervisor(manager, {});
   approved.resolve();
   await assert.rejects(waiting, /workload stopped during browser authorization/u);
+});
+
+test("IT-HBA-07 final retry only reconciles a persisted identity and never opens a fresh browser", async (t) => {
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
+  for (const enrollment of ["unenrolled", "browser-pending"]) {
+    let starts = 0;
+    let lookups = 0;
+    const manager = {
+      transition: (operation) => operation(),
+      async startWorkload() {},
+      workloadRunning: () => true,
+      prepareEnrollment: async () => ({ enrollment }),
+      async beginBrowser() {
+        starts++;
+        now += 600_001;
+        if (starts > 1) return { state: "present", expiresAt: new Date(Date.now()+60_000).toISOString() };
+        return { state: "retry", pollIntervalSeconds: 5 };
+      },
+      async advanceBrowser() {
+        lookups++;
+        return { state: "pending", pollIntervalSeconds: 5 };
+      },
+      cancelBrowser: assert.fail,
+    };
+    await assert.rejects(startSupervisor(manager, {
+      origin: "https://maister.example.test", signal: AbortSignal.timeout(3_000),
+      invitation: assert.fail, presentBrowser: () => assert.fail("unexpected new presentation"),
+    }), /unresolved|timed out/u);
+    assert.equal(starts, 1);
+    assert.equal(lookups, enrollment === "browser-pending" ? 1 : 0);
+  }
 });

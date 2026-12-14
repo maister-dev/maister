@@ -26,14 +26,16 @@ export function supervisorWebOrigin(input) {
  * @property {(origin: string, revision: string, signal: AbortSignal) => Promise<BrowserStage>} [beginBrowser]
  * @property {(origin: string, revision: string, signal: AbortSignal) => Promise<BrowserStage>} [advanceBrowser]
  * @property {(origin: string, revision: string, signal: AbortSignal) => Promise<BrowserStage>} [cancelBrowser]
+ * @property {(state: "approved" | "registered") => void | Promise<void>} [onBrowserProgress]
  *
  * @typedef {{state:"present", publicLaunchRef: string | null, expiresAt: string, userCode: string, label: string, platform: string, arch: string, fingerprint: string, pollIntervalSeconds: number}} BrowserPresentation
- * @typedef {BrowserPresentation | {state:"pending"|"retry", pollIntervalSeconds:number} | {state:"terminal",reason:string} | {state:"enrolled"}} BrowserStage
+ * @typedef {BrowserPresentation | {state:"pending"|"retry", pollIntervalSeconds:number, approvalConfirmed?:true} | {state:"terminal",reason:string} | {state:"enrolled"}} BrowserStage
+ * @typedef {(request: BrowserPresentation) => BrowserStage | void | Promise<BrowserStage | void>} PresentBrowser
  */
 
 /**
  * @param {ServiceManager} manager
- * @param {{origin: string, signal: AbortSignal, invitation: () => Promise<string>, invitationMode?: boolean, presentBrowser?: (request: BrowserPresentation) => void | Promise<void>, timeoutMs?: number}} options
+ * @param {{origin: string, signal: AbortSignal, invitation: () => Promise<string>, invitationMode?: boolean, presentBrowser?: PresentBrowser, timeoutMs?: number}} options
  */
 export async function startSupervisor(manager, options) {
   const { origin, signal, invitation, timeoutMs = 45_000 } = options;
@@ -65,7 +67,16 @@ export async function startSupervisor(manager, options) {
         throw new Error("Open an interactive terminal or provide an invitation with --invitation-stdin.");
       const complete = () => runBrowserStart(manager, origin, before.startRevision ?? "initial", signal, options.presentBrowser);
       const outcome = manager.coordinateStart ? await manager.coordinateStart(complete) : { acquired: true, value: await complete() };
-      if (!outcome.acquired) return waitForConnectedSupervisor(manager, origin, signal, startedAt, 645_000);
+      if (!outcome.acquired) {
+        return waitForConnectedSupervisor(manager, origin, signal, startedAt, 645_000, async () => {
+          const retired = await manager.coordinateStart(() =>
+            manager.transition(() => manager.prepareEnrollment(origin, signal), signal));
+          if (!retired.acquired) return false;
+          if (retired.value.enrollment !== "enrolled")
+            throw new Error("The other start command ended before browser authorization completed. Run start again to continue.");
+          return true;
+        });
+      }
     }
   }
   return waitForConnectedSupervisor(manager, origin, signal, startedAt, timeoutMs);
@@ -76,7 +87,7 @@ export async function startSupervisor(manager, options) {
  * @param {string} origin
  * @param {string} revision
  * @param {AbortSignal} signal
- * @param {(request: BrowserPresentation) => void | Promise<void>} present
+ * @param {PresentBrowser} present
  */
 async function runBrowserStart(manager, origin, revision, signal, present) {
   const { beginBrowser, advanceBrowser, cancelBrowser } = manager;
@@ -86,6 +97,8 @@ async function runBrowserStart(manager, origin, revision, signal, present) {
   let deadline = standardDeadline;
   let presented = false;
   let finalProbe = false;
+  let approvalReported = false;
+  let retryStreak = 0;
   try {
     let stage = await manager.transition(async () => {
       const current = await manager.prepareEnrollment(origin,signal);
@@ -98,7 +111,13 @@ async function runBrowserStart(manager, origin, revision, signal, present) {
     });
     for (;;) {
       signal.throwIfAborted();
+      if (!approvalReported && (stage.state === "enrolled" ||
+          (stage.state === "retry" && stage.approvalConfirmed))) {
+        await manager.onBrowserProgress?.("approved");
+        approvalReported = true;
+      }
       if (stage.state === "enrolled") {
+        await manager.onBrowserProgress?.("registered");
         await manager.transition(async () => {
           if (!(await manager.workloadRunning())) throw new Error("The workload stopped during browser authorization.");
           const current = await manager.prepareEnrollment(origin, signal);
@@ -110,18 +129,35 @@ async function runBrowserStart(manager, origin, revision, signal, present) {
       }
       if (stage.state === "terminal")
         throw new Error(`Browser authorization ended (${stage.reason}). Run start again when ready.`);
-      if (stage.state === "present" && !presented) {
-        deadline = Math.min(standardDeadline, performance.now() + Math.max(0, Date.parse(stage.expiresAt) - Date.now()));
-        await present(stage);
-        presented = true;
-      }
       if (finalProbe) throw new Error("Browser authorization is unresolved. Run start again to recover the saved attempt.");
-      const wait = Math.min(stage.pollIntervalSeconds * 1000, Math.max(0, deadline - performance.now()));
+      if (stage.state === "present" && !presented && performance.now() < deadline) {
+        deadline = Math.min(standardDeadline, performance.now() + Math.max(0, Date.parse(stage.expiresAt) - Date.now()));
+        if (performance.now() >= deadline) continue;
+        const fallback = await present(stage);
+        if (fallback?.state === "enrolled" || fallback?.state === "terminal") {
+          stage = fallback;
+          continue;
+        }
+        if (fallback?.state === "retry") stage = fallback;
+        else presented = true;
+      }
+      retryStreak = stage.state === "retry" ? Math.min(retryStreak + 1, 6) : 0;
+      // Honor longer Retry-After values even when the local backoff is capped.
+      const floor = stage.pollIntervalSeconds * 1000;
+      const backoff = retryStreak ? Math.min(30_000, floor * (retryStreak + Math.random())) : 0;
+      const wait = Math.min(Math.max(floor, backoff), Math.max(0, deadline - performance.now()));
       if (wait > 0) await delay(wait, undefined, { signal });
-      finalProbe = performance.now() >= deadline;
       stage = await manager.transition(async () => {
         if (!(await manager.workloadRunning())) throw new Error("The workload stopped during browser authorization.");
-        if (!presented && stage.state === "retry") return beginBrowser(origin, revision, signal);
+        finalProbe = performance.now() >= deadline;
+        if (!presented && stage.state === "retry") {
+          if (!finalProbe) return beginBrowser(origin, revision, signal);
+          const current = await manager.prepareEnrollment(origin, signal);
+          if (current.enrollment === "unenrolled")
+            throw new Error("Browser authorization timed out. Run start again when ready.");
+          if (current.enrollment !== "browser-pending" && current.enrollment !== "enrolled")
+            throw new Error("The browser authorization was superseded by another service transition.");
+        }
         return advanceBrowser(origin, revision, signal);
       });
     }
@@ -129,9 +165,10 @@ async function runBrowserStart(manager, origin, revision, signal, present) {
     if (signal.aborted) {
       const bounded = AbortSignal.timeout(9_000);
       try {
-        await manager.transition(() => cancelBrowser(origin, revision, bounded), bounded);
+        const cancelled = await manager.transition(() => cancelBrowser(origin, revision, bounded), bounded);
+        if (cancelled.state === "retry") throw new Error("Cancellation is awaiting reconciliation");
       } catch {
-        throw new Error("Browser authorization was interrupted. The next start will settle the saved attempt.", { cause: error });
+        throw Object.assign(new Error("Browser authorization was interrupted. The next start will settle the saved attempt.", { cause: error }), { code: "ABORT_ERR" });
       }
     }
     throw error;
@@ -144,9 +181,10 @@ async function runBrowserStart(manager, origin, revision, signal, present) {
  * @param {AbortSignal} signal
  * @param {number} startedAt
  * @param {number} timeoutMs
+ * @param {() => Promise<boolean>} [browserLeaderRetired]
  */
-async function waitForConnectedSupervisor(manager, origin, signal, startedAt, timeoutMs) {
-  const deadline = performance.now() + timeoutMs;
+async function waitForConnectedSupervisor(manager, origin, signal, startedAt, timeoutMs, browserLeaderRetired) {
+  let deadline = performance.now() + timeoutMs;
   // A restarted service publishes "connecting" after loading its state. Give
   // that first write a short window to supersede an earlier terminal refusal.
   const refreshBy = Math.min(deadline, performance.now() + 5_000);
@@ -159,6 +197,10 @@ async function waitForConnectedSupervisor(manager, origin, signal, startedAt, ti
     }
     if (status.connection === "refused" && ((status.refusedAt ?? 0) >= startedAt || performance.now() + 500 >= refreshBy))
       throw new Error(`Web refused the connection (${status.reason}). Check maister-supervisor status.`);
+    if (browserLeaderRetired && await browserLeaderRetired()) {
+      deadline = Math.min(deadline, performance.now() + 45_000);
+      browserLeaderRetired = undefined;
+    }
     await delay(Math.min(500, Math.max(0, deadline - performance.now())), undefined, { signal });
   } while (performance.now() < deadline);
   throw new Error("Timed out waiting for an authenticated Web connection. The enabled service can retry. Check maister-supervisor status.");

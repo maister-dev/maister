@@ -20,6 +20,12 @@ export function showHostBrowserAuthorization(presentation, origin, output = stde
   ].join("\n"));
 }
 
+export function showHostBrowserProgress(state, output = stderr) {
+  if (!output.isTTY) return;
+  if (state === "approved") output.write("Approved. Confirming registration…\n");
+  if (state === "registered") output.write("Computer registered. Connecting to MAIster…\n");
+}
+
 const maxInvitationBytes = 514;
 
 function invitationText(data) {
