@@ -7,6 +7,7 @@ import {
 } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 
+import { drizzle } from "drizzle-orm/node-postgres";
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
 
 import {
@@ -24,6 +25,8 @@ import { POST as options } from "@/app/api/execution-host/v1/browser/options/rou
 import { POST as complete } from "@/app/api/execution-host/v1/browser/complete/route";
 import { POST as review } from "@/app/api/me/host-authorization/review/route";
 import { POST as decision } from "@/app/api/me/host-authorization/decision/route";
+import { GET as stream } from "@/app/api/me/host-authorization/stream/route";
+import * as schema from "@/lib/db/schema";
 import { POST as status } from "@/app/api/execution-host/v1/browser/status/route";
 import { sweepHostBrowserAuthorization } from "@/lib/execution-host/enrollment/browser-limits";
 import { recordHostRevocation } from "@/lib/execution-host/enrollment/revoke";
@@ -92,7 +95,7 @@ function createConnector(serverTime: string, policyRevision: string) {
   const identity = {
     instanceId,
     attemptId,
-    hostKey: "fixture-host",
+    hostKey: `fixture-${randomUUID()}`,
     storeId: randomUUID(),
     displayDigest: digest(display),
     publicKey: key.publicKey
@@ -536,7 +539,7 @@ it("IT-HBA-05 IT-HBA-06 IT-HBA-11 IT-EDGE-HBA-03 binds approval to the browser s
     reason: "host_owner_inactive",
   });
   await database.pool.query("UPDATE users SET account_status='active' WHERE id=$1", [owner.id]);
-  await database.db.transaction((tx) => recordHostRevocation(tx, receipt.hostId, 1n, new Date()));
+  await drizzle(database.pool, { schema }).transaction((tx) => recordHostRevocation(tx, receipt.hostId, 1n, new Date()));
   const revoked = await status(request("/api/execution-host/v1/browser/status", {
     ...(await signed("browserStatus", lookup)), ...lookup,
   }));
@@ -673,3 +676,72 @@ it("IT-EDGE-HBA-01 IT-EDGE-HBA-06 claims the bound browser once and fences passw
     lockingConnection.release();
   }
 });
+
+it("IT-EDGE-HBA-06 the owner stream bounds its lifetime, reports review changes and clears authority", async () => {
+  const actor = { id: randomUUID(), sessionIssuedAtMs: Date.now() };
+  await database.pool.query("INSERT INTO users (id,email,role,account_status) VALUES ($1,$1||'@example.test','member','active')", [actor.id]);
+  activeActor = actor;
+  await database.pool.query("UPDATE execution_host_instances SET personal_registration_enabled=true WHERE id='singleton'");
+  const { serverTime, policyRevision } = await (await options(request("/api/execution-host/v1/browser/options", { protocolVersions: [1] }))).json();
+  const connector = createConnector(serverTime, policyRevision);
+  const started = await connector.start({ mode: "manual", previousLaunchGeneration: null });
+  expect(started.status).toBe(201);
+  const { userCode } = await started.json();
+  const claimed = await review(request(verifyPath, { mode: "manual", userCode }, browserHeaders));
+  expect(claimed.status).toBe(200);
+  const { reviewId, reviewRevision, decisionNonce, displayDigest } = await claimed.json();
+  const cookie = claimed.headers.get("set-cookie")!.split(";")[0];
+  const streamURL = `${origin}/api/me/host-authorization/stream?review=${reviewId}`;
+  const headers = { "sec-fetch-site": "same-origin", cookie };
+  const decoder = new TextDecoder();
+  const readers: ReadableStreamDefaultReader<Uint8Array>[] = [];
+  async function openStream(signal?: AbortSignal) {
+    const response = await stream(new Request(streamURL, { headers, signal }));
+    expect(response.status).toBe(200);
+    expect(response.headers.get("cache-control")).toBe("private, no-store");
+    const reader = response.body!.getReader();
+    readers.push(reader);
+    return reader;
+  }
+  async function frame(reader: ReadableStreamDefaultReader<Uint8Array>) {
+    const result = await reader.read();
+    expect(result.done).toBe(false);
+    return decoder.decode(result.value);
+  }
+  function data(text: string) {
+    return JSON.parse(text.match(/^data: (.+)$/mu)?.[1] ?? "null");
+  }
+  let clock = Date.now();
+  const time = vi.spyOn(Date, "now").mockImplementation(() => clock);
+  try {
+    expect((await stream(new Request(streamURL))).status).toBe(404);
+    const bounded = await openStream();
+    const first = data(await frame(bounded));
+    expect(first).toEqual({ type: "hostAuthorizationState", state: "reviewing", revision: String(reviewRevision), occurredAt: expect.any(String) });
+    clock += 61_000;
+    expect((await bounded.read()).done).toBe(true);
+
+    const aborted = new AbortController();
+    const abandoned = await openStream(aborted.signal);
+    await frame(abandoned);
+    aborted.abort();
+    expect((await abandoned.read()).done).toBe(true);
+
+    const listening = await openStream();
+    expect(data(await frame(listening)).state).toBe("reviewing");
+    clock += 16_000;
+    expect(await frame(listening)).toBe(": heartbeat\n\n");
+    expect((await decision(request(decidePath, {
+      reviewId, reviewRevision, decisionNonce, expectedDisplayDigest: displayDigest, decision: "connect",
+    }, { ...browserHeaders, cookie }))).status).toBe(200);
+    expect(data(await frame(listening))).toEqual({
+      type: "hostAuthorizationState", state: "approved", revision: String(reviewRevision + 1), occurredAt: expect.any(String),
+    });
+    await database.pool.query("UPDATE users SET account_status='disabled' WHERE id=$1", [actor.id]);
+    expect(data(await frame(listening))).toEqual({ type: "hostAuthorizationAccessEnded", reason: "authority_ended" });
+    expect((await listening.read()).done).toBe(true);
+  } finally {
+    await Promise.allSettled(readers.map((reader) => reader.cancel()));
+    time.mockRestore();
+  }
+}, 15_000);

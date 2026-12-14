@@ -3,6 +3,7 @@ import { setTimeout as wait } from "node:timers/promises";
 import { z } from "zod";
 
 import { getDb } from "@/lib/db/client";
+import { isMaisterError } from "@/lib/errors";
 import {
   assertBrowserSessionOnly,
   hostBrowserPrivateError,
@@ -62,12 +63,17 @@ export async function GET(request: Request): Promise<Response> {
           let lastHeartbeat = Date.now();
           const deadline = lastHeartbeat + 60_000;
 
+          if (signal.aborted) {
+            if (!cancellation.signal.aborted) controller.close();
+            return;
+          }
           controller.enqueue(
             encoder.encode(sseFrame({ event: first.type, data: first })),
           );
           try {
             while (!signal.aborted && Date.now() < deadline) {
               await wait(1_000, undefined, { signal });
+              if (signal.aborted || Date.now() >= deadline) break;
               try {
                 const currentActor = await requireHostReviewActor();
                 const next = await readBrowserAuthorizationView(
@@ -86,15 +92,20 @@ export async function GET(request: Request): Promise<Response> {
                     encoder.encode(sseFrame({ event: next.type, data: next })),
                   );
                 }
-              } catch {
+              } catch (error) {
                 if (!signal.aborted) {
                   const type = "hostAuthorizationAccessEnded";
+                  const reason = isMaisterError(error) && error.code === "UNAUTHENTICATED"
+                    ? "session_ended"
+                    : error instanceof EnrollmentProblem && error.status === 410
+                      ? "outcome_expired"
+                      : "authority_ended";
 
                   controller.enqueue(
                     encoder.encode(
                       sseFrame({
                         event: type,
-                        data: { type, reason: "authority_ended" },
+                        data: { type, reason },
                       }),
                     ),
                   );
@@ -112,7 +123,7 @@ export async function GET(request: Request): Promise<Response> {
               controller.error(error);
             }
           } finally {
-            if (!failed && !signal.aborted) controller.close();
+            if (!failed && !cancellation.signal.aborted) controller.close();
           }
         })();
       },

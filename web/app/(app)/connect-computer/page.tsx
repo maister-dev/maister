@@ -2,14 +2,17 @@ import type { Metadata } from "next";
 import type { ReactElement } from "react";
 
 import { getTranslations } from "next-intl/server";
+import { redirect } from "next/navigation";
 
 import { signOutUser } from "@/app/(app)/account/actions";
 import { ConnectComputerForm } from "@/components/settings/connect-computer-form";
 import {
+  CONNECT_COMPUTER_PATH,
+  POST_LOGIN_PATH,
   parseConfiguredAuthOrigin,
   parseConnectComputerReturnPath,
 } from "@/lib/auth/safe-redirect";
-import { requireActiveSession } from "@/lib/authz";
+import { getSessionUser, isPasswordChangeEnforced } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
 import { readPersonalRegistrationPolicy } from "@/lib/execution-host/enrollment/personal-registration-policy";
 
@@ -24,14 +27,14 @@ export default async function ConnectComputerPage({
 }: {
   searchParams: Promise<{ flow?: string | string[] }>;
 }): Promise<ReactElement> {
-  const t = await getTranslations("connectComputer");
-  const viewer = await requireActiveSession();
-  const { flow } = await searchParams;
-  const token =
-    typeof flow === "string" &&
-    parseConnectComputerReturnPath(`/connect-computer?flow=${flow}`)
-      ? flow
-      : null;
+  const [{ flow }, viewer, t] = await Promise.all([searchParams, getSessionUser(), getTranslations("connectComputer")]);
+  const continuation = typeof flow === "string"
+    ? parseConnectComputerReturnPath(`${CONNECT_COMPUTER_PATH}?flow=${flow}`)
+    : null;
+  if (!viewer || viewer.accountStatus !== "active" || isPasswordChangeEnforced(viewer)) {
+    redirect(`${POST_LOGIN_PATH}?next=${encodeURIComponent(continuation ?? CONNECT_COMPUTER_PATH)}`);
+  }
+  const token = continuation && typeof flow === "string" ? flow : null;
   const origin = parseConfiguredAuthOrigin();
   const policy = await readPersonalRegistrationPolicy(getDb());
   const eligible = viewer.role === "member" || viewer.role === "admin";

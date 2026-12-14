@@ -28,13 +28,12 @@ it("requires reloading stale personal registration policy before a repeat change
     await act(async () => button.click());
   };
 
+  const providerProps = {
+    locale: "en", messages: en, timeZone: "UTC",
+    children: createElement(PersonalRegistrationPolicy, { initial: { enabled: false, policyRevision: "1" } }),
+  };
   try {
-    await act(async () => root.render(createElement(NextIntlClientProvider, {
-      locale: "en",
-      messages: en,
-      timeZone: "UTC",
-      children: createElement(PersonalRegistrationPolicy, { initial: { enabled: false, policyRevision: "1" } }),
-    })));
+    await act(async () => root.render(createElement(NextIntlClientProvider, providerProps)));
     expect(container.textContent).toContain(copy.policyDisabled);
     await click(copy.enablePolicy);
     expect(container.querySelector('[role="alert"]')?.textContent).toBe(copy.policyConflict);
