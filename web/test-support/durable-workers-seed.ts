@@ -6,6 +6,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import bcrypt from "bcryptjs";
+import { sql } from "drizzle-orm";
 
 import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
 import * as fullSchema from "@/lib/db/schema";
@@ -51,16 +52,11 @@ export function fixturePrompt(spec: FixturePromptSpec): string {
 
 export async function seedAdmin(db: NodePgDatabase): Promise<string> {
   const userId = randomUUID();
+  const passwordHash = await bcrypt.hash(WORKER_ADMIN.password, 10);
 
-  await db.insert(schema.users).values({
-    id: userId,
-    email: WORKER_ADMIN.email,
-    name: "Durable workers admin",
-    passwordHash: await bcrypt.hash(WORKER_ADMIN.password, 10),
-    role: "admin",
-    accountStatus: "active",
-    mustChangePassword: false,
-  });
+  // The same login fixture also runs against the predecessor's exact schema.
+  await db.execute(sql`INSERT INTO users (id, email, name, password_hash, role, account_status, must_change_password)
+    VALUES (${userId}, ${WORKER_ADMIN.email}, 'Durable workers admin', ${passwordHash}, 'admin', 'active', false)`);
 
   return userId;
 }

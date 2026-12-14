@@ -771,16 +771,17 @@ export async function startMainPostgresTestDbUpTo(
 
 export async function startMainAndBrainPostgresTestDb(
   options: TestDatabaseOptions,
+  schemaDirectory = "./lib/db",
 ): Promise<StartedPostgresTestDb> {
   const database = await startBarePostgresTestDb(options);
 
   try {
     await declareCurrentTestDatabaseWriter(database);
     await migrateTestDatabase(database.pool, {
-      migrationsFolder: "./lib/db/migrations",
+      migrationsFolder: join(schemaDirectory, "migrations"),
     });
     await migrateTestDatabase(database.pool, {
-      migrationsFolder: "./lib/db/brain-migrations",
+      migrationsFolder: join(schemaDirectory, "brain-migrations"),
       migrationsTable: "__drizzle_brain_migrations",
     });
     await declareCurrentTestDatabaseWriter(database);

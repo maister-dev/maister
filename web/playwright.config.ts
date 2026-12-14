@@ -73,6 +73,7 @@ export default defineConfig({
       use: { ...devices["Desktop Chrome"] },
       testIgnore: [
         /.*\/__tests__\/.*/,
+        /host-browser-authorization\.spec\.ts$/,
         /.*\.setup\.ts$/,
         AUTHED_SPEC,
         /live-.*\.spec\.ts$/,
