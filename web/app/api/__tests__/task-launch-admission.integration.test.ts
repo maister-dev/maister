@@ -196,6 +196,28 @@ it("LA10 preview supplies the displayed revision, automatic triage state and exi
   expect((await PREVIEW(new NextRequest(malformed))).status).toBe(422);
 });
 
+it("returns the same policy-bound preview token for an unconfigured board task and V2 options", async () => {
+  const taskId = randomUUID();
+  await database.db.insert(tasks).values({
+    id: taskId, projectId: fixture.projectId, number: ++seq, title: "Choose a Flow", prompt: "Pending setup",
+  });
+  const query = `taskId=${taskId}&placement=anyEligible`;
+  const board = await PREVIEW(new NextRequest(`http://localhost/api/runs/launch-options?${query}`));
+  const api = await TASK_OPTIONS(new Request(`http://localhost/api/task-launch-intents/options?${query}`, {
+    headers: { accept: "application/vnd.maister.task-launch.v2+json" },
+  }));
+
+  expect(board.status).toBe(200);
+  expect(api.status).toBe(200);
+  const { settingsToken } = await api.json();
+
+  expect(settingsToken).toMatch(/^[a-f0-9]{64}$/u);
+  expect(await board.json()).toMatchObject({
+    settingsToken, placementV2: { kind: "anyEligible" }, selectedFlowId: "",
+    launchability: { launchable: false }, selectedHostRunner: null,
+  });
+});
+
 it("API-HPL-04 reserves one source-pending automatic task request and replays its versioned receipt", async () => {
   const input = await body();
   const media = "application/vnd.maister.task-launch.v2+json";

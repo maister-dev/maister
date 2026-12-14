@@ -966,9 +966,9 @@ async function finalizeLaunchOptions(
 ) {
   // Only the trusted immutable reference leaves the transaction. Git/asset
   // reads cannot hold a database snapshot open.
-  const versionedPreview = versioned && options.selectedFlowId
+  const versionedPreview = versioned
     ? await taskLaunchV2Preview(db, versioned.selection.taskId, versioned.selection) : null;
-  const selectedHostRunner = versionedPreview?.placement.kind === "pinned" && options.selectedProjectRunnerIds.length > 0
+  const selectedHostRunner = options.selectedFlowId && versionedPreview?.placement.kind === "pinned" && options.selectedProjectRunnerIds.length > 0
     ? await enrolledLaunchRunnerPreview(db, projectId, versionedPreview.placement.executionHostId,
       options.selectedProjectRunnerIds, options.selectedFlowRevisionId ?? undefined)
     : null;
