@@ -40,4 +40,24 @@ describe("ProductDesktopRail", () => {
       expect(html).not.toContain(`data-testid="rail-nav-${hidden.id}"`);
     }
   });
+
+  it("mounts the section nav directly inside the full-height rail so max-h-[45%] resolves against the rail rather than its own height", async () => {
+    const sections = buildLeftRailSections((key) => key, "member");
+    const element = await ProductDesktopRail({
+      badges: {},
+      projects: [],
+      sections,
+    });
+    const html = renderToStaticMarkup(element);
+
+    expect(html).toMatch(/^<aside[^>]*><nav\b/);
+    const navClassAttr =
+      html.match(/<nav\b[^>]*class="([^"]*)"/)?.[1]?.split(/\s+/) ?? [];
+
+    expect(navClassAttr).toContain("max-h-[45%]");
+    expect(navClassAttr).toContain("min-h-0");
+    expect(navClassAttr.some((token) => /^h-(?:\d+|\[)/.test(token))).toBe(
+      false,
+    );
+  });
 });
