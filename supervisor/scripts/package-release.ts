@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { createHash, createPrivateKey, randomUUID, sign } from "node:crypto";
 import { createReadStream } from "node:fs";
 import {
+  chmod,
   copyFile,
   mkdir,
   mkdtemp,
@@ -77,6 +78,7 @@ function pnpm(...args: string[]): void {
 try {
   const manifest = {
     schemaVersion: 1,
+    connectorStateReader: 2,
     release,
     buildId: randomUUID(),
     revision,
@@ -172,12 +174,23 @@ try {
     { stdio: "inherit" },
   );
   if (process.platform === "darwin" || process.platform === "linux") {
-    execFileSync(process.platform === "darwin" ? "/usr/bin/clang" : "cc", [
-      "-Wall", "-Wextra", "-Werror", "-O2",
-      ...(process.platform === "linux" ? ["-static"] : []),
-      join(repo,"deploy",`maister-browser-peer-${process.platform}.c`),
-      "-o", join(root,"runtime/maister-browser-peer"),
-    ], { stdio:"inherit" });
+    const peer = join(root, "runtime/maister-browser-peer");
+
+    execFileSync(
+      process.platform === "darwin" ? "/usr/bin/clang" : "cc",
+      [
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        "-O2",
+        ...(process.platform === "linux" ? ["-static"] : []),
+        join(repo, "deploy", `maister-browser-peer-${process.platform}.c`),
+        "-o",
+        peer,
+      ],
+      { stdio: "inherit" },
+    );
+    await chmod(peer, 0o755);
   }
   await copyFile(
     join(repo, "runtime/native-path-guard.mjs"),

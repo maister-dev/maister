@@ -20,6 +20,7 @@ int main(int argc, char **argv) {
       getsockname(3, (struct sockaddr *)&local, &local_size) ||
       peer_size != sizeof(peer) || local_size != sizeof(local) ||
       peer.sin_family != AF_INET || local.sin_family != AF_INET ||
+      peer.sin_port == 0 || ntohs(local.sin_port) < 1024 ||
       peer.sin_addr.s_addr != htonl(INADDR_LOOPBACK) ||
       local.sin_addr.s_addr != htonl(INADDR_LOOPBACK)) return 1;
   const int socket_fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_SOCK_DIAG);
@@ -56,8 +57,9 @@ int main(int argc, char **argv) {
   socklen_t source_size = sizeof(source);
   ssize_t length = recvfrom(socket_fd, answer.bytes, sizeof(answer.bytes), 0, (struct sockaddr *)&source, &source_size);
   close(socket_fd);
-  if (length < (ssize_t)NLMSG_LENGTH(sizeof(struct inet_diag_msg)) || source.nl_family != AF_NETLINK ||
+  if (length < (ssize_t)NLMSG_LENGTH(sizeof(struct inet_diag_msg)) || source_size != sizeof(source) || source.nl_family != AF_NETLINK ||
       source.nl_pid != 0 || answer.header.nlmsg_seq != 1 || answer.header.nlmsg_type != SOCK_DIAG_BY_FAMILY ||
+      (answer.header.nlmsg_flags & NLM_F_MULTI) != 0 ||
       answer.header.nlmsg_len < NLMSG_LENGTH(sizeof(struct inet_diag_msg)) ||
       (size_t)length != NLMSG_ALIGN(answer.header.nlmsg_len)) return 1;
   const struct inet_diag_msg *peer_info = NLMSG_DATA(&answer.header);

@@ -22,6 +22,8 @@ export async function createSupervisorBrowserHandoff(input, verifyPeer, signal) 
   let timer;
   let settled = false;
   let presented = false;
+  let closed = false;
+  let replyFlushed = false;
   let localOrigin;
 
   const server = createServer({ headersTimeout:3_000, requestTimeout:5_000, maxHeaderSize:4096 },(request,response) => {
@@ -33,11 +35,16 @@ export async function createSupervisorBrowserHandoff(input, verifyPeer, signal) 
   server.maxConnections = 16;
 
   function close() {
+    if (closed) return;
+    closed = true;
     clearTimeout(timer);
     signal.removeEventListener("abort",close);
     arrival.resolve(false);
     server.close();
-    server.closeAllConnections();
+    if (replyFlushed) {
+      server.closeIdleConnections();
+      setTimeout(() => server.closeAllConnections(), 750).unref();
+    } else server.closeAllConnections();
   }
 
   function html(response, script) {
@@ -54,9 +61,9 @@ export async function createSupervisorBrowserHandoff(input, verifyPeer, signal) 
 
   async function route(request,response) {
     const localHost = new URL(localOrigin).host;
-    if (!ref || settled || request.headers.host !== localHost ||
+    if (!ref || closed || settled || request.headers.host !== localHost ||
         request.socket.localAddress !== loopbackAddress || request.socket.remoteAddress !== loopbackAddress ||
-        !await verifyPeer(request.socket)) throw new Error("Desktop peer unavailable");
+        !await verifyPeer(request.socket) || closed || settled) throw new Error("Desktop peer unavailable");
     const document = request.headers["sec-fetch-mode"] === "navigate" && request.headers["sec-fetch-dest"] === "document";
     const prefetch = request.headers["sec-purpose"] || request.headers.purpose;
     if (request.method === "GET" && request.url === "/start" && document && !prefetch &&
@@ -93,17 +100,27 @@ export async function createSupervisorBrowserHandoff(input, verifyPeer, signal) 
         !timingSafeEqual(Buffer.from(body.nonce), Buffer.from(nonce)) || typeof body.candidate !== "string" ||
         !reference.test(body.candidate) || !bind) throw new Error("Desktop handoff proof is invalid");
     settled = true;
+    let status;
     try {
       await bind(body.candidate);
-      response.writeHead(204,{"Cache-Control":"no-store"}).end(() => {arrival.resolve(true); close();});
+      status = 204;
     } catch {
-      response.writeHead(409,{"Cache-Control":"no-store"}).end(() => close());
+      status = 409;
     }
+    response.writeHead(status, { "Cache-Control": "no-store", Connection: "close" }).end(() => {
+      replyFlushed = true;
+      arrival.resolve(status === 204);
+      close();
+    });
   }
 
   await new Promise((resolve,reject) => {
     server.once("error",reject);
-    server.listen({port:0,host:loopbackAddress,exclusive:true},resolve);
+    server.listen({port:0,host:loopbackAddress,exclusive:true}, () => {
+      server.off("error", reject);
+      server.on("error", close);
+      resolve();
+    });
   });
   const address = server.address();
   if (!address || typeof address === "string" || address.port < 1024) {
@@ -124,8 +141,8 @@ export async function createSupervisorBrowserHandoff(input, verifyPeer, signal) 
       ref = publicLaunchRef;
       bind = bindCandidate;
       try {
-        await openBrowser(`${localOrigin}/start`);
-        return await arrival.promise;
+        const launch = Promise.resolve().then(() => openBrowser(`${localOrigin}/start`));
+        return await Promise.race([arrival.promise, launch.then(() => arrival.promise)]);
       } finally {
         close();
       }

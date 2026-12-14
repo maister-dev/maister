@@ -16,6 +16,7 @@ export function isReleaseVersion(value: string): boolean {
 const ReleaseManifestSchema = z
   .object({
     schemaVersion: z.literal(1),
+    connectorStateReader: z.literal(2).optional(),
     release: z.string().max(128).refine(isReleaseVersion),
     buildId: z
       .string()

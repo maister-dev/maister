@@ -51,7 +51,10 @@ it("loads the installed build independently of the working directory and package
       stderr: expect.stringContaining("invalid supervisor release manifest"),
     });
 
-    for (const manifest of [first, { ...first, buildId: "rebuilt-artifact" }]) {
+    for (const manifest of [
+      first,
+      { ...first, buildId: "rebuilt-artifact", connectorStateReader: 2 },
+    ]) {
       await writeFile(manifestFile, JSON.stringify(manifest));
       const { stdout } = await run();
       expect(JSON.parse(stdout)).toEqual(manifest);

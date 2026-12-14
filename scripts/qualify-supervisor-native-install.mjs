@@ -78,6 +78,7 @@ try {
   const main = join(installDirectory, "supervisor", "dist", "main.js");
   const manifest = JSON.parse(run(process.execPath, [main, "--release-info"], { cwd: scratch }));
   assert.equal(manifest.target, target);
+  assert.equal(manifest.connectorStateReader, 2);
   assert.equal(manifest.revision, revision);
   assert.equal(manifest.buildId, buildId);
   accessSync(join(installDirectory, "runtime", "supervisor-browser-handoff.mjs"), constants.R_OK);

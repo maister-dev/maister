@@ -4,6 +4,14 @@ import { basename, dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 
+// Check the signed reader capability before replacing a stopped installation.
+// The installer cannot inspect the connector account's protected state.
+export function assertConnectorStateReader(manifest) {
+  if (manifest.connectorStateReader !== 2) {
+    throw new Error("[FIX] The signed release cannot read browser enrollment state. Keep the current supervisor installed.");
+  }
+}
+
 async function installationLockPath(path) {
   // The parent and the elevated launcher can see the same installation through
   // different aliases. SQLite must open the same canonical path in both processes.
