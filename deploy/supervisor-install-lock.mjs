@@ -28,6 +28,21 @@ export async function withInstallationTransition(path, effect, signal) {
   }
 }
 
+export async function withStartCoordinator(path, effect) {
+  const db = new DatabaseSync(path);
+  try {
+    try {
+      db.exec("BEGIN IMMEDIATE");
+    } catch (error) {
+      if (error?.code !== "ERR_SQLITE_ERROR" || (error.errcode & 0xff) !== 5) throw error;
+      return { acquired: false };
+    }
+    return { acquired: true, value: await effect() };
+  } finally {
+    db.close();
+  }
+}
+
 // System configuration may be mounted separately from the installed release.
 export async function publishSystemFile(destination, contents, verify) {
   const staged = join(dirname(destination), ".maister-" + randomUUID());

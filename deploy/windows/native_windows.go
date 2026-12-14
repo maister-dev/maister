@@ -470,6 +470,7 @@ type request struct {
 	Action     string `json:"action"`
 	Origin     string `json:"origin,omitempty"`
 	Invitation string `json:"invitation,omitempty"`
+	Revision   string `json:"revision,omitempty"`
 }
 type response struct {
 	Result json.RawMessage `json:"result,omitempty"`

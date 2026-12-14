@@ -5,6 +5,21 @@ import { invitationIds } from "./enrollment-invitation.mjs";
 
 export const operatorCommands = Object.freeze(["pause", "resume", "rotate", "unpair"]);
 
+/** Write the verification code only to an interactive terminal. */
+export function showHostBrowserAuthorization(presentation, origin, output = stderr) {
+  if (!output.isTTY) throw new Error("An interactive terminal is required to display the verification code.");
+  const fingerprint = presentation.fingerprint.match(/.{1,4}/gu)?.join(" ");
+  output.write([
+    "",
+    `Connect ${presentation.label} (${presentation.platform}/${presentation.arch}) to ${origin}`,
+    `Key fingerprint ${fingerprint}`,
+    `Verification page ${origin}/connect-computer`,
+    `Confirmation code ${presentation.userCode}, expires ${presentation.expiresAt}`,
+    "Only approve a request you started here. Waiting for authorization. Press Ctrl-C to cancel.",
+    "",
+  ].join("\n"));
+}
+
 const maxInvitationBytes = 514;
 
 function invitationText(data) {

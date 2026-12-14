@@ -42,6 +42,8 @@ func connectorRefusal(err error) string {
 			"invitation_already_used", "enrollment_identity_conflict", "TLS certificate validation failed",
 			"credential_revoked", "enrollment_pending_redemption", "workload_store_conflict",
 			"Expected a versioned MAIster invitation", "different origin or workload store", "temporarily unavailable",
+			"Personal registration is disabled on this instance", "This Web version does not support browser authorization",
+			"supervisor start was superseded by a service stop",
 		} {
 			if strings.Contains(string(exit.Stderr), reason) {
 				return "Connector refused: " + reason

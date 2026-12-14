@@ -1,4 +1,5 @@
 import { join } from "node:path";
+import { randomUUID } from "node:crypto";
 import { parseArgs } from "node:util";
 
 import { readInvitationStdin } from "../../../runtime/supervisor-console.mjs";
@@ -7,6 +8,7 @@ import { supervisorWebOrigin } from "../../../runtime/supervisor-start-controlle
 import { withSqliteFileLock } from "../sqlite-file-lock";
 
 import { confirmWorkloadQuiescence, enrollConnector, prepareConnectorConversion, prepareConnectorStart, workloadIdentity } from "./enrollment";
+import { advanceConnectorBrowserAuthorization, beginConnectorBrowserAuthorization, cancelConnectorBrowserAuthorization } from "./browser-authorization";
 import { connectorGenerationLive } from "./generation";
 import { rotateConnectorCredential } from "./rotation";
 import { unpairConnector } from "./unpair";
@@ -40,9 +42,27 @@ export async function runConnectorCommand(args: string[]): Promise<void> {
   const directory = await connectorDirectory();
   if (command === "prepare-start" && options.length === 1) {
     const origin = supervisorWebOrigin(options[0]);
-    const enrollment = await withSqliteFileLock(
-      join(directory, "connector"), () => prepareConnectorStart(directory, origin));
-    output({ enrollment });
+    const result = await withSqliteFileLock(join(directory,"connector"),async () => {
+      const enrollment = await prepareConnectorStart(directory,origin);
+      const {startRevision} = await readConnectorState(directory);
+      return {enrollment,...(startRevision ? {startRevision} : {})};
+    });
+    output(result);
+    return;
+  }
+  if (["browser-begin","browser-step","browser-cancel"].includes(command) && options.length === 2) {
+    const origin = supervisorWebOrigin(options[0]);
+    const expectedRevision = options[1];
+    const result = await withSqliteFileLock(join(directory,"connector"),async () => {
+      const state = await readConnectorState(directory);
+      if ((state.startRevision??"initial") !== expectedRevision)
+        throw new Error("This supervisor start was superseded by a service stop");
+      if (command === "browser-begin")
+        return beginConnectorBrowserAuthorization(directory,origin,{mode:"manual",previousLaunchGeneration:null});
+      if (command === "browser-cancel") return cancelConnectorBrowserAuthorization(directory,origin);
+      return advanceConnectorBrowserAuthorization(directory,origin);
+    });
+    output(result);
     return;
   }
   if (command === "stop-evidence" && options.length === 0) {
@@ -103,7 +123,7 @@ export async function runConnectorCommand(args: string[]): Promise<void> {
         : enrollment?.credential
           ? "enrolled"
           : enrollment
-            ? "pending"
+            ? ("kind" in enrollment ? "browser-pending" : "pending")
             : "unenrolled",
       instance: unpaired?.origin ?? enrollment?.origin,
       hostId: unpaired?.hostId ?? enrollment?.credential?.hostId,
@@ -163,10 +183,15 @@ export async function runConnectorCommand(args: string[]): Promise<void> {
     const paused = await withSqliteFileLock(join(directory, "connector"), async () => {
       const state = await readConnectorState(directory);
       if (command === "finish-stop" && !state.pausedForStop) return state.paused;
-      if (command === "pause-for-stop" && state.paused) return true;
+      const interruptedBrowser = command === "pause-for-stop" && state.enrollment &&
+        "kind" in state.enrollment && !state.enrollment.credential;
+      if (command === "pause-for-stop" && state.paused && !interruptedBrowser) return true;
       const next = command === "pause" || command === "pause-for-stop";
       await saveConnectorState(directory, {
-        ...state, paused: next, pausedForStop: command === "pause-for-stop" ? true : undefined,
+        ...state,
+        ...(interruptedBrowser ? {startRevision:randomUUID()} : {}),
+        paused:next,
+        pausedForStop:command === "pause-for-stop" && (!state.paused || state.pausedForStop) ? true : undefined,
       });
       return next;
     });

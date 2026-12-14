@@ -396,6 +396,8 @@ func (b *connectorBroker) control(ctx context.Context, client net.Conn) {
 		args = append(args, "--instance", req.Origin, "--invitation-stdin", "--slots", "1")
 	case "prepare-start":
 		args = append(args, req.Origin)
+	case "browser-begin", "browser-step", "browser-cancel":
+		args = append(args, req.Origin, req.Revision)
 	default:
 		if !slices.Contains([]string{"status", "stop-evidence", "pause-for-stop", "finish-stop", "pause", "resume", "rotate", "unpair"}, req.Action) {
 			answer.Encode(response{Reason: "Invalid native connector command"})

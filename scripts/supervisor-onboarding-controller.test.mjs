@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import { withInstallationTransition } from "../deploy/supervisor-install-lock.mjs";
+import { withInstallationTransition, withStartCoordinator } from "../deploy/supervisor-install-lock.mjs";
 import { startSupervisor, stopSupervisor, supervisorWebOrigin } from "../runtime/supervisor-start-controller.mjs";
 
 test("canonical Web authority permits HTTPS case and the default port only", () => {
@@ -91,4 +91,79 @@ test("IT-ONB-02 stop pauses admission and refuses to stop a busy workload", asyn
     () => stopSupervisor({ ...manager, stopEvidence: async () => ({ quiescent: false, held: 0 }) }, { timeoutMs: 1 }),
     /runner check/u,
   );
+});
+
+test("IT-HBA-07 one interactive start presents the code and a follower joins its connection", async () => {
+  const directory = await mkdtemp(join(tmpdir(),"maister-browser-start-lock-"));
+  const origin = "https://maister.example.test";
+  const signal = AbortSignal.timeout(3_000);
+  const entered = Promise.withResolvers();
+  const approved = Promise.withResolvers();
+  let enrolled = false;
+  let connected = false;
+  let begins = 0;
+  let presentations = 0;
+  const manager = {
+    transition:(effect, abortSignal = signal) => withInstallationTransition(join(directory,"service"),effect,abortSignal),
+    coordinateStart:(effect) => withStartCoordinator(join(directory,"browser"),effect),
+    startWorkload:async()=>{},
+    workloadRunning:async()=>true,
+    prepareEnrollment:async()=>({enrollment:enrolled?"enrolled":"unenrolled"}),
+    startConnector:async()=>{connected=true;},
+    async beginBrowser() {
+      begins++;
+      return {state:"present",pollIntervalSeconds:0,expiresAt:new Date(Date.now()+2_000).toISOString()};
+    },
+    async advanceBrowser() { enrolled=true; return {state:"enrolled"}; },
+    cancelBrowser:assert.fail,
+    status:async()=>({connection:connected?"connected":"disconnected",instance:origin}),
+  };
+  const settings = {origin,signal,invitation:assert.fail,async presentBrowser() {
+    presentations++;
+    entered.resolve();
+    await approved.promise;
+  }};
+  try {
+    const leader = startSupervisor(manager,settings);
+    await entered.promise;
+    const follower = startSupervisor(manager,settings);
+    approved.resolve();
+    assert.deepEqual(await leader,await follower);
+    await startSupervisor(manager,{...settings,presentBrowser:assert.fail});
+    assert.equal(begins,1);
+    assert.equal(presentations,1);
+  } finally {
+    approved.resolve();
+    await rm(directory,{recursive:true,force:true});
+  }
+});
+
+test("IT-EDGE-HBA-07 interruption uses an independent bounded cancellation signal", async () => {
+  const abort = new AbortController();
+  const entered = Promise.withResolvers();
+  const origin = "https://maister.example.test";
+  let cancellation = 0;
+  const manager = {
+    transition:(effect) => effect(),
+    startWorkload:async()=>{},
+    prepareEnrollment:async()=>({enrollment:"unenrolled",startRevision:"revision-fixture"}),
+    async beginBrowser() {
+      return {state:"present",pollIntervalSeconds:5,expiresAt:new Date(Date.now()+60_000).toISOString()};
+    },
+    advanceBrowser:assert.fail,
+    async cancelBrowser(requestedOrigin, revision, signal) {
+      assert.equal(requestedOrigin,origin);
+      assert.equal(revision,"revision-fixture");
+      assert.equal(signal.aborted,false);
+      cancellation++;
+      return {state:"terminal",reason:"authorization_cancelled"};
+    },
+  };
+  const pending = startSupervisor(manager, {
+    origin,signal:abort.signal,invitation:assert.fail,presentBrowser:() => entered.resolve(),
+  });
+  await entered.promise;
+  abort.abort(new Error("fixture interrupted"));
+  await assert.rejects(pending,/abort|interrupted/iu);
+  assert.equal(cancellation,1);
 });

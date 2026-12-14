@@ -6,8 +6,8 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
 import { supervisorArchiveName, verifySupervisorArchive } from "../runtime/supervisor-release-verification.mjs";
-import { operatorCommands, promptInvitation, readInvitationStdin } from "../runtime/supervisor-console.mjs";
-import { withInstallationTransition } from "./supervisor-install-lock.mjs";
+import { operatorCommands, promptInvitation, readInvitationStdin, showHostBrowserAuthorization } from "../runtime/supervisor-console.mjs";
+import { withInstallationTransition, withStartCoordinator } from "./supervisor-install-lock.mjs";
 import { startSupervisor, stopSupervisor, supervisorWebOrigin } from "../runtime/supervisor-start-controller.mjs";
 
 const helper = fileURLToPath(new URL("../runtime/maister-supervisor-native.exe", import.meta.url));
@@ -60,13 +60,17 @@ function connectorStatus(running, signal) {
 function manager(signal) {
   const { Release } = JSON.parse(native(["paths"]));
   return {
-    transition: (operation) => withInstallationTransition(join(Release, "installation-transition.lock"), operation, signal),
+    transition: (operation, operationSignal = signal) => withInstallationTransition(join(Release, "installation-transition.lock"), operation, operationSignal),
+    coordinateStart:(operation) => withStartCoordinator(join(Release,"browser-start.lock"),operation),
     async startWorkload() {
       native(["start", workload]);
       native(["start", connector]);
     },
     prepareEnrollment: (origin, signal) => control("prepare-start", signal, { origin }),
     enroll: (origin, invitation, signal) => control("enroll", signal, { origin, invitation }),
+    beginBrowser:(origin,revision,signal) => control("browser-begin",signal,{origin,revision}),
+    advanceBrowser:(origin,revision,signal) => control("browser-step",signal,{origin,revision}),
+    cancelBrowser:(origin,revision,signal) => control("browser-cancel",signal,{origin,revision}),
     async startConnector() {
       await control("finish-stop", signal);
       await control("start-connector", signal);
@@ -174,11 +178,17 @@ export async function runWindowsLauncher(command, args) {
   try {
     const services = manager(abort.signal);
     if (command === "start") {
-      const { values } = parseArgs({ args, options: { web: { type: "string" }, "invitation-stdin": { type: "boolean" } } });
-      if (!values.web) throw new Error("Usage: maister-supervisor start --web HTTPS_ORIGIN [--invitation-stdin]");
+      const { values } = parseArgs({ args, options: { web: { type: "string" }, invitation: {type:"boolean"}, "invitation-stdin": { type: "boolean" } } });
+      if (!values.web || (values.invitation && values["invitation-stdin"]))
+        throw new Error("Usage: maister-supervisor start --web HTTPS_ORIGIN [--invitation | --invitation-stdin]");
+      const origin = supervisorWebOrigin(values.web);
       const result = await startSupervisor(services, {
-        origin: supervisorWebOrigin(values.web), signal: abort.signal,
+        origin, signal: abort.signal,
         invitation: values["invitation-stdin"] ? () => readInvitationStdin(process.stdin, abort.signal) : () => promptInvitation(abort.signal),
+        invitationMode:Boolean(values.invitation || values["invitation-stdin"]),
+        ...(process.stdin.isTTY && process.stderr.isTTY ? {
+          presentBrowser:(presentation) => showHostBrowserAuthorization(presentation,origin),
+        } : {}),
       });
       process.stdout.write(JSON.stringify(result) + "\n");
       return;

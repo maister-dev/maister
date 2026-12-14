@@ -27,8 +27,8 @@ import {
   verifySupervisorArchive,
 } from "../runtime/supervisor-release-verification.mjs";
 
-import { operatorCommands, promptInvitation, readInvitationStdin } from "../runtime/supervisor-console.mjs";
-import { publishSystemFile, withInstallationTransition } from "./supervisor-install-lock.mjs";
+import { operatorCommands, promptInvitation, readInvitationStdin, showHostBrowserAuthorization } from "../runtime/supervisor-console.mjs";
+import { publishSystemFile, withInstallationTransition, withStartCoordinator } from "./supervisor-install-lock.mjs";
 import { startSupervisor, stopSupervisor, supervisorWebOrigin } from "../runtime/supervisor-start-controller.mjs";
 import {
   assertMacServicesStopped, darwinPaths, installDarwinLaunchers, macServiceStatus,
@@ -39,7 +39,7 @@ const isMac = process.platform === "darwin";
 const installation = "/opt/maister-supervisor";
 const launcher = isMac ? join(installation, "bin/maister-supervisor") : "/usr/local/bin/maister-supervisor";
 const macPathEntry = "/etc/paths.d/maister-supervisor";
-const startHelp = "Usage: maister-supervisor start --web HTTPS_ORIGIN [--invitation-stdin]";
+const startHelp = "Usage: maister-supervisor start --web HTTPS_ORIGIN [--invitation | --invitation-stdin]";
 const help = startHelp + "\n       maister-supervisor status|service start|service stop|install-service|" +
   operatorCommands.join("|") + (process.platform === "win32" ? "" : "|enroll|prepare-conversion|set-slots");
 const releases = join(installation, "releases");
@@ -260,7 +260,8 @@ async function waitForWorkload(signal) {
 /** @returns {import("../runtime/supervisor-start-controller.mjs").ServiceManager} */
 function posixManager(signal = new AbortController().signal) {
   return {
-    transition: (operation) => withInstallationTransition(join(installation, "installation-transition.lock"), operation, signal),
+    transition: (operation, operationSignal = signal) => withInstallationTransition(join(installation, "installation-transition.lock"), operation, operationSignal),
+    coordinateStart: (operation) => withStartCoordinator(join(installation,"browser-start.lock"),operation),
     async startWorkload() {
       if (isMac) macStartWorkload();
       else systemctl("start", workloadSocket, workloadService);
@@ -278,6 +279,9 @@ function posixManager(signal = new AbortController().signal) {
     enroll: (origin, token, signal) => queryConnector(
       ["enroll", "--instance", origin, "--invitation-stdin", "--slots", "1"], signal, token + "\n",
     ),
+    beginBrowser: (origin,revision,signal) => queryConnector(["browser-begin",origin,revision],signal),
+    advanceBrowser: (origin,revision,signal) => queryConnector(["browser-step",origin,revision],signal),
+    cancelBrowser: (origin,revision,signal) => queryConnector(["browser-cancel",origin,revision],signal),
     status: (signal) => queryConnector(["status"], signal),
     workloadRunning,
     pauseAdmission: (signal) => queryConnector(["pause-for-stop"], signal),
@@ -303,9 +307,9 @@ function runWithNativeAuthorization(args) {
 
 async function startInstalled(args) {
   const { values } = parseArgs({
-    args, options: { web: { type: "string" }, "invitation-stdin": { type: "boolean" } },
+    args, options: { web: { type: "string" }, invitation: {type:"boolean"}, "invitation-stdin": { type: "boolean" } },
   });
-  if (!values.web) throw new Error(startHelp);
+  if (!values.web || (values.invitation && values["invitation-stdin"])) throw new Error(startHelp);
   const origin = supervisorWebOrigin(values.web);
   if (runWithNativeAuthorization(["start", ...args])) return;
   requirePosixAdministrator();
@@ -318,6 +322,10 @@ async function startInstalled(args) {
     const result = await startSupervisor(posixManager(controller.signal), {
       origin, signal: controller.signal,
       invitation: values["invitation-stdin"] ? () => readInvitationStdin(process.stdin, controller.signal) : () => promptInvitation(controller.signal),
+      invitationMode:Boolean(values.invitation || values["invitation-stdin"]),
+      ...(process.stdin.isTTY && process.stderr.isTTY ? {
+        presentBrowser:(presentation) => showHostBrowserAuthorization(presentation,origin),
+      } : {}),
     });
     process.stdout.write(JSON.stringify(result) + "\n");
   } finally {

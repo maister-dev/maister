@@ -14,7 +14,7 @@ import { saveConnectorLeaseStatus, saveConnectorState } from "../state";
 const exec = promisify(execFile);
 
 it(
-  "IT-EDGE-ONB-05 status requires a fresh lease, live connector and matching workload boot",
+  "IT-EDGE-ONB-05 IT-HBA-11 status requires a fresh lease, live connector and matching workload boot after browser enrollment",
   { skip: process.platform === "win32", timeout: 20_000 },
   async () => {
     const directory = await mkdtemp("/tmp/maister-lease-status-");
@@ -44,7 +44,7 @@ it(
           hostKey,
           storeId,
           attemptId: randomUUID(),
-          invitationDigest: "a".repeat(64),
+          kind: "browser",
           publicKey: "a".repeat(59),
           privateKey: "a".repeat(64),
           credential: {
