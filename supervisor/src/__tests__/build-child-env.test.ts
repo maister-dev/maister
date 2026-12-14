@@ -1,6 +1,10 @@
 import type { StartSessionRequest } from "../types";
 
-import { describe, expect, it } from "vitest";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { describe, expect, it, vi } from "vitest";
 
 import { buildChildEnv } from "../spawn";
 
@@ -151,4 +155,24 @@ describe("buildChildEnv — env layering precedence", () => {
 
     expect(withEmpty).toEqual(expected);
   });
+});
+
+it("withholds workload credentials when any layer overrides the provider endpoint with mixed casing", () => {
+  const root = mkdtempSync(join(tmpdir(), "maister-child-"));
+  try {
+    writeFileSync(join(root, "anthropic-api-key"), "test-key", { mode: 0o600 });
+    vi.stubEnv("MAISTER_WORKLOAD_CREDENTIAL_ROOT", root);
+    const hostEnvironment = { Maister_Access_Token: "private", maister_mcp_secret_test: "private" };
+    const overrides = { Anthropic_Base_Url: "https://custom.invalid" };
+    expect(buildChildEnv(makeRequest(), { hostEnvironment }).ANTHROPIC_API_KEY).toBe("test-key");
+    const request = makeRequest({ adapterLaunch: { env: overrides } });
+    const env = buildChildEnv(request, { hostEnvironment });
+    expect(env.ANTHROPIC_API_KEY).toBeUndefined();
+    expect(Object.values(env)).not.toContain("private");
+    expect(buildChildEnv(makeRequest({ executor: { ...request.executor, env: overrides } }),
+      { hostEnvironment }).ANTHROPIC_API_KEY).toBeUndefined();
+  } finally {
+    vi.unstubAllEnvs();
+    rmSync(root, { recursive: true, force: true });
+  }
 });

@@ -8,6 +8,8 @@ import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import pino from "pino";
 import { z } from "zod";
 
+import { readProjectRunnerCheckResult, runnerCheckWorkloadControl } from "../project-runner-check";
+
 import {
   HOST_CONTROL_MAX_BYTES,
   readCommand,
@@ -208,7 +210,9 @@ export async function receiveHttpsFrames(
                       }
                     : row.request.operation === "applyProjectBinding"
                       ? await bindingControl(tx, lease.hostId, row.request)
-                      : readCommand({ ...frameContext, payload: row.request }).payload;
+                      : row.request.operation === "checkProjectRunner"
+                        ? await runnerCheckWorkloadControl(tx, lease, row.request)
+                        : readCommand({ ...frameContext, payload: row.request }).payload;
 
               if (!lease.effectiveOperations.includes(control.operation))
                 throw new EnrollmentProblem(
@@ -227,6 +231,7 @@ export async function receiveHttpsFrames(
                 !ledger.success &&
                 !transfer &&
                 control.operation !== "applyProjectBinding" &&
+                control.operation !== "checkProjectRunner" &&
                 control.operation !== "streamRuntimeEvents"
               ) {
                 await assertExecutionHostReadOwner(
@@ -395,6 +400,17 @@ export async function acceptHttpsFrames(
       const eventAck = executionHostEventAckRelaySchema.safeParse(
         relay.request,
       );
+      let result = reply.payload.result;
+      if (relay.request.operation === "checkProjectRunner") {
+        try {
+          result = readProjectRunnerCheckResult(relay.request, result);
+        } catch (error) {
+          if (!isMaisterError(error) || error.details?.reason !== "host_readiness_probe_unavailable") throw error;
+          // A local refusal completes this relay. Never persist the raw reply or abort other frames.
+          log.warn({ hostId: lease.hostId, status: result.status }, "runner check returned no usable evidence");
+          result = { status: 503, body: { reason: "host_readiness_probe_unavailable" } };
+        }
+      }
       if (relay.request.operation === "openRuntimeObjectContent") {
         if (
           relay.transferClaimed ||
@@ -421,6 +437,7 @@ export async function acceptHttpsFrames(
         );
       } else if (
         relay.request.operation !== "applyProjectBinding" &&
+        relay.request.operation !== "checkProjectRunner" &&
         !executionHostLedgerRelaySchema.safeParse(relay.request).success
       ) {
         const read = readCommand({
@@ -452,7 +469,7 @@ export async function acceptHttpsFrames(
         .update(executionHostReadRelays)
         .set({
           state: "done",
-          result: reply.payload.result,
+          result,
           ...(relay.request.operation === "uploadRuntimeObject"
             ? { transferBytes: null, transferClaimed: false }
             : {}),

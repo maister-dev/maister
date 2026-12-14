@@ -6,7 +6,7 @@ import { join } from "node:path";
 
 import { SupervisorError } from "./types";
 import { isUnderRoot } from "./workspace-roots";
-import { executeWorkspaceGit } from "./workspace-source";
+import { nativeGitPath, executeWorkspaceGit } from "./workspace-source";
 
 /** Preserve tracked ignored files and index flags without changing the live index. */
 export async function withPreparedGitIndex<T>(
@@ -14,13 +14,13 @@ export async function withPreparedGitIndex<T>(
   git: readonly string[],
   use: (indexFile: string) => Promise<T>,
 ): Promise<T> {
-  const index = await executeWorkspaceGit([
+  const index = nativeGitPath(await executeWorkspaceGit([
     ...git,
     "rev-parse",
     "--path-format=absolute",
     "--git-path",
     "index",
-  ]);
+  ]));
   if (
     !workspace.repoPath ||
     !isUnderRoot(join(workspace.repoPath, ".git", "worktrees"), index) ||

@@ -7,6 +7,7 @@ import type {
   ExecutionHostMode,
 } from "../../../runtime/execution-host-hello";
 
+import { PROJECT_RUNNER_CHECK_CAPABILITY } from "../../../runtime/execution-host-runner-check";
 import {
   createHash,
   createPrivateKey,
@@ -39,6 +40,7 @@ import {
 } from "../../../runtime/execution-host-hello";
 import {
   EXECUTION_HOST_CONTROL_PROTOCOL,
+  PROTECTED_WORKSPACE_INPUTS,
   HTTPS_POLL_LEDGER_CAPABILITY,
   HTTPS_POLL_EVENTS_CAPABILITY,
 } from "../../../runtime/execution-host-control";
@@ -49,6 +51,7 @@ import {
 import { executionHostPollReadOperations } from "../../../runtime/execution-host-reads";
 import { facadeHttpsProbeCapability } from "../../../runtime/execution-host-facade-probe";
 import { readInstalledSupervisorRelease } from "../release-manifest";
+import { ownConnectorGeneration } from "./generation";
 import { artifactExecutionOperations, artifactWireVersions } from "../artifact-execution-profile";
 import { LOCAL_SLOT_CLAIMS_CAPABILITY } from "../../../runtime/execution-host-slot-claims";
 
@@ -67,12 +70,13 @@ import {
 import { observeProcessEnvironment } from "./environment";
 import { runHttpsControlChannel } from "./poll-channel";
 import { bindWorkloadControl } from "./read-dispatch";
-import { createLocalSlotAdmission } from "./slot-admission";
+import { createLocalSlotAdmission, reconcileStoppedAdmission } from "./slot-admission";
 import {
   connectorDirectory,
   readConnectorFallback,
   readConnectorState,
   saveConnectorFallback,
+  saveConnectorLeaseStatus,
 } from "./state";
 
 const log = pino({ name: "execution-host-connector" });
@@ -121,6 +125,12 @@ const upgradeFailure = z.object({
 
 function isCredentialRefusal(error: unknown): error is ConnectorRequestError {
   return error instanceof ConnectorRequestError && (error.status === 401 || error.status === 403);
+}
+
+export class ConnectorTerminalError extends Error {
+  constructor(readonly reason: string) {
+    super(`Connector requires operator action (${reason})`);
+  }
 }
 
 function isTerminalChannelError(error: unknown): boolean {
@@ -475,12 +485,19 @@ async function preferredSocket(
 async function waitForWssClosure(
   connection: SocketCandidate,
   delivery: DeliverySession,
+  observe: (delivery: DeliverySession) => Promise<void>,
 ): Promise<void> {
   const { socket, closed } = connection;
   const { generation, heartbeatInterval, sessionId } = delivery.active;
   let timeout: NodeJS.Timeout | undefined;
+  let writing = Promise.resolve();
+  let observationFailure: unknown;
   const renewDeadline = (): void => {
     clearTimeout(timeout);
+    writing = writing.then(() => observe(delivery)).catch((error: unknown) => {
+      observationFailure = error;
+      socket.terminate();
+    });
     timeout = scheduleTimeout(() => {
       log.warn(
         { sessionId, generation, heartbeatInterval },
@@ -496,7 +513,9 @@ async function waitForWssClosure(
   } finally {
     clearTimeout(timeout);
     socket.off("ping", renewDeadline);
+    await writing;
   }
+  if (observationFailure) throw observationFailure;
 }
 
 type ReplacementDelivery = Readonly<{
@@ -516,6 +535,7 @@ async function pollWithUpgradeProbes(
     directory: string;
     advertisedSlots: number;
     recordProbeDelay: (probeAfter: number) => Promise<void>;
+    observe: (delivery: DeliverySession) => Promise<void>;
     signal: AbortSignal;
   }>,
 ): Promise<ReplacementDelivery | undefined> {
@@ -536,6 +556,7 @@ async function pollWithUpgradeProbes(
     privateKey: prior.privateKey,
     serverTime: prior.active.serverTime,
     heartbeatInterval: prior.active.heartbeatInterval,
+    observe: () => input.observe(prior),
     effectiveOperations: prior.active.effectiveOperations,
     signal: AbortSignal.any([signal, pollingStop.signal]),
     admitLocalSlot: createLocalSlotAdmission({
@@ -667,6 +688,8 @@ export async function runConnectorChannel(): Promise<void> {
   process.once("SIGINT", onSignal);
   const packageRelease = readInstalledSupervisorRelease();
   const daemonEnvironment = await observeProcessEnvironment();
+  const connectorBootId = randomUUID();
+  const releaseGeneration = ownConnectorGeneration(directory, connectorBootId);
   let failures = 0;
   let previousDelivery: DeliverySession | undefined;
   try {
@@ -679,9 +702,29 @@ export async function runConnectorChannel(): Promise<void> {
         throw new Error(
           "Enroll the connector before starting the outbound service",
         );
+      const witness = { connectorBootId, pid: process.pid, credentialId: scope.credentialId, hostId: scope.hostId };
+      const markConnecting = () => saveConnectorLeaseStatus(directory, {
+        ...witness, connection: "connecting", checkedAt: Date.now(),
+      });
       let fallback = await readConnectorFallback(directory, scope);
+      await markConnecting();
       try {
         const workload = await workloadIdentity();
+        const observe = async ({ active, privateKey }: DeliverySession): Promise<void> => {
+          const checkedAt = Date.now();
+          await saveConnectorLeaseStatus(directory, {
+            ...witness, bootId: workload.bootId, storeId: workload.storeId, checkedAt,
+            connection: "connected", mode: active.activeMode, sessionId: active.sessionId,
+            generation: active.generation, expiresAt: checkedAt + Math.min(60_000, active.heartbeatInterval * 2),
+          });
+          if (state.paused) await reconcileStoppedAdmission({
+            active, privateKey, directory, hostId: scope.hostId, origin: enrollment.origin, advertisedSlots: 0,
+          }, stop.signal).catch((error: unknown) => {
+            if (!stop.signal.aborted)
+              log.warn({ hostId: scope.hostId, errorType: error instanceof Error ? error.name : "unknown" },
+                "paused connector could not reconcile retained local slots");
+          });
+        };
         if (
           workload.storeId !== enrollment.storeId ||
           workload.hostKey !== enrollment.hostKey
@@ -706,6 +749,8 @@ export async function runConnectorChannel(): Promise<void> {
         const capabilities = profile
           ? [
               ...artifactExecutionOperations.filter((operation) => profile.operations.includes(operation)),
+              ...(profile.operations.includes(PROTECTED_WORKSPACE_INPUTS) ? [PROTECTED_WORKSPACE_INPUTS] : []),
+              ...(profile.operations.includes(PROJECT_RUNNER_CHECK_CAPABILITY) ? [PROJECT_RUNNER_CHECK_CAPABILITY] : []),
               ...(profile.operations.includes(facadeHttpsProbeCapability) ? [facadeHttpsProbeCapability] : []),
               HTTPS_POLL_LEDGER_CAPABILITY,
               HTTPS_POLL_EVENTS_CAPABILITY,
@@ -833,11 +878,12 @@ export async function runConnectorChannel(): Promise<void> {
             if (connection) {
               if (fallback)
                 await saveConnectorFallback(directory, scope, undefined);
-              await waitForWssClosure(connection, delivery);
+              await waitForWssClosure(connection, delivery, observe);
             } else {
               const replacement = await pollWithUpgradeProbes({
                 ...activationContext,
                 active: delivery,
+                observe,
                 earliestProbeAt: fallback?.probeAfter ?? Date.now(),
                 signal: sessionSignal,
                 prepareWss: () =>
@@ -856,7 +902,7 @@ export async function runConnectorChannel(): Promise<void> {
                 previousDelivery = replacement.delivery;
                 if (sessionSignal.aborted) connection.socket.terminate();
                 await saveConnectorFallback(directory, scope, undefined);
-                await waitForWssClosure(connection, replacement.delivery);
+                await waitForWssClosure(connection, replacement.delivery, observe);
               }
             }
           } finally {
@@ -871,6 +917,7 @@ export async function runConnectorChannel(): Promise<void> {
           }
         } finally {
           connection?.socket.terminate();
+          await markConnecting();
         }
       } catch (error) {
         if (stop.signal.aborted) return;
@@ -879,7 +926,14 @@ export async function runConnectorChannel(): Promise<void> {
           error.reason === "stale_delivery_generation"
         )
           previousDelivery = undefined;
-        if (isTerminalChannelError(error) || (!state.rotation && isCredentialRefusal(error))) throw error;
+        if (isTerminalChannelError(error) || (!state.rotation && isCredentialRefusal(error))) {
+          const reason = error instanceof ConnectorTlsError ? "tls_certificate_refused"
+            : error instanceof ConnectorRequestError ? error.reason ?? "web_connection_refused" : "web_connection_refused";
+          await saveConnectorLeaseStatus(directory, {
+            ...witness, connection: "refused", checkedAt: Date.now(), reason,
+          });
+          throw new ConnectorTerminalError(reason);
+        }
         log.warn(
           {
             hostId: scope.hostId,
@@ -901,5 +955,6 @@ export async function runConnectorChannel(): Promise<void> {
   } finally {
     process.removeListener("SIGTERM", onSignal);
     process.removeListener("SIGINT", onSignal);
+    await releaseGeneration();
   }
 }

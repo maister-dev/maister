@@ -37,6 +37,7 @@ const ASYNCAPI_FILES = [
   "docs/api/async/execution-host-events.asyncapi.yaml",
   "docs/api/async/execution-host-channel.asyncapi.yaml",
   "docs/api/async/execution-host-inventory.asyncapi.yaml",
+  "docs/api/async/execution-host-project-settings.asyncapi.yaml",
   "docs/api/async/web-evaluations.asyncapi.yaml",
   "docs/api/async/web-runs.asyncapi.yaml",
 ];

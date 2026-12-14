@@ -27,11 +27,12 @@ function delay(ms: number): Promise<void> {
 export async function withSqliteFileLock<T>(
   cachePath: string,
   effect: () => Promise<T>,
+  waitMs = LOCK_WAIT_MS,
 ): Promise<T> {
   await mkdir(dirname(cachePath), { recursive: true });
 
   const mutexPath = `${cachePath}.mutex.sqlite`;
-  const deadline = Date.now() + LOCK_WAIT_MS;
+  const deadline = Date.now() + waitMs;
 
   for (;;) {
     const connection = new DatabaseSync(mutexPath);

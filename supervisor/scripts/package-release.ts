@@ -65,7 +65,10 @@ const outDir = resolve(output);
 let publicationDir: string | undefined;
 
 function pnpm(...args: string[]): void {
-  execFileSync("pnpm", args, {
+  const packageManager = process.env.npm_execpath;
+  if (process.platform === "win32" && !packageManager)
+    throw new Error("Build the Windows archive through the pnpm package:release command");
+  execFileSync(packageManager ? process.execPath : "pnpm", packageManager ? [packageManager, ...args] : args, {
     cwd: repo,
     stdio: ["ignore", "inherit", "inherit"],
   });
@@ -145,7 +148,15 @@ try {
     `--outfile=${join(supervisorDir, "dist/session-process-gate.mjs")}`,
   );
   await mkdir(join(root, "runtime"));
-  execFileSync(
+  if (process.platform === "win32") {
+    if (process.arch !== "x64" && process.arch !== "arm64")
+      throw new Error("Native Windows Supervisor supports x64 and arm64");
+    execFileSync("go", ["build", "-mod=readonly", "-trimpath", "-buildvcs=false",
+      "-o", join(root, "runtime", "maister-supervisor-native.exe"), "."], {
+      cwd: join(repo, "deploy", "windows"), stdio: "inherit",
+      env: { ...process.env, GOOS: "windows", GOARCH: process.arch === "x64" ? "amd64" : "arm64", CGO_ENABLED: "0" },
+    });
+  } else execFileSync(
     "cc",
     [
       "-std=c11",
@@ -168,12 +179,20 @@ try {
     join(repo, "runtime/supervisor-release-verification.mjs"),
     join(root, "runtime/supervisor-release-verification.mjs"),
   );
+  for (const file of ["enrollment-invitation.mjs", "supervisor-console.mjs", "supervisor-start-controller.mjs"]) {
+    await copyFile(join(repo, "runtime", file), join(root, "runtime", file));
+  }
   await mkdir(join(root, "deploy"));
   for (const file of [
     "maister-supervisor.mjs",
-    "maister-supervisor-workload.service",
-    "maister-supervisor-workload.socket",
-    "maister-supervisor-connector.service",
+    "maister-supervisor-darwin.mjs",
+    "supervisor-install-lock.mjs",
+    ...(process.platform === "win32" ? ["maister-supervisor-win32.mjs"] :
+      process.platform === "darwin" ? ["maister-supervisor-workload-darwin.sh"] : [
+      "maister-supervisor-workload.service",
+      "maister-supervisor-workload.socket",
+      "maister-supervisor-connector.service",
+    ]),
   ]) {
     await copyFile(join(repo, "deploy", file), join(root, "deploy", file));
   }
@@ -196,7 +215,9 @@ try {
   const artifact = `maister-supervisor-${manifest.release}-${manifest.target}-${manifest.buildId}.tar.gz`;
   const archive = join(root, artifact);
   execFileSync(
-    "tar",
+    process.platform === "win32"
+      ? join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe")
+      : "tar",
     [
       "-czf",
       archive,

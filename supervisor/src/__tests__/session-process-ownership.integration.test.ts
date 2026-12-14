@@ -14,9 +14,9 @@ import { afterEach, expect, it, vi } from "vitest";
 import pino from "pino";
 
 import * as sessionOwnership from "../session-process-ownership";
-import * as processGroups from "../../../runtime/process-group";
+import * as processGroups from "../workload-process-group";
 import { waitForChildExit } from "../execution-fence";
-import { inspectProcessGroup } from "../../../runtime/process-group";
+import { inspectProcessGroup } from "../workload-process-group";
 import {
   assertInvocationGroupEmpty,
   createInvocation,

@@ -75,7 +75,15 @@ export function buildLeftRailSections(
     },
   ];
 
-  if (userRole !== "admin") return sections;
+  const settings = {
+    id: "settings",
+    label: label("settings"),
+    href: "/settings",
+    ready: true,
+  } as const;
+
+  if (userRole !== "admin")
+    return userRole ? [...sections, settings] : sections;
 
   return [
     ...sections,
@@ -99,11 +107,6 @@ export function buildLeftRailSections(
       href: "/admin/scheduler",
       ready: true,
     },
-    {
-      id: "settings",
-      label: label("settings"),
-      href: "/settings",
-      ready: true,
-    },
+    settings,
   ];
 }

@@ -1,16 +1,31 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 
+import { requiredProjectRunOperations } from "../../../../../../../../../runtime/execution-host-control";
+import { facadeHttpsProbeCapability } from "../../../../../../../../../runtime/execution-host-facade-probe";
+import * as lifecycle from "@/lib/server-lifecycle";
+import { projectRunnerRevision } from "@/lib/acp-runners/readiness";
+import { readPersonalHostInventory } from "@/lib/execution-host/personal-inventory";
+import { enrolledLaunchRunnerPreview } from "@/lib/execution-host/project-placement";
+import { executionProfileDigest, noteInteractiveRunnerDemand, pendingProjectRunnerReadiness, refreshProjectRunnerReadiness } from "@/lib/execution-host/project-run-readiness";
 import { closeDb } from "@/lib/db/client";
 import {
   executionHostEnrollments,
+  executionHostCredentials,
+  executionHostDelivery,
+  executionHostObservations,
+  executionHostProjectReadiness,
+  executionHostRunnerCheckLocks,
+  platformAcpRunners,
   executionHostProjectGrants,
   executionHosts,
   projects,
   tasks,
 } from "@/lib/db/schema";
 import { declareStageDHostRegistryWriter } from "@/lib/db/stage-d-writer-capability";
+import { checkProjectRunner, runnerCheckWorkloadControl } from "@/lib/execution-host/project-runner-check";
+import { readActiveDeliveryLease } from "@/lib/execution-host/enrollment/session-lease";
 import { bindingDigest } from "@/lib/execution-host/project-bindings";
 import { seedProjectRow, seedRun } from "@/test-support/execution-host-seed";
 import {
@@ -48,11 +63,12 @@ afterAll(async () => {
   await database?.stop();
 });
 
-it("authorizes only the approved project source and rechecks the offer revision on a new binding", async () => {
+it("IT-ONB-10 IT-EDGE-ONB-08 authorizes only the approved project source and rechecks the offer revision on a new binding", async () => {
   const { GET, PATCH } = await import("../route");
   const { PUT: offer, DELETE: withdraw } =
     await import("@/app/api/me/execution-hosts/[id]/offers/[projectId]/route");
   const owner = await seedActiveUser(database.db);
+  const inventory = () => readPersonalHostInventory(database.db, { id: owner, role: "member" });
   const projectAdmin = await seedActiveUser(database.db);
   const project = await seedProjectRow(database.db);
   await database.db
@@ -151,6 +167,7 @@ it("authorizes only the approved project source and rechecks the offer revision 
     ).status,
   ).toBe(200);
   auth.userId = projectAdmin;
+  expect((await inventory()).offers).toMatchObject([{ approval: "awaitingApproval" }]);
   const available = await settings();
   expect(await available.json()).toMatchObject({
     bindings: [{ hostId, offerId: "1", sourceRevision: "1", state: "offered" }],
@@ -236,6 +253,225 @@ it("authorizes only the approved project source and rechecks the offer revision 
   expect(await (await settings()).json()).toMatchObject({
     bindings: [{ hostId, state: "applied", defaultRunnerReadiness: "host_disconnected" }],
   });
+  const { POST: runCheck } = await import("../runner-checks/route");
+  const runnerId = randomUUID();
+  const providerSecret = `fixture-provider-${randomUUID()}`;
+  await database.db.insert(platformAcpRunners).values({ id: runnerId, adapter: "claude", capabilityAgent: "claude",
+    provider: { kind: "anthropic" }, model: "fixture-model", env: { FIXTURE_TOKEN: providerSecret } });
+  const checkUrl = `${settingsUrl}?runnerId=${runnerId}`;
+  const readSelected = () => GET(new Request(checkUrl), params);
+  const selected = await readSelected();
+  const selectedBody = await selected.json();
+  expect(selectedBody).toMatchObject({
+    bindings: [{ hostId, connectionState: "disconnected", selectedRunnerReadiness: {
+      runnerId, readiness: "host_disconnected", checkCapable: false,
+    } }],
+  });
+
+  const input = { hostId, runnerId, runnerRevision: selectedBody.bindings[0].selectedRunnerReadiness.runnerRevision, acknowledgeProviderCheck: true as const };
+  const checkRequest = (body: object, etag: string) => new Request(`${settingsUrl}/runner-checks`, {
+    method: "POST", headers: { origin, "content-type": "application/json", "if-match": etag }, body: JSON.stringify(body),
+  });
+
+  const observationId = randomUUID();
+  await database.db.transaction(async (tx) => {
+    await declareStageDHostRegistryWriter(tx);
+    await tx.insert(executionHostCredentials).values({ id: randomUUID(), hostId, generation: 1n,
+      state: "active", publicKey: "fixture", keyFingerprint: createHash("sha256").update(hostId).digest("hex") });
+    await tx.insert(executionHostDelivery).values({ hostId, generation: 1n, credentialGeneration: 1n,
+      sessionId: randomUUID(), bootId: randomUUID(), gatewayId: "gateway-fixture", mode: "httpsPoll",
+      attemptId: randomUUID(), attemptDigest: "a".repeat(64), successorPublicKey: "fixture",
+      effectiveOperations: [...requiredProjectRunOperations, "checkpointSession", facadeHttpsProbeCapability,
+        "checkProjectRunner", "project.runner.smoke-check.v1"],
+      expiresAt: new Date(Date.now() + 40_000), lastContactAt: new Date() });
+    await tx.insert(executionHostObservations).values({ hostId, observationId, observedAt: new Date(),
+      ownerSlots: 2, descriptor: { source: "enrolled" } });
+  });
+  await database.db.transaction(async (tx) => {
+    await declareStageDHostRegistryWriter(tx);
+    await tx.update(executionHostProjectGrants).set({ bindingAckGeneration: null, bindingAckAction: null })
+      .where(eq(executionHostProjectGrants.hostId, hostId));
+  });
+  expect((await inventory()).offers).toMatchObject([{ approval: "pendingApply" }]);
+  await expect(enrolledLaunchRunnerPreview(database.db, project.id, hostId, [runnerId]))
+    .resolves.toMatchObject({ readiness: "binding_pending" });
+  await recordLocalBinding(1n);
+  expect((await inventory()).offers).toMatchObject([{ approval: "approved" }]);
+  const connected = await readSelected();
+  const checkTag = connected.headers.get("etag");
+  if (!checkTag) throw new Error("Selected runner response has no revision");
+  const connectedView = await connected.json();
+  expect(connectedView).toMatchObject({ bindings: [{ hostId, connectionState: "connected",
+    selectedRunnerReadiness: { runnerId, readiness: "probe_pending", checkCapable: true } }] });
+  expect(await (await readSelected()).text()).not.toContain(providerSecret);
+  const actor = { projectId: project.id, actorId: projectAdmin };
+  const started = Promise.withResolvers<void>();
+  const finishCheck = Promise.withResolvers<void>();
+  const dispatch = vi.fn<Parameters<typeof checkProjectRunner>[4]>(async (id, relay) => {
+    started.resolve();
+    await finishCheck.promise;
+    expect(JSON.stringify(relay)).not.toContain(providerSecret);
+    const lease = await readActiveDeliveryLease(database.db, id);
+    if (!lease) throw new Error("Missing fixture delivery lease");
+    const control = await runnerCheckWorkloadControl(database.db, lease, relay);
+    expect(JSON.stringify(control)).toContain(providerSecret);
+    return { status: 200, body: { runnerId, readiness: "ready", checkedAt: new Date().toISOString(),
+      runnerSmokeProfileDigest: relay.arguments[0].profileDigest } };
+  });
+  const gateway = vi.spyOn(lifecycle, "applicationLifecycle").mockReturnValue({
+    checkProjectRunner: dispatch, quiesce() {}, async drain() {},
+  });
+  const check = () => runCheck(checkRequest(input, checkTag), params);
+  expect((await runCheck(checkRequest({ ...input, acknowledgeProviderCheck: false }, checkTag), params)).status).toBe(400);
+  const { GET: stream } = await import("../stream/route");
+  const openStream = () => stream(new Request(settingsUrl + "/stream?runnerId=" + runnerId,
+    { signal: AbortSignal.timeout(10_000) }), params);
+  auth.userId = owner;
+  expect((await check()).status).toBe(403);
+  expect((await openStream()).status).toBe(403);
+  auth.userId = projectAdmin;
+  const foreign = checkRequest(input, checkTag);
+  foreign.headers.set("origin", "https://other.example.test");
+  expect((await runCheck(foreign, params)).status).toBe(403);
+  const malformed = checkRequest(input, checkTag);
+  malformed.headers.set("if-match", "*");
+  expect((await runCheck(malformed, params)).status).toBe(409);
+  expect((await runCheck(checkRequest({ ...input, runnerRevision: "0".repeat(64) }, checkTag), params)).status).toBe(409);
+  expect((await runCheck(checkRequest({ ...input, extra: "a".repeat(65536) }, checkTag), params)).status).toBe(413);
+  const feed = await openStream();
+  expect(feed.status).toBe(200);
+  const reader = feed.body?.getReader();
+  if (!reader) throw new Error("Missing project host stream");
+  const event = async () => new TextDecoder().decode((await reader.read()).value);
+  expect(await event()).toContain(connectedView.viewRevision);
+  expect(dispatch).not.toHaveBeenCalled();
+  const probeStarted = Promise.withResolvers<void>();
+  const releaseProbe = Promise.withResolvers<void>();
+  const active = await readActiveDeliveryLease(database.db, hostId);
+  if (!active) throw new Error("Missing lease");
+  const staleProbe = refreshProjectRunnerReadiness(database.db, active, {
+    project_id: project.id, runner_id: runnerId,
+  }, async () => {
+    probeStarted.resolve();
+    await releaseProbe.promise;
+    return { status: 503, body: {} };
+  });
+  await Promise.race([probeStarted.promise, staleProbe]);
+  const otherRunner = randomUUID();
+  const firstCheck = check();
+  try {
+    await Promise.race([started.promise, firstCheck.then((result) => {
+      throw new Error("Runner check refused before dispatch with status " + result.status);
+    })]);
+    expect(await pendingProjectRunnerReadiness(database.db, active)).toBeUndefined();
+    const inProgress = await check();
+    expect(inProgress.status).toBe(202);
+    expect(await inProgress.json()).toEqual({ reason: "runner_check_in_progress" });
+    const checking = await (await readSelected()).json();
+    expect(checking).toMatchObject({ bindings: [{ selectedRunnerReadiness: { checkInProgress: true } }] });
+    expect(checking.viewRevision).not.toBe(connectedView.viewRevision);
+    expect(await event()).toContain(checking.viewRevision);
+    await database.db.insert(platformAcpRunners).values({ id: otherRunner, adapter: "claude", capabilityAgent: "claude",
+      provider: { kind: "anthropic" }, model: "other-model", env: {} });
+    await noteInteractiveRunnerDemand(database.db, project.id, [otherRunner]);
+    expect(await pendingProjectRunnerReadiness(database.db, active)).toEqual({ project_id: project.id, runner_id: otherRunner });
+  } finally {
+    finishCheck.resolve();
+    await reader.cancel();
+  }
+  const response = await firstCheck;
+  expect(response.status).toBe(200);
+  expect(await response.json()).toMatchObject({ runnerId, readiness: "ready" });
+  const cooldown = await check();
+  expect(cooldown.status).toBe(429);
+  expect(await cooldown.json()).toEqual({ reason: "runner_check_rate_limited" });
+  expect(Number(cooldown.headers.get("retry-after"))).toBeGreaterThan(0);
+  expect(dispatch).toHaveBeenCalledTimes(1);
+  releaseProbe.resolve();
+  await staleProbe;
+  expect(await database.db.select().from(executionHostProjectReadiness)
+    .where(eq(executionHostProjectReadiness.runnerId, runnerId))).toEqual([]);
+  const lease = await readActiveDeliveryLease(database.db, hostId);
+  const [currentRunner] = await database.db.select().from(platformAcpRunners).where(eq(platformAcpRunners.id, runnerId));
+  if (!lease || !currentRunner) throw new Error("Fixture lost its runner or delivery lease");
+  const readiness = executionHostProjectReadiness;
+  const now = new Date();
+  await database.db.transaction(async (tx) => {
+    await declareStageDHostRegistryWriter(tx);
+    await tx.insert(readiness).values({ hostId, projectId: project.id, grantRevision: 1n, runnerId,
+      runnerRevision: projectRunnerRevision(currentRunner), observationId, effectiveProfileDigest: executionProfileDigest(lease),
+      reason: "git_source_unavailable", checkedAt: now, expiresAt: new Date(now.getTime() + 40_000) });
+  });
+  async function expectReadiness(reason: string) {
+    expect(await (await readSelected()).json()).toMatchObject({ bindings: [{
+      selectedRunnerReadiness: { readiness: reason },
+    }] });
+    expect(await enrolledLaunchRunnerPreview(database.db, project.id, hostId, [runnerId])).toMatchObject({ readiness: reason });
+  }
+  await expectReadiness("git_source_unavailable");
+  const [primary] = await database.db.select().from(platformAcpRunners).where(eq(platformAcpRunners.id, otherRunner));
+  await database.db.transaction(async (tx) => {
+    await declareStageDHostRegistryWriter(tx);
+    await tx.insert(readiness).values({ hostId, projectId: project.id, grantRevision: 1n, runnerId: otherRunner,
+      runnerRevision: projectRunnerRevision(primary), observationId, effectiveProfileDigest: executionProfileDigest(lease),
+      reason: null, checkedAt: now, expiresAt: new Date(now.getTime() + 40_000) });
+  });
+  const multiRunnerPreview = () => enrolledLaunchRunnerPreview(database.db, project.id, hostId, [otherRunner, runnerId]);
+  expect(await multiRunnerPreview()).toMatchObject({ runnerId, readiness: "git_source_unavailable" });
+  // A failure before local cache invalidation must supersede the old positive attestation.
+  const clearCooldown = () => database.db.update(executionHostRunnerCheckLocks).set({ cooldownUntil: null })
+    .where(eq(executionHostRunnerCheckLocks.runnerId, runnerId));
+  await clearCooldown();
+  await expect(checkProjectRunner(database.db, actor, checkTag, input, async () => ({
+    status: 200, body: { runnerId, readiness: "runner_configuration_unavailable",
+      checkedAt: new Date().toISOString(), runnerSmokeProfileDigest: null },
+  }))).resolves.toMatchObject({ kind: "checked" });
+  const probe = vi.fn(async () => ({ status: 503, body: {} }));
+  const refresh = () => refreshProjectRunnerReadiness(database.db, lease, {
+    project_id: project.id, runner_id: runnerId,
+  }, probe);
+  await refresh();
+  expect(probe).not.toHaveBeenCalled();
+  await expectReadiness("runner_configuration_unavailable");
+  expect(await multiRunnerPreview()).toMatchObject({ runnerId, readiness: "runner_configuration_unavailable" });
+  await clearCooldown();
+  await expect(checkProjectRunner(database.db, actor, checkTag, input, dispatch)).resolves.toMatchObject({ kind: "checked" });
+  await refresh();
+  expect(probe).toHaveBeenCalledOnce();
+  await expectReadiness("runner_diagnostics_unavailable");
+  await clearCooldown();
+  await expect(checkProjectRunner(database.db, actor, checkTag, input, async () => {
+    throw new Error("delivery interrupted");
+  })).rejects.toThrow("delivery interrupted");
+  await refresh();
+  expect(probe).toHaveBeenCalledOnce();
+  await expectReadiness("runner_smoke_required");
+  await database.db.transaction(async (tx) => {
+    await declareStageDHostRegistryWriter(tx);
+    await tx.update(readiness).set({ effectiveProfileDigest: "b".repeat(64) })
+      .where(and(eq(readiness.hostId, hostId), eq(readiness.runnerId, runnerId)));
+  });
+  await expectReadiness("probe_pending");
+  expect(await multiRunnerPreview()).toMatchObject({ runnerId, readiness: "probe_pending" });
+  await database.db.transaction(async (tx) => {
+    await declareStageDHostRegistryWriter(tx);
+    await tx.update(readiness).set({ effectiveProfileDigest: executionProfileDigest(lease), runnerRevision: "c".repeat(64) })
+      .where(and(eq(readiness.hostId, hostId), eq(readiness.runnerId, runnerId)));
+  });
+  await expectReadiness("probe_pending");
+  await database.db.transaction(async (tx) => {
+    await declareStageDHostRegistryWriter(tx);
+    await tx.update(executionHostDelivery).set({
+      effectiveOperations: lease.effectiveOperations.filter((op) => op !== "project.runner.smoke-check.v1"),
+    }).where(eq(executionHostDelivery.hostId, hostId));
+  });
+  await expectReadiness("runner_check_unsupported");
+  expect(await multiRunnerPreview()).not.toHaveProperty("runnerId");
+  const unsupported = await check();
+  expect(unsupported.status).toBe(426);
+  expect(await unsupported.json()).toEqual({ reason: "runner_check_unsupported" });
+  gateway.mockRestore();
+  expect(dispatch).toHaveBeenCalledTimes(2);
   const credential = await issueOrchestratorRunToken({ projectId: project.id, runId });
   await expect(verifyToken(credential.secret)).resolves.toMatchObject({ boundRunId: runId });
   const approvedTag = (await settings()).headers.get("etag");

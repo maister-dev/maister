@@ -164,8 +164,7 @@ GC advances a keyset/last-examined marker even for protected rows. New reference
 ## Host descriptor verification (Implemented)
 
 The host stores `sealed_device` and `sealed_inode` as private decimal strings in
-SQLite schema 13, alongside the optional private `producer_path`. Uploads flush and close their exclusive temporary file before
-rename and directory fsync. Producer output is copied to a distinct inode before
+SQLite schema 13, alongside the optional private `producer_path`. Uploads, output seals and synchronous transcript captures flush and close their exclusive staging file before publication in the same directory. POSIX hosts rename the file and sync the directory. The Windows workload invokes the installed helper for a write-through replacement. Only successful publication permits an available SQLite record. Declared results and ACP outputs require a canonical, regular file with one link. The host compares the directory entry with the open descriptor before and after reading. Producer output is copied to a distinct inode before
 its seal is published; a retained producer descriptor cannot change the sealed
 copy. Its producer path is separate from the sealed path, so reopening the
 producer filename cannot mutate the sealed representation either. Both retained

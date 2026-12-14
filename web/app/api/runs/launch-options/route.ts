@@ -88,6 +88,7 @@ import {
   taskLaunchPlacementSchema,
 } from "@/lib/tasks/launch-schema";
 import { requiresVersionedTaskLaunchPlacement } from "@/lib/tasks/launch-intent";
+import { enrolledLaunchRunnerPreview } from "@/lib/execution-host/project-placement";
 import { activeVersionedTaskLaunch, projectEnrolledLaunchChoices, taskLaunchV2Preview } from "@/lib/tasks/launch-v2";
 import { assertTaskLaunchUserAuthority } from "@/lib/tasks/launch-authority";
 import { launchSourceHostIds } from "@/lib/tasks/launch-source-authority";
@@ -214,7 +215,7 @@ function runnerPreviewErrorFields(err: unknown): {
   return { code: "CRASH", message: String(err) };
 }
 
-function runnerCatalogEntry(row: Record<string, any>): RunnerCatalogEntry {
+function runnerCatalogEntry(row: typeof platformAcpRunners.$inferSelect): RunnerCatalogEntry {
   return {
     id: row.id,
     adapter: row.adapter,
@@ -593,9 +594,9 @@ async function readLaunchOptions(
 
   if (draft && draft.flowRevisionId !== revision?.id)
     throw launchRefusal("launch_settings_changed");
-  const runnerCatalog: RunnerCatalogEntry[] = previewPackageDelivery
-    ? await loadRunnerCatalog(client)
-    : runnerRows.map(runnerCatalogEntry);
+  const catalog: RunnerCatalogEntry[] = previewPackageDelivery ? await loadRunnerCatalog(client) : runnerRows.map(runnerCatalogEntry);
+  // A versioned launch resolves configured runners first and gates dispatch on the addressed host.
+  const runnerCatalog: RunnerCatalogEntry[] = versioned ? catalog.map((runner) => ({ ...runner, ready: runner.enabled })) : catalog;
   const defaultChain = {
     projectFlow: {
       defaultRunnerId: runnerBinding?.defaultRunnerId ?? null,
@@ -770,7 +771,7 @@ async function readLaunchOptions(
     projectDefault:
       (project.executionPolicyDefault as ExecutionPolicy | null) ?? null,
   });
-  const safeRunners = runnerRows.map((runner: Record<string, any>) => ({
+  const safeRunners = runnerRows.map((runner: typeof platformAcpRunners.$inferSelect) => ({
     id: runner.id,
     label: runner.id,
     adapter: runner.adapter,
@@ -778,8 +779,8 @@ async function readLaunchOptions(
     model: runner.model,
     providerKind: runnerProviderKind(runner.provider),
     permissionPolicy: runner.permissionPolicy,
-    readinessStatus: runner.readinessStatus,
-    readinessReasons: runner.readinessReasons,
+    readinessStatus: versioned ? "Unknown" : runner.readinessStatus,
+    readinessReasons: versioned ? [] : runner.readinessReasons,
     enabled: runner.enabled,
     pinnedModel: {
       model: runner.model,
@@ -845,6 +846,10 @@ async function readLaunchOptions(
     canManagePackages,
     canCutPackages,
     runners: flowIssue === "incompatible" ? [] : safeRunners,
+    selectedProjectRunnerIds: versioned ? [...new Set([
+      defaultResolution.runnerId, ...sessionResolutions.map(({ runnerId }) => runnerId),
+      ...(runnerInspection?.consensus.flatMap((slot) => slot.status === "resolved" ? [slot.resolution.runnerId] : []) ?? []),
+    ].filter((value): value is string => typeof value === "string"))] : [],
     // M42 (ADR-114): one entry per logical session of the selected flow, each
     // with its resolved runner; empty for a single-session flow (the single
     // `selectedRunnerId` selector covers it). `overridable` advertises the
@@ -961,8 +966,12 @@ async function finalizeLaunchOptions(
 ) {
   // Only the trusted immutable reference leaves the transaction. Git/asset
   // reads cannot hold a database snapshot open.
-  const versionedPreview = versioned && options.selectedFlowId
+  const versionedPreview = versioned
     ? await taskLaunchV2Preview(db, versioned.selection.taskId, versioned.selection) : null;
+  const selectedHostRunner = options.selectedFlowId && versionedPreview?.placement.kind === "pinned" && options.selectedProjectRunnerIds.length > 0
+    ? await enrolledLaunchRunnerPreview(db, projectId, versionedPreview.placement.executionHostId,
+      options.selectedProjectRunnerIds, options.selectedFlowRevisionId ?? undefined)
+    : null;
   const verifiedSource = versionedPreview && (await launchSourceHostIds(db, projectId, versionedPreview.placement))[0];
   const branchHostId = verifiedSource || placement?.selection.effectiveExecutionHostId;
   const [branchPage, availablePackageVersions, assets] = await Promise.all([
@@ -989,15 +998,22 @@ async function finalizeLaunchOptions(
       ? captureTaskLaunchFlowAssetsFromRevision(previewFence.revision)
       : null,
   ]);
-  const activeVersionedLaunch = await db.transaction(async (tx) => {
+  const { activeVersionedLaunch, assignedHost } = await db.transaction(async (tx) => {
     await assertTaskLaunchUserAuthority(tx, projectId, viewer.userId, ["launchRun"]);
-    return activeVersionedTaskLaunch(tx, projectId, viewer.taskId);
+    const activeVersionedLaunch = await activeVersionedTaskLaunch(tx, projectId, viewer.taskId);
+    const receipt = activeVersionedLaunch?.receipt;
+    const host = schemaModule.executionHosts;
+    const [assignedHost] = receipt?.kind === "bound"
+      ? await tx.select({ id: host.id, displayName: host.displayName }).from(host).where(eq(host.id, receipt.actualExecutionHostId))
+      : [];
+    return { activeVersionedLaunch, assignedHost };
   });
 
   return {
     options: {
       ...options,
       ...(activeVersionedLaunch ? { activeVersionedLaunch } : {}),
+      ...(assignedHost ? { assignedHost } : {}),
       ...(previewFence && !versioned
         ? {
             settingsToken: bindTaskLaunchPlacementToken(
@@ -1015,7 +1031,7 @@ async function finalizeLaunchOptions(
       ...(versionedPreview ? {
         settingsToken: versionedPreview.settingsToken, placementV2: versionedPreview.placement,
       } : {}),
-      ...(versioned || enrolledChoices.length ? { enrolledChoices } : {}),
+      ...(versioned || enrolledChoices.length ? { enrolledChoices, selectedHostRunner } : {}),
       ...branchPage,
       availablePackageVersions,
     },

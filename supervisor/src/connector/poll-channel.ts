@@ -75,6 +75,7 @@ export async function runHttpsControlChannel(
     privateKey: KeyObject;
     serverTime: string;
     heartbeatInterval: number;
+    observe?: () => Promise<void>;
     effectiveOperations: readonly string[];
     signal: AbortSignal;
     admitLocalSlot: SlotAdmission;
@@ -175,6 +176,7 @@ export async function runHttpsControlChannel(
     while (!signal.aborted) {
       await setTimeout(input.heartbeatInterval, undefined, { signal });
       await send([]);
+      await input.observe?.();
     }
   })().catch(streamFailure);
 
@@ -264,6 +266,10 @@ export async function runHttpsControlChannel(
   }
 
   try {
+    if (input.observe) {
+      await send([]);
+      await input.observe();
+    }
     let failedReceives = 0;
     while (!signal.aborted) {
       const pollNonce = randomUUID();

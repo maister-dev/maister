@@ -1,11 +1,16 @@
+import { PROJECT_RUNNER_CHECK_CAPABILITY } from "../../runtime/execution-host-runner-check";
 import { z } from "zod";
 
+import { PROTECTED_WORKSPACE_INPUTS } from "../../runtime/execution-host-control";
+import { supportsProtectedWorkspaceInputs, workspaceShell } from "./workspace-platform";
 import { isRuntimeEventWatermark } from "../../runtime/execution-host-reads";
 import { facadeHttpsProbeCapability } from "../../runtime/execution-host-facade-probe";
 import type { SupervisorRelease } from "./release-manifest";
 import type { ExecutionHostOutboxContinuity } from "../../runtime/execution-host-hello";
 import { artifactExecutionOperations, artifactWireVersions } from "./artifact-execution-profile";
 
+export const RUNNER_EPOCH_PATH = "/_workload/runner-checks/epoch";
+export const RUNNER_EPOCH_HEADER = "x-maister-runner-epoch";
 export const WORKLOAD_PROFILE_PATH = "/_workload/profile/v1";
 const identifier = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/u);
 const version = z.string().min(1).max(128);
@@ -38,6 +43,7 @@ export function describeHostProcessWorkload(
   release: SupervisorRelease | null,
   outboxContinuity: ExecutionHostOutboxContinuity,
 ): WorkloadProfile {
+  const shell = workspaceShell();
   return {
     profileVersion: 1,
     ...identity,
@@ -48,7 +54,11 @@ export function describeHostProcessWorkload(
       revision: release.revision,
     } } : {}),
     supportedWireVersions: [...artifactWireVersions],
-    operations: [...artifactExecutionOperations, facadeHttpsProbeCapability],
+    operations: [
+      ...artifactExecutionOperations.filter((name) => shell || name !== "sendWorkspaceWorkload"),
+      facadeHttpsProbeCapability, PROJECT_RUNNER_CHECK_CAPABILITY,
+      ...(supportsProtectedWorkspaceInputs() ? [PROTECTED_WORKSPACE_INPUTS] : []),
+    ],
     outboxContinuity,
   };
 }

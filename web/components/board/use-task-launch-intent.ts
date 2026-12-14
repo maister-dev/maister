@@ -349,6 +349,7 @@ export function useTaskLaunchIntent(
     () => INITIAL_STATE,
   );
   const inFlight = useRef(false);
+  const refreshGeneration = useRef(0);
   const update = store.update;
 
   const observe = useCallback(
@@ -475,8 +476,10 @@ export function useTaskLaunchIntent(
     const requestId = versionedReceipt?.requestId ?? receipt?.intentId;
     if (!requestId || inFlight.current) return;
     const token = store.mutationToken();
+    // Two source observations may legitimately share the same mutation version.
+    const generation = ++refreshGeneration.current;
     const stillCurrent = (): boolean =>
-      store.isMutationCurrent(token) &&
+      generation === refreshGeneration.current && store.isMutationCurrent(token) &&
       (store.getSnapshot().versionedReceipt?.requestId ?? store.getSnapshot().receipt?.intentId) === requestId;
 
     try {

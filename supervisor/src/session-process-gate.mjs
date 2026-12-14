@@ -1,4 +1,5 @@
 // @ts-check
+import { randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
 
 import { safeErrorCauseChain } from "../../runtime/safe-error-cause.ts";
@@ -46,7 +47,7 @@ function reportSpawnFailure(error) {
 process.on("disconnect", () => {
   if (!authorized) process.exit(125);
   if (process.env.MAISTER_WORKLOAD_EXIT_ON_DISCONNECT === "1")
-    process.kill(-process.pid, "SIGKILL");
+    stopGateTree();
 });
 
 /** @type {readonly ("SIGTERM" | "SIGINT")[]} */
@@ -79,7 +80,7 @@ process.once("message", (message) => {
       // This gate still leads the group it started. A signalled adapter can
       // leave descendants running after its stdio closes; stop them before
       // letting the leader exit. The supervisor still checks group retirement.
-      if (signal !== null) process.kill(-process.pid, "SIGKILL");
+      if (signal !== null) stopGateTree();
       process.exit(code ?? 1);
     });
   } catch (error) {
@@ -87,5 +88,38 @@ process.once("message", (message) => {
   }
 });
 
+function stopGateTree() {
+  if (process.platform === "win32") {
+    // Exit closes the guard's stdin and the guard retires the entire Job Object.
+    process.exit(125);
+  }
+  process.kill(-process.pid, "SIGKILL");
+}
+
+function startWindowsGate() {
+  const helper = process.env.MAISTER_WINDOWS_NATIVE;
+  if (!helper) throw new Error("The native Windows job helper is required");
+  const token = randomUUID().replaceAll("-", "");
+  const holder = spawn(helper, ["job-own", token, String(process.pid)], {
+    stdio: ["pipe", "pipe", "inherit"], windowsHide: true,
+  });
+  holder.once("error", reportSpawnFailure);
+  holder.once("exit", () => process.exit(125));
+  holder.stdin.once("error", reportSpawnFailure);
+  let proof = "";
+  holder.stdout.setEncoding("utf8");
+  holder.stdout.on("data", (data) => {
+    proof += String(data);
+    if (proof.length > 16) stopGateTree();
+    if (proof.trim() === "ready") process.send?.({ kind: "ready", processOwnerToken: token });
+  });
+}
+
 if (!process.send) process.exit(125);
-process.send({ kind: "ready" });
+if (process.platform === "win32") {
+  try {
+    startWindowsGate();
+  } catch (error) {
+    reportSpawnFailure(error);
+  }
+} else process.send({ kind: "ready" });

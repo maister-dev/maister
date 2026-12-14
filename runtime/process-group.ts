@@ -10,6 +10,7 @@ export type ProcessGroupObservation =
 
 /** Only ESRCH establishes absence; unavailable observations never release ownership. */
 export function processGroupAbsent(group: number): boolean | null {
+  if (process.platform === "win32") return null;
   if (!Number.isSafeInteger(group) || group <= 0) return null;
   try {
     process.kill(-group, 0);

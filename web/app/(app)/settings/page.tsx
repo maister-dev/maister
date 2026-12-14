@@ -6,6 +6,7 @@ import { getTranslations } from "next-intl/server";
 import { PageHeader } from "@/components/ui/page-header";
 import { PersonalExecutionHosts } from "@/components/settings/personal-execution-hosts";
 import { readPersonalHostInventory } from "@/lib/execution-host/personal-inventory";
+import { parseConfiguredAuthOrigin } from "@/lib/auth/safe-redirect";
 import { getSessionUser, hasActiveGlobalRole } from "@/lib/authz";
 import { AcpRunnersPanel } from "@/components/settings/acp-runners-panel";
 import { AdapterSupportPanel } from "@/components/settings/adapter-support-panel";
@@ -57,8 +58,8 @@ export default async function SettingsPage(): Promise<ReactElement> {
 
   return (
     <div className="w-full">
-      <PageHeader className="mb-7" subtitle={t("sub")} title={t("title")} />
-      {personalHosts ? <PersonalExecutionHosts inventory={personalHosts} /> : null}
+      <PageHeader className="mb-7" subtitle={isAdmin ? t("sub") : undefined} title={t("title")} />
+      {personalHosts ? <PersonalExecutionHosts inventory={personalHosts} origin={parseConfiguredAuthOrigin()} /> : null}
 
       {isAdmin ? (
         <>
@@ -189,13 +190,7 @@ export default async function SettingsPage(): Promise<ReactElement> {
             </div>
           ) : null}
         </>
-      ) : (
-        <div className="rounded-[16px] border border-line bg-paper p-7 shadow-[0_1px_0_color-mix(in_oklab,var(--paper)_60%,transparent)_inset,0_12px_32px_-16px_rgba(0,0,0,0.12)]">
-          <p className="text-[13.5px] leading-[1.55] text-mute">
-            {t("forbidden")}
-          </p>
-        </div>
-      )}
+      ) : null}
     </div>
   );
 }

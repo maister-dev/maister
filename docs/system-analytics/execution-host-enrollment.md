@@ -1,6 +1,6 @@
 # Enrollment and project access
 
-**Status:** Designed under [ADR-238](../decisions/adr-238.md).
+**Status:** Implemented under [ADR-238](../decisions/adr-238.md). Native installation and physical release evidence are tracked by [ADR-243](../decisions/adr-243.md).
 
 ## Purpose
 
@@ -8,7 +8,15 @@ An instance administrator invites a machine to this MAIster instance. Host autho
 
 The workload keeps an approved SCP-style SSH repository locator in its original Git form. A relative path remains relative to the remote account. The current grant and applied source revision authorize the selected repository. A named runner is ready only after its installed MCP façade completes a bounded, authenticated HTTPS check against the enrolled Web origin. The probe carries a purpose-limited proof for the current binding and lease. The connector key and workload credentials stay local.
 
-An expired or cancelled invitation is replaceable only after the instance proves it was never consumed. The connector clears that pending exchange and retains the local store and any pending conversion. An ambiguous reply retains its key and attempt. A replay of a consumed invitation can recover the original credential after the invitation deadline. The handoff identifies the intended signed systemd build and the independently trusted verification key.
+The terminal, connector and Web share the issued invitation grammar. Both IDs are lowercase UUIDv4 values and the secret is the unpadded base64url encoding of 32 bytes. Reject malformed input before writing a pending attempt. Validate the protected state before replacing its previous contents.
+
+A first, definitive `403 instance_mismatch` at challenge or `403 invitation_invalid` at redemption clears a newly created attempt. If an earlier exchange may have committed, preserve its key. Recovery first proves the original attempt and returns `409 enrollment_pending_redemption` when the token is still needed. The operator re-enters the original invitation only for an unused exchange.
+
+On redemption or recovery, `409 invitation_already_used` means Web verified the signed challenge and found a complete committed receipt for the same invitation digest under a different attempt. Clear only the losing pending exchange and request a new invitation. Preserve the store and any pending conversion. A generic `409 enrollment_identity_conflict`, including a mismatched key for the same attempt, cannot authorize clearing local identity.
+
+An expired or cancelled invitation is replaceable only after the instance proves it was never consumed. The connector clears that pending exchange and retains the local store and any pending conversion. An ambiguous reply retains its key and attempt. After a lost reply, the connector can prove possession of the original key and recover the committed receipt without resending the invitation. The installer pins the signed build for the host and uses an independently trusted verification key.
+
+The installed controller and tokenless committed recovery are specified in [native execution-host onboarding](execution-host-onboarding.md).
 
 ## Domain entities
 
@@ -63,7 +71,7 @@ An invitation moves from issued to redeemed, expired or cancelled. Only the orig
 
 The first invitation persists an installation UUID and the configured HTTPS origin in the singleton instance record. Subsequent issuance must match that origin. The opaque invitation carries a version, instance UUID, invitation UUID and 256 bits of randomness. Postgres stores its digest. The issuance response discloses the token once and returns the invitation revision as its ETag. An administrator cancelling an invitation supplies that revision in `If-Match`. Repeating a committed cancellation with the same revision returns the resulting revision. A cancellation cannot change a redeemed or expired invitation.
 
-An enrollment challenge expires after 60 seconds and binds one attempt at the configured origin. The signed proof includes the durable workload store identity and the digest of the invitation. Successful redemption consumes the challenge and binds the invitation, host, store and credential in one Postgres transaction. A retry with fresh proof can recover the committed credential even after the invitation's expiry while the original credential remains active and the owner's authority remains current.
+An enrollment challenge expires after 60 seconds and binds one attempt at the configured origin. The signed proof includes the durable workload store identity and the digest of the invitation. Once Web verifies the signature, a refused exchange consumes the challenge too. Web rolls back the refused operation to a savepoint and commits the challenge deletion. Retry with a new challenge bound to the same attempt. Successful redemption consumes the challenge and binds the invitation, host, store and credential in one Postgres transaction. A retry with fresh proof can recover the committed credential even after the invitation's expiry while the original credential remains active and the owner's authority remains current.
 
 Revocation locks the enrolled host revision, revokes active and pending keys, closes the persisted delivery lease, and emits a Postgres notification on commit. The host row and the closed lease retain their identities and last observation. Assignments and accepted work remain available for reconciliation. Gateway closure and transfer admission must also fence against the committed credential state.
 
@@ -73,7 +81,7 @@ The local operator can run `maister-supervisor unpair` with the active credentia
 
 ## Process flows
 
-The headless installer verifies the release, installs the workload account, service and MCP façade, and stores the key outside the immutable artifact. Web commits the redemption and host together after proof of possession. An active project administrator can approve an offered host and credential-free source. Host-local checks under the workload UID verify Git and the named runner. Web revokes active sessions and transfer tickets on credential revoke and preserves receipts already accepted.
+The native installer configures separate connector and workload identities and deploys the MCP façade. After installation the shared `start --web` controller asks for an invitation only when recovery and credential reuse cannot proceed. Web commits redemption and host identity together after proof of possession. The connector owns the key outside the release and opens WSS or authenticated HTTPS. An active project administrator approves the offered host and credential-free source, then may request a named runner check. The workload verifies Git, model access and the MCP façade under its own account. A failed or interrupted administrator check supersedes older success for that host, project, grant, runner and profile. The administrator repeats the check after correcting the failure. Web uses the current witnesses with the active lease, grant and runner revision to assign the pinned Run. Revocation closes the credential and active delivery while preserving accepted receipts.
 
 ## Expectations
 
@@ -89,6 +97,8 @@ The headless installer verifies the release, installs the workload account, serv
 ## Linked artifacts
 
 - [Host identity and configuration](execution-hosts.md)
+- [Installed onboarding and native state boundaries](../supervisor.md#installed-onboarding)
+- [Shared controller and release evidence](execution-host-onboarding.md)
 - [Runner readiness](acp-runners.md)
 - [Current supervisor](../../supervisor/src/main.ts)
 - [Stage D traceability](execution-host-stage-d-traceability.md)

@@ -18,7 +18,7 @@ export async function GET(request: Request, { params }: ProjectBindingRouteConte
   try {
     const scope = await projectBindingRouteAuthority(params, request);
     const db = getDb();
-    const readRevision = async () => (await getProjectBindingSettings(db, scope)).body.viewRevision;
+    const readRevision = async () => (await getProjectBindingSettings(db, scope, request.url)).body.viewRevision;
     const initial = await readRevision();
     const close = new AbortController();
     const signal = AbortSignal.any([request.signal, close.signal]);

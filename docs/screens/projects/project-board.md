@@ -409,3 +409,7 @@ The project header exposes tasks before retained work details. Open Runs and wor
 ## Product workspace (Implemented)
 
 See the [Product workspace screen](product-workspace.md) for view switching and the presentation of this surface.
+
+## Native host onboarding
+
+The [launch dialog](../chrome/launch-dialog.md#native-host-onboarding) retains the explicit per-Run host selection and presents the actual assignment. The project administrator manages approval and the selected runner check in [Execution hosts](project-settings-execution-hosts.md).

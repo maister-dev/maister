@@ -1340,6 +1340,30 @@
           "reason"
         ],
         "properties": {
+          "readinessDetail": {
+            "type": "string",
+            "enum": [
+              "ready",
+              "host_disconnected",
+              "binding_pending",
+              "runner_unselected",
+              "probe_pending",
+              "runner_check_unsupported",
+              "host_transport_operations_unavailable",
+              "runner_disabled",
+              "runner_diagnostics_unavailable",
+              "runner_adapter_unavailable",
+              "runner_configuration_unavailable",
+              "runner_smoke_required",
+              "git_source_unavailable",
+              "facade_toolset_unavailable",
+              "facade_https_proof_required",
+              "facade_web_unreachable",
+              "host_readiness_probe_unavailable",
+              "waiting_for_source_verification",
+              "project_binding_required"
+            ]
+          },
           "schemaVersion": {
             "type": "integer",
             "minimum": 2,
@@ -1438,6 +1462,30 @@
           "actualExecutionHostId"
         ],
         "properties": {
+          "readinessDetail": {
+            "type": "string",
+            "enum": [
+              "ready",
+              "host_disconnected",
+              "binding_pending",
+              "runner_unselected",
+              "probe_pending",
+              "runner_check_unsupported",
+              "host_transport_operations_unavailable",
+              "runner_disabled",
+              "runner_diagnostics_unavailable",
+              "runner_adapter_unavailable",
+              "runner_configuration_unavailable",
+              "runner_smoke_required",
+              "git_source_unavailable",
+              "facade_toolset_unavailable",
+              "facade_https_proof_required",
+              "facade_web_unreachable",
+              "host_readiness_probe_unavailable",
+              "waiting_for_source_verification",
+              "project_binding_required"
+            ]
+          },
           "schemaVersion": {
             "type": "integer",
             "minimum": 2,
@@ -1523,6 +1571,21 @@
             "nullable": true,
             "enum": [
               null
+            ]
+          },
+          "queueReason": {
+            "type": "string",
+            "enum": [
+              "launch_capacity_wait",
+              "launch_parent_capacity_wait",
+              "launch_execution_host_capacity",
+              "launch_execution_host_limit_required",
+              "launch_execution_host_unavailable",
+              "launch_execution_host_draining",
+              "host_pressured",
+              "project_binding_required",
+              "host_transport_operations_unavailable",
+              "launch_runner_readiness_required"
             ]
           }
         }
@@ -1627,6 +1690,21 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 128
+          },
+          "queueReason": {
+            "type": "string",
+            "enum": [
+              "launch_capacity_wait",
+              "launch_parent_capacity_wait",
+              "launch_execution_host_capacity",
+              "launch_execution_host_limit_required",
+              "launch_execution_host_unavailable",
+              "launch_execution_host_draining",
+              "host_pressured",
+              "project_binding_required",
+              "host_transport_operations_unavailable",
+              "launch_runner_readiness_required"
+            ]
           }
         }
       },

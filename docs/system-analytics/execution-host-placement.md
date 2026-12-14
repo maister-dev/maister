@@ -1,10 +1,12 @@
 # Execution-host placement and capacity
 
-**Status:** Designed under [ADR-238](../decisions/adr-238.md).
+**Status:** Implemented for the paths exercised in the [Stage D matrix](execution-host-stage-d-traceability.md). The remaining scenarios are Designed under [ADR-238](../decisions/adr-238.md) and require separate qualification.
 
 ## Purpose
 
 Place newly admitted eligible project work on a pinned or available supervisor while retaining stable ownership across preparation, resume and recovery.
+
+The [native onboarding contract](execution-host-onboarding.md) specifies selected-runner readiness and the safe readiness detail exposed to the board while a launch waits.
 
 ## Domain entities
 
@@ -20,6 +22,14 @@ and a strong ETag. The authorized v1 resource returns
 Migration [0457](../../web/lib/db/migrations/0457_stage_d_host_registry.sql) expands the request ledger. During coexistence a v1 intent insert creates its matching request in the same transaction. The [0458 backfill](../../web/lib/db/migrations/0458_stage_d_launch_backfill.sql) copies retained keys in primary-key order with a durable cursor per transaction. It preserves the frozen snapshots. The [0459 validation](../../web/lib/db/migrations/0459_stage_d_validate_launch_requests.sql) verifies the intent-to-request foreign key after the last page. A Stage D claim needs the new placement writer capability before its first update. The shared reservation guard includes source-pending rows when ordinary launches and historical Run producers compete. The migration reconciles previously unrecorded host slot debits under the scheduler lock.
 
 ## State machine
+
+Pinned outbound code delivery checks project eligibility for scheduled launches, retries, children and tasks. A shared workspace retains its owner. Placement revalidates the owner before reserving capacity and reuses the accepted execution’s reservation. Automatic selection retains the standalone launch restrictions.
+
+[Migration 0502](../../web/lib/db/migrations/0502_stage_d_source_waits.sql) stores one safe source observation per request separately from the immutable admission witness. [Migration 0503](../../web/lib/db/migrations/0503_stage_d_source_wait_detail.sql) rejects unknown details and `ready`. The source worker locks the pending request and compares its state version and database observation time. The authorized current receipt can report `git_source_unavailable`, `binding_pending` or `host_disconnected`. Auto shows a specific reason only when candidates agree. A fresh admission replay still returns the original receipt. Promotion and terminal outcomes supersede the observation.
+
+For enrolled hosts, require both `checkProjectRunner` and `project.runner.smoke-check.v1`. The project settings view and board preview return `runner_check_unsupported` until the operator upgrades and reconnects an older host. A configured runner is selectable for preview. The versioned catalog reports `Unknown` independently of the direct supervisor's diagnostics. Only the matching project evidence can authorize dispatch. Protected inputs additionally require `workspace.protected-inputs.v1`. For manual Agent Runs, both automatic and pinned placement carry the effective checkout mode and Agent ID through selection and transactional revalidation. A read-only checkout or an enabled linked context repository rules out a host without that capability before a slot is reserved. For the pinned Flow revision, placement inspects the compiled nodes for shell form answers and enabled context repositories. Disabling context mounts removes only the context requirement. Ordinary scratch worktrees remain eligible.
+
+A pending source observation can change without mutating the launch request. The receipt stream emits the new safe `readinessDetail` at the same `stateVersion`. The original idempotency reply and cancel or replace precondition remain stable.
 
 A source-pending request reserves the ordinary task, with no host or pool debit. Once source and current authority are verified, acceptance records the immutable intent. A feasible scheduler claim attaches the host and reserved Run ID, then the Run transaction transfers its provisional debit. Positive quiescence releases the debit. Ambiguous delivery retains it.
 

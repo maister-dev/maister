@@ -26,26 +26,100 @@ The host contract provides:
 - durable event replay across reconnects and restarts;
 - runtime content addressed through opaque object references.
 
-## Enrolled supervisors
+## Connect an execution host
 
-In an installation with enrollment enabled, open **Settings → Execution hosts**
-and give the operator the headless enrollment command and its short-lived
-invitation. Use a verified supervisor release and preserve its state across
-upgrades. The host connects outbound over port 443, preferring WSS. A proxy
-that blocks Upgrade can still carry authenticated HTTPS long polling.
-Each additional enrolled supervisor uses the same command. Enrollment requires
-no per-host setting or restart on the web service.
+1. [Verify the signed CLI](#install-the-verified-cli) and install it for [macOS](#macos), [Linux](#linux) or [Windows](#windows).
+2. Ask an instance administrator to open **Settings → Execution hosts** and enter a **Host name**. Under **Host owner**, the administrator selects your email for a personal host or **Instance (shared host)** for a shared machine, then selects **Generate one-time invitation**. Ask for the invitation and the start command through a private channel.
+3. Open a terminal on the host and run the command from the panel. Use the Web address shown there.
 
-The inventory shows the active transport and its limitations, software build,
-execution backend, environments, and occupied and total slots. An offline host
-retains its last observed metadata. Approve repository access in the project’s
-execution host settings. A personal host also needs an offer from its owner.
-Git and runner credentials stay with the workload account. Choose **Any
-eligible supervisor** for new project Runs or choose a particular supervisor.
-Work can wait for repository verification or a free slot. After placement,
-the Run and its workspace retain the same owner. A connected supervisor needs
-current repository, runner and transport readiness for that project to take
-queued work.
+   ```bash
+   maister-supervisor start --web https://maister.example.com
+   ```
+
+   Paste the invitation at the hidden prompt and press Enter. The connector opens an outbound connection over port 443 using WSS or authenticated HTTPS long polling. The CLI waits for authentication. Enrollment needs no source checkout, Docker, SSH tunnel or Web restart.
+4. For a personal host, open **Settings → Personal execution hosts** in the left rail. Select your host and project, then choose **Offer to project**. The project administrator opens **Settings → Execution hosts** on the project board, verifies the repository and tracked branch and selects **Approve repository access**. You can use **Refresh status** in your personal host list to see when the supervisor confirms the repository.
+5. **Connected to Web** confirms the connection. To run project work, the host operator must also configure [Git and the runner](#workload). In the project's execution host settings, the project administrator selects the runner, confirms the provider request beside this host and selects **Check runner**. Wait for **Ready to run this project with the selected runner**. MAIster verifies model access, the approved Git branch and outbound access from the installed MCP façade to Web.
+6. On the board, choose **Launch** on a new task or **Run again** on a previous task. In **Supervisor**, select this host by name, then choose **Launch**. A pinned launch waits for that host if readiness or capacity changes.
+7. Check the assigned supervisor and host ID in the launch dialog. Choose **Open Run** and verify the result. Record the Run ID, assigned host ID and result. Compare the assigned host ID with `hostId` in `maister-supervisor status`.
+
+If the host is connected but the binding is still pending, the project administrator should verify that approval covers the displayed source. If the host has disconnected, the host operator runs the start command shown in **Personal execution hosts** or the invitation panel. If live updates stop, the project administrator selects **Reload execution hosts** in the project settings. The board updates the wait reason while it verifies the source. If a runner check is active, wait for it to finish. During cooldown, retry at the time shown. If Git fails, fix access to the exact approved branch under the workload identity. If runner access fails, the workload operator fixes the adapter or provider credentials. After a failed or interrupted check, the project administrator must run **Check runner** again, even if an earlier check passed.
+
+### Install the verified CLI
+
+Use only a build approved for your OS and CPU. If your administrator has no approved build for this combination, stop before requesting an invitation. Obtain the archive, its SHA-256 file and signature, and the approved build ID from your release administrator. Obtain the trusted verification key independently. Verify the Ed25519 signature of the SHA-256 file and compare its digest with the archive before extracting the installer. In each example, `candidate` is the directory containing the single signed archive and its two verification files, `verified` is the extracted tree, and `trusted.pem` is the verification key.
+
+### macOS
+
+Use the matching Apple Silicon or Intel archive. Install a system Node.js build (24.15+ within 24.x, or 26.13+ within 26.x). The Node executable and its parent directories must be owned by root and protected against writes by other accounts. Use the actual protected Node path. The example uses `/opt/node/bin/node`. A user-managed Homebrew or nvm installation does not meet the ownership requirement.
+
+```bash
+sudo /opt/node/bin/node ./verified/deploy/maister-supervisor.mjs install-service \
+  --release-dir ./candidate --verification-key ./trusted.pem --build-id BUILD_UUID
+```
+
+The installer creates the system launchd jobs and adds `/opt/maister-supervisor/bin` through `/etc/paths.d/maister-supervisor`. Open a new login shell and verify that `command -v maister-supervisor` prints `/opt/maister-supervisor/bin/maister-supervisor`. The command can request administrator permission in the terminal when it starts or stops them.
+
+If installation stops during account creation, repeat the same verified install command. If the installer reports conflicting accounts, ask the system administrator to check the service identities before retrying.
+
+### Linux
+
+Use the archive for your architecture on a systemd host. Install a supported, root-owned Node.js executable on a protected system path. Use your actual Node path in the installation command.
+
+```bash
+sudo /opt/node/bin/node ./verified/deploy/maister-supervisor.mjs install-service \
+  --release-dir ./candidate --verification-key ./trusted.pem --build-id BUILD_UUID
+```
+
+The installer adds the command, two systemd services, and their private workload socket. The command can request sudo permission in the terminal. The workload uses private temporary storage for runner checks.
+
+### Windows
+
+Use the native x64 or arm64 archive and a matching supported Node.js installation. Open an elevated PowerShell window for installation and service management.
+
+```powershell
+node .\verified\deploy\maister-supervisor.mjs install-service `
+  --release-dir .\candidate --verification-key .\trusted.pem --build-id BUILD_UUID
+```
+
+The installer provisions the workload and connector as separate Windows services and adds the CLI to the machine path. Open a new elevated terminal to refresh `PATH`, then run the shared start command above. Install Git for Windows system-wide with Bash at `%ProgramFiles%\Git\bin\bash.exe`. Put Git and any additional adapters on the machine path before starting the services. Run `maister-supervisor --help` for Windows commands. Use Bash scripts with a shebang for executable Flow assets. If only the workload started, run `maister-supervisor service stop`. The connector checks locally that work has finished without reconnecting to Web. To retry installation, stop the services first and keep the original service accounts. Windows currently declines work requiring a read-only checkout, protected context repositories or protected form answers for shell steps. Select a host that supports those protections for such tasks.
+
+## Workload
+
+The package includes the Claude and Codex ACP adapters. On macOS and Linux, the workload searches the verified Node directory and the packaged adapter directory first. On Windows, it runs the bundled adapters with the installed Node executable.
+
+Provide Git access for the installed workload account. For an SSH remote, use a dedicated repository key and a trusted `known_hosts` entry. Put them under `.ssh` in the workload home. Use the default key filename for your key type, such as `id_ed25519`, or specify `IdentityFile` in that account's SSH configuration. Give the key only the repository access the project needs. Add write access if the Flow needs to publish changes.
+
+| Platform | Workload identity | Workload home |
+| --- | --- | --- |
+| macOS | `_maisterworkload` | `/var/db/maister-supervisor-workload` |
+| Linux | `maister-workload` | `/var/lib/maister-supervisor-workload` |
+| Windows | `NT SERVICE\MAIsterWorkload` | `%ProgramData%\MAIster Supervisor Workload` |
+
+On macOS and Linux, give the workload account ownership of the Git private files, with `0700` on `.ssh` and `0600` on the key. On Windows, create new files inside the existing protected workload directory so they inherit its service ACL. For Windows OpenSSH, set the private key owner to `NT SERVICE\MAIsterWorkload` and check its ACL with `icacls`. Keep the workload identity, Administrators and SYSTEM as the only principals with access.
+
+For Claude with the Anthropic provider, provision the API key from your secret store. Place the single-line key in `anthropic-api-key` in the workload home. On macOS and Linux, the file must belong to the workload account and have mode `0600`. On Windows, create the file inside the protected workload directory and verify that it inherits the workload service ACL. The supervisor reads it when it starts a Claude process or checks that runner. Select the named Claude runner in project settings and use **Check runner** to verify model access. For other runners, follow their workload account authentication instructions. See [Runners and models](/administration/runners-and-models).
+
+## Repeat start, stop, and recover
+
+- On macOS and Linux, approve the administrator prompt when managing services, pausing or resuming. On Windows, use an elevated PowerShell window.
+- Run `maister-supervisor status` to check service, enrollment and connection. A connected host reports `projectReadiness` as `check_in_web`. Check the exact project and runner in project settings.
+- Run the same `maister-supervisor start --web https://maister.example.com` command after stopping or rebooting. An enrolled host reuses its host identity and credential. With an active connection the command returns successfully without prompting.
+- Use `maister-supervisor service stop` to stop the services and preserve enrollment and workload state. If active work or a runner check prevents a safe stop, admission stays paused. Let the work finish and retry the stop. A manual `maister-supervisor pause` survives a restart. Use `maister-supervisor resume` to accept work again. When upgrading, stop first and rerun `install-service` with the new signed candidate and `--upgrade`.
+- On macOS and Linux, stop the services before moving Node. Rerun the verified `install-service` command for the same build using the new protected Node path.
+- Ctrl-C cancels terminal input or waiting, including an open input pipe. If service startup already completed, the services keep running. Retry the same command after an interruption or network error. A committed enrollment can recover with its original key even when the invitation has expired. If the exchange never committed, enter the same invitation when prompted. If the format is invalid, paste the complete invitation again. If Web reports `invitation_already_used`, ask the instance administrator for a fresh invitation and repeat the start command. For an identity conflict, preserve the local state and ask the administrator to check the existing host. If Web confirms an unused invitation has expired or been cancelled, ask the instance administrator for a replacement. For a revoked host or a different Web origin, ask the administrator to check the existing registration before changing anything.
+
+For automation, send the invitation on standard input through your secret store. These examples use a restricted temporary file containing just the invitation. Remove the file using your secret store cleanup after the command finishes.
+
+```bash
+maister-supervisor start --web https://maister.example.com --invitation-stdin < "$invitation_file"
+```
+
+```powershell
+Get-Content -LiteralPath $invitationFile -Raw |
+  maister-supervisor start --web https://maister.example.com --invitation-stdin
+```
+
+The installed launcher leaves standard input unread when the existing credential is enough. For the transport, credential and assignment contracts, see the [engineering reference](https://github.com/maister-dev/maister/blob/master/docs/supervisor.md#installed-onboarding).
 
 ## Event delivery and lag
 

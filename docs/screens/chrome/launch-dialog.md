@@ -159,6 +159,7 @@ by the server. See [admission](../../system-analytics/task-launch-admission.md).
 for compatibility. `consensusRunnerSlots` retains the consensus-only subset
 for existing clients. The browser sends draft choices through the no-store
 `POST /api/runs/launch-options` and submits the matching settings token.
+The dialog receives a placement-bound settings token even when the task still needs a Flow. For a pinned host, the preview names the affected runner beside its next step. It shows the first current failure in selection order before pending probes and clears that guidance while a new preview loads.
 Project mapping changes use the existing project-scoped
 `PATCH /api/projects/{slug}/flow-runner-remaps`, guarded by `editSettings`.
 The consensus admission contract is described in
@@ -195,3 +196,7 @@ ADR-132). The shortcut glyph is OS-derived, not translated.
 ## Package 2 presentation (Implemented)
 
 Use “This launch” to review one-run choices. The separately labeled project mapping action saves future defaults for the enabled revision. Closing the dialog discards unsubmitted choices.
+
+## Native host onboarding
+
+The **Supervisor** selector names the pinned project default when available and shows a single automatic choice. Changing hosts hides the previous runner verdict until the new preview arrives. Preview registers demand for the selected runners. During source verification the dialog refreshes the safe wait detail on every receipt event, including repeated version IDs. A late response from an earlier refresh cannot replace the latest observation. The launch stream shows connection status and a reconnect control on failure. Settlement or a terminal request closes the stream. After binding, use the actual assigned host ID and the linked Run ID to check the result, even when another machine shares its display name. See [placement](../../system-analytics/execution-host-placement.md) and [ADR-243](../../decisions/adr-243.md).

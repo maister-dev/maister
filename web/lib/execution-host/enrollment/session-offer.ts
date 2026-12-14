@@ -5,6 +5,7 @@ import type { ExecutionHostDescriptor } from "../../../../runtime/execution-host
 import type { MachineCredentialScope } from "../../../../runtime/execution-host-enrollment";
 import type { Db } from "@/lib/execution-host/db";
 
+import { PROJECT_RUNNER_CHECK_CAPABILITY } from "../../../../runtime/execution-host-runner-check";
 import { randomUUID } from "node:crypto";
 
 import { and, eq, gt, isNull } from "drizzle-orm";
@@ -24,6 +25,7 @@ import {
   executionHostPollControlOperations,
   executionHostWssOperations,
   HTTPS_POLL_LEDGER_CAPABILITY,
+  PROTECTED_WORKSPACE_INPUTS,
   HTTPS_POLL_EVENTS_CAPABILITY,
 } from "../../../../runtime/execution-host-control";
 import {
@@ -270,9 +272,11 @@ export async function prepareSessionOffer(
       hello,
       helloDigest,
       wireVersion,
-      effectiveOperations: [...modeOperations, LOCAL_SLOT_CLAIMS_CAPABILITY,
+      effectiveOperations: [...modeOperations, LOCAL_SLOT_CLAIMS_CAPABILITY, PROTECTED_WORKSPACE_INPUTS,
+        ...(modeOperations.some((operation) => operation === "checkProjectRunner") ? [PROJECT_RUNNER_CHECK_CAPABILITY] : []),
         ...(modeOperations.some((operation) => operation === "probeProjectFacade") ? [facadeHttpsProbeCapability] : [])]
-        .filter((operation) => hello.capabilities.includes(operation)),
+        .filter((operation) => hello.capabilities.includes(operation) &&
+          (operation !== "checkProjectRunner" || hello.capabilities.includes(PROJECT_RUNNER_CHECK_CAPABILITY))),
       attachmentId: null,
       gatewayId: null,
       expiresAt: new Date(now.getTime() + EXECUTION_HOST_SESSION_OFFER_TTL_MS),

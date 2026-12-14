@@ -1,15 +1,24 @@
 import type { BigIntStats, ReadStream } from "node:fs";
 import type { FileHandle } from "node:fs/promises";
 
+import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { constants } from "node:fs";
-import { open, rename, unlink } from "node:fs/promises";
+import { closeSync, constants, fsyncSync, openSync, renameSync } from "node:fs";
+import { lstat, open, realpath, rename, rm, unlink } from "node:fs/promises";
 import { dirname } from "node:path";
+import { promisify } from "node:util";
 
-import { MAX_ACTIVE_OBJECT_READS, MAX_OBJECT_RESPONSE_BYTES } from "../../runtime/object-integrity";
+import {
+  MAX_ACTIVE_OBJECT_READS,
+  MAX_OBJECT_RESPONSE_BYTES,
+} from "../../runtime/object-integrity";
 
 import { HostRuntimeEventError } from "./host-runtime-errors";
 import { SupervisorError } from "./types";
+import {
+  invokeWindowsSupervisorNative,
+  windowsSupervisorNativePath,
+} from "./windows-process-job";
 
 export { MAX_ACTIVE_OBJECT_READS, MAX_OBJECT_RESPONSE_BYTES };
 // D5 read bounds: two verification scans may hold a response spool at once, so
@@ -92,6 +101,7 @@ export function sealedFileIdentity(stat: BigIntStats): SealedFileIdentity {
 function unchanged(before: BigIntStats, after: BigIntStats): boolean {
   return (
     after.isFile() &&
+    after.nlink === 1n &&
     before.dev === after.dev &&
     before.ino === after.ino &&
     before.size === after.size &&
@@ -100,14 +110,57 @@ function unchanged(before: BigIntStats, after: BigIntStats): boolean {
   );
 }
 
-/** O_NONBLOCK keeps a substituted FIFO from hanging before the regular-file check. */
-async function openObject(path: string): Promise<FileHandle> {
+async function privateFileIdentity(path: string): Promise<BigIntStats> {
+  const entry = await lstat(path, { bigint: true });
+
+  if (!entry.isFile() || entry.nlink !== 1n || (await realpath(path)) !== path)
+    throw objectIntegrityError();
+
+  return entry;
+}
+
+type PrivateOutput = { file: FileHandle; initial: BigIntStats };
+
+export async function verifyPrivateOutput(
+  path: string,
+  { file, initial }: PrivateOutput,
+): Promise<void> {
+  const current = await privateFileIdentity(path).catch((error: unknown) => {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT")
+      throw objectIntegrityError();
+    throw error;
+  });
+
+  if (
+    !unchanged(initial, current) ||
+    !unchanged(initial, await file.stat({ bigint: true }))
+  )
+    throw objectIntegrityError();
+}
+
+// Compare the directory entry to the actual handle, including on Windows
+// where O_NOFOLLOW is unavailable. O_NONBLOCK prevents a FIFO swap hanging us.
+export async function openPrivateOutput(path: string): Promise<PrivateOutput> {
+  let file: FileHandle | undefined;
+
   try {
-    return await open(
+    const initial = await privateFileIdentity(path);
+
+    file = await open(
       path,
-      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+      constants.O_RDONLY |
+        (process.platform === "win32"
+          ? 0
+          : constants.O_NOFOLLOW | constants.O_NONBLOCK),
     );
+    const output = { file, initial };
+
+    await verifyPrivateOutput(path, output);
+
+    return output;
   } catch (error) {
+    await file?.close();
+    if (error instanceof SupervisorError) throw error;
     const code = (error as NodeJS.ErrnoException).code;
 
     if (code === "ENOENT")
@@ -142,13 +195,67 @@ async function writeBytes(handle: FileHandle, bytes: Buffer): Promise<void> {
   }
 }
 
-export async function syncObjectDirectory(path: string): Promise<void> {
-  const directory = await open(dirname(path), "r");
+// The writer has already synced and closed the exclusive staging file.
+// Windows publishes with WRITE_THROUGH instead of flushing a directory handle.
+function publicationError(cause: unknown): HostRuntimeEventError {
+  return new HostRuntimeEventError(
+    "runtime_storage_unavailable",
+    "runtime object publication failed",
+    { cause },
+  );
+}
 
+export function publishObjectSync(
+  temporary: string,
+  destination: string,
+): void {
   try {
-    await directory.sync();
-  } finally {
-    await directory.close();
+    if (process.platform === "win32") {
+      invokeWindowsSupervisorNative(["publish-object", temporary, destination]);
+
+      return;
+    }
+    renameSync(temporary, destination);
+    const directory = openSync(dirname(destination), "r");
+
+    try {
+      fsyncSync(directory);
+    } finally {
+      closeSync(directory);
+    }
+  } catch (error) {
+    throw publicationError(error);
+  }
+}
+
+export async function publishObject(
+  temporary: string,
+  destination: string,
+): Promise<void> {
+  try {
+    if (process.platform === "win32") {
+      await promisify(execFile)(
+        windowsSupervisorNativePath(),
+        ["publish-object", temporary, destination],
+        {
+          windowsHide: true,
+          timeout: 4_000,
+          maxBuffer: 4096,
+        },
+      );
+
+      return;
+    }
+    await rename(temporary, destination);
+    const directory = await open(dirname(destination), "r");
+
+    try {
+      await directory.sync();
+    } finally {
+      await directory.close();
+    }
+  } catch (error) {
+    throw publicationError(error);
   }
 }
 
@@ -160,15 +267,13 @@ export async function sealObjectFile(input: {
   maxBytes: number;
   expected?: { sizeBytes: number; sha256: string };
 }): Promise<SealedFileIdentity & { sizeBytes: number; sha256: string }> {
-  const source = await openObject(input.path);
+  const output = await openPrivateOutput(input.path);
+  const { file: source, initial } = output;
   const temporary = input.temporaryPath;
   let target: FileHandle | undefined;
   let temporaryExists = false;
 
   try {
-    const initial = await source.stat({ bigint: true });
-
-    if (!initial.isFile()) throw objectIntegrityError();
     if (initial.size > BigInt(input.maxBytes))
       throw new SupervisorError(
         "PRECONDITION",
@@ -202,8 +307,8 @@ export async function sealObjectFile(input: {
     }
     const sha256 = digest.digest("hex");
 
+    await verifyPrivateOutput(input.path, output);
     if (
-      !unchanged(initial, await source.stat({ bigint: true })) ||
       BigInt(sizeBytes) !== initial.size ||
       (input.expected &&
         (sizeBytes !== input.expected.sizeBytes ||
@@ -215,9 +320,8 @@ export async function sealObjectFile(input: {
 
     await target.close();
     target = undefined;
-    await rename(temporary, input.destinationPath);
+    await publishObject(temporary, input.destinationPath);
     temporaryExists = false;
-    await syncObjectDirectory(input.destinationPath);
 
     return { ...identity, sizeBytes, sha256 };
   } catch (error) {
@@ -238,7 +342,7 @@ export async function sealObjectFile(input: {
       try {
         await target?.close();
       } finally {
-        if (temporaryExists) await unlink(temporary);
+        if (temporaryExists) await rm(temporary, { force: true });
       }
     }
   }
@@ -254,17 +358,16 @@ export async function verifyObjectResponse(input: {
   range: ObjectByteRange;
   signal?: AbortSignal;
 }): Promise<VerifiedObjectResponse> {
-  const source = await openObject(input.path);
+  const output = await openPrivateOutput(input.path);
+  const { file: source, initial } = output;
   let spool: FileHandle | undefined;
   let spoolExists = false;
   let sourceClosed = false;
 
   try {
-    const initial = await source.stat({ bigint: true });
     const identity = sealedFileIdentity(initial);
 
     if (
-      !initial.isFile() ||
       initial.size !== BigInt(input.sizeBytes) ||
       identity.sealedDevice !== input.identity.sealedDevice ||
       identity.sealedInode !== input.identity.sealedInode

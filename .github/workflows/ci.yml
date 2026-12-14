@@ -56,6 +56,7 @@ jobs:
         run: |
           pnpm validate:docs:all
           pnpm validate:contracts
+          pnpm test:supervisor-onboarding
 
       - name: Lint (web)
         run: pnpm --filter maister-web lint
@@ -432,17 +433,20 @@ jobs:
       - name: Upload actual isolation reports
         id: isolation_reports
         if: always()
+        continue-on-error: true
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: execution-isolation-part-${{ matrix.part }}-of-6-reports
-          path: ${{ runner.temp }}/maister-isolation-evidence/ci-reports/
+          name: &isolation_reports_name execution-isolation-part-${{ matrix.part }}-of-6-reports
+          path: &isolation_reports_path ${{ runner.temp }}/maister-isolation-evidence/ci-reports/
           if-no-files-found: error
       - name: Preserve failed outer reports before runtime cleanup
+        id: isolation_raw_reports
         if: always()
+        continue-on-error: true
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: execution-isolation-part-${{ matrix.part }}-of-6-raw-reports
-          path: ${{ runner.temp }}/maister-isolation-evidence/maister-ab-isolation-*/vitest.json
+          name: &isolation_raw_reports_name execution-isolation-part-${{ matrix.part }}-of-6-raw-reports
+          path: &isolation_raw_reports_path ${{ runner.temp }}/maister-isolation-evidence/maister-ab-isolation-*/vitest.json
           if-no-files-found: error
       - name: Symbolize PostgreSQL crash cores before runtime cleanup
         if: failure() && steps.postgres_crash_capture.outcome == 'success'
@@ -471,12 +475,55 @@ jobs:
             COLIMA_HOME="$runtime_dir/colima" "$runtime_dir/bin/colima" --profile maister-s52 delete --force
           fi
       - name: Preserve isolation diagnostics
+        id: isolation_diagnostics
         if: always()
+        continue-on-error: true
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: execution-isolation-part-${{ matrix.part }}-of-6-diagnostics
-          path: ${{ runner.temp }}/maister-isolation-evidence/
+          name: &isolation_diagnostics_name execution-isolation-part-${{ matrix.part }}-of-6-diagnostics
+          path: &isolation_diagnostics_path ${{ runner.temp }}/maister-isolation-evidence/
           if-no-files-found: error
+      # Retry failed evidence uploads after cleanup with the same artifact identity.
+      - name: Wait for the artifact service before retrying
+        id: isolation_upload_backoff
+        if: >-
+          ${{ !cancelled() &&
+          (steps.isolation_reports.outcome == 'failure' ||
+          steps.isolation_raw_reports.outcome == 'failure' ||
+          steps.isolation_diagnostics.outcome == 'failure') }}
+        timeout-minutes: 1
+        shell: bash
+        run: sleep 45
+      - name: Retry isolation reports upload
+        id: isolation_reports_retry
+        if: ${{ !cancelled() && steps.isolation_reports.outcome == 'failure' }}
+        timeout-minutes: 1
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: *isolation_reports_name
+          path: *isolation_reports_path
+          if-no-files-found: error
+          overwrite: true
+      - name: Retry isolation raw-reports upload
+        id: isolation_raw_reports_retry
+        if: ${{ !cancelled() && steps.isolation_raw_reports.outcome == 'failure' }}
+        timeout-minutes: 1
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: *isolation_raw_reports_name
+          path: *isolation_raw_reports_path
+          if-no-files-found: error
+          overwrite: true
+      - name: Retry isolation diagnostics upload
+        id: isolation_diagnostics_retry
+        if: ${{ !cancelled() && steps.isolation_diagnostics.outcome == 'failure' }}
+        timeout-minutes: 1
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: *isolation_diagnostics_name
+          path: *isolation_diagnostics_path
+          if-no-files-found: error
+          overwrite: true
 
   execution-isolation-complete:
     name: A/B isolation complete (macOS Intel)
@@ -629,6 +676,56 @@ jobs:
           name: stage-d-replica-evidence
           path: web/stage-d-replicas.log
 
+  execution-supervisor-native-install:
+    name: Native supervisor install (${{ matrix.target }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: darwin-arm64, runner: macos-15 }
+          - { target: darwin-x64, runner: macos-15-intel }
+          - { target: linux-x64, runner: ubuntu-24.04 }
+          - { target: linux-arm64, runner: ubuntu-24.04-arm }
+          - { target: win32-x64, runner: windows-2025 }
+          - { target: win32-arm64, runner: windows-11-arm }
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: 24.22.3
+          architecture: ${{ endsWith(matrix.target, '-arm64') && 'arm64' || 'x64' }}
+      - uses: actions/setup-go@v6
+        if: runner.os == 'Windows'
+        with:
+          go-version-file: deploy/windows/go.mod
+          cache-dependency-path: deploy/windows/go.sum
+      - uses: pnpm/action-setup@v6.1.1
+        with:
+          version: 11.3.0
+          cache: true
+          cache_dependency_path: pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - name: Test Windows service startup and peer refusal
+        if: runner.os == 'Windows'
+        run: go test -mod=readonly ./...
+        working-directory: deploy/windows
+      - run: pnpm --filter @maister/supervisor test:unit src/__tests__/workspace-platform.test.ts
+      - name: Validate launchd definitions and terminal input
+        if: runner.os == 'macOS'
+        run: pnpm test:supervisor-onboarding
+      - name: Verify signed native artifact and installed service boundary
+        shell: bash
+        run: |
+          set -o pipefail
+          pnpm qualify:supervisor:native-install "$GITHUB_SHA" "${{ matrix.target }}" | tee native-install.jsonl
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: supervisor-native-install-${{ matrix.target }}
+          path: native-install.jsonl
+
   execution-stage-d-artifacts:
     name: Stage D signed supervisor artifacts
     runs-on: ubuntu-latest
@@ -686,12 +783,7 @@ jobs:
           done
           candidate="${candidates[0]}"
           archives=("$candidate"/*.tar.gz)
-          # The hosted Ubuntu image grants write access to /opt during provisioning.
-          if [[ ! -d /opt || -L /opt || "$(stat -c '%u' /opt)" != 0 ]]; then
-            echo 'Expected /opt to be a root-owned directory on the disposable runner' >&2
-            exit 1
-          fi
-          sudo chmod go-w /opt
+          bash scripts/prepare-supervisor-linux-runner.sh
           # Use the job's supported Node binary on the disposable systemd runner.
           sudo install -m 0755 "$(command -v node)" /usr/local/bin/node
           if sudo /usr/local/bin/node deploy/maister-supervisor.mjs install-service \

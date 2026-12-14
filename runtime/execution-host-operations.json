@@ -1,6 +1,14 @@
 {
   "version": 1,
   "operations": {
+    "checkProjectRunner": {
+      "profile": "control",
+      "direction": "webToHost",
+      "authority": "projectSettings",
+      "owner": "current applied grant and named runner check claim",
+      "deadlineMs": 75000,
+      "outcome": "read"
+    },
     "health": {
       "profile": "control",
       "direction": "webToHost",

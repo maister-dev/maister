@@ -1,0 +1,71 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+
+import { darwinLaunchdDefinitions, ensureDarwinIdentity } from "../deploy/maister-supervisor-darwin.mjs";
+
+test("IT-ONB-05 launchd and systemd service definitions retain distinct owners and private endpoints", () => {
+  const services = darwinLaunchdDefinitions("/opt/maister-supervisor/current", "/opt/node/bin/node",
+    { uid: 311, gid: 311 }, { uid: 312, gid: 312 });
+  const connector = services["dev.imaister.supervisor.connector"];
+  const workload = services["dev.imaister.supervisor.workload"];
+  for (const body of [workload, connector]) assert.match(body, /<key>Umask<\/key><integer>63<\/integer>/u);
+  assert.match(connector, /--env-file=\/opt\/maister-supervisor\/connector-tls.env/u);
+  assert.doesNotMatch(workload, /connector-tls.env/u);
+  assert.match(connector, /<key>UserName<\/key><string>_maisterconnector<\/string>/u);
+  assert.match(connector, /<key>KeepAlive<\/key><dict><key>Crashed<\/key><true\/><\/dict>/u);
+  assert.match(workload, /<key>PATH<\/key><string>\/opt\/node\/bin:\/opt\/maister-supervisor\/current\/supervisor\/node_modules\/\.bin:/u);
+  assert.doesNotMatch(connector, /node_modules/u);
+  assert.doesNotMatch(workload, /MAISTER_CONNECTOR_STATE_DIRECTORY/u);
+  assert.match(workload, /workload.sock<\/string><string>312<\/string><string>311<\/string><string>311<\/string>/u);
+  if (process.platform === "darwin") {
+    for (const body of Object.values(services))
+      execFileSync("/usr/bin/plutil", ["-lint", "--", "-"], { input: body });
+  }
+  const read = (file) => readFileSync(new URL(`../deploy/${file}`, import.meta.url), "utf8");
+  assert.match(read("maister-supervisor-connector.service"), /^RestartPreventExitStatus=78$/mu);
+  assert.match(read("maister-supervisor-workload.service"), /^Environment=PATH=@MAISTER_NODE_BIN@:\/opt\/maister-supervisor\/current\/supervisor\/node_modules\/\.bin:/mu);
+  const unit = read("maister-supervisor-workload.service");
+  assert.match(unit, /^ProtectSystem=strict$/mu);
+  assert.match(unit, /^PrivateTmp=true$/mu);
+  const socket = read("maister-supervisor-workload.socket");
+  assert.match(socket, /^SocketMode=0600$/mu);
+  assert.match(socket, /^SocketUser=maister-connector$/mu);
+});
+
+test("IT-ONB-05 only installer-owned partial directory records can be resumed", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "maister-accounts-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const records = new Map();
+  let interrupt = true;
+  function directory(operation, path, key, value) {
+    if (operation === "-list") return [...records].filter(([name]) => name.startsWith(path + "/"))
+      .map(([name, fields]) => [name.split("/").at(-1), fields[key]].join(" ")).join("\n");
+    const fields = records.get(path) ?? {};
+    if (operation === "-read") return Object.entries(fields).filter(([field]) => !key || key === field)
+      .map(([field, data]) => field + ": " + data).join("\n");
+    assert.equal(operation, "-create");
+    assert.equal(fields[key], undefined);
+    records.set(path, { ...fields, [key]: value });
+    if (interrupt) throw new Error("interrupted");
+  }
+  const install = () => ensureDarwinIdentity("_service", "/var/db/service", root, root, directory);
+  for (let i = 0; i < 4; i++) await assert.rejects(install(), /interrupted/u);
+  const user = records.get("/Users/_service");
+  assert.equal(user.UniqueID, "300");
+  records.set("/Users/_service", { ...user, UserShell: "/bin/sh" });
+  await assert.rejects(install(), /UserShell/u);
+  records.set("/Users/_service", user);
+  records.set("/Groups/other", { PrimaryGroupID: "300" });
+  await assert.rejects(install(), /shares an ID/u);
+  records.delete("/Groups/other");
+  for (let i = 0; i < 5; i++) await assert.rejects(install(), /interrupted/u);
+  interrupt = false;
+  assert.equal(await install(), 300);
+  assert.equal(await install(), 300);
+  records.delete("/Users/_service");
+  await assert.rejects(install(), /incomplete/u);
+});

@@ -124,7 +124,12 @@ const STAGE_D = {
     ["execution-host-inventory.md", "HIN-01", "EDGE-HIN-01"],
   ],
 };
-const GROUPS = [STAGE_B, M51, RUN_TRACE, LIBRARIAN, OPERATIONAL, AGENT_ACTIVITY, COMPANY, SPACES, MEDIA, STAGE_D];
+const ONBOARDING = {
+  label: "Native supervisor onboarding",
+  traceabilityFile: "execution-host-onboarding-traceability.md",
+  documents: [["execution-host-onboarding.md", "ONB-01", "EDGE-ONB-01"]],
+};
+const GROUPS = [STAGE_B, M51, RUN_TRACE, LIBRARIAN, OPERATIONAL, AGENT_ACTIVITY, COMPANY, SPACES, MEDIA, STAGE_D, ONBOARDING];
 
 function documentBody(requirement, edge, traceability = "") {
   return `# Fixture\n\n## Purpose\n\nText.\n\n## Domain entities\n\n- Entity.\n\n## State machine\n\nText.\n\n## Process flows\n\nText.\n\n## Expectations\n\n- **${requirement}:** Contract.\n\n## Edge cases\n\n- **${edge}:** Case.\n\n## Linked artifacts\n\n- [Artifact](artifact.md)\n${traceability}`;

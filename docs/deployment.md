@@ -424,7 +424,7 @@ behind a buffering proxy. (Caddy: `reverse_proxy 127.0.0.1:3000` with
 
 Expose `/api/execution-host/v1` on the same public HTTPS origin as Web. WebSocket Upgrade reaches the custom Web server on `/api/execution-host/v1/channel`. Keep the same origin reachable for authenticated HTTPS long polling and range transfers. Allow more than 25 seconds for an idle receive. Keep credential headers out of access logs and preserve TLS verification across both transports. The enrolled supervisor needs outbound access on port 443 and workload access to its approved Git and runner services. Its workload endpoint uses the local private socket.
 
-Keep the existing trusted-direct settings for retained direct supervisors. Drain and reconcile assignments before changing a host's configured transport. Back up PostgreSQL, enrolled connector identity, supervisor SQLite/WAL and workspace/runtime objects together. Retained Runs continue to reference their original execution host. See the [service and enrollment commands](supervisor.md#enroll-and-prepare-the-first-project-run).
+Keep the existing trusted-direct settings for retained direct supervisors. Drain and reconcile assignments before changing a host's configured transport. Back up PostgreSQL, enrolled connector identity, supervisor SQLite/WAL and workspace/runtime objects together. Retained Runs continue to reference their original execution host. See the [service and enrollment commands](supervisor.md#installed-onboarding).
 
 For a same-store conversion, drain the direct descriptor on all Web replicas.
 Wait for the execution slot, command receipts and event acknowledgements to

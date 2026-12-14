@@ -1,7 +1,6 @@
 import { createHash, createPublicKey } from "node:crypto";
 
-const inviteTokenPattern =
-  /^eh1\.([0-9a-f-]{36})\.([0-9a-f-]{36})\.([A-Za-z0-9_-]{43})$/u;
+import { invitationIds } from "./enrollment-invitation.mjs";
 
 export const machineProofActions = [
   "authenticate",
@@ -85,14 +84,19 @@ export function parseEnrollmentInvitation(invitation: string):
       digest: string;
     }
   | undefined {
-  const match = inviteTokenPattern.exec(invitation);
+  const match = invitationIds(invitation);
   if (!match) return undefined;
   return {
-    instanceId: match[1],
-    inviteId: match[2],
+    ...match,
     digest: createHash("sha256").update(invitation).digest("hex"),
   };
 }
+
+const enrollmentProofPaths = {
+  enroll: "/api/execution-host/v1/enroll",
+  recoverEnrollment: "/api/execution-host/v1/enroll/recover",
+} as const;
+type EnrollmentAction = keyof typeof enrollmentProofPaths;
 
 export function enrollmentProofBytes(
   input: Readonly<{
@@ -105,14 +109,16 @@ export function enrollmentProofBytes(
     storeId: string;
     invitationDigest: string;
     publicKey: string;
+    action?: EnrollmentAction;
   }>,
 ): Buffer {
+  const action = input.action ?? "enroll";
   return Buffer.from(
     JSON.stringify([
       "maister-execution-host-proof-v1",
-      "enroll",
+      action,
       "POST",
-      "/api/execution-host/v1/enroll",
+      enrollmentProofPaths[action],
       input.instanceId,
       input.instanceOrigin,
       input.challengeId,

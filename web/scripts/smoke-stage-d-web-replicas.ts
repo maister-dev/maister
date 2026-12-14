@@ -566,32 +566,13 @@ async function qualifyBetweenReplicas(): Promise<string> {
     // copy never triggers strict-mode collisions while the page reveals.
     const main = settings.getByRole("main");
     const hostNameInput = main.getByRole("textbox", { name: "Host name" });
-    const releaseBuildInput = main.getByRole("textbox", { name: "Supervisor release build ID (optional)" });
+    const owner = main.getByRole("button", { name: /Host owner$/u });
     const generateButton = main.getByRole("button", { name: "Generate one-time invitation" });
-    await expect(hostNameInput).toBeVisible({ timeout: 25_000 });
-    // Next.js SSR renders the controlled form before client hydration attaches React's
-    // onChange handlers. Re-fill until hydration settles, both controlled values stick,
-    // and the submit button becomes enabled.
-    await expect.poll(async () => {
-      const enabled = await generateButton.isEnabled();
-      if (!enabled || (await hostNameInput.inputValue()) !== label) {
-        await hostNameInput.fill("");
-        await hostNameInput.fill(label);
-      }
-      if (artifact && (!enabled || (await releaseBuildInput.inputValue()) !== artifact.manifest.buildId)) {
-        await releaseBuildInput.fill("");
-        await releaseBuildInput.fill(artifact.manifest.buildId);
-      }
-      return (
-        (await generateButton.isEnabled()) &&
-        (await hostNameInput.inputValue()) === label &&
-        (!artifact || (await releaseBuildInput.inputValue()) === artifact.manifest.buildId)
-      );
-    }, {
-      timeout: 25_000,
-      intervals: [100, 250, 500],
-      message: `ExecutionHostInvitation form for "${label}" did not hydrate and enable submit button`,
-    }).toBe(true);
+    await expect(owner).toBeEnabled({ timeout: 25_000 });
+    await owner.click();
+    await settings.getByRole("option", { name: "Instance (shared host)", exact: true }).click();
+    await hostNameInput.fill(label);
+    await expect(generateButton).toBeEnabled();
     const invitationResponse = settings.waitForResponse((response) => response.request().method() === "POST" &&
       new URL(response.url()).pathname === "/api/admin/execution-hosts/invitations", { timeout: 25_000 });
     void invitationResponse.catch(() => {});
@@ -599,9 +580,7 @@ async function qualifyBetweenReplicas(): Promise<string> {
     assert.equal((await invitationResponse).status(), 201, "Production Web must issue an administrator invitation");
     const invitation = main.getByRole("textbox", { name: "Invitation token" });
     await expect(invitation).toBeVisible({ timeout: 15_000 });
-    if (artifact) {
-      await expect(main.getByText(`--build-id '${artifact.manifest.buildId}'`, { exact: false })).toBeVisible();
-    }
+    await expect(main.getByText(`maister-supervisor start --web ${origin}`, { exact: true })).toBeVisible();
 
     const socketPath = artifact?.socketPath ?? join(root, "workload.sock");
     let workloadProcess: ChildProcess | undefined;

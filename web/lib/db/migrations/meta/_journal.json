@@ -3473,6 +3473,34 @@
       "when": 1796988857588,
       "tag": "0499_retained_personal_read_sources",
       "breakpoints": true
+    },
+    {
+      "idx": 500,
+      "version": "7",
+      "when": 1797007726374,
+      "tag": "0500_stage_d_enrollment_recovery_challenge",
+      "breakpoints": true
+    },
+    {
+      "idx": 501,
+      "version": "7",
+      "when": 1797007782059,
+      "tag": "0501_stage_d_runner_readiness_checks",
+      "breakpoints": true
+    },
+    {
+      "idx": 502,
+      "version": "7",
+      "when": 1797161499665,
+      "tag": "0502_stage_d_source_waits",
+      "breakpoints": true
+    },
+    {
+      "idx": 503,
+      "version": "7",
+      "when": 1797190528711,
+      "tag": "0503_stage_d_source_wait_detail",
+      "breakpoints": true
     }
   ]
 }

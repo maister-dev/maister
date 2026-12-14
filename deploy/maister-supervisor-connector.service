@@ -17,8 +17,9 @@ Environment=MAISTER_CONNECTOR_STATE_DIRECTORY=/var/lib/maister-supervisor-connec
 Environment=MAISTER_WORKLOAD_SOCKET=/run/maister-supervisor/workload.sock
 Environment=PATH=/usr/local/bin:/usr/bin:/bin
 EnvironmentFile=-/etc/maister-supervisor/connector.env
-ExecStart=/usr/bin/env node --use-system-ca --use-env-proxy /opt/maister-supervisor/current/supervisor/dist/main.js --connector
-Restart=on-abnormal
+ExecStart=@MAISTER_NODE@ --use-system-ca --use-env-proxy /opt/maister-supervisor/current/supervisor/dist/main.js --connector
+Restart=on-failure
+RestartPreventExitStatus=78
 RestartSec=3
 NoNewPrivileges=true
 ProtectSystem=strict

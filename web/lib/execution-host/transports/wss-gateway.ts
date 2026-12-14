@@ -1,3 +1,4 @@
+import type { ProjectRunnerCheckRelay } from "../../../../runtime/execution-host-runner-check";
 import type { IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
 import type { Db } from "@/lib/execution-host/db";
@@ -75,6 +76,7 @@ import {
   assertExecutionHostReadOwner,
   validateExecutionHostReadResult,
 } from "./read-authority";
+import { readProjectRunnerCheckResult, runnerCheckWorkloadControl, supportsProjectRunnerCheck } from "../project-runner-check";
 import { createWssReadRelay } from "./wss-read-relay";
 import { createWssObjectDataGateway } from "./wss-object-data";
 
@@ -1079,11 +1081,26 @@ export function createExecutionHostWssGateway(
       throw unknownCommandOutcome(operation, "invalid_workspace_acceptance");
   }
 
+  async function dispatchRunnerCheckLocal(lease: ActiveDeliveryLease, request: ProjectRunnerCheckRelay) {
+    const control = await runnerCheckWorkloadControl(db, lease, request);
+    return readProjectRunnerCheckResult(request, await dispatchLocal(lease, control));
+  }
+
+  async function checkProjectRunner(hostId: string, request: ProjectRunnerCheckRelay): Promise<ExecutionHostReadResult> {
+    const lease = await readActiveDeliveryLease(db, hostId);
+    if (!lease || !supportsProjectRunnerCheck(lease))
+      throw unavailable("runner_check_unsupported", "Upgrade the enrolled connector to run a named check");
+    return lease.mode === "wss" && lease.gatewayId === gatewayId
+      ? dispatchRunnerCheckLocal(lease, request)
+      : relay.request(hostId, lease, request);
+  }
+
   const relay = createWssReadRelay({
     db,
     gatewayId,
     readLocal,
     dispatchLedgerCommandLocal,
+    dispatchRunnerCheckLocal,
     dispatchBindingLocal: async (lease, request) =>
       dispatchLocal(lease, await bindingControl(db, lease.hostId, request)),
     dispatchObjectReadLocal: async (lease, request, expectedReference) => {
@@ -1444,6 +1461,7 @@ export function createExecutionHostWssGateway(
     upgrade,
     shutdown: () => (shutdownPromise ??= closeGateway()),
     read,
+    checkProjectRunner,
     openObject,
     cancelPrompt,
     deleteSession,

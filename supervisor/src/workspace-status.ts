@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { GIT_OBJECT_ID } from "../../runtime/wait-head";
 
 import { SupervisorError } from "./types";
-import { executeWorkspaceGit, executeWorkspaceGitBytes } from "./workspace-source";
+import { nativeGitPath, executeWorkspaceGit, executeWorkspaceGitBytes } from "./workspace-source";
 
 export async function observePreparedGitHead(workspace: WorkspaceRow): Promise<{
   commit: string;
@@ -25,12 +25,13 @@ export async function observePreparedGitHead(workspace: WorkspaceRow): Promise<{
     "--symbolic-full-name",
     "HEAD",
   ]);
-  const [topLevel, commonDirectory, commit, ref, extra] = identity.split("\n");
+  const [topLevel, commonPath, commit, ref, extra] = identity.split("\n");
+  const commonDirectory = nativeGitPath(commonPath ?? "");
 
   if (
     extra !== undefined ||
     workspace.repoPath === null ||
-    topLevel !== workspace.realPath ||
+    nativeGitPath(topLevel) !== workspace.realPath ||
     commonDirectory !== join(workspace.repoPath, ".git") ||
     (await realpath(commonDirectory)) !== commonDirectory ||
     !GIT_OBJECT_ID.test(commit) ||

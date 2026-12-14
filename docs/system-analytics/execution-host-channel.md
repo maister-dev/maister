@@ -1,10 +1,12 @@
 # Outbound execution-host delivery
 
-**Status:** Designed under [ADR-238](../decisions/adr-238.md).
+**Status:** Implemented for the paths exercised in the [Stage D matrix](execution-host-stage-d-traceability.md). The remaining scenarios are Designed under [ADR-238](../decisions/adr-238.md) and require separate qualification.
 
 ## Purpose
 
 Enrolled supervisors use an authenticated outbound channel to the Web instance. WSS and HTTPS long polling share an operation vocabulary and the durable recovery contract.
+
+The [native onboarding contract](execution-host-onboarding.md) specifies local lease observations and scoped runner checks. Both WSS and HTTPS polling negotiate `checkProjectRunner` together with `project.runner.smoke-check.v1`. The gateway reconstructs the descriptor from a scoped relay reference and validates the returned runner, profile digest and safe fields. A local refusal completes the individual relay and never stores the unfiltered reply. `workspace.protected-inputs.v1` is independent and conveys support for protected inputs without embedding the host platform in placement.
 
 ## Domain entities
 

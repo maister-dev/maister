@@ -14,8 +14,10 @@ import type {
   HttpsObjectUploadRelay,
   ObjectDataCommand,
 } from "./execution-host-object-transfer";
+import type { ProjectRunnerCheckControl, ProjectRunnerCheckRelay } from "./execution-host-runner-check";
 import type { ProjectBindingUpdate } from "./execution-host-project-binding";
 
+import { PROJECT_RUNNER_CHECK_TIMEOUT_MS, readProjectRunnerCheckWorkloadInput } from "./execution-host-runner-check";
 import { EXECUTION_HOST_KEY_PATTERN } from "./execution-host-address";
 import { readObjectDataArguments } from "./execution-host-object-transfer";
 import { readProjectBindingUpdate } from "./execution-host-project-binding";
@@ -506,6 +508,7 @@ export type ExecutionHostBindingRelay = Readonly<{
   arguments: [projectId: string, revision: string];
 }>;
 export type ExecutionHostControl =
+  | ProjectRunnerCheckControl
   | ExecutionHostRead
   | ExecutionHostBindingControl
   | CancelPromptControl
@@ -536,6 +539,7 @@ export type ExecutionHostEventAckRelay = RuntimeEventAckControl & {
   claimOwner: string;
 };
 export type ExecutionHostRelayOperation =
+  | ProjectRunnerCheckRelay
   | ExecutionHostRead
   | ExecutionHostBindingRelay
   | ExecutionHostLedgerRelay
@@ -566,10 +570,13 @@ export const executionHostWssOperations = [
   "acknowledgeRuntimeEvents",
   "openRuntimeObjectContent",
   "applyProjectBinding",
+  "checkProjectRunner",
 ] as const;
 export const EXECUTION_HOST_CONTROL_PROTOCOL = "maister.execution-host.v1";
 
 export const HTTPS_POLL_LEDGER_CAPABILITY = "delivery.https-poll.ledger.v1";
+
+export const PROTECTED_WORKSPACE_INPUTS = "workspace.protected-inputs.v1";
 
 export const requiredProjectRunOperations = [
   "health",
@@ -623,11 +630,13 @@ export const executionHostPollControlOperations = [
     (operation) => operation !== "uploadRuntimeObject",
   ),
   "applyProjectBinding",
+  "checkProjectRunner",
 ] as const;
 
 export function executionHostControlTimeoutMs(
   operation: ExecutionHostControl["operation"],
 ): number {
+  if (operation === "checkProjectRunner") return PROJECT_RUNNER_CHECK_TIMEOUT_MS;
   if (operation === "createSession") return 30_000;
   if (operation === "deleteSession" || operation === "checkpointSession") return 30_000;
   if (operation === "diagnostics") return 15_000;
@@ -653,6 +662,16 @@ export function executionHostControlTimeoutMs(
 export function readWssCommand(value: unknown): ExecutionHostControlCommand {
   const { payload: body, ...context } = controlContext(value, "command");
   const payload = exactRecord(body, ["operation", "arguments"]);
+  if (payload?.operation === "checkProjectRunner") {
+    if (!Array.isArray(payload.arguments) || payload.arguments.length !== 1)
+      throw new Error("Invalid project runner check arguments");
+    const request = readProjectRunnerCheckWorkloadInput(payload.arguments[0]);
+    if (!request) throw new Error("Invalid project runner check profile");
+    return { ...context, kind: "command", payload: {
+      operation: "checkProjectRunner",
+      arguments: [request],
+    } };
+  }
   if (payload?.operation === "applyProjectBinding") {
     if (!Array.isArray(payload.arguments) || payload.arguments.length !== 1)
       throw new Error("Invalid execution-host project binding arguments");
@@ -1014,6 +1033,7 @@ export function readWssReply(value: unknown): ExecutionHostControlReply {
   const operation =
     payload?.operation === "acknowledgeRuntimeEvents" ||
     payload?.operation === "applyProjectBinding" ||
+    payload?.operation === "checkProjectRunner" ||
     payload?.operation === "openRuntimeObjectContent" ||
     payload?.operation === "uploadRuntimeObject"
       ? payload.operation

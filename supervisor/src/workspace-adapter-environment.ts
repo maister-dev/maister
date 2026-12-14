@@ -1,8 +1,22 @@
 import type { ExecutorAgent } from "./types";
 
+/** Windows environment names are case-insensitive, including when enumerated as Path. */
+export function nativeEnvironment(source: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  if (process.platform !== "win32") return source;
+  return Object.fromEntries(Object.entries(source).map(([name, value]) => [name.toUpperCase(), value]));
+}
+
 const hostPlumbing = new Set([
   "PATH",
   "HOME",
+  "USERPROFILE",
+  "APPDATA",
+  "LOCALAPPDATA",
+  "SYSTEMROOT",
+  "SystemRoot",
+  "PATHEXT",
+  "TEMP",
+  "TMP",
   "TMPDIR",
   "LANG",
   "LC_ALL",
@@ -48,7 +62,7 @@ export function workspaceAdapterEnvironment(
   ]);
 
   return Object.fromEntries(
-    Object.entries(source).filter(
+    Object.entries(nativeEnvironment(source)).filter(
       ([name, value]) =>
         value !== undefined &&
         !value.startsWith("()") &&

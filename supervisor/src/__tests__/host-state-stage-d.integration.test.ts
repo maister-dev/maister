@@ -7,7 +7,7 @@ import { DatabaseSync } from "node:sqlite";
 
 import { expect, it } from "vitest";
 
-import { HOST_STATE_FILE, openHostState } from "../host-state";
+import { HOST_STATE_FILE, HOST_STATE_SCHEMA_VERSION, openHostState } from "../host-state";
 
 it("upgrades a main-line host store and reopens the same identity and assignment fence", async () => {
   const root = await mkdtemp(join(tmpdir(), "maister-stage-d-host-"));
@@ -73,7 +73,7 @@ it("upgrades a main-line host store and reopens the same identity and assignment
     reopened.close();
 
     expect(predecessor.prepare("PRAGMA user_version").get()).toEqual({
-      user_version: 25,
+      user_version: HOST_STATE_SCHEMA_VERSION,
     });
   } finally {
     await rm(root, { recursive: true, force: true });
@@ -153,6 +153,34 @@ it("refuses the divergent isolation v23 marker before changing the file", async 
         .prepare("SELECT operation_id FROM operation_workload_terminals")
         .all(),
     ).toEqual([{ operation_id: "retained" }]);
+  } finally {
+    await rm(stateDir, { recursive: true, force: true });
+  }
+});
+
+it("upgrades populated v25 process ownership and refuses missing Windows Job tokens", async () => {
+  const stateDir = await mkdtemp(join(tmpdir(), "maister-stage-d-owners-"));
+  try {
+    openHostState({ stateDir }).close();
+    using db = new DatabaseSync(join(stateDir, HOST_STATE_FILE));
+    db.exec(`
+      ALTER TABLE session_process_obligations DROP COLUMN process_owner_token;
+      ALTER TABLE session_process_obligations DROP COLUMN process_owner_kind;
+      INSERT INTO session_process_obligations(command_id, run_id, assignment_id, epoch, phase, registered_at)
+        VALUES ('prior','run','assignment',1,'unproven',CURRENT_TIMESTAMP);
+      PRAGMA user_version=25;`);
+    openHostState({ stateDir }).close();
+    const row = db.prepare("SELECT process_owner_kind, process_owner_token FROM session_process_obligations").get();
+    expect(row).toEqual({ process_owner_kind: "posix_pgid", process_owner_token: null });
+    const update = db.prepare("UPDATE session_process_obligations SET process_owner_kind='win32_job',process_owner_token=?");
+    expect(() => update.run(null)).toThrow(/CHECK constraint/u);
+    expect(() => update.run("g".repeat(32))).toThrow(/CHECK constraint/u);
+    update.run("f".repeat(32));
+    db.exec("PRAGMA user_version=26");
+    openHostState({ stateDir }).close();
+    expect(db.prepare("SELECT process_owner_token FROM session_process_obligations").get())
+      .toEqual({ process_owner_token: "f".repeat(32) });
+    expect(() => update.run(null)).toThrow(/CHECK constraint/u);
   } finally {
     await rm(stateDir, { recursive: true, force: true });
   }

@@ -1447,6 +1447,7 @@ export type SessionCapabilities = {
 export type SessionRecord = {
   sessionId: string;
   processGroup?: number;
+  processOwnerToken?: string;
   adapterPid?: number;
   processContext?: HostProcessContext;
   drainSessionOutput?: () => void;

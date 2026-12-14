@@ -24,19 +24,21 @@ function startingAssignment(command: ExecutionHostControl): string | undefined {
   return undefined;
 }
 
-export function createLocalSlotAdmission(input: Readonly<{
+type SlotAdmissionInput = Readonly<{
   directory: string;
   hostId: string;
   origin: string;
   advertisedSlots: number;
   active: CapacityScope;
   privateKey: KeyObject;
-}>): SlotAdmission {
-  const { active, directory, hostId, origin, privateKey } = input;
+}>;
+
+function releaseProbe(input: SlotAdmissionInput) {
+  const { active, origin, privateKey } = input;
   const hostClockOffset = Date.parse(active.serverTime) - performance.now();
   const scope = { sessionId: active.sessionId, generation: active.generation };
 
-  async function readReleased(held: readonly string[], signal: AbortSignal): Promise<ReadonlySet<string>> {
+  return async function readReleased(held: readonly string[], signal: AbortSignal): Promise<ReadonlySet<string>> {
     const request = { ...scope, held };
     const authorization = deliveryAuthorization(scope, "slotReleases", hostClockOffset + performance.now(), request, privateKey);
     const response = await fetch(new URL(deliveryRequestPaths.slotReleases, origin), {
@@ -50,8 +52,30 @@ export function createLocalSlotAdmission(input: Readonly<{
       witness.released.some((assignmentId) => !held.includes(assignmentId)))
       throw new Error("Slot release proof does not match the active generation and requested claims");
     return new Set(witness.released);
-  }
+  };
+}
 
+export async function reconcileStoppedAdmission(input: SlotAdmissionInput, signal: AbortSignal): Promise<void> {
+  if (!input.active.effectiveOperations.includes(LOCAL_SLOT_CLAIMS_CAPABILITY)) return;
+  const { directory, hostId } = input;
+  const state = await readConnectorState(directory);
+  if (!state.paused || state.enrollment?.credential?.hostId !== hostId) return;
+  const claims = await readLocalSlotClaims(directory, hostId);
+  if (claims.held.length === 0) return;
+  const released = await releaseProbe(input)(claims.held, signal);
+  if (released.size === 0) return;
+  await withSqliteFileLock(join(directory, "connector"), async () => {
+    signal.throwIfAborted();
+    const current = await readConnectorState(directory);
+    if (!current.paused || current.enrollment?.credential?.hostId !== hostId) return;
+    const currentClaims = await readLocalSlotClaims(directory, hostId);
+    await saveLocalSlotClaims(directory, { ...currentClaims, held: currentClaims.held.filter((id) => !released.has(id)) });
+  });
+}
+
+export function createLocalSlotAdmission(input: SlotAdmissionInput): SlotAdmission {
+  const { active, directory, hostId } = input;
+  const readReleased = releaseProbe(input);
   async function reserve(assignmentId: string, released: ReadonlySet<string>, signal: AbortSignal): Promise<readonly string[] | null> {
     return withSqliteFileLock(join(directory, "connector"), async () => {
       signal.throwIfAborted();
@@ -69,6 +93,8 @@ export function createLocalSlotAdmission(input: Readonly<{
   }
 
   return async (command, signal) => {
+    if (command.operation === "checkProjectRunner" && (await readConnectorState(directory)).paused)
+      throw new Error("The supervisor owner paused new work");
     const assignmentId = startingAssignment(command);
     if (!assignmentId) return;
     if (!active.effectiveOperations.includes(LOCAL_SLOT_CLAIMS_CAPABILITY)) {

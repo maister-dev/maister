@@ -24,6 +24,7 @@ import {
   executionHostInvitations,
   executionHosts,
   executionEventStreams,
+  users,
 } from "@/lib/db/schema";
 import { declareStageDHostRegistryWriter } from "@/lib/db/stage-d-writer-capability";
 import { isMaisterError } from "@/lib/errors";
@@ -45,22 +46,31 @@ const maxOutstandingChallenges = 1_024;
 
 export const enrollmentChallengeInput = z.strictObject({
   instanceId: identifier,
-  action: z.enum(["enroll", ...machineProofActions]),
+  action: z.enum(["enroll", "recoverEnrollment", ...machineProofActions]),
   attemptId: identifier,
 });
 
-export const enrollmentProofInput = z.strictObject({
+const enrollmentProofFields = {
   instanceId: identifier,
   challengeId: identifier,
   attemptId: identifier,
   hostKey: z.string().regex(/^[A-Za-z0-9_-]{8,64}$/u),
   storeId: identifier,
-  invitation: z.string().min(1).max(512),
   publicKey: z.string().regex(/^[A-Za-z0-9_-]{59}$/u),
   signature: z.string().regex(/^[A-Za-z0-9_-]{86}$/u),
+};
+export const enrollmentProofInput = z.strictObject({
+  ...enrollmentProofFields,
+  invitation: z.string().min(1).max(512),
+});
+export const enrollmentRecoveryInput = z.strictObject({
+  ...enrollmentProofFields,
+  invitationDigest: z.string().regex(/^[a-f0-9]{64}$/u),
 });
 
 type Proof = z.infer<typeof enrollmentProofInput>;
+type EnrollmentProof = z.infer<z.ZodObject<typeof enrollmentProofFields>>;
+type RecoveryProof = z.infer<typeof enrollmentRecoveryInput>;
 
 async function lockInstance(
   tx: Transaction,
@@ -144,7 +154,7 @@ function identityConflict(): EnrollmentProblem {
   );
 }
 
-function decodeProofKey(input: Proof) {
+function decodeProofKey(input: EnrollmentProof) {
   const publicKey = decodeMachinePublicKey(input.publicKey);
   const signature = Buffer.from(input.signature, "base64url");
   if (
@@ -161,10 +171,14 @@ function decodeProofKey(input: Proof) {
 
 async function recoverRedemption(
   tx: Transaction,
-  input: Proof,
+  input: EnrollmentProof,
   redeemedHostId: string,
   redeemedCredentialId: string,
+  ownerId?: string | null,
 ) {
+  const [owner] = ownerId
+    ? await tx.select({ status: users.accountStatus }).from(users).where(eq(users.id, ownerId)).for("share")
+    : [];
   const [binding] = await tx
     .select({
       hostId: executionHosts.id,
@@ -202,6 +216,8 @@ async function recoverRedemption(
     binding.publicKey !== input.publicKey
   )
     throw identityConflict();
+  if (ownerId && owner?.status !== "active")
+    throw new EnrollmentProblem(403, "host_owner_inactive", "The personal host owner must have an active account");
   if (binding.revokedAt || binding.state !== "active")
     throw new EnrollmentProblem(
       403,
@@ -216,6 +232,106 @@ async function recoverRedemption(
   };
 }
 
+async function lockSignedEnrollmentChallenge(
+  tx: Transaction,
+  input: EnrollmentProof,
+  proof: Readonly<{
+    action: "enroll" | "recoverEnrollment";
+    instanceOrigin: string;
+    invitationDigest: string;
+    signing: ReturnType<typeof decodeProofKey>;
+  }>,
+) {
+  const [challenge] = await tx.select().from(executionHostChallenges).where(and(
+    eq(executionHostChallenges.id, input.challengeId),
+    eq(executionHostChallenges.instanceId, input.instanceId),
+    eq(executionHostChallenges.attemptId, input.attemptId),
+    eq(executionHostChallenges.action, proof.action),
+  )).for("update");
+  if (!challenge || !verify(null, enrollmentProofBytes({
+    ...input,
+    action: proof.action,
+    instanceOrigin: proof.instanceOrigin,
+    invitationDigest: proof.invitationDigest,
+    nonce: challenge.nonce,
+  }), proof.signing.key, proof.signing.signature))
+    throw invalidProof();
+  return challenge;
+}
+
+function unconsumedInvitationProblem(invite: typeof executionHostInvitations.$inferSelect, now: Date): EnrollmentProblem | null {
+  if (invite.revokedAt || invite.expiresAt <= now)
+    return new EnrollmentProblem(403, invite.revokedAt ? "invitation_cancelled" : "invitation_expired",
+      "Ask an administrator for a new invitation");
+  return null;
+}
+
+function assertConversionIdentity(invite: typeof executionHostInvitations.$inferSelect, input: EnrollmentProof) {
+  const conversion = readDirectHostConversion(invite.directConversion);
+  if (invite.directConversion && (!conversion || conversion.publicKey !== input.publicKey ||
+    conversion.hostKey !== input.hostKey || conversion.storeId !== input.storeId))
+    throw identityConflict();
+  return conversion;
+}
+
+function committedReceipt(invite: typeof executionHostInvitations.$inferSelect, attemptId: string) {
+  if (!invite.attemptId || !invite.redeemedHostId || !invite.redeemedCredentialId) throw identityConflict();
+  if (invite.attemptId !== attemptId)
+    throw new EnrollmentProblem(409, "invitation_already_used", "Ask an administrator for a new invitation");
+  return { hostId: invite.redeemedHostId, credentialId: invite.redeemedCredentialId };
+}
+
+/** Commit a verified challenge exactly once, even when the signed operation is refused. */
+async function consumeEnrollmentProof<T>(
+  db: Db,
+  input: EnrollmentProof,
+  proof: Parameters<typeof lockSignedEnrollmentChallenge>[2],
+  execute: (tx: Transaction, expiresAt: Date) => Promise<T>,
+): Promise<T> {
+  const outcome = await db.transaction(async (tx) => {
+    await lockInstance(tx, input.instanceId, proof.instanceOrigin);
+    const challenge = await lockSignedEnrollmentChallenge(tx, input, proof);
+    await tx.delete(executionHostChallenges).where(eq(executionHostChallenges.id, challenge.id));
+    try {
+      // The savepoint rolls back any partial identity writes without restoring the challenge.
+      return { value: await tx.transaction((operation) => execute(operation, challenge.expiresAt)) };
+    } catch (error) {
+      if (error instanceof EnrollmentProblem || (isMaisterError(error) && error.code === "UNAUTHORIZED"))
+        return { problem: error };
+      if (isUniqueViolation(error)) return { problem: identityConflict() };
+      throw error;
+    }
+  });
+  if ("problem" in outcome) throw outcome.problem;
+  return outcome.value;
+}
+
+export async function recoverCommittedEnrollment(db: Db, input: RecoveryProof) {
+  const instanceOrigin = configuredOrigin();
+  const signing = decodeProofKey(input);
+  const credential = await consumeEnrollmentProof(db, input, {
+    action: "recoverEnrollment", instanceOrigin, invitationDigest: input.invitationDigest, signing,
+  }, async (tx, expiresAt) => {
+    const [invite] = await tx.select().from(executionHostInvitations).where(and(
+      eq(executionHostInvitations.instanceId, input.instanceId),
+      eq(executionHostInvitations.secretDigest, input.invitationDigest),
+    )).for("update");
+    const now = await databaseNow(tx);
+    if (expiresAt <= now) throw invalidProof();
+    if (!invite) throw identityConflict();
+    if (!invite.consumedAt) {
+      assertConversionIdentity(invite, input);
+      throw unconsumedInvitationProblem(invite, now) ??
+        new EnrollmentProblem(409, "enrollment_pending_redemption", "Continue with the original invitation");
+    }
+    const receipt = committedReceipt(invite, input.attemptId);
+    return recoverRedemption(tx, input, receipt.hostId, receipt.credentialId, invite.ownerUserId);
+  });
+  log.info({ hostId: credential.hostId, credentialId: credential.credentialId },
+    "execution host recovered committed enrollment receipt");
+  return credential;
+}
+
 export async function redeemInvitation(db: Db, input: Proof) {
   const instanceOrigin = configuredOrigin();
   const token = parseEnrollmentInvitation(input.invitation);
@@ -226,39 +342,11 @@ export async function redeemInvitation(db: Db, input: Proof) {
       "instance_mismatch",
       "This invitation belongs to a different MAIster instance",
     );
-  const { key, signature, keyFingerprint } = decodeProofKey(input);
+  const signing = decodeProofKey(input);
 
-  try {
-    const result = await db.transaction(async (tx) => {
-      await lockInstance(tx, input.instanceId, instanceOrigin);
-      const [challenge] = await tx
-        .select()
-        .from(executionHostChallenges)
-        .where(
-          and(
-            eq(executionHostChallenges.id, input.challengeId),
-            eq(executionHostChallenges.instanceId, input.instanceId),
-            eq(executionHostChallenges.attemptId, input.attemptId),
-            eq(executionHostChallenges.action, "enroll"),
-          ),
-        )
-        .for("update");
-      if (
-        !challenge ||
-        !verify(
-          null,
-          enrollmentProofBytes({
-            ...input,
-            instanceOrigin,
-            nonce: challenge.nonce,
-            invitationDigest: token.digest,
-          }),
-          key,
-          signature,
-        )
-      )
-        throw invalidProof();
-
+  const result = await consumeEnrollmentProof(db, input,
+    { action: "enroll", instanceOrigin, invitationDigest: token.digest, signing },
+    async (tx, expiresAt) => {
       const [invite] = await tx
         .select()
         .from(executionHostInvitations)
@@ -276,49 +364,33 @@ export async function redeemInvitation(db: Db, input: Proof) {
           Buffer.from(token.digest, "hex"),
         )
       )
-        throw invalidProof();
+        throw new EnrollmentProblem(403, "invitation_invalid", "Paste the complete invitation for this instance");
       await lockInvitationPrincipals(
         tx,
         invite.issuedByUserId,
         invite.ownerUserId,
       );
       const now = await databaseNow(tx);
-      if (challenge.expiresAt <= now) throw invalidProof();
-      if (!invite.consumedAt && (invite.revokedAt || invite.expiresAt <= now))
-        throw new EnrollmentProblem(
-          403,
-          invite.revokedAt ? "invitation_cancelled" : "invitation_expired",
-          "Ask an administrator for a new invitation",
-        );
+      if (expiresAt <= now) throw invalidProof();
+      const unused = !invite.consumedAt && unconsumedInvitationProblem(invite, now);
+      if (unused) throw unused;
 
-      // Deleting the challenge and mutating the invitation must commit together.
-      await tx
-        .delete(executionHostChallenges)
-        .where(eq(executionHostChallenges.id, challenge.id));
       if (invite.consumedAt) {
-        if (
-          invite.attemptId !== input.attemptId ||
-          !invite.redeemedHostId ||
-          !invite.redeemedCredentialId
-        )
-          throw identityConflict();
+        const receipt = committedReceipt(invite, input.attemptId);
         return {
           created: false,
           body: await recoverRedemption(
             tx,
             input,
-            invite.redeemedHostId,
-            invite.redeemedCredentialId,
+            receipt.hostId,
+            receipt.credentialId,
           ),
         };
       }
 
       if (upgradeMaintenanceEngaged())
         throw new EnrollmentProblem(503, "upgrade_maintenance_fence", "Enrollment is paused during the Web upgrade");
-      const conversion = readDirectHostConversion(invite.directConversion);
-      if (invite.directConversion && (!conversion || conversion.publicKey !== input.publicKey ||
-        conversion.hostKey !== input.hostKey || conversion.storeId !== input.storeId))
-        throw identityConflict();
+      const conversion = assertConversionIdentity(invite, input);
       const previous = conversion ? await lockConvertibleDirectHost(tx, conversion).catch((error: unknown) => {
         if (isMaisterError(error) && error.code === "PRECONDITION" && typeof error.details?.reason === "string")
           throw new EnrollmentProblem(409, error.details.reason, error.message);
@@ -347,7 +419,7 @@ export async function redeemInvitation(db: Db, input: Proof) {
         hostId,
         generation: 1n,
         publicKey: input.publicKey,
-        keyFingerprint,
+        keyFingerprint: signing.keyFingerprint,
         state: "active",
       });
       await tx
@@ -369,19 +441,16 @@ export async function redeemInvitation(db: Db, input: Proof) {
           credentialGeneration: "1",
         },
       };
-    });
+    },
+  );
 
-    log.info(
-      {
-        inviteId: token.inviteId,
-        hostId: result.body.hostId,
-        created: result.created,
-      },
-      "execution host enrollment proven",
-    );
-    return result;
-  } catch (error) {
-    if (isUniqueViolation(error)) throw identityConflict();
-    throw error;
-  }
+  log.info(
+    {
+      inviteId: token.inviteId,
+      hostId: result.body.hostId,
+      created: result.created,
+    },
+    "execution host enrollment proven",
+  );
+  return result;
 }

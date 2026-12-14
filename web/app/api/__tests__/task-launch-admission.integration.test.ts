@@ -4,9 +4,11 @@ import { randomUUID } from "node:crypto";
 import { rm } from "node:fs/promises";
 import path from "node:path";
 
+import Ajv from "ajv";
 import { NextRequest } from "next/server";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 
+import launchContract from "../../../../runtime/task-launch-v2.schema.json";
 import { POST } from "@/app/api/task-launch-intents/route";
 import { POST as CONCURRENT } from "@/app/api/task-launch-intents/concurrent/route";
 import { GET as TASK_OPTIONS } from "@/app/api/task-launch-intents/options/route";
@@ -194,6 +196,28 @@ it("LA10 preview supplies the displayed revision, automatic triage state and exi
   expect((await PREVIEW(new NextRequest(malformed))).status).toBe(422);
 });
 
+it("returns the same policy-bound preview token for an unconfigured board task and V2 options", async () => {
+  const taskId = randomUUID();
+  await database.db.insert(tasks).values({
+    id: taskId, projectId: fixture.projectId, number: ++seq, title: "Choose a Flow", prompt: "Pending setup",
+  });
+  const query = `taskId=${taskId}&placement=anyEligible`;
+  const board = await PREVIEW(new NextRequest(`http://localhost/api/runs/launch-options?${query}`));
+  const api = await TASK_OPTIONS(new Request(`http://localhost/api/task-launch-intents/options?${query}`, {
+    headers: { accept: "application/vnd.maister.task-launch.v2+json" },
+  }));
+
+  expect(board.status).toBe(200);
+  expect(api.status).toBe(200);
+  const { settingsToken } = await api.json();
+
+  expect(settingsToken).toMatch(/^[a-f0-9]{64}$/u);
+  expect(await board.json()).toMatchObject({
+    settingsToken, placementV2: { kind: "anyEligible" }, selectedFlowId: "",
+    launchability: { launchable: false }, selectedHostRunner: null,
+  });
+});
+
 it("API-HPL-04 reserves one source-pending automatic task request and replays its versioned receipt", async () => {
   const input = await body();
   const media = "application/vnd.maister.task-launch.v2+json";
@@ -262,7 +286,7 @@ it("API-HPL-04 reserves one source-pending automatic task request and replays it
   });
 });
 
-it("IT-EDGE-HPL-11 preserves the concurrent placement and discovers the authorized ordinary request", async () => {
+it("IT-EDGE-HPL-11 IT-ONB-11 preserves the concurrent placement and discovers the authorized ordinary request", async () => {
   const db = database.db;
   const media = "application/vnd.maister.task-launch.v2+json";
   const lifecycleMedia = "application/vnd.maister.task-launch.lifecycle.v1+json";
@@ -281,11 +305,15 @@ it("IT-EDGE-HPL-11 preserves the concurrent placement and discovers the authoriz
   vi.stubEnv("MAISTER_SUPERVISOR_URL", "http://127.0.0.1:1");
   vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_MAX_CONCURRENT_RUNS", "2");
   await db.update(executionHosts).set({ capabilities: await healthyDirectCapabilities(host) }).where(eq(executionHosts.id, fixtureHostId));
+  let gitBlocked = true;
   setDefaultTransportForTests({
     ...fixtureTransport,
-    resolveWorkspaceRevision: async (repositoryId, ref) => ({
-      repositoryId, ref, commit: await git(fixture.repo, "rev-parse", "--verify", ref),
-    }),
+    resolveWorkspaceRevision: async (repositoryId, ref) => {
+      if (gitBlocked) throw new MaisterError("EXECUTOR_UNAVAILABLE", "private diagnostic", {
+        details: { reason: "source_commit_unavailable" },
+      });
+      return { repositoryId, ref, commit: await git(fixture.repo, "rev-parse", "--verify", ref) };
+    },
   });
   const base = "http://localhost/api/task-launch-intents";
   const options = (taskId: string, accept = media) => TASK_OPTIONS(new Request(
@@ -313,6 +341,24 @@ it("IT-EDGE-HPL-11 preserves the concurrent placement and discovers the authoriz
     expect(receipt).toMatchObject({ kind: "pendingSource", placement: forced.placement });
     expect(await (await CONCURRENT(write("/concurrent", forced, forceKey))).json()).toEqual(receipt);
     expect((await POST(write("", forced, forceKey))).status).toBe(409);
+    const stream = await reading(receipt.requestId, "text/event-stream");
+    const reader = stream.body!.getReader();
+    const nextFrame = async () => new TextDecoder().decode((await reader.read()).value);
+    try {
+      expect(await nextFrame()).toContain("waiting_for_source_verification");
+      await reconcilePendingTaskLaunchSources(db);
+      const update = await nextFrame();
+      expect(update).toContain("git_source_unavailable");
+      expect(update).toContain('"stateVersion":' + receipt.stateVersion);
+      expect(update).not.toContain("private diagnostic");
+    } finally {
+      await reader.cancel();
+    }
+    expect(await (await reading(receipt.requestId, media)).json()).toMatchObject({
+      kind: "pendingSource", readinessDetail: "git_source_unavailable",
+    });
+    expect(await (await CONCURRENT(write("/concurrent", forced, forceKey))).json()).toEqual(receipt);
+    gitBlocked = false;
     await reconcilePendingTaskLaunchSources(db);
     const [stored] = (await database.pool.query(`
       SELECT request.reservation_lane, intent.reservation_lane AS intent_lane
@@ -482,6 +528,21 @@ it("IT-HPL-02 promotes one pending source witness and serializes two claims agai
       intentId: original.requestId, stateVersion: 2, actualExecutionHostId: null, runId: null });
     expect(await (await replacement()).json()).toEqual(original);
     expect(await (await launch()).json()).toEqual(predecessor);
+
+    await db.transaction(async (tx) => {
+      await declareStageDPlacementWriter(tx);
+      await tx.update(taskLaunchIntents).set({ reason: "runner_smoke_required", stateVersion: sql`${taskLaunchIntents.stateVersion} + 1` })
+        .where(eq(taskLaunchIntents.id, original.requestId));
+    });
+    const queued = await GET(new Request(`http://localhost/api/task-launch-intents/${original.requestId}`, {
+      headers: { Accept: media },
+    }), { params: Promise.resolve({ intentId: original.requestId }) });
+    const receipt = await queued.json();
+    expect(receipt).toMatchObject({
+      kind: "accepted", queueReason: "launch_runner_readiness_required", readinessDetail: "runner_smoke_required",
+    });
+    const validate = new Ajv({ strict: false, validateFormats: false }).compile(launchContract.receipt);
+    expect(validate(receipt), JSON.stringify(validate.errors)).toBe(true);
 
     const secondTask = await body();
     const secondPreview = await TASK_OPTIONS(new Request(

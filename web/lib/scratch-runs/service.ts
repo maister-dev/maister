@@ -35,6 +35,7 @@ import { and, asc, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import pino from "pino";
 
 import { canonicalCommandJson } from "../../../runtime/command-json";
+import { PROJECT_DEFAULT_RUNNER_READINESS } from "../../../runtime/execution-host-project-binding";
 
 import {
   assertScratchCreateContinuation,
@@ -284,6 +285,12 @@ const log = pino({
   name: "scratch-service",
   level: process.env.LOG_LEVEL ?? "info",
 });
+
+const scratchPlacementRefusals = new Set<string>([
+  "launch_execution_host_capacity", "launch_execution_host_unavailable", "launch_execution_host_draining",
+  "host_pressured", "launch_runner_readiness_required", "project_binding_required",
+  ...PROJECT_DEFAULT_RUNNER_READINESS.filter((reason) => reason !== "ready"),
+]);
 
 async function resolveScratchCompanyId(
   db: Db,
@@ -1450,7 +1457,7 @@ export async function* launchScratchRunStaged(
   const hosts = opts.executionHosts ?? createExecutionHosts({ db });
   const runnerIds = [runnerResolution.runnerId];
   let candidate = placementPolicy
-    ? await prepareInteractiveProjectPlacement(db, project, runnerIds, placementPolicy)
+    ? await prepareInteractiveProjectPlacement(db, project, runnerIds, placementPolicy, { readOnlyCheckout: false })
     : null;
   const selectedHostId = candidate?.hostId ?? project.defaultExecutionHostId;
   let placementHost = selectedHostId
@@ -1608,7 +1615,7 @@ export async function* launchScratchRunStaged(
       if (candidate && placementPolicy) {
         if (!(await lockProjectWriteGrant(tx, project.id, args.userId, ["launchRun"])))
           throw new MaisterError("UNAUTHORIZED", "Project launch authority changed");
-        await assertInteractiveProjectPlacement(tx, project, runnerIds, candidate, placementPolicy);
+        await assertInteractiveProjectPlacement(tx, project, runnerIds, candidate, placementPolicy, { readOnlyCheckout: false });
       }
 
       resolvedBrainContext = await resolveLaunchBrainContext(tx, {
@@ -1778,9 +1785,7 @@ export async function* launchScratchRunStaged(
         } catch (error) {
           if (placementPolicy?.kind !== "anyEligible" || attempt === 3 ||
             !isMaisterError(error) || error.code !== "EXECUTOR_UNAVAILABLE" ||
-            !["launch_execution_host_capacity", "launch_execution_host_unavailable", "launch_execution_host_draining",
-              "host_pressured", "launch_runner_readiness_required", "project_binding_required",
-              "host_transport_operations_unavailable"].includes(String(error.details?.reason))) throw error;
+            !scratchPlacementRefusals.has(String(error.details?.reason))) throw error;
         }
         candidate = await selectInteractiveProjectHost(db, project.id, runnerIds, placementPolicy);
         placementHost = await hostForSelection(db, candidate.hostId, { transport: hosts.transport });

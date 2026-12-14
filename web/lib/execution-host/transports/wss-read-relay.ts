@@ -1,5 +1,6 @@
 import "server-only";
 
+import type { ProjectRunnerCheckRelay } from "../../../../runtime/execution-host-runner-check";
 import type { Client } from "pg";
 import type { Db } from "@/lib/execution-host/db";
 import type { ActiveDeliveryLease } from "@/lib/execution-host/enrollment/session-lease";
@@ -133,6 +134,9 @@ export function createWssReadRelay(
       lease: ActiveDeliveryLease,
       request: ExecutionHostBindingRelay,
     ) => Promise<ExecutionHostReadResult>;
+    dispatchRunnerCheckLocal?: (
+      lease: ActiveDeliveryLease, request: ProjectRunnerCheckRelay,
+    ) => Promise<ExecutionHostReadResult>;
     dispatchObjectReadLocal: (
       lease: ActiveDeliveryLease,
       request: ObjectDataCommand,
@@ -210,6 +214,10 @@ export function createWssReadRelay(
       if (!matches(lease, row) || lease.gatewayId !== gatewayId) {
         await report(row, null);
 
+        return;
+      }
+      if (row.request.operation === "checkProjectRunner") {
+        await report(row, input.dispatchRunnerCheckLocal ? await input.dispatchRunnerCheckLocal(lease, row.request) : null);
         return;
       }
       if (row.request.operation === "applyProjectBinding") {

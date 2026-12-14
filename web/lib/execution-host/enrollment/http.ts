@@ -21,6 +21,7 @@ export function enrollmentError(
   operation:
     | "challenge"
     | "enroll"
+    | "recoverEnrollment"
     | "rotate"
     | "session"
     | "unpair"

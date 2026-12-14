@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { lstat, open, rename, rm, type FileHandle } from "node:fs/promises";
@@ -27,6 +28,7 @@ const stateShape = z.strictObject({
   version: z.literal(1),
   slots: slotCount,
   paused: z.boolean(),
+  pausedForStop: z.literal(true).optional(),
   pendingConversion: z.strictObject({
     origin: z.url(),
     witness: z.custom<DirectHostConversion>((value) => readDirectHostConversion(value) !== null),
@@ -81,7 +83,42 @@ const transportPreferenceShape = z.strictObject({
 export type ConnectorFallback = NonNullable<
   z.infer<typeof transportPreferenceShape>["fallback"]
 >;
-type ConnectorFile = "state.json" | "transport.json" | "slots.json";
+type ConnectorFile = "state.json" | "transport.json" | "slots.json" | "lease-status.json";
+const leaseStatusBase = {
+  hostId: z.string().min(1).max(128),
+  credentialId: z.string().min(1).max(128),
+  pid: z.number().int().positive(),
+  connectorBootId: z.uuid(),
+  checkedAt: z.number().int().positive(),
+};
+const leaseStatusShape = z.discriminatedUnion("connection", [
+  z.strictObject({
+    ...leaseStatusBase,
+    connection: z.literal("connected"),
+    bootId: z.string().min(1).max(128),
+    storeId: z.string().min(1).max(128),
+    sessionId: z.string().min(1).max(128),
+    generation: z.string().regex(/^[1-9][0-9]{0,18}$/u),
+    mode: z.enum(["wss", "httpsPoll"]),
+    expiresAt: z.number().int().positive(),
+  }),
+  z.strictObject({
+    ...leaseStatusBase,
+    connection: z.literal("refused"),
+    reason: z.string().regex(/^[a-z0-9_]{1,128}$/u),
+  }),
+  z.strictObject({ ...leaseStatusBase, connection: z.literal("connecting") }),
+]);
+export type ConnectorLeaseStatus = z.infer<typeof leaseStatusShape>;
+
+export async function readConnectorLeaseStatus(directory: string): Promise<ConnectorLeaseStatus | undefined> {
+  const status = await readConnectorRecord(directory, "lease-status.json");
+  return status === undefined ? undefined : leaseStatusShape.parse(status);
+}
+
+export async function saveConnectorLeaseStatus(directory: string, status: ConnectorLeaseStatus): Promise<void> {
+  await writeConnectorRecord(directory, "lease-status.json", leaseStatusShape.parse(status));
+}
 const localSlotShape = z.strictObject({
   version: z.literal(1),
   hostId: z.string().min(1).max(128),
@@ -95,6 +132,10 @@ export async function connectorDirectory(): Promise<string> {
     throw new Error(
       "Set MAISTER_CONNECTOR_STATE_DIRECTORY to the installed connector state directory",
     );
+  if (process.platform === "win32") {
+    runProtectedWindowsState(["verify-state", directory]);
+    return directory;
+  }
   const info = await lstat(directory);
   if (
     !info.isDirectory() ||
@@ -107,10 +148,23 @@ export async function connectorDirectory(): Promise<string> {
   return directory;
 }
 
+function runProtectedWindowsState(args: readonly string[]): string {
+  const native = process.env.MAISTER_WINDOWS_NATIVE;
+  if (!native || !isAbsolute(native))
+    throw new Error("The Windows connector requires its installed native service");
+  return execFileSync(native, args, {
+    encoding: "utf8", windowsHide: true, maxBuffer: LOCAL_SLOT_PROOF_MAX_BYTES + 1024, timeout: 4000,
+  });
+}
+
 async function readConnectorRecord(
   directory: string,
   filename: ConnectorFile,
 ): Promise<unknown> {
+  if (process.platform === "win32") {
+    const data = runProtectedWindowsState(["read-state", directory, filename]);
+    return data.length === 0 ? undefined : JSON.parse(data) as unknown;
+  }
   let handle: FileHandle;
   try {
     handle = await open(
@@ -183,7 +237,9 @@ export async function saveConnectorState(
   directory: string,
   state: ConnectorState,
 ): Promise<void> {
-  await writeConnectorRecord(directory, "state.json", state);
+  const checked = stateShape.safeParse(state);
+  if (!checked.success) throw new Error("Refusing to persist invalid connector state");
+  await writeConnectorRecord(directory, "state.json", checked.data);
 }
 
 export async function readLocalSlotClaims(directory: string, hostId: string): Promise<LocalSlotClaims> {
@@ -225,6 +281,10 @@ async function writeConnectorRecord(
       await handle.sync();
     } finally {
       await handle.close();
+    }
+    if (process.platform === "win32") {
+      runProtectedWindowsState(["replace", temp, join(directory, filename)]);
+      return;
     }
     await rename(temp, join(directory, filename));
     const parent = await open(directory, "r");

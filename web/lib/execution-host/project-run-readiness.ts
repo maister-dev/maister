@@ -11,7 +11,7 @@ import { randomUUID } from "node:crypto";
 import { and, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 
-import { missingProjectRunOperations } from "../../../runtime/execution-host-control";
+import { runnerTransportRefusal } from "./project-readiness-predicate";
 import { facadeHttpsProbeCapability } from "../../../runtime/execution-host-facade-probe";
 import { runnerSmokeProfileDigest } from "../../../runtime/runner-smoke-profile";
 import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
@@ -19,6 +19,7 @@ import { evaluateRunnerReadiness, projectRunnerRevision } from "@/lib/acp-runner
 import { runnerSupervisorInput } from "@/lib/acp-runners/spawn-intent";
 import {
   executionHostObservations,
+  executionHostRunnerCheckLocks,
   executionHostDeliveryNonces,
   executionHostProjectReadiness,
   platformAcpRunners,
@@ -46,7 +47,7 @@ type Runner = typeof platformAcpRunners.$inferSelect;
 type Candidate = Readonly<{ project_id: string; runner_id: string }>;
 type Read = (request: ExecutionHostRead) => Promise<ExecutionHostReadResult>;
 
-export function executionProfileDigest(lease: ActiveDeliveryLease): string {
+export function executionProfileDigest(lease: Pick<ActiveDeliveryLease, "generation" | "mode" | "effectiveOperations">): string {
   return workspaceEvidenceDigest({
     generation: lease.generation.toString(),
     mode: lease.mode,
@@ -105,6 +106,12 @@ export async function pendingProjectRunnerReadiness(
       AND binding.binding_ack_generation = ${lease.generation.toString()}::bigint
       AND binding.binding_ack_action = 'install' AND binding.revoked_at IS NULL
       AND project.execution_host_source_revision::text = binding.source_revision
+      AND NOT EXISTS (
+        SELECT 1 FROM execution_host_runner_check_locks claim
+        WHERE claim.host_id = binding.host_id AND claim.project_id = project.id
+          AND claim.grant_revision = binding.revision AND claim.runner_id = runner.id
+          AND claim.in_flight_until > statement_timestamp()
+      )
       AND (readiness.expires_at IS NULL OR readiness.expires_at <= statement_timestamp()
           + make_interval(secs=>${readinessRefreshLeadMs / 1_000})
         OR readiness.observation_id <> observed.observation_id
@@ -119,15 +126,30 @@ export async function pendingProjectRunnerReadiness(
 async function observeCandidate(
   db: Db,
   runner: Runner,
+  projectId: string,
   binding: Awaited<ReturnType<typeof requireAppliedProjectBinding>>,
   lease: ActiveDeliveryLease,
   read: Read,
 ): Promise<string | null> {
-  if (missingProjectRunOperations(lease.effectiveOperations).length)
-    return "host_transport_operations_unavailable";
+  const refusal = runnerTransportRefusal(lease.effectiveOperations);
+  if (refusal) return refusal;
   if (!lease.effectiveOperations.includes(facadeHttpsProbeCapability))
     return "facade_https_proof_required";
   if (!runner.enabled) return "runner_disabled";
+  const profile = runnerSupervisorInput({ snapshot: { ...runner, providerKind: runner.provider.kind } });
+  const expectedDigest = runnerSmokeProfileDigest(profile);
+  const checks = executionHostRunnerCheckLocks;
+  const [check] = await db.select({ reason: checks.lastReason }).from(checks).where(and(
+    eq(checks.hostId, lease.hostId), eq(checks.projectId, projectId),
+    eq(checks.grantRevision, BigInt(binding.revision)), eq(checks.runnerId, runner.id),
+    eq(checks.profileDigest, expectedDigest),
+  ));
+  // The host can still report a cached success when a newer request failed before acquiring its lock.
+  if (check && check.reason !== "ready") {
+    if (check.reason === "runner_adapter_unavailable" || check.reason === "runner_configuration_unavailable")
+      return check.reason;
+    return "runner_smoke_required";
+  }
   const diagnosticResult = await read({ operation: "diagnostics", arguments: [true] });
   const diagnostic = SupervisorDiagnosticsSchema.safeParse(diagnosticResult.body);
   if (diagnosticResult.status !== 200 || !diagnostic.success)
@@ -137,8 +159,6 @@ async function observeCandidate(
     return adapter?.version && adapter.smoke.status === "error" ? "runner_configuration_unavailable" : "runner_adapter_unavailable";
   if (evaluateRunnerReadiness({ runner, diagnostics: diagnostic.data }).status !== "Ready")
     return "runner_configuration_unavailable";
-  const profile = runnerSupervisorInput({ snapshot: { ...runner, providerKind: runner.provider.kind } });
-  const expectedDigest = runnerSmokeProfileDigest(profile);
   const observation = adapter.smoke.attestedRunnerProfiles?.find(({ profileDigest }) => profileDigest === expectedDigest);
   const checked = Date.parse(observation?.checkedAt ?? "");
   if (!Number.isFinite(checked) || Math.abs(Date.now() - checked) > smokeLifetimeMs)
@@ -182,7 +202,7 @@ export async function refreshProjectRunnerReadiness(
   const checkedAt = await databaseNowFromRead(db);
   let reason: string | null;
   try {
-    reason = await observeCandidate(db, runner, binding, lease, read);
+    reason = await observeCandidate(db, runner, projectId, binding, lease, read);
   } catch (error) {
     if (!isMaisterError(error) || error.code !== "EXECUTOR_UNAVAILABLE") throw error;
     reason = "host_readiness_probe_unavailable";
@@ -197,6 +217,14 @@ export async function refreshProjectRunnerReadiness(
     if (!currentRunner || projectRunnerRevision(currentRunner) !== runnerRevision) return;
     const currentBinding = await requireAppliedProjectBinding(tx, hostId, projectId);
     if (currentBinding.revision !== binding.revision || currentBinding.digest !== binding.digest) return;
+    // Both writers take the scheduler lock. Use Web time, never the workload clock.
+    const checks = executionHostRunnerCheckLocks;
+    const [superseded] = await tx.select({ id: checks.hostId }).from(checks).where(and(
+      eq(checks.hostId, hostId), eq(checks.projectId, projectId), eq(checks.runnerId, runnerId),
+      eq(checks.grantRevision, BigInt(binding.revision)),
+      sql`(${checks.inFlightUntil} > statement_timestamp() OR ${checks.lastCheckedAt} >= ${checkedAt.toISOString()}::timestamptz)`,
+    ));
+    if (superseded) return;
     const values = {
       hostId,
       projectId,
@@ -205,6 +233,9 @@ export async function refreshProjectRunnerReadiness(
       runnerRevision,
       observationId: observation.observationId,
       effectiveProfileDigest: executionProfileDigest(lease),
+      runnerSmokeProfileDigest: reason === null ? runnerSmokeProfileDigest(runnerSupervisorInput({
+        snapshot: { ...runner, providerKind: runner.provider.kind },
+      })) : null,
       checkedAt,
       expiresAt: new Date(
         checkedAt.getTime() +
@@ -221,7 +252,7 @@ export async function refreshProjectRunnerReadiness(
         executionHostProjectReadiness.runnerId,
       ],
       set: values,
-      setWhere: sql`${executionHostProjectReadiness.checkedAt} <= ${checkedAt}`,
+      setWhere: sql`${executionHostProjectReadiness.checkedAt} <= ${checkedAt.toISOString()}::timestamptz`,
     });
   });
 }

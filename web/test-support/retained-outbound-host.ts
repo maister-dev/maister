@@ -13,6 +13,7 @@ import { mintAssignment, releaseAssignmentForRun } from "@/lib/execution-host/as
 import { readActiveDeliveryLease } from "@/lib/execution-host/enrollment/session-lease";
 import { bindingDigest, projectSource } from "@/lib/execution-host/project-bindings";
 import { executionProfileDigest } from "@/lib/execution-host/project-run-readiness";
+import { PROJECT_RUNNER_CHECK_CAPABILITY } from "../../runtime/execution-host-runner-check";
 import { executionHostWssOperations } from "../../runtime/execution-host-control";
 
 async function insertOutboundFixture(tx: Db, ownerSlots: number) {
@@ -28,11 +29,11 @@ async function insertOutboundFixture(tx: Db, ownerSlots: number) {
   await tx.insert(executionHostCredentials).values({ hostId, id: randomUUID(), generation: 1n,
     publicKey: "fixture-key", keyFingerprint: hostId.replaceAll("-", "").repeat(2), state: "active" });
   await tx.insert(executionHostObservations).values({ hostId, observationId, observedAt: now,
-    bootId, ownerSlots, descriptor: { source: "enrolled", negotiatedWireVersion: 1, capabilities: [...executionHostWssOperations] } });
+    bootId, ownerSlots, descriptor: { source: "enrolled", negotiatedWireVersion: 1, capabilities: [...executionHostWssOperations, PROJECT_RUNNER_CHECK_CAPABILITY] } });
   await tx.insert(executionHostDelivery).values({ hostId, generation: 1n, credentialGeneration: 1n,
     sessionId: randomUUID(), bootId, gatewayId: `https-poll:${hostId}`, mode: "httpsPoll",
     attemptId: randomUUID(), attemptDigest: "a".repeat(64), successorPublicKey: "fixture-key",
-    lastContactAt: now, expiresAt: new Date(now.getTime() + 180_000), effectiveOperations: [...executionHostWssOperations] });
+    lastContactAt: now, expiresAt: new Date(now.getTime() + 180_000), effectiveOperations: [...executionHostWssOperations, PROJECT_RUNNER_CHECK_CAPABILITY] });
   return { hostId, hostKey, bootId, now, observationId };
 }
 

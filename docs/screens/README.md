@@ -50,12 +50,14 @@ docs/screens/
     project-board.md # /projects/:slug board + card editing
     task-detail.md # /projects/:slug/tasks/:number task page
     add-project.md   # /projects/new add-project form
+    project-settings-execution-hosts.md # Project grants and runner checks
     project-settings-git.md # /projects/:slug?tab=settings Git section (block)
   inbox.md           # /inbox
   login.md           # /login local credentials, registration, and OIDC/GitHub SSO
   account.md         # /account personal profile, password, personal API tokens
   admin-users.md     # /admin/users account management (admin)
   mcps.md            # /mcps (admin)
+  settings-personal-execution-hosts.md # /settings personal offers and status
   settings-acp-runners.md # /settings ACP runner catalog (admin block)
 ```
 
@@ -148,8 +150,9 @@ flowchart TD
     Rail --> Users["Users /admin/users — admin"]
     Rail --> Scheduler["admin-scheduler /admin/scheduler — admin"]
     Rail --> ExecutionHost["admin/execution-host /admin/execution-host — admin"]
-    Rail --> Settings["Settings /settings — admin"]
-    Settings --> SettingsAcp["settings-acp-runners — ACP runner catalog"]
+    Rail --> Settings["Settings /settings"]
+    Settings --> PersonalHosts["Personal execution hosts — owner offers and status"]
+    Settings --> SettingsAcp["settings-acp-runners — admin ACP runner catalog"]
     TopNav --> Account["Account /account — profile, password, personal API tokens"]
     Account --> Password["Account password /account/password"]
 
@@ -160,6 +163,8 @@ flowchart TD
     Board --> Automations["projects/project-automations /projects/SLUG?tab=automations — Implemented (ADR-139)"]
     Portfolio --> AddProject["projects/add-project /projects/new — admin"]
     Board --> Evaluations["projects/project-evaluations /projects/SLUG/evaluations"]
+    Board --> ProjectHosts["Project settings — repository approval and runner checks"]
+    PersonalHosts -->|Offer to project| ProjectHosts
     Board --> SettingsGit["projects/project-settings-git /projects/SLUG?tab=settings — admin/owner"]
     Board --> SettingsAgents["projects/project-settings-agents /projects/SLUG?tab=settings — Implemented (ADR-106)"]
     Board --> ProjectBrain["projects/project-brain /projects/SLUG?tab=brain — available after Brain schema applied (ADR-234 Implemented)"]
@@ -196,6 +201,7 @@ flowchart TD
 | [`account.md`](account.md) | Account settings (profile, password, personal API tokens) | `/account` | Implemented profile/password; personal API tokens Implemented |
 | [`mcps.md`](mcps.md) | Platform MCP catalog (admin) | `/mcps` | Implemented (WI-2) |
 | [`observatory.md`](observatory.md) | Observatory (delivery attribution, cost/budget, flow-ledger process metrics) | `/observatory`, `/projects/{slug}/observatory` | Existing panels and ADR-134 additions Implemented |
+| [`settings-personal-execution-hosts.md`](settings-personal-execution-hosts.md) | Personal hosts, offers and connection status | `/settings` | Implemented (ADR-243) |
 | [`settings-acp-runners.md`](settings-acp-runners.md) | Settings → ACP runners catalog (admin) | `/settings` | Implemented |
 | [`company-brain.md`](company-brain.md)                                       | Native knowledge, evidence, proposal review, agent memory and company authority                                | `/knowledge`, `/knowledge/reviews`, `/knowledge/memory`, `/settings/company-grants`          | Implemented locally                                                |
 | [`my-memory.md`](my-memory.md) | My Memory | `/knowledge/memory/personal` | Implemented locally |
@@ -219,6 +225,7 @@ flowchart TD
 | [`projects/project-mcps-hub.md`](projects/project-mcps-hub.md) | Project MCP hub (3-source list, requirements ledger, match/connect/overlay, test-connection) | `/projects/{slug}?tab=mcps` | Implemented (list + ADR-129 hub) |
 | [`projects/project-evaluations.md`](projects/project-evaluations.md) | Evaluation Lab (Studies list, Study Lab, controlled-launch dialog, verdict) | `/projects/{slug}/evaluations` and `/projects/{slug}/evaluations/{studyId}` | Implemented (ADR-142..147/150) |
 | [`projects/add-project.md`](projects/add-project.md) | Add-project form (modes, prefill, bootstrap, classified clone errors) | `/projects/new` | Implemented |
+| [`projects/project-settings-execution-hosts.md`](projects/project-settings-execution-hosts.md) | Repository approval and runner checks | `/projects/{slug}?tab=settings` | Implemented (ADR-243) |
 | [`projects/project-settings-git.md`](projects/project-settings-git.md) | Project Settings → Git (remotes and reviewed configuration commits) | `/projects/{slug}?tab=settings` | Implemented (ADR-194) |
 | [`projects/project-settings-agents.md`](projects/project-settings-agents.md) | Project Settings → Agents (attach/enable, triggers, runner + autonomy policy) | `/projects/{slug}?tab=settings` | Implemented (ADR-106) |
 | [`projects/project-settings-brain.md`](projects/project-settings-brain.md) | Project Settings → Brain (enablement, home resolution, projection flow) | `/projects/{slug}?tab=settings` | Implemented (ADR-127/128) |

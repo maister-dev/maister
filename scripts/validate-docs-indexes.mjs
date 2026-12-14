@@ -85,7 +85,13 @@ export const SPACES_GROUP = {
 
 const stageDGroup = COVERAGE_GROUPS["stage-d"];
 
+const onboardingGroup = COVERAGE_GROUPS["supervisor-onboarding"];
+
 const ANALYTICS_GROUPS = [
+  {
+    ...onboardingGroup,
+    traceabilityFile: basename(onboardingGroup.matrixPath),
+  },
   {
     ...COVERAGE_GROUPS["r3-files-media"],
     traceabilityFile: basename(COVERAGE_GROUPS["r3-files-media"].matrixPath),

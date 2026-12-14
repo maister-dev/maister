@@ -22,6 +22,7 @@ describe("buildLeftRailSections", () => {
       "knowledge",
       "studio",
       "observatory",
+      "settings",
     ]);
   });
 

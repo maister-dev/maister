@@ -1,7 +1,7 @@
 # Settings — ACP runners
 
 - **Type:** screen / admin block.
-- **Route:** `/settings` (global admin only; ACP runner catalog section).
+- **Route:** `/settings` (the ACP runner catalog section requires a global admin).
 - **Status:** Implemented.
 - **Source:** `web/app/(app)/settings/page.tsx`,
   `web/components/settings/{acp-runners-panel,acp-runner-modal}.tsx`.
@@ -18,14 +18,15 @@ launches use a known, editable runtime profile.
 | Role          | Access                                                                                                |
 | ------------- | ----------------------------------------------------------------------------------------------------- |
 | Global admin  | Full ACP runner catalog, create/edit/delete, enable/disable, default-runner selection                 |
-| Everyone else | Settings nav is hidden or read-only/forbidden; admin API routes re-check `requireGlobalRole("admin")` |
+| Everyone else | [Personal execution hosts](settings-personal-execution-hosts.md) only. The runner catalog is hidden. |
 
-The hidden nav item is convenience only. Runner writes are authorized by the
-admin API routes, and launch paths consume only enabled, Ready runner rows.
+Admin API routes recheck `requireGlobalRole("admin")`. The
+[project host settings](projects/project-settings-execution-hosts.md)
+show readiness on the selected enrolled host separately.
 
 ## Navigation
 
-- **Entry:** the admin block of the [left rail](chrome/left-rail.md), the
+- **Entry:** Settings in the [left rail](chrome/left-rail.md), the
   runner readiness popover, and any "configure runner" action that lands on
   `/settings`.
 - **Within:** "Add runner", preset actions, and per-row edit open the
@@ -202,3 +203,7 @@ disabled-reason copy from the `librarian` namespace, EN + RU.
   `supervisor/src/runner-provisioner.ts`.
 
 The platform default runner and providers use shared selection controls. Runner dialogs keep the free-text model field and source-labelled suggestions inside a scrollable modal.
+
+## Native host onboarding
+
+In **Project settings → Execution hosts**, the administrator selects a runner and confirms the provider request beside one host. The confirmation covers the displayed runner revision and project settings ETag. A new selection or changed revision requires fresh consent. The row shows progress, earliest retry time and the result for this host. A provider response alone cannot establish Git and façade access. Selected-runner changes invalidate the live view via SSE. See [ADR-243](../decisions/adr-243.md) and [onboarding](../system-analytics/execution-host-onboarding.md).

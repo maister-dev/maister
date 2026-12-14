@@ -6,15 +6,18 @@ import type { TaskLaunchPlacementPolicy } from "@/lib/tasks/launch-schema";
 
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 
-import { missingProjectRunOperations } from "../../../runtime/execution-host-control";
+import { PROTECTED_WORKSPACE_INPUTS } from "../../../runtime/execution-host-control";
+import { PROJECT_DEFAULT_RUNNER_READINESS } from "../../../runtime/execution-host-project-binding";
 import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
 import {
-  executionAssignments, executionHostEnrollments, executionHostObservations, executionHostPressure,
+  agentProjectLinks, executionAssignments, executionHostEnrollments, executionHostObservations, executionHostPressure,
   executionHostProjectGrants, executionHostProjectReadiness, executionHosts, flowRevisions, platformAcpRunners, projects, taskLaunchHostReservations,
   taskLaunchIntents,
 } from "@/lib/db/schema";
 import { declareStageDPlacementWriter } from "@/lib/db/stage-d-writer-capability";
 import { MaisterError, isMaisterError } from "@/lib/errors";
+import { contextMountEnabled } from "@/lib/instance-config";
+import { capabilityBearingSettings } from "@/lib/flows/enforcement";
 import { compileManifest } from "@/lib/flows/graph/compile";
 import { flowTraversalRequirements } from "@/lib/flows/graph/traversal-requirements";
 import { parseExecutableStoredFlowManifest } from "@/lib/flows/manifest-parser";
@@ -26,6 +29,7 @@ import { reservedHostOccupancy } from "./host-capacity-evidence";
 import { executionProfileDigest, noteInteractiveRunnerDemand } from "./project-run-readiness";
 import { projectRunnerRevision } from "@/lib/acp-runners/readiness";
 import { z } from "zod";
+import { matchesProjectRunnerEvidence, runnerTransportRefusal } from "./project-readiness-predicate";
 import { usesHostWorkspacePreparation } from "./workspace-preparation";
 
 type Intent = typeof taskLaunchIntents.$inferSelect;
@@ -36,8 +40,14 @@ type PlacementDemand = Readonly<{
   runnerIds: readonly string[];
   intentId?: string;
   flowRevisionId?: string;
+  agentId?: string;
+  readOnlyCheckout?: boolean;
   policyKind?: "anyEligible" | "pinned";
 }>;
+type InteractiveWorkspace =
+  | Readonly<{ flowRevisionId: string }>
+  | Readonly<{ agentId: string; readOnlyCheckout: boolean }>
+  | Readonly<{ readOnlyCheckout: false }>;
 type Candidate = Readonly<{
   hostId: string;
   occupied: number;
@@ -84,25 +94,42 @@ async function occupancy(db: Db, hostId: string, exceptIntentId: string | undefi
   return { occupied: current.occupied, lastAssigned: Number(current.last_assigned) };
 }
 
-async function requiresSessionCheckpoint(db: Db, flowRevisionId: string | undefined): Promise<boolean> {
-  if (!flowRevisionId) return true;
+async function supportsWorkspaceDemand(
+  db: Db, demand: PlacementDemand, operations: readonly string[],
+): Promise<boolean> {
+  const protectedInputs = operations.includes(PROTECTED_WORKSPACE_INPUTS);
+  const checkpoint = operations.includes("checkpointSession");
+  if (protectedInputs && checkpoint) return true;
+  if (!protectedInputs && demand.readOnlyCheckout) return false;
+  if (!protectedInputs && contextMountEnabled() && demand.agentId) {
+    const [link] = await db.select({ contexts: agentProjectLinks.contextRepos }).from(agentProjectLinks)
+      .where(and(eq(agentProjectLinks.projectId, demand.projectId), eq(agentProjectLinks.agentId, demand.agentId)));
+    if (link?.contexts?.length) return false;
+  }
+  if (!demand.flowRevisionId) return checkpoint;
   const [flow] = await db.select({ manifest: flowRevisions.manifest })
-    .from(flowRevisions).where(eq(flowRevisions.id, flowRevisionId));
-  if (!flow) return true;
+    .from(flowRevisions).where(eq(flowRevisions.id, demand.flowRevisionId));
+  if (!flow) return false;
   const manifest = parseExecutableStoredFlowManifest(flow.manifest, {
-    code: "CONFIG",
-    surface: "project-host-placement",
-    manifestLabel: "accepted Flow revision",
+    code: "CONFIG", surface: "project-host-placement", manifestLabel: "accepted Flow revision",
   });
-  return flowTraversalRequirements(compileManifest(manifest)).ownedPrompts;
+  const graph = compileManifest(manifest);
+  if (!protectedInputs) {
+    const contexts = contextMountEnabled();
+    for (const node of graph.nodes.values()) {
+      if ((node.nodeType === "cli" || node.nodeType === "check") && node.input?.form_answers) return false;
+      if (contexts && capabilityBearingSettings(node.nodeType, node.settings)?.context_repos?.length) return false;
+    }
+  }
+  return checkpoint || !flowTraversalRequirements(graph).ownedPrompts;
 }
 
 async function enrolledPlacementEvidence(db: Db, host: ExecutionHost, demand: PlacementDemand) {
   const lease = await readActiveDeliveryLease(db, host.id);
   if (!lease) return { reason: "launch_execution_host_unavailable" } as const;
-  if (missingProjectRunOperations(lease.effectiveOperations).length)
-    return { reason: "host_transport_operations_unavailable" } as const;
-  if (!lease.effectiveOperations.includes("checkpointSession") && await requiresSessionCheckpoint(db, demand.flowRevisionId))
+  const refusal = runnerTransportRefusal(lease.effectiveOperations);
+  if (refusal) return { reason: refusal } as const;
+  if (!await supportsWorkspaceDemand(db, demand, lease.effectiveOperations))
     return { reason: "host_transport_operations_unavailable" } as const;
   const [scoped] = await db.select({ enrollment: executionHostEnrollments, observed: executionHostObservations })
     .from(executionHostEnrollments).innerJoin(executionHostObservations,
@@ -111,8 +138,12 @@ async function enrolledPlacementEvidence(db: Db, host: ExecutionHost, demand: Pl
   if (!scoped || scoped.observed.ownerSlots === null) return { reason: "launch_execution_host_unavailable" } as const;
   if (scoped.enrollment.drainRequestedAt) return { reason: "launch_execution_host_draining" } as const;
   const total = Math.min(scoped.observed.ownerSlots, scoped.enrollment.slotCeiling ?? scoped.observed.ownerSlots);
-  const source = await readLaunchSourceHost(db, demand.projectId, host.id);
-  if (!source.binding || source.binding.sessionId !== lease.sessionId)
+  const source = await readLaunchSourceHost(db, demand.projectId, host.id).catch((error: unknown) => {
+    if (isMaisterError(error) && error.code === "EXECUTOR_UNAVAILABLE" &&
+        error.details?.reason === "launch_source_host_unavailable") return null;
+    throw error;
+  });
+  if (!source?.binding || source.binding.sessionId !== lease.sessionId)
     return { reason: "project_binding_required" } as const;
   const runnerIds = [...new Set(demand.runnerIds)];
   const profile = executionProfileDigest(lease);
@@ -124,16 +155,43 @@ async function enrolledPlacementEvidence(db: Db, host: ExecutionHost, demand: Pl
       eq(executionHostProjectReadiness.projectId, demand.projectId),
       eq(executionHostProjectReadiness.grantRevision, BigInt(source.binding.grantRevision)),
       eq(executionHostProjectReadiness.observationId, scoped.observed.observationId),
-      eq(executionHostProjectReadiness.effectiveProfileDigest, profile),
       inArray(executionHostProjectReadiness.runnerId, runnerIds),
       sql`${executionHostProjectReadiness.expiresAt} > statement_timestamp()`,
     ));
-  if (evidence.length !== runnerIds.length || evidence.some(({ ready, runner }) =>
-    ready.reason !== null || !runner.enabled || projectRunnerRevision(runner) !== ready.runnerRevision))
-    return { reason: evidence.find(({ ready }) => ready.reason)?.ready.reason ?? "launch_runner_readiness_required" } as const;
+  const current = new Map(evidence
+    .filter(({ ready, runner }) => runner.enabled &&
+      matchesProjectRunnerEvidence(ready, projectRunnerRevision(runner), profile))
+    .map(({ ready }) => [ready.runnerId, ready.reason] as const));
+  // Surface a known refusal before pending probes, in Flow order regardless of SQL row order.
+  for (const runnerId of runnerIds) {
+    const reason = current.get(runnerId);
+    if (reason) return { reason, runnerId } as const;
+  }
+  const pending = runnerIds.find((id) => !current.has(id));
+  if (pending !== undefined)
+    return { reason: "launch_runner_readiness_required", runnerId: pending } as const;
   return {
     total, witness: { kind: "outbound", source: source.binding, observationId: scoped.observed.observationId, profile, runnerIds },
   } as const;
+}
+
+const runnerReadiness = z.enum(PROJECT_DEFAULT_RUNNER_READINESS);
+
+export async function enrolledLaunchRunnerPreview(
+  db: Db, projectId: string, hostId: string, runnerIds: readonly string[], flowRevisionId?: string,
+) {
+  const [host] = await db.select().from(executionHosts).where(eq(executionHosts.id, hostId));
+  if (!host || host.retiredAt || host.kind !== "outbound") return null;
+  await noteInteractiveRunnerDemand(db, projectId, runnerIds);
+  const result = await enrolledPlacementEvidence(db, host, { projectId, runnerIds, flowRevisionId });
+  const reason = runnerReadiness.safeParse(result.reason);
+  const readiness = result.total !== undefined ? "ready" : reason.success ? reason.data
+    : result.reason === "project_binding_required" ? "binding_pending"
+    : result.reason === "launch_execution_host_unavailable" ? "host_disconnected" : "probe_pending";
+  return {
+    id: hostId, displayName: host.displayName, readiness,
+    ...(result.runnerId ? { runnerId: result.runnerId } : {}),
+  };
 }
 
 const directRunnerEvidence = z.strictObject({ checkedAt: z.iso.datetime(), revisions: z.record(z.string(), z.string()) });
@@ -153,6 +211,8 @@ function taskDemand(intent: Intent, policyKind?: PlacementDemand["policyKind"]):
     projectId: intent.projectId, intentId: intent.id,
     runnerIds: intent.settingsSnapshot.sessions.map(({ runnerId }) => runnerId),
     flowRevisionId: intent.settingsSnapshot.flowRevisionId ?? undefined,
+    agentId: intent.settingsSnapshot.agentId ?? undefined,
+    readOnlyCheckout: intent.settingsSnapshot.workspace === "repo_read",
     policyKind,
   };
 }
@@ -221,11 +281,11 @@ export async function interactiveProjectPlacementPolicy(db: Db, project: Interac
 }
 
 export async function selectInteractiveProjectHost(
-  db: Db, projectId: string, runner: string | readonly string[], policy: TaskLaunchPlacementPolicy, flowRevisionId?: string,
+  db: Db, projectId: string, runner: string | readonly string[], policy: TaskLaunchPlacementPolicy, workspace: InteractiveWorkspace = { readOnlyCheckout: false },
 ): Promise<Candidate> {
   const ids = await launchSourceHostIds(db, projectId, policy);
   const runnerIds = typeof runner === "string" ? [runner] : runner;
-  const selection = await selectPlacement(db, { projectId, runnerIds, policyKind: policy.kind, flowRevisionId }, ids);
+  const selection = await selectPlacement(db, { projectId, runnerIds, policyKind: policy.kind, ...workspace }, ids);
   if (!selection.candidate)
     throw new MaisterError("EXECUTOR_UNAVAILABLE", "No eligible supervisor can start this project Run", {
       details: { reason: selection.reason },
@@ -234,16 +294,16 @@ export async function selectInteractiveProjectHost(
 }
 
 export async function prepareInteractiveProjectPlacement(
-  db: Db, project: InteractiveProject, runnerIds: readonly string[], policy: TaskLaunchPlacementPolicy, flowRevisionId?: string,
+  db: Db, project: InteractiveProject, runnerIds: readonly string[], policy: TaskLaunchPlacementPolicy, workspace: InteractiveWorkspace,
 ): Promise<InteractiveProjectPlacement> {
   await noteInteractiveRunnerDemand(db, project.id, runnerIds);
-  return selectInteractiveProjectHost(db, project.id, runnerIds, policy, flowRevisionId);
+  return selectInteractiveProjectHost(db, project.id, runnerIds, policy, workspace);
 }
 
 /** Recheck without host I/O under the scheduler lock before persisting the debit. */
 export async function assertInteractiveProjectPlacement(
   db: Db, project: InteractiveProject, runnerIds: readonly string[], candidate: InteractiveProjectPlacement,
-  policy: TaskLaunchPlacementPolicy, flowRevisionId?: string,
+  policy: TaskLaunchPlacementPolicy, workspace: InteractiveWorkspace,
 ): Promise<void> {
   const [current] = await db.select().from(projects).where(eq(projects.id, project.id)).for("share");
   if (!current || current.archivedAt || current.executionHostPreferenceRevision !== project.executionHostPreferenceRevision ||
@@ -252,7 +312,7 @@ export async function assertInteractiveProjectPlacement(
       details: { reason: "launch_settings_changed" },
     });
   const retained = await candidateFor(db, {
-    projectId: project.id, runnerIds, policyKind: policy.kind, flowRevisionId,
+    projectId: project.id, runnerIds, policyKind: policy.kind, ...workspace,
   }, candidate.hostId);
   if (!retained.candidate)
     throw new MaisterError("EXECUTOR_UNAVAILABLE", "The supervisor can no longer accept this project Run", {

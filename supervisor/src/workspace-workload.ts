@@ -8,8 +8,7 @@ import type { RuntimeEventPublisher } from "./runtime-event-publisher";
 import type { Logger } from "pino";
 
 import { createHash } from "node:crypto";
-import { constants } from "node:fs";
-import { mkdir, mkdtemp, open, realpath, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
 import { join } from "node:path";
 
 import { z } from "zod";
@@ -31,13 +30,15 @@ import {
 } from "../../runtime/workspace-prepare";
 import { flowTemplateEnvironment } from "../../runtime/flow-template-environment";
 import { renderStrict } from "../../runtime/flow-template-render";
-import { inspectProcessGroup } from "../../runtime/process-group";
+import { inspectProcessGroup } from "./workload-process-group";
 import { WORKSPACE_CONTEXT_INPUT } from "../../runtime/workspace-context-input";
 import { STRUCTURED_ASK_UPLOAD_OBJECT_NAME } from "../../runtime/object-integrity";
 
+import { openPrivateOutput, verifyPrivateOutput } from "./runtime-object-files";
 import { SupervisorError } from "./types";
 import { isUnconfirmedWorkspaceReceipt } from "./host-state";
-import { readHostProcessContext } from "./session-process-context";
+import { workspaceShellLaunch } from "./workspace-platform";
+import { readHostProcessContext, workspaceProcessSchema } from "./session-process-context";
 import {
   materializeWorkspaceFlowAssets,
   readRetainedWorkspaceInput,
@@ -175,44 +176,49 @@ async function resolveWorkloadCommand(
   }
 }
 
-async function readDeclaredResult(
+export async function readDeclaredResult(
   path: string,
 ): Promise<
   { kind: "absent" | "invalid" } | { kind: "present"; bytes: Buffer }
 > {
-  let file: Awaited<ReturnType<typeof open>>;
+  let output: Awaited<ReturnType<typeof openPrivateOutput>> | undefined;
+
   try {
-    file = await open(
-      path,
-      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
-    );
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT")
-      return { kind: "absent" };
-    if ((error as NodeJS.ErrnoException).code === "ELOOP")
-      return { kind: "invalid" };
-    throw error;
-  }
-  const buffer = Buffer.alloc(262_145);
-  try {
-    if (!(await file.stat()).isFile()) return { kind: "invalid" };
+    output = await openPrivateOutput(path);
+    const buffer = Buffer.alloc(262_145);
     let length = 0;
+
     while (length < buffer.length) {
-      const { bytesRead } = await file.read(
+      const { bytesRead } = await output.file.read(
         buffer,
         length,
         buffer.length - length,
         length,
       );
+
       if (bytesRead === 0) break;
       length += bytesRead;
     }
 
+    await verifyPrivateOutput(path, output);
+
     return length > 262_144
       ? { kind: "invalid" }
       : { kind: "present", bytes: buffer.subarray(0, length) };
+  } catch (error) {
+    if (
+      error instanceof SupervisorError &&
+      error.details?.reason === "runtime_object_integrity_mismatch"
+    )
+      return { kind: "invalid" };
+    if (
+      error instanceof SupervisorError &&
+      error.details?.reason === "runtime_object_missing"
+    )
+      return { kind: "absent" };
+    throw error;
   } finally {
-    await file.close();
+    await output?.file.close();
   }
 }
 
@@ -348,7 +354,7 @@ export async function runWorkspaceWorkload(
     contextMounts,
     readOnlyFiles: Object.values(answerFiles),
     ...(contextMounts.length ? { contextRoot: join(runDirectory, "context") } : {}),
-  }, { binary: "bash", arguments: ["-c", command] });
+  }, workspaceShellLaunch(command));
   assertOwner();
   let processGroup: number | undefined;
   let outputDirectory: string | undefined;
@@ -380,7 +386,7 @@ export async function runWorkspaceWorkload(
       outputFile,
       flowInstallPath,
       answerFiles,
-      register: (pid) => {
+      register: (pid, ownerToken) => {
         assertOwner();
         const physicalKey = createHash("sha256")
           .update(workspace.realPath)
@@ -390,6 +396,7 @@ export async function runWorkspaceWorkload(
             request.command.id,
             pid,
             physicalKey,
+            ownerToken,
           )
         )
           throw new SupervisorError(
@@ -509,15 +516,6 @@ export async function runWorkspaceWorkload(
   };
 }
 
-const persistedProcess = z
-  .object({
-    group: z.number().int().positive(),
-    physicalKey: z.string().regex(/^[a-f0-9]{64}$/),
-    osBootIdentity: z.string().uuid(),
-    pidNamespace: z.string().min(1).max(64),
-  })
-  .strict();
-
 /** A supervisor restart never repeats a shell that may have passed its gate. */
 export async function recoverWorkspaceWorkload(
   receipt: CommandReceiptRow,
@@ -531,15 +529,15 @@ export async function recoverWorkspaceWorkload(
   if (isUnconfirmedWorkspaceReceipt(receipt) && witness === undefined) return null;
   let quiescence: WorkspaceWorkloadResult["quiescence"] = "proved";
   if (witness !== undefined && workspaceProcessRetired !== true) {
-    const process = persistedProcess.safeParse(witness);
     const current = readHostProcessContext();
+    const process = workspaceProcessSchema(current).safeParse(witness);
 
     if (!process.success) quiescence = "uncertain";
     else if (process.data.osBootIdentity === current.osBootIdentity) {
       if (process.data.pidNamespace !== current.pidNamespace) {
         quiescence = "uncertain";
       } else {
-        const observed = await inspectProcessGroup(process.data.group);
+        const observed = await inspectProcessGroup(process.data.group, 5_000, process.data.processOwnerToken);
         // Keep the accepted receipt and its group fence while the same native
         // group is still visible. Replaying the command can later observe retirement.
         if (observed.state === "active") return null;

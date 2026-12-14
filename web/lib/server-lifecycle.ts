@@ -9,6 +9,8 @@ import type {
   ExecutionHostReadResult,
 } from "../../runtime/execution-host-reads";
 
+import type { ProjectRunnerCheckRelay } from "../../runtime/execution-host-runner-check";
+
 export const EXECUTION_HOST_WSS_PATH = "/api/execution-host/v1/channel";
 
 export type ApplicationLifecycle = Readonly<{
@@ -23,6 +25,9 @@ export type ApplicationLifecycle = Readonly<{
   readExecutionHost?: (
     hostId: string,
     request: ExecutionHostRead,
+  ) => Promise<ExecutionHostReadResult>;
+  checkProjectRunner?: (
+    hostId: string, request: ProjectRunnerCheckRelay,
   ) => Promise<ExecutionHostReadResult>;
   openExecutionHostObject?: (
     hostId: string,

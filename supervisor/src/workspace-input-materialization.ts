@@ -190,6 +190,15 @@ export async function readRetainedWorkspaceInput(
   return readVerifiedInputFile(directory, reference, maxBytes);
 }
 
+// On Windows the sealed manifest owns executable intent. Git Bash runs the script.
+function inputMode(file: InputManifest["files"][number]): number {
+  return process.platform !== "win32" && file.executable ? 0o555 : 0o444;
+}
+
+function hasSealedMode(mode: number, file: InputManifest["files"][number]): boolean {
+  return (mode & 0o333) === (inputMode(file) & 0o111);
+}
+
 async function readVerifiedInputFile(
   directory: string,
   reference: InputManifest["files"][number],
@@ -199,8 +208,7 @@ async function readVerifiedInputFile(
   const stat = await lstat(path);
   if (
     !stat.isFile() ||
-    (stat.mode & 0o222) !== 0 ||
-    (stat.mode & 0o111) !== (reference.executable ? 0o111 : 0) ||
+    !hasSealedMode(stat.mode, reference) ||
     stat.size > maxBytes ||
     (await realpath(path)) !== path
   )
@@ -280,7 +288,7 @@ export async function materializeWorkspaceFlowAssets(input: {
     const bytes = await readVerifiedInputFile(inputDirectory, asset, remaining);
     remaining -= bytes.length;
     const destination = join(commandDirectory, asset.path);
-    const mode = asset.executable ? 0o555 : 0o444;
+    const mode = inputMode(asset);
     await mkdir(dirname(destination), { recursive: true, mode: 0o700 });
     await writeFile(destination, bytes, { flag: "wx", mode });
     await chmod(destination, mode);
@@ -509,8 +517,7 @@ async function verifyPublishedInputs(
     const stat = await lstat(candidate);
     if (
       !stat.isFile() ||
-      (stat.mode & 0o222) !== 0 ||
-      (stat.mode & 0o111) !== (input.executable ? 0o111 : 0) ||
+      !hasSealedMode(stat.mode, input) ||
       (await realpath(candidate)) !== candidate
     )
       throw rejectInput(
@@ -642,7 +649,7 @@ export async function materializeWorkspaceInputs(args: {
           const target = join(staging, file.path);
           await mkdir(dirname(target), { recursive: true, mode: 0o700 });
           const verified = await objects.read(file.objectId);
-          const mode = file.executable ? 0o555 : 0o444;
+          const mode = inputMode(file);
           await pipeline(
             verified.stream,
             createWriteStream(target, { flags: "wx", mode }),

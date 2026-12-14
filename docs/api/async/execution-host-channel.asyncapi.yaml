@@ -84,6 +84,7 @@ components:
                 - resolveWorkspaceRevision
                 - listWorkspaceSourceRefs
                 - probeProjectFacade
+                - checkProjectRunner
                 - cancelPrompt
                 - checkpointSession
                 - createSession
@@ -151,6 +152,7 @@ components:
                 - resolveWorkspaceRevision
                 - listWorkspaceSourceRefs
                 - probeProjectFacade
+                - checkProjectRunner
                 - cancelPrompt
                 - checkpointSession
                 - createSession

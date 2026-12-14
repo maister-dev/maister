@@ -2,7 +2,8 @@ import type { HostState } from "./host-state";
 import type { RuntimeEventPublisher } from "./runtime-event-publisher";
 import type { Logger } from "pino";
 import type { WorkspaceResolution } from "./workspace-registry";
-import { workspaceAdapterEnvironment } from "./workspace-adapter-environment";
+import { nativeAdapterLaunch } from "./native-adapter-launch";
+import { nativeEnvironment, workspaceAdapterEnvironment } from "./workspace-adapter-environment";
 import { protectWorkspaceProcess } from "./workspace-read-only-process";
 import type { Readable } from "node:stream";
 import type { SessionRegistry } from "./registry";
@@ -16,6 +17,7 @@ import { dirname, join } from "node:path";
 import { safeErrorCauseChain } from "../../runtime/safe-error-cause";
 import { claudeContextWindow } from "../../runtime/acp-context";
 
+import { workloadAnthropicCredential } from "./workload-provider-credential";
 import { preparePackageSkillHome } from "./package-skill-home";
 import { prepareProducerFiles, type ProducerFiles } from "./producer-files";
 import { HostRuntimeEventError } from "./host-runtime-errors";
@@ -123,13 +125,22 @@ export function buildChildEnv(
       ? claudeModelOptions(request.executor.model)
       : {};
 
+  const layers = [opts.hostEnvironment ?? process.env, request.executor.env ?? {}, request.adapterLaunch?.env ?? {}];
+  const environment = Object.fromEntries(layers.flatMap((layer) =>
+    Object.entries(nativeEnvironment(layer)).filter(([name]) =>
+      !/^MAISTER_(?:WORKLOAD_CREDENTIAL_ROOT$|MCP_SECRET_|PROJECT_TOKEN$|ACCESS_TOKEN$)/iu.test(name),
+    ),
+  ));
+  const credentialRoot = process.env.MAISTER_WORKLOAD_CREDENTIAL_ROOT;
+  const anthropicKey =
+    request.executor.agent === "claude" && credentialRoot &&
+    !Object.keys(environment).some((key) => /^ANTHROPIC_(?:API_KEY|AUTH_TOKEN|BASE_URL)$/iu.test(key))
+      ? workloadAnthropicCredential(credentialRoot)
+      : undefined;
+
   return {
-    ...Object.fromEntries(Object.entries(opts.hostEnvironment ?? process.env).filter(([name]) =>
-      !name.startsWith("MAISTER_MCP_SECRET_") &&
-      name !== "MAISTER_PROJECT_TOKEN" && name !== "MAISTER_ACCESS_TOKEN",
-    )),
-    ...(request.executor.env ?? {}),
-    ...(request.adapterLaunch?.env ?? {}),
+    ...environment,
+    ...(anthropicKey ? { ANTHROPIC_API_KEY: anthropicKey } : {}),
     ...(opts.capabilityProfilePath
       ? { MAISTER_CAPABILITY_PROFILE_PATH: opts.capabilityProfilePath }
       : {}),
@@ -213,10 +224,7 @@ export async function spawnSession(
       outputPaths: opts.runtimeObjectEnv?.outputPaths,
     });
     Object.assign(childEnv, await preparePackageSkillHome(request, workspace));
-    const nativeLaunch = await protectWorkspaceProcess(workspace, {
-      binary,
-      arguments: args,
-    });
+    const nativeLaunch = await protectWorkspaceProcess(workspace, nativeAdapterLaunch(binary, args));
 
     logger.info(
       {
@@ -321,7 +329,7 @@ export async function spawnSession(
         ? spawn(process.execPath, [SESSION_PROCESS_GATE_PATH], {
             cwd: workspace.cwd,
             env: sessionGateEnvironment(),
-            detached: true,
+            detached: process.platform !== "win32",
             stdio: ["pipe", "pipe", "inherit", "ipc"],
           })
         : spawn(nativeLaunch.binary, nativeLaunch.arguments, {

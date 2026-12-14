@@ -32,8 +32,9 @@ import {
   startRuntimeEventPruner,
 } from "./host-state";
 import { installPermissionCapTeardown } from "./checkpoint-teardown";
+import { registerProjectRunnerCheck } from "./runner-smoke-engine";
 import { runConnectorCommand } from "./connector/commands";
-import { runConnectorChannel } from "./connector/channel";
+import { ConnectorTerminalError, runConnectorChannel } from "./connector/channel";
 import { observeProcessEnvironment } from "./connector/environment";
 import { registerRoutes } from "./http-api";
 import { createDefaultModelSourceRegistry } from "./model-catalog/sources";
@@ -195,7 +196,8 @@ export function bootExecutionHost(deps: {
 
 type Listener =
   | { kind: "direct"; host: string; port: number }
-  | { kind: "workload"; fd: number };
+  | { kind: "workload"; fd: number }
+  | { kind: "workload"; pipe: string };
 
 function configuredDirectListener(): Extract<Listener, { kind: "direct" }> {
   const host = process.env.MAISTER_SUPERVISOR_BIND_ADDRESS ?? "0.0.0.0";
@@ -266,6 +268,7 @@ export async function start(
   const app = Fastify({ logger: loggerConfig });
   const hostState = bootExecutionHost({ runtimeRoot: root, logger });
   if (listener.kind === "workload") {
+    const runnerChecks = registerProjectRunnerCheck(app, hostState, root);
     const executionEnvironment = await observeProcessEnvironment();
     const identity = {
       hostKey: hostState.hostKey,
@@ -286,11 +289,17 @@ export async function start(
         acknowledgedThrough,
       }));
     });
+    app.get("/_workload/quiescence", async (_req, reply) => {
+      if (!hostState.runtimeStorageAvailable()) return reply.code(503).send();
+      if (registry.size() > 0 || hostState.pendingSessionProcesses().length > 0 ||
+          hostState.outstandingWorkspaceWorkloads() || !runnerChecks.fenceIdleChecks()) return reply.code(409).send();
+      return reply.send(identity);
+    });
     app.get("/_workload/conversion", async (_req, reply) => {
       if (!hostState.runtimeStorageAvailable()) return reply.code(503).send();
       const outbox = hostState.runtimeEventOutboxStats();
       const next = hostState.nextRuntimeEventPosition();
-      if (registry.size() !== 0 || hostState.pendingSessionProcesses().length !== 0 ||
+      if (runnerChecks.busy() || registry.size() !== 0 || hostState.pendingSessionProcesses().length !== 0 ||
         outbox.unacknowledgedCount !== 0 || outbox.acknowledgedThrough === null ||
         next.streamId !== outbox.streamId ||
         BigInt(next.sequence) !== BigInt(outbox.acknowledgedThrough) + 1n)
@@ -407,7 +416,8 @@ export async function start(
   }
 
   if (listener.kind === "workload") {
-    await listenOnWorkloadSocket(app, listener.fd);
+    if ("pipe" in listener) await app.listen({ path: listener.pipe });
+    else await listenOnWorkloadSocket(app, listener.fd);
     logger.info("supervisor-workload-listening");
   } else {
     const host = process.argv.includes("--loopback") ? "127.0.0.1" : listener.host;
@@ -480,23 +490,51 @@ export async function start(
 // binding a port. Vitest sets process.env.VITEST in every test worker; prod and
 // dev (tsx) never set it.
 async function runEntryPoint(): Promise<void> {
-  if (process.argv[2] === "--connector") {
-    if (process.argv.length !== 3)
+  const argv = process.argv.slice(2);
+  const gated = argv[0] === "--service-gate";
+  if (gated) {
+    if (process.platform !== "win32" || !process.env.MAISTER_WINDOWS_NATIVE)
+      throw new Error("Native service gate requires the Windows service launcher");
+    await new Promise<void>((resolve, reject) => {
+      process.stdin.once("error", reject);
+      process.stdin.once("readable", () => {
+        const gate: Buffer | null = process.stdin.read(1);
+        if (gate?.[0] !== 1) reject(new Error("The Windows service did not authorize process startup"));
+        else resolve();
+      });
+      process.stdin.once("end", () => {
+        reject(new Error("The native service process exited before authorization"));
+        process.emit("SIGTERM", "SIGTERM");
+      });
+    });
+    process.stdin.resume();
+  }
+  const args = gated ? argv.slice(1) : argv;
+  if (gated && args.length === 1 && args[0] === "--workload-pipe") {
+    const pipe = process.env.MAISTER_WORKLOAD_SOCKET;
+    const prefix = "\\\\.\\pipe\\MAIsterBackend-";
+    if (!pipe?.startsWith(prefix) || !/^[a-f0-9]{32}$/u.test(pipe.slice(prefix.length)))
+      throw new Error("The Windows workload requires an isolated native backend pipe");
+    await start({ kind: "workload", pipe });
+    return;
+  }
+  if (args[0] === "--connector") {
+    if (args.length !== 1)
       throw new Error("--connector takes no arguments");
     await runConnectorChannel();
     return;
   }
-  if (process.argv[2] === "--connector-cli") {
-    await runConnectorCommand(process.argv.slice(3));
+  if (args[0] === "--connector-cli") {
+    await runConnectorCommand(args.slice(1));
     return;
   }
-  if (process.argv[2] === "--workload-socket") {
-    if (process.argv.length !== 3)
+  if (args[0] === "--workload-socket") {
+    if (args.length !== 1)
       throw new Error("--workload-socket takes no arguments");
     await start({ kind: "workload", fd: inheritedWorkloadSocket() });
     return;
   }
-  if (process.argv.slice(2).includes("--release-info")) {
+  if (args.includes("--release-info")) {
     const { values } = parseArgs({
       options: {
         "release-info": { type: "boolean" },
@@ -512,7 +550,7 @@ async function runEntryPoint(): Promise<void> {
   if (process.env.VITEST) return;
   if (
     process.argv.length !== 2 &&
-    !(process.argv.length === 3 && process.argv[2] === "--loopback")
+    !(process.argv.length === 3 && args[0] === "--loopback")
   )
     throw new Error("Unknown supervisor startup arguments");
   await start();
@@ -521,5 +559,5 @@ async function runEntryPoint(): Promise<void> {
 runEntryPoint().catch((err: unknown) => {
   // eslint-disable-next-line no-console
   console.error("supervisor failed to start:", err);
-  process.exit(1);
+  process.exit(err instanceof ConnectorTerminalError ? 78 : 1);
 });

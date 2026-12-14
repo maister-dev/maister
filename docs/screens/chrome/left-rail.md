@@ -20,8 +20,8 @@ launch — so I can navigate and start work without leaving the current screen.
 
 | Role | Sees | Notes |
 | --- | --- | --- |
-| Global viewer / member | Home, Projects, Work, Activity, Inbox, Knowledge, Flow Studio, Observatory nav; active workspaces; runners readiness; launch | `Agents` / `MCPs` / `Users` / `Execution host` / `Scheduler` / `Settings` are hidden (admin-only); the platform status pill/dot IS shown, without its link |
-| Global admin | All of the above plus `Agents`, `MCPs`, `Users`, `Scheduler`, `Execution host`, `Settings` | Hidden nav is convenience only; admin routes recheck authorization, and execution-host diagnostics reject before any detailed read |
+| Global viewer / member | Home, Projects, Work, Activity, Inbox, Knowledge, Flow Studio, Observatory, Settings, active workspaces, runner readiness and launch | `Agents` / `MCPs` / `Users` / `Execution host` / `Scheduler` are admin-only. [Settings](../settings-personal-execution-hosts.md) shows personal hosts. Platform status is visible without its admin link. |
+| Global admin | All of the above plus `Agents`, `MCPs`, `Users`, `Scheduler`, `Execution host` and admin controls in Settings | Admin routes recheck authorization before detailed reads. |
 
 The hidden admin nav is never the authorization boundary — the route enforces it.
 
@@ -53,7 +53,7 @@ Expanded mode, top to bottom:
 
 1. **Section nav** — Home, Projects, Work, Activity (badge), Inbox (badge),
    Knowledge, Flow Studio, Observatory, then the admin block
-   (Agents, MCPs, Users, Execution host, Scheduler, Settings). **Two badges, two tones**
+   (Agents, MCPs, Users, Execution host, Scheduler), followed by Settings for every role. **Two badges, two tones**
    (ADR-169 D7): the Inbox badge shows `decisions` in the **attention** tone
    (amber, `data-testid="inbox-nav-badge"`) and means "N things are blocked on
    you"; the Activity badge shows `updates` in a **neutral** tone
@@ -128,7 +128,7 @@ Collapsed mode order:
 
 1. **Section icon stack** — Home, Projects, Work, Activity (badge), Inbox
    (badge), Knowledge, Flow Studio, Observatory, then the admin
-   icons when allowed (Agents, MCPs, Users, Execution host, Scheduler, Settings). These packaged
+   icons when allowed (Agents, MCPs, Users, Execution host, Scheduler), followed by Settings for every role. These packaged
    icons are the same destinations as expanded mode, not a separate compact menu.
 2. **Active workspaces flyout** — one icon opens the same per-project live-run
    groups documented in [`active-workspaces.md`](active-workspaces.md). The rail

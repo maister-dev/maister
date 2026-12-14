@@ -3607,6 +3607,10 @@ paths:
         - name: executionHostId
           in: query
           schema: { type: string, minLength: 1, maxLength: 256 }
+        - name: placement
+          in: query
+          description: Select any eligible host. Mutually exclusive with executionHostId.
+          schema: { type: string, enum: [anyEligible] }
         - name: branchCursor
           in: query
           schema: { type: string, minLength: 1, maxLength: 512 }
@@ -23815,7 +23819,11 @@ paths:
             text/event-stream:
               schema:
                 type: string
-                description: SSE receipt frames carry TaskLaunchReceiptV2 and use stateVersion as the event ID.
+                description: >
+                  SSE receipt frames carry TaskLaunchReceiptV2 and use stateVersion as the event ID.
+                  While pendingSource, a change in readinessDetail emits another frame with the
+                  same ID. Refresh the current receipt on every frame. Only a mutation advances
+                  the version used for cancel and replace.
           headers:
             Location:
               description: Authorized intent status resource.
@@ -30808,6 +30816,9 @@ paths:
         - in: query
           name: cursor
           schema: { type: string, maxLength: 2048 }
+        - in: query
+          name: runnerId
+          schema: { type: string, minLength: 1, maxLength: 128 }
 
       responses:
         "200":
@@ -30827,6 +30838,8 @@ paths:
                   - pinnedHostLabel
                   - nextCursor
                   - viewRevision
+                  - runnerChoices
+                  - defaultRunnerId
                 properties:
                   nextCursor: { type: string, nullable: true }
                   pinnedHostLabel: { type: string, nullable: true }
@@ -30834,6 +30847,16 @@ paths:
                   directHosts:
                     type: array
                     items: { $ref: "#/components/schemas/ProjectExecutionHostChoice" }
+                  defaultRunnerId: { type: string, nullable: true }
+                  runnerChoices:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [id, label]
+                      properties:
+                        id: { type: string }
+                        label: { type: string }
                   source:
                     type: object
                     additionalProperties: false
@@ -30894,7 +30917,7 @@ paths:
                     items:
                       type: object
                       additionalProperties: false
-                      required: [hostId, displayName, offerId, repositoryId, sourceRevision, grantRevision, appliedAt, state, defaultRunnerReadiness]
+                      required: [hostId, displayName, offerId, repositoryId, sourceRevision, grantRevision, appliedAt, state, defaultRunnerReadiness, connectionState, selectedRunnerReadiness]
                       properties:
                         hostId: { type: string, minLength: 1, maxLength: 128 }
                         displayName: { type: string }
@@ -30906,11 +30929,27 @@ paths:
                         state:
                           type: string
                           enum: [offered, pendingApply, applied, sourceChanged]
+                        connectionState: { type: string, enum: [connected, disconnected] }
+                        selectedRunnerReadiness:
+                          type: object
+                          nullable: true
+                          additionalProperties: false
+                          required: [runnerId, runnerRevision, profileDigest, readiness, checkedAt, expiresAt, checkCapable, checkInProgress, cooldownUntil]
+                          properties:
+                            runnerId: { type: string, minLength: 1, maxLength: 128 }
+                            runnerRevision: { type: string, pattern: '^[a-f0-9]{64}$' }
+                            profileDigest: { type: string, nullable: true, pattern: '^[a-f0-9]{64}$' }
+                            readiness: { type: string, enum: [ready, host_disconnected, binding_pending, runner_unselected, probe_pending, runner_check_unsupported, host_transport_operations_unavailable, runner_disabled, runner_diagnostics_unavailable, runner_adapter_unavailable, runner_configuration_unavailable, runner_smoke_required, git_source_unavailable, facade_toolset_unavailable, facade_https_proof_required, facade_web_unreachable, host_readiness_probe_unavailable] }
+                            checkedAt: { type: string, format: date-time, nullable: true }
+                            expiresAt: { type: string, format: date-time, nullable: true }
+                            checkCapable: { type: boolean }
+                            checkInProgress: { type: boolean }
+                            cooldownUntil: { type: string, format: date-time, nullable: true }
                         defaultRunnerReadiness:
                           type: string
                           nullable: true
                           description: Redacted readiness for the project's effective default runner. Null while the current repository binding is pending approval or application.
-                          enum: [null, ready, host_disconnected, binding_pending, runner_unselected, probe_pending, host_transport_operations_unavailable, runner_disabled, runner_diagnostics_unavailable, runner_adapter_unavailable, runner_configuration_unavailable, runner_smoke_required, git_source_unavailable, facade_toolset_unavailable, facade_https_proof_required, facade_web_unreachable, host_readiness_probe_unavailable]
+                          enum: [null, ready, host_disconnected, binding_pending, runner_unselected, probe_pending, runner_check_unsupported, host_transport_operations_unavailable, runner_disabled, runner_diagnostics_unavailable, runner_adapter_unavailable, runner_configuration_unavailable, runner_smoke_required, git_source_unavailable, facade_toolset_unavailable, facade_https_proof_required, facade_web_unreachable, host_readiness_probe_unavailable]
           headers:
             ETag:
               schema:
@@ -30921,7 +30960,8 @@ paths:
     patch:
       operationId: stageDChangeProjectHostSettings
       summary: Set project placement or approve or remove a binding
-      description: Designed for Stage D. Requires current resource authority.
+      x-implementation-status: Implemented
+      description: Requires current project settings authority and the matching revision.
       responses:
         "200":
           description: Committed or original idempotent operation result
@@ -31050,6 +31090,102 @@ paths:
                       type: string
                       pattern: ^(0|[1-9][0-9]{0,18})$
 
+  /api/projects/{slug}/settings/execution-host/v2/runner-checks:
+    post:
+      operationId: stageDCheckProjectRunner
+      summary: Request a bounded named runner check on an authorized execution host
+      description: >-
+        Use the runnerRevision from selectedRunnerReadiness and the ETag from
+        the same settings response. Consent covers one host and runner revision.
+        Reload and reconfirm after a conflict. A successful provider check still
+        requires fresh Git and facade observations before dispatch.
+      x-implementation-status: Implemented
+      security:
+        - sessionCookie: []
+      parameters:
+        - in: path
+          name: slug
+          required: true
+          schema: { type: string, minLength: 1, maxLength: 128 }
+        - in: header
+          name: If-Match
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [hostId, runnerId, runnerRevision, acknowledgeProviderCheck]
+              properties:
+                hostId: { type: string, minLength: 1, maxLength: 128 }
+                runnerId: { type: string, minLength: 1, maxLength: 128 }
+                runnerRevision: { type: string, pattern: "^[a-f0-9]{64}$" }
+                acknowledgeProviderCheck: { type: boolean, enum: [true] }
+      responses:
+        "200":
+          description: Redacted named runner evidence
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [runnerId, readiness, runnerSmokeProfileDigest, checkedAt]
+                properties:
+                  runnerId: { type: string }
+                  readiness: { type: string, enum: [ready, host_disconnected, binding_pending, runner_unselected, probe_pending, runner_check_unsupported, host_transport_operations_unavailable, runner_disabled, runner_diagnostics_unavailable, runner_adapter_unavailable, runner_configuration_unavailable, runner_smoke_required, git_source_unavailable, facade_toolset_unavailable, facade_https_proof_required, facade_web_unreachable, host_readiness_probe_unavailable] }
+                  runnerSmokeProfileDigest: { type: string, nullable: true, pattern: '^[a-f0-9]{64}$' }
+                  checkedAt: { type: string, format: date-time }
+        "202":
+          description: The same scoped runner check is already in progress
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [reason]
+                properties:
+                  reason: { type: string, enum: [runner_check_in_progress] }
+        "400":
+          description: Invalid host or runner ID, or missing provider acknowledgement
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "413":
+          description: Request body exceeds 64 KiB
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
+        "403":
+          description: Current project or host grant authority is missing
+        "409":
+          description: Settings revision or runner profile changed
+        "426":
+          description: runner_check_unsupported on the current host connection
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [reason]
+                properties:
+                  reason: { type: string, enum: [runner_check_unsupported] }
+        "503":
+          description: The host or gateway could not complete the bounded check
+        "429":
+          description: runner_check_rate_limited until Retry-After
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [reason]
+                properties:
+                  reason: { type: string, enum: [runner_check_rate_limited] }
+          headers:
+            Retry-After:
+              schema: { type: integer, minimum: 1 }
   /api/projects/{slug}/settings/execution-host/v2/stream:
     get:
       operationId: stageDProjectHostSettingsStream
@@ -31066,6 +31202,9 @@ paths:
         - in: path
           name: slug
           required: true
+          schema: { type: string, minLength: 1, maxLength: 128 }
+        - in: query
+          name: runnerId
           schema: { type: string, minLength: 1, maxLength: 128 }
       responses:
         "200":
@@ -39045,6 +39184,7 @@ components:
       additionalProperties: false
       required: [taskId]
       properties:
+        placement: { $ref: "#/components/schemas/TaskLaunchPlacementV2" }
         branchCursor: { type: string, minLength: 1, maxLength: 512 }
         executionHostId:
           type: string
@@ -45062,6 +45202,8 @@ components:
           flows,
           selectedFlowId,
           runners,
+          selectedProjectRunnerIds,
+          autonomousCompletionAvailable,
           selectedRunnerId,
           branches,
           defaultBaseBranch,
@@ -45069,6 +45211,32 @@ components:
           deliveryPolicyDefault,
         ]
       properties:
+        selectedProjectRunnerIds:
+          type: array
+          uniqueItems: true
+          items: { type: string, minLength: 1, maxLength: 128 }
+        autonomousCompletionAvailable: { type: boolean }
+        enrolledChoices:
+          type: array
+          items: { $ref: "#/components/schemas/ProjectExecutionHostChoice" }
+        enrolledChoicesCursor: { type: string, minLength: 1 }
+        selectedHostRunner:
+          type: object
+          nullable: true
+          additionalProperties: false
+          required: [id, displayName, readiness]
+          properties:
+            id: { type: string, minLength: 1, maxLength: 128 }
+            displayName: { type: string, minLength: 1, maxLength: 256 }
+            runnerId:
+              type: string
+              minLength: 1
+              maxLength: 128
+              description: Selected runner with a failed or pending check. Absent for host-wide conditions and successful previews.
+            readiness: { type: string, enum: [ready, host_disconnected, binding_pending, runner_unselected, probe_pending, runner_check_unsupported, host_transport_operations_unavailable, runner_disabled, runner_diagnostics_unavailable, runner_adapter_unavailable, runner_configuration_unavailable, runner_smoke_required, git_source_unavailable, facade_toolset_unavailable, facade_https_proof_required, facade_web_unreachable, host_readiness_probe_unavailable] }
+        placementV2: { $ref: "#/components/schemas/TaskLaunchPlacementV2" }
+        activeVersionedLaunch: { $ref: "#/components/schemas/TaskLaunchLifecycleV1" }
+        assignedHost: { $ref: "#/components/schemas/ProjectExecutionHostChoice" }
         branchesNextCursor:
           type: string
           nullable: true
@@ -45106,7 +45274,7 @@ components:
         settingsToken:
           type: string
           pattern: ^[a-f0-9]{64}$
-          description: Protects the displayed selected Flow revision, immutable package cut, runner catalog and current task configuration. Not an authorization grant.
+          description: Protects the displayed selected Flow revision, immutable package cut, runner catalog and current task configuration. Versioned previews bind the placement policy even before a Flow is selected. Not an authorization grant.
         qualification:
           anyOf:
             - $ref: "#/components/schemas/TaskQualificationSummary"
@@ -62143,6 +62311,9 @@ components:
             - requestedRef
             - reason
           properties:
+            readinessDetail:
+              type: string
+              enum: [ready, host_disconnected, binding_pending, runner_unselected, probe_pending, runner_check_unsupported, host_transport_operations_unavailable, runner_disabled, runner_diagnostics_unavailable, runner_adapter_unavailable, runner_configuration_unavailable, runner_smoke_required, git_source_unavailable, facade_toolset_unavailable, facade_https_proof_required, facade_web_unreachable, host_readiness_probe_unavailable, waiting_for_source_verification, project_binding_required]
             schemaVersion:
               type: integer
               minimum: 2
@@ -62212,6 +62383,9 @@ components:
             - runId
             - actualExecutionHostId
           properties:
+            readinessDetail:
+              type: string
+              enum: [ready, host_disconnected, binding_pending, runner_unselected, probe_pending, runner_check_unsupported, host_transport_operations_unavailable, runner_disabled, runner_diagnostics_unavailable, runner_adapter_unavailable, runner_configuration_unavailable, runner_smoke_required, git_source_unavailable, facade_toolset_unavailable, facade_https_proof_required, facade_web_unreachable, host_readiness_probe_unavailable, waiting_for_source_verification, project_binding_required]
             schemaVersion:
               type: integer
               minimum: 2

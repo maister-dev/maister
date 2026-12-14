@@ -66,7 +66,7 @@ root `CLAUDE.md` §ACP Spike Findings (historical doc removed).
 
 ## Versioned supervisor artifacts
 
-Build on the target OS and architecture with the workspace's supported Node runtime, locked dependencies and a C compiler. Check out the reviewed `supervisor-v<semver>` tag. The packaging command derives the release and full commit from that tag and requires a clean checkout at the same commit.
+Build on the target OS and architecture with the workspace's supported Node runtime and locked dependencies. Use a C compiler for the macOS and Linux bootstrap. The Windows helper uses Go 1.24 or newer with CGO disabled. Check out the reviewed `supervisor-v<semver>` tag. The packaging command derives the release and full commit from that tag and requires a clean checkout at the same commit.
 
 ```sh
 pnpm --filter @maister/supervisor package:release \
@@ -92,33 +92,43 @@ Configure the connector's `HTTPS_PROXY`, `NO_PROXY` or `NODE_EXTRA_CA_CERTS` in 
 
 To upgrade a systemd installation, pause admission and confirm that the workload has finished or been safely parked. Stop the services with `maister-supervisor service stop`, then run the existing install command with `--upgrade` and the new signed candidate. The installer refuses to replace a build while any of its units are active and switches the `current` link atomically. Start the services, verify the observed build and resume admission. The workload store and connector state directories stay in place.
 
-### Enroll and prepare the first project Run
+### Installed onboarding
 
-1. In **Settings → Execution hosts**, issue an invitation for this instance. Copy the installation and enrollment commands and transfer the short-lived invitation to the operator through a restricted credential file. For a clean systemd host, supply the signed build for its architecture, the independently trusted verification key, and the trusted installer. Supply the approved build UUID through `--build-id` to check it during installation.
-2. Run the command against the installed service. It reads the invitation from stdin and establishes a durable credential. The runtime service and connector have separate identities and storage. The connector opens outbound TLS on port 443. Let the proxy pass WebSocket Upgrade and ordinary authenticated HTTPS.
-3. Check the host's software build, execution backend, daemon environment, active transport and slots in the inventory. A certificate, credential or protocol refusal requires correction. If the proxy returns an observed Upgrade refusal while authenticated HTTPS works, the connector uses HTTPS polling and later probes for WSS after its cooldown.
-4. For a personal host, offer the project from **Settings → Personal execution hosts**. A project administrator approves the repository binding in the project’s **Settings → Execution hosts**. Configure Git credentials and the runner's sign-in under the workload account. The approval identifies the source and its revision. The workload service resolves it with its own Git configuration.
-5. Choose **Any eligible supervisor** as the project default or pin a granted supervisor. A queued request can wait for source verification and then for a slot. The displayed assigned host owns the Run and its retained workspace across reconnects.
+The instance administrator issues a short-lived, single-use invitation in **Settings → Execution hosts**. On an installed host, `maister-supervisor start --web <origin>` starts the workload and checks its durable store identity before asking for an invitation. The connector redeems the invitation. The native launcher passes input to the connector over its protected local boundary. The invitation never enters the command line or the service definition. Use `--invitation-stdin` for a controlled input stream.
 
-Run the named runner smoke under the workload service account with the same
-working environment, adapter and credential references as the service. Supply
-the approved `runner` launch descriptor with `permissionPolicy` set to
-`default`. The check sends one bounded model request and records the matching
-profile digest after a successful reply. The connector learns the proof through
-supervisor diagnostics while credentials and response text stay local.
-A failed named check removes that runner's proof. Other runners using the
-adapter keep their own proof, and adapter compatibility retains its own check.
+Web verifies possession of the connector key, the origin and the workload store. One Postgres transaction binds the invitation, stable host, credential generation and workload store. The connector saves its private key and a pending attempt before exchange. If the response is lost after Web commits, it requests a new recovery challenge and proves the original key, attempt, origin and store. Web returns the existing receipt while that credential remains active. Retry retains the same inventory row. Workload SQLite contains the workload store ID and receipts. The connector key lives in its separate state directory.
 
-```sh
-node "$MAISTER_SUPERVISOR_RELEASE/supervisor/dist/smoke-acp-adapter.mjs" \
-  --runner /path/to/approved-runner.json \
-  --cache "$MAISTER_RUNTIME_ROOT/adapter-smoke-cache.json" codex
-```
+The connector opens outbound TLS to Web on port 443. WSS carries the control and delivery frames. For a compatible Upgrade refusal, authenticated HTTPS long polling carries them under the same lease. A bounded local status witness matches the active connector process and boot with the enrolled store and current workload boot. Inspect the redacted connection state with `maister-supervisor status`.
 
-Repeat the check after changing the runner profile or when project readiness
-asks for current evidence. Replace `codex` with the adapter in that descriptor.
+| Platform | Service and native boundary | Private persistent state |
+| --- | --- | --- |
+| Linux | systemd starts separate `maister-workload` and `maister-connector` processes. Socket activation passes a listening descriptor to the workload. The connector owns the mode `0600` Unix socket. A private writable temporary directory supports runner checks while `ProtectSystem=strict` remains enabled. Retained sessions are fenced by process group and boot witnesses. | `/var/lib/maister-supervisor-workload` and `/var/lib/maister-supervisor-connector`. |
+| macOS | launchd starts two system jobs. A privileged bootstrap binds a mode `0600` Unix socket for `_maisterconnector`, passes the descriptor and drops to `_maisterworkload` before Node executes. Process-group and boot witnesses fence retained sessions. | `/var/db/maister-supervisor-workload` and `/var/db/maister-supervisor-connector`. |
+| Windows | SCM starts `NT SERVICE\MAIsterWorkload` and `NT SERVICE\MAIsterConnector`. Native relays accept local connections on exclusive named pipes with service SID and process checks. Job Objects own the service process tree and provide durable session retirement witnesses. | Service-specific DACLs protect the two MAIster state directories under ProgramData. Admin-owned Program Files contains verified release code and the pinned Node runtime. |
 
-Use drain before planned maintenance. Revoke when the host should lose access. Retained commands and artifacts still carry their original ownership evidence. See [enrollment](system-analytics/execution-host-enrollment.md), [placement](system-analytics/execution-host-placement.md) and the [Stage D qualification record](../.ai-factory/plans/feature-stage-d-supervisor-enrollment-placement.md#acceptance-matrix).
+On macOS both launchd jobs use umask `0077`. Installation and start copy the allowed TLS and proxy settings from `/etc/maister-supervisor/connector.env` to the root-owned `/opt/maister-supervisor/connector-tls.env` with mode `0640` and connector group access. The plist references the file and contains no proxy credentials.
+
+The POSIX workload search path starts with the directory of the verified Node executable and the release’s adapter binaries. The connector keeps its own search path. The installed CLI obtains administrator authorization for pause, resume, key rotation, unpairing and slot changes under the same installation lock as start and stop.
+
+For a stopped POSIX installation, repeating the same verified build with a different protected Node executable regenerates the path pin, CLI wrapper and service definitions. The macOS installer reserves an unused numeric ID and two record UUIDs in a root-only file before creating directory records. Retry completes only missing attributes with matching UUIDs and IDs. Conflicts require administrator inspection.
+
+Windows services use a pinned Node path and a controlled search path. The launcher verifies service identities and the effective access to state before replacing it. Windows setup accepts an existing service only when it is stopped and its execution account and own-process type match. Workspace receipts bind the `win32` namespace and 32-digit hexadecimal boot identifier to the Job ownership token. On the same boot, query the recorded Job for retirement. A changed valid boot proves retirement. Missing or malformed ownership evidence keeps the receipt uncertain.
+
+If only the Windows workload is running, `service stop` starts the broker under its connector identity and persists the admission pause with outbound reconnection disabled during drain. It requires the normal held-slot and workload checks before stopping services.
+
+The Windows relay waits for its backend pipe only while the service child is alive and within its startup deadline. A wrong peer or an access error fails the connection. Git for Windows supplies `%ProgramFiles%\Git\bin\bash.exe` for Flow shell commands. Without it the workload withholds shell execution. Git paths use native separators during physical checkout, HEAD and index verification. The manifest records executable intent for sealed scripts. Windows validates the read-only files and their digests and uses Bash for scripts. POSIX also validates execute bits. The `workspace.protected-inputs.v1` capability requires the native sandbox on macOS or bubblewrap on Linux. Windows omits it. Placement excludes hosts missing protections required by read-only checkouts, context repositories and shell-step form answers.
+
+The workload coalesces identical in-process runner checks. Each profile has its own cross-process lock. Only short cache mutations hold the shared SQLite lock, so another profile can make its provider request concurrently. Shutdown cancels active checks and waits for cleanup. SQLite v27 enforces a non-null text token for Windows Job ownership and upgrades affected v26 tables under a transaction.
+
+The workload handles Git over its own account. A personal host owner offers the host to a project before an administrator approves its repository and tracked ref. Web sends the current grant to the connector, which installs it on the workload and returns a lease-scoped acknowledgment. With that grant in place, a project administrator can select **Check runner** in project settings and explicitly approve a short provider request. The Web gateway that owns the lease revalidates actor, grant, runner revision and claim, then sends the runner descriptor over the authenticated channel and private IPC. PostgreSQL stores the scoped IDs and claim or digest, and the workload keeps the model response local. Web invalidates the previous scoped result at claim. A failed or interrupted check blocks reuse of an older workload success for the matching profile until the next successful check. The check preserves other runner evidence and records the approved profile digest in the workload smoke cache. The managed workload can feed a private `anthropic-api-key` file into the Claude child process without sending it to Web or the connector.
+
+Project readiness requires current evidence for the granted revision, effective operations and selected runner, plus successful Git source and authenticated HTTPS MCP façade checks. Connection alone is insufficient. The scheduler applies those same witnesses when admitting a pinned Run. The launch remains addressed to the selected host while queued. Web records the actual host and assignment epoch, and the workload records its command and result under that assignment.
+
+A fresh lease must match the connector's exclusively held generation lock as well as the current workload identity. A recycled PID cannot prove this. On success, start and status return `projectReadiness=check_in_web` and actor-specific steps. The connector has no authority to inspect an arbitrary project's grant.
+
+Use `maister-supervisor service stop` to pause admission and stop once it is safe. Active smoke processes count toward quiescence. A [private epoch](system-analytics/execution-host-onboarding.md#check-a-runner-and-bind-a-run) fences admitted checks still in transit. The durable stop marker distinguishes a stop-induced pause from the owner's manual pause, which survives restart until `maister-supervisor resume`. A same-origin restart preserves local state and reconnects with the enrolled identity. Request a new invitation after confirmed unused expiry, cancellation or `invitation_already_used` by a different attempt. Keep state after interrupted or ambiguous exchanges. Use **Check runner** again after changing the runner profile or fixing credentials.
+
+Follow the public walkthrough for [English](https://docs.imaister.dev/operations/execution-hosts) or [Russian](https://docs.imaister.dev/ru/operations/execution-hosts). The [enrollment contract](system-analytics/execution-host-enrollment.md), [onboarding evidence](system-analytics/execution-host-onboarding.md), and [placement contract](system-analytics/execution-host-placement.md) describe the protocol and release gates.
 
 ### Enrolled supervisor in Compose
 
@@ -137,13 +147,7 @@ The connector and workload have separate persistent volumes and share the connec
 
 ### Enrolled supervisor on macOS
 
-Set up a system LaunchDaemon for each service so it can run before interactive login. Verify the native signed archive and extract it to a root-owned versioned directory. Configure both jobs to use that directory through a root-owned `current` symlink. Provision distinct local service accounts and private state directories owned by their respective accounts. The absolute Node executable and every containing directory must be readable and traversable by both accounts.
-
-- The workload job starts as root. Its wrapper creates a root-owned mode `0755` socket directory under `/private/var/run` on each boot, then uses `exec current/runtime/maister-workload-bootstrap SOCKET CONNECTOR_UID WORKLOAD_UID WORKLOAD_GID NODE current/supervisor/dist/main.js` with absolute paths. Set its `WorkingDirectory`, `HOME` and `MAISTER_RUNTIME_ROOT` to the persistent workload state directory.
-- The connector job uses `UserName` for the connector account and starts `NODE --use-system-ca --use-env-proxy current/supervisor/dist/main.js --connector`. Set `WorkingDirectory` and `HOME` to the connector state directory, `MAISTER_CONNECTOR_STATE_DIRECTORY` to the same directory, and `MAISTER_WORKLOAD_SOCKET` to the workload job's socket path. Use `RunAtLoad` and `KeepAlive` with `SuccessfulExit` set to false on both jobs.
-- Bootstrap the workload job with `launchctl bootstrap system` first. While it owns the socket, run the connector entry point as the connector account with the same environment and `--connector-cli enroll --instance https://maister.example.org --invitation-stdin --slots 1`. Redirect the invitation from a protected file on stdin. Bootstrap the connector job after enrollment.
-
-Configure the adapter's native sign-in and Git access under the workload account. The helper binds the socket for the connector account, passes it to the workload process and switches to the workload UID and GID before starting Node.
+The signed installer creates both LaunchDaemons and registers the protected launcher in `/opt/maister-supervisor/bin` via `/etc/paths.d/maister-supervisor`. Start a new login shell. The Node executable and its parent directories must be root-owned and protected against other writers. The bootstrap hands off the socket and drops privileges before starting the workload. See [installed onboarding](#installed-onboarding) for identity recovery, service control and credential locations.
 
 ## HTTP API
 
