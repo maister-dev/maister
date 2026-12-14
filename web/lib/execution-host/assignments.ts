@@ -19,7 +19,7 @@ import {
 } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import { isUniqueViolation } from "@/lib/db/pg-error";
-import { declareStageDHostRegistryWriter } from "@/lib/db/stage-d-writer-capability";
+import { declareStageDHostRegistryWriter, declareStageDPlacementWriter } from "@/lib/db/stage-d-writer-capability";
 
 import { assertCapacityOwnerQuiescent } from "./host-capacity";
 import { readActiveDeliveryLease } from "./enrollment/session-lease";
@@ -283,11 +283,15 @@ export async function mintAssignment(
 
 // Advisory for fencing (the next mint supersedes anything); idempotent.
 export async function releaseAssignmentForRun(
-  tx: Pick<Db, "update">,
+  tx: Pick<Db, "update" | "execute">,
   runId: string,
   reason: string,
   opts: { now?: Date; logger?: Logger } = {},
 ): Promise<ExecutionAssignment | null> {
+  // The deferred terminal Run trigger settles the bound launch at COMMIT,
+  // even when a prior release left no active assignment to update.
+  if (reason === "run_terminal") await declareStageDPlacementWriter(tx);
+
   const now = opts.now ?? new Date();
   const [row] = await tx
     .update(executionAssignments)

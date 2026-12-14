@@ -19,7 +19,8 @@ import {
 import { prepareTaskDeliveryAdmission } from "@/lib/tasks/qualification-admission";
 import { prepareTaskQualification } from "@/lib/tasks/qualification";
 import { startMainPostgresTestDb } from "@/test-support/pg-container";
-import { seedTaskLaunchFixture } from "@/test-support/task-launch-admission";
+import { releaseAssignmentForRun } from "@/lib/execution-host/assignments";
+import { bindPendingTaskLaunchFixture, seedTaskLaunchFixture } from "@/test-support/task-launch-admission";
 import { qualificationFixture } from "@/test-support/task-qualification";
 import { mkdtempReal } from "@/test-support/worktree-test-root";
 
@@ -162,7 +163,7 @@ it("rejects a new intent at the SQL boundary when a v1 delivery run already owns
   );
 });
 
-it("fences the predecessor's first transition after an ordinary source request becomes an intent", async () => {
+async function acceptedPlacementLaunch() {
   const launch = await mixedLaunch();
   const candidate = launch.candidate;
   const db: Db = database.db;
@@ -204,6 +205,32 @@ it("fences the predecessor's first transition after an ordinary source request b
       .where(eq(taskLaunchRequests.id, candidate.id));
     await tx.insert(taskLaunchIntents).values(candidate);
   });
+  return candidate;
+}
+
+it("settles a failed graph launch at commit even without an active assignment", async () => {
+  const candidate = await acceptedPlacementLaunch();
+  const { runId } = await bindPendingTaskLaunchFixture(database, candidate.id);
+  await database.db.transaction(async (tx) => {
+    await tx.update(runs).set({ status: "Failed", endedAt: new Date() })
+      .where(eq(runs.id, runId));
+    await releaseAssignmentForRun(tx, runId, "run_terminal");
+  });
+  const [intent] = await database.db
+    .select()
+    .from(taskLaunchIntents)
+    .where(eq(taskLaunchIntents.id, candidate.id));
+
+  expect(intent).toMatchObject({
+    runId,
+    state: "settled",
+    terminalOutcome: "Failed",
+  });
+});
+
+it("fences the predecessor's first transition after an ordinary source request becomes an intent", async () => {
+  const candidate = await acceptedPlacementLaunch();
+  const db: Db = database.db;
   const claim = await db.execute(sql`
     UPDATE task_launch_intents SET state = 'preparing' WHERE id = ${candidate.id}
   `).then(() => null, (error: unknown) => pgErrorOf(error));
