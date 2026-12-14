@@ -3461,7 +3461,6 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
         ["invokeBrowser", "node:child_process.spawn", "spawn", "process.execPath"],
         ["enrollWithInvitation", "node:fs/promises.mkdir", "write"],
         ["qualifyBetweenReplicas", "node:child_process.execFile", "spawn", "cc"],
-        ["qualifyBetweenReplicas", "node:child_process.spawn", "spawn"],
         ["<module>", "node:fs/promises.mkdtemp", "write"],
         ["qualifyBetweenReplicas", "node:child_process.execFile", "spawn", "openssl"],
         ["qualifyBetweenReplicas", "node:fs/promises.readFile", "read"],
