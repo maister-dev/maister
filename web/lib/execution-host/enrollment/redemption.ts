@@ -1,6 +1,7 @@
 import "server-only";
 
 import type { Db } from "@/lib/execution-host/db";
+import type { BrowserAuthorizationAction, BrowserAuthorizationProofScope } from "../../../../runtime/execution-host-enrollment";
 
 import { randomBytes, randomUUID, timingSafeEqual, verify } from "node:crypto";
 
@@ -12,6 +13,8 @@ import { readDirectHostConversion } from "../../../../runtime/execution-host-con
 import {
   decodeMachinePublicKey,
   browserAuthorizationActions,
+  browserAuthorizationPayloadDigest,
+  browserAuthorizationProofBytes,
   enrollmentProofBytes,
   machineProofActions,
   parseEnrollmentInvitation,
@@ -52,7 +55,7 @@ export const enrollmentChallengeInput = z.strictObject({
   attemptId: identifier,
 });
 
-const enrollmentProofFields = {
+export const enrollmentProofFields = {
   instanceId: identifier,
   challengeId: identifier,
   attemptId: identifier,
@@ -172,7 +175,7 @@ function identityConflict(): EnrollmentProblem {
   );
 }
 
-function decodeProofKey(input: EnrollmentProof) {
+function decodeProofKey(input: Pick<EnrollmentProof, "publicKey" | "signature">) {
   const publicKey = decodeMachinePublicKey(input.publicKey);
   const signature = Buffer.from(input.signature, "base64url");
   if (
@@ -187,9 +190,9 @@ function decodeProofKey(input: EnrollmentProof) {
   };
 }
 
-async function recoverRedemption(
+export async function readActiveEnrollmentReceipt(
   tx: Transaction,
-  input: EnrollmentProof,
+  input: Pick<EnrollmentProof, "instanceId" | "hostKey" | "storeId" | "publicKey">,
   redeemedHostId: string,
   redeemedCredentialId: string,
   ownerId?: string | null,
@@ -203,6 +206,7 @@ async function recoverRedemption(
       hostKey: executionHosts.hostKey,
       instanceId: executionHostEnrollments.instanceId,
       storeId: executionHostEnrollments.storeId,
+      ownerUserId: executionHostEnrollments.ownerUserId,
       revokedAt: executionHostEnrollments.credentialRevokedAt,
       credentialId: executionHostCredentials.id,
       publicKey: executionHostCredentials.publicKey,
@@ -231,7 +235,8 @@ async function recoverRedemption(
     binding.hostKey !== input.hostKey ||
     binding.storeId !== input.storeId ||
     binding.instanceId !== input.instanceId ||
-    binding.publicKey !== input.publicKey
+    binding.publicKey !== input.publicKey ||
+    (ownerId !== undefined && binding.ownerUserId !== ownerId)
   )
     throw identityConflict();
   if (ownerId && owner?.status !== "active")
@@ -250,29 +255,19 @@ async function recoverRedemption(
   };
 }
 
-async function lockSignedEnrollmentChallenge(
+async function lockSignedChallenge(
   tx: Transaction,
-  input: EnrollmentProof,
-  proof: Readonly<{
-    action: "enroll" | "recoverEnrollment";
-    instanceOrigin: string;
-    invitationDigest: string;
-    signing: ReturnType<typeof decodeProofKey>;
-  }>,
+  input: Pick<EnrollmentProof, "instanceId" | "challengeId" | "attemptId">,
+  action: z.infer<typeof enrollmentChallengeInput>["action"],
+  matchesSignature: (nonce: string) => boolean,
 ) {
   const [challenge] = await tx.select().from(executionHostChallenges).where(and(
     eq(executionHostChallenges.id, input.challengeId),
     eq(executionHostChallenges.instanceId, input.instanceId),
     eq(executionHostChallenges.attemptId, input.attemptId),
-    eq(executionHostChallenges.action, proof.action),
+    eq(executionHostChallenges.action, action),
   )).for("update");
-  if (!challenge || !verify(null, enrollmentProofBytes({
-    ...input,
-    action: proof.action,
-    instanceOrigin: proof.instanceOrigin,
-    invitationDigest: proof.invitationDigest,
-    nonce: challenge.nonce,
-  }), proof.signing.key, proof.signing.signature))
+  if (!challenge || !matchesSignature(challenge.nonce))
     throw invalidProof();
   return challenge;
 }
@@ -300,19 +295,23 @@ function committedReceipt(invite: typeof executionHostInvitations.$inferSelect, 
 }
 
 /** Commit a verified challenge exactly once, even when the signed operation is refused. */
-async function consumeEnrollmentProof<T>(
+async function consumeVerifiedProof<T>(
   db: Db,
-  input: EnrollmentProof,
-  proof: Parameters<typeof lockSignedEnrollmentChallenge>[2],
-  execute: (tx: Transaction, expiresAt: Date) => Promise<T>,
+  input: Pick<EnrollmentProof, "instanceId" | "challengeId" | "attemptId">,
+  match: Readonly<{
+    action: z.infer<typeof enrollmentChallengeInput>["action"];
+    origin: string;
+    matchesSignature: (nonce: string) => boolean;
+  }>,
+  execute: (tx: Transaction, expiresAt: Date, instance: typeof executionHostInstances.$inferSelect) => Promise<T>,
 ): Promise<T> {
   const outcome = await db.transaction(async (tx) => {
-    await lockInstance(tx, input.instanceId, proof.instanceOrigin);
-    const challenge = await lockSignedEnrollmentChallenge(tx, input, proof);
+    const instance = await lockInstance(tx, input.instanceId, match.origin);
+    const challenge = await lockSignedChallenge(tx, input, match.action, match.matchesSignature);
     await tx.delete(executionHostChallenges).where(eq(executionHostChallenges.id, challenge.id));
     try {
       // The savepoint rolls back any partial identity writes without restoring the challenge.
-      return { value: await tx.transaction((operation) => execute(operation, challenge.expiresAt)) };
+      return { value: await tx.transaction((operation) => execute(operation, challenge.expiresAt, instance)) };
     } catch (error) {
       if (error instanceof EnrollmentProblem || (isMaisterError(error) && error.code === "UNAUTHORIZED"))
         return { problem: error };
@@ -322,6 +321,103 @@ async function consumeEnrollmentProof<T>(
   });
   if ("problem" in outcome) throw outcome.problem;
   return outcome.value;
+}
+
+function consumeEnrollmentProof<T>(
+  db: Db,
+  input: EnrollmentProof,
+  proof: Readonly<{
+    action: "enroll" | "recoverEnrollment";
+    instanceOrigin: string;
+    invitationDigest: string;
+    signing: ReturnType<typeof decodeProofKey>;
+  }>,
+  execute: (tx: Transaction, expiresAt: Date) => Promise<T>,
+): Promise<T> {
+  return consumeVerifiedProof(db, input, {
+    action: proof.action,
+    origin: proof.instanceOrigin,
+    matchesSignature: (nonce) => verify(null, enrollmentProofBytes({
+      ...input, action: proof.action, instanceOrigin: proof.instanceOrigin, invitationDigest: proof.invitationDigest, nonce,
+    }), proof.signing.key, proof.signing.signature),
+  }, execute);
+}
+
+type BrowserProof = Omit<BrowserAuthorizationProofScope, "instanceOrigin" | "nonce"> & { signature: string };
+type BrowserProofContext = Readonly<{
+  now: Date;
+  challengeExpiresAt: Date;
+  instance: typeof executionHostInstances.$inferSelect;
+  keyFingerprint: string;
+}>;
+
+export function consumeBrowserAuthorizationProof<T>(
+  db: Db,
+  input: BrowserProof,
+  operation: Readonly<{ action: BrowserAuthorizationAction; payload: Readonly<Record<string, unknown>> }>,
+  execute: (tx: Transaction, context: BrowserProofContext) => Promise<T>,
+): Promise<T> {
+  const origin = configuredOrigin();
+  const signing = decodeProofKey(input);
+  const digest = browserAuthorizationPayloadDigest(operation.payload);
+  return consumeVerifiedProof(db, input, {
+    action: operation.action,
+    origin,
+    matchesSignature: (nonce) => verify(null, browserAuthorizationProofBytes({
+      ...input, action: operation.action, instanceOrigin: origin, actionPayloadDigest: digest, nonce,
+    }), signing.key, signing.signature),
+  }, async (tx, expiresAt, instance) => {
+    const now = await databaseNow(tx);
+    if (expiresAt <= now) throw invalidProof();
+    return execute(tx, { now, challengeExpiresAt: expiresAt, instance, keyFingerprint: signing.keyFingerprint });
+  });
+}
+
+type RegistrationInput = Pick<EnrollmentProof, "instanceId" | "hostKey" | "storeId" | "publicKey"> & Readonly<{
+  ownerUserId: string | null;
+  displayName: string;
+  keyFingerprint: string;
+  now: Date;
+}>;
+
+export async function writeOutboundEnrollment(
+  tx: Transaction,
+  input: RegistrationInput,
+  previous: Awaited<ReturnType<typeof lockConvertibleDirectHost>> | null = null,
+) {
+  await declareStageDHostRegistryWriter(tx);
+  const hostId = previous?.host.id ?? randomUUID();
+  const credentialId = randomUUID();
+  const outbound = {
+    kind: "outbound",
+    displayName: input.displayName,
+    transport: { kind: "outbound" },
+    readiness: "unknown",
+  } as const;
+  if (previous) {
+    await tx.update(executionHosts).set({ ...outbound, capabilities: {}, updatedAt: input.now })
+      .where(eq(executionHosts.id, hostId));
+    await tx.update(executionEventStreams).set({ claimOwner: null, claimExpiresAt: null })
+      .where(eq(executionEventStreams.id, previous.stream.id));
+  } else {
+    await tx.insert(executionHosts).values({ ...outbound, id: hostId, hostKey: input.hostKey });
+  }
+  await tx.insert(executionHostEnrollments).values({
+    hostId,
+    instanceId: input.instanceId,
+    ownerUserId: input.ownerUserId,
+    storeId: input.storeId,
+    ...(previous ? { drainRequestedAt: input.now, slotCeiling: previous.slotCeiling } : {}),
+  });
+  await tx.insert(executionHostCredentials).values({
+    id: credentialId,
+    hostId,
+    generation: 1n,
+    publicKey: input.publicKey,
+    keyFingerprint: input.keyFingerprint,
+    state: "active",
+  });
+  return { instanceId: input.instanceId, hostId, credentialId, credentialGeneration: "1" };
 }
 
 export async function recoverCommittedEnrollment(db: Db, input: RecoveryProof) {
@@ -343,7 +439,7 @@ export async function recoverCommittedEnrollment(db: Db, input: RecoveryProof) {
         new EnrollmentProblem(409, "enrollment_pending_redemption", "Continue with the original invitation");
     }
     const receipt = committedReceipt(invite, input.attemptId);
-    return recoverRedemption(tx, input, receipt.hostId, receipt.credentialId, invite.ownerUserId);
+    return readActiveEnrollmentReceipt(tx, input, receipt.hostId, receipt.credentialId, invite.ownerUserId);
   });
   log.info({ hostId: credential.hostId, credentialId: credential.credentialId },
     "execution host recovered committed enrollment receipt");
@@ -397,7 +493,7 @@ export async function redeemInvitation(db: Db, input: Proof) {
         const receipt = committedReceipt(invite, input.attemptId);
         return {
           created: false,
-          body: await recoverRedemption(
+          body: await readActiveEnrollmentReceipt(
             tx,
             input,
             receipt.hostId,
@@ -414,50 +510,26 @@ export async function redeemInvitation(db: Db, input: Proof) {
           throw new EnrollmentProblem(409, error.details.reason, error.message);
         throw error;
       }) : null;
-      await declareStageDHostRegistryWriter(tx);
-      const hostId = previous?.host.id ?? randomUUID();
-      const credentialId = randomUUID();
-      const outbound = { kind: "outbound", displayName: invite.label,
-        transport: { kind: "outbound" }, readiness: "unknown" } as const;
-      if (previous) {
-        await tx.update(executionHosts).set({ ...outbound, capabilities: {}, updatedAt: now })
-          .where(eq(executionHosts.id, hostId));
-        await tx.update(executionEventStreams).set({ claimOwner: null, claimExpiresAt: null })
-          .where(eq(executionEventStreams.id, previous.stream.id));
-      } else await tx.insert(executionHosts).values({ ...outbound, id: hostId, hostKey: input.hostKey });
-      await tx.insert(executionHostEnrollments).values({
-        hostId,
-        instanceId: input.instanceId,
+      const credential = await writeOutboundEnrollment(tx, {
+        ...input,
+        displayName: invite.label,
         ownerUserId: invite.ownerUserId,
-        storeId: input.storeId,
-        ...(previous ? { drainRequestedAt: now, slotCeiling: previous.slotCeiling } : {}),
-      });
-      await tx.insert(executionHostCredentials).values({
-        id: credentialId,
-        hostId,
-        generation: 1n,
-        publicKey: input.publicKey,
         keyFingerprint: signing.keyFingerprint,
-        state: "active",
-      });
+        now,
+      }, previous);
       await tx
         .update(executionHostInvitations)
         .set({
           consumedAt: now,
           attemptId: input.attemptId,
-          redeemedHostId: hostId,
-          redeemedCredentialId: credentialId,
+          redeemedHostId: credential.hostId,
+          redeemedCredentialId: credential.credentialId,
           revision: invite.revision + 1,
         })
         .where(eq(executionHostInvitations.id, invite.id));
       return {
         created: true,
-        body: {
-          instanceId: input.instanceId,
-          hostId,
-          credentialId,
-          credentialGeneration: "1",
-        },
+        body: credential,
       };
     },
   );

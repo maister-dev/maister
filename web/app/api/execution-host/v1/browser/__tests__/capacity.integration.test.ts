@@ -1,9 +1,17 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, generateKeyPairSync, randomUUID, sign } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 
+import {
+  browserAuthorizationPayloadDigest,
+  browserAuthorizationProofBytes,
+} from "../../../../../../../runtime/execution-host-enrollment";
+
 import { POST as challenge } from "@/app/api/execution-host/v1/challenge/route";
+import { enrollmentError } from "@/lib/execution-host/enrollment/http";
+import { EnrollmentProblem } from "@/lib/execution-host/enrollment/problem";
+import { consumeBrowserAuthorizationProof } from "@/lib/execution-host/enrollment/redemption";
 import {
   chargeHostAuthorizationBudget,
   sweepHostBrowserAuthorization,
@@ -48,6 +56,69 @@ function challengeFor(
     }),
   );
 }
+
+it("IT-HBA-03 consumes a verified browser challenge when the business transaction refuses", async () => {
+  const attemptId = randomUUID();
+  const reply = await challengeFor("browserStatus", attemptId);
+
+  expect(reply.status).toBe(200);
+  const { challengeId, nonce } = await reply.json();
+  const key = generateKeyPairSync("ed25519");
+  const payload = { authorizationId: randomUUID() };
+  const input = {
+    instanceId,
+    attemptId,
+    challengeId,
+    hostKey: "fixture-host",
+    storeId: randomUUID(),
+    displayDigest: "d".repeat(64),
+    publicKey: key.publicKey
+      .export({ type: "spki", format: "der" })
+      .toString("base64url"),
+  };
+  const signature = sign(
+    null,
+    browserAuthorizationProofBytes({
+      ...input,
+      nonce,
+      instanceOrigin: origin,
+      action: "browserStatus",
+      actionPayloadDigest: browserAuthorizationPayloadDigest(payload),
+    }),
+    key.privateKey,
+  ).toString("base64url");
+  const proof = { ...input, signature };
+  const invoke = async (requestPayload: {
+    authorizationId: string;
+  }): Promise<Response> => {
+    try {
+      await consumeBrowserAuthorizationProof(
+        database.db,
+        proof,
+        { action: "browserStatus", payload: requestPayload },
+        async () => {
+          throw new EnrollmentProblem(
+            410,
+            "authorization_expired",
+            "Fixture expired",
+          );
+        },
+      );
+      throw new Error("Expected authorization to refuse");
+    } catch (error) {
+      return enrollmentError(error, "browserStatus");
+    }
+  };
+
+  expect((await invoke({ authorizationId: randomUUID() })).status).toBe(401);
+  const verified = await invoke(payload);
+
+  expect(verified.status).toBe(410);
+  expect(await verified.json()).toMatchObject({
+    reason: "authorization_expired",
+  });
+  expect((await invoke(payload)).status).toBe(401);
+});
 
 it("IT-HBA-02 reserves browser recovery and existing delivery capacity under concurrent issuance", async () => {
   await database.pool.query(
