@@ -3,9 +3,35 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { PassThrough } from "node:stream";
 import test from "node:test";
 
 import { darwinLaunchdDefinitions, ensureDarwinIdentity } from "../deploy/maister-supervisor-darwin.mjs";
+import { browserControlFrames, createDesktopControl } from "../deploy/supervisor-browser-parent.mjs";
+
+test("IT-HBA-08 desktop controller receives Ctrl-C while awaiting the local browser", async () => {
+  const inbound = new PassThrough();
+  const outbound = new PassThrough();
+  const operator = browserControlFrames(outbound, inbound);
+  const interrupted = Promise.withResolvers();
+  const desktop = createDesktopControl(inbound, outbound, interrupted.resolve);
+  try {
+    const received = desktop.attachment();
+    assert.deepEqual(await operator.read(), { kind: "prepare" });
+    const attachment = { mode: "manual", previousLaunchGeneration: null };
+    await operator.write({ kind: "interrupt" });
+    await interrupted.promise;
+    await operator.write({ kind: "attachment", attachment });
+    assert.deepEqual(await received, attachment);
+    await desktop.fail("invalid fixture control frame contained material");
+    assert.deepEqual(await operator.read(), {
+      kind: "failed", message: "The supervisor did not start. Check service status for details.",
+    });
+  } finally {
+    desktop.close();
+    outbound.destroy();
+  }
+});
 
 test("IT-ONB-05 launchd and systemd service definitions retain distinct owners and private endpoints", () => {
   const services = darwinLaunchdDefinitions("/opt/maister-supervisor/current", "/opt/node/bin/node",

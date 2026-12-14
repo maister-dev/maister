@@ -7,6 +7,7 @@ import { parseArgs } from "node:util";
 
 import { supervisorArchiveName, verifySupervisorArchive } from "../runtime/supervisor-release-verification.mjs";
 import { operatorCommands, promptInvitation, readInvitationStdin, showHostBrowserAuthorization } from "../runtime/supervisor-console.mjs";
+import { createDesktopControl, desktopBrowserEnrollment, startFromWindowsDesktop } from "./supervisor-browser-parent.mjs";
 import { withInstallationTransition, withStartCoordinator } from "./supervisor-install-lock.mjs";
 import { startSupervisor, stopSupervisor, supervisorWebOrigin } from "../runtime/supervisor-start-controller.mjs";
 
@@ -20,9 +21,14 @@ function native(args, options = {}) {
 
 function control(action, signal, fields) {
   return new Promise((resolve, reject) => {
-    const child = spawn(helper, ["control"], { signal, windowsHide: true, stdio: ["pipe", "pipe", "inherit"] });
+    const browserAction = action.startsWith("browser-");
+    const child = spawn(helper, ["control"], { signal, windowsHide: true, stdio: ["pipe", "pipe", browserAction ? "pipe" : "inherit"] });
     const parts = [];
     let length = 0;
+    let diagnostic = "";
+    child.stderr?.on("data", (data) => {
+      if (diagnostic.length < 1024) diagnostic += data.toString("utf8").slice(0, 1024 - diagnostic.length);
+    });
     child.stdout.on("data", (data) => {
       length += data.length;
       if (length > 8192) {
@@ -34,7 +40,12 @@ function control(action, signal, fields) {
     child.once("error", reject);
     child.once("close", (code) => {
       if (code !== 0) {
-        reject(new Error(`Native connector ${action} failed. Check service status.`));
+        const refusal = [
+          "Personal registration is disabled on this instance.",
+          "This Web version does not support browser authorization.",
+        ].find((reason) => diagnostic.includes(reason.slice(0, -1)));
+        reject(new Error(refusal ? `${refusal} Use an issued invitation with --invitation or --invitation-stdin.`
+          : `Native connector ${action} failed. Check service status.`));
         return;
       }
       try {
@@ -175,24 +186,43 @@ export async function runWindowsLauncher(command, args) {
   const abort = new AbortController();
   const onInterrupt = () => abort.abort(Object.assign(new Error("Supervisor operation interrupted"), { code: "ABORT_ERR" }));
   process.once("SIGINT", onInterrupt);
+  let desktop;
   try {
-    const services = manager(abort.signal);
     if (command === "start") {
-      const { values } = parseArgs({ args, options: { web: { type: "string" }, invitation: {type:"boolean"}, "invitation-stdin": { type: "boolean" } } });
+      const desktopControl = args.at(-1) === "--desktop-control";
+      const parsedArgs = desktopControl ? args.slice(0, -1) : args;
+      const { values } = parseArgs({ args: parsedArgs, options: { web: { type: "string" }, invitation: {type:"boolean"}, "invitation-stdin": { type: "boolean" } } });
       if (!values.web || (values.invitation && values["invitation-stdin"]))
         throw new Error("Usage: maister-supervisor start --web HTTPS_ORIGIN [--invitation | --invitation-stdin]");
       const origin = supervisorWebOrigin(values.web);
+      const invitationMode = Boolean(values.invitation || values["invitation-stdin"]);
+      if (desktopControl) {
+        if (invitationMode || process.stdin.isTTY || process.stdout.isTTY) throw new Error("Invalid Windows supervisor desktop channel");
+        desktop = createDesktopControl(process.stdin, process.stdout, onInterrupt);
+      } else if (!invitationMode && process.stdin.isTTY && process.stderr.isTTY &&
+          JSON.parse(native(["desktop-eligible"])) === true) {
+        return await startFromWindowsDesktop(origin, helper);
+      }
+      const services = manager(abort.signal);
+      const browser = desktop && desktopBrowserEnrollment(desktop, services, origin, abort.signal, {
+        begin: (instance, revision, signal, presentation) => control("browser-begin", signal, { origin: instance, revision, presentation }),
+        bind: (instance, revision, signal, candidate) => control("browser-bind", signal, { origin: instance, revision, candidate }),
+      });
+      if (browser) services.beginBrowser = browser.beginBrowser;
       const result = await startSupervisor(services, {
         origin, signal: abort.signal,
-        invitation: values["invitation-stdin"] ? () => readInvitationStdin(process.stdin, abort.signal) : () => promptInvitation(abort.signal),
-        invitationMode:Boolean(values.invitation || values["invitation-stdin"]),
-        ...(process.stdin.isTTY && process.stderr.isTTY ? {
+        invitation: desktop ? async () => { throw new Error("An invitation enrollment is pending. Run start with --invitation to resume it."); }
+          : values["invitation-stdin"] ? () => readInvitationStdin(process.stdin, abort.signal) : () => promptInvitation(abort.signal),
+        invitationMode,
+        ...(browser ? { presentBrowser: browser.presentBrowser } : process.stdin.isTTY && process.stderr.isTTY ? {
           presentBrowser:(presentation) => showHostBrowserAuthorization(presentation,origin),
         } : {}),
       });
-      process.stdout.write(JSON.stringify(result) + "\n");
+      if (desktop) await desktop.complete(result);
+      else process.stdout.write(JSON.stringify(result) + "\n");
       return;
     }
+    const services = manager(abort.signal);
     if (command === "service" && args.length === 1) {
       if (args[0] === "stop") return stopSupervisor(services, { signal: abort.signal });
       if (args[0] === "start") return services.transition(async () => {
@@ -205,7 +235,11 @@ export async function runWindowsLauncher(command, args) {
       return;
     }
     throw new Error("Use start --web, status, service start|stop, pause, resume, rotate, unpair or install-service on Windows");
+  } catch (error) {
+    if (desktop) await desktop.fail(error instanceof Error ? error.message : null);
+    throw error;
   } finally {
+    desktop?.close();
     process.off("SIGINT", onInterrupt);
   }
 }

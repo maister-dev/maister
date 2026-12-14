@@ -171,21 +171,30 @@ func copyExecutable(from, to string) error {
 	return publishFile(destination.Name(), to)
 }
 
+func readActiveRelease(p paths) (activeRelease, error) {
+	var active activeRelease
+	pointer, err := os.ReadFile(filepath.Join(p.Release, "current.json"))
+	if err != nil {
+		return active, err
+	}
+	if err := json.Unmarshal(pointer, &active); err != nil || !buildID.MatchString(active.BuildID) {
+		return active, errors.New("invalid active supervisor build")
+	}
+	return active, nil
+}
+
 func runOperator(args []string) (int, error) {
 	p, err := systemPaths()
 	if err != nil {
 		return 1, err
 	}
-	pointer, err := os.ReadFile(filepath.Join(p.Release, "current.json"))
+	active, err := readActiveRelease(p)
 	if err != nil {
 		return 1, err
 	}
-	var active activeRelease
-	if err := json.Unmarshal(pointer, &active); err != nil || !buildID.MatchString(active.BuildID) {
-		return 1, errors.New("invalid active supervisor build")
-	}
 	if len(args) > 0 && args[0] != "--help" && !(len(args) == 2 && args[1] == "--help") &&
-		!windows.GetCurrentProcessToken().IsElevated() {
+		!windows.GetCurrentProcessToken().IsElevated() &&
+		(desktopStartOrigin(args) == "" || !hasOperatorConsole() || !mediumDesktopAvailable()) {
 		return 1, errors.New("open an elevated Windows terminal to manage native Supervisor services")
 	}
 	release := filepath.Join(p.Release, "releases", active.BuildID)

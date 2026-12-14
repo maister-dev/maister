@@ -368,6 +368,7 @@ func (b *connectorBroker) control(ctx context.Context, client net.Conn) {
 		return
 	}
 	args := []string{req.Action}
+	var input io.Reader
 	switch req.Action {
 	case "start-connector":
 		if err := os.WriteFile(filepath.Join(b.paths.ConnectorState, "start-connector"), []byte("enabled\n"), 0600); err != nil {
@@ -394,9 +395,24 @@ func (b *connectorBroker) control(ctx context.Context, client net.Conn) {
 		return
 	case "enroll":
 		args = append(args, "--instance", req.Origin, "--invitation-stdin", "--slots", "1")
+		input = strings.NewReader(req.Invitation + "\n")
 	case "prepare-start":
 		args = append(args, req.Origin)
-	case "browser-begin", "browser-step", "browser-cancel":
+	case "browser-begin":
+		args = append(args, req.Origin, req.Revision)
+		if len(req.Presentation) != 0 {
+			args = append(args, "desktop")
+			input = bytes.NewReader(req.Presentation)
+		}
+	case "browser-bind":
+		args = append(args, req.Origin, req.Revision)
+		candidate, err := json.Marshal(req.Candidate)
+		if err != nil {
+			answer.Encode(response{Reason: "Invalid browser binding"})
+			return
+		}
+		input = bytes.NewReader(candidate)
+	case "browser-step", "browser-cancel":
 		args = append(args, req.Origin, req.Revision)
 	default:
 		if !slices.Contains([]string{"status", "stop-evidence", "pause-for-stop", "finish-stop", "pause", "resume", "rotate", "unpair"}, req.Action) {
@@ -405,9 +421,7 @@ func (b *connectorBroker) control(ctx context.Context, client net.Conn) {
 		}
 	}
 	command := b.command(args...)
-	if req.Action == "enroll" {
-		command.Stdin = strings.NewReader(req.Invitation + "\n")
-	}
+	command.Stdin = input
 	output, err := runControl(ctx, command)
 	if err != nil || len(output) > 4096 || !json.Valid(output) {
 		log.Printf("local connector operation %s failed: %v", req.Action, err)

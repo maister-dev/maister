@@ -29,7 +29,7 @@ import {
 
 import { operatorCommands, promptInvitation, readInvitationStdin, showHostBrowserAuthorization } from "../runtime/supervisor-console.mjs";
 import { publishSystemFile, withInstallationTransition, withStartCoordinator } from "./supervisor-install-lock.mjs";
-import { createDesktopControl, startFromPosixDesktop, trustedPosixBrowserPeerHelper } from "./supervisor-browser-parent.mjs";
+import { createDesktopControl, desktopBrowserEnrollment, startFromPosixDesktop, trustedPosixBrowserPeerHelper } from "./supervisor-browser-parent.mjs";
 import { startSupervisor, stopSupervisor, supervisorWebOrigin } from "../runtime/supervisor-start-controller.mjs";
 import {
   assertMacServicesStopped, darwinPaths, installDarwinLaunchers, macServiceStatus,
@@ -331,33 +331,21 @@ async function startInstalled(args) {
   try {
     const manager=posixManager(controller.signal);
     const desktop=desktopControl ? createDesktopControl(process.stdin,process.stdout) : null;
-    let desktopRevision;
-    let attachment;
-    if (desktop) {
-      manager.beginBrowser=async (instance,revision,signal)=>{
-        desktopRevision=revision;
-        attachment=attachment??await desktop.attachment();
-        return queryConnector(["browser-begin",instance,revision,"desktop"],signal,JSON.stringify(attachment));
-      };
-    }
+    const browser = desktop && desktopBrowserEnrollment(desktop, manager, origin, controller.signal, {
+      begin: (instance, revision, signal, attachment) => attachment
+        ? queryConnector(["browser-begin", instance, revision, "desktop"], signal, JSON.stringify(attachment))
+        : queryConnector(["browser-begin", instance, revision], signal),
+      bind: (instance, revision, signal, candidate) =>
+        queryConnector(["browser-bind", instance, revision], signal, JSON.stringify(candidate)),
+    });
+    if (browser) manager.beginBrowser = browser.beginBrowser;
     const result = await startSupervisor(manager, {
       origin, signal: controller.signal,
       invitation: desktop ? async () => {
         throw new Error("An invitation enrollment is pending. Run start with --invitation to resume it.");
       } : values["invitation-stdin"] ? () => readInvitationStdin(process.stdin, controller.signal) : () => promptInvitation(controller.signal),
       invitationMode:explicitInvitation,
-      ...(desktop ? {
-        async presentBrowser(presentation) {
-          const bound=await desktop.present(presentation,(candidate)=>manager.transition(async ()=>{
-            await queryConnector(["browser-bind",origin,desktopRevision],controller.signal,JSON.stringify(candidate));
-          }));
-          if (!bound && presentation.publicLaunchRef) {
-            const manual=await manager.transition(()=>queryConnector(["browser-begin",origin,desktopRevision],controller.signal));
-            if (manual.state==="present") await desktop.present(manual,()=>Promise.reject(new Error("Manual verification requires no local binding")));
-            if (manual.state==="terminal") throw new Error(`Browser authorization ended (${manual.reason}).`);
-          }
-        },
-      } : process.stdin.isTTY && process.stderr.isTTY ? {
+      ...(browser ? { presentBrowser: browser.presentBrowser } : process.stdin.isTTY && process.stderr.isTTY ? {
         presentBrowser:(presentation) => showHostBrowserAuthorization(presentation,origin),
       } : {}),
     });

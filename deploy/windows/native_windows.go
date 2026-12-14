@@ -467,10 +467,12 @@ func relayConnection(ctx context.Context, client net.Conn, target string, expect
 }
 
 type request struct {
-	Action     string `json:"action"`
-	Origin     string `json:"origin,omitempty"`
-	Invitation string `json:"invitation,omitempty"`
-	Revision   string `json:"revision,omitempty"`
+	Action       string          `json:"action"`
+	Origin       string          `json:"origin,omitempty"`
+	Invitation   string          `json:"invitation,omitempty"`
+	Revision     string          `json:"revision,omitempty"`
+	Presentation json.RawMessage `json:"presentation,omitempty"`
+	Candidate    string          `json:"candidate,omitempty"`
 }
 type response struct {
 	Result json.RawMessage `json:"result,omitempty"`
@@ -534,6 +536,16 @@ func run(args []string) error {
 		ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 		defer cancel()
 		return roundTrip(ctx, os.Stdin)
+	case slices.Equal(args, []string{"desktop-eligible"}):
+		return writeDesktopEligibility(p)
+	case len(args) == 2 && args[0] == "desktop-broker":
+		return runDesktopBroker(p, args[1])
+	case len(args) == 4 && args[0] == "desktop-controller":
+		return runDesktopController(p, args[1], args[2], args[3])
+	case len(args) == 2 && args[0] == "desktop-open":
+		return openDesktopBrowser(args[1])
+	case len(args) == 3 && args[0] == "desktop-peer":
+		return verifyDesktopSocket(args[1], args[2])
 	case slices.Equal(args, []string{"boot-id"}):
 		return printBootIdentity()
 	case len(args) == 2 && args[0] == "activate":
