@@ -202,7 +202,11 @@ For a Claude node, the supervisor applies the pinned runner model through
 its child environment and ACP options. The session command carries typed
 permission rules. The supervisor supplies the packaged native path-guard
 command from the current declared lane, and the adapter acknowledges the
-requested permission mode before a prompt. Strict tool arbitration takes
+requested permission mode before a prompt. Without a declared mode, a
+session that reports starting in another mode, such as the adapter's
+`auto`, is switched to `default`, so the adapter's classifier never
+replaces the host permission path. A runner whose policy skips permissions
+keeps the adapter's own start mode. Strict tool arbitration takes
 precedence over bypass mode. Capability instructions use the same sealed
 objects as on other adapters. The node's reuse digest includes native policy.
 

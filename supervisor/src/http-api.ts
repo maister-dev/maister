@@ -3312,6 +3312,7 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
           const claudeSettings = addressedClaude ? addressedClaudeSettings({
             permissions: request.claudePermissions,
             allowedPaths: request.hooksConfig?.pathGuard?.allowedPaths,
+            skipsPermissions: request.runner?.permissionPolicy === "dangerously_skip_permissions",
             mustArbitrate: Boolean(request.enforcementProfile || request.readOnlySession ||
               workspace.readOnlyCheckout || workspace.contextMounts?.length ||
               request.hooksConfig?.pathGuard),

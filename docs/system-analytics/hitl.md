@@ -1708,6 +1708,13 @@ idempotent by `(run, source artifact, decision id)`. Nonfinal answers keep the
 parent pending; the final answer atomically prepares the declared rework. A
 parent rework system-closes unresolved children under the same parent/sibling
 lock. Gate chat remains attached to the parent and never resolves a child.
+
+A rework that asks an answered decision again, with the chosen option still
+offered, keeps the answer: the child opens answered with `schema.carriedFrom`
+and no assignment, and the parent records `planReview.carriedAnswers`. When
+every decision of a round kept its answer, the parent waits for approval or a
+commented rework, even at the `max_decision_reworks` bound.
+
 ## Linked artifacts
 
 - ADRs: [ADR-006 Hybrid HITL](../decisions.md#adr-006-hybrid-hitl-keep-alive--checkpointresume),
