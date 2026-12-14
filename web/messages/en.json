@@ -2532,31 +2532,23 @@
     "disconnected": "The connection status is unavailable. The supervisor can reconnect.",
     "unavailable": "This authorization is unavailable. Check the code and account, or start again.",
     "alreadyRegistered": "This computer is already registered.",
-    "rateLimited": "Too many attempts. Wait before trying again.",
-    "missingHost": "This execution host is no longer available to your account.",
-    "policyTitle": "Personal host registration",
-    "policyEnabled": "Eligible users can register their own computers.",
-    "policyDisabled": "Personal registration is disabled. Administrator invitations remain available.",
-    "enablePolicy": "Enable personal registration",
-    "disablePolicy": "Disable personal registration",
-    "reloadPolicy": "Reload registration policy",
-    "policyConflict": "The policy changed. Reload it before saving.",
-    "policySaveFailed": "The policy could not be saved.",
-    "legacyCommand": "Command for older CLI versions"
+    "rateLimited": "Too many attempts. Wait before trying again."
   },
   "settings": {
     "personalExecutionHosts": {
+      "missingHost": "This execution host is no longer available to your account.",
       "title": "Personal execution hosts",
       "description": "Offer your host to a project. A project administrator must approve repository access before it can run project work.",
       "host": "Execution host",
       "project": "Project",
       "withdrawConfirm": "Withdraw {host} from {project}? This also removes repository access.",
       "cancel": "Cancel",
+      "selfRegistration": "Run the command on your computer and confirm the matching code in your browser. You can also use an administrator invitation.",
       "empty": "Ask an instance administrator to issue an invitation with you as the host owner.",
       "refreshing": "Refreshing status…",
       "disconnectedHelp": "Disconnected. Ask the instance administrator for the Web address shown in the invitation panel.",
       "formerProject": "Former project {id}",
-      "offer": "Offer to project",
+      "offer": "Offer to a project",
       "withdraw": "Withdraw offer",
       "offered": "The project administrator can now review this offer.",
       "withdrawn": "The offer and its project access were withdrawn.",
@@ -4821,6 +4813,19 @@
     "passwordLocalDisabled": "Local password sign-in is disabled on this instance. Use your identity provider to manage credentials."
   },
   "adminExecutionHost": {
+    "personalRegistration": {
+      "policyTitle": "Personal host registration",
+      "policyEnabled": "Eligible users can register their own computers.",
+      "policyDisabled": "Personal registration is disabled. Administrator invitations remain available.",
+      "policyConflict": "The policy changed. Reload it before saving.",
+      "policySaveFailed": "The policy could not be saved.",
+      "enablePolicy": "Enable personal registration",
+      "disablePolicy": "Disable personal registration",
+      "reloadPolicy": "Reload registration policy",
+      "policySaved": "Registration policy updated.",
+      "policyReloadFailed": "Could not reload the policy. Reload it before saving.",
+      "policyRefused": "Your session no longer has administrator access. Sign in again to manage registration."
+    },
     "activeSlots": {
       "title": "Active slots",
       "subtitle": "Runs currently occupying execution slots.",
@@ -4855,6 +4860,7 @@
     "missing": "unavailable",
     "sampledAt": "Current data sampled {value}",
     "invitation": {
+      "legacyCommand": "Command for older CLI versions",
       "title": "Enroll an instance supervisor",
       "hostLabel": "Host name",
       "ownerId": "Host owner",

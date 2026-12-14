@@ -5,6 +5,7 @@ import { getTranslations } from "next-intl/server";
 
 import { PageHeader } from "@/components/ui/page-header";
 import { PersonalExecutionHosts } from "@/components/settings/personal-execution-hosts";
+import { readPersonalRegistrationPolicy } from "@/lib/execution-host/enrollment/personal-registration-policy";
 import { readPersonalHostInventory } from "@/lib/execution-host/personal-inventory";
 import { parseConfiguredAuthOrigin } from "@/lib/auth/safe-redirect";
 import { getSessionUser, hasActiveGlobalRole } from "@/lib/authz";
@@ -52,6 +53,15 @@ export default async function SettingsPage({
     user?.accountStatus === "active"
       ? await readPersonalHostInventory(getDb(), user)
       : null;
+  const origin = parseConfiguredAuthOrigin();
+  const policy =
+    user &&
+    hasActiveGlobalRole(user, "member") &&
+    personalHosts?.hosts.length === 0 &&
+    origin?.startsWith("https://") &&
+    !new URL(origin).port
+      ? await readPersonalRegistrationPolicy(getDb())
+      : null;
   const requestedHost = (await searchParams)?.host;
   const initialHostId =
     typeof requestedHost === "string"
@@ -83,9 +93,12 @@ export default async function SettingsPage({
           key={
             initialHostId ?? (requestedHostMissing ? "missing" : "inventory")
           }
+          canSelfRegister={
+            policy?.enabled === true && policy.instanceOrigin === origin
+          }
           initialHostId={initialHostId}
           inventory={personalHosts}
-          origin={parseConfiguredAuthOrigin()}
+          origin={origin}
           requestedHostMissing={requestedHostMissing}
         />
       ) : null}

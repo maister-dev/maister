@@ -47,7 +47,7 @@ The instance invitation form uses the [admin invitation API](../../api/web.opena
 Before issuance, platform links open the localized installation instructions.
 The administrator selects a personal owner by email or explicitly chooses the
 shared instance. The issue response supplies a one-time token in a focused
-field. The copy button copies only `maister-supervisor start --web <origin>`.
+field. The copy button copies `maister-supervisor start --web <origin> --invitation` without the token.
 The operator pastes the token at the hidden prompt. Scripts can use
 `--invitation-stdin`. Cancellation sends the original invitation revision in
 `If-Match`.

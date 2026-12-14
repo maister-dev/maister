@@ -67,7 +67,7 @@ export function ExecutionHostInvitation({
   const [label, setLabel] = useState("");
   const [owner, setOwner] = useState("");
   const locale = useLocale();
-  const t = useTranslations("connectComputer");
+  const t = useTranslations("adminExecutionHost.invitation");
   const [issued, setIssued] = useState<Invitation | null>(null);
   const [pending, setPending] = useState(false);
   const disabled = !useIsClient() || pending;

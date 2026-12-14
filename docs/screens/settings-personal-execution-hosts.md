@@ -28,6 +28,8 @@ After approval and runner verification, select the host on the [project board](p
 
 ## Layout & regions
 
+An eligible member or administrator with registration enabled on the configured HTTPS origin sees the personal start command in an empty inventory. Other users see invitation guidance.
+
 The host list pairs each name with its Web connection and lists active offers.
 A disconnected row gives the operator the start command when the configured
 Web origin is available. Otherwise it directs them to the instance administrator.
