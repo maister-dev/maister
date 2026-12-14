@@ -97,7 +97,7 @@ export function RunHeaderPromotionAction({
           mutationId: `run-promote:${operation.runId}:target-drift`,
           message: labels.targetDrift,
         });
-        window.location.hash = reviewHref;
+        router.push(reviewHref);
 
         return;
       }

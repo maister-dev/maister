@@ -206,6 +206,29 @@ describe("DiffView — review mode off (regression pin)", () => {
     expect(html).toContain("max-h-[calc(100vh-260px)]");
   });
 
+  it.each(["A", "D", "M"])(
+    "uses a single column only for one-sided files (%s)",
+    (status) => {
+      const html = render({
+        files: [
+          {
+            path: "src/a.ts",
+            status,
+            additions: status === "D" ? 0 : 2,
+            deletions: status === "A" ? 0 : 2,
+          },
+        ],
+        perFile: [makePreparedFile()],
+        mode: "split",
+      });
+
+      expect(html).toContain(
+        status === "M" ? 'data-diff-mode="split"' : 'data-diff-mode="unified"',
+      );
+      expect(html.includes("diff-view-layout-toggle")).toBe(status === "M");
+    },
+  );
+
   it("renders toolbar modes as single icon toggle buttons with accessible names", () => {
     const html = render({
       rawDiff: DIFF_SECTION,

@@ -468,7 +468,9 @@ describe("FlowRunCenter", () => {
     });
 
     expect(html).toContain('data-testid="flow-run-review-cta"');
-    expect(html).toContain('href="/runs/run-1?node=review&amp;wb=diff"');
+    expect(html).toContain(
+      'href="/runs/run-1?node=review&amp;wb=diff#workbench-changes"',
+    );
   });
 
   it("renders compact result sections for the selected node", () => {

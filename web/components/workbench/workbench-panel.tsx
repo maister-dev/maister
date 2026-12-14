@@ -82,6 +82,7 @@ export interface WorkbenchPanelProps {
   filesTree: ReactNode;
   filesPane: ReactNode;
   diff: ReactNode;
+  reviewLabel?: string;
   // Optional: scratch runs render only Files + Diff and omit these.
   evidence?: ReactNode;
   timeline?: ReactNode;
@@ -160,6 +161,7 @@ export function WorkbenchPanel({
   filesTree,
   filesPane,
   diff,
+  reviewLabel,
   evidence,
   timeline,
   tabs = WORKBENCH_TABS,
@@ -170,11 +172,10 @@ export function WorkbenchPanel({
   const activeCollapsible = activeCollapsibleTab(rawTab, tabs);
   const regularTabs = regularWorkbenchTabs(tabs);
   const collapsibleTabs = collapsibleWorkbenchTabs(tabs);
-  const activeRegular = activeRegularTab(
-    rawTab,
-    regularTabs,
-    activeCollapsible,
-  );
+  const finalReview = reviewLabel && tabs.includes("diff");
+  const activeRegular = finalReview
+    ? (tabFromSearch(rawTab, tabs) ?? "diff")
+    : activeRegularTab(rawTab, regularTabs, activeCollapsible);
   const activeWorkbenchTab = activeCollapsibleTabOrDefault(
     rawTab,
     collapsibleTabs,
@@ -191,16 +192,55 @@ export function WorkbenchPanel({
     );
   }
 
+  const fileBrowser = collapsibleTabs.includes("files") ? (
+    <div
+      className="grid min-w-0 grid-cols-1 items-stretch gap-3 md:grid-cols-[minmax(220px,300px)_minmax(0,1fr)]"
+      data-testid="files-pane"
+      hidden={(finalReview ? activeRegular : activeWorkbenchTab) !== "files"}
+    >
+      <div className="min-h-[560px] min-w-0 [&>[data-testid=file-tree]]:h-full">
+        {filesTree}
+      </div>
+      {/* `filesPane` is the layout `children` (an array node); rendering it
+          as the sole child of its own wrapper keeps it out of a nested
+          sibling array (which would trip React's missing-key warning). */}
+      <div className="min-h-[560px] min-w-0 max-w-full [&_.markdown-rich-view]:!h-full [&_.markdown-rich-view]:!max-h-full [&_[data-testid=code-view]]:!h-full [&_[data-testid=code-view]]:!max-h-full">
+        {filesPane}
+      </div>
+    </div>
+  ) : null;
+
+  const contentTabs = finalReview
+    ? [...regularTabs, ...collapsibleTabs]
+    : regularTabs;
+  const diffPane = collapsibleTabs.includes("diff") ? (
+    <div
+      className="min-w-0 max-w-full"
+      data-testid="diff-pane"
+      hidden={(finalReview ? activeRegular : activeWorkbenchTab) !== "diff"}
+    >
+      {diff}
+    </div>
+  ) : null;
+
   return (
-    <div className="grid min-w-0 max-w-full gap-3">
-      {regularTabs.length > 0 && activeRegular ? (
+    <div
+      className="grid min-w-0 max-w-full scroll-mt-4 gap-3"
+      id={finalReview ? RUN_WORKBENCH_CHANGES_ID : undefined}
+    >
+      {contentTabs.length > 0 && activeRegular ? (
         <WorkbenchTabs
           active={activeRegular}
-          labels={tabLabels}
+          labels={
+            finalReview && reviewLabel
+              ? { ...tabLabels, diff: reviewLabel }
+              : tabLabels
+          }
           pathname={pathname}
           runId={runId}
+          scroll={finalReview ? false : undefined}
           searchParams={searchParams}
-          tabs={regularTabs}
+          tabs={contentTabs}
         />
       ) : null}
       {tabs.includes("timeline") ? (
@@ -211,7 +251,12 @@ export function WorkbenchPanel({
       {tabs.includes("evidence") && activeRegular === "evidence" ? (
         <div data-testid="evidence-pane">{evidence}</div>
       ) : null}
-      {collapsibleTabs.length > 0 && activeWorkbenchTab ? (
+      {finalReview ? (
+        <>
+          {diffPane}
+          {fileBrowser}
+        </>
+      ) : collapsibleTabs.length > 0 && activeWorkbenchTab ? (
         <WorkbenchDisclosure
           label={workbenchDisclosureLabel(tabLabels, collapsibleTabs)}
           routeOpen={activeCollapsible !== null}
@@ -226,32 +271,8 @@ export function WorkbenchPanel({
             searchParams={searchParams}
             tabs={collapsibleTabs}
           />
-          {collapsibleTabs.includes("files") ? (
-            <div
-              className="grid min-w-0 grid-cols-1 items-stretch gap-3 md:grid-cols-[minmax(220px,300px)_minmax(0,1fr)]"
-              data-testid="files-pane"
-              hidden={activeWorkbenchTab !== "files"}
-            >
-              <div className="min-h-[560px] min-w-0 [&>[data-testid=file-tree]]:h-full">
-                {filesTree}
-              </div>
-              {/* `filesPane` is the layout `children` (an array node); rendering it
-                  as the sole child of its own wrapper keeps it out of a nested
-                  sibling array (which would trip React's missing-key warning). */}
-              <div className="min-h-[560px] min-w-0 max-w-full [&_.markdown-rich-view]:!h-full [&_.markdown-rich-view]:!max-h-full [&_[data-testid=code-view]]:!h-full [&_[data-testid=code-view]]:!max-h-full">
-                {filesPane}
-              </div>
-            </div>
-          ) : null}
-          {collapsibleTabs.includes("diff") ? (
-            <div
-              className="min-w-0 max-w-full"
-              data-testid="diff-pane"
-              hidden={activeWorkbenchTab !== "diff"}
-            >
-              {diff}
-            </div>
-          ) : null}
+          {fileBrowser}
+          {diffPane}
         </WorkbenchDisclosure>
       ) : null}
     </div>

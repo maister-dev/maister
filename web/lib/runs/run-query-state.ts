@@ -20,6 +20,13 @@ export const RUN_INSPECTOR_STATES = ["open", "closed"] as const;
 export const RUN_FLOW_STATES = ["fullscreen"] as const;
 export const RUN_WORKBENCH_CHANGES_ID = "workbench-changes";
 
+export function runChangesHref(
+  pathname: string,
+  search: RunSearchParamsInput = null,
+): string {
+  return `${buildRunHref(pathname, search, { wb: "diff" })}#${RUN_WORKBENCH_CHANGES_ID}`;
+}
+
 export type RunWorkbenchTab = (typeof RUN_WORKBENCH_TABS)[number];
 export type RunFileView = (typeof RUN_FILE_VIEWS)[number];
 export type RunDiffView = (typeof RUN_DIFF_VIEWS)[number];

@@ -685,7 +685,7 @@ export function DiffView({
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
-  const viewMode: DiffViewMode =
+  const preferredMode: DiffViewMode =
     mode ?? parseDiffView(searchParams?.get("diffview") ?? null);
   const diffBodyMode: DiffBodyMode =
     bodyMode ?? parseDiffBody(searchParams?.get("diffbody") ?? null);
@@ -771,6 +771,9 @@ export function DiffView({
     );
   }, [active]);
 
+  const status = files.find((file) => file.path === activePath)?.status;
+  const singleSided = status === "A" || status === "D";
+  const viewMode = singleSided ? "unified" : preferredMode;
   const diffViewMode =
     viewMode === "unified" ? DiffModeEnum.Unified : DiffModeEnum.Split;
   const diffTheme: "light" | "dark" =
@@ -926,21 +929,23 @@ export function DiffView({
                 testId="diff-view-body-toggle"
                 onClick={() => setBodyMode(nextBodyMode)}
               />
-              <ToolbarIconButton
-                icon={
-                  nextViewMode === "unified" ? (
-                    <UnifiedDiffIcon />
-                  ) : (
-                    <SplitDiffIcon />
-                  )
-                }
-                label={
-                  nextViewMode === "unified" ? labels.unified : labels.split
-                }
-                pressed={viewMode === "unified"}
-                testId="diff-view-layout-toggle"
-                onClick={() => setViewMode(nextViewMode)}
-              />
+              {!singleSided && (
+                <ToolbarIconButton
+                  icon={
+                    nextViewMode === "unified" ? (
+                      <UnifiedDiffIcon />
+                    ) : (
+                      <SplitDiffIcon />
+                    )
+                  }
+                  label={
+                    nextViewMode === "unified" ? labels.unified : labels.split
+                  }
+                  pressed={viewMode === "unified"}
+                  testId="diff-view-layout-toggle"
+                  onClick={() => setViewMode(nextViewMode)}
+                />
+              )}
               <ToolbarIconButton
                 icon={<FileTreeIcon hidden={fileTreeVisible} />}
                 label={fileTreeVisible ? labels.hideFiles : labels.showFiles}

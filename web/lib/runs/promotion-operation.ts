@@ -78,6 +78,7 @@ export function buildPromotionRequestBody(
       targetBranch: input.targetBranch as string,
     },
     reviewedTargetCommit: input.reviewedTargetCommit as string,
+    ...(input.reviewedSource ? { reviewedSource: input.reviewedSource } : {}),
     ...(allowTargetDrift ? { allowTargetDrift: true } : {}),
     ...(input.mode === "ai_rebase_merge" && input.autoFinalize
       ? { autoFinalize: true }

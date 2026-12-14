@@ -33,6 +33,7 @@ function tagWithTestId(html: string, testId: string): string {
 function renderPanel(
   options: {
     searchParams?: string;
+    reviewLabel?: string;
     tabs?: readonly ["files", "diff"];
   } = {},
 ): string {
@@ -48,11 +49,40 @@ function renderPanel(
       evidence: createElement("div", null, "Evidence body"),
       timeline: createElement("div", null, "Timeline body"),
       tabs: options.tabs,
+      reviewLabel: options.reviewLabel,
     }),
   );
 }
 
 describe("WorkbenchPanel", () => {
+  it.each(["", "wb=diff&scope=uncommitted"])(
+    "opens one final review with %s",
+    (searchParams) => {
+      const html = renderPanel({ searchParams, reviewLabel: "Review changes" });
+
+      expect(html).toContain("Review changes");
+      expect(html).toContain('id="workbench-changes"');
+      expect(html.match(/data-testid="diff-pane"/g)).toHaveLength(1);
+      expect(html).not.toContain("workbench-disclosure");
+      expect(tagWithTestId(html, "diff-pane")).not.toContain("hidden");
+      expect(tagWithTestId(html, "files-pane")).toContain("hidden");
+    },
+  );
+
+  it.each(["timeline", "evidence", "files"])(
+    "keeps the review tab reachable from %s",
+    (tab) => {
+      const html = renderPanel({
+        searchParams: "wb=" + tab,
+        reviewLabel: "Review changes",
+      });
+
+      expect(html).toContain('href="/runs/run-1?wb=diff"');
+      expect(tagWithTestId(html, "diff-pane")).toContain("hidden");
+      expect(tagWithTestId(html, tab + "-pane")).not.toContain("hidden");
+    },
+  );
+
   it("stretches the run files tree and viewer like the project repo viewer", () => {
     const html = renderPanel();
 
