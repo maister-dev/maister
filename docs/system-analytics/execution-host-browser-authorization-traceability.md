@@ -2,6 +2,8 @@
 
 The [domain contract](execution-host-browser-authorization.md) owns the guarantees. The [implementation plan](../../.ai-factory/plans/feature-personal-host-browser-authorization.md) assigns the primary tests. Physical platform acceptance is recorded separately.
 
+The database tests hold the approval lock across provider logout. Chromium checks an account change before claim, a bound handoff through reauthentication, reloads before and after activation, and the local diagnostic and history surfaces. These checks use disposable instances. Hosted replacement with signed predecessor and current builds, deployed log inspection and installed desktop qualification each require their own evidence.
+
 | Requirement | Contract boundary | Tasks | Primary test | Status |
 | --- | --- | --- | --- | --- |
 | HBA-01 | [Expectation](execution-host-browser-authorization.md#expectations) | T01, T04, T05, T20 | IT-HBA-01 | Implemented |

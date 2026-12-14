@@ -44,6 +44,8 @@ The host contract provides:
 
 If the host is connected but the binding is still pending, the project administrator should verify that approval covers the displayed source. If the host has disconnected, the host operator runs the start command shown in **Personal execution hosts** or the invitation panel. If live updates stop, the project administrator selects **Reload execution hosts** in the project settings. The board updates the wait reason while it verifies the source. If a runner check is active, wait for it to finish. During cooldown, retry at the time shown. If Git fails, fix access to the exact approved branch under the workload identity. If runner access fails, the workload operator fixes the adapter or provider credentials. After a failed or interrupted check, the project administrator must run **Check runner** again, even if an earlier check passed.
 
+If a browser request expires, is cancelled, or is rejected, start again from your computer. After a network interruption, repeat the same command and keep the connector state so it can recover a successful registration. If you see a different account, select **Wrong account?**, then **Cancel** and **Sign out**. Run the command again and sign in as the intended owner. If you reload after approval, the same browser session can show the result while the request is still available. Ask an instance administrator to revoke an unexpected registration.
+
 ### Connect with an administrator invitation
 
 Use an invitation for an instance-managed host, a build without browser authorization or non-interactive setup. The instance administrator chooses a personal or shared owner and generates a single-use invitation in **Settings → Execution hosts**. Get the invitation through a private channel. On a current build, run:
@@ -53,8 +55,6 @@ maister-supervisor start --web https://maister.example.com --invitation
 ```
 
 Paste the full invitation at the hidden prompt. Older builds use the start command without that flag. Use standard input with a secret store for scripts. Both workflows connect outbound using WSS or authenticated HTTPS long polling on port 443. The connector creates and keeps its private key locally. The workload account owns Git and provider access.
-
-If a browser request expires, is cancelled, or is rejected, start again from your computer. After a network interruption, repeat the same command and keep the connector state so it can recover a successful registration. If you see a different account, cancel and sign in with the intended owner. Ask an instance administrator to revoke an unexpected registration.
 
 ### Install the verified CLI
 

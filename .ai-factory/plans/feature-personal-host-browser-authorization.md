@@ -3,7 +3,7 @@
 - Branch: `feature/personal-host-browser-authorization`
 - Created: 2026-12-14
 - Base: `463493c303dbd252338c1a7f5f17c514cd3d55ce`, GitHub and local `master`, merge of PR #66.
-- Status: **Implementation started.** All paths below are relative to the repository root. Tasks and release evidence are tracked separately.
+- Status: **Implemented.** All paths below are relative to the repository root. Installed-platform and stand qualification are tracked separately.
 
 ## Settings
 
@@ -82,16 +82,15 @@ An eligible signed-in user on a supported desktop compares the terminal and brow
   - `browserCancel`: `{ authorizationId }` (`null` allowed when `begin` reply was lost).
   Only the connector reads the private key. Only the browser and Web handle human session credentials. Reject ambiguous encoding, extra fields, mismatched origin, action, method, audience, key, workload or snapshot.
 - Share `readBoundedJson(request, 4096)` across all new machine and browser JSON routes, keep `no-store` responses and manual redirect refusal in `web/app/api/execution-host/v1/`, `web/lib/execution-host/enrollment/{http,problem,redemption}.ts` and `supervisor/src/connector/enrollment.ts`. Extend `EnrollmentProblem` (`web/lib/execution-host/enrollment/problem.ts`) to support HTTP `410 | 426` and optional `retryAfterSeconds?: number` (clamped `1..60`), and update `enrollmentError()` (`http.ts`) to emit dynamic `Retry-After` headers and accept the 6 browser operation names. Keep Web browser/admin error envelopes (`{ code, message, details: { reason, currentRevision? } }`) cleanly distinct from machine `Problem` (`{ reason, message }`) and extend private error mapping (`web/lib/api/private-json.ts` or a dedicated thin wrapper) for `410` (expired bound review), `412` (stale `If-Match`), and `429` with `Retry-After`. Each new machine POST except discovery and challenge requires its own fresh one-use proof. Recheck database time after waiting on locks. A verified business refusal burns its proof. A retry gets another nonce for the same logical attempt. Keep existing machine proof bytes and HTTP shapes stable.
-- The short user code is 12 uniformly sampled unambiguous base32 characters (`ABCDEFGHJKLMNPQRSTUVWXYZ23456789`, Crockford-like excluding `0/O/1/I`) grouped `XXXX-XXXX-XXXX`, case-insensitive with optional hyphen/space separators on manual input. Derive keys via **HKDF-SHA256** from the shared multi-replica `AUTH_SECRET` (optionally mixed with `MAISTER_HOST_AUTH_KEY_SALT` when operator-configured for zero-downtime display rotation) using four independent domain `info` strings:
+- The short user code is 12 uniformly sampled unambiguous base32 characters (`ABCDEFGHJKLMNPQRSTUVWXYZ23456789`, Crockford-like excluding `0/O/1/I`) grouped `XXXX-XXXX-XXXX`, case-insensitive with optional hyphen/space separators on manual input. Derive keys via **HKDF-SHA256** from the shared multi-replica `AUTH_SECRET` and optional shared `MAISTER_HOST_AUTH_KEY_SALT` using three independent domain `info` strings:
   - `maister:host-auth:code-derive:v1` — deterministic keyed derivation from `(authorizationId, requestDigest, presentationGeneration)` for exact re-display to the proven connector and bound browser;
   - `maister:host-auth:code-lookup:v1` — keyed HMAC lookup digest stored in `user_code_lookup_digest` with a partial unique live index (never plaintext);
-  - `maister:host-auth:session-bind:v1` — keyed binding digest for browser cookies, session continuity, and decision witness;
-  - `maister:host-auth:audit:v1` — independent audit correlation ID derivation.
+  - `maister:host-auth:session-bind:v1` — keyed binding digest for browser cookies, session continuity, and decision witness.
   On lookup-digest collision reroll `authorizationId` before publishing. Salt/secret rotation invalidates pending displays safely and cannot break committed recovery (committed recovery checks `execution_host_browser_authorizations` by `(instanceId, attemptId)` + Ed25519 proof, never user code). Never use the short code as machine authentication.
 
 ### Wire operations and authority
 
-All paths in this table are proposed except the existing challenge. Give each operation a unique `operationId` and strict closed (`additionalProperties: false`) request, success and refusal schemas. Machine paths are relative to `/api/execution-host/v1` and return `Problem` (`{ reason, message }`) on errors. Browser and admin paths are absolute, require `configuredOrigin()` canonical HTTPS:443 (never falling back to HTTP `Host`), enforce `Origin === canonicalOrigin`, `Sec-Fetch-Site: same-origin` (when header present; reject `cross-site` and `same-site`), `Content-Type: application/json`, `4 KiB` body cap, and return Web `{ code, message, details: { reason, ... } }` on errors.
+Each operation has a unique `operationId` and closed request, success and refusal schemas. Machine paths are relative to `/api/execution-host/v1` and return `Problem` (`{ reason, message }`) on errors. Browser and admin paths use the canonical HTTPS:443 origin from `configuredOrigin()`. Interactive mutations require the canonical `Origin`, `Sec-Fetch-Site: same-origin`, `Content-Type: application/json` and a 4 KiB body cap. The read-only stream accepts omitted fetch metadata and validates it when present. Web errors use `{ code, message, details: { reason, ... } }`.
 
 | Method and path | `operationId` | Inputs and checks | Result |
 | --- | --- | --- | --- |
