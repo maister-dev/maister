@@ -148,7 +148,10 @@ import {
   planReviewOutputBindings,
   type PlanReviewOutputBindings,
 } from "./plan-review-artifact";
-import { createPlanReviewDecisionRequests } from "./plan-review-decisions";
+import {
+  createPlanReviewDecisionRequests,
+  type PlanReviewCarriedAnswer,
+} from "./plan-review-decisions";
 import { recordDefaultArtifacts } from "./default-artifacts";
 import { assertEvidenceReady } from "./evidence-readiness";
 import {
@@ -787,40 +790,157 @@ type PlanReviewParentSchema = {
   answersVar: string;
   maxDecisionReworks: number;
   decisionReworkCount: number;
+  /** Present when a rework re-emitted already answered decisions. */
+  carriedAnswers?: PlanReviewCarriedAnswer[];
 };
 
 type PlanReviewParentHistory = {
+  id?: string;
   stepId: string;
   schema: unknown;
   response: unknown;
+  createdAt?: Date | string | null;
 };
 
+type PlanReviewAnsweredRound = {
+  hitlRequestId: string;
+  sourceArtifactId: string;
+  answers: Map<string, string>;
+};
+
+function planReviewRoundAnswers(
+  parent: PlanReviewParentHistory,
+  nodeId: string,
+): { planReview: Record<string, unknown>; answers: unknown[] } | null {
+  if (
+    parent.stepId !== nodeId ||
+    !isRecord(parent.schema) ||
+    !isRecord(parent.response)
+  ) {
+    return null;
+  }
+  const planReview = parent.schema.planReview;
+
+  if (!isRecord(planReview)) return null;
+  const answersVar = planReview.answersVar;
+
+  if (typeof answersVar !== "string") return null;
+  const answerEnvelope = parent.response[answersVar];
+
+  if (!isRecord(answerEnvelope) || !Array.isArray(answerEnvelope.answers)) {
+    return null;
+  }
+
+  return { planReview, answers: answerEnvelope.answers };
+}
+
+function answerDecisionId(answer: unknown): string | null {
+  return isRecord(answer) && typeof answer.decisionId === "string"
+    ? answer.decisionId
+    : null;
+}
+
+/**
+ * Decision cycles this review node already spent. An approval is not a rework,
+ * and a round whose every answer was carried forward asked nothing new.
+ */
 export function countPlanReviewDecisionReworks(
   parents: readonly PlanReviewParentHistory[],
   nodeId: string,
 ): number {
   return parents.filter((parent) => {
+    const round = planReviewRoundAnswers(parent, nodeId);
+
     if (
-      parent.stepId !== nodeId ||
-      !isRecord(parent.schema) ||
-      !isRecord(parent.response)
+      !round ||
+      (parent.response as { decision?: unknown }).decision === "approve"
     ) {
       return false;
     }
-    const previousPlanReview = parent.schema.planReview;
-
-    if (!isRecord(previousPlanReview)) return false;
-    const answersVar = previousPlanReview.answersVar;
-
-    if (typeof answersVar !== "string") return false;
-    const answerEnvelope = parent.response[answersVar];
-
-    return (
-      isRecord(answerEnvelope) &&
-      Array.isArray(answerEnvelope.answers) &&
-      answerEnvelope.answers.length > 0
+    const carried = new Set(
+      (Array.isArray(round.planReview.carriedAnswers)
+        ? round.planReview.carriedAnswers
+        : []
+      ).map(answerDecisionId),
     );
+
+    return round.answers.some((answer) => {
+      const decisionId = answerDecisionId(answer);
+
+      return decisionId !== null && !carried.has(decisionId);
+    });
   }).length;
+}
+
+function latestAnsweredPlanReviewRound(
+  parents: readonly PlanReviewParentHistory[],
+  nodeId: string,
+): PlanReviewAnsweredRound | null {
+  const time = (parent: PlanReviewParentHistory): number =>
+    parent.createdAt ? new Date(parent.createdAt).getTime() : 0;
+  const ordered = [...parents].sort((left, right) => time(right) - time(left));
+
+  for (const parent of ordered) {
+    const round = planReviewRoundAnswers(parent, nodeId);
+
+    if (!round || typeof parent.id !== "string") continue;
+    if (typeof round.planReview.sourceArtifactId !== "string") continue;
+    const answers = new Map<string, string>();
+
+    for (const answer of round.answers) {
+      if (
+        isRecord(answer) &&
+        typeof answer.decisionId === "string" &&
+        typeof answer.optionId === "string"
+      ) {
+        answers.set(answer.decisionId, answer.optionId);
+      }
+    }
+
+    return {
+      hitlRequestId: parent.id,
+      sourceArtifactId: round.planReview.sourceArtifactId,
+      answers,
+    };
+  }
+
+  return null;
+}
+
+/**
+ * A rework that re-emits a decision the reviewer already answered (same
+ * decision id, the chosen option still offered) keeps that answer instead of
+ * asking again. Only the latest answered round of this node counts: its
+ * envelope already includes whatever it carried itself.
+ */
+export function carryPlanReviewAnswers(
+  parents: readonly PlanReviewParentHistory[],
+  nodeId: string,
+  decisions: PlanReviewV1["decisions"],
+): PlanReviewCarriedAnswer[] {
+  const previous = latestAnsweredPlanReviewRound(parents, nodeId);
+
+  if (!previous) return [];
+
+  return decisions.flatMap((decision) => {
+    const optionId = previous.answers.get(decision.id);
+
+    if (
+      optionId === undefined ||
+      !decision.options.some((option) => option.id === optionId)
+    ) {
+      return [];
+    }
+
+    return [
+      {
+        decisionId: decision.id,
+        optionId,
+        fromHitlRequestId: previous.hitlRequestId,
+        fromSourceArtifactId: previous.sourceArtifactId,
+      },
+    ];
+  });
 }
 
 async function loadPlanReviewParentSchema(
@@ -900,9 +1020,11 @@ async function loadPlanReviewParentSchema(
 
   const priorParents = (await ctx.db
     .select({
+      id: hitlRequests.id,
       stepId: hitlRequests.stepId,
       schema: hitlRequests.schema,
       response: hitlRequests.response,
+      createdAt: hitlRequests.createdAt,
     })
     .from(hitlRequests)
     .where(
@@ -915,14 +1037,26 @@ async function loadPlanReviewParentSchema(
     priorParents,
     node.id,
   );
+  const carriedAnswers = carryPlanReviewAnswers(
+    priorParents,
+    node.id,
+    parsed.decisions,
+  );
+  const openDecisionCount = parsed.decisions.length - carriedAnswers.length;
 
-  if (decisionReworkCount >= settings.max_decision_reworks) {
+  // The bound refuses a round that would need new answers. A round with
+  // nothing left to ask only waits for approval or a commented rework.
+  if (
+    openDecisionCount > 0 &&
+    decisionReworkCount >= settings.max_decision_reworks
+  ) {
     log.warn(
       {
         runId: loaded.run.id,
         nodeId: node.id,
         decisionReworkCount,
         maxDecisionReworks: settings.max_decision_reworks,
+        openDecisionCount,
       },
       "plan-review decision-rework bound exhausted before pause",
     );
@@ -942,6 +1076,7 @@ async function loadPlanReviewParentSchema(
     answersVar: settings.answers_var,
     maxDecisionReworks: settings.max_decision_reworks,
     decisionReworkCount,
+    ...(carriedAnswers.length > 0 ? { carriedAnswers } : {}),
   };
 
   log.info(
@@ -953,6 +1088,7 @@ async function loadPlanReviewParentSchema(
       documentArtifactId: schema.documentArtifactId,
       assumptions: schema.assumptions.length,
       decisions: schema.decisions.length,
+      carriedDecisions: carriedAnswers.length,
       decisionReworkCount,
     },
     "plan-review captured artifacts validated for pause",
@@ -1284,6 +1420,7 @@ export async function runReviewHuman(
         parentHitlRequestId: existingPlanReviewParent.id,
         sourceArtifactId: planReview.sourceArtifactId,
         decisions: planReview.decisions,
+        carriedAnswers: planReview.carriedAnswers ?? [],
         roleRefs,
       });
     };
@@ -1364,6 +1501,7 @@ export async function runReviewHuman(
         parentHitlRequestId: hitlRequestId,
         sourceArtifactId: planReview.sourceArtifactId,
         decisions: planReview.decisions,
+        carriedAnswers: planReview.carriedAnswers ?? [],
         roleRefs,
       });
     }

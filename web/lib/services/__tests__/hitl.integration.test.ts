@@ -626,6 +626,11 @@ describe("respondToHitl integration — concurrent two-racer CAS (409 contract)"
 });
 
 describe("respondToHitl integration — plan-review decision requests", () => {
+  beforeAll(async () => {
+    // A focused run must not rely on an earlier permission test registering a host.
+    await fakeExecutionHosts(db);
+  });
+
   it("serializes a plan-review parent response behind the Run before locking its HITL", async () => {
     const projectId = await seedProject("test-plan-review-create-lock");
     const runId = await seedRun(projectId);
@@ -1343,6 +1348,120 @@ describe("respondToHitl integration — plan-review decision requests", () => {
           child.respondedAt instanceof Date,
       ),
     ).toBe(true);
+  });
+
+  // A rework that re-asks an answered decision opens that child already
+  // answered (runner-graph `carryPlanReviewAnswers`). The service treats it as
+  // any other answered sibling.
+  async function keepAnswer(
+    childHitlRequestId: string,
+    optionId: string,
+  ): Promise<void> {
+    const [child] = await (db as any)
+      .select()
+      .from(schema.hitlRequests)
+      .where(eq(schema.hitlRequests.id, childHitlRequestId));
+
+    await (db as any)
+      .update(schema.hitlRequests)
+      .set({
+        response: { optionId },
+        respondedAt: new Date(),
+        schema: {
+          ...child.schema,
+          carriedFrom: {
+            hitlRequestId: "previous-round",
+            sourceArtifactId: "previous-review",
+          },
+        },
+      })
+      .where(eq(schema.hitlRequests.id, childHitlRequestId));
+  }
+
+  it("reworks with a kept answer once the one open decision is answered", async () => {
+    const projectId = await seedProject("test-plan-review-kept-rework");
+    const runId = await seedRun(projectId);
+    const { parentHitlRequestId, childHitlRequestIds, sourceArtifactId } =
+      await seedPlanReviewHitls(runId);
+    const actor: HitlActor = {
+      kind: "user",
+      userId: "u-1",
+      label: "Test User",
+    };
+
+    await keepAnswer(childHitlRequestIds[0], "postgres");
+
+    const result = await respondToHitl(
+      {
+        runId,
+        hitlRequestId: childHitlRequestIds[1],
+        body: { optionId: "graph" },
+      },
+      actor,
+      { db },
+    );
+    const [parent] = await (db as any)
+      .select()
+      .from(schema.hitlRequests)
+      .where(eq(schema.hitlRequests.id, parentHitlRequestId));
+
+    expect(result.status).toBe(202);
+    expect(parent.response).toMatchObject({
+      decision: "rework",
+      plan_answers: {
+        sourceArtifactId,
+        answers: [
+          { decisionId: "database", optionId: "postgres" },
+          { decisionId: "resume", optionId: "graph" },
+        ],
+      },
+    });
+  });
+
+  it("approves a round whose decisions all kept their answers", async () => {
+    const projectId = await seedProject("test-plan-review-kept-approve");
+    const runId = await seedRun(projectId);
+    const { parentHitlRequestId, childHitlRequestIds } =
+      await seedPlanReviewHitls(runId);
+    const actor: HitlActor = {
+      kind: "user",
+      userId: "u-1",
+      label: "Test User",
+    };
+
+    await keepAnswer(childHitlRequestIds[0], "postgres");
+    await keepAnswer(childHitlRequestIds[1], "graph");
+
+    await respondToHitl(
+      {
+        runId,
+        hitlRequestId: parentHitlRequestId,
+        body: { response: { decision: "approve", comments: "" } },
+      },
+      actor,
+      { db },
+    );
+    const [parent] = await (db as any)
+      .select()
+      .from(schema.hitlRequests)
+      .where(eq(schema.hitlRequests.id, parentHitlRequestId));
+
+    expect(parent.respondedAt).toBeInstanceOf(Date);
+    expect(parent.response).toMatchObject({
+      decision: "approve",
+      plan_answers: {
+        answers: [
+          { decisionId: "database", optionId: "postgres" },
+          { decisionId: "resume", optionId: "graph" },
+        ],
+      },
+      acceptedAssumptions: [
+        {
+          assumptionId: "scope",
+          defaultDecision: { id: "default", label: "Keep scope" },
+        },
+      ],
+    });
   });
 });
 

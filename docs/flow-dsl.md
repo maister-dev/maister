@@ -2230,6 +2230,9 @@ outside the node's declared rework targets.
 The compiler rejects auto-pass, notify-only, safe-forward, takeover, implicit
 node-id/prompt matching, missing artifacts, and unbounded cycles. Runtime
 forces the human pause; decision answers re-enter only the declared target.
+`max_decision_reworks` bounds the reworks that answered new decisions. A
+re-asked decision keeps its earlier answer while its chosen option is still
+offered, and a round with nothing left to ask pauses for approval.
 
 ## Durable wait and publication nodes (Implemented)
 

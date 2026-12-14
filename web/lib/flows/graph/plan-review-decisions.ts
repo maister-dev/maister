@@ -28,6 +28,16 @@ export type PlanReviewDecisionRequestSchema = {
   question: string;
   options: PlanReviewV1["decisions"][number]["options"];
   recommendation?: string;
+  /** The earlier review round whose answer this request opened with. */
+  carriedFrom?: { hitlRequestId: string; sourceArtifactId: string };
+};
+
+/** An earlier round's answer to a decision the reworked plan asks again. */
+export type PlanReviewCarriedAnswer = {
+  decisionId: string;
+  optionId: string;
+  fromHitlRequestId: string;
+  fromSourceArtifactId: string;
 };
 
 export type PlanReviewDecisionRequest = {
@@ -59,6 +69,7 @@ export async function createPlanReviewDecisionRequests({
   parentHitlRequestId,
   sourceArtifactId,
   decisions,
+  carriedAnswers = [],
   roleRefs,
 }: {
   db: Db;
@@ -68,11 +79,24 @@ export async function createPlanReviewDecisionRequests({
   parentHitlRequestId: string;
   sourceArtifactId: string;
   decisions: PlanReviewV1["decisions"];
+  carriedAnswers?: readonly PlanReviewCarriedAnswer[];
   roleRefs: readonly string[];
 }): Promise<PlanReviewDecisionRequest[]> {
   const requests: PlanReviewDecisionRequest[] = [];
+  const carriedByDecision = new Map(
+    carriedAnswers.map((answer) => [answer.decisionId, answer]),
+  );
+  let carriedCount = 0;
 
   for (const decision of decisions) {
+    const candidate = carriedByDecision.get(decision.id);
+    // A carried answer opens the request already answered: nobody is asked,
+    // so it gets no assignment and no decision-opened event.
+    const carried =
+      candidate &&
+      decision.options.some((option) => option.id === candidate.optionId)
+        ? candidate
+        : undefined;
     const schema: PlanReviewDecisionRequestSchema = {
       version: 1,
       sourceArtifactId,
@@ -81,6 +105,14 @@ export async function createPlanReviewDecisionRequests({
       options: decision.options,
       ...(decision.recommendation
         ? { recommendation: decision.recommendation }
+        : {}),
+      ...(carried
+        ? {
+            carriedFrom: {
+              hitlRequestId: carried.fromHitlRequestId,
+              sourceArtifactId: carried.fromSourceArtifactId,
+            },
+          }
         : {}),
     };
     const requestId = randomUUID();
@@ -96,11 +128,18 @@ export async function createPlanReviewDecisionRequests({
         parentHitlRequestId,
         sourceArtifactId,
         decisionId: decision.id,
+        ...(carried
+          ? {
+              response: { optionId: carried.optionId },
+              respondedAt: new Date(),
+            }
+          : {}),
       },
       {
         id: hitlRequests.id,
         parentHitlRequestId: hitlRequests.parentHitlRequestId,
       },
+      carried ? { silent: true } : {},
     )) as { id: string; parentHitlRequestId: string | null } | undefined;
     const persisted =
       inserted ??
@@ -129,15 +168,19 @@ export async function createPlanReviewDecisionRequests({
       );
     }
 
-    await createHitlAssignmentForRun({
-      db,
-      runId,
-      hitlRequestId: persisted.id,
-      nodeId,
-      actionKind: "decision_request",
-      roleRefs,
-      title: `Plan decision: ${decision.question}`,
-    });
+    if (carried) {
+      carriedCount += 1;
+    } else {
+      await createHitlAssignmentForRun({
+        db,
+        runId,
+        hitlRequestId: persisted.id,
+        nodeId,
+        actionKind: "decision_request",
+        roleRefs,
+        title: `Plan decision: ${decision.question}`,
+      });
+    }
     requests.push({ id: persisted.id, decisionId: decision.id });
   }
 
@@ -148,6 +191,7 @@ export async function createPlanReviewDecisionRequests({
       parentHitlRequestId,
       sourceArtifactId,
       decisionCount: requests.length,
+      carriedCount,
     },
     "plan-review decision requests ensured",
   );
