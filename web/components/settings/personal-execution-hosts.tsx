@@ -3,7 +3,7 @@
 import type { ReactElement } from "react";
 import type { PersonalHostInventory } from "@/lib/execution-host/personal-inventory";
 
-import { useState, useTransition } from "react";
+import { useEffect, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 
@@ -14,13 +14,24 @@ import { Button } from "@/components/ui/button";
 export function PersonalExecutionHosts({
   inventory,
   origin,
+  initialHostId = null,
+  requestedHostMissing = false,
 }: {
   inventory: PersonalHostInventory;
   origin: string | null;
+  initialHostId?: string | null;
+  requestedHostMissing?: boolean;
 }): ReactElement {
   const t = useTranslations("settings.personalExecutionHosts");
+  const browser = useTranslations("connectComputer");
   const router = useRouter();
-  const [host, setHost] = useState(inventory.hosts[0]?.id ?? "");
+  const [host, setHost] = useState(
+    () =>
+      initialHostId ??
+      (requestedHostMissing ? "" : (inventory.hosts[0]?.id ?? "")),
+  );
+  const heading = useRef<HTMLHeadingElement>(null);
+  const projectField = useRef<HTMLDivElement>(null);
   const [refreshing, startTransition] = useTransition();
   const [withdrawRevision, setWithdrawRevision] = useState<string | null>(null);
   const refresh = () => startTransition(() => router.refresh());
@@ -52,7 +63,19 @@ export function PersonalExecutionHosts({
   const disabled = busy || refreshing;
   const webOrigin =
     origin?.startsWith("https://") && !new URL(origin).port ? origin : null;
-  const firstHost = inventory.hosts[0]?.id ?? "";
+  const firstHost =
+    requestedHostMissing || initialHostId ? "" : (inventory.hosts[0]?.id ?? "");
+
+  useEffect(() => {
+    if (requestedHostMissing) heading.current?.focus();
+    else if (initialHostId) {
+      const trigger =
+        projectField.current?.querySelector<HTMLElement>("button");
+
+      if (trigger) trigger.focus();
+      else heading.current?.focus();
+    }
+  }, [initialHostId, requestedHostMissing]);
 
   // A server refresh can remove the currently selected host or project.
   if (!selectedHost && host !== firstHost) {
@@ -92,8 +115,18 @@ export function PersonalExecutionHosts({
   }
 
   return (
-    <section className="mb-5 rounded-[16px] border border-line bg-paper px-7 py-5">
-      <h2 className="mb-2 text-sm font-semibold">{t("title")}</h2>
+    <section
+      className="mb-5 rounded-[16px] border border-line bg-paper px-7 py-5"
+      id="personal-execution-hosts"
+    >
+      <h2 ref={heading} className="mb-2 text-sm font-semibold" tabIndex={-1}>
+        {t("title")}
+      </h2>
+      {requestedHostMissing && (
+        <p className="mb-2 text-sm" role="status">
+          {browser("missingHost")}
+        </p>
+      )}
       <p className="mb-3 text-sm text-mute">
         {t(inventory.hosts.length ? "description" : "empty")}
       </p>
@@ -131,37 +164,41 @@ export function PersonalExecutionHosts({
         ))}
       </ul>
       <div className="flex flex-wrap items-end gap-3">
+        {inventory.hosts.length > 0 && (
+          <SelectField
+            disabled={disabled}
+            label={t("host")}
+            options={inventory.hosts.map(({ id, label }) => ({
+              value: id,
+              label,
+            }))}
+            value={host}
+            onChange={(id) => {
+              setHost(id);
+              setProject("");
+              setResult(null);
+              setWithdrawRevision(null);
+            }}
+          />
+        )}
         {selectedHost ? (
           <>
-            <SelectField
-              disabled={disabled}
-              label={t("host")}
-              options={inventory.hosts.map(({ id, label }) => ({
-                value: id,
-                label,
-              }))}
-              value={host}
-              onChange={(id) => {
-                setHost(id);
-                setProject("");
-                setResult(null);
-                setWithdrawRevision(null);
-              }}
-            />
-            <SelectField
-              disabled={disabled}
-              label={t("project")}
-              options={projects.map(({ id, name }) => ({
-                value: id,
-                label: name,
-              }))}
-              value={project}
-              onChange={(id) => {
-                setProject(id);
-                setResult(null);
-                setWithdrawRevision(null);
-              }}
-            />
+            <div ref={projectField}>
+              <SelectField
+                disabled={disabled}
+                label={t("project")}
+                options={projects.map(({ id, name }) => ({
+                  value: id,
+                  label: name,
+                }))}
+                value={project}
+                onChange={(id) => {
+                  setProject(id);
+                  setResult(null);
+                  setWithdrawRevision(null);
+                }}
+              />
+            </div>
             <Button
               disabled={disabled || !selectedProject}
               variant={withdrawing ? "danger-soft" : "primary"}

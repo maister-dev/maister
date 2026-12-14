@@ -6,8 +6,51 @@ import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 
 import { ExecutionHostInvitation } from "@/components/admin/execution-host-invitation";
+import { PersonalRegistrationPolicy } from "@/components/admin/personal-registration-policy";
 import en from "@/messages/en.json";
 import ru from "@/messages/ru.json";
+
+it("requires reloading stale personal registration policy before a repeat change", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const fetcher = vi.fn()
+    .mockResolvedValueOnce(new Response(null, { status: 412 }))
+    .mockResolvedValueOnce(Response.json({ enabled: false, policyRevision: "2" }))
+    .mockResolvedValueOnce(Response.json({ enabled: true, policyRevision: "3" }));
+
+  vi.stubGlobal("fetch", fetcher);
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const copy = en.connectComputer;
+  const click = async (label: string): Promise<void> => {
+    const button = [...container.querySelectorAll("button")].find((entry) => entry.textContent === label);
+    if (!button) throw new Error("Expected policy action was unavailable");
+    await act(async () => button.click());
+  };
+
+  try {
+    await act(async () => root.render(createElement(NextIntlClientProvider, {
+      locale: "en",
+      messages: en,
+      timeZone: "UTC",
+      children: createElement(PersonalRegistrationPolicy, { initial: { enabled: false, policyRevision: "1" } }),
+    })));
+    expect(container.textContent).toContain(copy.policyDisabled);
+    await click(copy.enablePolicy);
+    expect(container.querySelector('[role="alert"]')?.textContent).toBe(copy.policyConflict);
+    expect(fetcher).toHaveBeenCalledOnce();
+    await click(copy.reloadPolicy);
+    expect(fetcher).toHaveBeenNthCalledWith(2, "/api/admin/execution-hosts/personal-registration", { cache: "no-store" });
+    await click(copy.enablePolicy);
+    expect(fetcher).toHaveBeenNthCalledWith(3, "/api/admin/execution-hosts/personal-registration",
+      expect.objectContaining({ method: "PUT", headers: expect.objectContaining({ "If-Match": '"2"' }) }));
+    expect(container.textContent).toContain(copy.policyEnabled);
+  } finally {
+    act(() => root.unmount());
+    container.remove();
+    vi.unstubAllGlobals();
+  }
+});
 
 it("IT-ONB-07 IT-ONB-04 requires an owner and separates the issued token from the localized command", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -104,7 +147,7 @@ it("IT-ONB-07 IT-ONB-04 requires an owner and separates the issued token from th
           owner: { kind: "personal", userId: "alice" },
         });
         expect(container.querySelector("pre")?.textContent).toBe(
-          "maister-supervisor start --web https://example.test",
+          "maister-supervisor start --web https://example.test --invitation",
         );
         expect(container.textContent).not.toContain(token);
         expect(container.querySelector("input")?.value).toBe(token);

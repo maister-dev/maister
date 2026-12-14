@@ -1,0 +1,48 @@
+import type { ReactElement } from "react";
+
+import { getTranslations } from "next-intl/server";
+
+import { signOutUser } from "@/app/(app)/account/actions";
+import { ConnectComputerForm } from "@/components/settings/connect-computer-form";
+import {
+  parseConfiguredAuthOrigin,
+  parseConnectComputerReturnPath,
+} from "@/lib/auth/safe-redirect";
+import { requireActiveSession } from "@/lib/authz";
+import { getDb } from "@/lib/db/client";
+import { readPersonalRegistrationPolicy } from "@/lib/execution-host/enrollment/personal-registration-policy";
+
+export default async function ConnectComputerPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ flow?: string | string[] }>;
+}): Promise<ReactElement> {
+  const t = await getTranslations("connectComputer");
+  const viewer = await requireActiveSession();
+  const { flow } = await searchParams;
+  const token =
+    typeof flow === "string" &&
+    parseConnectComputerReturnPath(`/connect-computer?flow=${flow}`)
+      ? flow
+      : null;
+  const origin = parseConfiguredAuthOrigin();
+  const policy = await readPersonalRegistrationPolicy(getDb());
+  const eligible = viewer.role === "member" || viewer.role === "admin";
+
+  return (
+    <section className="mx-auto w-full max-w-lg px-5 py-8">
+      <h1 className="mb-3 text-xl font-semibold">{t("title")}</h1>
+      <p className="text-sm text-mute">
+        {t("account", { email: viewer.email ?? viewer.name ?? viewer.id })}
+      </p>
+      {origin && <p className="mb-3 break-all text-sm text-mute">{origin}</p>}
+      {policy.enabled && eligible && origin === policy.instanceOrigin ? (
+        <ConnectComputerForm flow={token} signOutAction={signOutUser} />
+      ) : (
+        <p className="mt-4 text-sm" role="status">
+          {t(eligible ? "policyUnavailable" : "ineligible")}
+        </p>
+      )}
+    </section>
+  );
+}

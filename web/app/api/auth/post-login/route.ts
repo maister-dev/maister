@@ -4,6 +4,9 @@ import { NextRequest, NextResponse } from "next/server";
 import pino from "pino";
 
 import {
+  HOST_AUTH_CONTINUATION_COOKIE,
+  HOST_AUTH_CONTINUATION_OPTIONS,
+  parseConnectComputerReturnPath,
   resolveRequestPublicOrigin,
   sanitizeRelativeRedirect,
 } from "@/lib/auth/safe-redirect";
@@ -18,6 +21,8 @@ const log = pino({
 export async function GET(req: NextRequest): Promise<NextResponse> {
   const origin = resolveRequestPublicOrigin(req);
   const user = await getSessionUser();
+  const next = req.nextUrl.searchParams.get("next");
+  const continuation = parseConnectComputerReturnPath(next);
 
   if (!user) {
     return NextResponse.redirect(
@@ -39,15 +44,25 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
   }
 
   if (isPasswordChangeEnforced(user)) {
-    return NextResponse.redirect(new URL("/change-password", origin), {
-      status: 302,
-      headers: { "Cache-Control": "no-store" },
-    });
+    const response = NextResponse.redirect(
+      new URL("/change-password", origin),
+      {
+        status: 302,
+        headers: { "Cache-Control": "no-store" },
+      },
+    );
+
+    if (continuation)
+      response.cookies.set(
+        HOST_AUTH_CONTINUATION_COOKIE,
+        continuation,
+        HOST_AUTH_CONTINUATION_OPTIONS,
+      );
+
+    return response;
   }
 
-  const safeNext = sanitizeRelativeRedirect(
-    req.nextUrl.searchParams.get("next"),
-  );
+  const safeNext = sanitizeRelativeRedirect(next);
   const destination = resolveLandingRoute(safeNext, user.role);
 
   log.debug(

@@ -24,11 +24,13 @@ import { chargeHostAuthorizationBudget } from "./browser-limits";
 import { configuredOrigin } from "./instance";
 import { databaseNow } from "./invitations";
 import { EnrollmentProblem } from "./problem";
+import { hasActiveDeliveryLease } from "./session-lease";
 
 import { MaisterError } from "@/lib/errors";
 import {
   executionHostBrowserAuthorizations as authorizations,
   executionHostBrowserCandidates as candidates,
+  executionHostEnrollments,
   executionHostInstances as instances,
   users,
 } from "@/lib/db/schema";
@@ -497,4 +499,91 @@ export async function decideBrowserAuthorization(
     );
 
   return result.body;
+}
+
+export async function readBrowserAuthorizationView(
+  db: Db,
+  actor: Actor,
+  reviewId: string,
+  cookie: string | null,
+) {
+  return db.transaction(async (tx) => {
+    const [row] = await tx
+      .select()
+      .from(authorizations)
+      .where(eq(authorizations.id, reviewId))
+      .for("share");
+
+    if (!row || !cookie || row.reviewedByUserId !== actor.id)
+      throw unavailable();
+    const user = await lockReviewAuthority(tx, actor);
+
+    if (
+      row.reviewedAccountSecurityRevision !== user.accountRevision ||
+      !match(cookie, rotatedCookie(row, actor, user.accountRevision))
+    )
+      throw unavailable();
+    const now = await databaseNow(tx);
+    const [instance] = await tx
+      .select()
+      .from(instances)
+      .where(eq(instances.instanceId, row.instanceId));
+
+    if (!instance || instance.origin !== configuredOrigin())
+      throw unavailable();
+    if ((row.outcomeExpiresAt ?? row.expiresAt) <= now)
+      throw new EnrollmentProblem(
+        410,
+        "authorization_terminal",
+        "The browser outcome has expired",
+      );
+    const base = {
+      type: "hostAuthorizationState" as const,
+      revision: row.revision.toString(),
+      occurredAt: (
+        row.settledAt ??
+        row.approvedAt ??
+        row.createdAt
+      ).toISOString(),
+    };
+
+    if (row.state !== "committed") {
+      if (
+        row.policyRevision !== instance.personalRegistrationPolicyRevision ||
+        !instance.personalRegistrationEnabled
+      )
+        return { ...base, state: "policy_invalid" as const };
+      if (
+        row.expiresAt <= now &&
+        (row.state === "reviewing" || row.state === "approved")
+      )
+        return { ...base, state: "expired" as const };
+
+      return { ...base, state: row.state };
+    }
+    if (!row.committedHostId) throw unavailable();
+    const [host] = await tx
+      .select({
+        revokedAt: executionHostEnrollments.credentialRevokedAt,
+        connected: sql<boolean>`${hasActiveDeliveryLease(tx, executionHostEnrollments.hostId)}`,
+      })
+      .from(executionHostEnrollments)
+      .where(
+        and(
+          eq(executionHostEnrollments.hostId, row.committedHostId),
+          eq(executionHostEnrollments.ownerUserId, actor.id),
+        ),
+      );
+
+    if (!host || host.revokedAt) throw unavailable();
+
+    return {
+      ...base,
+      state: host.connected
+        ? ("connected" as const)
+        : ("disconnected" as const),
+      hostId: row.committedHostId,
+      connected: host.connected,
+    };
+  });
 }

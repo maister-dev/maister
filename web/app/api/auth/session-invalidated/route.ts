@@ -3,7 +3,11 @@ import "server-only";
 import { NextRequest, NextResponse } from "next/server";
 import pino from "pino";
 
-import { resolveRequestPublicOrigin } from "@/lib/auth/safe-redirect";
+import {
+  HOST_AUTH_CONTINUATION_COOKIE,
+  parseConnectComputerReturnPath,
+  resolveRequestPublicOrigin,
+} from "@/lib/auth/safe-redirect";
 import { OIDC_SIGN_IN_ERROR_CODES } from "@/lib/auth/types";
 
 const log = pino({
@@ -37,6 +41,11 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
   );
 
   const target = new URL("/login", origin);
+  const continuation = parseConnectComputerReturnPath(
+    req.cookies.get(HOST_AUTH_CONTINUATION_COOKIE)?.value,
+  );
+
+  if (continuation) target.searchParams.set("callbackUrl", continuation);
 
   if (reason) {
     target.searchParams.set("error", reason);
@@ -54,13 +63,16 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
 
   for (const incoming of req.cookies.getAll()) {
     if (
-      CHUNKED_AUTH_COOKIE_RE.test(incoming.name) &&
+      (CHUNKED_AUTH_COOKIE_RE.test(incoming.name) ||
+        /^__Host-maister-host-review-[a-f0-9-]{36}$/u.test(incoming.name)) &&
       !seen.has(incoming.name)
     ) {
       seen.add(incoming.name);
       cookiesToClear.push({
         name: incoming.name,
-        secure: incoming.name.startsWith("__Secure-"),
+        secure:
+          incoming.name.startsWith("__Secure-") ||
+          incoming.name.startsWith("__Host-"),
       });
     }
   }

@@ -26,10 +26,12 @@ export function assertBrowserSessionOnly(request: Request): void {
 export function assertHostAuthorizationOrigin(request: Request): void {
   const origin = configuredOrigin();
   const fetchSite = request.headers.get("sec-fetch-site");
+  const requestedHost = request.headers.get("host");
 
   if (
     request.headers.get("origin") !== origin ||
-    (fetchSite !== null && fetchSite !== "same-origin")
+    (requestedHost !== null && requestedHost !== new URL(origin).host) ||
+    fetchSite !== "same-origin"
   ) {
     throw new MaisterError(
       "UNAUTHORIZED",
@@ -74,6 +76,32 @@ export function hostBrowserPrivateError(
   }
   if (isMaisterError(error)) {
     const reason = error.details?.reason;
+
+    if (error.code === "UNAUTHENTICATED") {
+      return privateJson(
+        {
+          code: error.code,
+          message: "Sign in required",
+          details: { reason: "authentication_required" },
+        },
+        401,
+      );
+    }
+    if (
+      (error.code === "ACCOUNT_INACTIVE" ||
+        error.code === "PASSWORD_CHANGE_REQUIRED" ||
+        error.code === "UNAUTHORIZED") &&
+      !reason
+    ) {
+      return privateJson(
+        {
+          code: error.code,
+          message: "The current MAIster account cannot register this computer",
+          details: { reason: "personal_registration_ineligible" },
+        },
+        403,
+      );
+    }
 
     if (reason === "policy_revision_mismatch") {
       const revision = error.details?.currentRevision;

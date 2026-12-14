@@ -22,6 +22,7 @@ export const CLIENT_NAMESPACES = [
   "checkoutContext",
   "common",
   "completionSettings",
+  "connectComputer",
   "contextUsage",
   "dependencies",
   "errorBoundary",

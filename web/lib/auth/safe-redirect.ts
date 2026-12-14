@@ -1,5 +1,23 @@
 export const POST_LOGIN_PATH = "/api/auth/post-login";
 
+export const CONNECT_COMPUTER_PATH = "/connect-computer";
+export const HOST_AUTH_CONTINUATION_COOKIE = "__Host-maister-host-continuation";
+export const HOST_AUTH_CONTINUATION_OPTIONS = {
+  httpOnly: true,
+  secure: true,
+  sameSite: "lax",
+  path: "/",
+  maxAge: 600,
+} as const;
+
+export function parseConnectComputerReturnPath(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+
+  return /^\/connect-computer(?:\?flow=[A-Za-z0-9_-]{43})?$/u.test(raw)
+    ? raw
+    : null;
+}
+
 /**
  * Validates that a redirect target is a safe same-origin relative path.
  * Rejects absolute URLs (`https://...`), scheme-relative (`//...`), backslashes,

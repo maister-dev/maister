@@ -40,11 +40,26 @@ export async function generateMetadata(): Promise<Metadata> {
   return { title: t("title") };
 }
 
-export default async function SettingsPage(): Promise<ReactElement> {
+export default async function SettingsPage({
+  searchParams,
+}: {
+  searchParams?: Promise<{ host?: string | string[] }>;
+} = {}): Promise<ReactElement> {
   const t = await getTranslations("settings");
   const user = await getSessionUser();
   const isAdmin = user !== null && hasActiveGlobalRole(user, "admin");
-  const personalHosts = user?.accountStatus === "active" ? await readPersonalHostInventory(getDb(), user) : null;
+  const personalHosts =
+    user?.accountStatus === "active"
+      ? await readPersonalHostInventory(getDb(), user)
+      : null;
+  const requestedHost = (await searchParams)?.host;
+  const initialHostId =
+    typeof requestedHost === "string"
+      ? (personalHosts?.hosts.find(({ id }) => id === requestedHost)?.id ??
+        null)
+      : null;
+  const requestedHostMissing =
+    requestedHost !== undefined && initialHostId === null;
 
   const tools = isAdmin ? await hostToolStatus() : [];
   const diagnostics = isAdmin ? await getFreshPlatformDiagnostics() : null;
@@ -58,8 +73,22 @@ export default async function SettingsPage(): Promise<ReactElement> {
 
   return (
     <div className="w-full">
-      <PageHeader className="mb-7" subtitle={isAdmin ? t("sub") : undefined} title={t("title")} />
-      {personalHosts ? <PersonalExecutionHosts inventory={personalHosts} origin={parseConfiguredAuthOrigin()} /> : null}
+      <PageHeader
+        className="mb-7"
+        subtitle={isAdmin ? t("sub") : undefined}
+        title={t("title")}
+      />
+      {personalHosts ? (
+        <PersonalExecutionHosts
+          key={
+            initialHostId ?? (requestedHostMissing ? "missing" : "inventory")
+          }
+          initialHostId={initialHostId}
+          inventory={personalHosts}
+          origin={parseConfiguredAuthOrigin()}
+          requestedHostMissing={requestedHostMissing}
+        />
+      ) : null}
 
       {isAdmin ? (
         <>
@@ -210,11 +239,11 @@ async function loadPlatformRuntimeView(
 
   const [runners, settingsRows, brainSettings, memoryAuthoring] =
     await Promise.all([
-    db.select().from(platformAcpRunners),
-    db.select().from(platformRuntimeSettings),
-    getBrainSettings(db),
+      db.select().from(platformAcpRunners),
+      db.select().from(platformRuntimeSettings),
+      getBrainSettings(db),
       readMemoryAuthoringSettings(db),
-  ]);
+    ]);
 
   const settingsRow = (
     settingsRows as (typeof platformRuntimeSettings.$inferSelect)[]

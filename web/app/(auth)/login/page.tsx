@@ -2,11 +2,16 @@ import type { Metadata } from "next";
 import type { ReactElement } from "react";
 
 import { getTranslations } from "next-intl/server";
+import { cookies } from "next/headers";
 
 import { AuthCard } from "@/components/auth/auth-card";
 import { SidePanel } from "@/components/auth/side-panel";
 import { getPublicAuthConfig } from "@/lib/auth/config";
-import { sanitizeRelativeRedirect } from "@/lib/auth/safe-redirect";
+import {
+  HOST_AUTH_CONTINUATION_COOKIE,
+  parseConnectComputerReturnPath,
+  sanitizeRelativeRedirect,
+} from "@/lib/auth/safe-redirect";
 import { getPlatformStatus } from "@/lib/execution-host";
 
 export async function generateMetadata(): Promise<Metadata> {
@@ -21,7 +26,13 @@ export default async function LoginPage({
   searchParams: Promise<{ callbackUrl?: string; error?: string }>;
 }): Promise<ReactElement> {
   const { callbackUrl, error } = await searchParams;
-  const redirectTo = sanitizeRelativeRedirect(callbackUrl);
+  const continuation =
+    callbackUrl === undefined
+      ? parseConnectComputerReturnPath(
+          (await cookies()).get(HOST_AUTH_CONTINUATION_COOKIE)?.value,
+        )
+      : null;
+  const redirectTo = sanitizeRelativeRedirect(callbackUrl ?? continuation);
   const publicAuth = getPublicAuthConfig();
   const platformStatus = await getPlatformStatus();
 

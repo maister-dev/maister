@@ -16,6 +16,7 @@ import {
 const origin = "https://browser-registration.example.test";
 const endpoint = origin + "/api/admin/execution-hosts/personal-registration";
 const adminId = randomUUID();
+const memberId = randomUUID();
 const pendingId = randomUUID();
 const user = { id: adminId };
 let database: StartedPostgresTestDb;
@@ -30,8 +31,9 @@ beforeAll(async () => {
   });
   await database.pool.query(
     `INSERT INTO users (id,email,role,account_status)
-     VALUES ($1,$1||'@example.test','admin','active'),($2,$2||'@example.test','member','pending')`,
-    [adminId, pendingId],
+     VALUES ($1,$1||'@example.test','admin','active'),($2,$2||'@example.test','member','pending'),
+            ($3,$3||'@example.test','member','active')`,
+    [adminId, pendingId, memberId],
   );
 }, 60_000);
 
@@ -79,6 +81,12 @@ it("IT-HBA-01 defaults off and serializes the first enable with the first invita
     (await PUT(settingsRequest('"1"', true, { "sec-fetch-site": "same-site" })))
       .status,
   ).toBe(403);
+  user.id = memberId;
+  try {
+    expect((await PUT(settingsRequest('"1"', true))).status).toBe(403);
+  } finally {
+    user.id = adminId;
+  }
 
   const [enabled, invitation] = await Promise.all([
     PUT(settingsRequest('"1"', true)),

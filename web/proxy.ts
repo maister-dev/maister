@@ -2,7 +2,13 @@ import NextAuth from "next-auth";
 import { NextResponse } from "next/server";
 
 import authConfig from "@/auth.config";
-import { resolveRequestPublicOrigin } from "@/lib/auth/safe-redirect";
+import {
+  CONNECT_COMPUTER_PATH,
+  HOST_AUTH_CONTINUATION_COOKIE,
+  HOST_AUTH_CONTINUATION_OPTIONS,
+  parseConnectComputerReturnPath,
+  resolveRequestPublicOrigin,
+} from "@/lib/auth/safe-redirect";
 
 const { auth } = NextAuth(authConfig);
 const EXECUTION_HOST_ADMIN_PATH = "/admin/execution-host";
@@ -14,10 +20,21 @@ export default auth(async (req) => {
   const publicOrigin = resolveRequestPublicOrigin(req);
   const isLoggedIn = Boolean(req.auth);
   const isLoginPage = nextUrl.pathname === "/login";
+  const connectPath =
+    nextUrl.pathname === CONNECT_COMPUTER_PATH
+      ? (parseConnectComputerReturnPath(nextUrl.pathname + nextUrl.search) ??
+        CONNECT_COMPUTER_PATH)
+      : null;
+
+  if (nextUrl.pathname === "/host-authorization") return NextResponse.next();
 
   if (isLoginPage) {
     if (isLoggedIn && !nextUrl.searchParams.has("error")) {
-      return NextResponse.redirect(new URL("/", publicOrigin));
+      const connect = parseConnectComputerReturnPath(
+        nextUrl.searchParams.get("callbackUrl"),
+      );
+
+      return NextResponse.redirect(new URL(connect ?? "/", publicOrigin));
     }
 
     return NextResponse.next();
@@ -26,9 +43,35 @@ export default auth(async (req) => {
   if (!isLoggedIn) {
     const url = new URL("/login", publicOrigin);
 
-    url.searchParams.set("callbackUrl", nextUrl.pathname + nextUrl.search);
+    url.searchParams.set(
+      "callbackUrl",
+      connectPath ?? nextUrl.pathname + nextUrl.search,
+    );
+    const response = NextResponse.redirect(url);
 
-    return NextResponse.redirect(url);
+    if (connectPath)
+      response.cookies.set(
+        HOST_AUTH_CONTINUATION_COOKIE,
+        connectPath,
+        HOST_AUTH_CONTINUATION_OPTIONS,
+      );
+
+    return response;
+  }
+
+  if (connectPath) {
+    const response = NextResponse.next();
+
+    response.cookies.set(
+      HOST_AUTH_CONTINUATION_COOKIE,
+      connectPath,
+      HOST_AUTH_CONTINUATION_OPTIONS,
+    );
+    response.headers.set("Cache-Control", "private, no-store");
+    response.headers.set("Referrer-Policy", "no-referrer");
+    response.headers.set("X-Frame-Options", "DENY");
+
+    return response;
   }
 
   if (

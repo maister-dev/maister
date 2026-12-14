@@ -1,10 +1,16 @@
 "use server";
 
 import { redirect } from "next/navigation";
+import { cookies } from "next/headers";
 import pino from "pino";
 import { z } from "zod";
 
 import { getSessionUser, isPasswordChangeEnforced } from "@/lib/authz";
+import {
+  HOST_AUTH_CONTINUATION_COOKIE,
+  HOST_AUTH_CONTINUATION_OPTIONS,
+  parseConnectComputerReturnPath,
+} from "@/lib/auth/safe-redirect";
 import { isMaisterError } from "@/lib/errors";
 import { changeOwnLocalPassword } from "@/lib/users";
 
@@ -66,5 +72,15 @@ export async function changePassword(
 
   // (app) layout re-reads must_change_password from the DB (authoritative),
   // so the redirect lands the user in the app without waiting for JWT refresh.
-  redirect("/");
+  const store = await cookies();
+  const destination = parseConnectComputerReturnPath(
+    store.get(HOST_AUTH_CONTINUATION_COOKIE)?.value,
+  );
+
+  if (destination)
+    store.set(HOST_AUTH_CONTINUATION_COOKIE, "", {
+      ...HOST_AUTH_CONTINUATION_OPTIONS,
+      maxAge: 0,
+    });
+  redirect(destination ?? "/");
 }

@@ -30505,6 +30505,12 @@ paths:
       operationId: stageDBrowserAuthStream
       description: Bounded SSE of safe state revisions. Requires the current browser session and bound
         flow or outcome cookie.
+      parameters:
+        - name: review
+          in: query
+          required: true
+          description: Public review identifier. A matching review cookie and current session are required.
+          schema: { type: string, format: uuid }
       responses:
         "200":
           description: Stream closes after at most 60 seconds. Heartbeat is a comment with no event id.
@@ -34565,7 +34571,7 @@ components:
     HostBrowser413:
       description: Authorization refused
       x-authorization-reasons:
-        - enrollment_body_too_large
+        - json_body_too_large
       content:
         application/json:
           schema:

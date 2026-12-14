@@ -66,6 +66,46 @@ describe("post-login landing & loop-free session invalidation (T13)", () => {
     mockState.authHandler.mockReset();
   });
 
+  it("IT-HBA-09 preserves a public computer-review destination through login and session invalidation", async () => {
+    const origin = "https://browser-auth.example.test";
+    const next = `/connect-computer?flow=${"a".repeat(43)}`;
+
+    vi.stubEnv("AUTH_URL", origin);
+    const toLogin = await proxyFn(new NextRequest(origin + next));
+    const login = new URL(toLogin.headers.get("location")!);
+
+    expect(login.origin).toBe(origin);
+    expect(login.searchParams.get("callbackUrl")).toBe(next);
+    const cookie = toLogin.headers.get("set-cookie")?.split(";")[0] ?? "";
+
+    expect(cookie.startsWith("__Host-maister-host-continuation=")).toBe(true);
+
+    mockState.proxyAuth = { user: { id: "browser-user" } };
+    expect(
+      (await proxyFn(new NextRequest(login))).headers.get("location"),
+    ).toBe(origin + next);
+
+    const invalidated = await invalidatedGet(
+      new NextRequest(
+        origin + "/api/auth/session-invalidated?reason=session_revoked",
+        {
+          headers: {
+            cookie:
+              cookie +
+              "; __Host-maister-host-review-00000000-0000-4000-8000-000000000001=sample",
+          },
+        },
+      ),
+    );
+    const retry = new URL(invalidated.headers.get("location")!);
+
+    expect(retry.searchParams.get("callbackUrl")).toBe(next);
+    expect(retry.searchParams.get("error")).toBe("session_revoked");
+    expect(invalidated.headers.get("set-cookie")).toContain(
+      "__Host-maister-host-review-00000000-0000-4000-8000-000000000001=;",
+    );
+  });
+
   it("IT-OIDC-10: GET /api/auth/post-login honors NAV-02 role landing, status redirects, Cache-Control, and ignores spoofed X-Forwarded-Host", async () => {
     const GET = postLoginGet;
 
