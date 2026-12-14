@@ -29,7 +29,7 @@ import {
   MinusIcon,
   XMarkIcon,
 } from "@heroicons/react/24/outline";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 
@@ -38,6 +38,7 @@ import { buttonRecipe } from "@/components/ui/primitives";
 import { StatusChip, type StatusChipTone } from "@/components/ui/status-chip";
 import { AssignmentActions } from "@/components/board/assignment-actions";
 import { RunHitlResponse } from "@/components/board/run-hitl-response";
+import { FOCUSABLE } from "@/components/use-modal-a11y";
 import { runReviewHref } from "@/lib/runs/run-query-state";
 
 type GateTone = "ok" | "warn" | "bad" | "muted";
@@ -155,6 +156,29 @@ export function HitlPanel({
     if (requested) void fetchContext();
   }, [requested]);
 
+  // "Respond" must lead to the answer controls. On an open panel (a Desk row
+  // is always open) they are already rendered below the action row; on a
+  // closed one they exist only after the parent has opened it.
+  const responseRef = useRef<HTMLDivElement | null>(null);
+  const revealResponseOnOpen = useRef(false);
+
+  useEffect(() => {
+    if (!expanded || !revealResponseOnOpen.current) return;
+    revealResponseOnOpen.current = false;
+    revealHitlResponse(responseRef.current);
+  }, [expanded]);
+
+  const respond = (): void => {
+    if (expanded) {
+      revealHitlResponse(responseRef.current);
+
+      return;
+    }
+    if (!onRequestExpand) return;
+    revealResponseOnOpen.current = true;
+    onRequestExpand();
+  };
+
   const stale = staleCount(item.assignmentStaleEvidenceSummary);
   const isPermission = item.kind === "permission";
   const isAgentQuestion = item.kind === "agent_question";
@@ -211,14 +235,7 @@ export function HitlPanel({
             onRespond={() => router.refresh()}
           />
         ) : canAct ? (
-          <Button
-            size="sm"
-            type="button"
-            variant="secondary"
-            onClick={() => {
-              if (!expanded) onRequestExpand?.();
-            }}
-          >
+          <Button size="sm" type="button" variant="secondary" onClick={respond}>
             {isAgentQuestion ? t("answerClarification") : t("respond")}
           </Button>
         ) : null}
@@ -286,7 +303,11 @@ export function HitlPanel({
           !isPermission &&
           (item.answerState !== "answer_stored" || budgetClaimCanBeReplaced) &&
           canAct ? (
-            <div className="mt-3.5 border-t border-line pt-3.5">
+            <div
+              ref={responseRef}
+              className="mt-3.5 border-t border-line pt-3.5"
+              data-testid="hitl-panel-response"
+            >
               <RunHitlResponse
                 compact
                 additionalNote={item.additionalNote}
@@ -302,7 +323,7 @@ export function HitlPanel({
                 canReadRepoFiles={canReadRepoFiles}
                 canRetryDelivery={item.canRetryDelivery}
                 displayedAskResponse={item.displayedAskResponse}
-            lookupLabels={item.lookupLabels}
+                lookupLabels={item.lookupLabels}
                 claimStage={context?.claimStage ?? item.claimStage}
                 criticality={item.criticality}
                 currentUserId={currentUserId}
@@ -324,6 +345,24 @@ export function HitlPanel({
       ) : null}
     </>
   );
+}
+
+/**
+ * Scrolls the answer controls into view and focuses where answering starts:
+ * the selected choice of a radio group (its keyboard entry point), otherwise
+ * the first control.
+ */
+export function revealHitlResponse(region: HTMLElement | null): void {
+  if (!region) return;
+  if (typeof region.scrollIntoView === "function") {
+    region.scrollIntoView({ block: "nearest" });
+  }
+  const target =
+    region.querySelector<HTMLElement>(
+      'input[type="radio"]:checked:not([disabled])',
+    ) ?? region.querySelector<HTMLElement>(FOCUSABLE);
+
+  target?.focus({ preventScroll: true });
 }
 
 function Section({

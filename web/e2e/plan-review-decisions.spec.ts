@@ -25,7 +25,10 @@ test.describe("Plan-review decision requests", () => {
       inboxDatabaseDecision.getByTestId("plan-decision-card"),
     ).toBeVisible();
     await inboxDatabaseDecision
-      .getByRole("button", { name: /Postgres/ })
+      .getByRole("radio", { name: /Postgres/ })
+      .check();
+    await inboxDatabaseDecision
+      .getByRole("button", { name: "Answer", exact: true })
       .click();
     await expect(
       inboxProject
@@ -61,7 +64,10 @@ test.describe("Plan-review decision requests", () => {
         pathname.endsWith("/respond");
     });
 
-    await resumeDecision.getByRole("button", { name: /Graph/ }).click();
+    await resumeDecision.getByRole("radio", { name: /Graph/ }).check();
+    await resumeDecision
+      .getByRole("button", { name: "Answer", exact: true })
+      .click();
     expect((await answered).status()).toBe(202);
 
     await expect(decisionCards.filter({ visible: true })).toHaveCount(0);

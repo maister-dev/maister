@@ -161,12 +161,15 @@ describe("HitlDecisionControls — pure HITL response rendering (M17 P4)", () =>
   it("renders typed plan-decision options without exposing a raw JSON editor", () => {
     const schema = {
       version: 1,
-      question: "Which runtime should the plan target?",
+      decisionId: "runtime",
+      question:
+        "Which runtime should the plan target? The CI image pins `node@22`.",
       options: [
         {
           id: "node",
           label: "Node",
-          consequences: "Use the existing runtime.",
+          consequences:
+            "Pros: no new runtime; matches CI. Cons: slower cold start.",
         },
         { id: "bun", label: "Bun", consequences: "Add a runtime dependency." },
       ],
@@ -175,18 +178,66 @@ describe("HitlDecisionControls — pure HITL response rendering (M17 P4)", () =>
     const html = render({
       kind: "decision_request",
       schema,
+      planDecisionPosition: { index: 2, total: 5 },
       labels: {
         ...LABELS,
         planDecisionTitle: "Plan decision",
         planDecisionRecommendation: "Recommended",
+        planDecisionPosition: "$n of $m",
+        planDecisionPros: "Pros",
+        planDecisionCons: "Cons",
+        planDecisionSubmit: "Answer",
+        planDecisionSelected: "Your choice:",
       },
     });
+    const radio = (id: string): string =>
+      html.match(new RegExp(`<input[^>]*value="${id}"[^>]*>`))?.[0] ?? "";
 
-    expect(planReviewDecisionFromSchema(schema)?.recommendation).toBe("node");
+    expect(planReviewDecisionFromSchema(schema)).toMatchObject({
+      decisionId: "runtime",
+      recommendation: "node",
+    });
+    expect(html).toContain('id="plan-decision-runtime"');
+    expect(html).toContain("2 of 5");
     expect(html).toContain("Which runtime should the plan target?");
-    expect(html).toContain("Use the existing runtime.");
-    expect(html).toContain("Recommended");
+    expect(html).toMatch(/<code[^>]*>node@22<\/code>/);
+    expect(html).toContain('role="radiogroup"');
+    expect(radio("node")).toContain('type="radio"');
+    expect(radio("node")).toContain('checked=""');
+    expect(radio("bun")).not.toContain('checked=""');
+    expect(html).toContain("no new runtime");
+    expect(html).toContain("matches CI");
+    expect(html).toContain("slower cold start");
+    expect(html).toContain("Add a runtime dependency.");
+    expect(html).toContain('data-testid="plan-decision-recommended"');
+    expect(html).toMatch(
+      /<button(?![^>]*\sdisabled="")[^>]*data-testid="plan-decision-submit"[^>]*>Answer<\/button>/,
+    );
+    expect(html).toContain("Your choice:");
     expect(html).not.toContain('id="hitl-json-response"');
+  });
+
+  it("starts a plan decision without a recommendation unselected", () => {
+    const html = render({
+      kind: "decision_request",
+      schema: {
+        version: 1,
+        question: "Pick one",
+        options: [
+          { id: "a", label: "A", consequences: "First." },
+          { id: "b", label: "B", consequences: "Second." },
+        ],
+        recommendation: "missing",
+      },
+      labels: { ...LABELS, planDecisionChoose: "Choose an option" },
+    });
+
+    expect(html).not.toContain('checked=""');
+    expect(html).not.toContain('data-testid="plan-decision-recommended"');
+    expect(
+      html.match(/<button[^>]*data-testid="plan-decision-submit"[^>]*>/)?.[0],
+    ).toContain('disabled=""');
+    expect(html).toContain("Choose an option");
   });
 
   describe("criticality badge", () => {
@@ -249,9 +300,10 @@ describe("HitlDecisionControls — pure HITL response rendering (M17 P4)", () =>
         labels: {
           ...LABELS,
           planReviewAssumptions: "Assumptions",
-          planReviewAssumptionDefault: "Default",
           planReviewAssumptionImpact: "Impact",
           planReviewApprovalBlocked: "Answer blockers first",
+          planReviewNextStepTitle: "Answer the decisions first",
+          planReviewDecisionsProgress: "$n of $m answered",
         },
       });
 
@@ -259,11 +311,119 @@ describe("HitlDecisionControls — pure HITL response rendering (M17 P4)", () =>
       expect(html).toContain("Keep scope");
       expect(html).toContain("Avoids expanding the implementation work.");
       expect(html).toContain("Answer blockers first");
+      expect(html).toContain("Answer the decisions first");
+      expect(html).toContain("0 of 1 answered");
       expect(html).toMatch(
         /<button[^>]*\sdisabled=""[^>]*>run\.decisionApprove<\/button>/,
       );
       expect(html).toMatch(
         /<button(?![^>]*\sdisabled="")[^>]*>run\.decisionRework<\/button>/,
+      );
+    });
+
+    it("enables approval once every plan decision is answered or kept", () => {
+      const reviewSchema = {
+        allowedDecisions: ["approve", "rework"],
+        transitions: { approve: "implement", rework: "improve" },
+        reworkTargets: ["improve"],
+        workspacePolicies: ["keep"],
+        planReview: {
+          assumptions: [],
+          decisions: [
+            { id: "database", question: "Which database?" },
+            { id: "cache", question: "Which cache?" },
+          ],
+          carriedAnswers: [{ decisionId: "database", optionId: "postgres" }],
+        },
+      };
+      const approve = (pendingPlanDecisionIds: readonly string[]) =>
+        render({
+          kind: "human",
+          reviewSchema,
+          pendingPlanDecisionIds,
+          labels: {
+            ...LABELS,
+            planReviewApprovalBlocked: "Answer blockers first",
+          },
+        }).match(/<button[^>]*>run\.decisionApprove<\/button>/)?.[0];
+
+      expect(approve([])).toBeDefined();
+      expect(approve([])).not.toContain('disabled=""');
+      expect(approve([])).not.toContain("Answer blockers first");
+      expect(approve(["cache"])).toContain('disabled=""');
+      expect(approve(["cache"])).toContain("Answer blockers first");
+    });
+
+    it("lists plan decisions with progress and renders the plan document panel", () => {
+      const reviewSchema = {
+        allowedDecisions: ["approve", "rework"],
+        transitions: { approve: "implement", rework: "improve" },
+        reworkTargets: ["improve"],
+        workspacePolicies: ["keep"],
+        planReview: {
+          assumptions: [],
+          decisions: [
+            { id: "database", question: "Which database? Context." },
+            { id: "cache", question: "Add a cache?" },
+          ],
+          documentArtifactId: "run:a1:plan-document",
+        },
+      };
+
+      const html = render({
+        kind: "human",
+        reviewSchema,
+        runId: "run-1",
+        canReadRepoFiles: true,
+        pendingPlanDecisionIds: ["cache"],
+        labels: {
+          ...LABELS,
+          planReviewDecisionsProgress: "$n of $m answered",
+          planReviewDecisionAnswered: "Answered",
+          planReviewDocumentTitle: "Plan document",
+          planReviewDocumentLoading: "Loading the plan…",
+        },
+      });
+
+      expect(html).toContain("1 of 2 answered");
+      expect(html).toContain('href="#plan-decision-cache"');
+      expect(html).not.toContain('href="#plan-decision-database"');
+      expect(html).toContain("Which database?");
+      expect(html).not.toContain("Context.");
+      expect(html).toContain("Answered");
+      expect(html).toContain('data-testid="plan-review-document"');
+      expect(html).toContain("Plan document");
+      expect(html).toContain("Loading the plan…");
+      expect(html).not.toContain('data-testid="plan-review-assumptions"');
+    });
+
+    it("explains plan access instead of loading the document without repository read", () => {
+      const html = render({
+        kind: "human",
+        reviewSchema: {
+          allowedDecisions: ["approve", "rework"],
+          transitions: { rework: "improve" },
+          reworkTargets: ["improve"],
+          workspacePolicies: [],
+          planReview: {
+            assumptions: [],
+            decisions: [],
+            documentArtifactId: "run:a1:plan-document",
+          },
+        },
+        runId: "run-1",
+        canReadRepoFiles: false,
+        labels: {
+          ...LABELS,
+          planReviewNoDecisions: "Read the plan, then decide",
+          planReviewDocumentRestricted: "No access to the plan",
+        },
+      });
+
+      expect(html).toContain("Read the plan, then decide");
+      expect(html).toContain("No access to the plan");
+      expect(html).toMatch(
+        /<button(?![^>]*\sdisabled="")[^>]*>run\.decisionApprove<\/button>/,
       );
     });
 

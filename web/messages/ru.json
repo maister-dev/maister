@@ -1482,6 +1482,35 @@
     "needsActionTitle": "Требуют действия · {count}",
     "waiting": "{count} в ожидании",
     "respond": "Ответить",
+    "taskCard": {
+      "summary": {
+        "decisions": "План ждёт ваших решений: осталось {left} из {total}",
+        "approve": "План готов к одобрению"
+      },
+      "stepsLabel": "Шаги проверки плана",
+      "steps": {
+        "decisions": {
+          "title": "Ответьте на решения по плану",
+          "progress": "отвечено {answered} из {total}",
+          "none": "не требуются"
+        },
+        "rework": {
+          "title": "План дорабатывается с вашими ответами",
+          "upcoming": "после последнего ответа, потом вернётся сюда",
+          "done": "готово, план обновлён",
+          "skipped": "не понадобилась"
+        },
+        "approve": {
+          "title": "Откройте план и одобрите его",
+          "upcoming": "когда доработанный план вернётся",
+          "current": "прочитайте план на странице запуска и одобрите"
+        }
+      },
+      "decisionPosition": "Решение {n} из {m}",
+      "openPlan": "Открыть план и одобрить",
+      "requestCount": "{count, plural, one {# запрос ждёт ответа} few {# запроса ждут ответа} many {# запросов ждут ответа} other {# запроса ждут ответа}}",
+      "requestPosition": "{n}/{m}"
+    },
     "agentQuestion": "Вопрос агента",
     "answerClarification": "Ответить на уточнение",
     "viewRun": "Открыть ран",
@@ -3489,6 +3518,11 @@
     "backToBoard": "Назад к доске",
     "runnerResolutionWarningTitle": "Раннер изменён по доступности",
     "noPending": "Для этого запуска нет ожидающего ввода.",
+    "nextPending": {
+      "title": "Следующая задача ждёт вашего ответа",
+      "requests": "{count, plural, one {# запрос} few {# запроса} many {# запросов} other {# запроса}}",
+      "go": "Перейти к следующей задаче"
+    },
     "cutoverFailureTitle": "Ошибка при переходе engine 3.0 на graph-only",
     "cutoverFailureReason": "Этот незавершённый legacy-run с steps[] был закрыт во время обновления. История, свидетельства и worktree сохранены, но run нельзя возобновить, восстановить, продвинуть или повторить.",
     "cutoverFailureHistory": "Открыть историю",
@@ -3963,9 +3997,34 @@
     "planDecisionTitle": "Решение по плану",
     "planDecisionRecommendation": "Рекомендуется",
     "planReviewAssumptions": "Допущения",
-    "planReviewAssumptionDefault": "По умолчанию",
     "planReviewAssumptionImpact": "Влияние",
     "planReviewApprovalBlocked": "Ответьте на блокирующие вопросы плана перед утверждением.",
+    "planReviewPrompt": "Проверьте план, подготовленный для этого запуска.",
+    "planDecisionBlocking": "Блокирует одобрение",
+    "planDecisionPosition": "$n из $m",
+    "planDecisionPros": "Плюсы",
+    "planDecisionCons": "Минусы",
+    "planDecisionSubmit": "Ответить",
+    "planDecisionSelected": "Ваш выбор:",
+    "planDecisionChoose": "Выберите вариант",
+    "planReviewAssumptionsHint": "примутся как есть при одобрении; раскройте, чтобы увидеть обоснование",
+    "planReviewNextStepTitle": "Сначала ответьте на решения по плану",
+    "planReviewDecisionsProgress": "отвечено $n из $m",
+    "planReviewDecisionsAfter": "После последнего ответа план уйдёт на доработку с вашими ответами и вернётся сюда на проверку. Одобряете вы уже новую версию.",
+    "planReviewDecisionAnswered": "Отвечено",
+    "planReviewDecisionCarried": "Ответ из прошлого раунда:",
+    "planReviewDecisionsResolvedTitle": "На все решения по плану уже есть ответы",
+    "planReviewDecisionsResolved": "Ваши ответы из прошлого раунда сохранены, повторно отвечать не нужно. Прочитайте план, затем одобрите его или верните на доработку с комментарием.",
+    "planReviewNoDecisions": "Прочитайте план и допущения, затем одобрите его или верните на доработку с комментарием.",
+    "planReviewDocumentTitle": "Документ плана",
+    "planReviewDocumentSections": "Разделы плана",
+    "planReviewDocumentExpand": "Развернуть",
+    "planReviewDocumentCollapse": "Свернуть",
+    "planReviewDocumentDownload": "Скачать .md",
+    "planReviewDocumentLoading": "Загрузка плана…",
+    "planReviewDocumentRestricted": "У вас нет доступа к содержимому плана.",
+    "planReviewDocumentUnavailable": "Документ плана сейчас недоступен.",
+    "planReviewDocumentClipped": "Показано только начало длинного плана. Скачайте его, чтобы прочитать полностью.",
     "consensusResolutionRequired": "Введите решение перед отправкой.",
     "error": {
       "generic": "Что-то пошло не так. Попробуйте ещё раз.",

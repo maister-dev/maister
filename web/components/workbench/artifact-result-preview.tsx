@@ -11,9 +11,9 @@ import { z } from "zod";
 import { MarkdownRichView } from "@/components/workbench/markdown-rich-view";
 import { MediaRepresentationView } from "@/components/workbench/media-representation-view";
 import {
-  ARTIFACT_PREVIEW_MAX_BYTES,
-  ARTIFACT_PREVIEW_TRUNCATED_HEADER,
-} from "@/lib/http/artifact-preview";
+  readArtifactPreview,
+  type ArtifactPreview,
+} from "@/lib/http/read-artifact-preview";
 import { useTheme } from "@/lib/theme";
 
 import "@git-diff-view/react/styles/diff-view.css";
@@ -40,62 +40,6 @@ const mutationReport = z.object({
     ),
   }),
 });
-
-type Preview =
-  | {
-      state:
-        | "loading"
-        | "restricted"
-        | "missing"
-        | "gone"
-        | "integrity"
-        | "unavailable";
-    }
-  | { state: "ready"; text: string; clipped: boolean };
-
-async function readPreview(url: string, signal: AbortSignal): Promise<Preview> {
-  const response = await fetch(`${url}?view=preview`, {
-    signal,
-    cache: "no-store",
-  });
-
-  if (response.status === 401 || response.status === 403)
-    return { state: "restricted" };
-  if (response.status === 404) return { state: "missing" };
-  if (response.status === 410) return { state: "gone" };
-  if (response.status === 422) return { state: "integrity" };
-  if (!response.ok || !response.body) return { state: "unavailable" };
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder();
-  let text = "";
-  const clipped =
-    response.headers.get(ARTIFACT_PREVIEW_TRUNCATED_HEADER) === "true";
-  let remaining = ARTIFACT_PREVIEW_MAX_BYTES;
-
-  try {
-    for (;;) {
-      const next = await reader.read();
-
-      if (next.done)
-        return {
-          state: "ready",
-          text: clipped ? text : text + decoder.decode(),
-          clipped,
-        };
-      text += decoder.decode(next.value.subarray(0, remaining), {
-        stream: true,
-      });
-      remaining -= next.value.byteLength;
-      if (remaining < 0) {
-        await reader.cancel();
-
-        return { state: "ready", text, clipped: true };
-      }
-    }
-  } finally {
-    reader.releaseLock();
-  }
-}
 
 export function ResultPayload({
   item,
@@ -149,13 +93,13 @@ function TextResultPayload({
 }): ReactElement {
   const t = useTranslations("evidence.results");
   const { resolvedTheme } = useTheme();
-  const [payload, setPayload] = useState<Preview>({ state: "loading" });
+  const [payload, setPayload] = useState<ArtifactPreview>({ state: "loading" });
   const url = `/api/runs/${encodeURIComponent(runId)}/artifacts/${encodeURIComponent(item.artifactId)}/payload`;
 
   useEffect(() => {
     const controller = new AbortController();
 
-    void readPreview(url, controller.signal)
+    void readArtifactPreview(url, controller.signal)
       .then((result) => {
         if (!controller.signal.aborted) setPayload(result);
       })
