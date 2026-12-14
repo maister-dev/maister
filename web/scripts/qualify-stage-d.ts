@@ -127,6 +127,24 @@ async function run(name: string, args: readonly string[], cases: readonly string
   console.log(`Verified fixture ${name}`);
 }
 
+async function verifyBrowserAuthorization(): Promise<void> {
+  const browserOutput = execFileSync(process.execPath, [
+    resolve("node_modules/@playwright/test/cli.js"), "test", "--config", "playwright.browser-host-authorization.config.ts",
+  ], {
+    encoding: "utf8", timeout: 250_000, maxBuffer: 4 * 1024 * 1024,
+    env: { ...process.env, MAISTER_STAGE_D_CURRENT_RELEASE: releaseDirectory },
+  });
+  const receipts = browserOutput.split("\n").filter((line) =>
+    line.startsWith('{"evidence":"production-web-browser-host-authorization"'));
+  assert.equal(receipts.length, 1, "A Chromium browser authorization case must finish and report its receipt");
+  const report = JSON.parse(receipts[0]);
+  assert.equal(report.artifactBuild, candidate.buildId);
+  assert.equal(report.artifactRevision, revision);
+  assert.equal(report.webBuildId, webBuildId);
+  await writeFile(join(evidenceDir, "browser-host-authorization.json"), `${receipts[0]}\n`, { flag: "wx", mode: 0o600 });
+  console.log("Verified Chromium browser authorization through the production TLS proxy");
+}
+
 // Each fixture owns its Web replicas, database, proxy and installed state.
 // Use the promotion cooldown for independent functional cases and measure
 // control latency only after both groups have shut down.
@@ -148,6 +166,7 @@ const failures = functional.flatMap((result) => result.status === "rejected" ? [
 if (failures.length) throw new AggregateError(failures, "Stage D functional qualification failed");
 await run("wss-controls", ["--control-samples", "50", "--control-mode", "wss"]);
 await run("https-controls", ["--control-samples", "50", "--control-mode", "httpsPoll"]);
+await verifyBrowserAuthorization();
 
 const source = process.env.GITHUB_ACTIONS === "true" ? { kind: "hosted", repository, runId } : { kind: "local" };
 const archives = [...builds.values()].map(({ name, sha256, buildId }) => ({ name, sha256, buildId }));

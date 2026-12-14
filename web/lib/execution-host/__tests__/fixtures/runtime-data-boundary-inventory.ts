@@ -3445,6 +3445,8 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
         ["run", "node:fs/promises.readFile", "read"],
         ["run", "node:fs/promises.mkdir", "write"],
         ["run", "node:fs/promises.writeFile", "write"],
+        ["verifyBrowserAuthorization", "node:child_process.execFileSync", "spawn", "process.execPath"],
+        ["verifyBrowserAuthorization", "node:fs/promises.writeFile", "write"],
         ["<module>", "node:fs/promises.writeFile", "write"],
         ["installedRelease", "scripts/stage-d-installed-run.ts#readInstalledHostArtifact", "wrapper"],
         ["installedRelease", "../runtime/supervisor-release-verification.mjs#verifySupervisorArchive", "wrapper"],
@@ -3457,6 +3459,9 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
       [
         ["launch", "node:child_process.spawn", "spawn"],
         ["invokeBrowser", "node:child_process.spawn", "spawn", "process.execPath"],
+        ["enrollWithInvitation", "node:fs/promises.mkdir", "write"],
+        ["qualifyBetweenReplicas", "node:child_process.execFile", "spawn", "cc"],
+        ["qualifyBetweenReplicas", "node:child_process.spawn", "spawn"],
         ["<module>", "node:fs/promises.mkdtemp", "write"],
         ["qualifyBetweenReplicas", "node:child_process.execFile", "spawn", "openssl"],
         ["qualifyBetweenReplicas", "node:fs/promises.readFile", "read"],
