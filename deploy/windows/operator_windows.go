@@ -61,6 +61,35 @@ func activateRelease(p paths, build string) error {
 	return setMachinePath(p.Release)
 }
 
+var objectName = regexp.MustCompile(`(?i)^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}\.[0-9]+$`)
+
+func publishObject(source, target string) error {
+	dir := filepath.Dir(target)
+	if !filepath.IsAbs(target) || filepath.Base(dir) != "runtime-objects" ||
+		filepath.Dir(source) != dir || !objectName.MatchString(filepath.Base(target)) {
+		return errors.New("invalid runtime object destination")
+	}
+	generation := filepath.Ext(target)
+	upgrade, ok := strings.CutSuffix(filepath.Base(source), ".upgrade")
+	if source != target+".tmp" && source != target+generation+".partial" && source != target+".part" &&
+		!(ok && buildID.MatchString(upgrade)) {
+		return errors.New("invalid runtime object staging name")
+	}
+	resolved, err := filepath.EvalSymlinks(source)
+	if err != nil || !strings.EqualFold(resolved, source) {
+		return errors.New("runtime object staging path redirected")
+	}
+	name, err := windows.UTF16PtrFromString(source)
+	if err != nil {
+		return err
+	}
+	attrs, err := windows.GetFileAttributes(name)
+	if err != nil || attrs&(windows.FILE_ATTRIBUTE_REPARSE_POINT|windows.FILE_ATTRIBUTE_DIRECTORY|windows.FILE_ATTRIBUTE_DEVICE) != 0 {
+		return errors.New("runtime object staging file unavailable")
+	}
+	return publishFile(source, target)
+}
+
 func publishFile(path, target string) error {
 	source, err := windows.UTF16PtrFromString(path)
 	if err != nil {
@@ -73,7 +102,7 @@ func publishFile(path, target string) error {
 	attributes, err := windows.GetFileAttributes(destination)
 	if err == nil {
 		if attributes&(windows.FILE_ATTRIBUTE_REPARSE_POINT|windows.FILE_ATTRIBUTE_DIRECTORY|windows.FILE_ATTRIBUTE_DEVICE) != 0 {
-			return errors.New("installed operator requires regular files")
+			return errors.New("publication requires regular files")
 		}
 	} else if !errors.Is(err, windows.ERROR_FILE_NOT_FOUND) {
 		return err

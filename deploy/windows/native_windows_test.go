@@ -77,3 +77,26 @@ func TestPinnedServiceRuntime(t *testing.T) {
 		t.Fatal("missing search path")
 	}
 }
+
+func TestPublishObject(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "runtime-objects")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(dir, "00000000-0000-0000-0000-000000000001.1")
+	for _, suffix := range []string{".tmp", ".1.partial"} {
+		source := target + suffix
+		if err := os.WriteFile(source, []byte(suffix), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := run([]string{"publish-object", source, target}); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := os.ReadFile(target); err != nil || string(got) != suffix {
+			t.Fatalf("unexpected published content %q, %v", got, err)
+		}
+	}
+	if err := publishObject(target, target); err == nil {
+		t.Fatal("sealed object accepted as staging file")
+	}
+}

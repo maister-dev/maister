@@ -1,15 +1,24 @@
 import type { BigIntStats, ReadStream } from "node:fs";
 import type { FileHandle } from "node:fs/promises";
 
+import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { constants } from "node:fs";
-import { lstat, open, realpath, rename, unlink } from "node:fs/promises";
+import { closeSync, constants, fsyncSync, openSync, renameSync } from "node:fs";
+import { lstat, open, realpath, rename, rm, unlink } from "node:fs/promises";
 import { dirname } from "node:path";
+import { promisify } from "node:util";
 
-import { MAX_ACTIVE_OBJECT_READS, MAX_OBJECT_RESPONSE_BYTES } from "../../runtime/object-integrity";
+import {
+  MAX_ACTIVE_OBJECT_READS,
+  MAX_OBJECT_RESPONSE_BYTES,
+} from "../../runtime/object-integrity";
 
 import { HostRuntimeEventError } from "./host-runtime-errors";
 import { SupervisorError } from "./types";
+import {
+  invokeWindowsSupervisorNative,
+  windowsSupervisorNativePath,
+} from "./windows-process-job";
 
 export { MAX_ACTIVE_OBJECT_READS, MAX_OBJECT_RESPONSE_BYTES };
 // D5 read bounds: two verification scans may hold a response spool at once, so
@@ -122,7 +131,10 @@ export async function verifyPrivateOutput(
     throw error;
   });
 
-  if (!unchanged(initial, current) || !unchanged(initial, await file.stat({ bigint: true })))
+  if (
+    !unchanged(initial, current) ||
+    !unchanged(initial, await file.stat({ bigint: true }))
+  )
     throw objectIntegrityError();
 }
 
@@ -137,7 +149,9 @@ export async function openPrivateOutput(path: string): Promise<PrivateOutput> {
     file = await open(
       path,
       constants.O_RDONLY |
-        (process.platform === "win32" ? 0 : constants.O_NOFOLLOW | constants.O_NONBLOCK),
+        (process.platform === "win32"
+          ? 0
+          : constants.O_NOFOLLOW | constants.O_NONBLOCK),
     );
     const output = { file, initial };
 
@@ -181,13 +195,65 @@ async function writeBytes(handle: FileHandle, bytes: Buffer): Promise<void> {
   }
 }
 
-export async function syncObjectDirectory(path: string): Promise<void> {
-  const directory = await open(dirname(path), "r");
+// The writer has already synced and closed the exclusive staging file.
+// Windows publishes with WRITE_THROUGH instead of flushing a directory handle.
+function publicationError(cause: unknown): HostRuntimeEventError {
+  return new HostRuntimeEventError(
+    "runtime_storage_unavailable",
+    "runtime object publication failed",
+    { cause },
+  );
+}
 
+export function publishObjectSync(
+  temporary: string,
+  destination: string,
+): void {
   try {
-    await directory.sync();
-  } finally {
-    await directory.close();
+    if (process.platform === "win32") {
+      invokeWindowsSupervisorNative(["publish-object", temporary, destination]);
+      return;
+    }
+    renameSync(temporary, destination);
+    const directory = openSync(dirname(destination), "r");
+
+    try {
+      fsyncSync(directory);
+    } finally {
+      closeSync(directory);
+    }
+  } catch (error) {
+    throw publicationError(error);
+  }
+}
+
+export async function publishObject(
+  temporary: string,
+  destination: string,
+): Promise<void> {
+  try {
+    if (process.platform === "win32") {
+      await promisify(execFile)(
+        windowsSupervisorNativePath(),
+        ["publish-object", temporary, destination],
+        {
+          windowsHide: true,
+          timeout: 4_000,
+          maxBuffer: 4096,
+        },
+      );
+      return;
+    }
+    await rename(temporary, destination);
+    const directory = await open(dirname(destination), "r");
+
+    try {
+      await directory.sync();
+    } finally {
+      await directory.close();
+    }
+  } catch (error) {
+    throw publicationError(error);
   }
 }
 
@@ -252,9 +318,8 @@ export async function sealObjectFile(input: {
 
     await target.close();
     target = undefined;
-    await rename(temporary, input.destinationPath);
+    await publishObject(temporary, input.destinationPath);
     temporaryExists = false;
-    await syncObjectDirectory(input.destinationPath);
 
     return { ...identity, sizeBytes, sha256 };
   } catch (error) {
@@ -275,7 +340,7 @@ export async function sealObjectFile(input: {
       try {
         await target?.close();
       } finally {
-        if (temporaryExists) await unlink(temporary);
+        if (temporaryExists) await rm(temporary, { force: true });
       }
     }
   }

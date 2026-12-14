@@ -88,6 +88,10 @@ try {
   if (windows) {
     // Simulate interruption between SCM starts. Stop must acquire private drain evidence.
     const helper = join(installedPath, "releases", buildId, "runtime", "maister-supervisor-native.exe");
+    env.MAISTER_WINDOWS_NATIVE = helper;
+    run(process.execPath, [manager, "--filter", "@maister/supervisor", "exec", "vitest", "run",
+      "--project", "integration", "src/__tests__/runtime-publication.integration.test.ts"]);
+    delete env.MAISTER_WINDOWS_NATIVE;
     const { ConnectorState } = JSON.parse(run(helper, ["paths"]));
     run(helper, ["verify-state", ConnectorState], { expectError: /requires the connector service identity/u });
     // Each service verifies actual access denial to its peer's state under the SCM token before Running.

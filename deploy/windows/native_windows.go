@@ -539,6 +539,8 @@ func run(args []string) error {
 		return activateRelease(p, args[1])
 	case len(args) >= 2 && strings.HasPrefix(args[0], "job-"):
 		return jobCommand(args)
+	case len(args) == 3 && args[0] == "publish-object":
+		return publishObject(args[1], args[2])
 	case len(args) == 3 && args[0] == "replace":
 		if err := verifyConnectorState(p, p.ConnectorState); err != nil {
 			return err

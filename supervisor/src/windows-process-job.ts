@@ -1,18 +1,23 @@
 import { execFileSync } from "node:child_process";
 import { isAbsolute } from "node:path";
 
-export function invokeWindowsSupervisorNative(
-  args: readonly string[],
-  timeout = 4_000,
-): string {
+export function windowsSupervisorNativePath(): string {
   const native = process.env.MAISTER_WINDOWS_NATIVE;
 
   if (process.platform !== "win32" || !native || !isAbsolute(native))
     throw new Error("Native Windows supervisor helper is unavailable");
 
-  return execFileSync(native, args, {
+  return native;
+}
+
+export function invokeWindowsSupervisorNative(
+  args: readonly string[],
+  timeout = 4_000,
+): string {
+  return execFileSync(windowsSupervisorNativePath(), args, {
     encoding: "utf8",
     windowsHide: true,
+    stdio: "pipe",
     timeout,
     maxBuffer: 4096,
   }).trim();

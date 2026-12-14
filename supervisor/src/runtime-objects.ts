@@ -19,7 +19,6 @@ import {
   lstatSync,
   mkdirSync,
   openSync,
-  renameSync,
   readSync,
   rmSync,
   writeSync,
@@ -30,11 +29,10 @@ import {
   mkdir,
   open,
   realpath,
-  rename,
   rm,
   stat,
 } from "node:fs/promises";
-import { resolve } from "node:path";
+import { basename, dirname, resolve } from "node:path";
 
 import {
   MAX_ACTIVE_OBJECT_READS,
@@ -43,7 +41,8 @@ import {
   objectIntegrityError,
   sealObjectFile,
   sealedFileIdentity,
-  syncObjectDirectory,
+  publishObject,
+  publishObjectSync,
   verifyObjectResponse,
   type VerifiedObjectResponse,
 } from "./runtime-object-files";
@@ -95,9 +94,8 @@ function objectPath(
   generation: number,
 ): string {
   const path = resolve(root, `${objectId}.${generation}`);
-  const prefix = `${resolve(root)}/`;
 
-  if (!path.startsWith(prefix)) {
+  if (dirname(path) !== resolve(root) || basename(path) !== `${objectId}.${generation}`) {
     throw new SupervisorError(
       "PRECONDITION",
       "runtime object identifier is invalid",
@@ -381,13 +379,11 @@ export class RuntimeObjectRegistry {
     } finally {
       closeSync(descriptor);
     }
-    renameSync(temporary, privatePath);
-    const directory = openSync(this.root, "r");
-
     try {
-      fsyncSync(directory);
-    } finally {
-      closeSync(directory);
+      publishObjectSync(temporary, privatePath);
+    } catch (error) {
+      this.state.reportRuntimeStorageFailure(error);
+      throw error;
     }
     this.state.sealCapturedRuntimeObject(
       {
@@ -787,8 +783,7 @@ export class RuntimeObjectRegistry {
             { details: { reason: "runtime_object_integrity_mismatch" } },
           );
         }
-        await rename(temporary, object.privatePath);
-        await syncObjectDirectory(object.privatePath);
+        await publishObject(temporary, object.privatePath);
         const written = await stat(object.privatePath);
 
         if (written.size !== input.sizeBytes) {
@@ -1053,7 +1048,7 @@ export class RuntimeObjectRegistry {
       Promise.resolve(publicMetadata(object)),
     ]);
 
-    if (!resolvedObject.startsWith(`${resolvedRoot}/`)) {
+    if (resolvedObject !== objectPath(resolvedRoot, object.id, object.generation)) {
       throw new SupervisorError(
         "PRECONDITION",
         "runtime object path escapes the host object root",
