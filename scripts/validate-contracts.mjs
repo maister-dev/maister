@@ -1111,6 +1111,45 @@ function assertBrowserAuthClosedSchema(schema, document, visited = new Set()) {
   for (const variant of schema.oneOf ?? []) assertBrowserAuthClosedSchema(variant, document, visited);
 }
 
+function assertBrowserConnectionEvidence(schema) {
+  const ajv = new Ajv({ strict: false });
+  addFormats(ajv, ["date-time"]);
+  const valid = ajv.compile(schema);
+  const base = { type: "hostAuthorizationState", revision: "1", occurredAt: "2026-12-14T08:00:00Z" };
+  for (const state of ["reviewing", "approved", "rejected", "cancelled", "expired", "policy_invalid", "connected", "disconnected"]) {
+    const frame = { ...base, state };
+    const registered = state === "connected" || state === "disconnected";
+    const connected = state === "connected";
+    if (valid(frame) !== !registered || valid({ ...frame, hostId: "host" }) ||
+        valid({ ...frame, connected }) || valid({ ...frame, hostId: "host", connected }) !== registered ||
+        valid({ ...frame, hostId: "host", connected: !connected })) {
+      throw new Error("browser authorization requires state-specific connection evidence for " + state);
+    }
+  }
+}
+
+function assertBrowserMachineProof(machine, action) {
+  const post = machine.paths[browserAuthorizationMachinePath + "/" + action.toLowerCase()].post;
+  const request = derefLocal(machine, post.requestBody.content["application/json"].schema);
+  const identifier = "^[A-Za-z0-9_-]{1,128}$";
+  const uuid = "^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-4[0-9A-Fa-f]{3}-[89ABab][0-9A-Fa-f]{3}-[0-9A-Fa-f]{12}$";
+  const patterns = {
+    hostKey: "^[A-Za-z0-9_-]{8,64}$",
+    challengeId: identifier, instanceId: identifier, storeId: identifier,
+    attemptId: uuid, publicKey: "^[A-Za-z0-9_-]{59}$", signature: "^[A-Za-z0-9_-]{86}$",
+    displayDigest: "^[0-9a-f]{64}$",
+    ...(action === "Begin" ? {} : { authorizationId: uuid }),
+  };
+  for (const [name, pattern] of Object.entries(patterns)) {
+    const field = request.properties?.[name];
+    const nullable = name === "authorizationId" && ["Cancel", "Status"].includes(action);
+    if (!request.required?.includes(name) || field?.type !== "string" ||
+        field.pattern !== pattern || Boolean(field.nullable) !== nullable) {
+      throw new Error("invalid browser machine proof field " + action + "." + name);
+    }
+  }
+}
+
 export function validateHostBrowserAuthContract(machine, web, events, taxonomy) {
   const operations = [
     ...["options", "begin", "bind", "status", "complete", "cancel"].map((action) => [
@@ -1130,13 +1169,24 @@ export function validateHostBrowserAuthContract(machine, web, events, taxonomy) 
       throw new Error(`${method.toUpperCase()} ${path} requires a distinct operationId`);
     }
     ids.add(operation.operationId);
-    if (method !== "get") assertBrowserAuthClosedSchema(operation.requestBody?.content?.["application/json"]?.schema, document);
+    if (method !== "get") {
+      assertBrowserAuthClosedSchema(operation.requestBody?.content?.["application/json"]?.schema, document);
+      if (document === web) {
+        const fetchSite = operation.parameters?.find(({ name, in: where }) => name === "Sec-Fetch-Site" && where === "header");
+        if (!fetchSite?.required || !isDeepStrictEqual(fetchSite.schema?.enum, ["same-origin"])) {
+          throw new Error(`${path} requires Sec-Fetch-Site: same-origin`);
+        }
+      }
+    }
     for (const [status, declared] of Object.entries(operation.responses)) {
       const localResponsePrefix = "#/components/responses/";
       const response = declared.$ref?.startsWith(localResponsePrefix)
         ? document.components.responses[declared.$ref.slice(localResponsePrefix.length)]
         : declared;
       if (!response) throw new Error(`${path} ${status} requires a response contract`);
+      if (!isDeepStrictEqual(response.headers?.["Cache-Control"]?.schema?.enum, ["private, no-store"])) {
+        throw new Error(`${path} ${status} requires a private no-store response`);
+      }
       const json = response.content?.["application/json"]?.schema;
       if (json) assertBrowserAuthClosedSchema(json, document);
       const reasons = response["x-authorization-reasons"];
@@ -1159,8 +1209,16 @@ export function validateHostBrowserAuthContract(machine, web, events, taxonomy) 
       !machine.components.responses.HostBrowser426?.["x-authorization-reasons"]?.includes("browser_auth_protocol_unsupported")) {
     throw new Error("browser authorization requires explicit protocol negotiation");
   }
+  const review = web.paths[browserAuthorizationReviewPath + "/review"].post;
+  const session = review.parameters.find((param) => param.name === "X-Maister-Review-Session" && param.in === "header");
+  const response = derefLocal(web, review.responses["200"].content["application/json"].schema);
+  if (!session?.required || session.schema?.pattern !== "^[A-Za-z0-9_-]{43}$" ||
+      !response.required?.includes("owner") || response.properties?.owner?.minLength !== 1) {
+    throw new Error("browser authorization requires the review session precondition and authoritative owner");
+  }
   const actions = machine.components.schemas.ChallengeRequest.properties.action.enum;
   for (const action of ["Begin", "Bind", "Status", "Complete", "Cancel"]) {
+    assertBrowserMachineProof(machine, action);
     if (!actions.includes(`browser${action}`)) throw new Error(`missing browser challenge action ${action}`);
   }
   const stream = events.channels[`${browserAuthorizationReviewPath}/stream`];
@@ -1172,16 +1230,22 @@ export function validateHostBrowserAuthContract(machine, web, events, taxonomy) 
     HostAuthorizationState: ["type", "revision", "state", "hostId", "connected", "occurredAt"],
     HostAuthorizationAccessEnded: ["type", "reason"],
   };
-  if (!isDeepStrictEqual(stream.subscribe.message.oneOf.map(({ name }) => name).sort(), Object.keys(fields).sort())) {
+  const messages = stream.subscribe?.message?.oneOf;
+  if (!Array.isArray(messages) ||
+      !isDeepStrictEqual(messages.map(({ name }) => name).sort(), Object.keys(fields).sort())) {
     throw new Error("browser authorization stream has an unexpected event");
   }
-  for (const [frame, allowed] of Object.entries(fields)) {
-    const frameSchema = events.components.schemas[frame];
-    assertBrowserAuthClosedSchema(frameSchema, events);
-    if (!isDeepStrictEqual(Object.keys(frameSchema.properties).sort(), allowed.sort()) ||
+  for (const { name: frame, payload } of messages) {
+    assertBrowserAuthClosedSchema(payload, events);
+    const frameSchema = payload.$ref
+      ? events.components.schemas[payload.$ref.slice("#/components/schemas/".length)]
+      : payload;
+    if (frameSchema.type !== "object" || !frameSchema.properties ||
+        !isDeepStrictEqual(Object.keys(frameSchema.properties).sort(), fields[frame].sort()) ||
         Object.values(frameSchema.properties).some((field) => !["string", "boolean"].includes(field.type))) {
       throw new Error(`browser authorization unexpected event field in ${frame}`);
     }
+    if (frame === "HostAuthorizationState") assertBrowserConnectionEvidence(frameSchema);
   }
 }
 

@@ -1132,7 +1132,7 @@ Full login-error vocabulary (`pending`, `disabled`, `domain_not_allowed`, `group
 
 The [onboarding contract](system-analytics/execution-host-onboarding.md) owns the authorization and recovery rules.
 
-## Personal execution-host browser authorization (Designed)
+## Personal execution-host browser authorization (Implemented)
 
 Machine failures carry a safe `reason` and `message`. Browser failures carry a private JSON error with `details.reason`. Refusals must not disclose the code, display snapshot or owner of an unclaimed request.
 
@@ -1143,9 +1143,9 @@ Machine failures carry a safe `reason` and `message`. Browser failures carry a p
 | `discovery_window_expired` | 409 | Discover again for a new attempt when no existing attempt resolves. |
 | `authorization_not_approved` | 409 | Wait for explicit browser confirmation. |
 | `authorization_conflict`, `enrollment_identity_conflict` | 409 | Preserve the original key and attempt. Inspect the current instance, store and presentation. |
-| `authorization_expired`, `authorization_rejected`, `authorization_cancelled` | 410 | A definitive unused machine outcome permits a new attempt. |
+| `authorization_expired`, `authorization_rejected`, `authorization_cancelled` | 200 terminal status or 410 on an attempted mutation | A definitive unused machine outcome permits a new attempt. |
 | `browser_auth_rate_limited`, `challenge_limit` | 429 | Keep the attempt and observe `Retry-After`. |
-| `upgrade_maintenance_fence` | 503 | Retry the same attempt after the upgrade. |
+| `upgrade_maintenance_fence`, `enrollment_unavailable` | 503 | Retry after `Retry-After`. Preserve the original attempt. |
 | `authorization_unavailable` | 404 | Verify the code and account. Unknown, expired unbound and wrong-account requests disclose the same facts. |
 | `authorization_already_claimed`, `review_revision_stale`, `decision_nonce_invalid` | 409 | Reopen the current review. Restart on the computer if the session changed. |
 | `authorization_terminal` | 410 | Clear the settled card and restart on the computer if needed. |

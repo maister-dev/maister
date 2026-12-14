@@ -26,7 +26,7 @@ paths:
               schema:
                 type: string
                 enum:
-                  - no-store
+                  - "private, no-store"
           content:
             application/json:
               schema:
@@ -63,7 +63,7 @@ paths:
               schema:
                 type: string
                 enum:
-                  - no-store
+                  - "private, no-store"
           content:
             application/json:
               schema:
@@ -75,7 +75,7 @@ paths:
               schema:
                 type: string
                 enum:
-                  - no-store
+                  - "private, no-store"
           content:
             application/json:
               schema:
@@ -116,7 +116,7 @@ paths:
               schema:
                 type: string
                 enum:
-                  - no-store
+                  - "private, no-store"
           content:
             application/json:
               schema:
@@ -157,7 +157,7 @@ paths:
               schema:
                 type: string
                 enum:
-                  - no-store
+                  - "private, no-store"
           content:
             application/json:
               schema:
@@ -196,7 +196,7 @@ paths:
               schema:
                 type: string
                 enum:
-                  - no-store
+                  - "private, no-store"
           content:
             application/json:
               schema:
@@ -208,7 +208,7 @@ paths:
               schema:
                 type: string
                 enum:
-                  - no-store
+                  - "private, no-store"
           content:
             application/json:
               schema:
@@ -249,7 +249,7 @@ paths:
               schema:
                 type: string
                 enum:
-                  - no-store
+                  - "private, no-store"
           content:
             application/json:
               schema:
@@ -1483,6 +1483,10 @@ components:
       description: Authorization refused
       x-authorization-reasons:
         - invalid_enrollment_request
+        - instance_origin_invalid
+      headers:
+        Cache-Control:
+          schema: { type: string, enum: ["private, no-store"] }
       content:
         application/json:
           schema:
@@ -1494,6 +1498,9 @@ components:
         - instance_mismatch
         - credential_revoked
         - host_owner_inactive
+      headers:
+        Cache-Control:
+          schema: { type: string, enum: ["private, no-store"] }
       content:
         application/json:
           schema:
@@ -1502,6 +1509,9 @@ components:
       description: Authorization refused
       x-authorization-reasons:
         - enrollment_body_too_large
+      headers:
+        Cache-Control:
+          schema: { type: string, enum: ["private, no-store"] }
       content:
         application/json:
           schema:
@@ -1510,6 +1520,9 @@ components:
       description: Authorization refused
       x-authorization-reasons:
         - browser_auth_protocol_unsupported
+      headers:
+        Cache-Control:
+          schema: { type: string, enum: ["private, no-store"] }
       content:
         application/json:
           schema:
@@ -1519,6 +1532,8 @@ components:
       x-authorization-reasons:
         - browser_auth_rate_limited
       headers:
+        Cache-Control:
+          schema: { type: string, enum: ["private, no-store"] }
         Retry-After:
           schema:
             type: integer
@@ -1532,7 +1547,10 @@ components:
       description: Authorization refused
       x-authorization-reasons:
         - upgrade_maintenance_fence
+        - enrollment_unavailable
       headers:
+        Cache-Control:
+          schema: { type: string, enum: ["private, no-store"] }
         Retry-After:
           schema:
             type: integer
@@ -1546,6 +1564,9 @@ components:
       description: Authorization refused
       x-authorization-reasons:
         - invalid_enrollment_proof
+      headers:
+        Cache-Control:
+          schema: { type: string, enum: ["private, no-store"] }
       content:
         application/json:
           schema:
@@ -1556,6 +1577,9 @@ components:
         - authorization_conflict
         - enrollment_identity_conflict
         - discovery_window_expired
+      headers:
+        Cache-Control:
+          schema: { type: string, enum: ["private, no-store"] }
       content:
         application/json:
           schema:
@@ -1566,6 +1590,9 @@ components:
         - authorization_expired
         - authorization_rejected
         - authorization_cancelled
+      headers:
+        Cache-Control:
+          schema: { type: string, enum: ["private, no-store"] }
       content:
         application/json:
           schema:
@@ -1575,6 +1602,9 @@ components:
       x-authorization-reasons:
         - authorization_conflict
         - enrollment_identity_conflict
+      headers:
+        Cache-Control:
+          schema: { type: string, enum: ["private, no-store"] }
       content:
         application/json:
           schema:
@@ -1585,6 +1615,9 @@ components:
         - authorization_conflict
         - enrollment_identity_conflict
         - authorization_not_approved
+      headers:
+        Cache-Control:
+          schema: { type: string, enum: ["private, no-store"] }
       content:
         application/json:
           schema:
@@ -1878,8 +1911,7 @@ components:
           maxLength: 128
         hostKey:
           type: string
-          minLength: 1
-          maxLength: 128
+          pattern: ^[A-Za-z0-9_-]{8,64}$
         bootId:
           type: string
           minLength: 1
@@ -2102,23 +2134,20 @@ components:
       properties:
         instanceId:
           type: string
-          minLength: 1
-          maxLength: 128
+          pattern: ^[A-Za-z0-9_-]{1,128}$
         challengeId:
           type: string
-          minLength: 1
-          maxLength: 128
+          pattern: ^[A-Za-z0-9_-]{1,128}$
         attemptId:
           type: string
           format: uuid
+          pattern: ^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-4[0-9A-Fa-f]{3}-[89ABab][0-9A-Fa-f]{3}-[0-9A-Fa-f]{12}$
         hostKey:
           type: string
-          minLength: 1
-          maxLength: 128
+          pattern: ^[A-Za-z0-9_-]{8,64}$
         storeId:
           type: string
-          minLength: 1
-          maxLength: 128
+          pattern: ^[A-Za-z0-9_-]{1,128}$
         publicKey:
           type: string
           pattern: ^[A-Za-z0-9_-]{59}$
@@ -2210,6 +2239,7 @@ components:
         authorizationId:
           type: string
           format: uuid
+          pattern: ^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-4[0-9A-Fa-f]{3}-[89ABab][0-9A-Fa-f]{3}-[0-9A-Fa-f]{12}$
         publicLaunchRef:
           type: string
           pattern: ^[A-Za-z0-9_-]{43}$
@@ -2253,23 +2283,20 @@ components:
       properties:
         instanceId:
           type: string
-          minLength: 1
-          maxLength: 128
+          pattern: ^[A-Za-z0-9_-]{1,128}$
         challengeId:
           type: string
-          minLength: 1
-          maxLength: 128
+          pattern: ^[A-Za-z0-9_-]{1,128}$
         attemptId:
           type: string
           format: uuid
+          pattern: ^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-4[0-9A-Fa-f]{3}-[89ABab][0-9A-Fa-f]{3}-[0-9A-Fa-f]{12}$
         hostKey:
           type: string
-          minLength: 1
-          maxLength: 128
+          pattern: ^[A-Za-z0-9_-]{8,64}$
         storeId:
           type: string
-          minLength: 1
-          maxLength: 128
+          pattern: ^[A-Za-z0-9_-]{1,128}$
         publicKey:
           type: string
           pattern: ^[A-Za-z0-9_-]{59}$
@@ -2282,6 +2309,7 @@ components:
         authorizationId:
           type: string
           format: uuid
+          pattern: ^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-4[0-9A-Fa-f]{3}-[89ABab][0-9A-Fa-f]{3}-[0-9A-Fa-f]{12}$
         launchGeneration:
           type: string
           pattern: ^[A-Za-z0-9_-]{43}$
@@ -2322,23 +2350,20 @@ components:
       properties:
         instanceId:
           type: string
-          minLength: 1
-          maxLength: 128
+          pattern: ^[A-Za-z0-9_-]{1,128}$
         challengeId:
           type: string
-          minLength: 1
-          maxLength: 128
+          pattern: ^[A-Za-z0-9_-]{1,128}$
         attemptId:
           type: string
           format: uuid
+          pattern: ^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-4[0-9A-Fa-f]{3}-[89ABab][0-9A-Fa-f]{3}-[0-9A-Fa-f]{12}$
         hostKey:
           type: string
-          minLength: 1
-          maxLength: 128
+          pattern: ^[A-Za-z0-9_-]{8,64}$
         storeId:
           type: string
-          minLength: 1
-          maxLength: 128
+          pattern: ^[A-Za-z0-9_-]{1,128}$
         publicKey:
           type: string
           pattern: ^[A-Za-z0-9_-]{59}$
@@ -2351,6 +2376,7 @@ components:
         authorizationId:
           type: string
           format: uuid
+          pattern: ^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-4[0-9A-Fa-f]{3}-[89ABab][0-9A-Fa-f]{3}-[0-9A-Fa-f]{12}$
           nullable: true
     HostBrowserStatus:
       oneOf:
@@ -2427,23 +2453,20 @@ components:
       properties:
         instanceId:
           type: string
-          minLength: 1
-          maxLength: 128
+          pattern: ^[A-Za-z0-9_-]{1,128}$
         challengeId:
           type: string
-          minLength: 1
-          maxLength: 128
+          pattern: ^[A-Za-z0-9_-]{1,128}$
         attemptId:
           type: string
           format: uuid
+          pattern: ^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-4[0-9A-Fa-f]{3}-[89ABab][0-9A-Fa-f]{3}-[0-9A-Fa-f]{12}$
         hostKey:
           type: string
-          minLength: 1
-          maxLength: 128
+          pattern: ^[A-Za-z0-9_-]{8,64}$
         storeId:
           type: string
-          minLength: 1
-          maxLength: 128
+          pattern: ^[A-Za-z0-9_-]{1,128}$
         publicKey:
           type: string
           pattern: ^[A-Za-z0-9_-]{59}$
@@ -2456,6 +2479,7 @@ components:
         authorizationId:
           type: string
           format: uuid
+          pattern: ^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-4[0-9A-Fa-f]{3}-[89ABab][0-9A-Fa-f]{3}-[0-9A-Fa-f]{12}$
         decisionWitness:
           type: string
           pattern: ^[A-Za-z0-9_-]{43}$
@@ -2475,23 +2499,20 @@ components:
       properties:
         instanceId:
           type: string
-          minLength: 1
-          maxLength: 128
+          pattern: ^[A-Za-z0-9_-]{1,128}$
         challengeId:
           type: string
-          minLength: 1
-          maxLength: 128
+          pattern: ^[A-Za-z0-9_-]{1,128}$
         attemptId:
           type: string
           format: uuid
+          pattern: ^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-4[0-9A-Fa-f]{3}-[89ABab][0-9A-Fa-f]{3}-[0-9A-Fa-f]{12}$
         hostKey:
           type: string
-          minLength: 1
-          maxLength: 128
+          pattern: ^[A-Za-z0-9_-]{8,64}$
         storeId:
           type: string
-          minLength: 1
-          maxLength: 128
+          pattern: ^[A-Za-z0-9_-]{1,128}$
         publicKey:
           type: string
           pattern: ^[A-Za-z0-9_-]{59}$
@@ -2504,6 +2525,7 @@ components:
         authorizationId:
           type: string
           format: uuid
+          pattern: ^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-4[0-9A-Fa-f]{3}-[89ABab][0-9A-Fa-f]{3}-[0-9A-Fa-f]{12}$
           nullable: true
     HostBrowserCancel:
       oneOf:
@@ -2530,8 +2552,7 @@ components:
       properties:
         instanceId:
           type: string
-          minLength: 1
-          maxLength: 128
+          pattern: ^[A-Za-z0-9_-]{1,128}$
         action:
           type: string
           enum:
@@ -2549,8 +2570,7 @@ components:
             - unpair
         attemptId:
           type: string
-          minLength: 1
-          maxLength: 128
+          pattern: ^[A-Za-z0-9_-]{1,128}$
     ChallengeResponse:
       type: object
       additionalProperties: false
@@ -2597,36 +2617,29 @@ components:
       properties:
         instanceId:
           type: string
-          minLength: 1
-          maxLength: 128
+          pattern: ^[A-Za-z0-9_-]{1,128}$
         challengeId:
           type: string
-          minLength: 1
-          maxLength: 128
+          pattern: ^[A-Za-z0-9_-]{1,128}$
         attemptId:
           type: string
-          minLength: 1
-          maxLength: 128
+          pattern: ^[A-Za-z0-9_-]{1,128}$
         hostKey:
           type: string
-          minLength: 1
-          maxLength: 128
+          pattern: ^[A-Za-z0-9_-]{8,64}$
         storeId:
           type: string
-          minLength: 1
-          maxLength: 128
+          pattern: ^[A-Za-z0-9_-]{1,128}$
         invitation:
           type: string
           minLength: 1
           maxLength: 512
         publicKey:
           type: string
-          minLength: 1
-          maxLength: 256
+          pattern: ^[A-Za-z0-9_-]{59}$
         signature:
           type: string
-          minLength: 1
-          maxLength: 256
+          pattern: ^[A-Za-z0-9_-]{86}$
     RecoverEnrollmentRequest:
       type: object
       additionalProperties: false
@@ -2649,35 +2662,28 @@ components:
       properties:
         instanceId:
           type: string
-          minLength: 1
-          maxLength: 128
+          pattern: ^[A-Za-z0-9_-]{1,128}$
         challengeId:
           type: string
-          minLength: 1
-          maxLength: 128
+          pattern: ^[A-Za-z0-9_-]{1,128}$
         attemptId:
           type: string
-          minLength: 1
-          maxLength: 128
+          pattern: ^[A-Za-z0-9_-]{1,128}$
         hostKey:
           type: string
-          minLength: 1
-          maxLength: 128
+          pattern: ^[A-Za-z0-9_-]{8,64}$
         storeId:
           type: string
-          minLength: 1
-          maxLength: 128
+          pattern: ^[A-Za-z0-9_-]{1,128}$
         invitationDigest:
           type: string
           pattern: '^[a-f0-9]{64}$'
         publicKey:
           type: string
-          minLength: 1
-          maxLength: 256
+          pattern: ^[A-Za-z0-9_-]{59}$
         signature:
           type: string
-          minLength: 1
-          maxLength: 256
+          pattern: ^[A-Za-z0-9_-]{86}$
     Credential:
       type: object
       additionalProperties: false

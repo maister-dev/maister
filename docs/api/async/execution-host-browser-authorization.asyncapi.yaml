@@ -48,8 +48,6 @@ components:
             - cancelled
             - expired
             - policy_invalid
-            - committed
-            - already_registered
             - disconnected
             - connected
         hostId:
@@ -61,6 +59,26 @@ components:
         occurredAt:
           type: string
           format: date-time
+      oneOf:
+        - properties:
+            state:
+              enum: [reviewing, approved, rejected, cancelled, expired, policy_invalid]
+          not:
+            anyOf:
+              - required: [hostId]
+              - required: [connected]
+        - required: [hostId, connected]
+          properties:
+            state:
+              enum: [connected]
+            connected:
+              enum: [true]
+        - required: [hostId, connected]
+          properties:
+            state:
+              enum: [disconnected]
+            connected:
+              enum: [false]
     HostAuthorizationAccessEnded:
       type: object
       additionalProperties: false

@@ -23,6 +23,23 @@ test("CT-HBA-12 browser authorization has closed request shapes and advertises p
   assert.doesNotThrow(() => validateHostBrowserAuthContract(...contracts));
   contracts[0].components.schemas.HostBrowserOptionsRequest.additionalProperties = true;
   assert.throws(() => validateHostBrowserAuthContract(...contracts), /closed object/);
+  contracts[0].components.schemas.HostBrowserOptionsRequest.additionalProperties = false;
+  const review = contracts[1].paths["/api/me/host-authorization/review"].post;
+  const fetchSite = review.parameters.find(({ name }) => name === "Sec-Fetch-Site");
+  fetchSite.required = false;
+  assert.throws(() => validateHostBrowserAuthContract(...contracts), /requires Sec-Fetch-Site/);
+  fetchSite.required = true;
+  const session = review.parameters.find(({ name }) => name === "X-Maister-Review-Session");
+  session.required = false;
+  assert.throws(() => validateHostBrowserAuthContract(...contracts), /review session/);
+  session.required = true;
+  const key = contracts[0].components.schemas.HostBrowserCancelRequest.properties.hostKey;
+  const pattern = key.pattern;
+  key.pattern = "^[A-Za-z0-9_-]{1,128}$";
+  assert.throws(() => validateHostBrowserAuthContract(...contracts), /machine proof/);
+  key.pattern = pattern;
+  delete contracts[1].components.responses.HostBrowser410.headers["Cache-Control"];
+  assert.throws(() => validateHostBrowserAuthContract(...contracts), /private no-store/);
 });
 
 test("CT-EDGE-HBA-10 browser authorization event frames reject sensitive fields and heartbeat ids", () => {
@@ -31,6 +48,18 @@ test("CT-EDGE-HBA-10 browser authorization event frames reject sensitive fields 
   event.properties.decisionNonce = { type: "string" };
   assert.throws(() => validateHostBrowserAuthContract(...contracts), /unexpected event field/);
   delete event.properties.decisionNonce;
+  const variants = event.oneOf;
+  delete event.oneOf;
+  assert.throws(() => validateHostBrowserAuthContract(...contracts), /connection evidence/);
+  event.oneOf = variants;
+  const stream = contracts[2].channels["/api/me/host-authorization/stream"];
+  const original = stream.subscribe.message.oneOf[0].payload;
+  stream.subscribe.message.oneOf[0].payload = {
+    ...event,
+    properties: { ...event.properties, userCode: { type: "string" } },
+  };
+  assert.throws(() => validateHostBrowserAuthContract(...contracts), /unexpected event field/);
+  stream.subscribe.message.oneOf[0].payload = original;
   contracts[2].channels["/api/me/host-authorization/stream"]["x-sse-heartbeat"].id = "1";
   assert.throws(() => validateHostBrowserAuthContract(...contracts), /heartbeat/);
 });
