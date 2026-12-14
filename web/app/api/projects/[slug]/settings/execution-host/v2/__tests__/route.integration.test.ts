@@ -357,6 +357,7 @@ it("IT-ONB-10 IT-EDGE-ONB-08 authorizes only the approved project source and rec
     return { status: 503, body: {} };
   });
   await Promise.race([probeStarted.promise, staleProbe]);
+  const otherRunner = randomUUID();
   const firstCheck = check();
   try {
     await Promise.race([started.promise, firstCheck.then((result) => {
@@ -370,7 +371,6 @@ it("IT-ONB-10 IT-EDGE-ONB-08 authorizes only the approved project source and rec
     expect(checking).toMatchObject({ bindings: [{ selectedRunnerReadiness: { checkInProgress: true } }] });
     expect(checking.viewRevision).not.toBe(connectedView.viewRevision);
     expect(await event()).toContain(checking.viewRevision);
-    const otherRunner = randomUUID();
     await database.db.insert(platformAcpRunners).values({ id: otherRunner, adapter: "claude", capabilityAgent: "claude",
       provider: { kind: "anthropic" }, model: "other-model", env: {} });
     await noteInteractiveRunnerDemand(database.db, project.id, [otherRunner]);
@@ -409,6 +409,15 @@ it("IT-ONB-10 IT-EDGE-ONB-08 authorizes only the approved project source and rec
     expect(await enrolledLaunchRunnerPreview(database.db, project.id, hostId, [runnerId])).toMatchObject({ readiness: reason });
   }
   await expectReadiness("git_source_unavailable");
+  const [primary] = await database.db.select().from(platformAcpRunners).where(eq(platformAcpRunners.id, otherRunner));
+  await database.db.transaction(async (tx) => {
+    await declareStageDHostRegistryWriter(tx);
+    await tx.insert(readiness).values({ hostId, projectId: project.id, grantRevision: 1n, runnerId: otherRunner,
+      runnerRevision: projectRunnerRevision(primary), observationId, effectiveProfileDigest: executionProfileDigest(lease),
+      reason: null, checkedAt: now, expiresAt: new Date(now.getTime() + 40_000) });
+  });
+  const multiRunnerPreview = () => enrolledLaunchRunnerPreview(database.db, project.id, hostId, [otherRunner, runnerId]);
+  expect(await multiRunnerPreview()).toMatchObject({ runnerId, readiness: "git_source_unavailable" });
   // A failure before local cache invalidation must supersede the old positive attestation.
   const clearCooldown = () => database.db.update(executionHostRunnerCheckLocks).set({ cooldownUntil: null })
     .where(eq(executionHostRunnerCheckLocks.runnerId, runnerId));
@@ -424,6 +433,7 @@ it("IT-ONB-10 IT-EDGE-ONB-08 authorizes only the approved project source and rec
   await refresh();
   expect(probe).not.toHaveBeenCalled();
   await expectReadiness("runner_configuration_unavailable");
+  expect(await multiRunnerPreview()).toMatchObject({ runnerId, readiness: "runner_configuration_unavailable" });
   await clearCooldown();
   await expect(checkProjectRunner(database.db, actor, checkTag, input, dispatch)).resolves.toMatchObject({ kind: "checked" });
   await refresh();
@@ -442,6 +452,7 @@ it("IT-ONB-10 IT-EDGE-ONB-08 authorizes only the approved project source and rec
       .where(and(eq(readiness.hostId, hostId), eq(readiness.runnerId, runnerId)));
   });
   await expectReadiness("probe_pending");
+  expect(await multiRunnerPreview()).toMatchObject({ runnerId, readiness: "probe_pending" });
   await database.db.transaction(async (tx) => {
     await declareStageDHostRegistryWriter(tx);
     await tx.update(readiness).set({ effectiveProfileDigest: executionProfileDigest(lease), runnerRevision: "c".repeat(64) })
@@ -455,6 +466,7 @@ it("IT-ONB-10 IT-EDGE-ONB-08 authorizes only the approved project source and rec
     }).where(eq(executionHostDelivery.hostId, hostId));
   });
   await expectReadiness("runner_check_unsupported");
+  expect(await multiRunnerPreview()).not.toHaveProperty("runnerId");
   const unsupported = await check();
   expect(unsupported.status).toBe(426);
   expect(await unsupported.json()).toEqual({ reason: "runner_check_unsupported" });

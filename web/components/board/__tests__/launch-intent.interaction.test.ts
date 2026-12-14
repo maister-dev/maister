@@ -22,6 +22,7 @@ vi.mock("next-intl", () => ({
     key === "admission.actualSupervisorAtEpoch" && values
       ? `${values.displayName} (${values.assignmentEpoch})`
       : key === "executionHostDefaultNamed" && values ? "Default · " + String(values.name)
+      : key === "stageDAffectedRunner" && values ? String(values.runner)
       : key === "stageDAssignedHost" && values ? String(values.host) : `${namespace}.${key}`,
 }));
 
@@ -455,7 +456,7 @@ it("IT-ONB-11 shows one automatic placement and hides the last runner verdict wh
       return Response.json({
         ...initial,
         placementV2: { kind: "pinned", executionHostId: host.id },
-        selectedHostRunner: { ...host, readiness: "ready" },
+        selectedHostRunner: { ...host, readiness: "runner_smoke_required", runnerId: "secondary-review" },
       });
 
     return url.includes("flowId=") ? preview.promise : Response.json(initial);
@@ -474,11 +475,13 @@ it("IT-ONB-11 shows one automatic placement and hides the last runner verdict wh
   });
 
   await chooseHost("Laptop");
-  expect(document.body.textContent).toContain("launch.stageDWait.ready");
+  expect(document.body.textContent).toContain("launch.stageDWait.runner_smoke_required");
+  expect(document.body.textContent).toContain("secondary-review");
   await chooseHost("launch.executionHostAutomatic");
-  expect(document.body.textContent).not.toContain("launch.stageDWait.ready");
+  expect(document.body.textContent).not.toContain("secondary-review");
+  expect(document.body.textContent).not.toContain("launch.stageDWait.runner_smoke_required");
   await act(async () => preview.resolve(Response.json(initial)));
-  expect(document.body.textContent).not.toContain("launch.stageDWait.ready");
+  expect(document.body.textContent).not.toContain("launch.stageDWait.runner_smoke_required");
 });
 
 it("IT-ONB-11 finds a request from another tab and offers a new ordinary launch after its Run settles", async () => {

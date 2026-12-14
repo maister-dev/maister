@@ -3022,6 +3022,7 @@
     "executionHost": "Supervisor",
     "executionHostDefault": "Use default supervisor",
     "executionHostAutomatic": "Any eligible supervisor",
+    "stageDAffectedRunner": "Runner {runner}",
     "stageDAssignedHost": "Assigned supervisor: {host}",
     "stageDOpenRun": "Open Run",
     "stageDRefresh": "Refresh status",

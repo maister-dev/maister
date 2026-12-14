@@ -182,7 +182,7 @@ type LaunchOptions = {
   relaunch?: LaunchVerdict;
   flows: LaunchFlowOption[];
   runners: LaunchRunnerOption[];
-  selectedHostRunner?: { id: string; displayName: string; readiness: ProjectDefaultRunnerReadiness } | null;
+  selectedHostRunner?: { id: string; displayName: string; runnerId?: string; readiness: ProjectDefaultRunnerReadiness } | null;
   sessions?: LaunchSessionOption[];
   runnerSlots?: FlowRunnerSlotPreview[];
   consensusRunnerSlots?: ConsensusRunnerSlotPreview[];
@@ -2078,6 +2078,11 @@ function LaunchPopoverContent({
                     }}
                   />
                   {!previewPending && !optionsError && options.selectedHostRunner ? <p className="text-sm text-mute" role="status">
+                    {options.selectedHostRunner.runnerId ? (
+                      <strong className="block break-all">
+                        {t("stageDAffectedRunner", { runner: options.selectedHostRunner.runnerId })}
+                      </strong>
+                    ) : null}
                     {t(`stageDWait.${options.selectedHostRunner.readiness}`)}
                   </p> : null}
                   {moreHostCursor ? <Button type="button" size="sm" variant="secondary" disabled={busy || loadingHosts}

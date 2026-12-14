@@ -159,6 +159,7 @@ by the server. See [admission](../../system-analytics/task-launch-admission.md).
 for compatibility. `consensusRunnerSlots` retains the consensus-only subset
 for existing clients. The browser sends draft choices through the no-store
 `POST /api/runs/launch-options` and submits the matching settings token.
+The dialog receives a placement-bound settings token even when the task still needs a Flow. For a pinned host, the preview names the affected runner beside its next step. It shows the first current failure in selection order before pending probes and clears that guidance while a new preview loads.
 Project mapping changes use the existing project-scoped
 `PATCH /api/projects/{slug}/flow-runner-remaps`, guarded by `editSettings`.
 The consensus admission contract is described in

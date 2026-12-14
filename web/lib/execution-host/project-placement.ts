@@ -158,11 +158,18 @@ async function enrolledPlacementEvidence(db: Db, host: ExecutionHost, demand: Pl
       inArray(executionHostProjectReadiness.runnerId, runnerIds),
       sql`${executionHostProjectReadiness.expiresAt} > statement_timestamp()`,
     ));
-  const current = evidence.filter(({ ready, runner }) => runner.enabled &&
-    matchesProjectRunnerEvidence(ready, projectRunnerRevision(runner), profile));
-  const failure = current.find(({ ready }) => ready.reason !== null);
-  if (failure || current.length !== runnerIds.length)
-    return { reason: failure?.ready.reason ?? "launch_runner_readiness_required" } as const;
+  const current = new Map(evidence
+    .filter(({ ready, runner }) => runner.enabled &&
+      matchesProjectRunnerEvidence(ready, projectRunnerRevision(runner), profile))
+    .map(({ ready }) => [ready.runnerId, ready.reason] as const));
+  // Surface a known refusal before pending probes, in Flow order regardless of SQL row order.
+  for (const runnerId of runnerIds) {
+    const reason = current.get(runnerId);
+    if (reason) return { reason, runnerId } as const;
+  }
+  const pending = runnerIds.find((id) => !current.has(id));
+  if (pending !== undefined)
+    return { reason: "launch_runner_readiness_required", runnerId: pending } as const;
   return {
     total, witness: { kind: "outbound", source: source.binding, observationId: scoped.observed.observationId, profile, runnerIds },
   } as const;
@@ -181,7 +188,10 @@ export async function enrolledLaunchRunnerPreview(
   const readiness = result.total !== undefined ? "ready" : reason.success ? reason.data
     : result.reason === "project_binding_required" ? "binding_pending"
     : result.reason === "launch_execution_host_unavailable" ? "host_disconnected" : "probe_pending";
-  return { id: hostId, displayName: host.displayName, readiness };
+  return {
+    id: hostId, displayName: host.displayName, readiness,
+    ...(result.runnerId ? { runnerId: result.runnerId } : {}),
+  };
 }
 
 const directRunnerEvidence = z.strictObject({ checkedAt: z.iso.datetime(), revisions: z.record(z.string(), z.string()) });

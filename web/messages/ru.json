@@ -3022,6 +3022,7 @@
     "executionHost": "Супервизор",
     "executionHostDefault": "Использовать супервизор по умолчанию",
     "executionHostAutomatic": "Любой подходящий супервизор",
+    "stageDAffectedRunner": "Раннер {runner}",
     "stageDAssignedHost": "Назначенный супервизор: {host}",
     "stageDOpenRun": "Открыть запуск",
     "stageDRefresh": "Обновить статус",

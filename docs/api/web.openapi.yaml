@@ -45228,6 +45228,11 @@ components:
           properties:
             id: { type: string, minLength: 1, maxLength: 128 }
             displayName: { type: string, minLength: 1, maxLength: 256 }
+            runnerId:
+              type: string
+              minLength: 1
+              maxLength: 128
+              description: Selected runner with a failed or pending check. Absent for host-wide conditions and successful previews.
             readiness: { type: string, enum: [ready, host_disconnected, binding_pending, runner_unselected, probe_pending, runner_check_unsupported, host_transport_operations_unavailable, runner_disabled, runner_diagnostics_unavailable, runner_adapter_unavailable, runner_configuration_unavailable, runner_smoke_required, git_source_unavailable, facade_toolset_unavailable, facade_https_proof_required, facade_web_unreachable, host_readiness_probe_unavailable] }
         placementV2: { $ref: "#/components/schemas/TaskLaunchPlacementV2" }
         activeVersionedLaunch: { $ref: "#/components/schemas/TaskLaunchLifecycleV1" }
@@ -45269,7 +45274,7 @@ components:
         settingsToken:
           type: string
           pattern: ^[a-f0-9]{64}$
-          description: Protects the displayed selected Flow revision, immutable package cut, runner catalog and current task configuration. Not an authorization grant.
+          description: Protects the displayed selected Flow revision, immutable package cut, runner catalog and current task configuration. Versioned previews bind the placement policy even before a Flow is selected. Not an authorization grant.
         qualification:
           anyOf:
             - $ref: "#/components/schemas/TaskQualificationSummary"
