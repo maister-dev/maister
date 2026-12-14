@@ -200,7 +200,7 @@ func elevateDesktopController(executable string, args ...string) (windows.Handle
 	result, _, callErr := shellExecuteEx.Call(uintptr(unsafe.Pointer(&info)))
 	if result == 0 {
 		if errors.Is(callErr, windows.ERROR_CANCELLED) {
-			return 0, errors.New("Windows administrator authorization was cancelled")
+			return 0, errors.New("Windows administrator authorization was cancelled. To verify manually, run start from an elevated Windows terminal.")
 		}
 		return 0, fmt.Errorf("start the Windows supervisor controller: %w", callErr)
 	}
@@ -220,14 +220,16 @@ func desktopPipeReference(ref string) (string, error) {
 	return `\\.\pipe\MAIsterSupervisorDesktop-` + ref, nil
 }
 
-func verifyDesktopProcess(process windows.Handle, exe string) (windows.Token, desktopPrincipal, error) {
-	if exe != "" {
-		name := make([]uint16, 32768)
-		length := uint32(len(name))
-		if err := windows.QueryFullProcessImageName(process, 0, &name[0], &length); err != nil || !strings.EqualFold(windows.UTF16ToString(name[:length]), exe) {
-			return 0, desktopPrincipal{}, errors.New("desktop process executable does not match the installed controller")
-		}
+func verifyDesktopImage(process windows.Handle, exe string) error {
+	name := make([]uint16, 32768)
+	length := uint32(len(name))
+	if err := windows.QueryFullProcessImageName(process, 0, &name[0], &length); err != nil || !strings.EqualFold(windows.UTF16ToString(name[:length]), exe) {
+		return errors.New("desktop process executable does not match the installed controller")
 	}
+	return nil
+}
+
+func readDesktopProcessToken(process windows.Handle) (windows.Token, desktopPrincipal, error) {
 	var token windows.Token
 	if err := windows.OpenProcessToken(process, windows.TOKEN_QUERY, &token); err != nil {
 		return 0, desktopPrincipal{}, err
@@ -254,6 +256,19 @@ func desktopPipePeer(conn net.Conn, server bool) (uint32, error) {
 		return 0, err
 	}
 	return pid, nil
+}
+
+func verifyLaunchedDesktopController(conn net.Conn, process windows.Handle, executable string, expectedSession uint32) error {
+	pid, err := windows.GetProcessId(process)
+	peer, peerErr := desktopPipePeer(conn, false)
+	if err != nil || peerErr != nil || pid == 0 || peer != pid {
+		return errors.New("unexpected Windows supervisor controller process")
+	}
+	var session uint32
+	if err := windows.ProcessIdToSessionId(pid, &session); err != nil || session == 0 || session != expectedSession {
+		return errors.New("Windows supervisor controller belongs to another desktop")
+	}
+	return verifyDesktopImage(process, executable)
 }
 
 func runDesktopBroker(p paths, origin string) error {
@@ -289,10 +304,6 @@ func runDesktopBroker(p paths, origin string) error {
 		return err
 	}
 	defer windows.CloseHandle(process)
-	pid, err := windows.GetProcessId(process)
-	if err != nil {
-		return err
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	stopListen := context.AfterFunc(ctx, func() { listener.Close() })
@@ -300,20 +311,13 @@ func runDesktopBroker(p paths, origin string) error {
 	stopListen()
 	listener.Close()
 	if err != nil {
-		return errors.New("Windows supervisor controller did not open the desktop channel")
+		return errors.New("Windows supervisor controller did not open the desktop channel. To verify manually, run start from an elevated Windows terminal.")
 	}
 	defer conn.Close()
-	peer, err := desktopPipePeer(conn, false)
-	if err != nil || peer != pid {
-		return errors.New("unexpected Windows supervisor controller process")
-	}
-	token, elevated, err := verifyDesktopProcess(process, executable)
-	if err != nil {
-		return err
-	}
-	defer token.Close()
-	if !desktopTokensMatch(token, elevated, principal) {
-		return errors.New("Windows supervisor controller belongs to another desktop")
+	// The medium-integrity broker has the exact runas process handle and the
+	// private pipe peer PID. The elevated endpoint verifies the split UAC token.
+	if err := verifyLaunchedDesktopController(conn, process, executable, principal.session); err != nil {
+		return fmt.Errorf("%w. To verify manually, run start from an elevated Windows terminal", err)
 	}
 	if err := conn.SetDeadline(time.Now().Add(desktopMaximum)); err != nil {
 		return err
@@ -383,7 +387,10 @@ func runDesktopController(p paths, ref, parent, origin string) error {
 		return err
 	}
 	defer windows.CloseHandle(process)
-	token, medium, err := verifyDesktopProcess(process, executable)
+	if err := verifyDesktopImage(process, executable); err != nil {
+		return err
+	}
+	token, medium, err := readDesktopProcessToken(process)
 	if err != nil {
 		return err
 	}
@@ -511,7 +518,7 @@ func verifyDesktopSocket(client, listener string) error {
 		return err
 	}
 	defer windows.CloseHandle(process)
-	token, peer, err := verifyDesktopProcess(process, "")
+	token, peer, err := readDesktopProcessToken(process)
 	if err != nil {
 		return err
 	}

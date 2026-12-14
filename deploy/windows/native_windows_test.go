@@ -3,11 +3,34 @@
 package main
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 )
+
+func TestConnectorControlStreamsRemainBounded(t *testing.T) {
+	var output connectorControlOutput
+	var diagnostic connectorControlDiagnostic
+	data := bytes.Repeat([]byte("x"), connectorControlLimit)
+	if written, err := output.Write(data); written != connectorControlLimit || err != nil {
+		t.Fatalf("valid control output rejected: %d, %v", written, err)
+	}
+	if written, err := output.Write([]byte("x")); written != 0 || err == nil || len(output.data) != connectorControlLimit {
+		t.Fatal("an oversized control response was retained")
+	}
+	if _, err := diagnostic.Write(data); err != nil {
+		t.Fatal(err)
+	}
+	marker := []byte("Connector refused: TLS certificate validation failed")
+	if _, err := diagnostic.Write(marker); err != nil {
+		t.Fatal(err)
+	}
+	if len(diagnostic.data) != connectorControlLimit || !bytes.HasSuffix(diagnostic.data, marker) {
+		t.Fatal("bounded diagnostics lost the final refusal")
+	}
+}
 
 func TestProtectedDirectoryPolicy(t *testing.T) {
 	expected, err := securityDescriptor(releasePolicy)

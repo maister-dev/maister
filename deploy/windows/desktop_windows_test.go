@@ -204,4 +204,20 @@ func TestWindowsDesktopPipeAttestsBothEndpoints(t *testing.T) {
 	if err := requirePipeOwner(client, owner); err != nil {
 		t.Fatal(err)
 	}
+	var session uint32
+	if err := windows.ProcessIdToSessionId(uint32(os.Getpid()), &session); err != nil {
+		t.Fatal(err)
+	}
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if session != 0 {
+		if err := verifyLaunchedDesktopController(incoming.conn, windows.CurrentProcess(), executable, session); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := verifyLaunchedDesktopController(incoming.conn, windows.CurrentProcess(), executable, session+1); err == nil {
+		t.Fatal("a matching process and executable were sufficient across console sessions")
+	}
 }

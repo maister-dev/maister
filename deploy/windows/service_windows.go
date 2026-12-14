@@ -307,6 +307,34 @@ func (b *connectorBroker) command(args ...string) *exec.Cmd {
 	return command
 }
 
+const connectorControlLimit = 4096
+
+type connectorControlOutput struct{ data []byte }
+
+func (output *connectorControlOutput) Write(data []byte) (int, error) {
+	if len(data) > connectorControlLimit-len(output.data) {
+		return 0, errors.New("connector control response exceeded its byte limit")
+	}
+	output.data = append(output.data, data...)
+	return len(data), nil
+}
+
+// Capture only the last bounded diagnostic, where the native CLI reports its
+// refusal. The broker maps this buffer to a public allowlist before sending it.
+type connectorControlDiagnostic struct{ data []byte }
+
+func (diagnostic *connectorControlDiagnostic) Write(data []byte) (int, error) {
+	size := len(data)
+	if size >= connectorControlLimit {
+		diagnostic.data = append(diagnostic.data[:0], data[size-connectorControlLimit:]...)
+	} else {
+		retained := min(connectorControlLimit-size, len(diagnostic.data))
+		copy(diagnostic.data, diagnostic.data[len(diagnostic.data)-retained:])
+		diagnostic.data = append(diagnostic.data[:retained], data...)
+	}
+	return size, nil
+}
+
 // CLI commands use stdin for enrollment and keep stderr private. They need a
 // separate kill-on-close job from the long-running connector.
 func runControl(ctx context.Context, command *exec.Cmd) ([]byte, error) {
@@ -317,7 +345,8 @@ func runControl(ctx context.Context, command *exec.Cmd) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	var output, diagnostic bytes.Buffer
+	var output connectorControlOutput
+	var diagnostic connectorControlDiagnostic
 	command.Stdout, command.Stderr = &output, &diagnostic
 	if err := command.Start(); err != nil {
 		windows.CloseHandle(job)
@@ -337,11 +366,11 @@ func runControl(ctx context.Context, command *exec.Cmd) ([]byte, error) {
 	if err := command.Wait(); err != nil {
 		var exit *exec.ExitError
 		if errors.As(err, &exit) {
-			exit.Stderr = diagnostic.Bytes()
+			exit.Stderr = diagnostic.data
 		}
 		return nil, err
 	}
-	return output.Bytes(), nil
+	return output.data, nil
 }
 
 func (b *connectorBroker) clearMarker() error {
@@ -423,7 +452,7 @@ func (b *connectorBroker) control(ctx context.Context, client net.Conn) {
 	command := b.command(args...)
 	command.Stdin = input
 	output, err := runControl(ctx, command)
-	if err != nil || len(output) > 4096 || !json.Valid(output) {
+	if err != nil || !json.Valid(output) {
 		log.Printf("local connector operation %s failed: %v", req.Action, err)
 		answer.Encode(response{Reason: connectorRefusal(err)})
 		return
