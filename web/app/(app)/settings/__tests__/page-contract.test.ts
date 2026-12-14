@@ -59,7 +59,7 @@ vi.mock("@/lib/execution-host/personal-inventory", () => ({
 }));
 
 vi.mock("@/components/settings/personal-execution-hosts", () => ({
-  PersonalExecutionHosts: () => null,
+  PersonalExecutionHosts: () => PERSONAL_HOSTS_LABEL,
 }));
 
 // The admin branch renders heavy client panels; stub them so this test asserts
@@ -92,6 +92,7 @@ vi.mock("@/components/settings/webhooks-panel", () => ({
   WebhooksPanel: () => null,
 }));
 
+const PERSONAL_HOSTS_LABEL = "Personal execution hosts";
 const FORBIDDEN = "Access restricted to admins";
 const ADMIN_ONLY_LABEL = "Repo home";
 
@@ -125,7 +126,7 @@ describe("SettingsPage authorization contract", () => {
     });
   });
 
-  it("renders the forbidden panel and loads NO admin data for a non-admin", async () => {
+  it("shows personal hosts without loading admin data for an active member", async () => {
     getSessionUserMock.mockResolvedValue({
       id: "u1",
       role: "member",
@@ -136,7 +137,8 @@ describe("SettingsPage authorization contract", () => {
     const { default: SettingsPage } = await import("../page");
     const html = renderToStaticMarkup(await SettingsPage());
 
-    expect(html).toContain(FORBIDDEN);
+    expect(html).toContain(PERSONAL_HOSTS_LABEL);
+    expect(html).not.toContain(FORBIDDEN);
     expect(html).not.toContain(ADMIN_ONLY_LABEL);
 
     expect(getDbMock).toHaveBeenCalledOnce();
@@ -160,6 +162,7 @@ describe("SettingsPage authorization contract", () => {
     const { default: SettingsPage } = await import("../page");
     const html = renderToStaticMarkup(await SettingsPage());
 
+    expect(html).toContain(PERSONAL_HOSTS_LABEL);
     expect(html).not.toContain(FORBIDDEN);
     expect(html).toContain(ADMIN_ONLY_LABEL);
 

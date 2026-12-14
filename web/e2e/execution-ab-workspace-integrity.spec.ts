@@ -118,11 +118,16 @@ test("WI-03 WI-07 saves, diagnoses, and resets workspace limits without restarti
     .click();
   await expect(page).toHaveURL(/settings#workspace-integrity-size$/);
   // React can retain a hidden copy of the field while streaming the page.
-  await expect(
-    page.locator("#workspace-integrity-size").filter({ visible: true }),
-  ).toHaveValue("1");
+  const size = page
+    .locator("#workspace-integrity-size")
+    .filter({ visible: true });
+  const save = page.getByRole("button", { name: "Save limits" });
+
+  await expect(size).toHaveValue("1");
   await page.getByRole("button", { name: "Reset Total size (MiB)" }).click();
-  await page.getByRole("button", { name: "Save limits" }).click();
+  await expect(size).toHaveValue("");
+  await expect(save).toBeEnabled();
+  await save.click();
   await expect(
     page.getByText("Workspace integrity limits saved."),
   ).toBeVisible();
@@ -136,13 +141,13 @@ test("WI-03 WI-07 saves, diagnoses, and resets workspace limits without restarti
 
   const duration = page.getByLabel("Duration (seconds)", { exact: true });
   await duration.fill("90");
-  await page.getByRole("button", { name: "Save limits" }).click();
+  await save.click();
   await expect(
     page.getByText("Effective value 90 from saved setting"),
   ).toBeVisible();
   await page.getByRole("button", { name: "Reset Duration (seconds)" }).focus();
   await page.keyboard.press("Enter");
-  await page.getByRole("button", { name: "Save limits" }).click();
+  await save.click();
   await expect(
     page.getByText("Effective value 120 from built-in default"),
   ).toBeVisible();

@@ -433,17 +433,20 @@ jobs:
       - name: Upload actual isolation reports
         id: isolation_reports
         if: always()
+        continue-on-error: true
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: execution-isolation-part-${{ matrix.part }}-of-6-reports
-          path: ${{ runner.temp }}/maister-isolation-evidence/ci-reports/
+          name: &isolation_reports_name execution-isolation-part-${{ matrix.part }}-of-6-reports
+          path: &isolation_reports_path ${{ runner.temp }}/maister-isolation-evidence/ci-reports/
           if-no-files-found: error
       - name: Preserve failed outer reports before runtime cleanup
+        id: isolation_raw_reports
         if: always()
+        continue-on-error: true
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: execution-isolation-part-${{ matrix.part }}-of-6-raw-reports
-          path: ${{ runner.temp }}/maister-isolation-evidence/maister-ab-isolation-*/vitest.json
+          name: &isolation_raw_reports_name execution-isolation-part-${{ matrix.part }}-of-6-raw-reports
+          path: &isolation_raw_reports_path ${{ runner.temp }}/maister-isolation-evidence/maister-ab-isolation-*/vitest.json
           if-no-files-found: error
       - name: Symbolize PostgreSQL crash cores before runtime cleanup
         if: failure() && steps.postgres_crash_capture.outcome == 'success'
@@ -472,12 +475,55 @@ jobs:
             COLIMA_HOME="$runtime_dir/colima" "$runtime_dir/bin/colima" --profile maister-s52 delete --force
           fi
       - name: Preserve isolation diagnostics
+        id: isolation_diagnostics
         if: always()
+        continue-on-error: true
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: execution-isolation-part-${{ matrix.part }}-of-6-diagnostics
-          path: ${{ runner.temp }}/maister-isolation-evidence/
+          name: &isolation_diagnostics_name execution-isolation-part-${{ matrix.part }}-of-6-diagnostics
+          path: &isolation_diagnostics_path ${{ runner.temp }}/maister-isolation-evidence/
           if-no-files-found: error
+      # Retry failed evidence uploads after cleanup with the same artifact identity.
+      - name: Wait for the artifact service before retrying
+        id: isolation_upload_backoff
+        if: >-
+          ${{ !cancelled() &&
+          (steps.isolation_reports.outcome == 'failure' ||
+          steps.isolation_raw_reports.outcome == 'failure' ||
+          steps.isolation_diagnostics.outcome == 'failure') }}
+        timeout-minutes: 1
+        shell: bash
+        run: sleep 45
+      - name: Retry isolation reports upload
+        id: isolation_reports_retry
+        if: ${{ !cancelled() && steps.isolation_reports.outcome == 'failure' }}
+        timeout-minutes: 1
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: *isolation_reports_name
+          path: *isolation_reports_path
+          if-no-files-found: error
+          overwrite: true
+      - name: Retry isolation raw-reports upload
+        id: isolation_raw_reports_retry
+        if: ${{ !cancelled() && steps.isolation_raw_reports.outcome == 'failure' }}
+        timeout-minutes: 1
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: *isolation_raw_reports_name
+          path: *isolation_raw_reports_path
+          if-no-files-found: error
+          overwrite: true
+      - name: Retry isolation diagnostics upload
+        id: isolation_diagnostics_retry
+        if: ${{ !cancelled() && steps.isolation_diagnostics.outcome == 'failure' }}
+        timeout-minutes: 1
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: *isolation_diagnostics_name
+          path: *isolation_diagnostics_path
+          if-no-files-found: error
+          overwrite: true
 
   execution-isolation-complete:
     name: A/B isolation complete (macOS Intel)
@@ -737,12 +783,7 @@ jobs:
           done
           candidate="${candidates[0]}"
           archives=("$candidate"/*.tar.gz)
-          # The hosted Ubuntu image grants write access to /opt during provisioning.
-          if [[ ! -d /opt || -L /opt || "$(stat -c '%u' /opt)" != 0 ]]; then
-            echo 'Expected /opt to be a root-owned directory on the disposable runner' >&2
-            exit 1
-          fi
-          sudo chmod go-w /opt
+          bash scripts/prepare-supervisor-linux-runner.sh
           # Use the job's supported Node binary on the disposable systemd runner.
           sudo install -m 0755 "$(command -v node)" /usr/local/bin/node
           if sudo /usr/local/bin/node deploy/maister-supervisor.mjs install-service \

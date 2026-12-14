@@ -116,6 +116,7 @@ describe("smoke ACP adapter CLI helpers", () => {
     );
   });
 
+  // Four CLI processes share a cache. The test must outlive the five-second startup gate.
   it("persists evidence for the named model only while the workload account can answer", async () => {
     const binaryPath = await fixtureBinary(fixturePath, ["--named-runner-access"]);
     cleanupDirs.push(dirname(binaryPath));
@@ -165,7 +166,7 @@ describe("smoke ACP adapter CLI helpers", () => {
       ...baseline,
       attestedRunnerProfiles: [{ profileDigest: runnerSmokeProfileDigest(otherRunner), checkedAt: expect.any(String) }],
     });
-  });
+  }, 15_000);
 
   it("checks the approved named Claude runner over the private workload handler", async () => {
     const binaryPath = await fixtureBinary(fixturePath, [

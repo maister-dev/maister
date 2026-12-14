@@ -10,6 +10,7 @@ import { TextField } from "@/components/ui/text-field";
 import { CopyButton } from "@/components/run-transcript/copy-button";
 import { SelectField } from "@/components/ui/select-field";
 import { LocalTime } from "@/components/ui/local-time";
+import { useIsClient } from "@/lib/use-is-client";
 
 const invitationPath = "/api/admin/execution-hosts/invitations";
 
@@ -68,6 +69,7 @@ export function ExecutionHostInvitation({
   const locale = useLocale();
   const [issued, setIssued] = useState<Invitation | null>(null);
   const [pending, setPending] = useState(false);
+  const disabled = !useIsClient() || pending;
   const [message, setMessage] = useState<keyof Copy | null>(null);
   const name = useRef<HTMLInputElement>(null);
   const token = useRef<HTMLInputElement>(null);
@@ -218,7 +220,7 @@ export function ExecutionHostInvitation({
             {copy.expiresAt} <LocalTime iso={issued.expiresAt} />
           </p>
           <Button
-            disabled={pending}
+            disabled={disabled}
             type="button"
             onClick={() => void cancel()}
           >
@@ -232,7 +234,7 @@ export function ExecutionHostInvitation({
         >
           <TextField
             required
-            disabled={pending}
+            disabled={disabled}
             inputRef={name}
             label={copy.hostLabel}
             maxLength={128}
@@ -240,7 +242,7 @@ export function ExecutionHostInvitation({
             onChange={setLabel}
           />
           <SelectField
-            disabled={pending}
+            disabled={disabled}
             label={copy.ownerId}
             options={[
               { value: "instance", label: copy.instanceOwner },
@@ -254,7 +256,7 @@ export function ExecutionHostInvitation({
             onChange={setOwner}
           />
           <Button
-            disabled={pending || !label.trim() || !owner}
+            disabled={disabled || !label.trim() || !owner}
             type="submit"
             variant="primary"
           >

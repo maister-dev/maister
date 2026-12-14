@@ -79,7 +79,12 @@ func TestPinnedServiceRuntime(t *testing.T) {
 }
 
 func TestPublishObject(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "runtime-objects")
+	// Match the canonical state root used by the workload even when TEMP uses an 8.3 alias.
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(root, "runtime-objects")
 	if err := os.Mkdir(dir, 0700); err != nil {
 		t.Fatal(err)
 	}

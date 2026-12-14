@@ -103,6 +103,37 @@ test("isolation CI uses six independent serial VM parts and a failure-closed com
   assert.deepEqual(workflow.jobs["execution-runtime-supervisor"].strategy.matrix, { node: ["24.22.3", "26.13.1"] });
 });
 
+test("isolation evidence uploads retry once after cleanup and keep a failed retry fatal", () => {
+  const { steps } = workflow.jobs["execution-isolation"];
+  const uploadIds = ["isolation_reports", "isolation_raw_reports", "isolation_diagnostics"];
+  const delay = steps.find((step) => step.id === "isolation_upload_backoff");
+
+  assert(delay, "artifact recovery must give the service time to recover");
+  assert(steps.indexOf(cleanup) < steps.indexOf(delay));
+  assert.equal(delay.run, "sleep 45");
+  assert.equal(delay["timeout-minutes"], 1);
+  assert.match(delay.if, /!cancelled\(\)/u);
+
+  for (const id of uploadIds) {
+    const first = steps.find((step) => step.id === id);
+    const retry = steps.find((step) => step.id === `${id}_retry`);
+
+    assert(first && retry, `missing artifact upload attempts for ${id}`);
+    const failed = `steps.${id}.outcome == 'failure'`;
+
+    assert.equal(first["continue-on-error"], true);
+    assert.equal(first.with["if-no-files-found"], "error");
+    assert(delay.if.includes(failed));
+    assert(steps.indexOf(first) < steps.indexOf(delay));
+    assert(steps.indexOf(delay) < steps.indexOf(retry));
+    assert.equal(retry.if, "${{ !cancelled() && " + failed + " }}");
+    assert.equal(retry["continue-on-error"] ?? false, false);
+    assert.equal(retry["timeout-minutes"], 1);
+    assert.equal(retry.uses, first.uses);
+    assert.deepEqual(retry.with, { ...first.with, overwrite: true });
+  }
+});
+
 test("isolation compile cache proves real inherited compilation before publishing a fresh private path and refuses disabled or missing capabilities", (context) => {
   const steps = workflow.jobs["execution-isolation"].steps;
   const index = steps.findIndex(

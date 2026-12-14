@@ -5,6 +5,7 @@ import { useRef, useState, type FormEvent, type ReactElement } from "react";
 
 import { Button } from "@/components/ui/button";
 import { TextField } from "@/components/ui/text-field";
+import { useIsClient } from "@/lib/use-is-client";
 import {
   integrityValueSchema,
   workspaceIntegrityFields,
@@ -34,6 +35,7 @@ export function WorkspaceIntegritySettingsCard({
   const [saved, setSaved] = useState(false);
   const [busy, setBusy] = useState(false);
   const inFlight = useRef(false);
+  const disabled = !useIsClient() || busy;
 
   function edit(field: IntegrityField, value: string | null): void {
     setDraft((previous) => ({ ...previous, [field]: value }));
@@ -132,7 +134,7 @@ export function WorkspaceIntegritySettingsCard({
               <div className="flex items-center gap-2">
                 <TextField
                   aria-describedby={`${definition.anchor}-status`}
-                  disabled={busy}
+                  disabled={disabled}
                   id={definition.anchor}
                   inputMode="numeric"
                   invalid={fieldError !== null}
@@ -148,7 +150,7 @@ export function WorkspaceIntegritySettingsCard({
                 <Button
                   aria-label={t("resetField", { field: t(`fields.${field}`) })}
                   isDisabled={
-                    busy ||
+                    disabled ||
                     current?.source !== "platform" ||
                     draft[field] === null
                   }
@@ -180,7 +182,7 @@ export function WorkspaceIntegritySettingsCard({
           );
         })}
         <Button
-          isDisabled={busy || Object.keys(draft).length === 0}
+          isDisabled={disabled || Object.keys(draft).length === 0}
           type="submit"
           variant="primary"
         >

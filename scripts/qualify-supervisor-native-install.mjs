@@ -75,8 +75,12 @@ try {
   assert.equal(manifest.buildId, buildId);
 
   if (!windows) {
-    run("chown", ["root", "/opt"], { admin: true });
-    run("/bin/chmod", ["go-w", "/opt"], { admin: true });
+    if (mac) {
+      run("chown", ["root", "/opt"], { admin: true });
+      run("/bin/chmod", ["go-w", "/opt"], { admin: true });
+    } else {
+      run("/bin/bash", ["scripts/prepare-supervisor-linux-runner.sh"]);
+    }
     run("/usr/bin/install", ["-d", "-m", "0755", "/opt/maister-native-fixture/bin"], { admin: true });
     run("/usr/bin/install", ["-m", "0755", process.execPath, node], { admin: true });
   }
