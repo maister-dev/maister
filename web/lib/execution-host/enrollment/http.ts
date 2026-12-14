@@ -29,15 +29,23 @@ export function enrollmentError(
     | "transfer"
     | "slotReleases"
     | "facadeProbe"
-    | "send",
+    | "send"
+    | "browserOptions"
+    | "browserBegin"
+    | "browserBind"
+    | "browserStatus"
+    | "browserComplete"
+    | "browserCancel",
 ): Response {
   if (error instanceof EnrollmentProblem) {
     const response = enrollmentJson(
       { reason: error.reason, message: error.message },
       error.status,
     );
-    if (error.status === 429) response.headers.set("Retry-After", "5");
-    if (error.status === 503) response.headers.set("Retry-After", "2");
+    if (error.status === 429 || error.status === 503) {
+      const delay = error.retryAfterSeconds ?? (error.status === 429 ? 5 : 2);
+      response.headers.set("Retry-After", String(Math.max(1, Math.min(60, Math.ceil(delay)))));
+    }
     return response;
   }
   if (isMaisterError(error)) {

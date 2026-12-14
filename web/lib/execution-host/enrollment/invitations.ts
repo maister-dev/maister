@@ -9,7 +9,6 @@ import pino from "pino";
 import { z } from "zod";
 
 import { readDirectHostConversion } from "../../../../runtime/execution-host-conversion";
-import { parseConfiguredAuthOrigin } from "@/lib/auth/safe-redirect";
 import { hasActiveGlobalRole } from "@/lib/authz";
 import {
   executionHostInstances,
@@ -19,6 +18,9 @@ import {
 import { MaisterError } from "@/lib/errors";
 import { assertUpgradeMaintenanceAllows } from "@/lib/maintenance/upgrade-fence";
 import { lockConvertibleDirectHost } from "./direct-conversion";
+import { assertEnrollmentInstanceOrigin, configuredOrigin, ensureExecutionHostInstance } from "./instance";
+
+export { configuredOrigin } from "./instance";
 
 type Transaction = Parameters<Parameters<Db["transaction"]>[0]>[0];
 
@@ -44,17 +46,6 @@ export const inviteInput = z.strictObject({
   (input) => input.directConversion === undefined ||
     (input.owner.kind === "instance" && readDirectHostConversion(input.directConversion) !== null),
 );
-
-export function configuredOrigin(): string {
-  const origin = parseConfiguredAuthOrigin();
-  if (!origin || !origin.startsWith("https://") || new URL(origin).port) {
-    throw new MaisterError(
-      "CONFIG",
-      "Set AUTH_URL to the public HTTPS origin on port 443 before enrolling execution hosts",
-    );
-  }
-  return origin;
-}
 
 export async function lockInvitationPrincipals(
   tx: Transaction,
@@ -119,24 +110,13 @@ export async function issueInvitation(
   const ownerUserId =
     input.owner.kind === "personal" ? input.owner.userId : null;
   const issued = await db.transaction(async (tx) => {
-    await tx
-      .insert(executionHostInstances)
-      .values({
-        id: "singleton",
-        instanceId: randomUUID(),
-        origin: instanceOrigin,
-      })
-      .onConflictDoNothing({ target: executionHostInstances.id });
+    await ensureExecutionHostInstance(tx, instanceOrigin);
     const [instance] = await tx
       .select()
       .from(executionHostInstances)
       .where(eq(executionHostInstances.id, "singleton"))
       .for("share");
-    if (!instance || instance.origin !== instanceOrigin)
-      throw new MaisterError(
-        "CONFIG",
-        "AUTH_URL differs from the execution host enrollment origin",
-      );
+    assertEnrollmentInstanceOrigin(instance, instanceOrigin);
 
     await lockInvitationPrincipals(tx, actorId, ownerUserId);
     const conversion = readDirectHostConversion(input.directConversion);

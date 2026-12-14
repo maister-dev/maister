@@ -78,6 +78,7 @@ import { durableWorkersHealth } from "@/lib/workers/health";
 import { sweepOperationalDispositions } from "@/lib/gc/operational-disposition";
 import { sweepTaskLaunchPreparationCleanup } from "@/lib/tasks/launch-preparation-cleanup";
 import { recoverInterruptedStandOperations } from "@/lib/stand-operations/recovery-sweep";
+import { sweepHostBrowserAuthorization } from "@/lib/execution-host/enrollment/browser-limits";
 import { stopRunForUser } from "@/lib/runs/stop";
 import { reconcileAssignmentCancellations } from "@/lib/specialist-assignments/controls";
 import { runWaitDeadlineSweep } from "@/lib/scheduler/handlers/wait-deadline";
@@ -382,6 +383,17 @@ export async function runSystemSweep(
   let executionObservability: ExecutionObservabilitySummary | null = null;
   let pressure: HostPressureSweepSummary | null = null;
   let oidcLogoutCleanup: PruneExpiredOidcLogoutResult | null = null;
+
+  try {
+    const authorization = await sweepHostBrowserAuthorization(getDb());
+    if (Object.values(authorization).some((count) => count > 0))
+      log.info(authorization, "system sweep retired browser authorization state");
+  } catch (error: unknown) {
+    const message = "browser authorization cleanup failed";
+    errors.push(message);
+    bundleErrors.push(message);
+    log.error({ errorType: error instanceof Error ? error.name : typeof error }, message);
+  }
 
   try {
     const waitDeadlines = await runWaitDeadlineSweep(getDb());

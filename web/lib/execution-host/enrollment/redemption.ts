@@ -4,13 +4,14 @@ import type { Db } from "@/lib/execution-host/db";
 
 import { randomBytes, randomUUID, timingSafeEqual, verify } from "node:crypto";
 
-import { and, count, eq, lte } from "drizzle-orm";
+import { and, eq, inArray, lte, sql } from "drizzle-orm";
 import pino from "pino";
 import { z } from "zod";
 
 import { readDirectHostConversion } from "../../../../runtime/execution-host-conversion";
 import {
   decodeMachinePublicKey,
+  browserAuthorizationActions,
   enrollmentProofBytes,
   machineProofActions,
   parseEnrollmentInvitation,
@@ -37,6 +38,7 @@ import {
 } from "./invitations";
 import { lockConvertibleDirectHost } from "./direct-conversion";
 import { EnrollmentProblem } from "./problem";
+import { chargeHostAuthorizationBudget } from "./browser-limits";
 
 type Transaction = Parameters<Parameters<Db["transaction"]>[0]>[0];
 const log = pino({ name: "execution-host-redemption" });
@@ -46,7 +48,7 @@ const maxOutstandingChallenges = 1_024;
 
 export const enrollmentChallengeInput = z.strictObject({
   instanceId: identifier,
-  action: z.enum(["enroll", "recoverEnrollment", ...machineProofActions]),
+  action: z.enum(["enroll", "recoverEnrollment", ...machineProofActions, ...browserAuthorizationActions]),
   attemptId: identifier,
 });
 
@@ -93,6 +95,7 @@ async function lockInstance(
       "instance_mismatch",
       "This invitation belongs to a different MAIster instance",
     );
+  return instance;
 }
 
 export async function issueEnrollmentChallenge(
@@ -100,9 +103,19 @@ export async function issueEnrollmentChallenge(
   input: z.infer<typeof enrollmentChallengeInput>,
 ) {
   const origin = configuredOrigin();
+  const browserIntake = input.action === "browserBegin" || input.action === "browserBind";
+  const browserRecovery = input.action === "browserStatus" || input.action === "browserComplete" || input.action === "browserCancel";
+  const browser = browserIntake || browserRecovery;
+  // No raw forwarded address is trusted by this boundary.
+  await chargeHostAuthorizationBudget(db,
+    browserIntake ? "browserChallenge" : browserRecovery ? "browserRecoveryChallenge" : "legacyChallenge",
+    "shared");
   return db.transaction(async (tx) => {
     // Serialize the global capacity check across Web processes.
-    await lockInstance(tx, input.instanceId, origin);
+    const instance = await lockInstance(tx, input.instanceId, origin);
+    if (browserIntake && !instance.personalRegistrationEnabled) {
+      throw new EnrollmentProblem(403, "personal_registration_disabled", "Personal host registration is unavailable");
+    }
     const now = await databaseNow(tx);
     await tx
       .delete(executionHostChallenges)
@@ -114,9 +127,14 @@ export async function issueEnrollmentChallenge(
     );
     await tx.delete(executionHostChallenges).where(scope);
     const [pending] = await tx
-      .select({ total: count() })
+      .select({
+        total: sql<number>`count(*)::int`,
+        browser: sql<number>`(count(*) FILTER (WHERE ${inArray(executionHostChallenges.action, browserAuthorizationActions)}))::int`,
+        intake: sql<number>`(count(*) FILTER (WHERE ${inArray(executionHostChallenges.action, ["browserBegin", "browserBind"])}))::int`,
+      })
       .from(executionHostChallenges);
-    if (!pending || pending.total >= maxOutstandingChallenges)
+    if (!pending || pending.total >= maxOutstandingChallenges ||
+        (browser && pending.browser >= 128) || (browserIntake && pending.intake >= 96))
       throw new EnrollmentProblem(
         429,
         "challenge_limit",

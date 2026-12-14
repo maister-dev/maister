@@ -1953,6 +1953,90 @@ table execution_events {
   }
 }
 
+table execution_host_browser_authorizations {
+  id text [pk, not null]
+  instance_id text [not null]
+  attempt_id text [not null]
+  public_launch_ref text [not null, unique]
+  host_key text [not null]
+  store_id text [not null]
+  public_key text [not null]
+  key_fingerprint text [not null]
+  display_label text [not null]
+  platform text [not null]
+  arch text [not null]
+  protocol_version integer [not null]
+  display_digest text [not null]
+  request_digest text [not null]
+  discovery_at "timestamp with time zone" [not null]
+  policy_revision bigint [not null]
+  presentation_mode text [not null]
+  presentation_generation integer [not null, default: 1]
+  launch_generation text
+  loopback_port integer
+  user_code_lookup_digest text
+  state text [not null]
+  revision integer [not null, default: 1]
+  browser_cookie_digest text
+  session_binding_digest text
+  decision_nonce_digest text
+  decision_witness_digest text
+  reviewed_by_user_id text
+  reviewed_account_security_revision bigint
+  approved_by_user_id text
+  approved_account_security_revision bigint
+  approved_at "timestamp with time zone"
+  committed_host_id text [unique]
+  committed_credential_id text [unique]
+  created_at "timestamp with time zone" [not null, default: `now()`]
+  expires_at "timestamp with time zone" [not null]
+  settled_at "timestamp with time zone"
+  outcome_expires_at "timestamp with time zone"
+
+  indexes {
+    (instance_id, attempt_id) [name: 'execution_host_browser_auth_attempt_uq', unique]
+    user_code_lookup_digest [name: 'execution_host_browser_auth_code_uq', unique]
+    (expires_at, id) [name: 'execution_host_browser_auth_active_exp_idx']
+    (settled_at, id) [name: 'execution_host_browser_auth_tombstone_idx']
+
+
+
+  }
+}
+
+table execution_host_browser_candidates {
+  id text [pk, not null]
+  authorization_id text [not null]
+  launch_generation text [not null]
+  cookie_digest text [not null, unique]
+  public_challenge text [not null, unique]
+  loopback_port integer [not null]
+  created_at "timestamp with time zone" [not null, default: `now()`]
+  expires_at "timestamp with time zone" [not null]
+  bound_at "timestamp with time zone"
+  consumed_at "timestamp with time zone"
+
+  indexes {
+    (authorization_id, launch_generation) [name: 'execution_host_browser_candidates_generation_idx']
+    (expires_at, id) [name: 'execution_host_browser_candidates_expiration_idx']
+
+  }
+}
+
+table execution_host_browser_rate_limits {
+  bucket_kind text [not null]
+  bucket_key_hash text [not null]
+  window_start "timestamp with time zone" [not null]
+  hits integer [not null]
+  expires_at "timestamp with time zone" [not null]
+
+  indexes {
+    (bucket_kind, bucket_key_hash, window_start) [pk]
+    expires_at [name: 'execution_host_browser_rate_limits_expiry_idx']
+
+  }
+}
+
 table execution_host_challenges {
   id text [pk, not null]
   instance_id text [not null]
@@ -2047,6 +2131,10 @@ table execution_host_instances {
   id text [pk, not null, default: 'singleton']
   instance_id text [not null, unique]
   origin text [not null]
+  personal_registration_enabled boolean [not null, default: false]
+  personal_registration_policy_revision bigint [not null, default: `1`]
+  personal_registration_updated_at "timestamp with time zone"
+  personal_registration_updated_by_user_id text
 }
 
 table execution_host_interactive_runner_demand {
@@ -6576,6 +6664,7 @@ table users {
   account_status_updated_at "timestamp with time zone"
   account_status_updated_by text
   must_change_password boolean [not null, default: false]
+  account_security_revision bigint [not null, default: `1`]
   last_login_at "timestamp with time zone"
   role_managed_by_provider text
   last_auth_provider text
@@ -6586,6 +6675,7 @@ table users {
 
   indexes {
     account_status [name: 'users_account_status_idx']
+
 
   }
 }
@@ -7732,6 +7822,18 @@ ref execution_events_execution_assignment_id_execution_assignments_id_fk: execut
 
 ref execution_events_run_session_incarnation_id_run_session_incarnations_id_fk: execution_events.run_session_incarnation_id > run_session_incarnations.id [delete: set null, update: no action]
 
+ref execution_host_browser_authorizations_instance_id_execution_host_instances_instance_id_fk: execution_host_browser_authorizations.instance_id > execution_host_instances.instance_id [delete: restrict, update: no action]
+
+ref execution_host_browser_authorizations_reviewed_by_user_id_users_id_fk: execution_host_browser_authorizations.reviewed_by_user_id > users.id [delete: restrict, update: no action]
+
+ref execution_host_browser_authorizations_approved_by_user_id_users_id_fk: execution_host_browser_authorizations.approved_by_user_id > users.id [delete: restrict, update: no action]
+
+ref execution_host_browser_authorizations_committed_host_id_execution_host_enrollments_host_id_fk: execution_host_browser_authorizations.committed_host_id > execution_host_enrollments.host_id [delete: restrict, update: no action]
+
+ref execution_host_browser_authorizations_committed_credential_id_execution_host_credentials_id_fk: execution_host_browser_authorizations.committed_credential_id > execution_host_credentials.id [delete: restrict, update: no action]
+
+ref execution_host_browser_candidates_authorization_id_execution_host_browser_authorizations_id_fk: execution_host_browser_candidates.authorization_id > execution_host_browser_authorizations.id [delete: cascade, update: no action]
+
 ref execution_host_challenges_instance_id_execution_host_instances_instance_id_fk: execution_host_challenges.instance_id > execution_host_instances.instance_id [delete: restrict, update: no action]
 
 ref execution_host_credentials_host_id_execution_host_enrollments_host_id_fk: execution_host_credentials.host_id > execution_host_enrollments.host_id [delete: restrict, update: no action]
@@ -7743,6 +7845,8 @@ ref execution_host_delivery_credential_fk: execution_host_delivery.(host_id, cre
 ref execution_host_enrollments_host_id_execution_hosts_id_fk: execution_host_enrollments.host_id > execution_hosts.id [delete: restrict, update: no action]
 
 ref execution_host_enrollments_owner_user_id_users_id_fk: execution_host_enrollments.owner_user_id > users.id [delete: restrict, update: no action]
+
+ref execution_host_instances_personal_registration_updated_by_user_id_users_id_fk: execution_host_instances.personal_registration_updated_by_user_id > users.id [delete: restrict, update: no action]
 
 ref execution_host_interactive_runner_demand_project_id_projects_id_fk: execution_host_interactive_runner_demand.project_id > projects.id [delete: cascade, update: no action]
 

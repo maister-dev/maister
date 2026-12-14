@@ -10,6 +10,12 @@ export const machineProofActions = [
   "unpair",
 ] as const;
 export type MachineProofAction = (typeof machineProofActions)[number];
+
+export const browserAuthorizationActions = [
+  "browserBegin", "browserBind", "browserStatus", "browserComplete", "browserCancel",
+] as const;
+
+export type BrowserAuthorizationAction = (typeof browserAuthorizationActions)[number];
 const proofPaths: Readonly<Record<MachineProofAction, string>> = {
   authenticate: "/api/execution-host/v1/sessions",
   beginRotation: "/api/execution-host/v1/credentials/rotate",

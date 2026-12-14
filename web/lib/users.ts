@@ -772,6 +772,9 @@ export async function hardDeleteAdminUser(
     // FIXME(any): drizzle table/column types are complex generics; any is safe here.
 
     const refChecks: Array<{ table: any; column: any }> = [
+      { table: schema.executionHostInstances, column: schema.executionHostInstances.personalRegistrationUpdatedByUserId },
+      { table: schema.executionHostBrowserAuthorizations, column: schema.executionHostBrowserAuthorizations.reviewedByUserId },
+      { table: schema.executionHostBrowserAuthorizations, column: schema.executionHostBrowserAuthorizations.approvedByUserId },
       { table: runs, column: runs.createdByUserId },
       { table: scratchRuns, column: scratchRuns.createdByUserId },
       { table: nodeAttempts, column: nodeAttempts.ownerUserId },
