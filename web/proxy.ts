@@ -4,6 +4,7 @@ import { NextResponse } from "next/server";
 import authConfig from "@/auth.config";
 import {
   CONNECT_COMPUTER_PATH,
+  CONNECT_PATH_HEADER,
   HOST_AUTH_CONTINUATION_COOKIE,
   HOST_AUTH_CONTINUATION_OPTIONS,
   parseConnectComputerReturnPath,
@@ -60,16 +61,15 @@ export default auth(async (req) => {
   }
 
   if (connectPath) {
-    const response = NextResponse.next();
+    const headers = new Headers(req.headers);
 
-    response.cookies.set(
-      HOST_AUTH_CONTINUATION_COOKIE,
-      connectPath,
-      HOST_AUTH_CONTINUATION_OPTIONS,
-    );
+    headers.set(CONNECT_PATH_HEADER, connectPath);
+    const response = NextResponse.next({ request: { headers } });
+
     response.headers.set("Cache-Control", "private, no-store");
     response.headers.set("Referrer-Policy", "no-referrer");
     response.headers.set("X-Frame-Options", "DENY");
+    response.headers.set("Content-Security-Policy", "frame-ancestors 'none'");
 
     return response;
   }
@@ -102,6 +102,14 @@ export default auth(async (req) => {
     for (const key of PEEK_PARAMS) destination.searchParams.delete(key);
 
     return NextResponse.rewrite(destination);
+  }
+
+  if (req.headers.has(CONNECT_PATH_HEADER)) {
+    const headers = new Headers(req.headers);
+
+    headers.delete(CONNECT_PATH_HEADER);
+
+    return NextResponse.next({ request: { headers } });
   }
 
   return NextResponse.next();

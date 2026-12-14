@@ -1,5 +1,6 @@
 export const POST_LOGIN_PATH = "/api/auth/post-login";
 
+export const CONNECT_PATH_HEADER = "x-maister-connect-path";
 export const CONNECT_COMPUTER_PATH = "/connect-computer";
 export const HOST_AUTH_CONTINUATION_COOKIE = "__Host-maister-host-continuation";
 export const HOST_AUTH_CONTINUATION_OPTIONS = {
@@ -9,6 +10,15 @@ export const HOST_AUTH_CONTINUATION_OPTIONS = {
   path: "/",
   maxAge: 600,
 } as const;
+
+export function isHostAuthorizationCookie(name: string): boolean {
+  return (
+    name === HOST_AUTH_CONTINUATION_COOKIE ||
+    /^__Host-maister-host-(?:review-[a-f0-9-]{36}|auth-[A-Za-z0-9_-]{43})$/u.test(
+      name,
+    )
+  );
+}
 
 export function parseConnectComputerReturnPath(raw: unknown): string | null {
   if (typeof raw !== "string") return null;

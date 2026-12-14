@@ -74,7 +74,7 @@ export async function changePassword(
   // so the redirect lands the user in the app without waiting for JWT refresh.
   const store = await cookies();
   const destination = parseConnectComputerReturnPath(
-    store.get(HOST_AUTH_CONTINUATION_COOKIE)?.value,
+    formData.get("next") ?? store.get(HOST_AUTH_CONTINUATION_COOKIE)?.value,
   );
 
   if (destination)

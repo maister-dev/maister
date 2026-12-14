@@ -66,6 +66,35 @@ describe("post-login landing & loop-free session invalidation (T13)", () => {
     mockState.authHandler.mockReset();
   });
 
+  it("serves only the manual recovery link when the desktop bootstrap cannot validate its origin", async () => {
+    const { GET: bootstrap } =
+      await import("@/app/(auth)/host-authorization/route");
+    const path = "/host-authorization?launch=" + "a".repeat(43);
+    const headers = { "sec-fetch-dest": "document" };
+
+    vi.stubEnv("AUTH_URL", "https://browser-auth.example.test");
+    const foreign = bootstrap(
+      new Request("https://other.example.test" + path, {
+        headers: {
+          ...headers,
+          host: "other.example.test",
+          "x-forwarded-host": "browser-auth.example.test",
+        },
+      }),
+    );
+
+    expect(foreign.status).toBe(403);
+    expect(foreign.headers.get("cache-control")).toBe("private, no-store");
+    const fallback = await foreign.text();
+
+    expect(fallback).toContain('href="/connect-computer"');
+    expect(fallback).not.toContain("<script");
+    vi.stubEnv("AUTH_URL", "http://localhost");
+    expect(
+      bootstrap(new Request("http://localhost" + path, { headers })).status,
+    ).toBe(503);
+  });
+
   it("IT-HBA-09 preserves a public computer-review destination through login and session invalidation", async () => {
     const origin = "https://browser-auth.example.test";
     const next = `/connect-computer?flow=${"a".repeat(43)}`;
@@ -84,6 +113,31 @@ describe("post-login landing & loop-free session invalidation (T13)", () => {
     expect(
       (await proxyFn(new NextRequest(login))).headers.get("location"),
     ).toBe(origin + next);
+    const activeReview = await proxyFn(new NextRequest(origin + next));
+
+    expect(activeReview.headers.get("content-security-policy")).toBe(
+      "frame-ancestors 'none'",
+    );
+    expect(activeReview.headers.get("set-cookie")).toBeNull();
+    mockState.sessionUser = {
+      id: "browser-user",
+      role: "member",
+      accountStatus: "active",
+      mustChangePassword: false,
+    };
+    const loggedIn = await postLoginGet(
+      new NextRequest(
+        origin + "/api/auth/post-login?next=" + encodeURIComponent(next),
+        {
+          headers: { cookie },
+        },
+      ),
+    );
+
+    expect(loggedIn.headers.get("location")).toBe(origin + next);
+    expect(
+      loggedIn.cookies.get("__Host-maister-host-continuation")?.value,
+    ).toBe("");
 
     const invalidated = await invalidatedGet(
       new NextRequest(
@@ -104,6 +158,53 @@ describe("post-login landing & loop-free session invalidation (T13)", () => {
     expect(invalidated.headers.get("set-cookie")).toContain(
       "__Host-maister-host-review-00000000-0000-4000-8000-000000000001=;",
     );
+    expect(
+      invalidated.cookies.get("__Host-maister-host-continuation")?.value,
+    ).toBe("");
+  });
+
+  it("IT-HBA-09 carries only the exact pending desktop binding through a stale JWT and password change", async () => {
+    const origin = "https://browser-auth.example.test";
+
+    vi.stubEnv("AUTH_URL", origin);
+    const flow = "a".repeat(43);
+    const path = "/connect-computer?flow=" + flow;
+    const candidate = "__Host-maister-host-auth-" + flow;
+    const unrelated = "__Host-maister-host-auth-" + "b".repeat(43);
+
+    mockState.proxyAuth = { user: { id: "stale-browser-user" } };
+    const page = await proxyFn(new NextRequest(origin + path));
+
+    expect(
+      page.headers.get("x-middleware-request-x-maister-connect-path"),
+    ).toBe(path);
+    const post =
+      origin + "/api/auth/post-login?next=" + encodeURIComponent(path);
+    const expired = await postLoginGet(new NextRequest(post));
+    const invalidated = await invalidatedGet(
+      new NextRequest(expired.headers.get("location")!, {
+        headers: { cookie: candidate + "=fixture; " + unrelated + "=other" },
+      }),
+    );
+
+    expect(
+      new URL(invalidated.headers.get("location")!).searchParams.get(
+        "callbackUrl",
+      ),
+    ).toBe(path);
+    expect(invalidated.cookies.has(candidate)).toBe(false);
+    expect(invalidated.cookies.get(unrelated)?.value).toBe("");
+    mockState.sessionUser = {
+      id: "browser-user",
+      role: "member",
+      accountStatus: "active",
+      mustChangePassword: true,
+    };
+    const enforced = await postLoginGet(new NextRequest(post));
+
+    expect(
+      new URL(enforced.headers.get("location")!).searchParams.get("next"),
+    ).toBe(path);
   });
 
   it("IT-OIDC-10: GET /api/auth/post-login honors NAV-02 role landing, status redirects, Cache-Control, and ignores spoofed X-Forwarded-Host", async () => {

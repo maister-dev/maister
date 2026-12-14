@@ -5,6 +5,7 @@ import pino from "pino";
 
 import {
   HOST_AUTH_CONTINUATION_COOKIE,
+  isHostAuthorizationCookie,
   parseConnectComputerReturnPath,
   resolveRequestPublicOrigin,
 } from "@/lib/auth/safe-redirect";
@@ -42,10 +43,22 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
 
   const target = new URL("/login", origin);
   const continuation = parseConnectComputerReturnPath(
-    req.cookies.get(HOST_AUTH_CONTINUATION_COOKIE)?.value,
+    req.nextUrl.searchParams.get("next") ??
+      req.cookies.get(HOST_AUTH_CONTINUATION_COOKIE)?.value,
   );
 
   if (continuation) target.searchParams.set("callbackUrl", continuation);
+  const flow =
+    continuation && new URL(continuation, origin).searchParams.get("flow");
+  // Only the matching desktop candidate may survive reauthentication.
+  // A claimed review still requires its original interactive session.
+  const candidate = flow ? "__Host-maister-host-auth-" + flow : null;
+
+  if (candidate && req.cookies.has(candidate))
+    log.info(
+      { reason },
+      "[FIX] preserving desktop handoff during reauthentication",
+    );
 
   if (reason) {
     target.searchParams.set("error", reason);
@@ -64,7 +77,8 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
   for (const incoming of req.cookies.getAll()) {
     if (
       (CHUNKED_AUTH_COOKIE_RE.test(incoming.name) ||
-        /^__Host-maister-host-review-[a-f0-9-]{36}$/u.test(incoming.name)) &&
+        isHostAuthorizationCookie(incoming.name)) &&
+      incoming.name !== candidate &&
       !seen.has(incoming.name)
     ) {
       seen.add(incoming.name);
