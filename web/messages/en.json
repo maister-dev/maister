@@ -2500,7 +2500,13 @@
     }
   },
   "connectComputer": {
+    "loading": "Loading the computer review…",
+    "reconnecting": "Reconnecting to authorization updates…",
+    "streamDisconnected": "Authorization updates are unavailable.",
+    "reconnect": "Reconnect",
+    "requestFailed": "The request could not reach MAIster. Try again.",
     "title": "Connect computer",
+    "owner": "Computer owner will be {owner}",
     "account": "Signed in as {email}",
     "enterCode": "Enter the confirmation code shown in your terminal.",
     "code": "Confirmation code",
@@ -2508,7 +2514,7 @@
     "platform": "Platform",
     "fingerprint": "Key fingerprint",
     "expires": "Expires",
-    "scope": "Connect only if you started this request and the codes match. This adds the computer to your personal execution hosts. Project and repository access require separate approval.",
+    "scope": "Connect only if you started this request and the codes match. Never share your code. This adds the computer to your personal execution hosts. Project and repository access require separate approval.",
     "cancel": "Cancel",
     "wrongAccount": "Wrong account?",
     "wrongAccountHelp": "Cancel this request, sign out, and restart authorization with the account that should own the computer.",

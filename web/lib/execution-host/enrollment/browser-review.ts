@@ -26,6 +26,7 @@ import { databaseNow } from "./invitations";
 import { EnrollmentProblem } from "./problem";
 import { hasActiveDeliveryLease } from "./session-lease";
 
+import { isOidcSessionRevoked } from "@/lib/auth/revocation";
 import { MaisterError } from "@/lib/errors";
 import {
   executionHostBrowserAuthorizations as authorizations,
@@ -34,12 +35,20 @@ import {
   executionHostInstances as instances,
   users,
 } from "@/lib/db/schema";
-import { hasActiveGlobalRole, requireActiveSession } from "@/lib/authz";
-import { auth } from "@/auth";
+import {
+  hasActiveGlobalRole,
+  requireActiveSessionWithIssueTime,
+} from "@/lib/authz";
 
 type Transaction = Parameters<Parameters<Db["transaction"]>[0]>[0];
 type Authorization = typeof authorizations.$inferSelect;
-type Actor = Readonly<{ id: string; issuedAt: number }>;
+type Actor = Readonly<{
+  id: string;
+  issuedAt: number;
+  provider?: string;
+  oidcSub?: string;
+  oidcSid?: string;
+}>;
 
 const log = pino({
   name: "personal-host-browser-review",
@@ -65,14 +74,12 @@ export const browserDecisionInput = z.strictObject({
 });
 
 export async function requireHostReviewActor(): Promise<Actor> {
-  const user = await requireActiveSession();
+  const { user, issuedAt, provider, oidcSub, oidcSid } =
+    await requireActiveSessionWithIssueTime();
 
   if (user.role !== "member" && user.role !== "admin") throw ineligible();
-  const session = await auth();
-  const issuedAt = session?.user?.sessionIssuedAtMs;
 
   if (
-    session?.user?.id !== user.id ||
     typeof issuedAt !== "number" ||
     !Number.isSafeInteger(issuedAt) ||
     issuedAt <= 0
@@ -83,7 +90,7 @@ export async function requireHostReviewActor(): Promise<Actor> {
       { details: { reason: "authentication_required" } },
     );
 
-  return { id: user.id, issuedAt };
+  return { id: user.id, issuedAt, provider, oidcSub, oidcSid };
 }
 
 function ineligible(): EnrollmentProblem {
@@ -118,6 +125,33 @@ function match(left: string | null, right: string): boolean {
   );
 }
 
+export function hostReviewSessionTag(actor: Actor): string {
+  return hmac("review-page", [
+    actor.id,
+    actor.issuedAt,
+    actor.provider,
+    actor.oidcSub,
+    actor.oidcSid,
+  ]);
+}
+
+export function assertHostReviewSession(
+  actor: Actor,
+  tag: string | null,
+): void {
+  if (
+    !tag ||
+    !ref.safeParse(tag).success ||
+    !match(tag, hostReviewSessionTag(actor))
+  ) {
+    log.warn(
+      { reason: "session_changed" },
+      "[FIX] refused stale browser review page",
+    );
+    throw ineligible();
+  }
+}
+
 function rotatedCookie(
   row: Authorization,
   actor: Actor,
@@ -125,8 +159,7 @@ function rotatedCookie(
 ): string {
   return hmac("review-cookie", [
     row.id,
-    actor.id,
-    actor.issuedAt,
+    hostReviewSessionTag(actor),
     accountRevision.toString(),
   ]);
 }
@@ -194,6 +227,8 @@ async function lockReviewAuthority(tx: Transaction, actor: Actor) {
   const [user] = await tx
     .select({
       id: users.id,
+      email: users.email,
+      name: users.name,
       accountStatus: users.accountStatus,
       role: users.role,
       mustChangePassword: users.mustChangePassword,
@@ -206,13 +241,40 @@ async function lockReviewAuthority(tx: Transaction, actor: Actor) {
 
   if (!user || !hasActiveGlobalRole(user, "member")) throw ineligible();
 
+  // Back-channel logout is independent of the account revision and may have
+  // committed while this request waited for the instance or account locks.
+  if (
+    await isOidcSessionRevoked(
+      actor.provider,
+      actor.oidcSub,
+      actor.oidcSid,
+      actor.issuedAt,
+      tx,
+    )
+  ) {
+    log.warn(
+      { reason: "session_revoked" },
+      "[FIX] browser authorization session ended during review",
+    );
+    throw new MaisterError(
+      "UNAUTHENTICATED",
+      "Sign in again before connecting this computer",
+    );
+  }
+
   return user;
 }
 
-function reviewResponse(row: Authorization, session: string, cookie: string) {
+function reviewResponse(
+  row: Authorization,
+  session: string,
+  cookie: string,
+  owner: string,
+) {
   return {
     cookie,
     body: {
+      owner,
       reviewId: row.id,
       reviewRevision: row.revision,
       decisionNonce: nonceFor(row, session, row.revision),
@@ -237,8 +299,8 @@ export async function reviewBrowserAuthorization(
   originalCookie: string | null,
 ) {
   if (input.mode === "manual") {
-    await chargeHostAuthorizationBudget(db, "browserManual", "shared");
     await chargeHostAuthorizationBudget(db, "browserManualAccount", actor.id);
+    await chargeHostAuthorizationBudget(db, "browserManual", "shared");
   }
 
   return db.transaction(async (tx) => {
@@ -254,12 +316,15 @@ export async function reviewBrowserAuthorization(
         .select()
         .from(authorizations)
         .where(
-          eq(
-            authorizations.userCodeLookupDigest,
-            digestBrowserAuthorizationCode(
-              configuredBrowserAuthorizationKeys(),
-              normalized,
+          and(
+            eq(
+              authorizations.userCodeLookupDigest,
+              digestBrowserAuthorizationCode(
+                configuredBrowserAuthorizationKeys(),
+                normalized,
+              ),
             ),
+            sql`${authorizations.state} IN ('pending','browser_bound','reviewing')`,
           ),
         )
         .for("update");
@@ -293,6 +358,7 @@ export async function reviewBrowserAuthorization(
       row.policyRevision !== instance.personalRegistrationPolicyRevision
     )
       throw unavailable();
+    const owner = user.email ?? user.name ?? user.id;
     const cookie = rotatedCookie(row, actor, user.accountRevision);
     const session = sessionBinding(row, actor, user.accountRevision, cookie);
 
@@ -310,7 +376,7 @@ export async function reviewBrowserAuthorization(
           "Restart authorization on your computer",
         );
 
-      return reviewResponse(row, session, cookie);
+      return reviewResponse(row, session, cookie, owner);
     }
     if (row.expiresAt <= now) throw unavailable();
     if (input.mode === "manual") {
@@ -342,7 +408,12 @@ export async function reviewBrowserAuthorization(
     if (!updated)
       throw new Error("Postgres did not return the claimed browser review");
 
-    return reviewResponse(updated, session, cookie);
+    log.info(
+      { mode: input.mode },
+      "[FIX] browser review claimed for verified page session",
+    );
+
+    return reviewResponse(updated, session, cookie, owner);
   });
 }
 
@@ -392,10 +463,18 @@ export async function decideBrowserAuthorization(
         "decision_nonce_invalid",
         "Review the current computer details",
       );
-    if (row.state === "approved" || row.state === "rejected") {
+    if (
+      row.state === "approved" ||
+      row.state === "rejected" ||
+      row.state === "committed"
+    ) {
+      const accepted = row.state !== "rejected";
+      const decisionRevision = input.reviewRevision + 1;
+
       if (
-        row.revision !== input.reviewRevision + 1 ||
-        (row.state === "approved") !== (input.decision === "connect")
+        row.revision !==
+          decisionRevision + (row.state === "committed" ? 1 : 0) ||
+        accepted !== (input.decision === "connect")
       )
         throw new EnrollmentProblem(
           409,
@@ -412,8 +491,8 @@ export async function decideBrowserAuthorization(
       return {
         replay: true,
         body: {
-          state: row.state,
-          reviewRevision: row.revision,
+          state: accepted ? "approved" : "rejected",
+          reviewRevision: decisionRevision,
           settledAt: row.approvedAt ?? row.settledAt,
           outcomeExpiresAt: row.outcomeExpiresAt,
         },
@@ -547,17 +626,22 @@ export async function readBrowserAuthorizationView(
       ).toISOString(),
     };
 
+    if (
+      row.state === "cancelled" ||
+      row.state === "rejected" ||
+      row.state === "expired" ||
+      row.state === "policy_invalid"
+    )
+      return { ...base, state: row.state };
     if (row.state !== "committed") {
+      if (row.state !== "reviewing" && row.state !== "approved")
+        throw unavailable();
       if (
         row.policyRevision !== instance.personalRegistrationPolicyRevision ||
         !instance.personalRegistrationEnabled
       )
         return { ...base, state: "policy_invalid" as const };
-      if (
-        row.expiresAt <= now &&
-        (row.state === "reviewing" || row.state === "approved")
-      )
-        return { ...base, state: "expired" as const };
+      if (row.expiresAt <= now) return { ...base, state: "expired" as const };
 
       return { ...base, state: row.state };
     }

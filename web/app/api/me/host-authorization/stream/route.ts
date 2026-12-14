@@ -1,8 +1,10 @@
 import { setTimeout as wait } from "node:timers/promises";
 
+import pino from "pino";
 import { z } from "zod";
 
 import { getDb } from "@/lib/db/client";
+import { queryErrorDiagnostics } from "@/lib/db/pg-error";
 import { isMaisterError } from "@/lib/errors";
 import {
   assertBrowserSessionOnly,
@@ -18,6 +20,25 @@ import { EnrollmentProblem } from "@/lib/execution-host/enrollment/problem";
 import { sseFrame, SSE_STREAM_HEADERS } from "@/lib/sse/frame";
 
 const route = "/api/me/host-authorization/stream";
+const log = pino({ name: "host-browser-authorization-stream" });
+
+function accessEndedReason(
+  error: unknown,
+): "outcome_expired" | "session_ended" | "authority_ended" | undefined {
+  if (error instanceof EnrollmentProblem) {
+    if (error.status === 410) return "outcome_expired";
+    if (error.status === 403 || error.status === 404) return "authority_ended";
+  }
+  if (isMaisterError(error)) {
+    if (error.code === "UNAUTHENTICATED") return "session_ended";
+    if (
+      error.code === "ACCOUNT_INACTIVE" ||
+      error.code === "PASSWORD_CHANGE_REQUIRED" ||
+      error.code === "UNAUTHORIZED"
+    )
+      return "authority_ended";
+  }
+}
 
 export async function GET(request: Request): Promise<Response> {
   try {
@@ -93,14 +114,10 @@ export async function GET(request: Request): Promise<Response> {
                   );
                 }
               } catch (error) {
-                if (!signal.aborted) {
+                if (signal.aborted) break;
+                const reason = accessEndedReason(error);
+                if (reason) {
                   const type = "hostAuthorizationAccessEnded";
-                  const reason = isMaisterError(error) && error.code === "UNAUTHENTICATED"
-                    ? "session_ended"
-                    : error instanceof EnrollmentProblem && error.status === 410
-                      ? "outcome_expired"
-                      : "authority_ended";
-
                   controller.enqueue(
                     encoder.encode(
                       sseFrame({
@@ -108,6 +125,11 @@ export async function GET(request: Request): Promise<Response> {
                         data: { type, reason },
                       }),
                     ),
+                  );
+                } else {
+                  log.warn(
+                    { ...queryErrorDiagnostics(error) },
+                    "[FIX] browser authorization stream interrupted",
                   );
                 }
                 break;

@@ -183,14 +183,22 @@ export async function hasActiveGlobalRoleById(
   return user !== null && hasActiveGlobalRole(user, min);
 }
 
+type SessionContext = Readonly<{
+  user: SessionUser;
+  issuedAt?: number;
+  provider?: string;
+  oidcSub?: string;
+  oidcSid?: string;
+}>;
+
 /**
  * Resolve the current user. DB-authoritative: the JWT supplies only the user
  * id (server-issued); role, mustChangePassword, and existence are re-read from
  * the database so a demoted/deleted user loses authority immediately rather
  * than at JWT expiry. Returns null when unauthenticated OR the user is gone.
  */
-export const getSessionUser = cache(
-  async function getSessionUser(): Promise<SessionUser | null> {
+const getSessionContext = cache(
+  async function getSessionContext(): Promise<SessionContext | null> {
     const { auth } = await import("@/auth");
     const session = await auth();
     const id = session?.user?.id;
@@ -225,7 +233,7 @@ export const getSessionUser = cache(
       }
     }
 
-    return {
+    const user: SessionUser = {
       id: row.id,
       role: row.role,
       accountStatus: row.accountStatus,
@@ -234,18 +242,35 @@ export const getSessionUser = cache(
       email: row.email,
       name: row.name,
     };
+
+    return {
+      user,
+      issuedAt: session.user.sessionIssuedAtMs,
+      provider: authProvider,
+      oidcSub: session.user.oidcSub,
+      oidcSid: session.user.oidcSid,
+    };
   },
 );
 
-export async function requireSession(): Promise<SessionUser> {
-  const user = await getSessionUser();
+export const getSessionUser = cache(
+  async (): Promise<SessionUser | null> =>
+    (await getSessionContext())?.user ?? null,
+);
 
-  if (!user) {
+async function requireSessionContext(): Promise<SessionContext> {
+  const context = await getSessionContext();
+
+  if (!context) {
     log.debug("denied: unauthenticated");
     throw new MaisterError("UNAUTHENTICATED", "Sign in required");
   }
 
-  return user;
+  return context;
+}
+
+export async function requireSession(): Promise<SessionUser> {
+  return (await requireSessionContext()).user;
 }
 
 /**
@@ -256,9 +281,7 @@ export async function requireSession(): Promise<SessionUser> {
  * `requireSession` / `getSessionUser` stay permissive on purpose: the
  * change-password page + `changePassword` action need the session to clear it.
  */
-export async function requireActiveSession(): Promise<SessionUser> {
-  const user = await requireSession();
-
+function assertActiveSessionUser(user: SessionUser): void {
   if (user.accountStatus !== "active") {
     log.warn(
       { userId: user.id, status: user.accountStatus },
@@ -277,8 +300,22 @@ export async function requireActiveSession(): Promise<SessionUser> {
       "Password change required before any action",
     );
   }
+}
+
+export async function requireActiveSession(): Promise<SessionUser> {
+  const user = await requireSession();
+
+  assertActiveSessionUser(user);
 
   return user;
+}
+
+export async function requireActiveSessionWithIssueTime(): Promise<SessionContext> {
+  const context = await requireSessionContext();
+
+  assertActiveSessionUser(context.user);
+
+  return context;
 }
 
 export async function requireGlobalRole(min: GlobalRole): Promise<SessionUser> {

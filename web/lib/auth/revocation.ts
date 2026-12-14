@@ -25,6 +25,7 @@ export async function isOidcSessionRevoked(
   oidcSub: string | null | undefined,
   oidcSid: string | null | undefined,
   sessionIssuedAtMs: number | null | undefined,
+  reader?: Pick<NodePgDatabase<typeof schema>, "select">,
 ): Promise<boolean> {
   if (!provider || provider === "credentials") {
     return false;
@@ -67,7 +68,7 @@ export async function isOidcSessionRevoked(
     );
   }
 
-  const rows = await db()
+  const rows = await (reader ?? db())
     .select({ id: oidcLogoutRevocations.id })
     .from(oidcLogoutRevocations)
     .where(

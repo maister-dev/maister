@@ -6,6 +6,7 @@ import {
   hostBrowserPrivateError,
 } from "@/lib/execution-host/enrollment/browser-interactive-http";
 import {
+  assertHostReviewSession,
   browserAuthorizationCookie,
   browserReviewInput,
   hostReviewCookieName,
@@ -20,6 +21,11 @@ export async function POST(request: Request): Promise<Response> {
   try {
     assertHostReviewRequest(request);
     const actor = await requireHostReviewActor();
+
+    assertHostReviewSession(
+      actor,
+      request.headers.get("x-maister-review-session"),
+    );
     const input = browserReviewInput.safeParse(
       await readBoundedJson(request, 4096),
     );
