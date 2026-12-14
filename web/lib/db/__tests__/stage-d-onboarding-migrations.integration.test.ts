@@ -230,6 +230,8 @@ it("IT-EDGE-HBA-09 upgrades invitation and rotated credential rows while fencing
       ["role='viewer'", "4"],
       ["must_change_password=true", "5"],
       ["password_hash='fixture'", "6"],
+      ["password_hash='replacement'", "7"],
+      ["password_hash='replacement'", "7"],
     ] as const) {
       const result = await fixture.pool.query(
         `UPDATE users SET ${assignment} WHERE id=$1 RETURNING account_security_revision`,

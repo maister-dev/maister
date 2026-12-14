@@ -125,8 +125,8 @@ ALTER TABLE "users" ADD CONSTRAINT "users_account_security_revision_ck" CHECK ("
 CREATE FUNCTION users_bump_account_security_revision() RETURNS trigger
 LANGUAGE plpgsql AS $$
 BEGIN
-  IF ROW(NEW.account_status, NEW.role, NEW.must_change_password, NEW.password_hash IS NULL)
-    IS DISTINCT FROM ROW(OLD.account_status, OLD.role, OLD.must_change_password, OLD.password_hash IS NULL)
+  IF ROW(NEW.account_status, NEW.role, NEW.must_change_password, NEW.password_hash)
+    IS DISTINCT FROM ROW(OLD.account_status, OLD.role, OLD.must_change_password, OLD.password_hash)
   THEN
     NEW.account_security_revision := OLD.account_security_revision + 1;
   ELSE

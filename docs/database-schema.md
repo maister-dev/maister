@@ -2854,7 +2854,7 @@ UI **after** the upgrade succeeds.
 
 ## Execution-host tables (Implemented — ADR-166, migration `0130`)
 
-Migration `0504_stage_d_browser_host_authorization` adds a disabled-by-default, versioned personal registration policy to `execution_host_instances`. The `users_bump_account_security_revision_trg` advances `users.account_security_revision` on changes to account status, global role, password enforcement or the availability of a local password.
+Migration `0504_stage_d_browser_host_authorization` adds a disabled-by-default, versioned personal registration policy to `execution_host_instances`. The `users_bump_account_security_revision_trg` advances `users.account_security_revision` on changes to account status, global role, password enforcement or the local password hash.
 
 The migration adds `execution_host_browser_authorizations` with one attempt per instance, an immutable request tuple and deadline, and references to at most one committed enrollment and credential. Live lookup digests have a partial unique index. The terminal shape clears transient authorization digests. `execution_host_browser_candidates` stores bounded presentation data. `execution_host_browser_rate_limits` stores short-lived counter buckets. The new browser challenge actions share `execution_host_challenges`. Existing invitation and enrolled host records keep their values. See the [execution-host data model](db/execution-hosts-domain.md#personal-registration-storage-implemented-in-migration-0504).
 

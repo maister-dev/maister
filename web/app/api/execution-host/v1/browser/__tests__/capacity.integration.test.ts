@@ -9,6 +9,8 @@ import {
 } from "../../../../../../../runtime/execution-host-enrollment";
 
 import { POST as challenge } from "@/app/api/execution-host/v1/challenge/route";
+import { POST as options } from "@/app/api/execution-host/v1/browser/options/route";
+import { POST as candidate } from "@/app/api/host-authorization/candidate/route";
 import { enrollmentError } from "@/lib/execution-host/enrollment/http";
 import { EnrollmentProblem } from "@/lib/execution-host/enrollment/problem";
 import { consumeBrowserAuthorizationProof } from "@/lib/execution-host/enrollment/redemption";
@@ -140,19 +142,18 @@ it("IT-HBA-02 reserves browser recovery and existing delivery capacity under con
   expect((await challengeFor("authenticate")).status).toBe(200);
 });
 
-it("IT-EDGE-HBA-04 refuses a saturated intake bucket before waiting on the instance lock", async () => {
-  const key = createHash("sha256")
-    .update(JSON.stringify(["browserChallenge", "shared"]))
-    .digest("hex");
-
-  await database.pool.query(
-    `INSERT INTO execution_host_browser_rate_limits
+it("IT-EDGE-HBA-04 refuses saturated public intake before waiting on an independent instance lock", async () => {
+  for (const [kind, limit] of [["browserChallenge", 384], ["browserOptions", 60], ["browserCandidate", 60]] as const) {
+    const key = createHash("sha256").update(JSON.stringify([kind, "shared"])).digest("hex");
+    await database.pool.query(
+      `INSERT INTO execution_host_browser_rate_limits
       (bucket_kind,bucket_key_hash,window_start,hits,expires_at)
-    SELECT 'browserChallenge',$1,start_at,384,start_at+interval '1 minute'
+    SELECT $1,$2,start_at,$3,start_at+interval '1 minute'
     FROM generate_series(date_trunc('minute',now()),date_trunc('minute',now())+interval '1 minute',interval '1 minute') AS start_at
-    ON CONFLICT (bucket_kind,bucket_key_hash,window_start) DO UPDATE SET hits=384`,
-    [key],
-  );
+    ON CONFLICT (bucket_kind,bucket_key_hash,window_start) DO UPDATE SET hits=excluded.hits`,
+      [kind, key, limit],
+    );
+  }
   const client = await database.pool.connect();
 
   try {
@@ -164,21 +165,30 @@ it("IT-EDGE-HBA-04 refuses a saturated intake bucket before waiting on the insta
     const timeout = delay(1_000, null, { signal: timer.signal }).catch(
       () => null,
     );
-    const result = await Promise.race([
-      challengeFor("browserBind"),
+    const routeRequest = (pathname: string, body: unknown) => new Request(origin + pathname, {
+      method: "POST",
+      headers: { "content-type": "application/json", origin, "sec-fetch-site": "same-origin", "x-maister-host-auth": "1" },
+      body: JSON.stringify(body),
+    });
+    const results = await Promise.race([
+      Promise.all([
+        challengeFor("browserBind"),
+        options(routeRequest("/api/execution-host/v1/browser/options", { protocolVersions: [1] })),
+        candidate(routeRequest("/api/host-authorization/candidate", { publicLaunchRef: "A".repeat(43) })),
+      ]),
       timeout,
     ]).finally(() => timer.abort());
 
-    if (!result)
+    if (!results)
       throw new Error("Rate-limit refusal waited on the instance lock");
-    expect(result.status).toBe(429);
-    expect(await result.json()).toMatchObject({
-      reason: "browser_auth_rate_limited",
-    });
-    const retry = Number(result.headers.get("Retry-After"));
-
-    expect(retry).toBeGreaterThanOrEqual(1);
-    expect(retry).toBeLessThanOrEqual(60);
+    for (const [index, result] of results.entries()) {
+      expect(result.status).toBe(429);
+      const reason = "browser_auth_rate_limited";
+      expect(await result.json()).toMatchObject(index === 2 ? { details: { reason } } : { reason });
+      const retry = Number(result.headers.get("Retry-After"));
+      expect(retry).toBeGreaterThanOrEqual(1);
+      expect(retry).toBeLessThanOrEqual(60);
+    }
   } finally {
     await client.query("ROLLBACK");
     client.release();
