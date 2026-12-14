@@ -11,7 +11,7 @@ The [domain contract](execution-host-browser-authorization.md) owns the guarante
 | HBA-05 | [Expectation](execution-host-browser-authorization.md#expectations) | T03, T05, T09 | IT-HBA-05 | Implemented |
 | HBA-06 | [Expectation](execution-host-browser-authorization.md#expectations) | T04, T07, T10, T22 | IT-HBA-06 | Implemented |
 | HBA-07 | [Expectation](execution-host-browser-authorization.md#expectations) | T11, T12, T13 | IT-HBA-07 | Implemented |
-| HBA-08 | [Expectation](execution-host-browser-authorization.md#expectations) | T02, T14, T15, T16, T17 | IT-HBA-08 | Planned |
+| HBA-08 | [Expectation](execution-host-browser-authorization.md#expectations) | T02, T14, T15, T16, T17 | IT-HBA-08 | Implemented |
 | HBA-09 | [Expectation](execution-host-browser-authorization.md#expectations) | T18, T21 | IT-HBA-09, E2E-HBA-09 | Implemented |
 | HBA-10 | [Expectation](execution-host-browser-authorization.md#expectations) | T03, T19, T20, T21 | CT-HBA-10, E2E-HBA-10 | Implemented |
 | HBA-11 | [Expectation](execution-host-browser-authorization.md#expectations) | T07, T10, T12, T13, T20, T22 | IT-HBA-11 | Implemented |
@@ -20,7 +20,7 @@ The [domain contract](execution-host-browser-authorization.md) owns the guarante
 | EDGE-HBA-02 | [Expectation](execution-host-browser-authorization.md#edge-cases) | T07, T08, T09 | IT-EDGE-HBA-02 | Implemented |
 | EDGE-HBA-03 | [Expectation](execution-host-browser-authorization.md#edge-cases) | T10, T11, T22 | IT-EDGE-HBA-03 | Implemented |
 | EDGE-HBA-04 | [Expectation](execution-host-browser-authorization.md#edge-cases) | T06, T08, T11 | IT-EDGE-HBA-04 | Implemented |
-| EDGE-HBA-05 | [Expectation](execution-host-browser-authorization.md#edge-cases) | T02, T14, T15, T16 | IT-EDGE-HBA-05 | Planned |
+| EDGE-HBA-05 | [Expectation](execution-host-browser-authorization.md#edge-cases) | T02, T14, T15, T16 | IT-EDGE-HBA-05 | Implemented |
 | EDGE-HBA-06 | [Expectation](execution-host-browser-authorization.md#edge-cases) | T09, T18, T19, T21 | IT-EDGE-HBA-06, E2E-EDGE-HBA-06 | Implemented |
 | EDGE-HBA-07 | [Expectation](execution-host-browser-authorization.md#edge-cases) | T11, T12, T13, T17, T22 | IT-EDGE-HBA-07 | Implemented |
 | EDGE-HBA-08 | [Expectation](execution-host-browser-authorization.md#edge-cases) | T10, T13, T20 | IT-EDGE-HBA-08 | Implemented |

@@ -1,16 +1,26 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { createServer as createHttpServer, request as localRequest } from "node:http";
 import { createServer as createHttpsServer } from "node:https";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { promisify } from "node:util";
 
 const requireWeb = createRequire(new URL("../web/package.json", import.meta.url));
 const { chromium } = requireWeb("@playwright/test");
+const exec = promisify(execFile);
+
+function acceptedPeerIsOwnedByDesktop(helper, socket) {
+  return new Promise((resolve) => {
+    const verifier = spawn(helper, [], { stdio: ["ignore", "ignore", "ignore", socket], timeout: 1_000 });
+    verifier.once("error", () => resolve(false));
+    verifier.once("exit", (status) => resolve(status === 0));
+  });
+}
 
 test("IT-EDGE-HBA-05 the listener rejects foreign peer and origin input, then closes if the opener fails", async (t) => {
   const { createSupervisorBrowserHandoff } = await import("../runtime/supervisor-browser-handoff.mjs");
@@ -187,11 +197,7 @@ test("IT-HBA-08 the shared listener binds only the launched browser tab and reti
   const peer=join(directory,"peer");
   const source=new URL(`../deploy/maister-browser-peer-${process.platform}.c`,import.meta.url);
   execFileSync("cc",["-Wall","-Wextra","-Werror",decodeURIComponent(source.pathname),"-o",peer]);
-  const desktop = await createSupervisorBrowserHandoff(origin, (socket) => new Promise((resolve)=>{
-    const verifier=spawn(peer,[],{stdio:["ignore","ignore","ignore",socket],timeout:1_000});
-    verifier.once("error",()=>resolve(false));
-    verifier.once("exit",(code)=>resolve(code===0));
-  }), signal);
+  const desktop = await createSupervisorBrowserHandoff(origin, (socket) => acceptedPeerIsOwnedByDesktop(peer, socket), signal);
   t.after(desktop.close);
   const local = `http://127.0.0.1:${desktop.attachment.loopbackPort}`;
   const returnUrl = `${local}/return?candidate=${candidate}`;
@@ -226,4 +232,42 @@ test("IT-HBA-08 the shared listener binds only the launched browser tab and reti
   await initiating.waitForURL(`${origin}/connect-computer?flow=${candidate}`);
   assert.equal(binds,1);
   await assert.rejects(fetch(`${local}/start`));
+});
+
+const darwinPeer = process.env.MAISTER_TEST_DARWIN_BROWSER_PEER;
+
+test("IT-HBA-08 macOS opens the verification entry in the Aqua desktop's default browser", {
+  skip: process.platform !== "darwin" || !darwinPeer,
+  timeout: 12_000,
+}, async (t) => {
+  const uid = process.getuid();
+  assert(uid > 0 && uid === process.geteuid() && uid === statSync("/dev/console").uid);
+  assert.equal((await exec("/bin/launchctl", ["managername"], { timeout: 2_000 })).stdout.trim(), "Aqua");
+  let origin;
+  let browserAgent;
+  const { promise: roundTrip, resolve: finish } = Promise.withResolvers();
+  const web = createHttpServer(async (request, response) => {
+    if (request.headers.host !== new URL(origin).host || !await acceptedPeerIsOwnedByDesktop(darwinPeer, request.socket)) {
+      response.writeHead(403).end();
+      return;
+    }
+    if (request.method === "GET" && request.url === "/start" && request.headers["sec-fetch-site"] === "none" &&
+        request.headers["sec-fetch-mode"] === "navigate" && request.headers["sec-fetch-dest"] === "document" && !browserAgent) {
+      browserAgent = request.headers["user-agent"];
+      response.writeHead(200, {
+        "Content-Type": "text/html; charset=UTF-8", "Cache-Control": "no-store", "Referrer-Policy": "no-referrer",
+        "Content-Security-Policy": "default-src 'none'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'",
+      }).end('<!doctype html><title>MAIster desktop check</title><p>Local browser check complete. You can close this tab.</p><script src="/proof.js"></script>');
+    } else if (browserAgent && request.method === "GET" && request.url === "/proof.js") {
+      response.writeHead(200, { "Content-Type": "text/javascript", "Cache-Control": "no-store" })
+        .end("fetch('/settle', {method: 'POST'}).then((reply) => { if (reply.ok) window.close(); });");
+    } else if (browserAgent && request.method === "POST" && request.url === "/settle" && request.headers.origin === origin &&
+               request.headers["sec-fetch-site"] === "same-origin" && request.headers["user-agent"] === browserAgent) {
+      response.writeHead(204, { "Cache-Control": "no-store" }).end(finish);
+    } else response.writeHead(404).end();
+  });
+  origin = `http://127.0.0.1:${await listen(t, web)}`;
+  const started = performance.now();
+  await Promise.all([exec("/usr/bin/open", [`${origin}/start`], { timeout: 5_000 }), roundTrip]);
+  t.diagnostic(`darwin Aqua desktop accepted the default browser and its loopback peer in ${Math.round(performance.now() - started)} ms`);
 });
