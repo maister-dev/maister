@@ -212,6 +212,7 @@ export function publishObjectSync(
   try {
     if (process.platform === "win32") {
       invokeWindowsSupervisorNative(["publish-object", temporary, destination]);
+
       return;
     }
     renameSync(temporary, destination);
@@ -242,6 +243,7 @@ export async function publishObject(
           maxBuffer: 4096,
         },
       );
+
       return;
     }
     await rename(temporary, destination);

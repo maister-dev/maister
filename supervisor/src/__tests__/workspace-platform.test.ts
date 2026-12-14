@@ -128,19 +128,40 @@ it("reconciles Windows workspace receipts only with a valid boot and Job witness
 
 it("accepts a private declared result and rejects hard links and redirected output directories", async () => {
   const root = await realpath(await mkdtemp(join(tmpdir(), "native result ")));
+
   try {
     const original = join(root, "output.json");
     const redirected = join(root, "redirected");
+
     await writeFile(original, "{}");
-    expect(await readDeclaredResult(original)).toEqual({ kind: "present", bytes: Buffer.from("{}") });
-    await symlink(root, redirected, process.platform === "win32" ? "junction" : "dir");
-    expect(await readDeclaredResult(join(redirected, "output.json"))).toEqual({ kind: "invalid" });
-    const seal = (path: string) => sealObjectFile({
-      path, destinationPath: join(root, "sealed"), temporaryPath: join(root, "partial"), maxBytes: 64,
+    expect(await readDeclaredResult(original)).toEqual({
+      kind: "present",
+      bytes: Buffer.from("{}"),
     });
-    const mismatch = { details: { reason: "runtime_object_integrity_mismatch" } };
-    await expect(seal(join(redirected, "output.json"))).rejects.toMatchObject(mismatch);
+    await symlink(
+      root,
+      redirected,
+      process.platform === "win32" ? "junction" : "dir",
+    );
+    expect(await readDeclaredResult(join(redirected, "output.json"))).toEqual({
+      kind: "invalid",
+    });
+    const seal = (path: string) =>
+      sealObjectFile({
+        path,
+        destinationPath: join(root, "sealed"),
+        temporaryPath: join(root, "partial"),
+        maxBytes: 64,
+      });
+    const mismatch = {
+      details: { reason: "runtime_object_integrity_mismatch" },
+    };
+
+    await expect(seal(join(redirected, "output.json"))).rejects.toMatchObject(
+      mismatch,
+    );
     const copy = join(root, "copy");
+
     await link(original, copy);
     expect(await readDeclaredResult(copy)).toEqual({ kind: "invalid" });
     await expect(seal(copy)).rejects.toMatchObject(mismatch);

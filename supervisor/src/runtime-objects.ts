@@ -24,14 +24,7 @@ import {
   writeSync,
   unlinkSync,
 } from "node:fs";
-import {
-  lstat,
-  mkdir,
-  open,
-  realpath,
-  rm,
-  stat,
-} from "node:fs/promises";
+import { lstat, mkdir, open, realpath, rm, stat } from "node:fs/promises";
 import { basename, dirname, resolve } from "node:path";
 
 import {
@@ -95,7 +88,10 @@ function objectPath(
 ): string {
   const path = resolve(root, `${objectId}.${generation}`);
 
-  if (dirname(path) !== resolve(root) || basename(path) !== `${objectId}.${generation}`) {
+  if (
+    dirname(path) !== resolve(root) ||
+    basename(path) !== `${objectId}.${generation}`
+  ) {
     throw new SupervisorError(
       "PRECONDITION",
       "runtime object identifier is invalid",
@@ -612,7 +608,11 @@ export class RuntimeObjectRegistry {
         object.producerPath ? 2 * seal.sizeBytes : seal.sizeBytes,
       );
       this.logger?.debug(
-        { objectId: object.id, generation: object.generation, sizeBytes: seal.sizeBytes },
+        {
+          objectId: object.id,
+          generation: object.generation,
+          sizeBytes: seal.sizeBytes,
+        },
         "runtime-output-sealed",
       );
 
@@ -622,7 +622,10 @@ export class RuntimeObjectRegistry {
         {
           objectId: object.id,
           generation: object.generation,
-          reason: error instanceof SupervisorError ? error.details?.reason : "runtime_storage_unavailable",
+          reason:
+            error instanceof SupervisorError
+              ? error.details?.reason
+              : "runtime_storage_unavailable",
         },
         "runtime-output-seal-failed",
       );
@@ -1048,7 +1051,9 @@ export class RuntimeObjectRegistry {
       Promise.resolve(publicMetadata(object)),
     ]);
 
-    if (resolvedObject !== objectPath(resolvedRoot, object.id, object.generation)) {
+    if (
+      resolvedObject !== objectPath(resolvedRoot, object.id, object.generation)
+    ) {
       throw new SupervisorError(
         "PRECONDITION",
         "runtime object path escapes the host object root",

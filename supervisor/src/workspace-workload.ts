@@ -182,10 +182,12 @@ export async function readDeclaredResult(
   { kind: "absent" | "invalid" } | { kind: "present"; bytes: Buffer }
 > {
   let output: Awaited<ReturnType<typeof openPrivateOutput>> | undefined;
+
   try {
     output = await openPrivateOutput(path);
     const buffer = Buffer.alloc(262_145);
     let length = 0;
+
     while (length < buffer.length) {
       const { bytesRead } = await output.file.read(
         buffer,
@@ -193,18 +195,26 @@ export async function readDeclaredResult(
         buffer.length - length,
         length,
       );
+
       if (bytesRead === 0) break;
       length += bytesRead;
     }
 
     await verifyPrivateOutput(path, output);
+
     return length > 262_144
       ? { kind: "invalid" }
       : { kind: "present", bytes: buffer.subarray(0, length) };
   } catch (error) {
-    if (error instanceof SupervisorError && error.details?.reason === "runtime_object_integrity_mismatch")
+    if (
+      error instanceof SupervisorError &&
+      error.details?.reason === "runtime_object_integrity_mismatch"
+    )
       return { kind: "invalid" };
-    if (error instanceof SupervisorError && error.details?.reason === "runtime_object_missing")
+    if (
+      error instanceof SupervisorError &&
+      error.details?.reason === "runtime_object_missing"
+    )
       return { kind: "absent" };
     throw error;
   } finally {
