@@ -1,14 +1,21 @@
 import { randomUUID } from "node:crypto";
-import { rename, rm, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { realpath, rename, rm, writeFile } from "node:fs/promises";
+import { basename, dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 
+async function installationLockPath(path) {
+  // The parent and the elevated launcher can see the same installation through
+  // different aliases. SQLite must open the same canonical path in both processes.
+  return join(await realpath(dirname(path)), basename(path));
+}
+
 export async function withInstallationTransition(path, effect, signal) {
+  const lockPath = await installationLockPath(path);
   const deadline = performance.now() + 120_000;
   for (;;) {
     signal?.throwIfAborted();
-    const db = new DatabaseSync(path);
+    const db = new DatabaseSync(lockPath);
     try {
       try {
         db.exec("BEGIN IMMEDIATE");
@@ -29,7 +36,7 @@ export async function withInstallationTransition(path, effect, signal) {
 }
 
 export async function withStartCoordinator(path, effect) {
-  const db = new DatabaseSync(path);
+  const db = new DatabaseSync(await installationLockPath(path));
   try {
     try {
       db.exec("BEGIN IMMEDIATE");

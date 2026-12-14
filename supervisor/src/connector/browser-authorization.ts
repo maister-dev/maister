@@ -94,9 +94,30 @@ async function pendingBrowser(directory:string,origin:string):Promise<{state:Con
   return {state,pending:{...enrollment,browser:enrollment.browser}};
 }
 
+function retryBrowserAuthorization(error: RetryableEnrollmentError): Extract<BrowserStep, { state: "retry" }> {
+  const pollIntervalSeconds = Math.max(5, error.retryAfterSeconds ?? 5);
+  log.warn({ pollIntervalSeconds }, "browser authorization temporarily unavailable");
+  return { state: "retry", pollIntervalSeconds };
+}
+
 export async function beginConnectorBrowserAuthorization(
   directory:string,origin:string,presentation:BrowserPresentation,
 ) {
+  try {
+    return await prepareBrowserPresentation(directory, origin, presentation);
+  } catch (error) {
+    if (error instanceof RetryableEnrollmentError) return retryBrowserAuthorization(error);
+    if (!(error instanceof ConnectorRequestError) || error.operation !== "browser/begin" ||
+        error.reason !== "discovery_window_expired") throw error;
+    const { state, pending } = await pendingBrowser(directory, origin);
+    if (pending.browser.authorizationId) throw error;
+    // The signed refusal is possible only when Web found no earlier attempt.
+    await saveConnectorState(directory, { ...state, enrollment: undefined });
+    return { state: "retry" as const, pollIntervalSeconds: 5 };
+  }
+}
+
+async function prepareBrowserPresentation(directory: string, origin: string, presentation: BrowserPresentation) {
   const state = await readConnectorState(directory);
   const identity = await workloadIdentity();
   if (state.unpaired || state.pendingConversion)
@@ -109,12 +130,19 @@ export async function beginConnectorBrowserAuthorization(
     if (existing.browser.cancelRequested) return cancelConnectorBrowserAuthorization(directory,origin);
     const status = await observeConnectorBrowserAuthorization(directory,origin);
     if (status?.state === "enrolled" || status?.state === "terminal" || status?.state === "retry") return status;
-    const previous = existing.browser.presentation;
+    let enrollment: Pending = { ...existing, browser: existing.browser };
+    let resumed: Awaited<ReturnType<typeof sendBrowserPresentation>> | undefined;
+    if (enrollment.browser.presentationPending || !enrollment.browser.authorizationId) {
+      resumed = await sendBrowserPresentation(directory, state, enrollment);
+      enrollment = resumed.enrollment;
+    }
+    const previous = enrollment.browser.presentation;
     const requested = previous.mode === "manual" ? previous :
       presentation.mode === "manual" || presentation.launchGeneration !== previous.launchGeneration
         ? {...presentation,previousLaunchGeneration:previous.launchGeneration}
         : previous;
-    pending = {...existing,browser:{...existing.browser,presentation:requested}};
+    if (resumed && requested === previous) return resumed.presentation;
+    pending = { ...enrollment, browser: { ...enrollment.browser, presentation: requested } };
   } else {
     const configured = await post(origin,"browser/options",{protocolVersions:[1]}).catch((error:unknown) => {
       if (error instanceof ConnectorRequestError && [403,404,405,426].includes(error.status)) {
@@ -136,7 +164,14 @@ export async function beginConnectorBrowserAuthorization(
       browser:{discoveryAt:discovered.serverTime,policyRevision:discovered.policyRevision,protocolVersion:1, label,platform,arch,presentation},
     };
   }
-  await saveConnectorState(directory,{...state,enrollment:pending});
+  return (await sendBrowserPresentation(directory, state, pending)).presentation;
+}
+
+async function sendBrowserPresentation(directory: string, state: ConnectorState, pending: Pending) {
+  await saveConnectorState(directory, {
+    ...state,
+    enrollment: { ...pending, browser: { ...pending.browser, presentationPending: true } },
+  });
   const saved = pending.browser;
   const {mode,previousLaunchGeneration} = saved.presentation;
   const action = {
@@ -149,14 +184,15 @@ export async function beginConnectorBrowserAuthorization(
     discoveryAt:saved.discoveryAt,policyRevision:saved.policyRevision,presentation:saved.presentation,
   }));
   if (saved.authorizationId && reply.authorizationId !== saved.authorizationId) throw new Error("The Web authorization attempt changed");
-  await saveConnectorState(directory,{...state,enrollment:{...pending,browser:{
-    ...saved,authorizationId:reply.authorizationId,expiresAt:reply.expiresAt,
-  }}});
+  const enrollment: Pending = { ...pending, browser: {
+    ...saved, authorizationId: reply.authorizationId, expiresAt: reply.expiresAt, presentationPending: undefined,
+  } };
+  await saveConnectorState(directory, { ...state, enrollment });
   const fingerprint = decodeMachinePublicKey(pending.publicKey)?.keyFingerprint;
   if (!fingerprint) throw new Error("The browser enrollment public key is invalid");
-  return {state:"present" as const,publicLaunchRef:reply.publicLaunchRef,userCode:reply.userCode,
+  return { enrollment, presentation: {state:"present" as const,publicLaunchRef:reply.publicLaunchRef,userCode:reply.userCode,
     expiresAt:reply.expiresAt,pollIntervalSeconds:reply.pollIntervalSeconds,
-    label:saved.label,platform:saved.platform,arch:saved.arch,fingerprint};
+    label:saved.label,platform:saved.platform,arch:saved.arch,fingerprint} };
 }
 
 async function observeConnectorBrowserAuthorization(directory:string,origin:string):Promise<BrowserStep|undefined> {
@@ -196,11 +232,7 @@ export async function advanceConnectorBrowserAuthorization(directory:string,orig
     }
     return result;
   } catch (error) {
-    if (error instanceof RetryableEnrollmentError) {
-      const retry = Math.max(5,error.retryAfterSeconds??5);
-      log.warn({retryAfterSeconds:retry},"browser authorization temporarily unavailable");
-      return {state:"retry",pollIntervalSeconds:retry};
-    }
+    if (error instanceof RetryableEnrollmentError) return retryBrowserAuthorization(error);
     throw error;
   }
 }

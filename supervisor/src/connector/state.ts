@@ -54,6 +54,7 @@ const browserAttemptShape = z.strictObject({
   presentation: browserPresentationShape,
   authorizationId: z.uuid().optional(),
   expiresAt: z.iso.datetime().optional(),
+  presentationPending: z.literal(true).optional(),
   cancelRequested: z.literal(true).optional(),
 });
 const browserEnrollmentShape = z.strictObject({

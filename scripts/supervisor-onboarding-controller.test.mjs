@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -166,4 +168,81 @@ test("IT-EDGE-HBA-07 interruption uses an independent bounded cancellation signa
   abort.abort(new Error("fixture interrupted"));
   await assert.rejects(pending,/abort|interrupted/iu);
   assert.equal(cancellation,1);
+});
+
+test("IT-EDGE-HBA-07 the cross-process start lock is released when its owner crashes", async () => {
+  const root = await mkdtemp(join(tmpdir(), "maister-crash-start-"));
+  const path = join(root, "browser");
+  const helper = new URL("../deploy/supervisor-install-lock.mjs", import.meta.url).href;
+  const child = spawn(process.execPath, ["--input-type=module", "-e", `
+    import { withStartCoordinator } from ${JSON.stringify(helper)};
+    await withStartCoordinator(process.argv[1], async () => {
+      process.send("locked");
+      await new Promise(() => { setInterval(() => {}, 10_000); });
+    });
+  `, path], { stdio: ["ignore", "ignore", "inherit", "ipc"] });
+  const ended = once(child, "exit");
+  try {
+    const [ready] = await once(child, "message", { signal: AbortSignal.timeout(5_000) });
+    assert.equal(ready, "locked");
+    assert.deepEqual(await withStartCoordinator(path, assert.fail), { acquired: false });
+    child.kill("SIGKILL");
+    await ended;
+    assert.deepEqual(await withStartCoordinator(path, () => "resumed"), { acquired: true, value: "resumed" });
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill();
+    await ended;
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("IT-HBA-11 explicit invitation takes precedence and enrolled restart leaves input unread", async () => {
+  const origin = "https://maister.example.test";
+  let enrollment = "unenrolled";
+  let prompts = 0;
+  const manager = {
+    transition: (effect) => effect(),
+    startWorkload: async () => {},
+    startConnector: async () => {},
+    prepareEnrollment: async () => ({ enrollment }),
+    async enroll() { enrollment = "enrolled"; },
+    beginBrowser: assert.fail,
+    status: async () => ({ connection: "connected", instance: origin }),
+  };
+  const common = { origin, signal: AbortSignal.timeout(3_000) };
+  await assert.rejects(startSupervisor(manager, { ...common, invitation: assert.fail }), /interactive terminal/u);
+  await startSupervisor(manager, {
+    ...common, invitationMode: true, presentBrowser: assert.fail,
+    invitation: async () => { prompts++; return "fixture"; },
+  });
+  await startSupervisor(manager, { ...common, invitationMode: true, presentBrowser: assert.fail, invitation: assert.fail });
+  assert.equal(prompts, 1);
+});
+
+test("IT-EDGE-HBA-07 service stop fences activation while the browser is open", async () => {
+  const entered = Promise.withResolvers();
+  const approved = Promise.withResolvers();
+  const origin = "https://maister.example.test";
+  let workloadRunning = true;
+  const manager = {
+    transition: (effect) => effect(),
+    startWorkload: async () => {},
+    workloadRunning: () => workloadRunning,
+    prepareEnrollment: async () => ({ enrollment: "unenrolled" }),
+    beginBrowser: async () => ({ state: "present", pollIntervalSeconds: 0, expiresAt: new Date(Date.now() + 2_000).toISOString() }),
+    advanceBrowser: assert.fail,
+    cancelBrowser: assert.fail,
+    startConnector: assert.fail,
+    pauseAdmission: async () => {},
+    stopEvidence: async () => ({ quiescent: true, held: 0 }),
+    stopServices: async () => { workloadRunning = false; },
+  };
+  const waiting = startSupervisor(manager, {
+    origin, invitation: assert.fail, signal: AbortSignal.timeout(3_000),
+    async presentBrowser() { entered.resolve(); await approved.promise; },
+  });
+  await entered.promise;
+  await stopSupervisor(manager, {});
+  approved.resolve();
+  await assert.rejects(waiting, /workload stopped during browser authorization/u);
 });
