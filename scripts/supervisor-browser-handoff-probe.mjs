@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createServer as createHttpServer } from "node:http";
@@ -139,4 +139,57 @@ test("IT-EDGE-HBA-05 disposable Chromium requires Web provenance and tab continu
   await launched.waitForURL(`${webOrigin}/connected`, { timeout: 5_000 });
   assert.equal(bound, true);
   assert.deepEqual(sawSecretInUrl, []);
+});
+
+test("IT-HBA-08 the shared listener binds only the launched browser tab and retires the socket", async (t) => {
+  const { createSupervisorBrowserHandoff } = await import("../runtime/supervisor-browser-handoff.mjs");
+  const origin = "https://host-handoff-fixture.example.test";
+  const candidate = randomBytes(32).toString("base64url");
+  const publicLaunchRef = randomBytes(32).toString("base64url");
+  const signal = AbortSignal.timeout(15_000);
+  assert.ok(process.platform==="darwin" || process.platform==="linux","This fixture needs a POSIX peer verifier");
+  const directory=mkdtempSync(join(tmpdir(),"maister-browser-peer-fixture-"));
+  t.after(()=>rmSync(directory,{recursive:true,force:true}));
+  const peer=join(directory,"peer");
+  const source=new URL(`../deploy/maister-browser-peer-${process.platform}.c`,import.meta.url);
+  execFileSync("cc",["-Wall","-Wextra","-Werror",decodeURIComponent(source.pathname),"-o",peer]);
+  const desktop = await createSupervisorBrowserHandoff(origin, (socket) => new Promise((resolve)=>{
+    const verifier=spawn(peer,[],{stdio:["ignore","ignore","ignore",socket],timeout:1_000});
+    verifier.once("error",()=>resolve(false));
+    verifier.once("exit",(code)=>resolve(code===0));
+  }), signal);
+  t.after(desktop.close);
+  const local = `http://127.0.0.1:${desktop.attachment.loopbackPort}`;
+  const returnUrl = `${local}/return?candidate=${candidate}`;
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const context = await browser.newContext();
+  await context.route(`${origin}/**`, async (route) => {
+    if (route.request().url() !== `${origin}/host-authorization?launch=${publicLaunchRef}`) {
+      await route.fulfill({status:200,body:"<!doctype html><title>Connected</title>",contentType:"text/html"});
+      return;
+    }
+    await route.fulfill({
+      status:200,
+      headers:{"referrer-policy":"origin","content-type":"text/html"},
+      body:`<!doctype html><script>location.replace(${JSON.stringify(returnUrl)})</script>`,
+    });
+  });
+  const unrelated = await context.newPage();
+  const initiating = await context.newPage();
+  let binds = 0;
+  const success = await desktop.present(publicLaunchRef, async (entry) => {
+    assert.equal((await unrelated.goto(returnUrl)).status(),403);
+    await unrelated.goto(`${origin}/host-authorization?launch=${publicLaunchRef}`,{waitUntil:"commit"});
+    await unrelated.waitForURL(returnUrl);
+    assert.equal(binds,0);
+    await initiating.goto(entry,{waitUntil:"commit"});
+  }, async (witness) => {
+    assert.equal(witness===candidate,true);
+    binds++;
+  });
+  assert.equal(success,true);
+  await initiating.waitForURL(`${origin}/connect-computer?flow=${candidate}`);
+  assert.equal(binds,1);
+  await assert.rejects(fetch(`${local}/start`));
 });

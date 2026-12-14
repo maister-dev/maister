@@ -171,6 +171,14 @@ try {
     ],
     { stdio: "inherit" },
   );
+  if (process.platform === "darwin" || process.platform === "linux") {
+    execFileSync(process.platform === "darwin" ? "/usr/bin/clang" : "cc", [
+      "-Wall", "-Wextra", "-Werror", "-O2",
+      ...(process.platform === "linux" ? ["-static"] : []),
+      join(repo,"deploy",`maister-browser-peer-${process.platform}.c`),
+      "-o", join(root,"runtime/maister-browser-peer"),
+    ], { stdio:"inherit" });
+  }
   await copyFile(
     join(repo, "runtime/native-path-guard.mjs"),
     join(root, "runtime/native-path-guard.mjs"),
@@ -179,7 +187,7 @@ try {
     join(repo, "runtime/supervisor-release-verification.mjs"),
     join(root, "runtime/supervisor-release-verification.mjs"),
   );
-  for (const file of ["enrollment-invitation.mjs", "supervisor-console.mjs", "supervisor-start-controller.mjs"]) {
+  for (const file of ["enrollment-invitation.mjs", "supervisor-console.mjs", "supervisor-start-controller.mjs", "supervisor-browser-handoff.mjs"]) {
     await copyFile(join(repo, "runtime", file), join(root, "runtime", file));
   }
   await mkdir(join(root, "deploy"));
@@ -187,6 +195,7 @@ try {
     "maister-supervisor.mjs",
     "maister-supervisor-darwin.mjs",
     "supervisor-install-lock.mjs",
+    "supervisor-browser-parent.mjs",
     ...(process.platform === "win32" ? ["maister-supervisor-win32.mjs"] :
       process.platform === "darwin" ? ["maister-supervisor-workload-darwin.sh"] : [
       "maister-supervisor-workload.service",

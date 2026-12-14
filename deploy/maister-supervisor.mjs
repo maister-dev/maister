@@ -29,6 +29,7 @@ import {
 
 import { operatorCommands, promptInvitation, readInvitationStdin, showHostBrowserAuthorization } from "../runtime/supervisor-console.mjs";
 import { publishSystemFile, withInstallationTransition, withStartCoordinator } from "./supervisor-install-lock.mjs";
+import { createDesktopControl, startFromPosixDesktop, trustedPosixBrowserPeerHelper } from "./supervisor-browser-parent.mjs";
 import { startSupervisor, stopSupervisor, supervisorWebOrigin } from "../runtime/supervisor-start-controller.mjs";
 import {
   assertMacServicesStopped, darwinPaths, installDarwinLaunchers, macServiceStatus,
@@ -306,11 +307,20 @@ function runWithNativeAuthorization(args) {
 }
 
 async function startInstalled(args) {
+  const desktopControl=args.includes("--desktop-control");
+  if (desktopControl && (!["darwin","linux"].includes(process.platform) || process.getuid?.()!==0 || process.stdin.isTTY || process.stdout.isTTY))
+    throw new Error("The desktop control channel requires the installed administrator child.");
+  const publicArgs=desktopControl ? args.filter((arg)=>arg!=="--desktop-control") : args;
   const { values } = parseArgs({
-    args, options: { web: { type: "string" }, invitation: {type:"boolean"}, "invitation-stdin": { type: "boolean" } },
+    args:publicArgs, options: { web: { type: "string" }, invitation: {type:"boolean"}, "invitation-stdin": { type: "boolean" } },
   });
   if (!values.web || (values.invitation && values["invitation-stdin"])) throw new Error(startHelp);
   const origin = supervisorWebOrigin(values.web);
+  const explicitInvitation=Boolean(values.invitation || values["invitation-stdin"]);
+  if (!desktopControl && !explicitInvitation) {
+    const helper=await trustedPosixBrowserPeerHelper(installation);
+    if (helper) return startFromPosixDesktop({launcher,args:publicArgs,origin,helper});
+  }
   if (runWithNativeAuthorization(["start", ...args])) return;
   requirePosixAdministrator();
   await assertProtectedReleaseDirectory(installation);
@@ -319,15 +329,40 @@ async function startInstalled(args) {
   process.once("SIGINT", abort);
   process.once("SIGTERM", abort);
   try {
-    const result = await startSupervisor(posixManager(controller.signal), {
+    const manager=posixManager(controller.signal);
+    const desktop=desktopControl ? createDesktopControl(process.stdin,process.stdout) : null;
+    let desktopRevision;
+    let attachment;
+    if (desktop) {
+      manager.beginBrowser=async (instance,revision,signal)=>{
+        desktopRevision=revision;
+        attachment=attachment??await desktop.attachment();
+        return queryConnector(["browser-begin",instance,revision,"desktop"],signal,JSON.stringify(attachment));
+      };
+    }
+    const result = await startSupervisor(manager, {
       origin, signal: controller.signal,
-      invitation: values["invitation-stdin"] ? () => readInvitationStdin(process.stdin, controller.signal) : () => promptInvitation(controller.signal),
-      invitationMode:Boolean(values.invitation || values["invitation-stdin"]),
-      ...(process.stdin.isTTY && process.stderr.isTTY ? {
+      invitation: desktop ? async () => {
+        throw new Error("An invitation enrollment is pending. Run start with --invitation to resume it.");
+      } : values["invitation-stdin"] ? () => readInvitationStdin(process.stdin, controller.signal) : () => promptInvitation(controller.signal),
+      invitationMode:explicitInvitation,
+      ...(desktop ? {
+        async presentBrowser(presentation) {
+          const bound=await desktop.present(presentation,(candidate)=>manager.transition(async ()=>{
+            await queryConnector(["browser-bind",origin,desktopRevision],controller.signal,JSON.stringify(candidate));
+          }));
+          if (!bound && presentation.publicLaunchRef) {
+            const manual=await manager.transition(()=>queryConnector(["browser-begin",origin,desktopRevision],controller.signal));
+            if (manual.state==="present") await desktop.present(manual,()=>Promise.reject(new Error("Manual verification requires no local binding")));
+            if (manual.state==="terminal") throw new Error(`Browser authorization ended (${manual.reason}).`);
+          }
+        },
+      } : process.stdin.isTTY && process.stderr.isTTY ? {
         presentBrowser:(presentation) => showHostBrowserAuthorization(presentation,origin),
       } : {}),
     });
-    process.stdout.write(JSON.stringify(result) + "\n");
+    if (desktop) await desktop.complete(result);
+    else process.stdout.write(JSON.stringify(result) + "\n");
   } finally {
     process.off("SIGINT", abort);
     process.off("SIGTERM", abort);
