@@ -9,6 +9,7 @@ import { expect, it, vi } from "vitest";
 import { PROTECTED_WORKSPACE_INPUTS } from "../../../runtime/execution-host-control";
 import { WORKSPACE_INPUT_MANIFEST_NAME } from "../../../runtime/workspace-input-policy";
 import { prepareGitWorktree } from "../prepare-owned-workspace";
+import { sealObjectFile } from "../runtime-object-files";
 import { withPreparedGitIndex } from "../workspace-git-index";
 import { materializeWorkspaceFlowAssets } from "../workspace-input-materialization";
 import { observePreparedGitHead } from "../workspace-status";
@@ -134,9 +135,15 @@ it("accepts a private declared result and rejects hard links and redirected outp
     expect(await readDeclaredResult(original)).toEqual({ kind: "present", bytes: Buffer.from("{}") });
     await symlink(root, redirected, process.platform === "win32" ? "junction" : "dir");
     expect(await readDeclaredResult(join(redirected, "output.json"))).toEqual({ kind: "invalid" });
+    const seal = (path: string) => sealObjectFile({
+      path, destinationPath: join(root, "sealed"), temporaryPath: join(root, "partial"), maxBytes: 64,
+    });
+    const mismatch = { details: { reason: "runtime_object_integrity_mismatch" } };
+    await expect(seal(join(redirected, "output.json"))).rejects.toMatchObject(mismatch);
     const copy = join(root, "copy");
     await link(original, copy);
     expect(await readDeclaredResult(copy)).toEqual({ kind: "invalid" });
+    await expect(seal(copy)).rejects.toMatchObject(mismatch);
   } finally {
     await rm(root, { recursive: true, force: true });
   }

@@ -8,8 +8,7 @@ import type { RuntimeEventPublisher } from "./runtime-event-publisher";
 import type { Logger } from "pino";
 
 import { createHash } from "node:crypto";
-import { constants } from "node:fs";
-import { lstat, mkdir, mkdtemp, open, realpath, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
 import { join } from "node:path";
 
 import { z } from "zod";
@@ -35,6 +34,7 @@ import { inspectProcessGroup } from "./workload-process-group";
 import { WORKSPACE_CONTEXT_INPUT } from "../../runtime/workspace-context-input";
 import { STRUCTURED_ASK_UPLOAD_OBJECT_NAME } from "../../runtime/object-integrity";
 
+import { openPrivateOutput, verifyPrivateOutput } from "./runtime-object-files";
 import { SupervisorError } from "./types";
 import { isUnconfirmedWorkspaceReceipt } from "./host-state";
 import { workspaceShellLaunch } from "./workspace-platform";
@@ -181,31 +181,13 @@ export async function readDeclaredResult(
 ): Promise<
   { kind: "absent" | "invalid" } | { kind: "present"; bytes: Buffer }
 > {
-  let file: Awaited<ReturnType<typeof open>>;
-  let metadata;
+  let output: Awaited<ReturnType<typeof openPrivateOutput>> | undefined;
   try {
-    metadata = await lstat(path, { bigint: true });
-    if (!metadata.isFile() || metadata.nlink !== 1n || await realpath(path) !== path)
-      return { kind: "invalid" };
-    file = await open(
-      path,
-      constants.O_RDONLY | (process.platform === "win32" ? 0 : constants.O_NOFOLLOW | constants.O_NONBLOCK),
-    );
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT")
-      return { kind: "absent" };
-    if ((error as NodeJS.ErrnoException).code === "ELOOP")
-      return { kind: "invalid" };
-    throw error;
-  }
-  const buffer = Buffer.alloc(262_145);
-  try {
-    const opened = await file.stat({ bigint: true });
-    if (!opened.isFile() || opened.nlink !== 1n || opened.dev !== metadata.dev || opened.ino !== metadata.ino)
-      return { kind: "invalid" };
+    output = await openPrivateOutput(path);
+    const buffer = Buffer.alloc(262_145);
     let length = 0;
     while (length < buffer.length) {
-      const { bytesRead } = await file.read(
+      const { bytesRead } = await output.file.read(
         buffer,
         length,
         buffer.length - length,
@@ -215,11 +197,18 @@ export async function readDeclaredResult(
       length += bytesRead;
     }
 
+    await verifyPrivateOutput(path, output);
     return length > 262_144
       ? { kind: "invalid" }
       : { kind: "present", bytes: buffer.subarray(0, length) };
+  } catch (error) {
+    if (error instanceof SupervisorError && error.details?.reason === "runtime_object_integrity_mismatch")
+      return { kind: "invalid" };
+    if (error instanceof SupervisorError && error.details?.reason === "runtime_object_missing")
+      return { kind: "absent" };
+    throw error;
   } finally {
-    await file.close();
+    await output?.file.close();
   }
 }
 

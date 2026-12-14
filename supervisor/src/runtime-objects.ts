@@ -615,9 +615,21 @@ export class RuntimeObjectRegistry {
         `object:${object.id}`,
         object.producerPath ? 2 * seal.sizeBytes : seal.sizeBytes,
       );
+      this.logger?.debug(
+        { objectId: object.id, generation: object.generation, sizeBytes: seal.sizeBytes },
+        "runtime-output-sealed",
+      );
 
       return publicMetadata(sealed);
     } catch (error) {
+      this.logger?.warn(
+        {
+          objectId: object.id,
+          generation: object.generation,
+          reason: error instanceof SupervisorError ? error.details?.reason : "runtime_storage_unavailable",
+        },
+        "runtime-output-seal-failed",
+      );
       this.state.reportRuntimeStorageFailure(error);
       throw error;
     } finally {

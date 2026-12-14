@@ -5,8 +5,8 @@ import type { ImportProgressLedger } from "./import-progress";
 
 import { createHash, randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { chmod, mkdir, open, rm, stat } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { chmod, mkdir, open, realpath, rm, stat } from "node:fs/promises";
+import { dirname, join, resolve } from "node:path";
 
 import Fastify, { type FastifyInstance } from "fastify";
 
@@ -95,7 +95,7 @@ export async function startImportListener(input: {
 }): Promise<ImportListener> {
   const now = input.now ?? (() => new Date());
   const admissionDirectory = join(input.directory, "admission");
-  const spoolDirectory = join(admissionDirectory, "spool");
+  const spoolDirectory = join(await realpath(input.directory), "admission", "spool");
   const socketPath = join(admissionDirectory, "import.sock");
 
   // Derived, never supplied: an imported object that landed outside the host's
@@ -157,7 +157,7 @@ export async function startImportListener(input: {
   const spoolPath = (itemId: string): string => {
     const path = resolve(spoolDirectory, itemId);
 
-    if (!path.startsWith(`${resolve(spoolDirectory)}/`))
+    if (dirname(path) !== spoolDirectory)
       refuse("import_item_unknown");
 
     return path;

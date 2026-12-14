@@ -265,8 +265,8 @@ describe("runtime object transport", () => {
     },
   );
 
-  it.each(["retained writer", "interrupted seal"] as const)(
-    "seals a distinct inode with %s",
+  it.each(["retained writer", "interrupted seal", "substituted producer"] as const)(
+    "protects output publication with %s",
     async (scenario) => {
       const host = await bootHost({ runtimeRoot: await tempRoot() });
 
@@ -329,7 +329,22 @@ describe("runtime object transport", () => {
         await writer.sync();
         const initial = await writer.stat({ bigint: true });
 
-        if (scenario === "interrupted seal") {
+        if (scenario === "substituted producer") {
+          const actual = await vi.importActual<typeof filesystem>("node:fs/promises");
+          vi.spyOn(filesystem, "open").mockImplementationOnce(async (...args) => {
+            expect(args[0]).toBe(allocation.path);
+            await rename(allocation.path, allocation.path + ".original");
+            await writeFile(allocation.path, "substitution");
+
+            return actual.open(...args);
+          });
+          await expect(objects.sealOutput({
+            objectId,
+            hostSessionId: String(created.body.sessionId),
+          })).rejects.toMatchObject({ details: { reason: "runtime_object_integrity_mismatch" } });
+          expect(host.hostState.getRuntimeObject(objectId)?.state).toBe("pending");
+          await expect(filesystem.stat(object.privatePath)).rejects.toMatchObject({ code: "ENOENT" });
+        } else if (scenario === "interrupted seal") {
           vi.spyOn(filesystem, "rename").mockRejectedValueOnce(
             Object.assign(new Error("injected seal write failure"), {
               code: "EIO",
