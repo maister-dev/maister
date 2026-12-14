@@ -3542,6 +3542,10 @@ export const executionHostBrowserAuthorizations = pgTable(
       .where(inLiteralList(t.state, browserAuthorizationOpenStates)),
     unusedRetention: index("execution_host_browser_auth_tombstone_idx").on(t.settledAt, t.id)
       .where(inLiteralList(t.state, browserAuthorizationUnusedStates)),
+    reviewOwner: index("execution_host_browser_auth_review_owner_idx").on(t.reviewedByUserId)
+      .where(sql`${t.reviewedByUserId} IS NOT NULL`),
+    approvalOwner: index("execution_host_browser_auth_approval_owner_idx").on(t.approvedByUserId, t.settledAt)
+      .where(sql`${t.approvedByUserId} IS NOT NULL`),
     presentation: check("execution_host_browser_auth_presentation_ck", sql`(
       (${t.presentationMode} = 'manual' AND ${t.loopbackPort} IS NULL AND ${t.launchGeneration} IS NULL)
       OR (${t.presentationMode} = 'loopback' AND ${t.loopbackPort} BETWEEN 1024 AND 65535 AND ${t.launchGeneration} IS NOT NULL)
@@ -3608,6 +3612,7 @@ export const executionHostBrowserRateLimits = pgTable(
   (t) => ({
     primary: primaryKey({ columns: [t.bucketKind, t.bucketKeyHash, t.windowStart] }),
     expiry: index("execution_host_browser_rate_limits_expiry_idx").on(t.expiresAt),
+    activeByKind: index("execution_host_browser_rate_limits_kind_expiry_idx").on(t.bucketKind, t.expiresAt),
     hits: check("execution_host_browser_rate_limits_hits_ck", sql`${t.hits} > 0`),
   }),
 );

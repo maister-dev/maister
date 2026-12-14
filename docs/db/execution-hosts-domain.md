@@ -407,3 +407,5 @@ erDiagram
 ```
 
 See the [browser authorization contract](../system-analytics/execution-host-browser-authorization.md) and the [generated ERD](erd.dbml).
+
+Migration `0505_stage_d_browser_authorization_indexes` indexes reviewer ownership, committed approvals by owner and settlement time, and rate buckets by kind and expiry.

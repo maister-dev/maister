@@ -1998,6 +1998,8 @@ table execution_host_browser_authorizations {
     user_code_lookup_digest [name: 'execution_host_browser_auth_code_uq', unique]
     (expires_at, id) [name: 'execution_host_browser_auth_active_exp_idx']
     (settled_at, id) [name: 'execution_host_browser_auth_tombstone_idx']
+    reviewed_by_user_id [name: 'execution_host_browser_auth_review_owner_idx']
+    (approved_by_user_id, settled_at) [name: 'execution_host_browser_auth_approval_owner_idx']
 
 
 
@@ -2033,6 +2035,7 @@ table execution_host_browser_rate_limits {
   indexes {
     (bucket_kind, bucket_key_hash, window_start) [pk]
     expires_at [name: 'execution_host_browser_rate_limits_expiry_idx']
+    (bucket_kind, expires_at) [name: 'execution_host_browser_rate_limits_kind_expiry_idx']
 
   }
 }

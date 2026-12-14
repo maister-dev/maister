@@ -3508,6 +3508,13 @@
       "when": 1797256533441,
       "tag": "0504_stage_d_browser_host_authorization",
       "breakpoints": true
+    },
+    {
+      "idx": 505,
+      "version": "7",
+      "when": 1797275260859,
+      "tag": "0505_stage_d_browser_authorization_indexes",
+      "breakpoints": true
     }
   ]
 }
