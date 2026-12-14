@@ -531,7 +531,7 @@ export async function readBrowserAuthorizationView(
 
     if (!instance || instance.origin !== configuredOrigin())
       throw unavailable();
-    if ((row.outcomeExpiresAt ?? row.expiresAt) <= now)
+    if (row.outcomeExpiresAt && row.outcomeExpiresAt <= now)
       throw new EnrollmentProblem(
         410,
         "authorization_terminal",

@@ -737,6 +737,27 @@ it("IT-EDGE-HBA-06 the owner stream bounds its lifetime, reports review changes 
     expect(data(await frame(listening))).toEqual({
       type: "hostAuthorizationState", state: "approved", revision: String(reviewRevision + 1), occurredAt: expect.any(String),
     });
+
+    const fresh = createConnector(serverTime, policyRevision);
+    const freshPresentation = await (await fresh.start({ mode: "manual", previousLaunchGeneration: null })).json();
+    const expiringReview = await review(request(verifyPath, { mode: "manual", userCode: freshPresentation.userCode }, browserHeaders));
+    expect(expiringReview.status).toBe(200);
+    const expiringId = (await expiringReview.json()).reviewId;
+    const expiringCookie = expiringReview.headers.get("set-cookie")!.split(";")[0];
+    await database.pool.query(`WITH snapshot AS (
+      DELETE FROM execution_host_browser_authorizations WHERE id=$1 RETURNING *
+    ) INSERT INTO execution_host_browser_authorizations
+      SELECT (jsonb_populate_record(NULL::execution_host_browser_authorizations,
+        to_jsonb(snapshot) || jsonb_build_object('created_at',now()-interval '11 minutes',
+          'expires_at',now()-interval '1 minute'))).* FROM snapshot`, [expiringId]);
+    const expiredStream = await stream(new Request(`${origin}/api/me/host-authorization/stream?review=${expiringId}`, {
+      headers: { ...headers, cookie: expiringCookie },
+    }));
+    expect(expiredStream.status).toBe(200);
+    const expiredReader = expiredStream.body!.getReader();
+    readers.push(expiredReader);
+    expect(data(await frame(expiredReader))).toMatchObject({ type: "hostAuthorizationState", state: "expired" });
+
     await database.pool.query("UPDATE users SET account_status='disabled' WHERE id=$1", [actor.id]);
     expect(data(await frame(listening))).toEqual({ type: "hostAuthorizationAccessEnded", reason: "authority_ended" });
     expect((await listening.read()).done).toBe(true);
