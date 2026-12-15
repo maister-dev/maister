@@ -386,6 +386,7 @@ jobs:
       - name: Prepare private Node compile cache
         run: node scripts/setup-isolation-ci-compile-cache.mjs
       - name: Provision pinned isolated container runtime
+        id: isolation_runtime
         timeout-minutes: 15
         shell: bash
         run: |
@@ -432,7 +433,7 @@ jobs:
           echo "isolation_complete_seconds=$(( $(date +%s) - S52_JOB_STARTED_AT ))" >> "$MAISTER_TEST_EVIDENCE_DIR/timing.txt"
       - name: Upload actual isolation reports
         id: isolation_reports
-        if: always()
+        if: always() && steps.isolation_runtime.outcome == 'success'
         continue-on-error: true
         uses: actions/upload-artifact@v7.0.2
         with:
@@ -441,7 +442,7 @@ jobs:
           if-no-files-found: error
       - name: Preserve failed outer reports before runtime cleanup
         id: isolation_raw_reports
-        if: always()
+        if: always() && steps.isolation_runtime.outcome == 'success'
         continue-on-error: true
         uses: actions/upload-artifact@v7.0.2
         with:

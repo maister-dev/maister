@@ -66,12 +66,11 @@ async function listen(t, server) {
   return server.address().port;
 }
 
-test("IT-HBA-08 the shared listener binds only the launched browser tab while the opener stays active", { timeout: 8_000 }, async (t) => {
+test("IT-HBA-08 the shared listener binds only the launched browser tab while the opener stays active", { timeout: 60_000 }, async (t) => {
   const { createSupervisorBrowserHandoff } = await import("../runtime/supervisor-browser-handoff.mjs");
   const origin = "https://host-handoff-fixture.example.test";
   const candidate = randomBytes(32).toString("base64url");
   const publicLaunchRef = randomBytes(32).toString("base64url");
-  const signal = AbortSignal.timeout(5_000);
   assert.ok(process.platform==="darwin" || process.platform==="linux","This fixture needs a POSIX peer verifier");
   const directory=mkdtempSync(join(tmpdir(),"maister-browser-peer-fixture-"));
   t.after(()=>rmSync(directory,{recursive:true,force:true}));
@@ -92,17 +91,27 @@ test("IT-HBA-08 the shared listener binds only the launched browser tab while th
   const delayedPeer = join(directory, "delayed-peer");
   if (process.platform === "darwin")
     writeFileSync(delayedPeer, '#!/bin/sh\nsleep 1.1\nexec "$(dirname "$0")/peer"\n', { mode: 0o700 });
+
+  // Finish cold fixture startup before opening the listener. Its own 30 s
+  // deadline bounds the handoff, including the deliberately slow verifier.
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const context = await browser.newContext();
+  const unrelated = await context.newPage();
+  const initiating = await context.newPage();
   const desktop = await createSupervisorBrowserHandoff(origin, (socket) => {
     const verifier = nextPeer;
     nextPeer = peer;
     return verifyPosixBrowserPeer(verifier, socket);
-  }, signal);
+  }, t.signal);
   t.after(desktop.close);
   const local = `http://127.0.0.1:${desktop.attachment.loopbackPort}`;
   const returnUrl = `${local}/return?candidate=${candidate}`;
-  const browser = await chromium.launch();
-  t.after(() => browser.close());
-  const context = await browser.newContext();
+  const responses = [];
+  initiating.on("response", (response) => {
+    const url = new URL(response.url());
+    if (url.origin === local) responses.push(`${url.pathname} ${response.status()}`);
+  });
   await context.route(`${origin}/**`, async (route) => {
     if (route.request().url() !== `${origin}/host-authorization?launch=${publicLaunchRef}`) {
       await route.fulfill({status:200,body:"<!doctype html><title>Connected</title>",contentType:"text/html"});
@@ -114,8 +123,6 @@ test("IT-HBA-08 the shared listener binds only the launched browser tab while th
       body:`<!doctype html><script>location.replace(${JSON.stringify(returnUrl)})</script>`,
     });
   });
-  const unrelated = await context.newPage();
-  const initiating = await context.newPage();
   let binds = 0;
   const success = await desktop.present(publicLaunchRef, async (entry) => {
     assert.equal((await unrelated.goto(returnUrl)).status(),403);
@@ -130,7 +137,7 @@ test("IT-HBA-08 the shared listener binds only the launched browser tab while th
     assert.equal(witness===candidate,true);
     binds++;
   });
-  assert.equal(success,true);
+  assert.equal(success, true, `Initiating tab loopback responses: ${responses.join(", ") || "none"}`);
   await initiating.waitForURL(`${origin}/connect-computer?flow=${candidate}`);
   assert.equal(binds,1);
   await assert.rejects(fetch(`${local}/start`));
