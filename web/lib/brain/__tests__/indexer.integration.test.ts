@@ -2,7 +2,7 @@ import type { OpenAiCompatibleClient } from "@/lib/brain/openai-compatible";
 
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -547,6 +547,30 @@ describe("Project Brain source indexer (ADR-127)", () => {
       code: "CONFIG",
       chunkerId: "openapi",
     });
+  });
+
+  it("RPE RPS-02 T19 a temporary read failure retires chunks for unchanged tracked content", async () => {
+    const sourcePath = "docs/offline.md";
+    await updateTrackedFile(repoPath, sourcePath, "# Verified content\nStill tracked.\n");
+    const source = await createBrainSource(ctx.db, {
+      projectId, repoPath, mainBranch: "main", input: { path: sourcePath },
+    });
+    const reindex = async (): Promise<void> => {
+      await enqueueBrainSourceReindex(ctx.db, { projectId, sourceId: source.id, reason: "manual" });
+      await runBrainReindexSweep({ db: ctx.db, client: fakeEmbeddingClient(), maxItemsPerJob: 10 });
+    };
+    await reindex();
+    const before = await chunkCount(ctx, source.id);
+    expect(before).toBeGreaterThan(0);
+    const offline = join(repoPath, ".git-offline");
+    await rename(join(repoPath, ".git"), offline);
+    try {
+      await reindex();
+      expect(await chunkCount(ctx, source.id)).toBe(0);
+    } finally {
+      await rename(offline, join(repoPath, ".git"));
+    }
+    await git(repoPath, ["cat-file", "-e", `HEAD:${sourcePath}`]);
   });
 
   it("records vanished tracked files and retires old chunks", async () => {

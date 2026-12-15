@@ -1,4 +1,6 @@
 asyncapi: 2.6.0
+x-designed-remote-project-profile: ../remote-project-execution.schema.yaml
+x-remote-project-scope: "Terminal extends canonical workspace.command.terminal evidence. Apply before acknowledging."
 info:
   title: MAIster execution-host canonical event stream
   version: "1.0.0"

@@ -9,12 +9,30 @@ import {
   checkGroupCoverage,
   declaredIds,
   evaluateCoverage,
+  evaluateRemoteProjectCoverage,
   evaluateUiComplianceCoverage,
   matrixRows,
   planTaskIds,
   repoRoot,
   testIdsInSource,
 } from "./validate-requirement-coverage.mjs";
+
+test("remote project coverage requires every ID and its own test even before promotion", () => {
+  const group = COVERAGE_GROUPS["remote-project-execution"];
+  const { ids, rows, tasks, failures } = checkGroupCoverage(group);
+  assert.deepEqual(failures, []);
+  assert.equal(ids.length, 60);
+  assert.ok(["T05", "T06b", "T20b", "T53"].every((id) =>
+    tasks.includes(id) && group.implementationPhases.test(id)));
+  assert.equal(group.implementationPhases.test("T02b"), false);
+  const changed = new Map(rows);
+  changed.delete("EDGE-RPS-08");
+  changed.set("RPC-03", { ...rows.get("RPC-03"), primaryTest: "IT-RPC-03 IT-RPC-02" });
+  assert.deepEqual(
+    evaluateRemoteProjectCoverage(ids.filter((id) => id !== "EDGE-RPS-08"), changed),
+    ["EDGE-RPS-08: missing declaration", "RPC-03: wrong primary test IT-RPC-02"],
+  );
+});
 
 test("the R3 specification maps all four media domains and their implementation tasks", () => {
   const group = COVERAGE_GROUPS["r3-files-media"];

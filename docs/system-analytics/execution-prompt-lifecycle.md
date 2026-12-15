@@ -9,6 +9,8 @@ The [context limit outcome](acp-context.md) preserves successful method receipts
 
 ## Purpose
 
+See the [remote project design](remote-project-workloads.md) for turn-bound steering and replay (Designed).
+
 Define restart-safe prompt admission, progress, terminal reconciliation, and
 owner application. A prompt is a durable command whose authoritative lifecycle
 is canonical event plus receipt; a local wait or HTTP response is an optional

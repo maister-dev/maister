@@ -1,4 +1,6 @@
 asyncapi: 2.6.0
+x-designed-remote-project-profile: ../remote-project-execution.schema.yaml
+x-remote-project-scope: "DeliveryState is replayed by the existing Run SSE cursor after projection. Recheck authorization on replay."
 info:
   title: MAIster Web — canonical per-run SSE
   version: "1.0.0"

@@ -37,6 +37,10 @@ import { buildEnvelope } from "../ledger";
 import { recoverExecutionCommands } from "../recovery";
 import { advanceAddressedWorkspaceAdmission, dispatchQueuedWorkspaceCommand } from "../workspace-dispatch";
 import { ensureLocalExecutionHost } from "../registrar";
+import { bugfixEntryRetry } from "@/test-support/aif-bugfix-retry";
+import { createOutboundExecutionHostTransport } from "../transports/outbound";
+import { createExecutionHostWssGateway } from "../transports/wss-gateway";
+import { recoverWorkspacePreparation } from "../workspace-prepare-delivery";
 import { createLocalDirectTransport } from "../transports/local-direct";
 import {
   readAddressedWorkspaceChangePreview,
@@ -177,7 +181,7 @@ it.each([
   { probe: "node --version", probeExit: 0 },
   { probe: "exit 42", probeExit: 42 },
 ])(
-  "IT-MP-02 IT-MP-03 IT-MRV-02 QL-MRV-07 C-06/C-08 applies one checkout and the owning host's requirement result ($probeExit)",
+  "IT-MP-02 IT-MP-03 IT-MRV-02 QL-MRV-07 RPE RPC-05 C-06/C-08 applies one checkout and the owning host's requirement result ($probeExit)",
   assertAddressedRequirement,
   120_000,
 );
@@ -187,22 +191,29 @@ it.each([
     outcome:
       "finishes a resumed pathless Run and seals visual evidence in its original selected checkout",
     refusedRoot: false,
-    missingVisual: false,
+    output: "visual",
   },
   {
     outcome:
       "holds a pathless board launch whose supervisor refuses the preparation root",
     refusedRoot: true,
-    missingVisual: false,
+    output: "visual",
   },
   {
     outcome: "records a missing declared visual output as a failed node after the gate passes",
     refusedRoot: false,
-    missingVisual: true,
+    output: "absent",
+  },
+  {
+    outcome: "RPE RPC-09 T12 misses a nonvisual file present on the owning host",
+    refusedRoot: false,
+    output: "nonvisual",
   },
 ])(
   "C-05/C-08 $outcome",
-  async ({ refusedRoot, missingVisual }) => {
+  async ({ refusedRoot, output }) => {
+    const missingVisual = output === "absent";
+    const nonvisual = output === "nonvisual";
     root = await mkdtemp(join(tmpdir(), "stage-c-pathless-graph-"));
     database = await startMainPostgresTestDb({
       databaseName: "eh_graph_workload",
@@ -263,11 +274,7 @@ it.each([
               hooks: { pathGuard: { allowedPaths: ["src/**"] } },
             },
           } : {}),
-          retry_policy: {
-            attempts: 2,
-            on_errors: ["SPAWN"],
-            workspace: "rewind-to-node-checkpoint",
-          },
+          retry_policy: bugfixEntryRetry,
           action: {
             prompt: `fixture-output:${JSON.stringify({
               bytes: 0,
@@ -287,7 +294,7 @@ it.each([
             produces: [
               { id: "delta", kind: "diff", requiredFor: ["review"] },
               { id: "commits", kind: "commit_set", requiredFor: ["review"] },
-              { id: "summary", kind: "generic_file", path: missingVisual ? "test-results/absent.txt" : "test-results/summary.txt", visual_evidence: { role: "report" } },
+              { id: "summary", kind: "generic_file", path: missingVisual ? "test-results/absent.txt" : "test-results/summary.txt", ...(nonvisual ? {} : { visual_evidence: { role: "report" } }) },
             ],
           },
           pre_finish: {
@@ -662,7 +669,7 @@ it.each([
     });
     expect(dispatchedChild.dispatchReceipt?.addressedPreparation?.handle)
       .not.toBe(rootWorkspace.executionWorkspaceId);
-    const resumed = missingVisual ? undefined : await db.transaction(async (tx) => {
+    const resumed = missingVisual || nonvisual ? undefined : await db.transaction(async (tx) => {
       const prepared = await releaseAssignmentForRun(tx, runId, "fixture_resume");
       if (!prepared) throw new Error("The prepared Run did not release its assignment");
       expect(prepared.id).toBe(rootWorkspace.preparationAssignmentId);
@@ -750,14 +757,27 @@ it.each([
               .select({ status: runs.status })
               .from(runs)
               .where(eq(runs.id, runId)),
-          ).toEqual([{ status: missingVisual ? "Failed" : "Review" }]);
+          ).toEqual([{ status: missingVisual || nonvisual ? "Failed" : "Review" }]);
         },
         { timeout: 20_000 },
       );
     } finally {
       expect(await driving).toEqual({ state: "returned" });
     }
-    if (missingVisual) {
+    if (nonvisual) {
+      const state = new DatabaseSync(join(supervisor.stateDir, "state.sqlite"), { readOnly: true });
+      try {
+        const owned = state.prepare("SELECT real_path AS path FROM workspaces WHERE run_id=?").get(runId);
+        if (typeof owned?.path !== "string") throw new Error("Missing selected checkout");
+        expect(await readFile(join(owned.path, "test-results/summary.txt"), "utf8")).toBe("review evidence");
+      } finally {
+        state.close();
+      }
+      expect(await db.select({ stdout: nodeAttempts.stdout }).from(nodeAttempts)
+        .where(and(eq(nodeAttempts.runId, runId), eq(nodeAttempts.nodeId, "work"))))
+        .toEqual([{ stdout: "produced output file test-results/summary.txt not found for artifact summary" }]);
+    }
+    if (missingVisual || nonvisual) {
       expect(await db.select({ status: nodeAttempts.status, errorCode: nodeAttempts.errorCode }).from(nodeAttempts)
         .where(and(eq(nodeAttempts.runId, runId), eq(nodeAttempts.nodeId, "work"))))
         .toEqual([{ status: "Failed", errorCode: "PRECONDITION" }]);
@@ -1900,6 +1920,22 @@ async function assertAddressedRequirement({
   const checkpoint = await reserveWorkspaceGitOperation(db, {
     runId, assignmentId: assignment.id, kind: "workspace.checkpoint", operationKey: "fixture:checkpoint",
   });
+  // T08. Isolate the sender after successful direct preparation and preflight.
+  // Roll the claim back so the same checkpoint can prove the direct control.
+  const gateway = createExecutionHostWssGateway(db);
+  try {
+    const outbound = createOutboundExecutionHostTransport(host.id, gateway);
+    const sender = { ...transport, sendWorkspaceGitCommand: outbound.sendWorkspaceGitCommand };
+    expect(checkpoint).toMatchObject({ state: "queued", attempts: 0 });
+    await expect(db.transaction((tx) =>
+      recoverWorkspacePreparation(tx, checkpoint, sender, new Date(Date.now() + 90_000)),
+    )).rejects.toMatchObject({
+      code: "EXECUTOR_UNAVAILABLE", message: "Transport lacks the addressed operation",
+      details: { reason: "workspace_protocol_unsupported" },
+    });
+  } finally {
+    await gateway.shutdown();
+  }
   const projectGit = async (future: number, id: string): Promise<Record<string, unknown>> => {
     expect(await recoverAt(future)).toMatchObject({ errors: [], redelivered: 1 });
     expect(await consumeRuntimeEventStreamOnce({

@@ -3,6 +3,7 @@ import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { chmod, mkdir, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { expect, type Page } from "@playwright/test";
@@ -11,6 +12,7 @@ import { MAX_OBJECT_RESPONSE_BYTES } from "../../runtime/object-integrity";
 import type { SupervisorRelease } from "../../supervisor/src/release-manifest";
 import { TASK_LAUNCH_V2_MEDIA_TYPE, taskLaunchV2ReceiptSchema, type TaskLaunchV2Receipt } from "@/lib/tasks/launch-v2-receipt";
 import { seedTaskLaunchFixture, type TaskLaunchFixture } from "../test-support/task-launch-admission";
+import { bugfixEntryRetry } from "../test-support/aif-bugfix-retry";
 import { git } from "../test-support/git-fixture";
 import type { StartedPostgresTestDb } from "../test-support/pg-container";
 import { seedTaskAgentFlowFacadeFixture } from "../test-support/task-agent-flow-facade";
@@ -170,6 +172,48 @@ export async function seedBusyHostTasks(database: StartedPostgresTestDb, fixture
     [randomUUID(), randomUUID(), randomUUID(), fixture.projectId, ...titles, flowId, waitingPinnedTitle, fixture.flowId],
   );
   return titles;
+}
+
+/** T08 replaces this Phase 0 refusal with a successful pre-attempt checkpoint. */
+export async function observeMissingEntryCheckpoint(
+  page: Page, database: StartedPostgresTestDb, host: InstalledRunFixture, hostId: string,
+): Promise<{ runId: string; commandId: string; mode: string }> {
+  const { fixture } = host;
+  const title = "RPE RPC-05 aif-bugfix entry rewind";
+  const flowId = await seedInstalledFixtureFlow(database, fixture, {
+    schemaVersion: 1, name: title, compat: { engine_min: "3.17.0" },
+    nodes: [{ id: "fix", type: "ai_coding", retry_policy: bugfixEntryRetry,
+      action: { prompt: "Run the fixture" }, transitions: { success: "done" } }],
+  });
+  await database.pool.query(
+    "INSERT INTO tasks (id,project_id,number,title,prompt,flow_id) VALUES ($1,$2,90,$3,$3,$4)",
+    [randomUUID(), fixture.projectId, title, flowId],
+  );
+  const { requestId } = await submitInstalledRun(page, fixture.projectId, title);
+  const checkpoint = async () => (await database.pool.query<{
+    runId: string; commandId: string; mode: string; state: string; attempts: number; created: boolean;
+  }>(`SELECT r.id AS "runId", c.id AS "commandId", d.mode, c.state, c.attempts,
+             EXISTS (SELECT FROM execution_commands WHERE run_id=r.id AND kind='session.create') AS created
+        FROM runs r JOIN execution_commands c ON c.run_id=r.id AND c.kind='workspace.checkpoint'
+        JOIN execution_host_delivery d ON d.host_id=c.execution_host_id AND d.closed_at IS NULL
+       WHERE r.task_launch_intent_id=$1 AND c.execution_host_id=$2
+         AND EXISTS (SELECT FROM execution_commands WHERE run_id=r.id AND kind='workspace.prepare' AND state='succeeded')
+         AND NOT (d.effective_operations ? 'sendWorkspaceGitCommand')`, [requestId, hostId])).rows;
+  try {
+    await expect.poll(checkpoint, { timeout: 45_000 }).toEqual([
+      expect.objectContaining({ state: "delivering", attempts: 1, created: false }),
+    ]);
+    const [{ runId, commandId, mode }] = await checkpoint();
+    const native = new DatabaseSync(join(host.env.MAISTER_RUNTIME_ROOT!, ".maister", "execution-host", "state.sqlite"), { readOnly: true });
+    try {
+      assert.equal(native.prepare("SELECT 1 FROM command_receipts WHERE command_id=?").get(commandId), undefined);
+    } finally {
+      native.close();
+    }
+    return { runId, commandId, mode };
+  } catch (error) {
+    return reportInstalledRunFailure(database, requestId, hostId, error);
+  }
 }
 
 export async function seedCheckpointGateTask(database: StartedPostgresTestDb, fixture: TaskLaunchFixture): Promise<void> {

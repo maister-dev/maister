@@ -12,6 +12,8 @@ import { DatabaseSync } from "node:sqlite";
 import { eq, sql } from "drizzle-orm";
 import { expect, it, vi } from "vitest";
 
+import { readWssCommand } from "../../../../runtime/execution-host-control";
+import { WorkspaceWorkloadPayloadSchema } from "@/lib/execution-host/workspace-prepare-schema";
 import { WORKSPACE_WORKLOAD_FILE } from "../../../../runtime/workspace-prepare";
 import { closeDb } from "@/lib/db/client";
 import { declareStageDPlacementWriter } from "@/lib/db/stage-d-writer-capability";
@@ -47,7 +49,8 @@ import { MaisterError } from "@/lib/errors";
 import { seedRun } from "@/test-support/execution-host-seed";
 import { git } from "@/test-support/git-fixture";
 import { startMainPostgresTestDb } from "@/test-support/pg-container";
-import { startRealSupervisor } from "@/test-support/real-supervisor";
+import { probeFixtureRepository, startRealSupervisor, type RealSupervisor } from "@/test-support/real-supervisor";
+import { requireInvitationRedemption, seedReadyProjectSupervisor } from "@/test-support/retained-outbound-host";
 import { seedTaskLaunchFixture } from "@/test-support/task-launch-admission";
 import { seedTaskAgentFlowFacadeFixture } from "@/test-support/task-agent-flow-facade";
 
@@ -362,6 +365,77 @@ it("IT-HPL-03 yields the last slot to an equally ranked backlogged pool after a 
     }
   }
 }, 180_000);
+
+it("RPE RPS-04 RPC-01 only B can resolve the approved source and seeded readiness cannot prove enrollment", async () => {
+  const database = await startMainPostgresTestDb({ databaseName: "rpe_access" });
+  const root = await mkdtemp(join(tmpdir(), "rpe-access-"));
+  const hosts: RealSupervisor[] = [];
+  try {
+    const { projectId, userId, repo, runnerId } = await seedTaskLaunchFixture(database, root);
+    const seeded = await seedReadyProjectSupervisor(database.db, {
+      projectId, adminId: userId, runnerId, slots: 1,
+    });
+    await expect(requireInvitationRedemption(database.pool, seeded.hostId))
+      .rejects.toThrow("Missing invitation redemption");
+
+    const start = async (sources: Record<string, string>): Promise<RealSupervisor> => {
+      const host = await startRealSupervisor({ env: { MAISTER_WORKSPACE_REPOSITORIES: JSON.stringify(sources) } });
+      hosts.push(host);
+      return host;
+    };
+    const a = await start({});
+    const b = await start({ [projectId]: repo });
+    const c = await start({});
+    const identities = await Promise.all(hosts.map((host) => identityOf(host.url)));
+    expect(new Set(identities.map((identity) => identity.hostKey)).size).toBe(3);
+    expect(new Set(hosts.map((host) => host.stateDir)).size).toBe(3);
+    for (const [denied, identity] of [[a, identities[0]], [c, identities[2]]] as const) {
+      const response = await probeFixtureRepository(denied, identity.hostKey, projectId);
+      expect(response.status).toBe(404);
+      expect(await response.json()).toMatchObject({ details: { reason: "resource_not_found" } });
+    }
+    const approved = await probeFixtureRepository(b, identities[1].hostKey, projectId);
+    expect(approved.status).toBe(200);
+    expect(await approved.json()).toMatchObject({
+      repositoryId: projectId, ref: "refs/heads/main", commit: await git(repo, "rev-parse", "HEAD"),
+    });
+    expect((await probeFixtureRepository(b, identities[1].hostKey, randomUUID())).status).toBe(404);
+  } finally {
+    try {
+      await Promise.all(hosts.map((host) => host.kill()));
+    } finally {
+      await database.stop();
+      await rm(root, { recursive: true, force: true });
+    }
+  }
+}, 90_000);
+
+it("RPE RPW-03 T30 shared WSS and HTTPS command decoder rejects a valid answer file", () => {
+  const payload = {
+    generation: 1, inputGeneration: 1, inputDigest: "a".repeat(64),
+    workload: "check", declarationId: "node:check",
+  };
+  const frame = (input: typeof payload) => ({
+    sessionId: randomUUID(), generation: "1", correlationId: randomUUID(), kind: "command",
+    payload: {
+      operation: "sendWorkspaceWorkload",
+      arguments: [`ws_${randomUUID().replaceAll("-", "")}`, {
+        workspaceProtocol: 1,
+        command: { id: randomUUID(), kind: "workspace.run", issuedAt: new Date().toISOString() },
+        owner: {
+          kind: "assignment", hostKey: `eh_${randomUUID().replaceAll("-", "")}`,
+          runId: randomUUID(), assignmentId: randomUUID(), assignmentEpoch: 1,
+        },
+        payload: input,
+      }],
+    },
+  });
+  expect(readWssCommand(frame(payload)).payload.operation).toBe("sendWorkspaceWorkload");
+  const answered = WorkspaceWorkloadPayloadSchema.parse({
+    ...payload, answerFiles: [{ alias: "ANSWER", objectId: randomUUID(), sha256: "b".repeat(64) }],
+  });
+  expect(() => readWssCommand(frame(answered))).toThrow("Invalid execution-host workspace workload");
+});
 
 it("C-13/C-14 isolate transport and retain a slot through partition, restart and drain", async () => {
   const database = await startMainPostgresTestDb({ databaseName: "stage_c_host_pair" });

@@ -1,4 +1,6 @@
 openapi: 3.0.3
+x-designed-remote-project-profile: ../remote-project-execution.schema.yaml
+x-remote-project-scope: "Token REST and its MCP tools retain their declared scopes. Reauthorize all Run reads, delegation, messages, signals and review on the current source. No new registration, owner consent or project push tool."
 info:
   title: MAIster External Operations API
   version: "1.1.0"

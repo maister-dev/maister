@@ -9,6 +9,63 @@ import { validateHostBrowserAuthContract } from "./validate-contracts.mjs";
 
 const read = (name) => readFileSync(new URL(`../${name}`, import.meta.url), "utf8");
 
+test("remote project design keeps one closed profile separate from live Stage D operations", () => {
+  const profile = "remote-project-execution.schema.yaml";
+  for (const file of [
+    "web.openapi", "supervisor.openapi", "execution-host-channel.openapi",
+    "external/operations.openapi", "async/execution-host-channel.asyncapi",
+    "async/execution-host-events.asyncapi", "async/execution-host-project-settings.asyncapi",
+    "async/execution-host-inventory.asyncapi", "async/web-runs.asyncapi",
+  ]) {
+    const contract = YAML.parse(read("docs/api/" + file + ".yaml"));
+    assert.equal(contract["x-designed-remote-project-profile"], file.includes("/") ? "../" + profile : profile, file);
+  }
+  const spec = YAML.parse(read("docs/api/" + profile));
+  const ajv = addFormats(new Ajv({ strict: false }));
+  ajv.addSchema(spec);
+  const check = (name, value) => ajv.validate(spec.$id + "#/definitions/" + name, value);
+  const taxonomy = read("docs/error-taxonomy.md");
+  for (const [name, operation] of Object.entries(spec["x-operations"])) {
+    for (const field of ["request", "response"]) {
+      const schema = operation[field];
+      if (!schema) continue;
+      const example = spec["x-examples"][schema];
+      assert.ok(example, name + " missing " + field);
+      assert.ok(check(schema, example), name + " " + ajv.errorsText());
+      assert.equal(check(schema, { ...example, token: "forbidden" }), false, name);
+    }
+  }
+  for (const error of spec["x-errors"]) {
+    assert.ok(check("Failure", error));
+    assert.equal(check("Failure", { ...error, secret: "forbidden" }), false);
+    assert.ok(taxonomy.includes("`" + error.reason + "`"));
+    assert.equal(check("Failure", { ...error, status: 200 }), false);
+  }
+  const examples = spec["x-examples"];
+  for (const schema of [...Object.values(spec["x-run-fragments"]), ...Object.values(spec["x-events"])]) {
+    const value = examples[schema];
+    assert.ok(check(schema, value), schema + " " + ajv.errorsText());
+    assert.equal(check(schema, { ...value, rawPath: "private" }), false, schema);
+  }
+  assert.equal(check("Receipt", { ...examples.Receipt, phase: "completed" }), false);
+  assert.equal(check("Intent", { ...examples.Intent, state: "cancelled" }), false);
+  assert.equal(check("Preview", { ...examples.Preview, manifestState: "absent" }), false);
+  assert.equal(check("Register", { ...examples.Register, repoPath: "." }), false);
+  assert.equal(check("Inspection", { ...examples.Inspection, locator: "file:///etc" }), false);
+  assert.equal(check("AnswerFiles", { answerFiles: [] }), false);
+  assert.equal(check("AnswerFiles", examples.AnswerFiles), true);
+  assert.equal(check("AnswerFiles", { answerFiles: [{ ...examples.AnswerFiles.answerFiles[0], alias: "bad" }] }), false);
+  const { operations } = JSON.parse(read("runtime/execution-host-operations.json"));
+  const proposed = Object.keys(spec["x-operations"]).filter((name) => spec["x-operations"][name].scope === "project");
+  assert.equal(proposed.length, 17);
+  assert.ok(new Set([...Object.keys(operations), ...proposed, ...spec["x-variants"]]).size <= 128);
+  const direct = Object.keys(operations).filter((key) => operations[key].profile === "directOnly");
+  const preserved = direct.filter((key) => key.includes("Stand") || key === "writeSharedMedia");
+  assert.deepEqual(spec["x-remain-direct-only"], ["writeSharedMedia", "*Stand*"]);
+  assert.deepEqual(spec["x-transition-from-direct-only"].toSorted(),
+    direct.filter((key) => !preserved.includes(key)).toSorted());
+});
+
 function hostBrowserContracts() {
   return [
     YAML.parse(read("docs/api/execution-host-channel.openapi.yaml")),

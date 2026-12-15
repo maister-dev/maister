@@ -1,4 +1,6 @@
 openapi: 3.0.3
+x-designed-remote-project-profile: remote-project-execution.schema.yaml
+x-remote-project-scope: "Private project operations require a scoped workload decision. A connector credential alone grants no repository access."
 x-designed-stage-c-workspace-profile: stage-c-workspace.schema.yaml
 info:
   title: MAIster Supervisor HTTP API

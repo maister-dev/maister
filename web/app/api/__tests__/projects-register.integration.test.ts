@@ -231,6 +231,20 @@ describe("POST /api/projects — maister.yaml bootstrap (integration)", () => {
     });
   }
 
+  it("RPE RPS-05 T22 cannot register a B-only source through a remote intent", async () => {
+    const before = vi.mocked(resolveProjectSource).mock.calls.length;
+    const response = await POST(req({
+      mode: "remote", intentId: "11111111-1111-4111-8111-111111111111",
+      previewRevision: 1, previewDigest: "a".repeat(64), slug: "remote-only",
+      taskKey: "RPE", manifestDecision: "defaults",
+    }));
+
+    expect(response.status).toBe(422);
+    expect(await response.json()).toMatchObject({ code: "CONFIG" });
+    expect(resolveProjectSource).toHaveBeenCalledTimes(before);
+    expect(await projectRows("remote-only")).toEqual([]);
+  });
+
   it("registers validated DB defaults without creating a manifest", async () => {
     currentResolved = {
       dir: noManifestDir,

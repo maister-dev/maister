@@ -1,4 +1,6 @@
 asyncapi: 2.6.0
+x-designed-remote-project-profile: ../remote-project-execution.schema.yaml
+x-remote-project-scope: "Use the same profile as HTTPS with direction and lease correlation intact."
 info:
   title: MAIster execution-host WebSocket frames
   version: 1.0.0

@@ -4,6 +4,8 @@
 
 ## Purpose
 
+See the [remote project design](remote-project-workloads.md) for protected answer aliases at the assigned workload (Designed).
+
 A Structured Ask v2 declaration can point to a source, display immutable author material and request a file from a person. Each native HITL owner still controls first acceptance and continuation.
 
 ## Domain entities

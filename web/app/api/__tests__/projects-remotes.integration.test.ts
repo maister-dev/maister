@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -185,6 +185,23 @@ describe("git-remotes orchestrator (ADR-093, integration)", () => {
 
     expect(row.repoUrl).toBe("https://gitlab.com/org/new.git");
     expect(row.provider).toBe("gitlab");
+  });
+
+  it("RPE RPS-02 T19 an unavailable checkout clears a verified origin", async () => {
+    const repo = await initRepo();
+    const project = await seedProject(repo);
+    const url = "https://github.com/org/offline.git";
+    await addProjectRemote({ db, project, name: "origin", url });
+    expect((await projectRow(project.id)).repoUrl).toBe(url);
+    const offline = join(repo, ".git-offline");
+    await rename(join(repo, ".git"), offline);
+    try {
+      await reconcileOriginRepoUrl({ db, project: { ...project, repoUrl: url } });
+      expect((await projectRow(project.id)).repoUrl).toBeNull();
+    } finally {
+      await rename(offline, join(repo, ".git"));
+    }
+    expect(await git(repo, ["remote", "get-url", "origin"])).toBe(url);
   });
 
   it("removing origin nulls the DB cache (SET/CLEAR symmetry)", async () => {

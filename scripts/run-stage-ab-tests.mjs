@@ -67,6 +67,11 @@ export const laneSuites = {
     "lib/scratch-runs/__tests__/scratch-placement.integration.test.ts",
     "lib/tasks/__tests__/launch-intent.integration.test.ts",
     "app/api/projects/[slug]/settings/execution-host/__tests__/route.integration.test.ts",
+    // Remote project controls must run without the optional integration label.
+    "lib/flows/graph/__tests__/workspace-policy.integration.test.ts",
+    "lib/brain/__tests__/indexer.integration.test.ts",
+    "app/api/__tests__/projects-register.integration.test.ts",
+    "app/api/__tests__/projects-remotes.integration.test.ts",
   ],
   // AT-16: one real production web (fresh `next build`, `server.ts`) under a
   // kernel isolation driver against a real supervisor — runs alone because

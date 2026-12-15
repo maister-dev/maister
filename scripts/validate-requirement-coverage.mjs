@@ -30,6 +30,19 @@ export const repoRoot = resolve(here, "..");
 const analyticsRoot = join(repoRoot, "docs", "system-analytics");
 
 export const COVERAGE_GROUPS = {
+  "remote-project-execution": {
+    label: "Remote project execution",
+    planPath: ".ai-factory/plans/feature-remote-project-execution.md",
+    documents: [
+      "remote-project-channel-parity.md",
+      "remote-project-source.md",
+      "remote-project-workloads.md",
+    ],
+    prefixes: ["RPC", "RPS", "RPW"],
+    matrixPath: "docs/system-analytics/remote-project-execution-traceability.md",
+    implementationPhases: /^T(?:0[5-9]|06b|1[0-9]|20b|[2-4][0-9]|5[0-3])$/,
+    testRoots: ["runtime", "web", "supervisor", "mcp", "scripts"],
+  },
   "knowledge-workspace": {
     label: "Shared Knowledge workspace",
     planPath: ".ai-factory/plans/feature-shared-knowledge-workspace.md",
@@ -410,6 +423,33 @@ export function evaluateCoverage({
   return failures;
 }
 
+// The generic forward/backward check cannot see an ID removed from both sources.
+export function evaluateRemoteProjectCoverage(ids, rows) {
+  const expected = new Set();
+  const failures = [];
+  for (const prefix of COVERAGE_GROUPS["remote-project-execution"].prefixes) {
+    for (const [kind, count] of [["", 12], ["EDGE-", 8]]) {
+      for (let n = 1; n <= count; n++) {
+        const id = kind + prefix + "-" + String(n).padStart(2, "0");
+        expected.add(id);
+        if (!ids.includes(id)) failures.push(id + ": missing declaration");
+      }
+    }
+  }
+  for (const id of ids) {
+    if (!expected.has(id)) failures.push(id + ": unexpected declaration");
+    const row = rows.get(id);
+    if (!row) continue;
+    for (const title of row.primaryTest.split(/[,\s]+/)) {
+      if (!new RegExp("^(UT|IT|CT|E2E|QL)-" + id + "$").test(title)) {
+        failures.push(id + ": wrong primary test " + title);
+      }
+    }
+    if (!/\bJ(?:0[1-9]|1[0-8])\b/.test(row.contract)) failures.push(id + ": no journey");
+  }
+  return failures;
+}
+
 const UI_TEST_SUITES = new Set([
   "describe",
   "describe.concurrent",
@@ -574,6 +614,9 @@ export function checkGroupCoverage(group) {
   }
   const tasks = planTaskIds(readFileSync(planFile, "utf8"));
   const suiteIds = suiteTestIds(group.testRoots, group.prefixes);
+  if (group === COVERAGE_GROUPS["remote-project-execution"]) {
+    failures.push(...evaluateRemoteProjectCoverage(ids, rows));
+  }
 
   failures.push(
     ...evaluateCoverage({

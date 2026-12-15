@@ -1,4 +1,6 @@
 openapi: 3.0.3
+x-designed-remote-project-profile: remote-project-execution.schema.yaml
+x-remote-project-scope: "Both modes use the same proposed variants, closure rules and unknown outcome."
 info:
   title: MAIster outbound execution-host channel
   version: 1.0.0

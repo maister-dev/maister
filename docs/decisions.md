@@ -284,6 +284,7 @@ validate:docs` enforces stub ↔ body equality and the file bijection.
 | [ADR-242](#adr-242-review-task-and-scratch-learning-before-publication) | Review task and Scratch learning before publication | Implemented | 2026-12-10 |
 | [ADR-243](#adr-243-native-supervisor-onboarding-and-scoped-runner-checks) | Native supervisor onboarding and scoped runner checks | Implemented | 2026-12-11 |
 | [ADR-244](#adr-244-browser-authorization-for-personal-execution-hosts) | Browser authorization for personal execution hosts | Implemented | 2026-12-14 |
+| [ADR-246](#adr-246-remote-project-source-and-execution-authority) | Remote project source and execution authority | Designed | 2026-12-15 |
 | [ADR-197](#adr-197-explicit-fenced-agent-retry-admission) | Explicit fenced agent retry admission | Accepted | 2026-10-30 |
 | [ADR-196](#adr-196-agent-activity-history-and-grouped-incidents) | Agent activity history and grouped incidents | Accepted | 2026-10-30 |
 
@@ -2761,3 +2762,12 @@ Full record: [`decisions/adr-243.md`](decisions/adr-243.md)
 **Date:** 2026-12-14
 
 Full record: [`decisions/adr-244.md`](decisions/adr-244.md)
+
+---
+
+### ADR-246: Remote project source and execution authority
+
+**Status:** Designed
+**Date:** 2026-12-15
+
+Full record: [`decisions/adr-246.md`](decisions/adr-246.md)

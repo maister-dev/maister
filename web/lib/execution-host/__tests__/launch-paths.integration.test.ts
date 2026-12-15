@@ -750,6 +750,43 @@ describe("ADR-183 amendment — the fence follows the host's new-work signal", (
 });
 
 describe("flow launch + graph driver (ADR-166 T4.1)", () => {
+  it("RPE RPW-09 T42 refuses consensus at selected-host admission", async () => {
+    const { taskId } = await seedLaunchableTask({
+      schemaVersion: 1,
+      name: "selected-consensus",
+      compat: { engine_min: "3.17.0" },
+      nodes: [{
+        id: "decide",
+        type: "consensus",
+        prompt: "Pick a plan.",
+        participants: [{ id: "architect", runner: "claude-default" }, { id: "qa", runner: "claude-default" }],
+        workspace: { mode: "repo_read" },
+        material_axes: ["scope"],
+        rounds: { mode: "single_pass", max: 1 },
+        on_no_consensus: "escalate",
+        synthesizer: { runner: "claude-default" },
+        transitions: { success: "done", agreement: "done" },
+      }],
+    });
+    workspacePreparation.advertised = true;
+    vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_KEY", readySupervisorHealth().health.host.hostKey);
+    vi.stubEnv("MAISTER_SUPERVISOR_URL", "http://127.0.0.1:1");
+    try {
+      const selected = await localHost({ db: testDatabase.db, force: true });
+      expect(selected.capabilities.workspaceProtocol).toContain(1);
+      const { receipt } = await acceptQualifiedEngineFixture(
+        { taskId }, { authorize: async () => {} }, testDatabase.db,
+      );
+      await expect(prepareTaskLaunchIntent(testDatabase.db, receipt.intentId))
+        .resolves.toMatchObject({ state: "held", reason: "workspace_protocol_unsupported", runId: null });
+      expect(await runsForTask(taskId)).toEqual([]);
+    } finally {
+      workspacePreparation.advertised = false;
+      vi.unstubAllEnvs();
+      resetResolverForTests();
+    }
+  }, 60_000);
+
   it("C-05 flow: commits the placed Run and a pathless preparation command before workspace effects", async () => {
     const { taskId } = await seedLaunchableTask({
       ...instructManifest,

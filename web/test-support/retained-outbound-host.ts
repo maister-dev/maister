@@ -1,5 +1,8 @@
+import type { Pool } from "pg";
+import type { StageDRunProof } from "../scripts/stage-d-run-proof";
 import type { Db } from "@/lib/execution-host/db";
 
+import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { eq } from "drizzle-orm";
 
@@ -15,6 +18,31 @@ import { bindingDigest, projectSource } from "@/lib/execution-host/project-bindi
 import { executionProfileDigest } from "@/lib/execution-host/project-run-readiness";
 import { PROJECT_RUNNER_CHECK_CAPABILITY } from "../../runtime/execution-host-runner-check";
 import { executionHostWssOperations } from "../../runtime/execution-host-control";
+
+/** A post-probe SQL seed is useful for routing tests but cannot prove enrollment. */
+export async function requireInvitationRedemption(pool: Pool, hostId: string): Promise<void> {
+  const result = await pool.query(
+    "SELECT 1 FROM execution_host_invitations WHERE redeemed_host_id=$1 AND consumed_at IS NOT NULL",
+    [hostId],
+  );
+  assert.equal(result.rowCount, 1, "Missing invitation redemption");
+}
+
+type ProjectEffect = Readonly<{
+  hostId: string;
+  sourceRevision: string;
+  effects: number;
+  proof: StageDRunProof | null;
+}>;
+
+export function assertProjectEffect(expectedHost: string, expectedRevision: string, effect: ProjectEffect): void {
+  assert(effect.proof, "Missing workspace receipt");
+  assert.equal(effect.hostId, expectedHost, "Wrong execution host");
+  assert.equal(effect.proof.hostId, expectedHost, "Wrong receipt host");
+  assert.equal(effect.proof.commandId, effect.proof.receipt.commandId, "Wrong command receipt");
+  assert.equal(effect.sourceRevision, expectedRevision, "Stale source revision");
+  assert.equal(effect.effects, 1, "Expected one workspace effect");
+}
 
 async function insertOutboundFixture(tx: Db, ownerSlots: number) {
   const hostId = randomUUID();

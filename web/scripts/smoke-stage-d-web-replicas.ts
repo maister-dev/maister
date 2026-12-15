@@ -29,11 +29,12 @@ import { startMockOidcIdp, type StartedMockOidcIdp } from "../e2e/_fixtures/mock
 import { seedAdmin, seedMember, WORKER_ADMIN, WORKER_MEMBER } from "../test-support/durable-workers-seed";
 import { startMainAndBrainPostgresTestDb } from "../test-support/pg-container";
 import {
-  activateWorkload, approveInstalledHost, bulkAssetTaskTitle, checkpointGateTaskTitle, pollingTaskTitle, prepareInstalledHost, prepareInstalledRun, questionTaskTitle, readInstalledHostArtifact, refuseInstalledRunnerAccess, restoreInstalledRunnerAccess, seedBusyHostTasks, seedCheckpointGateTask, seedControlQualificationTasks, seedQuestionTask, seedUngrantedProjectTask,
+  activateWorkload, approveInstalledHost, observeMissingEntryCheckpoint, bulkAssetTaskTitle, checkpointGateTaskTitle, pollingTaskTitle, prepareInstalledHost, prepareInstalledRun, questionTaskTitle, readInstalledHostArtifact, refuseInstalledRunnerAccess, restoreInstalledRunnerAccess, seedBusyHostTasks, seedCheckpointGateTask, seedControlQualificationTasks, seedQuestionTask, seedUngrantedProjectTask,
   startQueuedInstalledRun, submitInstalledRun, taskTitle, verifyInstalledRun, verifyInstalledRunDiff, waitForOccupiedSlot, waitingPinnedTitle,
   type InstalledRunFixture,
 } from "./stage-d-installed-run";
 import { createQualificationBulkGate, measureInstalledControl, type ControlSample } from "./stage-d-control-qualification";
+import { assertProjectEffect, requireInvitationRedemption } from "../test-support/retained-outbound-host";
 import { observeInstalledCheckpoint, observeInstalledRun, type StageDRunProof } from "./stage-d-run-proof";
 import { TASK_LAUNCH_V2_MEDIA_TYPE, taskLaunchV2ReceiptSchema } from "@/lib/tasks/launch-v2-receipt";
 import { LOCALE_COOKIE } from "@/lib/i18n";
@@ -45,6 +46,7 @@ const hostKey = `eh_${randomUUID().replaceAll("-", "")}`;
 const bootId = randomUUID();
 const storeId = randomUUID();
 const { values } = parseArgs({ options: {
+  "rpe-rewind": { type: "boolean" },
   "release-dir": { type: "string" }, "third-host": { type: "boolean" }, "previous-release-dir": { type: "string" },
   "previous-web-directory": { type: "string" },
   "lose-https-acceptance": { type: "boolean" },
@@ -139,6 +141,8 @@ assert(!controlMode || samplesPerMode && (controlMode === "wss" || controlMode =
 assert(!values["control-samples"] || values["release-dir"] && !values["third-host"] &&
   Number.isSafeInteger(samplesPerMode) && samplesPerMode > 0 && samplesPerMode <= 50,
   "Control sampling requires an installed supervisor and 1 through 50 samples per mode");
+assert(!values["rpe-rewind"] || (values["release-dir"] && !values["third-host"] && !browserAuthorizationOnly),
+  "The RPE entry checkpoint requires a single installed workload");
 assert(!values["third-host"] || values["release-dir"], "The third-supervisor case requires an installed release");
 assert(!values["previous-release-dir"] || values["third-host"] || browserAuthorizationOnly, "An in-place upgrade requires the three-supervisor case");
 assert(!values["previous-web-directory"] || browserAuthorizationOnly, "The predecessor Web fixture requires browser authorization mode");
@@ -1407,6 +1411,37 @@ async function qualifyBetweenReplicas(): Promise<string> {
   }
   const runId = pending ? await verifyInstalledRun(page, database, pending, lease.host_id) : null;
   const runDiff = runId ? await verifyInstalledRunDiff(page, runId) : null;
+  const projectEffects: { mode: string; generation: string; proof: StageDRunProof; effects: number }[] = [];
+  async function verifyProjectEffect(id: string, delivery: NonNullable<typeof lease>): Promise<void> {
+    assert(installed && projectId);
+    await requireInvitationRedemption(database.pool, delivery.host_id);
+    assert.equal(delivery.store_id, lease?.store_id, "Workload store changed across replicas");
+    const proof = await observeInstalledRun(database, installed, id);
+    const { rows } = await database.pool.query<{
+      hostId: string; sourceRevision: string; currentRevision: string;
+    }>(`SELECT g.host_id AS "hostId", g.source_revision AS "sourceRevision",
+               p.execution_host_source_revision::text AS "currentRevision"
+          FROM execution_host_project_grants g JOIN projects p ON p.id=g.project_id
+          JOIN execution_commands c ON c.execution_host_id=g.host_id
+          JOIN runs r ON r.id=c.run_id AND r.project_id=p.id
+         WHERE c.id=$1 AND r.id=$2 AND p.id=$3 AND g.revoked_at IS NULL
+           AND g.binding_ack_action='install' AND g.applied_at IS NOT NULL`, [proof.commandId, id, projectId]);
+    assert.equal(rows.length, 1, "No single live applied project grant for the command");
+    const [grant] = rows;
+    const commands = await runningCommand(id);
+    const effect = { ...grant, proof, effects: commands.length };
+    const verify = (candidate: Parameters<typeof assertProjectEffect>[2]) =>
+      assertProjectEffect(delivery.host_id, grant.currentRevision, candidate);
+    verify(effect);
+    assert.equal(commands[0].id, proof.commandId);
+    assert.throws(() => verify({ ...effect, hostId: randomUUID() }), /Wrong execution host/);
+    assert.throws(() => verify({ ...effect, proof: null }), /Missing workspace receipt/);
+    assert.throws(() => verify({ ...effect, sourceRevision: "stale" }), /Stale source revision/);
+    assert.throws(() => verify({ ...effect, effects: 2 }), /Expected one workspace effect/);
+    projectEffects.push({ mode: delivery.mode, generation: delivery.generation, proof, effects: effect.effects });
+  }
+  if (installed && runId && !busyRuns.length && !questionRecovery)
+    await verifyProjectEffect(runId, lease);
   if (questionRecovery) {
     assert(installed && projectId && questionPeer);
     await runInstalledQuestion(installed, projectId, lease.host_id);
@@ -1667,6 +1702,7 @@ async function qualifyBetweenReplicas(): Promise<string> {
     polledRunId = await verifyInstalledRun(page, database, receipt.requestId, lease.host_id);
     assert.notEqual(polledRunId, runId);
     await verifyInstalledRunDiff(page, polledRunId);
+    if (installed && !busyRuns.length) await verifyProjectEffect(polledRunId, polledLease);
     if (values["lose-https-acceptance"]) {
       assert.equal(lostAcceptances.length, 2, "Expected both reply attempts to be lost before Web receives acceptance");
       assert.deepEqual(lostAcceptances[0], lostAcceptances[1], "The retry must carry the same command correlation");
@@ -1960,6 +1996,8 @@ async function qualifyBetweenReplicas(): Promise<string> {
     });
     await expect(row.getByText("Slots: 0 / 2", { exact: true })).toBeVisible({ timeout: 10_000 });
   }
+  const missingEntryCheckpoint = values["rpe-rewind"] && installed
+    ? await observeMissingEntryCheckpoint(page, database, installed, lease.host_id) : undefined;
   let rewoundStore: { hostId: string; beforeBootId: string; afterBootId: string; generation: string } | undefined;
   if (storedState && installed) {
     const before = await readLease();
@@ -2161,9 +2199,11 @@ async function qualifyBetweenReplicas(): Promise<string> {
   }
   return JSON.stringify({
     evidence: "stage-d-production-web-two-replicas", webPids: [first.pid, second.pid, replacement.pid],
+    ...(missingEntryCheckpoint ? { missingEntryCheckpoint } : {}),
     webBuildId: (await readFile(join(process.cwd(), ".next/BUILD_ID"), "utf8")).trim(),
     hostId: lease.host_id, previousGeneration: lease.generation, recoveredGeneration: successor?.generation,
     polledGeneration, capacityGeneration,
+    ...(projectEffects.length ? { projectEffects } : {}),
     tls: true, crossReplicaDiagnostics: true, proxyRejectedUpgrade: true,
     controlledWorkloadSocket: installed === null, artifactBuild: installed?.manifest.buildId, runId, polledRunId,
     qualification: qualificationObservations, artifacts: artifactObservations,

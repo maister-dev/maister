@@ -1,4 +1,6 @@
 openapi: 3.0.3
+x-designed-remote-project-profile: remote-project-execution.schema.yaml
+x-remote-project-scope: "Web registration, consent and binding status. The remote variant forbids a Web path or token."
 x-designed-stage-c-workspace-profile: stage-c-workspace.schema.yaml
 info:
   title: MAIster Web HTTP API

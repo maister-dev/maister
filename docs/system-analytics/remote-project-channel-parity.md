@@ -1,0 +1,91 @@
+# Remote project channel parity
+
+**Designed** under [ADR-246](../decisions/adr-246.md). The [matrix](remote-project-execution-traceability.md) records implementation status.
+
+## Purpose
+
+An enrolled workload must be able to carry the operations its assigned graph requires. Web decides admission. The connector owns delivery on one authenticated WSS or HTTPS polling lease. The workload accepts commands, reports physical evidence and stores private runtime bytes. Direct transport remains available for its existing scope.
+
+## Domain entities
+
+A delivery generation identifies a live channel. An assignment epoch identifies the Run owner. A workspace handle and generation identify a physical allocation. A command ID, kind, owner and request digest identify one effect. A retained claim is an independent, short-lived authorization against that allocation. See the [current ERDs](../db/README.md) and [proposed storage contract](../database-schema.md#remote-project-execution).
+
+## State machine
+
+These are logical transitions. The persisted owners retain their own states.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Reserved
+    Reserved --> Refused: missing mandatory operation
+    Reserved --> Issued: authority checked
+    Issued --> Uncertain: reply lost
+    Issued --> Accepted: durable receipt
+    Uncertain --> Accepted: owner confirms
+    Uncertain --> Issued: proven unsent and still eligible
+    Accepted --> Applied: project exact terminal evidence
+    Applied --> Retired: two-sided acknowledgement
+    Retired --> [*]
+```
+
+## Process flows
+
+This sequence shows the decision and evidence at each boundary.
+
+```mermaid
+sequenceDiagram
+    participant W as Web owner
+    participant D as Delivering replica
+    participant H as Workload via connector
+    W->>W: Commit command and immutable inputs
+    W->>D: Lease and command ID
+    D->>D: Recheck assignment or retained claim
+    D->>H: Validated variant with digest
+    H->>H: Record acceptance before effect
+    alt Reply lost
+        D->>H: Look up original receipt
+    else Confirmed
+        H-->>D: Correlated outcome
+    end
+    H-->>W: Replay ordered terminal evidence
+    W->>W: Apply once and retain dependent holds
+    W-->>H: Acknowledge then retire
+```
+
+### Ownership while disconnected
+
+Choose the receipt family from the validated command. Ordinary session commands, Flow publication, parked HEAD observation and unclaimed handle release use `/commands/{id}`. Stage C Git, preparation and claimed workspace operations use `/v1/commands/{id}`. The project-only owner has its own lookup. Receipt discovery never grants permission to resend. Expiry and a failed local IPC reply leave an outstanding effect unresolved until the original store proves its state.
+
+Freeze mandatory operations from the pinned graph, named runners and protected inputs. Optional steering can remain unavailable. Validate a new method and its variant on both sides of each mode. The control cap includes framing. Large uploads use negotiated host windows, while reads pin generation, representation digest and ETag across sequential ranges of at most 8 MiB. Recheck the reader before every disclosure.
+
+For a retained capture acquire the independent claim and object hold before opening the source. After Stop, a late preparation handle goes to cleanup under its original owner. A claimed release consumes the preservation fence. A child can release its own reference only.
+
+## Expectations
+
+- **RPC-01:** Workload profile (`.max(128)`), connector channel, mode (`W`/`H`), and Web lease intersect only implemented operations and subprofiles. Narrow/old peers stay compatible and never advertise unimplemented variants.
+- **RPC-02:** One variant-specific authority decision governs issuance, `ledger-control.ts` rehydration (via `execution_command_requests` for redacted kinds), `wss-gateway.recoverLedgerReply` routing (`/commands/{id}` vs `/v1/commands/{id}`), and two-sided receipt retirement.
+- **RPC-03:** `recovery.ts` and `workspace-input-authority.ts` run on bound outbound hosts regardless of `configuredSelectedExecutionEndpoint()`. Connector `read-dispatch.ts` preserves post-send uncertainty while isolating negotiated per-operation IPC faults across W/H.
+- **RPC-04:** The shared demand compiler and Scratch capability decision compile exact mandatory operations (including Git checkpoints, `sessionRunners`, consensus, publication, waits) once and enforce the identical predicate across preview, Auto, pin, claim, first effect, and `assignments.ts` re-entry.
+- **RPC-05:** `sendWorkspaceGitCommand` delivers `workspace.checkpoint`/`workspace.restore` across W/H under driver/epoch/generation/tree verification with `/v1` receipts and projector CAS.
+- **RPC-06:** Retry rewind, non-keep rework targets, `fresh-attempt`, and `must_touch`/`must_not_touch` gates consume verified host checkpoint proof with zero implicit keep on missing evidence.
+- **RPC-07:** One scoped reader serves status, diff, log, review fingerprint, and change summary across active and retained host workspaces, rechecking owner and source on reply.
+- **RPC-08:** Bounded worktree file listing, change previews, media reads, and idempotent sealed attachment capture enforce viewer/capture authority and bounded verified transfers.
+- **RPC-09:** Nonvisual `produces.path` declarations seal directly from B's attempt output root with regular-file, symlink, race, size, and SHA-256 verification without Web `stat`.
+- **RPC-10:** RSC, browser, REST, and MCP readers enforce live source/destination grants, canonical event span completeness, and retained object holds past workspace disposal.
+- **RPC-11:** Retained `workspace.sync`/`publish`/`preserve`/claimed `release` enforce monotonic cross-kind fences (`guard_retained_workspace_*`). `workspace-stop.ts` + `workspace-prepare-projector.ts` + `guard_addressed_stop_*` (`'flow','scratch','agent'`) fence and settle partial preparations into cleanup.
+- **RPC-12:** Retained sync/resolver and archival/clean/empty/read-only disposal require verified quiescence, positive host removal + Git registration proof, and single-owner recovery.
+
+## Edge cases
+
+- **EDGE-RPC-01:** An old workload behind an upgraded connector or a missing polling subprofile fails required demand with `PRECONDITION` before allocation.
+- **EDGE-RPC-02:** On a lost receipt, return `effect_unconfirmed` and let the next Web owner reconcile the original digest. Disallow replay of a changed request.
+- **EDGE-RPC-03:** After a downgrade, recheck the pin inside admission and release only the losing reservation. Return `PRECONDITION`.
+- **EDGE-RPC-04:** An absent or forged Git checkpoint blocks restore and mutation checks with `PRECONDITION`. Query the original command for a dropped reply.
+- **EDGE-RPC-05:** A generation change or access revocation during a range read terminates disclosure with `source_access_revoked` and discards the partial result.
+- **EDGE-RPC-06:** A missing, symlinked or changed declared output fails verification with `PRECONDITION`. An earlier attempt's file cannot satisfy it.
+- **EDGE-RPC-07:** Stop after accepted preparation must still reconcile the handle. Reject a competing publication using a preservation fence with `CONFLICT`.
+- **EDGE-RPC-08:** A missing directory, remaining Git registration or live child hold prevents a positive removal verdict. Keep cleanup pending with `effect_unconfirmed`.
+
+## Linked artifacts
+
+[Lease](execution-host-channel.md) · [Events](execution-event-plane.md) · [Objects](execution-runtime-objects.md) · [Assignment client](../../web/lib/execution-host/client.ts) · [Gateway](../../web/lib/execution-host/transports/wss-gateway.ts) · [Error taxonomy](../error-taxonomy.md) · [Channel](../api/execution-host-channel.openapi.yaml) · [Web](../api/web.openapi.yaml)

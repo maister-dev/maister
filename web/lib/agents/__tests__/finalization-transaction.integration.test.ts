@@ -36,6 +36,7 @@ import {
   mintAssignment,
   releaseAssignmentForRun,
 } from "@/lib/execution-host/assignments";
+import { reserveHostWorkspace } from "@/lib/execution-host/workspace-preparation";
 import { fakeExecutionHosts } from "@/test-support/fake-execution-host";
 import { seedAgentRun } from "@/test-support/agent-run-seed";
 import { admitAgentGenerationTurn } from "@/lib/agents/generation-turn";
@@ -97,7 +98,7 @@ afterAll(async () => {
   if (directory) await rm(directory, { recursive: true, force: true });
 });
 
-async function seedRun(): Promise<{ runId: string; marker: string }> {
+async function seedRun(hostMode?: "none" | "repo_read"): Promise<{ runId: string; marker: string; projectId: string }> {
   const projectId = randomUUID();
   const runId = randomUUID();
   const slug = `p-${projectId.slice(0, 8)}`;
@@ -116,10 +117,10 @@ async function seedRun(): Promise<{ runId: string; marker: string }> {
     id: runId,
     runKind: "agent",
     projectId,
-    status: "Running",
+    status: hostMode ? "Pending" : "Running",
     flowVersion: "agent",
     flowRevision: "manual",
-    agentWorkspace: "none",
+    agentWorkspace: hostMode ?? "none",
     resultContract: contract,
   });
   const cwd = agentWorkdirPath(slug, runId);
@@ -128,7 +129,7 @@ async function seedRun(): Promise<{ runId: string; marker: string }> {
   await mkdir(cwd, { recursive: true });
   await writeFile(marker, "uncommitted work");
 
-  return { runId, marker };
+  return { runId, marker, projectId };
 }
 
 async function readOutcome(runId: string): Promise<{
@@ -153,6 +154,25 @@ async function readOutcome(runId: string): Promise<{
 
   return { status: run.status, results: results.length, events: events.length };
 }
+
+it.each(["none", "repo_read"] as const)("RPE RPW-11 T46 incorrectly routes a clean host-owned %s result to Review", async (mode) => {
+  const { runId, projectId } = await seedRun(mode);
+  const { host } = await fakeExecutionHosts(db);
+  const commit = "a".repeat(40);
+  const inputDigest = "b".repeat(64);
+  await db.transaction(async (tx) => {
+    const assignment = await mintAssignment(tx, { runId, hostId: host.id, reason: "launch" });
+    await reserveHostWorkspace(tx, { host, assignment }, {
+      projectId, branch: "agent", baseBranch: "main", baseCommit: commit,
+    }, mode === "none"
+      ? { mode: "emptyDirectory", inputDigest }
+      : { mode: "readOnlyCheckout", repositoryId: projectId, commit, inputDigest });
+    await tx.update(runs).set({ status: "Running" }).where(eq(runs.id, runId));
+  });
+  const prepared = await prepareAgentRunFinalization(runId, "Done", { db, finalText });
+  expect(await db.transaction(prepared.apply)).toMatchObject({ finalized: true, status: "Review" });
+  expect(await readOutcome(runId)).toMatchObject({ status: "Review", results: 1 });
+});
 
 async function operationalGeneration(): Promise<
   Awaited<ReturnType<typeof fakeExecutionHosts>> &

@@ -90,6 +90,10 @@ const hostBrowserAuthorizationGroup = COVERAGE_GROUPS["host-browser-authorizatio
 
 const ANALYTICS_GROUPS = [
   {
+    ...COVERAGE_GROUPS["remote-project-execution"],
+    traceabilityFile: basename(COVERAGE_GROUPS["remote-project-execution"].matrixPath),
+  },
+  {
     ...hostBrowserAuthorizationGroup,
     traceabilityFile: basename(hostBrowserAuthorizationGroup.matrixPath),
   },

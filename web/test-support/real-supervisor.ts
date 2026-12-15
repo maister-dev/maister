@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { EXECUTION_HOST_KEY_HEADER } from "../../runtime/execution-host-address";
 import {
   FIXTURE_WATCHDOG,
   assertInvocationGroupEmpty,
@@ -87,6 +88,16 @@ export type RealSupervisor = {
   // the same state dir" of D8. `overrides` can swap the fixture args.
   restart(overrides?: Partial<RealSupervisorOptions>): Promise<RealSupervisor>;
 };
+
+/** Probe the operator's actual repository map without relying on a Web project row. */
+export async function probeFixtureRepository(host: RealSupervisor, hostKey: string, repositoryId: string): Promise<Response> {
+  return fetch(new URL("/v1/repositories/resolve-revision", host.url), {
+    method: "POST",
+    headers: { "content-type": "application/json", [EXECUTION_HOST_KEY_HEADER]: hostKey },
+    body: JSON.stringify({ repositoryId, ref: "refs/heads/main" }),
+    signal: AbortSignal.timeout(10_000),
+  });
+}
 
 export async function freePort(): Promise<number> {
   return new Promise((resolve, reject) => {
