@@ -760,7 +760,9 @@ gate (D7). See [ADR-055](decisions.md#adr-055-hitl-response-service--hitl-over-m
 Malformed or missing `plan-review.json`, a missing immutable output, or an
 invalid Plan-review capability fails before a review card with existing
 `CONFIG` or `PRECONDITION` semantics. Exhausting `max_decision_reworks` is a
-`PRECONDITION` refusal before child creation. A stale, terminal, malformed, or
+`PRECONDITION` refusal before child creation while the reworked plan still has
+a decision to ask; a round whose decisions all kept their earlier answers
+pauses for approval instead (ADR-137 amendment 2026-12-13). A stale, terminal, malformed, or
 conflicting decision response uses the existing `CONFLICT`/`PRECONDITION`
 classification; no new error code is introduced.
 

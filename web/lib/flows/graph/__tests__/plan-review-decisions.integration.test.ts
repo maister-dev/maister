@@ -217,4 +217,90 @@ describe("createPlanReviewDecisionRequests integration", () => {
       ),
     ).toBe(true);
   });
+
+  it("opens a kept answer already answered, with no assignment or needs-input event", async () => {
+    const { projectId, runId, sourceArtifactId } = await seedRun();
+    const parentHitlRequestId = randomUUID();
+    const previousParentId = randomUUID();
+
+    const created = await (db as any).transaction(async (tx: any) => {
+      await insertParent({ db: tx, parentHitlRequestId, runId });
+
+      return createPlanReviewDecisionRequests({
+        db: tx,
+        projectId,
+        runId,
+        nodeId: "review_plan",
+        parentHitlRequestId,
+        sourceArtifactId,
+        decisions,
+        carriedAnswers: [
+          {
+            decisionId: "database",
+            optionId: "postgres",
+            fromHitlRequestId: previousParentId,
+            fromSourceArtifactId: "previous-review",
+          },
+          // The reworked plan no longer offers this option: ask again.
+          {
+            decisionId: "resume",
+            optionId: "removed",
+            fromHitlRequestId: previousParentId,
+            fromSourceArtifactId: "previous-review",
+          },
+        ],
+        roleRefs: [],
+      });
+    });
+    const children = await (db as any)
+      .select()
+      .from(schema.hitlRequests)
+      .where(
+        and(
+          eq(schema.hitlRequests.runId, runId),
+          eq(schema.hitlRequests.kind, "decision_request"),
+        ),
+      );
+    const assignments = await (db as any)
+      .select()
+      .from(schema.assignments)
+      .where(eq(schema.assignments.runId, runId));
+    const opened = await (db as any)
+      .select()
+      .from(schema.domainEvents)
+      .where(
+        and(
+          eq(schema.domainEvents.runId, runId),
+          eq(schema.domainEvents.kind, "run.needs_input"),
+        ),
+      );
+    const kept = children.find(
+      (child: { decisionId: string }) => child.decisionId === "database",
+    );
+    const asked = children.find(
+      (child: { decisionId: string }) => child.decisionId === "resume",
+    );
+
+    expect(created).toHaveLength(2);
+    expect(kept.response).toEqual({ optionId: "postgres" });
+    expect(kept.respondedAt).not.toBeNull();
+    expect(kept.schema.carriedFrom).toEqual({
+      hitlRequestId: previousParentId,
+      sourceArtifactId: "previous-review",
+    });
+    expect(asked.respondedAt).toBeNull();
+    expect(asked.response).toBeNull();
+    expect(asked.schema.carriedFrom).toBeUndefined();
+    expect(
+      assignments.map(
+        (assignment: { hitlRequestId: string }) => assignment.hitlRequestId,
+      ),
+    ).toEqual([asked.id]);
+    expect(
+      opened.map(
+        (event: { payload: { hitlRequestId: string } }) =>
+          event.payload.hitlRequestId,
+      ),
+    ).toEqual([asked.id]);
+  });
 });
