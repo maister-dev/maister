@@ -1191,6 +1191,7 @@ Concealed sources respond with the existing generic 404. The preview outcome `in
 | 403 | `UNAUTHORIZED` | `source_access_revoked` | Stop access and discard the in-flight result. |
 | 404 | `PRECONDITION` | `source_not_visible` | Do not disclose whether the hidden ref or project exists. |
 | 409 | `CONFLICT` | `registration_intent_expired` | Start a new inspection. |
+| 409 | `CONFLICT` | `idempotency_payload_mismatch` | Reuse the exact inspection or confirmation inputs. Start a new inspection for a different decision. |
 | 409 | `CONFLICT` | `registration_preview_stale` | Review a fresh HEAD, manifest and consent epoch. |
 | 409 | `CONFLICT` | `non_run_operation_conflict` | Reload the original decision for a reused key or stale fence. |
 | 409 | `PRECONDITION` | `project_binding_required` | Complete approval and binding acknowledgement. |

@@ -58,7 +58,9 @@ Choose the receipt family from the validated command. Ordinary session commands,
 
 Freeze mandatory operations from the pinned graph, named runners and protected inputs. Optional steering can remain unavailable. Validate a new method and its variant on both sides of each mode. The control cap includes framing. Large uploads use negotiated host windows, while reads pin generation, representation digest and ETag across sequential ranges of at most 8 MiB. Recheck the reader before every disclosure.
 
-For a retained capture acquire the independent claim and object hold before opening the source. After Stop, a late preparation handle goes to cleanup under its original owner. A claimed release consumes the preservation fence. A child can release its own reference only.
+Checkpoint and restore without `recovery` require an active driver. A recovery claim additionally requires negotiation of `workspace.git.recovery.v1`. Compare its actor, action, original owner, checkpoint and expected tree under the [M4 guard](../database-schema.md#remote-project-execution). Refuse mismatched variants before dispatch. A verified absent remote ref is explicit null in the required prior-head field. A failed lookup cannot authorize the first push.
+
+For a retained capture acquire the independent claim and object hold before opening the source. After Stop, a late preparation handle goes to cleanup under its original owner. A claimed release consumes the exact preserve result, matching disposition ID, claim, quiescence, proof digest and fence. Verify removal of the owned directory and Git registration. Accept `never_registered` only for a positively identified allocation with no registration. The separate unclaimed handle release keeps its existing session receipt. A child can release its own reference only.
 
 ## Expectations
 

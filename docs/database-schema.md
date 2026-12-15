@@ -65,6 +65,7 @@ CREATE TABLE project_registration_intents (
   expected_store_id text NOT NULL, locator text NOT NULL,
   locator_digest text NOT NULL CHECK (locator_digest ~ '^[a-f0-9]{64}$'),
   canonical_digest text NOT NULL CHECK (canonical_digest ~ '^[a-f0-9]{64}$'),
+  confirmation_digest text CHECK (confirmation_digest ~ '^[a-f0-9]{64}$'),
   state text NOT NULL CHECK (state IN ('pending_consent','inspecting','reviewed','committed','cancelled','expired','failed')),
   consent_required boolean NOT NULL, consent_epoch bigint NOT NULL DEFAULT 0 CHECK (consent_epoch >= 0),
   consent_owner_user_id text REFERENCES users(id) ON DELETE RESTRICT,
@@ -79,6 +80,7 @@ CREATE TABLE project_registration_intents (
   created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now(),
   UNIQUE (actor_user_id, idempotency_key),
   CHECK ((state='committed') = (committed_project_id IS NOT NULL)),
+  CHECK ((state='committed') = (confirmation_digest IS NOT NULL)),
   CHECK (committed_project_id = reserved_project_id),
   CHECK (NOT consent_required OR consent_owner_user_id IS NOT NULL),
   CHECK (state NOT IN ('inspecting','reviewed','committed') OR NOT consent_required OR
@@ -91,6 +93,14 @@ CREATE TABLE project_registration_intents (
 );
 CREATE INDEX project_registration_expiry ON project_registration_intents(expires_at,id)
   WHERE state IN ('pending_consent','inspecting','reviewed','failed');
+CREATE TABLE project_registration_tombstones (
+  actor_key_digest text PRIMARY KEY CHECK (actor_key_digest ~ '^[a-f0-9]{64}$'),
+  actor_intent_digest text NOT NULL UNIQUE CHECK (actor_intent_digest ~ '^[a-f0-9]{64}$'),
+  canonical_digest text NOT NULL CHECK (canonical_digest ~ '^[a-f0-9]{64}$'),
+  confirmation_digest text CHECK (confirmation_digest ~ '^[a-f0-9]{64}$'),
+  replay_until timestamptz NOT NULL
+);
+CREATE INDEX project_registration_tombstone_expiry ON project_registration_tombstones(replay_until);
 CREATE TABLE project_host_operations (
   id uuid PRIMARY KEY, project_id text REFERENCES projects(id) ON DELETE RESTRICT,
   registration_intent_id text REFERENCES project_registration_intents(id) ON DELETE RESTRICT,
@@ -134,6 +144,10 @@ CREATE INDEX project_operation_due ON project_host_operations(next_attempt_at,id
 ```
 
 Lock the intent for consent, cancellation, explicit retry and commitment. Increase the consent epoch on grant or revocation. Key preview and final observation separately by revision. Require matching host, store, actor, consent, fresh deadline and canonical approved destination before access and disclosure. Verify exact manifest contents through commit. Only terminal states permit private snapshot removal.
+
+Freeze `canonical_digest` over the initial inspection scope. Under the same lock as creation, persist `confirmation_digest` once with `committed_project_id`. Hash the versioned canonical Register request including slug, task key and manifest decision. A current authorized creator replaying the same confirmation receives the existing project and current binding state without another Git effect. Reject changed input with `409 idempotency_payload_mismatch` even after a lost reply. Never treat a repeated inspection as confirmation.
+
+During retention keep the live row for authorized replay. After terminal expiry or before deleting the project, settle and retire operations, purge their private data and replace the intent atomically with a tombstone through the remaining replay horizon. Hash the length-delimited actor/key and actor/intent pairs separately with domain separation. Serialize creation and compaction on the same actor/key transaction lock and check both tables. A matching tombstone returns `409 registration_intent_expired`, a mismatched digest conflicts. No locator, manifest, foreign key or authority survives compaction.
 
 Use a locked trigger for every domain link to verify matching project, purpose, actor or service, grant, store, generation and digest. Freeze identity and payload. The delivery worker claims queued work and records acceptance before completion. A proven unsent attempt may return to queued. Unknown sends enter reconciliation even past the retry budget. Require positive evidence before changing that state. Apply the matching result and domain transition atomically. Retire only after acknowledgement. Revoke new uses immediately while allowing settlement or a generation-specific cleanup claim. Retain key and digest tombstones for the full retry horizon before pruning dependencies in reverse FK order. Block deletion during that interval.
 
@@ -199,7 +213,7 @@ Keep the projection key `(operation_id,flow_ref_id)` with one child operation pe
 
 ### RPE-M4. Recovery and takeover
 
-Keep `guard_workspace_git_command` and its existing active-driver predicate for Running and NeedsInput. For recovery use a separate closed claim proof in the immutable command payload. Require action, durable domain claim ID, fence, original assignment, host/store, handle, generation, checkpoint and expected tree. Resolve and lock the live claim for that exact purpose before insert. Failed or Crashed permits only claimed restart or rework, HumanWorking only takeover return, and NeedsInput only the matching chat rollback for a chat claim. Review requires the reviewed rework owner. Reject status-only, obsolete or cross-generation proofs with SQLSTATE `23514`. Require matching successful checkpoint evidence for restoration. Compare the same identity in the workload receipt and terminal projector. This is a canonical function change with no new status or table.
+Keep `guard_workspace_git_command` and its existing active-driver predicate for Running and NeedsInput. For recovery use a separate closed claim proof in the immutable command payload. Require negotiated `workspace.git.recovery.v1` and a closed `recovery` object with action, actor, durable domain claim ID, fence, original Run, assignment and epoch, host/store, checkpoint and expected tree. Bind the enclosing handle and generation. Match the recovery checkpoint ID to the new command ID for capture or to the selected checkpoint for restore. Resolve and lock the live claim for that exact purpose before insert. Failed or Crashed permits only claimed restart or rework, HumanWorking only takeover return, and NeedsInput only the matching chat rollback for a chat claim. Review requires the reviewed rework owner. Reject status-only, obsolete or cross-generation proofs with SQLSTATE `23514`. Require matching successful checkpoint evidence for restoration. Compare the same identity in the workload receipt and terminal projector. This is a canonical function change with no new status or table.
 
 ### Workload store
 

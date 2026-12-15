@@ -42,7 +42,9 @@ sequenceDiagram
     participant B as Selected host
     Admin->>Web: Request preview with idempotency key
     opt Personal machine
-        Owner->>Web: Confirm origin and scope
+        Owner->>Web: Open the authenticated consent link
+        Web-->>Owner: Origin, actor, scope, host, store, expiry and revision
+        Owner->>Web: Confirm origin digest and current epoch
     end
     Web->>B: Inspect default ref and manifest
     B-->>Web: Immutable SHA and verified decision
@@ -58,7 +60,9 @@ sequenceDiagram
 
 ### Authority and lifetime
 
-Before commitment, cancellation, revocation or expiry invalidates every late preview. The creator may invite a different personal owner after creation. A retry that lost the commit response returns the authorized existing project. Withdrawing an offer after commit leaves the project intact. A pending project has no execution authority.
+For a personal machine the requester can copy the same-origin consent link containing only the opaque intent ID. The link grants no authority. GET and POST on `/api/projects/registrations/{intentId}/consent` require the authenticated current machine owner named on the intent, even without administrator or project membership. Return only `ConsentReview`, never the manifest, project preview or credentials. A different viewer, including another administrator, gets `404 source_not_visible`. The first preview revision is 1. Under the intent lock, match path and body ID, actor, owner, host/store, locator digest, scope, expiry, epoch and revision. Reject stale decisions with `409 registration_preview_stale`. Grant increments the epoch and starts inspection. Revoke increments the epoch and cancels the uncommitted intent.
+
+Before commitment, cancellation, revocation or expiry invalidates every late preview. The creator may invite a different personal owner after creation. An exact confirmation retry after a lost response returns the authorized existing project. A changed confirmation conflicts against the stored decision digest. On the wire, source revisions are canonical nonnegative decimal strings starting at `"0"`. Grant revisions start at `"1"`. Both fit a signed PostgreSQL bigint. Withdrawing an offer after commit leaves the project intact. A pending project has no execution authority.
 
 Use the approved HTTPS or SSH/SCP locator. Preserve SSH relative semantics. Reject local paths, user passwords, HTTPS userinfo, unapproved redirects and effective destinations that disagree with the approval. Revalidate the observed HEAD outside the database transaction. A registration grant permits no setup or arbitrary browsing.
 

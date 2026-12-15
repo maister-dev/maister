@@ -24,6 +24,19 @@ test("remote project design keeps one closed profile separate from live Stage D 
   const ajv = addFormats(new Ajv({ strict: false }));
   ajv.addSchema(spec);
   const check = (name, value) => ajv.validate(spec.$id + "#/definitions/" + name, value);
+  const operationsByName = spec["x-operations"];
+  assert.equal(operationsByName.reviewConsent?.method, "GET");
+  for (const name of ["reviewConsent", "consent"]) {
+    assert.equal(operationsByName[name].authority, "personal-owner");
+    assert.equal(operationsByName[name].response, "ConsentReview");
+  }
+  const ownerView = spec["x-examples"].ConsentReview;
+  const { intentId, previewRevision, locatorDigest, consentEpoch } = ownerView;
+  assert.ok(check("Consent", { intentId, previewRevision, locatorDigest, consentEpoch, decision: "grant" }));
+  assert.equal(check("ConsentReview", { ...ownerView, preview: spec["x-examples"].Preview }), false);
+  assert.equal(check("ConsentReview", { ...ownerView, scope: "execute" }), false);
+  assert.equal(check("ConsentReview", { ...ownerView, previewRevision: 0 }), false);
+  assert.equal(check("ConsentReview", { ...ownerView, locatorDigest: undefined }), false);
   const taxonomy = read("docs/error-taxonomy.md");
   for (const [name, operation] of Object.entries(spec["x-operations"])) {
     for (const field of ["request", "response"]) {
@@ -51,7 +64,40 @@ test("remote project design keeps one closed profile separate from live Stage D 
   assert.equal(check("Intent", { ...examples.Intent, state: "cancelled" }), false);
   assert.equal(check("Preview", { ...examples.Preview, manifestState: "absent" }), false);
   assert.equal(check("Register", { ...examples.Register, repoPath: "." }), false);
+  assert.equal(check("Register", { ...examples.Register, slug: "Not_Kebab" }), false);
+  assert.equal(check("Register", { ...examples.Register, taskKey: "fixture" }), false);
+  assert.equal(check("Browse", { ...examples.Browse, sourceRevision: "0" }), true);
+  for (const sourceRevision of [0, "00", "-1", "9223372036854775808"]) {
+    assert.equal(check("Browse", { ...examples.Browse, sourceRevision }), false);
+  }
+  assert.equal(check("Browse", { ...examples.Browse, grantRevision: "0" }), false);
+  const recovery = examples.Recovery;
+  for (const schema of ["Workspace", "Restore"]) {
+    const command = { ...examples[schema], recovery };
+    assert.equal(check(schema, command), true);
+    assert.equal(check(schema, { ...command, recovery: { ...recovery, fence: 0 } }), false);
+    assert.equal(check(schema, { ...command, recovery: { ...recovery, expectedTree: undefined } }), false);
+    assert.equal(check(schema, { ...command, recovery: { ...recovery, action: "unclaimed" } }), false);
+  }
   assert.equal(check("Inspection", { ...examples.Inspection, locator: "file:///etc" }), false);
+  for (const [schema, field] of [["Publish", "priorHead"], ["Push", "expectedRemote"]]) {
+    assert.equal(check(schema, { ...examples[schema], [field]: null }), true);
+    assert.equal(check(schema, { ...examples[schema], [field]: undefined }), false);
+  }
+  for (const [disposition, witness] of [
+    ["archive", { retainedCommit: "a".repeat(40), retainedRef: "refs/maister/archive/1" }],
+    ["clean_verified", { baseline: "b".repeat(40) }],
+    ["empty_verified", { empty: true }],
+  ]) {
+    const preserve = { ...examples.Preserve, disposition };
+    assert.ok(check("Preserve", preserve));
+    const result = { ...preserve, dispositionId: "saved", proof: "a".repeat(64) };
+    assert.equal(check("PreserveResult", result), false);
+    assert.ok(check("PreserveResult", { ...result, ...witness }));
+    assert.ok(check("Release", result));
+    assert.equal(check("Release", preserve), false);
+  }
+  assert.equal(check("ReleaseResult", { ...examples.ReleaseResult, removed: false }), false);
   assert.equal(check("AnswerFiles", { answerFiles: [] }), false);
   assert.equal(check("AnswerFiles", examples.AnswerFiles), true);
   assert.equal(check("AnswerFiles", { answerFiles: [{ ...examples.AnswerFiles.answerFiles[0], alias: "bad" }] }), false);
