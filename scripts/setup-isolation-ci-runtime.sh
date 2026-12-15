@@ -76,9 +76,27 @@ limactl --version
 docker --version
 gtimeout --version
 printf 'profile=maister-s52\n' > "$runtime_dir/maister-s52.start-attempted"
-colima --profile maister-s52 start \
-  --runtime docker --vm-type vz --mount-type virtiofs \
-  --cpu 3 --memory 6 --disk 20 --dns 1.1.1.1
+start=(colima --profile maister-s52 start
+  --runtime docker --vm-type vz --mount-type virtiofs
+  --cpu 3 --memory 6 --disk 20 --dns 1.1.1.1)
+
+# Colima can reboot the guest while provisioning Docker. Lima may then
+# stall waiting for DHCP. Only recover a timed-out boot with no later READY.
+boot_log="$runtime_dir/colima-start.log"
+if ! gtimeout --signal=TERM --kill-after=10s 480s "${start[@]}" 2>&1 | tee "$boot_log"; then
+  statuses=("${PIPESTATUS[@]}")
+  if test "${statuses[1]}" -ne 0; then exit "${statuses[1]}"; fi
+  if test "${statuses[0]}" -ne 124 || ! awk '
+    /Failed to wait for the guest SSH server/ && /dhcp\/leases.*context deadline exceeded/ { stalled = 1 }
+    /READY\. Run/ { stalled = 0 }
+    END { exit !stalled }
+  ' "$boot_log"; then
+    exit "${statuses[0]}"
+  fi
+  printf '::warning::Lima timed out waiting for guest DHCP and SSH. Restarting the job-owned Colima profile once.\n' >&2
+  gtimeout --signal=TERM --kill-after=10s 45s colima --profile maister-s52 stop --force
+  gtimeout --signal=TERM --kill-after=10s 300s "${start[@]}"
+fi
 status_json="$(colima --profile maister-s52 status --json)"
 printf 'colima_status=%s\n' "$status_json"
 socket_path="$(node -e '

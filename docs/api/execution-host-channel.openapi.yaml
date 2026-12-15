@@ -6,6 +6,268 @@ info:
     a browser cookie. A command reply asserting acceptance carries the original durable receipt. A
     generic HTTP response cannot establish execution or negotiation.
 paths:
+  /api/execution-host/v1/browser/options:
+    post:
+      operationId: stageDBrowserAuthOptions
+      summary: Negotiate browser authorization under instance policy
+      description: Credential-free negotiation under the canonical HTTPS origin.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/HostBrowserOptionsRequest"
+      responses:
+        "200":
+          description: Successful operation
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum:
+                  - "private, no-store"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HostBrowserOptions"
+        "400":
+          $ref: "#/components/responses/HostBrowser400"
+        "403":
+          $ref: "#/components/responses/HostBrowser403"
+        "413":
+          $ref: "#/components/responses/HostBrowser413"
+        "426":
+          $ref: "#/components/responses/HostBrowser426"
+        "429":
+          $ref: "#/components/responses/HostBrowser429"
+        "503":
+          $ref: "#/components/responses/HostBrowser503"
+  /api/execution-host/v1/browser/begin:
+    post:
+      operationId: stageDBrowserAuthBegin
+      summary: Apply a signed browser authorization begin operation
+      description: Require fresh, action-specific Ed25519 proof. An authenticated refusal consumes the challenge.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/HostBrowserBeginRequest"
+      responses:
+        "200":
+          description: Successful operation
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum:
+                  - "private, no-store"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HostBrowserBegin"
+        "201":
+          description: Successful operation
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum:
+                  - "private, no-store"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HostBrowserBegin"
+        "400":
+          $ref: "#/components/responses/HostBrowser400"
+        "401":
+          $ref: "#/components/responses/HostBrowser401"
+        "403":
+          $ref: "#/components/responses/HostBrowser403"
+        "409":
+          $ref: "#/components/responses/HostBrowser409"
+        "410":
+          $ref: "#/components/responses/HostBrowser410"
+        "413":
+          $ref: "#/components/responses/HostBrowser413"
+        "429":
+          $ref: "#/components/responses/HostBrowser429"
+        "503":
+          $ref: "#/components/responses/HostBrowser503"
+  /api/execution-host/v1/browser/bind:
+    post:
+      operationId: stageDBrowserAuthBind
+      summary: Apply a signed browser authorization bind operation
+      description: Require fresh, action-specific Ed25519 proof. An authenticated refusal consumes the challenge.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/HostBrowserBindRequest"
+      responses:
+        "200":
+          description: Successful operation
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum:
+                  - "private, no-store"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HostBrowserBind"
+        "400":
+          $ref: "#/components/responses/HostBrowser400"
+        "401":
+          $ref: "#/components/responses/HostBrowser401"
+        "403":
+          $ref: "#/components/responses/HostBrowser403"
+        "409":
+          $ref: "#/components/responses/HostBrowser409Bind"
+        "410":
+          $ref: "#/components/responses/HostBrowser410"
+        "413":
+          $ref: "#/components/responses/HostBrowser413"
+        "429":
+          $ref: "#/components/responses/HostBrowser429"
+        "503":
+          $ref: "#/components/responses/HostBrowser503"
+  /api/execution-host/v1/browser/status:
+    post:
+      operationId: stageDBrowserAuthStatus
+      summary: Apply a signed browser authorization status operation
+      description: Require fresh, action-specific Ed25519 proof. An authenticated refusal consumes the challenge.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/HostBrowserStatusRequest"
+      responses:
+        "200":
+          description: Successful operation
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum:
+                  - "private, no-store"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HostBrowserStatus"
+        "400":
+          $ref: "#/components/responses/HostBrowser400"
+        "401":
+          $ref: "#/components/responses/HostBrowser401"
+        "403":
+          $ref: "#/components/responses/HostBrowser403"
+        "409":
+          $ref: "#/components/responses/HostBrowser409Bind"
+        "413":
+          $ref: "#/components/responses/HostBrowser413"
+        "429":
+          $ref: "#/components/responses/HostBrowser429"
+        "503":
+          $ref: "#/components/responses/HostBrowser503"
+  /api/execution-host/v1/browser/complete:
+    post:
+      operationId: stageDBrowserAuthComplete
+      summary: Apply a signed browser authorization complete operation
+      description: Require fresh, action-specific Ed25519 proof. An authenticated refusal consumes the challenge.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/HostBrowserCompleteRequest"
+      responses:
+        "200":
+          description: Successful operation
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum:
+                  - "private, no-store"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Credential"
+        "201":
+          description: Successful operation
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum:
+                  - "private, no-store"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Credential"
+        "400":
+          $ref: "#/components/responses/HostBrowser400"
+        "401":
+          $ref: "#/components/responses/HostBrowser401"
+        "403":
+          $ref: "#/components/responses/HostBrowser403"
+        "409":
+          $ref: "#/components/responses/HostBrowser409Complete"
+        "410":
+          $ref: "#/components/responses/HostBrowser410"
+        "413":
+          $ref: "#/components/responses/HostBrowser413"
+        "429":
+          $ref: "#/components/responses/HostBrowser429"
+        "503":
+          $ref: "#/components/responses/HostBrowser503"
+  /api/execution-host/v1/browser/cancel:
+    post:
+      operationId: stageDBrowserAuthCancel
+      summary: Apply a signed browser authorization cancel operation
+      description: Require fresh, action-specific Ed25519 proof. An authenticated refusal consumes the challenge.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/HostBrowserCancelRequest"
+      responses:
+        "200":
+          description: Successful operation
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum:
+                  - "private, no-store"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HostBrowserCancel"
+        "400":
+          $ref: "#/components/responses/HostBrowser400"
+        "401":
+          $ref: "#/components/responses/HostBrowser401"
+        "403":
+          $ref: "#/components/responses/HostBrowser403"
+        "409":
+          $ref: "#/components/responses/HostBrowser409Bind"
+        "413":
+          $ref: "#/components/responses/HostBrowser413"
+        "429":
+          $ref: "#/components/responses/HostBrowser429"
+        "503":
+          $ref: "#/components/responses/HostBrowser503"
   /api/execution-host/v1/challenge:
     post:
       operationId: stageDHostChallenge
@@ -1216,6 +1478,150 @@ components:
         The successor key for the attempt signs ["maister-execution-host-current-session-v1",
         "GET",path,instanceId,hostId,attemptId,nonce,timestamp]. Timestamp is a
         decimal Unix millisecond string within 30 seconds of Web time.
+  responses:
+    HostBrowser400:
+      description: Authorization refused
+      x-authorization-reasons:
+        - invalid_enrollment_request
+        - instance_origin_invalid
+      headers:
+        Cache-Control:
+          schema: { type: string, enum: ["private, no-store"] }
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+    HostBrowser403:
+      description: Authorization refused
+      x-authorization-reasons:
+        - personal_registration_disabled
+        - instance_mismatch
+        - credential_revoked
+        - host_owner_inactive
+      headers:
+        Cache-Control:
+          schema: { type: string, enum: ["private, no-store"] }
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+    HostBrowser413:
+      description: Authorization refused
+      x-authorization-reasons:
+        - enrollment_body_too_large
+      headers:
+        Cache-Control:
+          schema: { type: string, enum: ["private, no-store"] }
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+    HostBrowser426:
+      description: Authorization refused
+      x-authorization-reasons:
+        - browser_auth_protocol_unsupported
+      headers:
+        Cache-Control:
+          schema: { type: string, enum: ["private, no-store"] }
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+    HostBrowser429:
+      description: Authorization refused
+      x-authorization-reasons:
+        - browser_auth_rate_limited
+      headers:
+        Cache-Control:
+          schema: { type: string, enum: ["private, no-store"] }
+        Retry-After:
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 60
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+    HostBrowser503:
+      description: Authorization refused
+      x-authorization-reasons:
+        - upgrade_maintenance_fence
+        - enrollment_unavailable
+      headers:
+        Cache-Control:
+          schema: { type: string, enum: ["private, no-store"] }
+        Retry-After:
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 60
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+    HostBrowser401:
+      description: Authorization refused
+      x-authorization-reasons:
+        - invalid_enrollment_proof
+      headers:
+        Cache-Control:
+          schema: { type: string, enum: ["private, no-store"] }
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+    HostBrowser409:
+      description: Authorization refused
+      x-authorization-reasons:
+        - authorization_conflict
+        - enrollment_identity_conflict
+        - discovery_window_expired
+      headers:
+        Cache-Control:
+          schema: { type: string, enum: ["private, no-store"] }
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+    HostBrowser410:
+      description: Authorization refused
+      x-authorization-reasons:
+        - authorization_expired
+        - authorization_rejected
+        - authorization_cancelled
+      headers:
+        Cache-Control:
+          schema: { type: string, enum: ["private, no-store"] }
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+    HostBrowser409Bind:
+      description: Authorization refused
+      x-authorization-reasons:
+        - authorization_conflict
+        - enrollment_identity_conflict
+      headers:
+        Cache-Control:
+          schema: { type: string, enum: ["private, no-store"] }
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+    HostBrowser409Complete:
+      description: Authorization refused
+      x-authorization-reasons:
+        - authorization_conflict
+        - enrollment_identity_conflict
+        - authorization_not_approved
+      headers:
+        Cache-Control:
+          schema: { type: string, enum: ["private, no-store"] }
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Problem"
   schemas:
     HostCommand:
       type: object
@@ -1505,8 +1911,7 @@ components:
           maxLength: 128
         hostKey:
           type: string
-          minLength: 1
-          maxLength: 128
+          pattern: ^[A-Za-z0-9_-]{8,64}$
         bootId:
           type: string
           minLength: 1
@@ -1655,6 +2060,488 @@ components:
           type: string
           minLength: 1
           maxLength: 128
+    HostBrowserOptionsRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - protocolVersions
+      properties:
+        protocolVersions:
+          type: array
+          minItems: 1
+          maxItems: 8
+          items:
+            type: integer
+            minimum: 1
+            maximum: 2147483647
+    HostBrowserOptions:
+      type: object
+      additionalProperties: false
+      required:
+        - protocolVersion
+        - instanceId
+        - instanceOrigin
+        - pollIntervalSeconds
+        - ttlSeconds
+        - policyRevision
+        - serverTime
+      properties:
+        protocolVersion:
+          type: integer
+          minimum: 1
+          maximum: 1
+        instanceId:
+          type: string
+          minLength: 1
+          maxLength: 128
+        instanceOrigin:
+          type: string
+          format: uri
+          maxLength: 2048
+        pollIntervalSeconds:
+          type: integer
+          minimum: 1
+          maximum: 60
+        ttlSeconds:
+          type: integer
+          minimum: 600
+          maximum: 600
+        policyRevision:
+          type: string
+          pattern: ^[1-9][0-9]{0,18}$
+        serverTime:
+          type: string
+          format: date-time
+    HostBrowserBeginRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - instanceId
+        - challengeId
+        - attemptId
+        - hostKey
+        - storeId
+        - publicKey
+        - displayDigest
+        - signature
+        - label
+        - platform
+        - arch
+        - protocolVersion
+        - discoveryAt
+        - policyRevision
+        - presentation
+      properties:
+        instanceId:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        challengeId:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        attemptId:
+          type: string
+          format: uuid
+          pattern: ^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-4[0-9A-Fa-f]{3}-[89ABab][0-9A-Fa-f]{3}-[0-9A-Fa-f]{12}$
+        hostKey:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{8,64}$
+        storeId:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        publicKey:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{59}$
+        displayDigest:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+        signature:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{86}$
+        label:
+          type: string
+          minLength: 1
+          maxLength: 128
+        platform:
+          type: string
+          enum:
+            - darwin
+            - linux
+            - win32
+        arch:
+          type: string
+          enum:
+            - arm64
+            - x64
+        protocolVersion:
+          type: integer
+          minimum: 1
+          maximum: 1
+        discoveryAt:
+          type: string
+          format: date-time
+        policyRevision:
+          type: string
+          pattern: ^[1-9][0-9]{0,18}$
+        presentation:
+          oneOf:
+            - type: object
+              additionalProperties: false
+              required:
+                - mode
+                - previousLaunchGeneration
+              properties:
+                mode:
+                  type: string
+                  enum:
+                    - manual
+                previousLaunchGeneration:
+                  type: string
+                  pattern: ^[A-Za-z0-9_-]{43}$
+                  nullable: true
+            - type: object
+              additionalProperties: false
+              required:
+                - mode
+                - launchGeneration
+                - loopbackPort
+                - previousLaunchGeneration
+              properties:
+                mode:
+                  type: string
+                  enum:
+                    - loopback
+                launchGeneration:
+                  type: string
+                  pattern: ^[A-Za-z0-9_-]{43}$
+                loopbackPort:
+                  type: integer
+                  minimum: 1024
+                  maximum: 65535
+                previousLaunchGeneration:
+                  type: string
+                  pattern: ^[A-Za-z0-9_-]{43}$
+                  nullable: true
+      description: Use the browserAuthorizationProofBytes v1 tuple. Display and action fields are hashed
+        separately using canonical JSON. A presentation replacement keeps the original attempt and
+        deadline.
+    HostBrowserBegin:
+      type: object
+      additionalProperties: false
+      required:
+        - authorizationId
+        - publicLaunchRef
+        - userCode
+        - expiresAt
+        - pollIntervalSeconds
+        - state
+        - presentationGeneration
+      properties:
+        authorizationId:
+          type: string
+          format: uuid
+          pattern: ^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-4[0-9A-Fa-f]{3}-[89ABab][0-9A-Fa-f]{3}-[0-9A-Fa-f]{12}$
+        publicLaunchRef:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{43}$
+          nullable: true
+        userCode:
+          type: string
+          pattern: ^[A-HJ-NP-Z2-9]{4}(?:-[A-HJ-NP-Z2-9]{4}){2}$
+        expiresAt:
+          type: string
+          format: date-time
+        pollIntervalSeconds:
+          type: integer
+          minimum: 1
+          maximum: 60
+        state:
+          type: string
+          enum:
+            - pending
+            - browser_bound
+            - reviewing
+            - approved
+        presentationGeneration:
+          type: integer
+          minimum: 1
+          maximum: 2147483647
+    HostBrowserBindRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - instanceId
+        - challengeId
+        - attemptId
+        - hostKey
+        - storeId
+        - publicKey
+        - displayDigest
+        - signature
+        - authorizationId
+        - launchGeneration
+        - candidateChallenge
+      properties:
+        instanceId:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        challengeId:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        attemptId:
+          type: string
+          format: uuid
+          pattern: ^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-4[0-9A-Fa-f]{3}-[89ABab][0-9A-Fa-f]{3}-[0-9A-Fa-f]{12}$
+        hostKey:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{8,64}$
+        storeId:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        publicKey:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{59}$
+        displayDigest:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+        signature:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{86}$
+        authorizationId:
+          type: string
+          format: uuid
+          pattern: ^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-4[0-9A-Fa-f]{3}-[89ABab][0-9A-Fa-f]{3}-[0-9A-Fa-f]{12}$
+        launchGeneration:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{43}$
+        candidateChallenge:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{43}$
+    HostBrowserBind:
+      type: object
+      additionalProperties: false
+      required:
+        - state
+        - boundAt
+        - expiresAt
+      properties:
+        state:
+          type: string
+          enum:
+            - browser_bound
+        boundAt:
+          type: string
+          format: date-time
+        expiresAt:
+          type: string
+          format: date-time
+    HostBrowserStatusRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - instanceId
+        - challengeId
+        - attemptId
+        - hostKey
+        - storeId
+        - publicKey
+        - displayDigest
+        - signature
+        - authorizationId
+      properties:
+        instanceId:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        challengeId:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        attemptId:
+          type: string
+          format: uuid
+          pattern: ^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-4[0-9A-Fa-f]{3}-[89ABab][0-9A-Fa-f]{3}-[0-9A-Fa-f]{12}$
+        hostKey:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{8,64}$
+        storeId:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        publicKey:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{59}$
+        displayDigest:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+        signature:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{86}$
+        authorizationId:
+          type: string
+          format: uuid
+          pattern: ^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-4[0-9A-Fa-f]{3}-[89ABab][0-9A-Fa-f]{3}-[0-9A-Fa-f]{12}$
+          nullable: true
+    HostBrowserStatus:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required:
+            - state
+            - pollIntervalSeconds
+          properties:
+            state:
+              type: string
+              enum:
+                - pending
+            pollIntervalSeconds:
+              type: integer
+              minimum: 1
+              maximum: 60
+        - type: object
+          additionalProperties: false
+          required:
+            - state
+            - decisionWitness
+          properties:
+            state:
+              type: string
+              enum:
+                - approved
+            decisionWitness:
+              type: string
+              pattern: ^[A-Za-z0-9_-]{43}$
+        - type: object
+          additionalProperties: false
+          required:
+            - state
+            - reason
+          properties:
+            state:
+              type: string
+              enum:
+                - terminal
+            reason:
+              type: string
+              enum:
+                - authorization_expired
+                - authorization_rejected
+                - authorization_cancelled
+                - personal_registration_disabled
+        - type: object
+          additionalProperties: false
+          required:
+            - state
+            - credential
+          properties:
+            state:
+              type: string
+              enum:
+                - committed
+            credential:
+              $ref: "#/components/schemas/Credential"
+    HostBrowserCompleteRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - instanceId
+        - challengeId
+        - attemptId
+        - hostKey
+        - storeId
+        - publicKey
+        - displayDigest
+        - signature
+        - authorizationId
+        - decisionWitness
+      properties:
+        instanceId:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        challengeId:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        attemptId:
+          type: string
+          format: uuid
+          pattern: ^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-4[0-9A-Fa-f]{3}-[89ABab][0-9A-Fa-f]{3}-[0-9A-Fa-f]{12}$
+        hostKey:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{8,64}$
+        storeId:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        publicKey:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{59}$
+        displayDigest:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+        signature:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{86}$
+        authorizationId:
+          type: string
+          format: uuid
+          pattern: ^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-4[0-9A-Fa-f]{3}-[89ABab][0-9A-Fa-f]{3}-[0-9A-Fa-f]{12}$
+        decisionWitness:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{43}$
+    HostBrowserCancelRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - instanceId
+        - challengeId
+        - attemptId
+        - hostKey
+        - storeId
+        - publicKey
+        - displayDigest
+        - signature
+        - authorizationId
+      properties:
+        instanceId:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        challengeId:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        attemptId:
+          type: string
+          format: uuid
+          pattern: ^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-4[0-9A-Fa-f]{3}-[89ABab][0-9A-Fa-f]{3}-[0-9A-Fa-f]{12}$
+        hostKey:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{8,64}$
+        storeId:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+        publicKey:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{59}$
+        displayDigest:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+        signature:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{86}$
+        authorizationId:
+          type: string
+          format: uuid
+          pattern: ^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-4[0-9A-Fa-f]{3}-[89ABab][0-9A-Fa-f]{3}-[0-9A-Fa-f]{12}$
+          nullable: true
+    HostBrowserCancel:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required:
+            - state
+          properties:
+            state:
+              type: string
+              enum:
+                - cancelled
+                - expired
+                - rejected
+                - policy_invalid
+        - $ref: "#/components/schemas/Credential"
     ChallengeRequest:
       type: object
       additionalProperties: false
@@ -1665,13 +2552,17 @@ components:
       properties:
         instanceId:
           type: string
-          minLength: 1
-          maxLength: 128
+          pattern: ^[A-Za-z0-9_-]{1,128}$
         action:
           type: string
           enum:
             - enroll
             - recoverEnrollment
+            - browserBegin
+            - browserBind
+            - browserStatus
+            - browserComplete
+            - browserCancel
             - authenticate
             - beginRotation
             - confirmRotation
@@ -1679,8 +2570,7 @@ components:
             - unpair
         attemptId:
           type: string
-          minLength: 1
-          maxLength: 128
+          pattern: ^[A-Za-z0-9_-]{1,128}$
     ChallengeResponse:
       type: object
       additionalProperties: false
@@ -1727,36 +2617,29 @@ components:
       properties:
         instanceId:
           type: string
-          minLength: 1
-          maxLength: 128
+          pattern: ^[A-Za-z0-9_-]{1,128}$
         challengeId:
           type: string
-          minLength: 1
-          maxLength: 128
+          pattern: ^[A-Za-z0-9_-]{1,128}$
         attemptId:
           type: string
-          minLength: 1
-          maxLength: 128
+          pattern: ^[A-Za-z0-9_-]{1,128}$
         hostKey:
           type: string
-          minLength: 1
-          maxLength: 128
+          pattern: ^[A-Za-z0-9_-]{8,64}$
         storeId:
           type: string
-          minLength: 1
-          maxLength: 128
+          pattern: ^[A-Za-z0-9_-]{1,128}$
         invitation:
           type: string
           minLength: 1
           maxLength: 512
         publicKey:
           type: string
-          minLength: 1
-          maxLength: 256
+          pattern: ^[A-Za-z0-9_-]{59}$
         signature:
           type: string
-          minLength: 1
-          maxLength: 256
+          pattern: ^[A-Za-z0-9_-]{86}$
     RecoverEnrollmentRequest:
       type: object
       additionalProperties: false
@@ -1779,35 +2662,28 @@ components:
       properties:
         instanceId:
           type: string
-          minLength: 1
-          maxLength: 128
+          pattern: ^[A-Za-z0-9_-]{1,128}$
         challengeId:
           type: string
-          minLength: 1
-          maxLength: 128
+          pattern: ^[A-Za-z0-9_-]{1,128}$
         attemptId:
           type: string
-          minLength: 1
-          maxLength: 128
+          pattern: ^[A-Za-z0-9_-]{1,128}$
         hostKey:
           type: string
-          minLength: 1
-          maxLength: 128
+          pattern: ^[A-Za-z0-9_-]{8,64}$
         storeId:
           type: string
-          minLength: 1
-          maxLength: 128
+          pattern: ^[A-Za-z0-9_-]{1,128}$
         invitationDigest:
           type: string
           pattern: '^[a-f0-9]{64}$'
         publicKey:
           type: string
-          minLength: 1
-          maxLength: 256
+          pattern: ^[A-Za-z0-9_-]{59}$
         signature:
           type: string
-          minLength: 1
-          maxLength: 256
+          pattern: ^[A-Za-z0-9_-]{86}$
     Credential:
       type: object
       additionalProperties: false

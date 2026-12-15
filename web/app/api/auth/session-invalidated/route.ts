@@ -3,7 +3,12 @@ import "server-only";
 import { NextRequest, NextResponse } from "next/server";
 import pino from "pino";
 
-import { resolveRequestPublicOrigin } from "@/lib/auth/safe-redirect";
+import {
+  HOST_AUTH_CONTINUATION_COOKIE,
+  isHostAuthorizationCookie,
+  parseConnectComputerReturnPath,
+  resolveRequestPublicOrigin,
+} from "@/lib/auth/safe-redirect";
 import { OIDC_SIGN_IN_ERROR_CODES } from "@/lib/auth/types";
 
 const log = pino({
@@ -37,6 +42,23 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
   );
 
   const target = new URL("/login", origin);
+  const continuation = parseConnectComputerReturnPath(
+    req.nextUrl.searchParams.get("next") ??
+      req.cookies.get(HOST_AUTH_CONTINUATION_COOKIE)?.value,
+  );
+
+  if (continuation) target.searchParams.set("callbackUrl", continuation);
+  const flow =
+    continuation && new URL(continuation, origin).searchParams.get("flow");
+  // Only the matching desktop candidate may survive reauthentication.
+  // A claimed review still requires its original interactive session.
+  const candidate = flow ? "__Host-maister-host-auth-" + flow : null;
+
+  if (candidate && req.cookies.has(candidate))
+    log.info(
+      { reason },
+      "[FIX] preserving desktop handoff during reauthentication",
+    );
 
   if (reason) {
     target.searchParams.set("error", reason);
@@ -54,13 +76,17 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
 
   for (const incoming of req.cookies.getAll()) {
     if (
-      CHUNKED_AUTH_COOKIE_RE.test(incoming.name) &&
+      (CHUNKED_AUTH_COOKIE_RE.test(incoming.name) ||
+        isHostAuthorizationCookie(incoming.name)) &&
+      incoming.name !== candidate &&
       !seen.has(incoming.name)
     ) {
       seen.add(incoming.name);
       cookiesToClear.push({
         name: incoming.name,
-        secure: incoming.name.startsWith("__Secure-"),
+        secure:
+          incoming.name.startsWith("__Secure-") ||
+          incoming.name.startsWith("__Host-"),
       });
     }
   }

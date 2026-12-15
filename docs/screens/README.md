@@ -202,6 +202,7 @@ flowchart TD
 | [`mcps.md`](mcps.md) | Platform MCP catalog (admin) | `/mcps` | Implemented (WI-2) |
 | [`observatory.md`](observatory.md) | Observatory (delivery attribution, cost/budget, flow-ledger process metrics) | `/observatory`, `/projects/{slug}/observatory` | Existing panels and ADR-134 additions Implemented |
 | [`settings-personal-execution-hosts.md`](settings-personal-execution-hosts.md) | Personal hosts, offers and connection status | `/settings` | Implemented (ADR-243) |
+| [`connect-computer.md`](connect-computer.md) | Confirm a personal computer and continue to a project offer | `/connect-computer` | Implemented. Native release qualification is pending. |
 | [`settings-acp-runners.md`](settings-acp-runners.md) | Settings → ACP runners catalog (admin) | `/settings` | Implemented |
 | [`company-brain.md`](company-brain.md)                                       | Native knowledge, evidence, proposal review, agent memory and company authority                                | `/knowledge`, `/knowledge/reviews`, `/knowledge/memory`, `/settings/company-grants`          | Implemented locally                                                |
 | [`my-memory.md`](my-memory.md) | My Memory | `/knowledge/memory/personal` | Implemented locally |

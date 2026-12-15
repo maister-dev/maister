@@ -80,6 +80,15 @@ export const COVERAGE_GROUPS = {
     implementationPhases: /^T(?:0[0-9]|1[0-4]|01b)$/,
     testRoots: ["web", "supervisor", "mcp", "scripts"],
   },
+  "host-browser-authorization": {
+    label: "Personal execution-host browser authorization",
+    planPath: ".ai-factory/plans/feature-personal-host-browser-authorization.md",
+    documents: ["execution-host-browser-authorization.md"],
+    prefixes: ["HBA"],
+    matrixPath: "docs/system-analytics/execution-host-browser-authorization-traceability.md",
+    implementationPhases: /^T(?:0[1-9]|1\d|2[0-4])$/,
+    testRoots: ["web", "supervisor", "scripts"],
+  },
   "oidc-federation": {
     label: "OIDC and OAuth2 federation",
     planPath: ".ai-factory/plans/oidc_provider_support_plan.md",

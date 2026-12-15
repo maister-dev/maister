@@ -933,6 +933,7 @@ test("CT-CBX-05 contract command enforces nested examples and public schema pari
   const command = new URL("./validate-contracts.mjs", import.meta.url);
   try {
     cpSync(new URL("../docs/api", import.meta.url), join(directory, "docs/api"), { recursive: true });
+    cpSync(new URL("../docs/error-taxonomy.md", import.meta.url), join(directory, "docs/error-taxonomy.md"));
     const examplesFile = join(directory, "docs/api/company-brain-examples.yaml");
     const examples = YAML.parse(readFileSync(examplesFile, "utf8"));
     const nested = examples.cases.find((entry) => entry.id === "assignment-question-preserves-nested-native-form");

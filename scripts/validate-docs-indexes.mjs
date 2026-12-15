@@ -86,8 +86,13 @@ export const SPACES_GROUP = {
 const stageDGroup = COVERAGE_GROUPS["stage-d"];
 
 const onboardingGroup = COVERAGE_GROUPS["supervisor-onboarding"];
+const hostBrowserAuthorizationGroup = COVERAGE_GROUPS["host-browser-authorization"];
 
 const ANALYTICS_GROUPS = [
+  {
+    ...hostBrowserAuthorizationGroup,
+    traceabilityFile: basename(hostBrowserAuthorizationGroup.matrixPath),
+  },
   {
     ...onboardingGroup,
     traceabilityFile: basename(onboardingGroup.matrixPath),

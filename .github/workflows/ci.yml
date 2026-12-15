@@ -386,6 +386,7 @@ jobs:
       - name: Prepare private Node compile cache
         run: node scripts/setup-isolation-ci-compile-cache.mjs
       - name: Provision pinned isolated container runtime
+        id: isolation_runtime
         timeout-minutes: 15
         shell: bash
         run: |
@@ -432,7 +433,7 @@ jobs:
           echo "isolation_complete_seconds=$(( $(date +%s) - S52_JOB_STARTED_AT ))" >> "$MAISTER_TEST_EVIDENCE_DIR/timing.txt"
       - name: Upload actual isolation reports
         id: isolation_reports
-        if: always()
+        if: always() && steps.isolation_runtime.outcome == 'success'
         continue-on-error: true
         uses: actions/upload-artifact@v7.0.2
         with:
@@ -441,7 +442,7 @@ jobs:
           if-no-files-found: error
       - name: Preserve failed outer reports before runtime cleanup
         id: isolation_raw_reports
-        if: always()
+        if: always() && steps.isolation_runtime.outcome == 'success'
         continue-on-error: true
         uses: actions/upload-artifact@v7.0.2
         with:
@@ -653,6 +654,12 @@ jobs:
             src/__tests__/host-state-stage-d.integration.test.ts src/__tests__/local-slot-admission.integration.test.ts
           pnpm --filter maister-web test:integration \
             lib/db/__tests__/stage-d-host-upgrade.integration.test.ts \
+            lib/db/__tests__/stage-d-onboarding-migrations.integration.test.ts \
+            app/api/admin/execution-hosts/personal-registration/__tests__/route.integration.test.ts \
+            app/api/auth/__tests__/post-login-and-invalidation.integration.test.ts \
+            app/api/execution-host/v1/browser/__tests__/authorization.integration.test.ts \
+            app/api/execution-host/v1/browser/__tests__/capacity.integration.test.ts \
+            'app/api/projects/[slug]/settings/execution-host/v2/__tests__/route.integration.test.ts' \
             lib/db/__tests__/stage-d-launch-backfill.integration.test.ts \
             lib/tasks/__tests__/launch-shared-reservation.integration.test.ts \
             lib/tasks/__tests__/launch-intent.integration.test.ts \
@@ -715,6 +722,18 @@ jobs:
       - name: Validate launchd definitions and terminal input
         if: runner.os == 'macOS'
         run: pnpm test:supervisor-onboarding
+      - name: Install Chromium for the POSIX socket and browser handoff fixture
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == "Linux" ]]; then
+            pnpm --filter maister-web exec playwright install --with-deps chromium
+          else
+            pnpm --filter maister-web exec playwright install chromium
+          fi
+      - name: Exercise the POSIX browser handoff on accepted sockets
+        if: runner.os != 'Windows'
+        run: node --test scripts/supervisor-browser-handoff-probe.mjs
       - name: Verify signed native artifact and installed service boundary
         shell: bash
         run: |
@@ -732,6 +751,9 @@ jobs:
     # Keep both control series serial on the signed build. The 60-minute
     # envelope ended during the second series, before all 50 runs completed.
     timeout-minutes: 75
+    env:
+      # PR #66 implements invitation onboarding and precedes browser enrollment.
+      MAISTER_BROWSER_AUTH_PREDECESSOR_REVISION: 463493c303dbd252338c1a7f5f17c514cd3d55ce
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: actions/setup-node@v7.1.0
@@ -743,6 +765,18 @@ jobs:
           cache: true
           cache_dependency_path: pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile
+      - name: Build the pinned invitation-only Web predecessor
+        env:
+          MAISTER_BUILD_PROFILE: cold
+          MAISTER_STAGE_D_BUILD: "1"
+        run: |
+          set -euo pipefail
+          predecessor="$RUNNER_TEMP/browser-auth-predecessor"
+          git fetch --no-tags --depth=1 origin "$MAISTER_BROWSER_AUTH_PREDECESSOR_REVISION"
+          git worktree add --detach "$predecessor" "$MAISTER_BROWSER_AUTH_PREDECESSOR_REVISION"
+          pnpm --dir "$predecessor" install --frozen-lockfile
+          pnpm --dir "$predecessor" --filter maister-web build
+          printf 'MAISTER_BROWSER_AUTH_PREVIOUS_WEB=%s/web\n' "$predecessor" >> "$GITHUB_ENV"
       - name: Verify signed builds, systemd startup and the Linux OCI entry point
         shell: bash
         run: |
@@ -755,6 +789,18 @@ jobs:
           qualification="$RUNNER_TEMP/stage-d-qualification"
           mkdir -p "$qualification/archives"
           cp "$fixture_dir/release-verification.pem" "$qualification/release-verification.pem"
+          pnpm --dir "$RUNNER_TEMP/browser-auth-predecessor" --filter @maister/supervisor package:release \
+            --revision "$MAISTER_BROWSER_AUTH_PREDECESSOR_REVISION" --release "0.0.1-browser-predecessor.$GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT" \
+            --output-dir "$fixture_dir/browser-predecessor" --signing-key-file "$fixture_dir/private.pem"
+          predecessor_archive=("$fixture_dir/browser-predecessor"/*/*.tar.gz)
+          predecessor_install="$qualification/browser-predecessor"
+          mkdir "$predecessor_install"
+          node --input-type=module -e '
+            import { verifySupervisorArchive } from "./runtime/supervisor-release-verification.mjs";
+            await verifySupervisorArchive(process.argv[1], process.argv[2]);
+          ' "${predecessor_archive[0]}" "$qualification/release-verification.pem"
+          tar -xzf "${predecessor_archive[0]}" -C "$predecessor_install"
+          printf 'MAISTER_BROWSER_AUTH_PREVIOUS_RELEASE=%s\n' "$predecessor_install" >> "$GITHUB_ENV"
           candidate_tag="supervisor-v0.0.1-ci.$GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT"
           git tag "$candidate_tag" "$GITHUB_SHA"
           for build in 1 2; do
@@ -844,6 +890,14 @@ jobs:
             exit 1
           fi
           sudo systemctl stop maister-supervisor-workload.service maister-supervisor-workload.socket
+          current_before="$(readlink /opt/maister-supervisor/current)"
+          if sudo maister-supervisor install-service --upgrade --release-dir "$(dirname "${predecessor_archive[0]}")" \
+              --verification-key "$fixture_dir/release-verification.pem" >"$fixture_dir/predecessor-upgrade.log" 2>&1; then
+            echo 'An incompatible reader replaced a stopped supervisor' >&2
+            exit 1
+          fi
+          grep -F 'cannot read browser enrollment state' "$fixture_dir/predecessor-upgrade.log"
+          test "$current_before" = "$(readlink /opt/maister-supervisor/current)"
           sudo maister-supervisor install-service --upgrade --release-dir "$replacement" \
             --verification-key "$fixture_dir/release-verification.pem"
           sudo systemctl start maister-supervisor-workload.socket maister-supervisor-workload.service
@@ -887,7 +941,7 @@ jobs:
         env:
           MAISTER_BUILD_PROFILE: cold
           MAISTER_STAGE_D_BUILD: "1"
-      - name: Qualify Stage D through the production TLS proxy
+      - name: Qualify Stage D and browser enrollment through the production TLS proxy
         working-directory: web
         env:
           MAISTER_TEST_DOCKER_PROBE_TIMEOUT_MS: "30000"

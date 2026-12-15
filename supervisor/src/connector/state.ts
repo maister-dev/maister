@@ -24,11 +24,54 @@ export const pendingRotationShape = z.strictObject({
   expiresAt: z.iso.datetime(),
 });
 
+const enrollmentIdentity = {
+  origin: z.string().url(),
+  instanceId: z.uuid(),
+  attemptId: z.uuid(),
+  hostKey: z.string().regex(/^[A-Za-z0-9_-]{8,64}$/u),
+  storeId: z.string().min(1).max(128),
+  publicKey: z.string().regex(/^[A-Za-z0-9_-]{59}$/u),
+  privateKey: z.string().regex(/^[A-Za-z0-9_-]{64}$/u),
+  credential: credentialShape.optional(),
+};
+const invitationEnrollmentShape = z.strictObject({
+  ...enrollmentIdentity,
+  invitationDigest: z.string().regex(/^[a-f0-9]{64}$/u),
+});
+const browserReference = z.string().regex(/^[A-Za-z0-9_-]{43}$/u);
+export const browserPresentationShape = z.discriminatedUnion("mode", [
+  z.strictObject({ mode:z.literal("manual"), previousLaunchGeneration:browserReference.nullable() }),
+  z.strictObject({ mode:z.literal("loopback"), previousLaunchGeneration:browserReference.nullable(),
+    launchGeneration:browserReference, loopbackPort:z.number().int().min(1024).max(65535) }),
+]);
+const browserAttemptShape = z.strictObject({
+  discoveryAt: z.iso.datetime(),
+  policyRevision: z.string().regex(/^[1-9][0-9]{0,18}$/u),
+  protocolVersion: z.literal(1),
+  label: z.string().min(1).max(128).regex(/^[^\u0000-\u001f\u007f\u200e\u200f\u202a-\u202e\u2066-\u2069]+$/u),
+  platform: z.enum(["darwin", "linux", "win32"]),
+  arch: z.enum(["arm64", "x64"]),
+  presentation: browserPresentationShape,
+  authorizationId: z.uuid().optional(),
+  expiresAt: z.iso.datetime().optional(),
+  presentationPending: z.literal(true).optional(),
+  replacement: browserPresentationShape.optional(),
+  cancelRequested: z.literal(true).optional(),
+}).refine(({ authorizationId, presentation, presentationPending, replacement }) =>
+  !replacement || (Boolean(authorizationId) && !presentationPending && presentation.mode === "loopback" &&
+    replacement.previousLaunchGeneration === presentation.launchGeneration));
+const browserEnrollmentShape = z.strictObject({
+  ...enrollmentIdentity,
+  kind: z.literal("browser"),
+  browser: browserAttemptShape.optional(),
+}).refine((enrollment) => Boolean(enrollment.credential) !== Boolean(enrollment.browser));
+
 const stateShape = z.strictObject({
   version: z.literal(1),
   slots: slotCount,
   paused: z.boolean(),
   pausedForStop: z.literal(true).optional(),
+  startRevision: z.uuid().optional(),
   pendingConversion: z.strictObject({
     origin: z.url(),
     witness: z.custom<DirectHostConversion>((value) => readDirectHostConversion(value) !== null),
@@ -48,23 +91,14 @@ const stateShape = z.strictObject({
       pending: pendingRotationShape.optional(),
     })
     .optional(),
-  enrollment: z
-    .strictObject({
-      origin: z.string().url(),
-      instanceId: z.uuid(),
-      invitationDigest: z.string().regex(/^[a-f0-9]{64}$/u),
-      attemptId: z.uuid(),
-      hostKey: z.string().regex(/^[A-Za-z0-9_-]{8,64}$/u),
-      storeId: z.string().min(1).max(128),
-      publicKey: z.string().regex(/^[A-Za-z0-9_-]{59}$/u),
-      privateKey: z.string().regex(/^[A-Za-z0-9_-]{64}$/u),
-      credential: credentialShape.optional(),
-    })
-    .optional(),
+  enrollment: z.union([invitationEnrollmentShape, browserEnrollmentShape]).optional(),
 });
 
 export type ConnectorState = z.infer<typeof stateShape>;
 export type Enrollment = NonNullable<ConnectorState["enrollment"]>;
+export type InvitationEnrollment = z.infer<typeof invitationEnrollmentShape>;
+export type BrowserEnrollment = z.infer<typeof browserEnrollmentShape>;
+export type BrowserPresentation = z.infer<typeof browserPresentationShape>;
 
 const transportPreferenceShape = z.strictObject({
   version: z.literal(1),
@@ -239,6 +273,8 @@ export async function saveConnectorState(
 ): Promise<void> {
   const checked = stateShape.safeParse(state);
   if (!checked.success) throw new Error("Refusing to persist invalid connector state");
+  if (Buffer.byteLength(JSON.stringify(checked.data) + "\n", "utf8") > 4096)
+    throw new Error("Refusing to persist connector state beyond its byte limit");
   await writeConnectorRecord(directory, "state.json", checked.data);
 }
 

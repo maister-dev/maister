@@ -692,8 +692,7 @@ Each macOS Intel isolation job verifies SHA256 pins for Colima 0.10.3,
 Lima 2.2.0, Docker CLI 29.10.1 and GNU timeout from coreutils 9.11.
 The provisioning script installs the Darwin x86_64 Docker binary and extracts
 `gtimeout` from the Sonoma Intel bottle into the job's bin directory.
-The job makes one
-`colima start` attempt. It runs `runtime:check` before provisioning.
+The job runs `runtime:check` before provisioning.
 After that check, `scripts/setup-isolation-ci-compile-cache.mjs` creates a fresh
 0700 Node compile-cache directory under the canonical job temporary root,
 outside the evidence directory. An actual child on the selected Node must
@@ -709,6 +708,15 @@ uploads and disappear with the ephemeral runner; only the bounded capability
 receipt is logged. This job does not collect V8 coverage; other jobs and the
 Linux driver environment retain their existing configuration. These semantics
 follow the [pinned Node module-cache contract](https://nodejs.org/download/release/v24.19.0/docs/api/module.html#module-compile-cache).
+
+Within the 15-minute setup step, the first `colima start` has 480 seconds.
+Recovery requires a startup timeout and a Lima guest SSH warning about a
+DHCP lease deadline with no subsequent `READY`. Only then does the job
+stop its own profile (45 seconds) and start it once more (300 seconds).
+Each command allows 10 seconds for forced termination. A different failure,
+failed stop or failed second boot fails setup. Preflight and test execution
+are never retried.
+
 Provisioning traces the downloaded pins, resolved
 profile and status JSON; `DOCKER_HOST` uses Colima's reported host socket URI,
 while `TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE` names the VM-side
@@ -725,7 +733,10 @@ dnsmasq configuration. This replaces the implicit gateway resolver, without
 changing host or production DNS. Hosted reachability remains an executed gate;
 a daemon `info` response does not prove registry access. The separate preflight
 retains the real Ryuk pull and PostgreSQL operation. A missing URI/socket or failed `docker version`/`info`
-fails with a recorded cause. Cleanup targets only the job-owned profile and
+fails with a recorded cause. Report uploads are mandatory after successful
+runtime setup, including on preflight or suite failure. If setup fails, the
+job retains diagnostics and skips uploading nonexistent test reports.
+Cleanup targets only the job-owned profile and
 finishes before the diagnostics artifact is uploaded. Timing records setup,
 preflight, suite, cleanup and the report-upload outcome; the hosted job result
 records the diagnostics upload. The suite TERM deadline is at most 2340 seconds,

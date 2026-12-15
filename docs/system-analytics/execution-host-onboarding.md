@@ -6,6 +6,8 @@
 
 An installed supervisor uses one command to connect to its MAIster instance and resume its identity on repeat starts. An authorized project can approve and explicitly select the personal execution host. Service health, authenticated connectivity, project readiness and a bound Run are separate observations.
 
+[Personal browser authorization](execution-host-browser-authorization.md) defines the interactive first-start path where the instance permits it. The implemented invitation path below remains the supported administrator and headless path.
+
 ## Domain entities
 
 The workload SQLite store owns the host key and store ID. The connector's protected state holds its private key, original attempt and committed credential receipt. Web owns the invitation, credential, delivery lease and project grant. A runner check claim fences an exact host, project, binding and runner profile. A Run assignment records the actual host and epoch. [Enrollment](execution-host-enrollment.md) · [Channel](execution-host-channel.md) · [Placement](execution-host-placement.md)

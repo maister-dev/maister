@@ -5,6 +5,9 @@ import { getTranslations } from "next-intl/server";
 import { forbidden } from "next/navigation";
 
 import { ExecutionHostStatus } from "@/components/admin/execution-host-status";
+import { PersonalRegistrationPolicy } from "@/components/admin/personal-registration-policy";
+import { getDb } from "@/lib/db/client";
+import { readPersonalRegistrationPolicy } from "@/lib/execution-host/enrollment/personal-registration-policy";
 import { listExecutionHostOwnerOptions } from "@/lib/users";
 import { ExecutionHostInvitation } from "@/components/admin/execution-host-invitation";
 import { ExecutionHostInventoryLive } from "@/components/admin/execution-host-inventory-live";
@@ -52,38 +55,43 @@ export default async function AdminExecutionHostPage({
         </div>
       </header>
 
-      <ExecutionHostInventoryLive initialRevision={status.hostInventoryRevision}>
-      <ExecutionHostInvitation
-        owners={await listExecutionHostOwnerOptions()}
-        copy={{
-          title: t("invitation.title"),
-          hostLabel: t("invitation.hostLabel"),
-          ownerId: t("invitation.ownerId"),
-          instanceOwner: t("invitation.instanceOwner"),
-          generate: t("invitation.generate"),
-          cancel: t("invitation.cancel"),
-          expiresAt: t("invitation.expiresAt"),
-          token: t("invitation.token"),
-          command: t("invitation.command"),
-          instructions: t("invitation.instructions"),
-          installation: t("invitation.installation"),
-          macos: t("invitation.macos"),
-          linux: t("invitation.linux"),
-          windows: t("invitation.windows"),
-          copy: t("invitation.copy"),
-          copied: t("invitation.copied"),
-          releaseInstructions: t("invitation.releaseInstructions"),
-          refused: t("invitation.refused"),
-          conflict: t("invitation.conflict"),
-          failed: t("invitation.failed"),
-          expired: t("invitation.expired"),
-          cancelled: t("invitation.cancelled"),
-        }}
-      />
-      <ExecutionHostStatus
-        poisonCursor={status.poisonCursor ?? undefined}
-        status={status}
-      />
+      <ExecutionHostInventoryLive
+        initialRevision={status.hostInventoryRevision}
+      >
+        <PersonalRegistrationPolicy
+          initial={await readPersonalRegistrationPolicy(getDb())}
+        />
+        <ExecutionHostInvitation
+          copy={{
+            title: t("invitation.title"),
+            hostLabel: t("invitation.hostLabel"),
+            ownerId: t("invitation.ownerId"),
+            instanceOwner: t("invitation.instanceOwner"),
+            generate: t("invitation.generate"),
+            cancel: t("invitation.cancel"),
+            expiresAt: t("invitation.expiresAt"),
+            token: t("invitation.token"),
+            command: t("invitation.command"),
+            instructions: t("invitation.instructions"),
+            installation: t("invitation.installation"),
+            macos: t("invitation.macos"),
+            linux: t("invitation.linux"),
+            windows: t("invitation.windows"),
+            copy: t("invitation.copy"),
+            copied: t("invitation.copied"),
+            releaseInstructions: t("invitation.releaseInstructions"),
+            refused: t("invitation.refused"),
+            conflict: t("invitation.conflict"),
+            failed: t("invitation.failed"),
+            expired: t("invitation.expired"),
+            cancelled: t("invitation.cancelled"),
+          }}
+          owners={await listExecutionHostOwnerOptions()}
+        />
+        <ExecutionHostStatus
+          poisonCursor={status.poisonCursor ?? undefined}
+          status={status}
+        />
       </ExecutionHostInventoryLive>
     </div>
   );

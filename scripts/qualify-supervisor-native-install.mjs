@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { generateKeyPairSync, randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { constants, accessSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { arch, release, tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -65,14 +65,26 @@ try {
   writeFileSync(checksumPath, "tampered");
   await assert.rejects(verifySupervisorArchive(archive, publicKeyPath));
   writeFileSync(checksumPath, originalChecksum);
+  const signaturePath = checksumPath + ".sig";
+  const originalSignature = readFileSync(signaturePath);
+  const damagedSignature = Buffer.from(originalSignature);
+  damagedSignature[0] ^= 1;
+  writeFileSync(signaturePath, damagedSignature);
+  await assert.rejects(verifySupervisorArchive(archive, publicKeyPath));
+  writeFileSync(signaturePath, originalSignature);
   mkdirSync(installDirectory);
   const tar = windows ? join(process.env.SystemRoot, "System32", "tar.exe") : "tar";
   run(tar, ["-xzf", archive, "-C", installDirectory]);
   const main = join(installDirectory, "supervisor", "dist", "main.js");
   const manifest = JSON.parse(run(process.execPath, [main, "--release-info"], { cwd: scratch }));
   assert.equal(manifest.target, target);
+  assert.equal(manifest.connectorStateReader, 2);
   assert.equal(manifest.revision, revision);
   assert.equal(manifest.buildId, buildId);
+  accessSync(join(installDirectory, "runtime", "supervisor-browser-handoff.mjs"), constants.R_OK);
+  accessSync(join(installDirectory, "deploy", "supervisor-browser-parent.mjs"), constants.R_OK);
+  if (windows) accessSync(join(installDirectory, "runtime", "maister-supervisor-native.exe"), constants.R_OK);
+  else accessSync(join(installDirectory, "runtime", "maister-browser-peer"), constants.X_OK);
 
   if (!windows) {
     if (mac) {
@@ -125,7 +137,9 @@ try {
   assert.match(help, /pause\|resume/u);
   for (const command of ["set-slots", "prepare-conversion", "enroll"])
     assert.equal(help.includes("|" + command), !windows);
-  assert.match(run(cli, ["start", "--help"], { cwd: scratch }), /maister-supervisor start --web HTTPS_ORIGIN/u);
+  const startHelp = run(cli, ["start", "--help"], { cwd: scratch });
+  assert.match(startHelp, /maister-supervisor start --web HTTPS_ORIGIN/u);
+  assert.match(startHelp, /--invitation-stdin/u);
   run(cli, ["start", "--web", "https://maister-native.invalid", "--invitation-stdin"], {
     cwd: scratch, expectError: /Expected a versioned MAIster invitation/u,
   });

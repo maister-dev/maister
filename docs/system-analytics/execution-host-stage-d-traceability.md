@@ -1,5 +1,7 @@
 # Stage D execution-host traceability
 
+The [browser authorization traceability matrix](execution-host-browser-authorization-traceability.md) covers the proposed personal registration path.
+
 The [plan](../../.ai-factory/plans/feature-stage-d-supervisor-enrollment-placement.md) defines the tasks and the independent production-proxy and physical release gates. The behavior owners are [enrollment](execution-host-enrollment.md), [channel](execution-host-channel.md), [placement](execution-host-placement.md) and [inventory](execution-host-inventory.md). A Planned row records its intended primary test. Implemented requires that the evidence run through the stated boundary and pass.
 
 | Requirement | Contract & enforcement | Tasks | Primary test | Status |

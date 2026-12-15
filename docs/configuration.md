@@ -2147,3 +2147,11 @@ periodically closes abandoned browser contexts when they idle, expire or lose
 their source grant. A failed
 readiness probe reports failure independently of Docker startup. Inspect the
 selected supervisor and the application's scoped logs before retrying.
+
+## Personal execution host registration
+
+An active instance administrator enables **Personal host registration** in the execution host inventory. The policy starts disabled for new and upgraded instances. Use a canonical HTTPS `AUTH_URL` on port 443 and the same `AUTH_SECRET` on every Web replica.
+
+Optional `MAISTER_HOST_AUTH_KEY_SALT` scopes the HKDF keys for short-code and browser-session binding. Supply the same value to every replica. A salt or secret change invalidates pending presentation material. An already committed receipt can still be recovered using the original connector key. Keep these values out of launcher flags, verification URLs and logs.
+
+See [browser authorization](system-analytics/execution-host-browser-authorization.md).

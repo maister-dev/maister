@@ -2,7 +2,7 @@
 
 import type { FormEvent, ReactElement } from "react";
 
-import { useLocale } from "next-intl";
+import { useLocale, useTranslations } from "next-intl";
 import { useEffect, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
@@ -67,6 +67,7 @@ export function ExecutionHostInvitation({
   const [label, setLabel] = useState("");
   const [owner, setOwner] = useState("");
   const locale = useLocale();
+  const t = useTranslations("adminExecutionHost.invitation");
   const [issued, setIssued] = useState<Invitation | null>(null);
   const [pending, setPending] = useState(false);
   const disabled = !useIsClient() || pending;
@@ -156,7 +157,7 @@ export function ExecutionHostInvitation({
 
   const guide = `https://docs.imaister.dev/${locale === "ru" ? "ru/" : ""}operations/execution-hosts`;
   const command = issued
-    ? `maister-supervisor start --web ${issued.instanceOrigin}`
+    ? `maister-supervisor start --web ${issued.instanceOrigin} --invitation`
     : "";
 
   return (
@@ -205,6 +206,10 @@ export function ExecutionHostInvitation({
                 text={command}
               />
             </div>
+            <details className="mt-2">
+              <summary>{t("legacyCommand")}</summary>
+              <code>{`maister-supervisor start --web ${issued.instanceOrigin}`}</code>
+            </details>
           </div>
           <p className="text-mute">{copy.instructions}</p>
           <TextField

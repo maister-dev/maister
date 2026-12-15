@@ -61,6 +61,7 @@ const runLibrarianTurnSweepMock = vi.hoisted(() => vi.fn());
 const runLibrarianRetentionMock = vi.hoisted(() => vi.fn());
 const reconcileAssignmentCancellationsMock = vi.hoisted(() => vi.fn());
 const pruneExpiredOidcLogoutRowsMock = vi.hoisted(() => vi.fn());
+const sweepHostBrowserAuthorizationMock = vi.hoisted(() => vi.fn());
 
 vi.mock("@/lib/spaces/release-recovery", () => ({
   recoverExpiredReleaseClaims: vi.fn(async () => ({ scanned: 0, errors: [] })),
@@ -250,6 +251,9 @@ vi.mock("@/lib/gc/plain-agent-directory-gc", () => ({
 vi.mock("@/lib/auth/revocation", () => ({
   pruneExpiredOidcLogoutRows: pruneExpiredOidcLogoutRowsMock,
 }));
+vi.mock("@/lib/execution-host/enrollment/browser-limits", () => ({
+  sweepHostBrowserAuthorization: sweepHostBrowserAuthorizationMock,
+}));
 
 const workspaceSummary = {
   scanned: 0,
@@ -371,6 +375,7 @@ describe("scheduler system sweeps", () => {
       jtisRemoved: 0,
       hintsRemoved: 0,
     });
+    sweepHostBrowserAuthorizationMock.mockReset().mockResolvedValue({ expired: 0 });
     ensureLocalExecutionDataPlaneMock.mockReset().mockResolvedValue({
       status: "registered",
       host: { id: "11111111-1111-4111-8111-111111111111" },
@@ -545,6 +550,7 @@ describe("scheduler system sweeps", () => {
 
     await runSystemSweep();
 
+    expect(sweepHostBrowserAuthorizationMock).toHaveBeenCalledOnce();
     expect(runWorkspaceGcSweepMock).toHaveBeenCalledTimes(1);
     expect(sweepTaskLaunchPreparationCleanupMock).toHaveBeenCalledTimes(1);
     expect(runWorkspaceReconciliationSweepMock).toHaveBeenCalledTimes(1);
@@ -877,6 +883,15 @@ describe("scheduler system sweeps", () => {
     expect(runMemoryIndexSweepMock).toHaveBeenCalledTimes(1);
     expect(runPrivateScratchLessonSweepMock).toHaveBeenCalledTimes(1);
     expect(runPersonalMemoryEmbeddingSweepMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("continues independent cleanup when browser authorization retirement fails", async () => {
+    sweepHostBrowserAuthorizationMock.mockRejectedValueOnce(new Error("fixture unavailable"));
+    const { runSystemSweep } = await import("../system-sweeps");
+    const summary = await runSystemSweep();
+
+    expect(summary.errors).toEqual(["browser authorization cleanup failed"]);
+    expect(pruneExpiredOidcLogoutRowsMock).toHaveBeenCalledWith(500);
   });
 
   it("ADR-231: invokes pruneExpiredOidcLogoutRows and reports oidcLogoutCleanup in summary", async () => {

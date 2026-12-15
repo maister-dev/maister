@@ -20,6 +20,7 @@ import {
   platformAcpRunners,
   executionHostProjectGrants,
   executionHosts,
+  projectMembers,
   projects,
   tasks,
 } from "@/lib/db/schema";
@@ -63,14 +64,15 @@ afterAll(async () => {
   await database?.stop();
 });
 
-it("IT-ONB-10 IT-EDGE-ONB-08 authorizes only the approved project source and rechecks the offer revision on a new binding", async () => {
+it("IT-ONB-10 IT-EDGE-ONB-08 IT-EDGE-HBA-08 authorizes only the approved project source and rechecks owner and offer authority", async () => {
   const { GET, PATCH } = await import("../route");
   const { PUT: offer, DELETE: withdraw } =
     await import("@/app/api/me/execution-hosts/[id]/offers/[projectId]/route");
   const owner = await seedActiveUser(database.db);
   const inventory = () => readPersonalHostInventory(database.db, { id: owner, role: "member" });
   const projectAdmin = await seedActiveUser(database.db);
-  const project = await seedProjectRow(database.db);
+  const projectName = "Private project visibility fixture";
+  const project = await seedProjectRow(database.db, { name: projectName });
   await database.db
     .update(projects)
     .set({ repoUrl: "https://git.example.test/team/project.git" })
@@ -167,7 +169,25 @@ it("IT-ONB-10 IT-EDGE-ONB-08 authorizes only the approved project source and rec
     ).status,
   ).toBe(200);
   auth.userId = projectAdmin;
-  expect((await inventory()).offers).toMatchObject([{ approval: "awaitingApproval" }]);
+  const offeredInventory = await inventory();
+
+  expect(offeredInventory.offers).toMatchObject([{ approval: "awaitingApproval" }]);
+  expect(offeredInventory.projects).toContainEqual({ id: project.id, name: projectName });
+  await database.db.delete(projectMembers).where(
+    and(eq(projectMembers.projectId, project.id), eq(projectMembers.userId, owner)),
+  );
+  const formerMember = await readPersonalHostInventory(database.db, {
+    id: owner,
+    role: "viewer",
+  });
+
+  expect(formerMember.projects).toEqual([]);
+  expect(JSON.stringify(formerMember)).not.toContain(projectName);
+  await addProjectMember(database.db, {
+    projectId: project.id,
+    userId: owner,
+    role: "member",
+  });
   const available = await settings();
   expect(await available.json()).toMatchObject({
     bindings: [{ hostId, offerId: "1", sourceRevision: "1", state: "offered" }],
@@ -497,6 +517,13 @@ it("IT-ONB-10 IT-EDGE-ONB-08 authorizes only the approved project source and rec
   });
   await recordLocalBinding(2n);
   await expect(verifyToken(credential.secret)).rejects.toMatchObject({ kind: "revoked" });
+
+  await database.pool.query("UPDATE users SET account_status='disabled' WHERE id=$1", [owner]);
+  expect(await readActiveDeliveryLease(database.db, hostId)).toBeUndefined();
+  await expect(
+    enrolledLaunchRunnerPreview(database.db, project.id, hostId, [runnerId]),
+  ).resolves.toMatchObject({ readiness: "host_disconnected" });
+  await database.pool.query("UPDATE users SET account_status='active' WHERE id=$1", [owner]);
 
   auth.userId = owner;
   expect(

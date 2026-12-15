@@ -8,6 +8,7 @@ import { LangSwitch } from "@/components/chrome/lang-switch";
 import { ThemeSwitch } from "@/components/chrome/theme-switch";
 import { ChangePasswordForm } from "@/components/auth/change-password-form";
 import { Logo } from "@/components/logo";
+import { parseConnectComputerReturnPath } from "@/lib/auth/safe-redirect";
 import { getSessionUser, isPasswordChangeEnforced } from "@/lib/authz";
 
 export async function generateMetadata(): Promise<Metadata> {
@@ -16,7 +17,12 @@ export async function generateMetadata(): Promise<Metadata> {
   return { title: t("title") };
 }
 
-export default async function ChangePasswordPage(): Promise<ReactElement> {
+export default async function ChangePasswordPage({
+  searchParams,
+}: {
+  searchParams?: Promise<{ next?: string | string[] }>;
+} = {}): Promise<ReactElement> {
+  const next = parseConnectComputerReturnPath((await searchParams)?.next);
   const user = await getSessionUser();
 
   if (!user) redirect("/api/auth/session-invalidated?reason=none");
@@ -46,7 +52,7 @@ export default async function ChangePasswordPage(): Promise<ReactElement> {
           <p className="mb-6 text-[13.5px] leading-[1.55] text-mute">
             {t("sub")}
           </p>
-          <ChangePasswordForm />
+          <ChangePasswordForm next={next} />
         </div>
       </main>
     </div>

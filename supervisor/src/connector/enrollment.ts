@@ -1,4 +1,4 @@
-import type { Enrollment } from "./state";
+import type { InvitationEnrollment } from "./state";
 import type { DirectHostConversion } from "../../../runtime/execution-host-conversion";
 
 import {
@@ -60,7 +60,11 @@ const tlsFailures = new Set([
   "CERT_REVOKED",
 ]);
 
-export class RetryableEnrollmentError extends Error {}
+export class RetryableEnrollmentError extends Error {
+  constructor(message: string, readonly retryAfterSeconds?: number) {
+    super(message);
+  }
+}
 export class ConnectorTlsError extends Error {}
 
 export function isConnectorCertificateError(error: unknown): boolean {
@@ -207,7 +211,13 @@ export async function post(
     | "enroll/recover"
     | "credentials/rotate"
     | "credentials/unpair"
-    | "sessions",
+    | "sessions"
+    | "browser/options"
+    | "browser/begin"
+    | "browser/bind"
+    | "browser/status"
+    | "browser/complete"
+    | "browser/cancel",
   payload: unknown,
   authorization?: string,
 ): Promise<unknown> {
@@ -236,9 +246,11 @@ export async function post(
   }
 
   if (response.status === 429 || response.status >= 500) {
+    const retry = response.headers.get("retry-after");
     await response.body?.cancel();
     throw new RetryableEnrollmentError(
       `Enrollment ${path} is temporarily unavailable (HTTP ${response.status})`,
+      retry && /^\d{1,6}$/u.test(retry) ? Math.min(60, Math.max(1,Number(retry))) : undefined,
     );
   }
   if (response.status >= 300 && response.status < 400) {
@@ -251,6 +263,8 @@ export async function post(
   try {
     body = await readConnectorReply(response);
   } catch (error) {
+    if (path === "browser/options" && (response.status === 404 || response.status === 405))
+      throw new ConnectorRequestError(response.status,"browser_auth_protocol_unsupported",path);
     if (
       error instanceof Error &&
       ["TimeoutError", "AbortError", "TypeError"].includes(error.name)
@@ -294,7 +308,7 @@ export async function retryCredentialExchange<T>(
 
 type CredentialExchange = Readonly<{ kind: "redeem"; invitation: string }> | Readonly<{ kind: "recover" }>;
 
-async function exchangeKey(enrollment: Enrollment, request: CredentialExchange) {
+async function exchangeKey(enrollment: InvitationEnrollment, request: CredentialExchange) {
   const { origin, instanceId, attemptId, hostKey, storeId, publicKey, invitationDigest } = enrollment;
   const action = request.kind === "redeem" ? "enroll" : "recoverEnrollment";
   const challenge = challengeShape.safeParse(
@@ -320,7 +334,7 @@ async function exchangeKey(enrollment: Enrollment, request: CredentialExchange) 
   return receipt.data;
 }
 
-export async function prepareConnectorStart(directory: string, origin: string): Promise<"enrolled" | "pending" | "unenrolled"> {
+export async function prepareConnectorStart(directory: string, origin: string): Promise<"enrolled" | "pending" | "browser-pending" | "unenrolled"> {
   const state = await readConnectorState(directory);
   if (state.unpaired)
     throw new Error("This store has been unpaired. Ask your administrator to review the host identity.");
@@ -334,6 +348,7 @@ export async function prepareConnectorStart(directory: string, origin: string): 
   if (enrollment.origin !== origin || enrollment.hostKey !== workload.hostKey || enrollment.storeId !== workload.storeId)
     throw new Error("The saved enrollment belongs to a different origin or workload store");
   if (enrollment.credential) return "enrolled";
+  if ("kind" in enrollment) return "browser-pending";
   try {
     const credential = await retryCredentialExchange(enrollment.instanceId, () =>
       exchangeKey(enrollment, { kind: "recover" }));
@@ -356,7 +371,7 @@ export async function prepareConnectorStart(directory: string, origin: string): 
   }
 }
 
-function generateEnrollmentKey(): Readonly<{ publicKey: string; privateKey: string }> {
+export function generateEnrollmentKey(): Readonly<{ publicKey: string; privateKey: string }> {
   const keys = generateKeyPairSync("ed25519");
   return {
     publicKey: keys.publicKey.export({ format: "der", type: "spki" }).toString("base64url"),
@@ -404,6 +419,8 @@ export async function enrollConnector(
       "This store has been unpaired. Use an administrator-approved recovery workflow.",
     );
   let enrollment = state.enrollment;
+  if (enrollment && "kind" in enrollment)
+    throw new Error("This connector already has a browser authorization. Resume it before enrolling by invitation.");
   if (enrollment) {
     if (
       enrollment.origin !== origin ||

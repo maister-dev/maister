@@ -391,3 +391,21 @@ erDiagram
 ```
 
 See [native execution-host onboarding](../system-analytics/execution-host-onboarding.md).
+
+## Personal registration storage (Implemented in migration 0504)
+
+The policy lives on the registration instance and starts disabled. The account security revision advances with eligibility changes. An authorization keeps its immutable workload and key tuple. Committed receipts point to the original enrollment and credential. Candidates have a separate lifetime. Rate-limit buckets have no machine or project authority.
+
+```mermaid
+erDiagram
+    USERS ||--o{ EXECUTION_HOST_INSTANCES : updates
+    USERS ||--o{ EXECUTION_HOST_BROWSER_AUTHORIZATIONS : reviews
+    EXECUTION_HOST_INSTANCES ||--o{ EXECUTION_HOST_BROWSER_AUTHORIZATIONS : governs
+    EXECUTION_HOST_BROWSER_AUTHORIZATIONS ||--o{ EXECUTION_HOST_BROWSER_CANDIDATES : presents
+    EXECUTION_HOST_BROWSER_AUTHORIZATIONS o|--o| EXECUTION_HOST_ENROLLMENTS : records
+    EXECUTION_HOST_BROWSER_AUTHORIZATIONS o|--o| EXECUTION_HOST_CREDENTIALS : recovers
+```
+
+See the [browser authorization contract](../system-analytics/execution-host-browser-authorization.md) and the [generated ERD](erd.dbml).
+
+Migration `0505_stage_d_browser_authorization_indexes` indexes reviewer ownership, committed approvals by owner and settlement time, and rate buckets by kind and expiry.

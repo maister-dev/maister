@@ -47,7 +47,7 @@ The instance invitation form uses the [admin invitation API](../../api/web.opena
 Before issuance, platform links open the localized installation instructions.
 The administrator selects a personal owner by email or explicitly chooses the
 shared instance. The issue response supplies a one-time token in a focused
-field. The copy button copies only `maister-supervisor start --web <origin>`.
+field. The copy button copies `maister-supervisor start --web <origin> --invitation` without the token.
 The operator pastes the token at the hidden prompt. Scripts can use
 `--invitation-stdin`. Cancellation sends the original invitation revision in
 `If-Match`.
@@ -205,3 +205,5 @@ returning `404 PRECONDITION { reason: "run_unavailable" }` to the global admin.
   `409 slot_already_settled`.
 
 The common installed command and installation links are specified in [ADR-243](../../decisions/adr-243.md).
+
+Personal host browser authorization is an instance opt-in. **Personal host registration** shows the current policy and allows an administrator to change it. A stale revision requires an explicit reload. Invitation issuance and cancellation remain available. See [Connect computer](../connect-computer.md).

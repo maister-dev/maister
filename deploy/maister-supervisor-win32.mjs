@@ -6,8 +6,9 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
 import { supervisorArchiveName, verifySupervisorArchive } from "../runtime/supervisor-release-verification.mjs";
-import { operatorCommands, promptInvitation, readInvitationStdin } from "../runtime/supervisor-console.mjs";
-import { withInstallationTransition } from "./supervisor-install-lock.mjs";
+import { operatorCommands, promptInvitation, readInvitationStdin, showHostBrowserAuthorization, showHostBrowserProgress } from "../runtime/supervisor-console.mjs";
+import { createDesktopControl, desktopBrowserEnrollment, safeDesktopConnectorRefusal, startFromWindowsDesktop } from "./supervisor-browser-parent.mjs";
+import { assertConnectorStateReader, withInstallationTransition, withStartCoordinator } from "./supervisor-install-lock.mjs";
 import { startSupervisor, stopSupervisor, supervisorWebOrigin } from "../runtime/supervisor-start-controller.mjs";
 
 const helper = fileURLToPath(new URL("../runtime/maister-supervisor-native.exe", import.meta.url));
@@ -20,9 +21,14 @@ function native(args, options = {}) {
 
 function control(action, signal, fields) {
   return new Promise((resolve, reject) => {
-    const child = spawn(helper, ["control"], { signal, windowsHide: true, stdio: ["pipe", "pipe", "inherit"] });
+    const browserAction = action.startsWith("browser-");
+    const child = spawn(helper, ["control"], { signal, windowsHide: true, stdio: ["pipe", "pipe", browserAction ? "pipe" : "inherit"] });
     const parts = [];
     let length = 0;
+    let diagnostic = "";
+    child.stderr?.on("data", (data) => {
+      if (diagnostic.length < 1024) diagnostic += data.toString("utf8").slice(0, 1024 - diagnostic.length);
+    });
     child.stdout.on("data", (data) => {
       length += data.length;
       if (length > 8192) {
@@ -34,7 +40,9 @@ function control(action, signal, fields) {
     child.once("error", reject);
     child.once("close", (code) => {
       if (code !== 0) {
-        reject(new Error(`Native connector ${action} failed. Check service status.`));
+        const refusal = diagnostic.split(/\r?\n/u).map((line) =>
+          safeDesktopConnectorRefusal(line.replace(/^MAIster Windows service: /u, ""))).find(Boolean);
+        reject(new Error(refusal ?? `Native connector ${action} failed. Check service status.`));
         return;
       }
       try {
@@ -60,13 +68,17 @@ function connectorStatus(running, signal) {
 function manager(signal) {
   const { Release } = JSON.parse(native(["paths"]));
   return {
-    transition: (operation) => withInstallationTransition(join(Release, "installation-transition.lock"), operation, signal),
+    transition: (operation, operationSignal = signal) => withInstallationTransition(join(Release, "installation-transition.lock"), operation, operationSignal),
+    coordinateStart:(operation) => withStartCoordinator(join(Release,"browser-start.lock"),operation),
     async startWorkload() {
       native(["start", workload]);
       native(["start", connector]);
     },
     prepareEnrollment: (origin, signal) => control("prepare-start", signal, { origin }),
     enroll: (origin, invitation, signal) => control("enroll", signal, { origin, invitation }),
+    beginBrowser:(origin,revision,signal) => control("browser-begin",signal,{origin,revision}),
+    advanceBrowser:(origin,revision,signal) => control("browser-step",signal,{origin,revision}),
+    cancelBrowser:(origin,revision,signal) => control("browser-cancel",signal,{origin,revision}),
     async startConnector() {
       await control("finish-stop", signal);
       await control("start-connector", signal);
@@ -138,6 +150,7 @@ async function install(args) {
         throw new Error("Stop the services and repeat install-service with --upgrade");
       if (previous && (serviceActive(connector) || serviceActive(workload)))
         throw new Error("Stop the workload and connector before reinstalling");
+      if (previous && previous.buildId !== buildId) assertConnectorStateReader(manifest);
       try {
         const current = await lstat(destination);
         if (!current.isDirectory() || (await readFile(join(destination, "archive.sha256"), "utf8")) !== digest)
@@ -171,18 +184,45 @@ export async function runWindowsLauncher(command, args) {
   const abort = new AbortController();
   const onInterrupt = () => abort.abort(Object.assign(new Error("Supervisor operation interrupted"), { code: "ABORT_ERR" }));
   process.once("SIGINT", onInterrupt);
+  process.once("SIGTERM", onInterrupt);
+  let desktop;
   try {
-    const services = manager(abort.signal);
     if (command === "start") {
-      const { values } = parseArgs({ args, options: { web: { type: "string" }, "invitation-stdin": { type: "boolean" } } });
-      if (!values.web) throw new Error("Usage: maister-supervisor start --web HTTPS_ORIGIN [--invitation-stdin]");
-      const result = await startSupervisor(services, {
-        origin: supervisorWebOrigin(values.web), signal: abort.signal,
-        invitation: values["invitation-stdin"] ? () => readInvitationStdin(process.stdin, abort.signal) : () => promptInvitation(abort.signal),
+      const desktopControl = args.at(-1) === "--desktop-control";
+      const parsedArgs = desktopControl ? args.slice(0, -1) : args;
+      const { values } = parseArgs({ args: parsedArgs, options: { web: { type: "string" }, invitation: {type:"boolean"}, "invitation-stdin": { type: "boolean" } } });
+      if (!values.web || (values.invitation && values["invitation-stdin"]))
+        throw new Error("Usage: maister-supervisor start --web HTTPS_ORIGIN [--invitation | --invitation-stdin]");
+      const origin = supervisorWebOrigin(values.web);
+      const invitationMode = Boolean(values.invitation || values["invitation-stdin"]);
+      if (desktopControl) {
+        if (invitationMode || process.stdin.isTTY || process.stdout.isTTY) throw new Error("Invalid Windows supervisor desktop channel");
+        desktop = createDesktopControl(process.stdin, process.stdout, onInterrupt);
+      } else if (!invitationMode && process.stdin.isTTY && process.stderr.isTTY &&
+          JSON.parse(native(["desktop-eligible"])) === true) {
+        return await startFromWindowsDesktop(origin, helper);
+      }
+      const services = manager(abort.signal);
+      const browser = desktop && desktopBrowserEnrollment(desktop, services, origin, abort.signal, {
+        begin: (instance, revision, signal, presentation) => control("browser-begin", signal, { origin: instance, revision, presentation }),
+        bind: (instance, revision, signal, candidate) => control("browser-bind", signal, { origin: instance, revision, candidate }),
       });
-      process.stdout.write(JSON.stringify(result) + "\n");
+      if (browser) services.beginBrowser = browser.beginBrowser;
+      services.onBrowserProgress = desktop ? desktop.progress : showHostBrowserProgress;
+      const result = await startSupervisor(services, {
+        origin, signal: abort.signal,
+        invitation: desktop ? async () => { throw new Error("An invitation enrollment is pending. Run start with --invitation to resume it."); }
+          : values["invitation-stdin"] ? () => readInvitationStdin(process.stdin, abort.signal) : () => promptInvitation(abort.signal),
+        invitationMode,
+        ...(browser ? { presentBrowser: browser.presentBrowser } : process.stdin.isTTY && process.stderr.isTTY ? {
+          presentBrowser:(presentation) => showHostBrowserAuthorization(presentation,origin),
+        } : {}),
+      });
+      if (desktop) await desktop.complete(result);
+      else process.stdout.write(JSON.stringify(result) + "\n");
       return;
     }
+    const services = manager(abort.signal);
     if (command === "service" && args.length === 1) {
       if (args[0] === "stop") return stopSupervisor(services, { signal: abort.signal });
       if (args[0] === "start") return services.transition(async () => {
@@ -195,7 +235,12 @@ export async function runWindowsLauncher(command, args) {
       return;
     }
     throw new Error("Use start --web, status, service start|stop, pause, resume, rotate, unpair or install-service on Windows");
+  } catch (error) {
+    if (desktop) await desktop.fail(error).catch(() => undefined);
+    throw error;
   } finally {
+    desktop?.close();
     process.off("SIGINT", onInterrupt);
+    process.off("SIGTERM", onInterrupt);
   }
 }

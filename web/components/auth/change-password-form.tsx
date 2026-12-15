@@ -9,7 +9,11 @@ import { changePassword } from "@/app/change-password/actions";
 import { Button } from "@/components/ui/button";
 import { TextField } from "@/components/ui/text-field";
 
-export function ChangePasswordForm(): ReactElement {
+export function ChangePasswordForm({
+  next,
+}: {
+  next?: string | null;
+}): ReactElement {
   const t = useTranslations("changePassword");
   const [state, formAction, pending] = useActionState(
     changePassword,
@@ -31,6 +35,7 @@ export function ChangePasswordForm(): ReactElement {
       aria-busy={pending}
       className="flex flex-col gap-3.5"
     >
+      {next && <input name="next" type="hidden" value={next} />}
       <TextField
         required
         autoComplete="new-password"

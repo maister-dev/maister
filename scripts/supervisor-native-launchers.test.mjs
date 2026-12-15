@@ -3,9 +3,121 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { PassThrough } from "node:stream";
 import test from "node:test";
 
 import { darwinLaunchdDefinitions, ensureDarwinIdentity } from "../deploy/maister-supervisor-darwin.mjs";
+import { browserControlFrames, createDesktopControl, desktopBrowserEnrollment, safeDesktopConnectorRefusal } from "../deploy/supervisor-browser-parent.mjs";
+import { assertConnectorStateReader } from "../deploy/supervisor-install-lock.mjs";
+import { startSupervisor } from "../runtime/supervisor-start-controller.mjs";
+
+test("IT-EDGE-HBA-05 root and SSH never reconstruct an operator desktop from SUDO_USER", {
+  skip: process.platform !== "darwin" && process.platform !== "linux",
+}, () => {
+  const source = new URL("../deploy/supervisor-browser-parent.mjs", import.meta.url).href;
+  const code = `
+    import { trustedPosixBrowserPeerHelper } from ${JSON.stringify(source)};
+    Object.defineProperty(process.stdin, "isTTY", { value: true });
+    Object.defineProperty(process.stderr, "isTTY", { value: true });
+    process.env.SUDO_USER = "fixture-desktop";
+    process.getuid = () => 0;
+    process.geteuid = () => process.getuid();
+    if (await trustedPosixBrowserPeerHelper("/missing-fixture") !== null) throw new Error("root opened a browser");
+    process.getuid = () => 42;
+    process.env.SSH_CONNECTION = "fixture";
+    if (await trustedPosixBrowserPeerHelper("/missing-fixture") !== null) throw new Error("SSH opened a browser");
+  `;
+  execFileSync(process.execPath, ["--input-type=module", "-e", code], { timeout: 5000 });
+});
+
+test("IT-HBA-08 desktop controller receives Ctrl-C while awaiting the local browser", async () => {
+  const inbound = new PassThrough();
+  const outbound = new PassThrough();
+  const operator = browserControlFrames(outbound, inbound);
+  const interrupted = Promise.withResolvers();
+  const desktop = createDesktopControl(inbound, outbound, interrupted.resolve);
+  try {
+    const received = desktop.attachment();
+    assert.deepEqual(await operator.read(), { kind: "prepare" });
+    const attachment = { mode: "manual", previousLaunchGeneration: null };
+    await operator.write({ kind: "interrupt" });
+    await interrupted.promise;
+    await operator.write({ kind: "attachment", attachment });
+    assert.deepEqual(await received, attachment);
+    await desktop.fail("invalid fixture control frame contained material");
+    assert.deepEqual(await operator.read(), {
+      kind: "failed", message: "The supervisor did not start. Check service status for details.",
+    });
+    const message = "Browser authorization was interrupted. The next start will settle the saved attempt.";
+    await desktop.fail(Object.assign(new Error(message), { code: "ABORT_ERR" }));
+    assert.deepEqual(await operator.read(), { kind: "failed", message, code: "ABORT_ERR" });
+  } finally {
+    desktop.close();
+    outbound.destroy();
+  }
+});
+
+test("IT-HBA-08 refreshes a stale attachment and replays an uncertain manual fallback before polling", async () => {
+  const origin = "https://maister.example.test";
+  const signal = AbortSignal.timeout(2_000);
+  let attachments = 0;
+  let enrolled = false;
+  let connected = false;
+  const presented = [];
+  const presentation = {
+    state: "present", pollIntervalSeconds: 0, expiresAt: new Date(Date.now() + 60_000).toISOString(),
+  };
+  const desktop = {
+    async attachment() { return ++attachments; },
+    async present(stage) { presented.push(stage.publicLaunchRef); return false; },
+  };
+  const manager = {
+    transition: (effect) => effect(),
+    async startWorkload() {},
+    workloadRunning: () => true,
+    prepareEnrollment: async () => ({ enrollment: enrolled ? "enrolled" : "unenrolled" }),
+    async startConnector() { connected = true; },
+    async advanceBrowser() {
+      assert.deepEqual(presented, ["automatic", null]);
+      enrolled = true;
+      return { state: "enrolled" };
+    },
+    cancelBrowser: assert.fail,
+    status: async () => ({ connection: connected ? "connected" : "disconnected", instance: origin }),
+  };
+  const requests = [];
+  const browser = desktopBrowserEnrollment(desktop, manager, origin, signal, {
+    bind: assert.fail,
+    async begin(_origin, _revision, _signal, attachment) {
+      requests.push(attachment);
+      if (requests.length === 2) return { ...presentation, publicLaunchRef: "automatic" };
+      if (requests.length === 4) return { ...presentation, publicLaunchRef: null };
+      return { state: "retry", pollIntervalSeconds: 0 };
+    },
+  });
+  const result = await startSupervisor({ ...manager, beginBrowser: browser.beginBrowser }, {
+    origin, signal, invitation: assert.fail, presentBrowser: browser.presentBrowser,
+  });
+  assert.equal(result.connection, "connected");
+  assert.deepEqual(requests, [1, 2, undefined, undefined]);
+});
+
+test("the Windows desktop forwards known connector refusals without forwarding private stderr", async () => {
+  const known = "Connector refused: TLS certificate validation failed";
+  assert.equal(safeDesktopConnectorRefusal(known), known);
+  assert.equal(safeDesktopConnectorRefusal(known + " private-fixture-sentinel"), null);
+  const inbound = new PassThrough();
+  const outbound = new PassThrough();
+  const operator = browserControlFrames(outbound, inbound);
+  const controller = createDesktopControl(inbound, outbound);
+  try {
+    await controller.fail(new Error(known));
+    assert.deepEqual(await operator.read(), { kind: "failed", message: known });
+  } finally {
+    inbound.destroy();
+    outbound.destroy();
+  }
+});
 
 test("IT-ONB-05 launchd and systemd service definitions retain distinct owners and private endpoints", () => {
   const services = darwinLaunchdDefinitions("/opt/maister-supervisor/current", "/opt/node/bin/node",
@@ -68,4 +180,10 @@ test("IT-ONB-05 only installer-owned partial directory records can be resumed", 
   assert.equal(await install(), 300);
   records.delete("/Users/_service");
   await assert.rejects(install(), /incomplete/u);
+});
+
+test("IT-EDGE-HBA-07 replacement requires explicit support for protected browser records", () => {
+  assert.throws(() => assertConnectorStateReader({ schemaVersion: 1 }), /cannot read browser enrollment/);
+  assert.throws(() => assertConnectorStateReader({ connectorStateReader: 1 }), /cannot read browser enrollment/);
+  assert.doesNotThrow(() => assertConnectorStateReader({ connectorStateReader: 2 }));
 });

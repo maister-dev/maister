@@ -7,6 +7,7 @@ const {
   resolveFederatedLogoutUrlMock,
   redirectMock,
   headersMock,
+  setCookie,
 } = vi.hoisted(() => ({
   callOrder: [] as string[],
   authMock: vi.fn(),
@@ -16,10 +17,19 @@ const {
     throw new Error(`NEXT_REDIRECT:${url}`);
   }),
   headersMock: vi.fn(async () => new Headers({ host: "127.0.0.1:3000" })),
+  setCookie: vi.fn(),
 }));
 
 vi.mock("next/headers", () => ({
   headers: headersMock,
+  cookies: async () => ({
+    getAll: () => [
+      { name: "__Host-maister-host-continuation" },
+      { name: "__Host-maister-host-review-00000000-0000-4000-8000-000000000001" },
+      { name: "locale" },
+    ],
+    set: setCookie,
+  }),
 }));
 
 vi.mock("next/navigation", () => ({
@@ -57,6 +67,7 @@ describe("signOutUser server action (OIDC-11)", () => {
     signOutMock.mockReset();
     resolveFederatedLogoutUrlMock.mockReset();
     redirectMock.mockClear();
+    setCookie.mockClear();
 
     signOutMock.mockImplementation(async () => {
       callOrder.push("local_signOut");
@@ -83,6 +94,10 @@ describe("signOutUser server action (OIDC-11)", () => {
     );
 
     expect(signOutMock).toHaveBeenCalledWith({ redirect: false });
+    expect(setCookie.mock.calls.map(([name, value]) => [name, value])).toEqual([
+      ["__Host-maister-host-continuation", ""],
+      ["__Host-maister-host-review-00000000-0000-4000-8000-000000000001", ""],
+    ]);
     expect(resolveFederatedLogoutUrlMock).toHaveBeenCalledWith({
       userId: "user-1",
       authProvider: "keycloak",

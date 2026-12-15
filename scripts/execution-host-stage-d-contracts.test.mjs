@@ -5,8 +5,64 @@ import test from "node:test";
 import Ajv from "ajv";
 import addFormats from "ajv-formats";
 import YAML from "yaml";
+import { validateHostBrowserAuthContract } from "./validate-contracts.mjs";
 
 const read = (name) => readFileSync(new URL(`../${name}`, import.meta.url), "utf8");
+
+function hostBrowserContracts() {
+  return [
+    YAML.parse(read("docs/api/execution-host-channel.openapi.yaml")),
+    YAML.parse(read("docs/api/web.openapi.yaml")),
+    YAML.parse(read("docs/api/async/execution-host-browser-authorization.asyncapi.yaml")),
+    read("docs/error-taxonomy.md"),
+  ];
+}
+
+test("CT-HBA-12 browser authorization has closed request shapes and advertises protocol negotiation", () => {
+  const contracts = hostBrowserContracts();
+  assert.doesNotThrow(() => validateHostBrowserAuthContract(...contracts));
+  contracts[0].components.schemas.HostBrowserOptionsRequest.additionalProperties = true;
+  assert.throws(() => validateHostBrowserAuthContract(...contracts), /closed object/);
+  contracts[0].components.schemas.HostBrowserOptionsRequest.additionalProperties = false;
+  const review = contracts[1].paths["/api/me/host-authorization/review"].post;
+  const fetchSite = review.parameters.find(({ name }) => name === "Sec-Fetch-Site");
+  fetchSite.required = false;
+  assert.throws(() => validateHostBrowserAuthContract(...contracts), /requires Sec-Fetch-Site/);
+  fetchSite.required = true;
+  const session = review.parameters.find(({ name }) => name === "X-Maister-Review-Session");
+  session.required = false;
+  assert.throws(() => validateHostBrowserAuthContract(...contracts), /review session/);
+  session.required = true;
+  const key = contracts[0].components.schemas.HostBrowserCancelRequest.properties.hostKey;
+  const pattern = key.pattern;
+  key.pattern = "^[A-Za-z0-9_-]{1,128}$";
+  assert.throws(() => validateHostBrowserAuthContract(...contracts), /machine proof/);
+  key.pattern = pattern;
+  delete contracts[1].components.responses.HostBrowser410.headers["Cache-Control"];
+  assert.throws(() => validateHostBrowserAuthContract(...contracts), /private no-store/);
+});
+
+test("CT-EDGE-HBA-10 browser authorization event frames reject sensitive fields and heartbeat ids", () => {
+  const contracts = hostBrowserContracts();
+  const event = contracts[2].components.schemas.HostAuthorizationState;
+  event.properties.decisionNonce = { type: "string" };
+  assert.throws(() => validateHostBrowserAuthContract(...contracts), /unexpected event field/);
+  delete event.properties.decisionNonce;
+  const variants = event.oneOf;
+  delete event.oneOf;
+  assert.throws(() => validateHostBrowserAuthContract(...contracts), /connection evidence/);
+  event.oneOf = variants;
+  const stream = contracts[2].channels["/api/me/host-authorization/stream"];
+  const original = stream.subscribe.message.oneOf[0].payload;
+  stream.subscribe.message.oneOf[0].payload = {
+    ...event,
+    properties: { ...event.properties, userCode: { type: "string" } },
+  };
+  assert.throws(() => validateHostBrowserAuthContract(...contracts), /unexpected event field/);
+  stream.subscribe.message.oneOf[0].payload = original;
+  contracts[2].channels["/api/me/host-authorization/stream"]["x-sse-heartbeat"].id = "1";
+  assert.throws(() => validateHostBrowserAuthContract(...contracts), /heartbeat/);
+});
 
 test("task launch lifecycle keeps settlement and authorized discovery in a separate media type", () => {
   const doc = YAML.parse(read("docs/api/web.openapi.yaml"));

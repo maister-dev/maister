@@ -3,7 +3,7 @@
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 
 import { eq } from "drizzle-orm";
-import { headers } from "next/headers";
+import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
 import pino from "pino";
 import { revalidatePath } from "next/cache";
@@ -11,7 +11,7 @@ import { z } from "zod";
 
 import { auth, signOut } from "@/auth";
 import { resolveFederatedLogoutUrl } from "@/lib/auth/federated-logout";
-import { resolveRequestOriginFromHeaders } from "@/lib/auth/safe-redirect";
+import { HOST_AUTH_CONTINUATION_OPTIONS, isHostAuthorizationCookie, resolveRequestOriginFromHeaders } from "@/lib/auth/safe-redirect";
 import { requireActiveSession } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
 import * as schema from "@/lib/db/schema";
@@ -142,6 +142,11 @@ export async function signOutUser(): Promise<void> {
   // Fail-closed: always terminate the local Auth.js session BEFORE redirecting
   // to an external IdP end_session_endpoint (ADR-231 / OIDC-T06).
   await signOut({ redirect: false });
+  const store = await cookies();
+  for (const { name } of store.getAll()) {
+    if (isHostAuthorizationCookie(name))
+      store.set(name, "", { ...HOST_AUTH_CONTINUATION_OPTIONS, maxAge: 0 });
+  }
 
   let destination = "/login";
 

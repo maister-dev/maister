@@ -6,6 +6,8 @@ import { MaisterError } from "@/lib/errors";
 const mocks = vi.hoisted(() => ({
   getSessionUser: vi.fn(),
   changeOwnLocalPassword: vi.fn(),
+  cookieGet: vi.fn(),
+  cookieSet: vi.fn(),
   redirect: vi.fn((path: string) => {
     throw new Error(`NEXT_REDIRECT:${path}`);
   }),
@@ -24,6 +26,10 @@ vi.mock("next/navigation", () => ({
   redirect: mocks.redirect,
 }));
 
+vi.mock("next/headers", () => ({
+  cookies: async () => ({ get: mocks.cookieGet, set: mocks.cookieSet }),
+}));
+
 function makeForm(password: string, confirm = password): FormData {
   const fd = new FormData();
 
@@ -36,6 +42,7 @@ function makeForm(password: string, confirm = password): FormData {
 describe("changePassword server action guards (C2)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.cookieGet.mockReset();
   });
 
   it("refuses when mustChangePassword is false without calling changeOwnLocalPassword", async () => {
@@ -89,20 +96,27 @@ describe("changePassword server action guards (C2)", () => {
     expect(disabledRes).toEqual({ error: "unauthenticated" });
   });
 
-  it("succeeds and redirects to / when an active local user has mustChangePassword=true", async () => {
+  it.each([
+    { target: "/" },
+    { target: "/connect-computer?flow=" + "A".repeat(43) },
+  ])("redirects to $target after an enforced password change", async ({ target }) => {
     mocks.getSessionUser.mockResolvedValue({
       id: "u-local",
       accountStatus: "active",
       mustChangePassword: true,
     });
     mocks.changeOwnLocalPassword.mockResolvedValue(undefined);
+    if (target !== "/") mocks.cookieGet.mockReturnValue({ value: target });
 
     await expect(
       changePassword(undefined, makeForm("NewStrongPass123!")),
-    ).rejects.toThrow("NEXT_REDIRECT:/");
+    ).rejects.toThrow(`NEXT_REDIRECT:${target}`);
     expect(mocks.changeOwnLocalPassword).toHaveBeenCalledWith(
       "u-local",
       "NewStrongPass123!",
+    );
+    if (target !== "/") expect(mocks.cookieSet).toHaveBeenCalledWith(
+      "__Host-maister-host-continuation", "", expect.objectContaining({ maxAge: 0, httpOnly: true }),
     );
   });
 });

@@ -5,17 +5,18 @@ import { once } from "node:events";
 import { cp, mkdtemp, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { createServer as httpServer, request as upstreamRequest, type IncomingMessage, type ServerResponse } from "node:http";
 import { Agent, createServer as httpsServer, request as httpsRequest } from "node:https";
-import { connect, type Server } from "node:net";
+import { connect, type Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { backup, DatabaseSync } from "node:sqlite";
 import type { Duplex } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import { parseArgs, promisify } from "node:util";
-import { chromium, expect, type Browser, type Page } from "@playwright/test";
+import { chromium, expect, type Browser, type Page, type Response as BrowserResponse } from "@playwright/test";
 import { Client } from "pg";
 import { WebSocket, WebSocketServer } from "ws";
 
+import { verifyPosixBrowserPeer } from "../../deploy/supervisor-browser-parent.mjs";
 import { EXECUTION_HOST_CONTROL_PROTOCOL, readWssReply } from "../../runtime/execution-host-control";
 import type { ExecutionHostDescriptor } from "../../runtime/execution-host-descriptor";
 import { deliveryRequestPaths } from "../../runtime/execution-host-http-proof";
@@ -23,7 +24,9 @@ import { OBJECT_DATA_PROTOCOL } from "../../runtime/execution-host-object-transf
 import { HOST_CONTROL_MAX_BYTES } from "../../runtime/execution-host-reads";
 import { readDirectHostConversion } from "../../runtime/execution-host-conversion";
 import { MAX_OBJECT_RESPONSE_BYTES } from "../../runtime/object-integrity";
-import { seedAdmin, WORKER_ADMIN } from "../test-support/durable-workers-seed";
+import { createSupervisorBrowserHandoff } from "../../runtime/supervisor-browser-handoff.mjs";
+import { startMockOidcIdp, type StartedMockOidcIdp } from "../e2e/_fixtures/mock-oidc-idp";
+import { seedAdmin, seedMember, WORKER_ADMIN, WORKER_MEMBER } from "../test-support/durable-workers-seed";
 import { startMainAndBrainPostgresTestDb } from "../test-support/pg-container";
 import {
   activateWorkload, approveInstalledHost, bulkAssetTaskTitle, checkpointGateTaskTitle, pollingTaskTitle, prepareInstalledHost, prepareInstalledRun, questionTaskTitle, readInstalledHostArtifact, refuseInstalledRunnerAccess, restoreInstalledRunnerAccess, seedBusyHostTasks, seedCheckpointGateTask, seedControlQualificationTasks, seedQuestionTask, seedUngrantedProjectTask,
@@ -33,6 +36,7 @@ import {
 import { createQualificationBulkGate, measureInstalledControl, type ControlSample } from "./stage-d-control-qualification";
 import { observeInstalledCheckpoint, observeInstalledRun, type StageDRunProof } from "./stage-d-run-proof";
 import { TASK_LAUNCH_V2_MEDIA_TYPE, taskLaunchV2ReceiptSchema } from "@/lib/tasks/launch-v2-receipt";
+import { LOCALE_COOKIE } from "@/lib/i18n";
 
 const exec = promisify(execFile);
 const hostname = "maister-stage-d.example.test";
@@ -42,6 +46,7 @@ const bootId = randomUUID();
 const storeId = randomUUID();
 const { values } = parseArgs({ options: {
   "release-dir": { type: "string" }, "third-host": { type: "boolean" }, "previous-release-dir": { type: "string" },
+  "previous-web-directory": { type: "string" },
   "lose-https-acceptance": { type: "boolean" },
   "recover-https-acceptance-over-wss": { type: "boolean" },
   "runner-access-transition": { type: "boolean" },
@@ -59,7 +64,66 @@ const { values } = parseArgs({ options: {
   "concurrent-host-admission": { type: "boolean" },
   "lost-question-reply": { type: "string" },
   "incompatible-release-dir": { type: "string" },
+  "browser-authorization-only": { type: "boolean" },
 } });
+const browserAuthorizationOnly = values["browser-authorization-only"] === true;
+const browserOutputLimit = 4 * 1024 * 1024;
+const browserDiagnostics: Buffer[] = [];
+const browserUrls: string[] = [];
+const proxyPaths: string[] = [];
+const sensitiveValues = new Set<string>();
+
+function observeBrowserPage(page: Page): void {
+  page.on("request", (request) => {
+    browserUrls.push(request.url());
+    if (request.method() !== "POST") return;
+    const path = new URL(request.url()).pathname;
+    const sessionTag = request.headers()["x-maister-review-session"];
+    if (sessionTag) sensitiveValues.add(sessionTag);
+    if (path === "/settle" || path === "/api/me/host-authorization/decision") {
+      const body = request.postDataJSON();
+      const nonce = path === "/settle" ? body.nonce : body.decisionNonce;
+      if (typeof nonce === "string" && nonce) sensitiveValues.add(nonce);
+    }
+  });
+}
+
+async function captureBrowserHistory(page: Page): Promise<void> {
+  const session = await page.context().newCDPSession(page);
+  try {
+    const { entries } = await session.send("Page.getNavigationHistory");
+    assert(entries.length > 0);
+    for (const entry of entries) browserUrls.push(entry.url, entry.userTypedURL, entry.title);
+    for (const cookie of await page.context().cookies()) {
+      if (/^__Host-maister-host-(review|auth)-/u.test(cookie.name) && cookie.value)
+        sensitiveValues.add(cookie.value);
+    }
+  } finally {
+    await session.detach();
+  }
+}
+
+function auditBrowserTransports(): void {
+  assert(browserDiagnosticBytes <= browserOutputLimit, "The authorization diagnostic audit was truncated");
+  assert(proxyPaths.some((path) => path === "/api/me/host-authorization/decision"));
+  const outputs = [...browserUrls, ...proxyPaths, ...browserProcessArgs, Buffer.concat(browserDiagnostics).toString("utf8")];
+  for (const value of sensitiveValues) {
+    assert(value && !outputs.some((entry) => entry.includes(value) || entry.includes(encodeURIComponent(value))),
+      "A protected value reached a captured browser, proxy or child process surface");
+  }
+}
+
+const browserProcessArgs: string[] = [];
+let browserDiagnosticBytes = 0;
+const browserOwner = {
+  sub: "browser-authorization-owner",
+  email: "browser-authorization-owner@example.test",
+  name: "Browser Authorization Owner",
+  roles: ["member"],
+  groups: [],
+};
+let browserIdp: StartedMockOidcIdp | undefined;
+let browserCheckpoint = "fixture startup";
 const questionRecovery = values["lost-question-reply"];
 assert(!questionRecovery || values["workload-question"] && !values["narrow-profile-release-dir"] &&
   (questionRecovery === "wssToHttps" || questionRecovery === "httpsToWss"),
@@ -76,7 +140,8 @@ assert(!values["control-samples"] || values["release-dir"] && !values["third-hos
   Number.isSafeInteger(samplesPerMode) && samplesPerMode > 0 && samplesPerMode <= 50,
   "Control sampling requires an installed supervisor and 1 through 50 samples per mode");
 assert(!values["third-host"] || values["release-dir"], "The third-supervisor case requires an installed release");
-assert(!values["previous-release-dir"] || values["third-host"], "An in-place upgrade requires the three-supervisor case");
+assert(!values["previous-release-dir"] || values["third-host"] || browserAuthorizationOnly, "An in-place upgrade requires the three-supervisor case");
+assert(!values["previous-web-directory"] || browserAuthorizationOnly, "The predecessor Web fixture requires browser authorization mode");
 assert(!values["verify-checkpoint-placement"] || values["previous-release-dir"], "The checkpoint transition requires a previous release without checkpoints");
 assert(!values["lose-https-acceptance"] || values["release-dir"], "An acceptance fault requires an installed release");
 assert(!values["recover-https-acceptance-over-wss"] || values["lose-https-acceptance"] && !samplesPerMode,
@@ -149,17 +214,31 @@ async function stop(child: ChildProcess): Promise<void> {
   }
 }
 
-function launch(args: readonly string[], env: NodeJS.ProcessEnv, executable = process.execPath): ChildProcessWithoutNullStreams {
-  const child = spawn(executable, args, { env, stdio: "pipe" });
-  child.stderr.pipe(process.stderr, { end: false });
+function launch(args: readonly string[], env: NodeJS.ProcessEnv, executable = process.execPath, cwd?: string): ChildProcessWithoutNullStreams {
+  const child = spawn(executable, args, { env, cwd, stdio: "pipe" });
+  if (browserAuthorizationOnly) {
+    captureBrowserProcess(child);
+    child.stdout.on("data", captureBrowserDiagnostic);
+  } else child.stderr.pipe(process.stderr, { end: false });
   return child;
 }
 
-async function startWeb(port: number, env: NodeJS.ProcessEnv): Promise<ChildProcess> {
-  const child = launch(["--import", "tsx", "server.ts"], { ...env, PORT: String(port) });
+function captureBrowserDiagnostic(chunk: Buffer): void {
+  browserDiagnosticBytes += chunk.length;
+  if (browserDiagnosticBytes <= browserOutputLimit) browserDiagnostics.push(chunk);
+}
+
+function captureBrowserProcess(child: ChildProcessWithoutNullStreams): void {
+  browserProcessArgs.push(...child.spawnargs);
+  child.stderr.on("data", captureBrowserDiagnostic);
+}
+
+async function startWeb(port: number, env: NodeJS.ProcessEnv, cwd?: string): Promise<ChildProcess> {
+  const child = launch(["--import", "tsx", "server.ts"], { ...env, PORT: String(port) }, process.execPath, cwd);
   const ready = Promise.withResolvers<void>();
   child.stdout.on("data", (chunk: Buffer) => {
     if (chunk.toString().includes("web-listening")) ready.resolve();
+    if (browserAuthorizationOnly) return;
     for (const line of chunk.toString().split("\n")) {
       if (/"msg":"[^"]*(?:launch|reservation|workspace|flow-driver|driver-yielded|Flow driver failed|runGraph top-level error|node action threw|workload output verification|flow-continuation-worker|HTTPS delivery refused|queued resume|node attempt|run-state transition|(?:node|action) failed|auto_retry|prompt-owner-poisoned|execution host relay read failed)[^"]*"/u.test(line))
         process.stdout.write(line + "\n");
@@ -180,6 +259,7 @@ async function startWeb(port: number, env: NodeJS.ProcessEnv): Promise<ChildProc
 
 const root = await mkdtemp(join(tmpdir(), "stage-d-"));
 const database = await startMainAndBrainPostgresTestDb({ databaseName: "stage_d_replicas" });
+let previousDatabase: typeof database | undefined;
 const servers: Server[] = [];
 const children: ChildProcess[] = [];
 const sockets = new Set<Duplex>();
@@ -234,6 +314,7 @@ async function qualifyBetweenReplicas(): Promise<string> {
     }, { timeout: 10_000 }).toMatchObject({ host: { hostKey: directHostKey }, version: artifact.manifest.release });
     directProject = { id, hostKey: directHostKey, buildId: artifact.manifest.buildId, artifact, process: direct };
   }
+  if (browserAuthorizationOnly) browserIdp = await startMockOidcIdp(browserOwner);
   const webEnvironment: NodeJS.ProcessEnv = {
     ...process.env, NODE_ENV: "production", AUTH_URL: origin, AUTH_TRUST_HOST: "true",
     AUTH_SECRET: randomBytes(32).toString("base64url"), DB_URL: database.databaseUrl,
@@ -249,6 +330,15 @@ async function qualifyBetweenReplicas(): Promise<string> {
       MAISTER_SELECTED_EXECUTION_HOST_PROJECT_IDS: JSON.stringify([directProject.id]),
       MAISTER_SELECTED_EXECUTION_HOST_MAX_CONCURRENT_RUNS: "1",
     } : {}),
+    ...(browserIdp ? {
+      MAISTER_AUTH_PROVIDERS: JSON.stringify([{
+        id: "browser-fixture", kind: "oidc", name: "Fixture Identity Provider",
+        issuer: browserIdp.issuer, clientId: browserIdp.clientId, clientSecret: browserIdp.clientSecret,
+        allowInsecureHttp: true, provisioningMode: "auto_active", linkByEmail: "verified_only",
+        roleSyncMode: "sync_on_login", roleClaims: ["realm_access.roles"],
+        roleMap: { member: ["member"] }, requireMappedRole: true, defaultRole: "viewer",
+      }]),
+    } : {}),
     MAISTER_DEFAULT_PACKAGE_SOURCES: "", NEXT_TELEMETRY_DISABLED: "1",
   };
   const first = await startWeb(firstPort, webEnvironment);
@@ -258,6 +348,9 @@ async function qualifyBetweenReplicas(): Promise<string> {
 
   let upgradePort = firstPort;
   let apiPort = secondPort;
+  let browserCompletionDropped = false;
+  let dropBrowserRecovery = false;
+  let completingConnector: ChildProcess | undefined;
   let denyUpgrade = false;
   let denyFacadeProbe = Boolean(values["facade-probe-transition"]);
   let firstUpgradeRefusalAt: number | undefined;
@@ -312,6 +405,20 @@ async function qualifyBetweenReplicas(): Promise<string> {
       headers: { ...incoming.headers, ...headers },
     });
     upstream.on("response", (reply) => {
+      if (browserAuthorizationOnly && !browserCompletionDropped &&
+          incoming.url === "/api/execution-host/v1/browser/complete" && reply.statusCode === 201) {
+        browserCompletionDropped = true;
+        completingConnector?.kill("SIGKILL");
+        reply.resume();
+        response.destroy();
+        return;
+      }
+      if (dropBrowserRecovery && incoming.url === "/api/execution-host/v1/browser/status" && reply.statusCode === 200) {
+        dropBrowserRecovery = false;
+        reply.resume();
+        response.destroy();
+        return;
+      }
       if (incoming.url === deliveryRequestPaths.receive) {
         if (reply.statusCode === 204) pollCounts.empty++;
         else if (reply.statusCode === 200) pollCounts.batches++;
@@ -328,6 +435,7 @@ async function qualifyBetweenReplicas(): Promise<string> {
     response.once("close", () => upstream.destroy());
   };
   const tls = httpsServer({ cert: await readFile(cert), key: await readFile(key) }, (incoming, response) => {
+    if (browserAuthorizationOnly && incoming.url) proxyPaths.push(incoming.url);
     if (denyFacadeProbe && incoming.url === deliveryRequestPaths.facadeProbe) {
       incoming.resume();
       response.writeHead(502).end();
@@ -503,14 +611,454 @@ async function qualifyBetweenReplicas(): Promise<string> {
     return performance.now() - started;
   }
 
-  browser = await chromium.launch({ proxy: { server: proxyUrl } });
+  browser = await chromium.launch({ proxy: {
+    server: proxyUrl,
+    ...(browserAuthorizationOnly ? { bypass: "127.0.0.1,localhost" } : {}),
+  } });
+  async function signInAdmin(page: Page): Promise<void> {
+    await page.goto("/login");
+    await page.locator('input[name="email"]').fill(WORKER_ADMIN.email);
+    await page.locator('input[name="password"]').fill(WORKER_ADMIN.password);
+    await page.locator('form button[type="submit"]').click();
+    await page.waitForURL((url) => url.pathname !== "/login");
+  }
   const context = await browser.newContext({ ignoreHTTPSErrors: true, baseURL: origin });
   const page = await context.newPage();
-  await page.goto("/login");
-  await page.locator('input[name="email"]').fill(WORKER_ADMIN.email);
-  await page.locator('input[name="password"]').fill(WORKER_ADMIN.password);
-  await page.locator('form button[type="submit"]').click();
-  await page.waitForURL((url) => url.pathname !== "/login");
+  if (browserAuthorizationOnly) observeBrowserPage(page);
+  await signInAdmin(page);
+  if (browserAuthorizationOnly) {
+    browserCheckpoint = "policy and connector discovery";
+    await page.goto("/connect-computer");
+    await page.getByText("Personal registration is unavailable. Ask an instance administrator or use an invitation.", { exact: true }).waitFor();
+    const enabled = await page.request.put("/api/admin/execution-hosts/personal-registration", {
+      headers: { origin, "if-match": '"1"', "sec-fetch-site": "same-origin" }, data: { enabled: true },
+    });
+    assert.equal(enabled.status(), 200, "Fixture administrator enables browser registration once");
+    const connectorDirectory = join(root, "browser-connector");
+    const socketPath = join(root, "browser-workload.sock");
+    await mkdir(connectorDirectory, { mode: 0o700 });
+    const workload = httpServer((request, response) => {
+      response.setHeader("content-type", "application/json");
+      if (request.url === "/_workload/identity") response.end(JSON.stringify({ hostKey, bootId, storeId }));
+      else if (request.url === "/diagnostics?refresh=1")
+        response.end(JSON.stringify({ status: "ready", version, checkedAt: new Date().toISOString(), adapters: [], envRefs: [] }));
+      else response.writeHead(404).end("{}");
+    });
+    await listen(workload, socketPath);
+    servers.push(workload);
+    const connectorEnvironment = {
+      ...process.env, NODE_EXTRA_CA_CERTS: cert, HTTPS_PROXY: proxyUrl, NO_PROXY: "",
+      MAISTER_CONNECTOR_STATE_DIRECTORY: connectorDirectory, MAISTER_WORKLOAD_SOCKET: socketPath,
+    };
+    const connectorArgs = installed
+      ? ["--use-env-proxy", installed.main]
+      : ["--use-env-proxy", "--import", "tsx", resolve("../supervisor/src/main.ts")];
+    async function invokeBrowser(command: "browser-begin" | "browser-bind" | "browser-cancel" | "browser-step" | "prepare-start",
+      options: { input?: unknown; refusal?: string; crashOnCompletion?: true } = {}) {
+      const { input, refusal, crashOnCompletion } = options;
+      const args = command === "prepare-start" ? [] : ["initial"];
+      if (command === "browser-begin" && input !== undefined) args.push("desktop");
+      const child = spawn(process.execPath, [
+        ...connectorArgs, "--connector-cli", command, origin, ...args,
+      ], { env: connectorEnvironment, stdio: ["pipe", "pipe", "pipe"] });
+      captureBrowserProcess(child);
+      children.push(child);
+      if (crashOnCompletion) completingConnector = child;
+      const exited = once(child, "exit");
+      let diagnostic = "";
+      child.stderr.on("data", (chunk: Buffer) => { diagnostic = (diagnostic + chunk.toString()).slice(-4096); });
+      child.stdin.end(input !== undefined ? JSON.stringify(input) : undefined);
+      const chunks: Buffer[] = [];
+      let bytes = 0;
+      for await (const chunk of child.stdout) {
+        bytes += chunk.length;
+        assert(bytes <= 4096, "The private connector response is bounded");
+        chunks.push(chunk);
+      }
+      const [exit, signal] = await exited;
+      if (crashOnCompletion) {
+        completingConnector = undefined;
+        assert.equal(signal, "SIGKILL", "The connector stopped before receiving the successful reply");
+        return;
+      }
+      if (refusal) {
+        assert(exit !== 0 && diagnostic.includes(refusal) && diagnostic.includes("--invitation-stdin"), "The connector explained the compatible enrollment alternative");
+        return;
+      }
+      assert.equal(exit, 0, `${command} succeeded against the disposable Web origin`);
+      return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    }
+    const previousWebDirectory = values["previous-web-directory"];
+    const previousRelease = values["previous-release-dir"];
+    const mixedVersionEvidence: { oldWebBuild?: string; previousArtifactRevision?: string; newCliInvitationOnOldWeb?: boolean;
+      previousReaderPreservedBrowserIdentity?: boolean } = {};
+    async function enrollWithInvitation(
+      adminPage: Page, target: typeof database, cli: string[], witness: string,
+    ): Promise<void> {
+      browserCheckpoint = `${witness} invitation fixture startup`;
+      const witnessStore = randomUUID();
+      const witnessHost = `eh_${randomUUID().replaceAll("-", "")}`;
+      const witnessSocket = join(root, `${witness}.sock`);
+      const witnessDirectory = join(root, witness);
+      await mkdir(witnessDirectory, { mode: 0o700 });
+      const witnessWorkload = httpServer((request, response) => {
+        response.setHeader("content-type", "application/json");
+        if (request.url === "/_workload/identity") response.end(JSON.stringify({ hostKey: witnessHost, bootId, storeId: witnessStore }));
+        else response.writeHead(404).end("{}");
+      });
+      await listen(witnessWorkload, witnessSocket);
+      servers.push(witnessWorkload);
+      browserCheckpoint = `${witness} invitation issuance`;
+      const issue = await adminPage.request.post("/api/admin/execution-hosts/invitations", {
+        headers: { origin }, data: { label: "Mixed-version fixture", owner: { kind: "instance" } },
+      });
+      assert.equal(issue.status(), 201);
+      const { invitation } = await issue.json();
+      browserCheckpoint = `${witness} invitation redemption`;
+      const connector = launch([...cli, "--connector-cli", "enroll",
+        "--instance", origin, "--invitation-stdin", "--slots", "1"], {
+        ...connectorEnvironment, MAISTER_CONNECTOR_STATE_DIRECTORY: witnessDirectory, MAISTER_WORKLOAD_SOCKET: witnessSocket,
+      });
+      children.push(connector);
+      connector.stdout.resume();
+      const exit = once(connector, "exit");
+      connector.stdin.end(invitation + "\n");
+      assert.equal((await exit)[0], 0, "The mixed-version pairing retained the standard-input invitation flow");
+      const enrolled = await target.pool.query("SELECT 1 FROM execution_host_enrollments WHERE store_id=$1", [witnessStore]);
+      assert.equal(enrolled.rowCount, 1);
+    }
+    if (previousWebDirectory) {
+      browserCheckpoint = "predecessor Web startup";
+      // The production journal fence rejects older binaries over a newer schema.
+      // Apply the exact predecessor's journal to its own disposable database.
+      previousDatabase = await startMainAndBrainPostgresTestDb(
+        { databaseName: "stage_d_browser_predecessor" }, resolve(previousWebDirectory, "lib/db"),
+      );
+      const legacyPort = await freePort();
+      const legacyWeb = await startWeb(legacyPort, {
+        ...webEnvironment, DB_URL: previousDatabase.databaseUrl,
+        AUTH_SECRET: randomBytes(32).toString("base64url"),
+        MAISTER_RUNTIME_ROOT: join(root, "previous-web"),
+        MAISTER_WORKTREES_ROOT: join(root, "previous-worktrees"),
+        MAISTER_REPOS_ROOT: join(root, "previous-repos"),
+        MAISTER_LOCAL_PACKAGES_ROOT: join(root, "previous-local-packages"),
+        MAISTER_EVALUATION_EVIDENCE_ROOT: join(root, "previous-evaluation-evidence"),
+      }, resolve(previousWebDirectory));
+      children.push(legacyWeb);
+      apiPort = legacyPort;
+      browserCheckpoint = "unsupported browser discovery on predecessor Web";
+      await invokeBrowser("browser-begin", { refusal: "This Web version does not support browser authorization." });
+      browserCheckpoint = "state after unsupported browser discovery";
+      assert.equal((await invokeBrowser("prepare-start")).enrollment, "unenrolled");
+      browserCheckpoint = "predecessor Web administrator sign-in";
+      await seedAdmin(previousDatabase.db);
+      const legacyContext = await browser.newContext({ ignoreHTTPSErrors: true, baseURL: origin });
+      const legacyPage = await legacyContext.newPage();
+      observeBrowserPage(legacyPage);
+      await signInAdmin(legacyPage);
+      await enrollWithInvitation(legacyPage, previousDatabase, connectorArgs, "new-cli");
+      await captureBrowserHistory(legacyPage);
+      await legacyContext.close();
+      apiPort = secondPort;
+      mixedVersionEvidence.newCliInvitationOnOldWeb = true;
+      mixedVersionEvidence.oldWebBuild = (await readFile(join(previousWebDirectory, ".next/BUILD_ID"), "utf8")).trim();
+    }
+    const predecessor = previousRelease ? await readInstalledHostArtifact(resolve(previousRelease)) : undefined;
+    if (predecessor) {
+      browserCheckpoint = "previous CLI invitation on the current Web";
+      await enrollWithInvitation(page, database, ["--use-env-proxy", predecessor.main], "old-cli");
+      mixedVersionEvidence.previousArtifactRevision = predecessor.manifest.revision;
+    }
+    const rejectedPresentation = await invokeBrowser("browser-begin");
+    assert.equal(rejectedPresentation.state, "present");
+    browserCheckpoint = "E2E-HBA-09 credentials sign-in continuation with enforced password change";
+    const member = await seedMember(database.db);
+    await database.pool.query("UPDATE users SET must_change_password=true WHERE id=$1", [member]);
+    const credentialsContext = await browser.newContext({ baseURL: origin, ignoreHTTPSErrors: true });
+    const credentialsPage = await credentialsContext.newPage();
+    observeBrowserPage(credentialsPage);
+    await credentialsPage.goto("/connect-computer");
+    await credentialsPage.waitForURL((url) => url.pathname === "/login");
+    await credentialsPage.locator('input[name="email"]').fill(WORKER_MEMBER.email);
+    await credentialsPage.locator('input[name="password"]').fill(WORKER_MEMBER.password);
+    await credentialsPage.locator('form button[type="submit"]').click();
+    await credentialsPage.waitForURL((url) => url.pathname === "/change-password");
+    const replacementPassword = randomBytes(24).toString("base64url");
+    await credentialsPage.locator('input[name="password"]').fill(replacementPassword);
+    await credentialsPage.locator('input[name="confirm"]').fill(replacementPassword);
+    await credentialsPage.locator('form button[type="submit"]').click();
+    await credentialsPage.waitForURL((url) => url.pathname === "/connect-computer");
+    browserCheckpoint = "OIDC sign-in continuation";
+    const ownerContext = await browser.newContext({ baseURL: origin, ignoreHTTPSErrors: true });
+    const signInPage = await ownerContext.newPage();
+    observeBrowserPage(signInPage);
+    const flow = randomBytes(32).toString("base64url");
+    await signInPage.goto(`/connect-computer?flow=${flow}`);
+    await signInPage.waitForURL((url) => url.pathname === "/login");
+    assert(browserIdp);
+    browserIdp.setPersona({ ...browserOwner, roles: [] });
+    await signInPage.locator('button[data-provider-id="browser-fixture"]').click();
+    await signInPage.waitForURL((url) => url.pathname === "/login" && url.searchParams.has("error"));
+    browserIdp.setPersona(browserOwner);
+    await signInPage.locator('button[data-provider-id="browser-fixture"]').click();
+    await signInPage.waitForURL((url) => url.pathname === "/connect-computer" && url.searchParams.get("flow") === flow);
+    async function enterCode(reviewPage: Page, code: string): Promise<void> {
+      await reviewPage.goto("/connect-computer");
+      await reviewPage.getByLabel("Confirmation code", { exact: true }).fill(code);
+      await reviewPage.getByRole("button", { name: "Continue", exact: true }).click();
+      await reviewPage.getByRole("button", { name: "Connect computer", exact: true }).waitFor();
+    }
+    async function verifyStaleTab(staleTab: Page, code: string): Promise<void> {
+      browserCheckpoint = "sign in as another account in a second tab";
+      const input = staleTab.getByLabel("Confirmation code", { exact: true });
+      await input.waitFor();
+      const switchTab = await staleTab.context().newPage();
+      observeBrowserPage(switchTab);
+      await switchTab.goto("/api/auth/session-invalidated?reason=none");
+      await signInAdmin(switchTab);
+      await captureBrowserHistory(switchTab);
+      await switchTab.close();
+
+      browserCheckpoint = "shared browser session changed before first claim";
+      await staleTab.bringToFront();
+      assert.equal(new URL(staleTab.url()).pathname, "/connect-computer");
+      await input.fill(code);
+      const [response] = await Promise.all([
+        staleTab.waitForResponse((reply) => new URL(reply.url()).pathname === "/api/me/host-authorization/review"),
+        staleTab.getByRole("button", { name: "Continue", exact: true }).click(),
+      ]);
+      assert.equal(response.status(), 403);
+      await expect(staleTab.getByRole("button", { name: "Connect computer", exact: true })).toHaveCount(0);
+      await captureBrowserHistory(staleTab);
+    }
+    await verifyStaleTab(credentialsPage, rejectedPresentation.userCode);
+    await credentialsPage.reload();
+    browserCheckpoint = "E2E-EDGE-HBA-06 wrong account cannot take a claimed request";
+    await enterCode(signInPage, rejectedPresentation.userCode);
+    await credentialsPage.getByLabel("Confirmation code", { exact: true }).fill(rejectedPresentation.userCode);
+    await credentialsPage.getByRole("button", { name: "Continue", exact: true }).click();
+    await credentialsPage.getByText("This authorization is unavailable. Check the code and account, or start again.", { exact: true }).waitFor();
+    await signInPage.getByRole("button", { name: "Cancel", exact: true }).click();
+    await signInPage.getByText("Authorization was rejected.", { exact: true }).waitFor();
+    assert.deepEqual(await invokeBrowser("browser-step"), { state: "terminal", reason: "authorization_rejected" });
+    const rejectedEnrollments = await database.pool.query(
+      "SELECT 1 FROM execution_host_enrollments WHERE store_id=$1", [storeId],
+    );
+    assert.equal(rejectedEnrollments.rowCount, 0);
+    browserCheckpoint = "wrong account sign-out and restart";
+    const switchPresentation = await invokeBrowser("browser-begin");
+    assert.equal(switchPresentation.state, "present");
+    await enterCode(credentialsPage, switchPresentation.userCode);
+    await credentialsPage.getByRole("button", { name: "Wrong account?", exact: true }).click();
+    await credentialsPage.getByText("Cancel this request, sign out, and restart authorization with the account that should own the computer.", { exact: true }).waitFor();
+    await credentialsPage.getByRole("button", { name: "Cancel", exact: true }).click();
+    await credentialsPage.locator("main").getByRole("button", { name: "Sign out", exact: true }).click();
+    await credentialsPage.waitForURL((target) => target.pathname === "/login");
+    assert(!(await credentialsPage.locator("body").innerText()).includes(switchPresentation.userCode));
+    assert.deepEqual(await invokeBrowser("browser-step"), { state: "terminal", reason: "authorization_rejected" });
+    await captureBrowserHistory(credentialsPage);
+    await credentialsContext.close();
+    await captureBrowserHistory(signInPage);
+    await signInPage.close();
+    browserCheckpoint = "backchannel logout before desktop review";
+    const sid = browserIdp.getLastSid();
+    assert(sid);
+    const logout = await browserIdp.sendBackchannelLogout(
+      "http://127.0.0.1:" + firstPort + "/api/auth/oidc/backchannel-logout/browser-fixture",
+      { sub: browserOwner.sub, sid },
+    );
+    assert.equal(logout.status, 200);
+    browserCheckpoint = "E2E-HBA-10 default browser handoff";
+    assert(process.platform === "darwin" || process.platform === "linux", "The disposable browser fixture requires a POSIX socket verifier");
+    const peer = installed ? join(resolve(values["release-dir"]!), "runtime", "maister-browser-peer") : join(root, "browser-peer");
+    if (!installed) await exec("cc", ["-Wall", "-Wextra", "-Werror", resolve(`../deploy/maister-browser-peer-${process.platform}.c`), "-o", peer]);
+    let peerVerified: boolean | undefined;
+    const desktop = await createSupervisorBrowserHandoff(origin, async (socket: Socket) => {
+      peerVerified = await verifyPosixBrowserPeer(peer, socket);
+      return peerVerified;
+    }, AbortSignal.timeout(30_000));
+    for (const value of [rejectedPresentation.userCode, switchPresentation.userCode, replacementPassword]) sensitiveValues.add(value);
+    let approvalCode: string;
+    const ownerPage = await ownerContext.newPage();
+    observeBrowserPage(ownerPage);
+    const handoffStages = new Map([
+      ["/start", "desktop launch"],
+      ["/host-authorization", "Web bootstrap"],
+      ["/api/host-authorization/candidate", "browser candidate"],
+      ["/return", "desktop callback"],
+      ["/settle", "desktop binding"],
+    ]);
+    const reportHandoff = (response: BrowserResponse): void => {
+      const stage = handoffStages.get(new URL(response.url()).pathname);
+      if (stage) browserCheckpoint = `E2E-HBA-10 ${stage} HTTP ${response.status()}`;
+      if (stage === "desktop launch" && response.status() === 403) browserCheckpoint += ` peer ${peerVerified ?? "unchecked"}`;
+    };
+    const boundReview = ownerPage.waitForResponse((response) =>
+      response.url() === `${origin}/api/me/host-authorization/review`).catch(() => null);
+    ownerPage.on("response", reportHandoff);
+    try {
+      const presentation = await invokeBrowser("browser-begin", { input: desktop.attachment });
+      assert.equal(presentation.state, "present");
+      approvalCode = presentation.userCode;
+      sensitiveValues.add(approvalCode);
+      const attached = await desktop.present(presentation.publicLaunchRef,
+        async (url: string) => {
+          const launch = await ownerPage.goto(url, { waitUntil: "commit" });
+          assert(launch?.ok(), "The browser opened the desktop entry");
+        },
+        async (candidate: string) => { assert.deepEqual(await invokeBrowser("browser-bind", { input: candidate }), { state: "bound" }); });
+      assert(attached, "Disposable browser completed the accepted loopback handoff");
+    } finally {
+      ownerPage.off("response", reportHandoff);
+      desktop.close();
+    }
+    browserCheckpoint = "bound desktop review through revoked OIDC sign in";
+    await ownerPage.waitForURL((url) => url.pathname === "/login" &&
+      Boolean(url.searchParams.get("callbackUrl")?.startsWith("/connect-computer?flow=")));
+    await captureBrowserHistory(ownerPage);
+    await ownerPage.locator('button[data-provider-id="browser-fixture"]').click();
+    browserCheckpoint = "automatic browser review request";
+    const boundResponse = await boundReview;
+    assert(boundResponse, "The attached browser requests the bound review");
+    browserCheckpoint = `automatic browser review HTTP ${boundResponse.status()}`;
+    assert(boundResponse.ok());
+    browserCheckpoint = "explicit browser approval";
+    const connectButton = ownerPage.getByRole("button", { name: "Connect computer", exact: true });
+    await connectButton.waitFor();
+    await expect(connectButton).not.toBeFocused();
+    await expect(connectButton).toBeEnabled();
+    assert(approvalCode && (await ownerPage.locator("main").innerText()).includes(approvalCode), "The reviewed code matches the initiating terminal");
+    assert((await ownerPage.locator("main").innerText()).includes(browserOwner.email), "The browser displays the authenticated owner");
+    const review = await boundResponse.json();
+    assert(typeof review.decisionNonce === "string" && review.decisionNonce.length === 43);
+    sensitiveValues.add(review.decisionNonce);
+    const reviewCookie = (await ownerContext.cookies()).find((cookie) => cookie.name.startsWith("__Host-maister-host-review-"));
+    assert(reviewCookie?.value);
+    sensitiveValues.add(reviewCookie.value);
+    await connectButton.focus();
+    await connectButton.press("Enter");
+    await ownerPage.getByText("Approved. Waiting for the supervisor to connect.", { exact: true }).waitFor();
+    async function reloadOutcome(message: string): Promise<void> {
+      assert.equal(new URL(ownerPage.url()).hash, "#review=" + review.reviewId);
+      const start = proxyPaths.length;
+      const [snapshot] = await Promise.all([
+        ownerPage.waitForResponse((response) => {
+          const target = new URL(response.url());
+          return target.pathname === "/api/me/host-authorization/stream" && target.searchParams.get("review") === review.reviewId;
+        }),
+        ownerPage.reload(),
+      ]);
+      assert.equal(snapshot.status(), 200);
+      await ownerPage.getByText(message, { exact: true }).waitFor();
+      assert(!proxyPaths.slice(start).some((path) =>
+        path === "/api/me/host-authorization/review" || path === "/api/me/host-authorization/decision"),
+        "Reload must only observe the original decision");
+    }
+    browserCheckpoint = "reload approved review";
+    await reloadOutcome("Approved. Waiting for the supervisor to connect.");
+    browserCheckpoint = "cross-replica receipt recovery";
+    await invokeBrowser("browser-step", { crashOnCompletion: true });
+    assert(browserCompletionDropped, "The proxy dropped a committed browser receipt");
+    const [before] = (await database.pool.query<{host_id: string}>(
+      "SELECT host_id FROM execution_host_enrollments WHERE store_id=$1", [storeId],
+    )).rows;
+    assert(before, "The first replica committed the host before the reply was dropped");
+    apiPort = firstPort;
+    dropBrowserRecovery = true;
+    const repeated = await invokeBrowser("browser-step");
+    assert.equal(repeated.state, "retry", "Losing a recovery reply leaves the same protected attempt recoverable");
+    assert(!dropBrowserRecovery, "The proxy dropped a recovery reply from the other replica");
+    const recovered = await invokeBrowser("browser-step");
+    assert.equal(recovered.state, "enrolled");
+    assert.equal(recovered.credential.hostId, before.host_id);
+    browserCheckpoint = "authenticated reconnect and owner inventory";
+    const readBrowserLease = async () => (await database.pool.query<{ session_id: string; mode: string }>(
+      `SELECT session_id, mode FROM execution_host_delivery
+       WHERE host_id=$1 AND closed_at IS NULL AND expires_at > statement_timestamp()`, [before.host_id],
+    )).rows[0];
+    const connector = startConnector(connectorArgs, connectorEnvironment);
+    await expect.poll(readBrowserLease, { timeout: 15_000 }).toMatchObject({ mode: "wss" });
+    const firstLease = await readBrowserLease();
+    assert(firstLease, "The recovered connector authenticated and opened a delivery lease");
+    await stop(connector);
+    const same = await invokeBrowser("prepare-start");
+    assert.equal(same.enrollment, "enrolled", "Repeat start reuses the protected credential");
+    const restarted = startConnector(connectorArgs, connectorEnvironment);
+    await expect.poll(async () => {
+      const lease = await readBrowserLease();
+      return lease?.mode === "wss" && lease.session_id !== firstLease.session_id;
+    }, { timeout: 15_000 }).toBe(true);
+    const inventory = await database.pool.query<{ count: number; offers: number; grants: number }>(
+      `SELECT count(*)::int AS count,
+        (SELECT count(*)::int FROM execution_host_project_offers WHERE host_id=$1) AS offers,
+        (SELECT count(*)::int FROM execution_host_project_grants WHERE host_id=$1) AS grants
+       FROM execution_host_enrollments WHERE store_id=$2 AND owner_user_id IS NOT NULL`,
+      [before.host_id, storeId],
+    );
+    assert.deepEqual(inventory.rows, [{ count: 1, offers: 0, grants: 0 }]);
+    await ownerPage.getByText("Computer connected.", { exact: true }).waitFor({ timeout: 15_000 });
+    browserCheckpoint = "reload committed review";
+    await reloadOutcome("This computer is already registered.");
+    await ownerPage.getByRole("link", { name: "Offer to a project", exact: true }).click({ timeout: 15_000 });
+    await ownerPage.waitForURL((target) => target.pathname === "/settings" && target.searchParams.get("host") === before.host_id);
+    await ownerContext.addCookies([{ name: LOCALE_COOKIE, value: "ru", url: origin }]);
+    await ownerPage.goto("/connect-computer");
+    await ownerPage.getByRole("heading", { name: "Подключить компьютер", exact: true }).waitFor();
+    await captureBrowserHistory(ownerPage);
+    await captureBrowserHistory(page);
+    await stop(restarted);
+    browserCheckpoint = "suspended owner delivery refusal";
+    const suspended = await database.pool.query(
+      `UPDATE users SET account_status='disabled' WHERE id=(
+         SELECT owner_user_id FROM execution_host_enrollments WHERE host_id=$1
+       )`, [before.host_id],
+    );
+    assert.equal(suspended.rowCount, 1);
+    const priorRefusals = sessionRefusals.length;
+    const refusedConnector = startConnector(connectorArgs, connectorEnvironment);
+    await once(refusedConnector, "close", { signal: AbortSignal.timeout(15_000) });
+    const refusal = JSON.parse(await readFile(join(connectorDirectory, "lease-status.json"), "utf8"));
+    assert(refusal.pid === refusedConnector.pid && refusal.connection === "refused" && refusal.reason === "host_owner_inactive",
+      "A fresh connection for the suspended owner must retain its typed authority refusal");
+    assert(sessionRefusals.slice(priorRefusals).includes(403), "The signed session endpoint must refuse a suspended owner");
+    browserCheckpoint = "E2E-EDGE-HBA-10 protected content outside private transports";
+    const stateBytes = await readFile(join(connectorDirectory, "state.json"));
+    const savedState = JSON.parse(stateBytes.toString("utf8"));
+    assert(typeof savedState.enrollment?.privateKey === "string" && savedState.enrollment.privateKey.length === 64);
+    sensitiveValues.add(savedState.enrollment.privateKey);
+    if (predecessor) {
+      browserCheckpoint = "strict predecessor reader preserves browser identity";
+      assert(savedState.enrollment.kind === "browser");
+      const oldReaderDirectory = join(root, "old-reader");
+      await mkdir(oldReaderDirectory, { mode: 0o700 });
+      const oldReaderState = join(oldReaderDirectory, "state.json");
+      await writeFile(oldReaderState, stateBytes, { flag: "wx", mode: 0o600 });
+      const oldReader = launch([predecessor.main, "--connector-cli", "prepare-start", origin], {
+        ...connectorEnvironment, MAISTER_CONNECTOR_STATE_DIRECTORY: oldReaderDirectory,
+      });
+      children.push(oldReader);
+      let diagnostic = "";
+      oldReader.stderr.on("data", (chunk: Buffer) => { diagnostic = (diagnostic + chunk.toString()).slice(-1024); });
+      oldReader.stdin.end();
+      const [exit] = await once(oldReader, "close", { signal: AbortSignal.timeout(15_000) });
+      assert(exit === 1 && diagnostic.includes("Connector state is invalid. Preserve it for recovery."),
+        "The real predecessor must refuse the browser record with its preserve-state diagnostic");
+      assert(stateBytes.equals(await readFile(oldReaderState)), "The predecessor must leave every protected state byte intact");
+      mixedVersionEvidence.previousReaderPreservedBrowserIdentity = true;
+    }
+    browserCheckpoint = "E2E-EDGE-HBA-10 protected diagnostic audit";
+    return JSON.stringify({ evidence: "production-web-browser-host-authorization", webPids: [first.pid,second.pid],
+      webBuildId: (await readFile(join(process.cwd(), ".next/BUILD_ID"), "utf8")).trim(),
+      ...(installed ? { artifactBuild: installed.manifest.buildId, artifactRevision: installed.manifest.revision } : {}),
+      browserSignIn: true, forcedPasswordContinuation: true, oidcContinuation: true, oidcDenialRetry: true, rejectionCreatesNoEnrollment: true,
+      acceptedSocketBrowserHandoff: true, keyboardApproval: true, wrongAccountRefused: true, restartedAfterAccountSignOut: true,
+      russianScreen: true, projectOfferNavigation: true, protectedValuesRedacted: true,
+      staleTabRefused: true, boundOidcReauthentication: true, approvedAndCommittedReload: true,
+      ...mixedVersionEvidence,
+      explicitApproval: true, committedReplyDropped: true, connectorCrashBeforeReceipt: true, recoveryReplyDropped: true,
+      recoveredThroughSecondReplica: true, freshAuthenticatedLeaseOnRestart: true, ownerAccountSuspensionRefused: true,
+      hostId: before.host_id, ownedHosts: 1, offers: 0, grants: 0 });
+  }
   const projectId = installed?.fixture.projectId;
   const settingsContext = await browser.newContext({
     ignoreHTTPSErrors: true, baseURL: origin, storageState: await context.storageState(),
@@ -551,6 +1099,7 @@ async function qualifyBetweenReplicas(): Promise<string> {
   function startConnector(args: readonly string[], env: NodeJS.ProcessEnv): ChildProcess {
     const connector = launch([...args, "--connector"], env);
     connector.stdout.on("data", (chunk: Buffer) => {
+      if (browserAuthorizationOnly) return;
       for (const line of chunk.toString().split("\n")) {
         if (/"level":(?:40|50|60),/u.test(line))
           process.stdout.write(line + "\n");
@@ -580,7 +1129,7 @@ async function qualifyBetweenReplicas(): Promise<string> {
     assert.equal((await invitationResponse).status(), 201, "Production Web must issue an administrator invitation");
     const invitation = main.getByRole("textbox", { name: "Invitation token" });
     await expect(invitation).toBeVisible({ timeout: 15_000 });
-    await expect(main.getByText(`maister-supervisor start --web ${origin}`, { exact: true })).toBeVisible();
+    await expect(main.getByText(`maister-supervisor start --web ${origin} --invitation`, { exact: true })).toBeVisible();
 
     const socketPath = artifact?.socketPath ?? join(root, "workload.sock");
     let workloadProcess: ChildProcess | undefined;
@@ -1639,12 +2188,20 @@ async function qualifyBetweenReplicas(): Promise<string> {
 let completedReport: string;
 try {
   completedReport = await qualifyBetweenReplicas();
+} catch (error) {
+  if (browserAuthorizationOnly) {
+    // Playwright navigation and form diagnostics can contain authorization material.
+    throw new Error(`Browser authorization qualification failed during ${browserCheckpoint}`);
+  }
+  throw error;
 } finally {
   await browser?.close();
   await Promise.all(children.map(stop));
+  await browserIdp?.stop();
   for (const socket of sockets) socket.destroy();
   await Promise.all(servers.map((server) => new Promise<void>((resolve) => server.close(() => resolve()))));
-  await database.stop();
+  await Promise.all([database.stop(), previousDatabase?.stop()]);
   await rm(root, { recursive: true, force: true, maxRetries: 4, retryDelay: 100 });
 }
+if (browserAuthorizationOnly) auditBrowserTransports();
 console.log(completedReport);

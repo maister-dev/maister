@@ -27,8 +27,9 @@ import {
   verifySupervisorArchive,
 } from "../runtime/supervisor-release-verification.mjs";
 
-import { operatorCommands, promptInvitation, readInvitationStdin } from "../runtime/supervisor-console.mjs";
-import { publishSystemFile, withInstallationTransition } from "./supervisor-install-lock.mjs";
+import { operatorCommands, promptInvitation, readInvitationStdin, showHostBrowserAuthorization, showHostBrowserProgress } from "../runtime/supervisor-console.mjs";
+import { publishSystemFile, assertConnectorStateReader, withInstallationTransition, withStartCoordinator } from "./supervisor-install-lock.mjs";
+import { createDesktopControl, desktopBrowserEnrollment, startFromPosixDesktop, trustedPosixBrowserPeerHelper } from "./supervisor-browser-parent.mjs";
 import { startSupervisor, stopSupervisor, supervisorWebOrigin } from "../runtime/supervisor-start-controller.mjs";
 import {
   assertMacServicesStopped, darwinPaths, installDarwinLaunchers, macServiceStatus,
@@ -39,7 +40,7 @@ const isMac = process.platform === "darwin";
 const installation = "/opt/maister-supervisor";
 const launcher = isMac ? join(installation, "bin/maister-supervisor") : "/usr/local/bin/maister-supervisor";
 const macPathEntry = "/etc/paths.d/maister-supervisor";
-const startHelp = "Usage: maister-supervisor start --web HTTPS_ORIGIN [--invitation-stdin]";
+const startHelp = "Usage: maister-supervisor start --web HTTPS_ORIGIN [--invitation | --invitation-stdin]";
 const help = startHelp + "\n       maister-supervisor status|service start|service stop|install-service|" +
   operatorCommands.join("|") + (process.platform === "win32" ? "" : "|enroll|prepare-conversion|set-slots");
 const releases = join(installation, "releases");
@@ -260,7 +261,8 @@ async function waitForWorkload(signal) {
 /** @returns {import("../runtime/supervisor-start-controller.mjs").ServiceManager} */
 function posixManager(signal = new AbortController().signal) {
   return {
-    transition: (operation) => withInstallationTransition(join(installation, "installation-transition.lock"), operation, signal),
+    transition: (operation, operationSignal = signal) => withInstallationTransition(join(installation, "installation-transition.lock"), operation, operationSignal),
+    coordinateStart: (operation) => withStartCoordinator(join(installation,"browser-start.lock"),operation),
     async startWorkload() {
       if (isMac) macStartWorkload();
       else systemctl("start", workloadSocket, workloadService);
@@ -278,6 +280,9 @@ function posixManager(signal = new AbortController().signal) {
     enroll: (origin, token, signal) => queryConnector(
       ["enroll", "--instance", origin, "--invitation-stdin", "--slots", "1"], signal, token + "\n",
     ),
+    beginBrowser: (origin,revision,signal) => queryConnector(["browser-begin",origin,revision],signal),
+    advanceBrowser: (origin,revision,signal) => queryConnector(["browser-step",origin,revision],signal),
+    cancelBrowser: (origin,revision,signal) => queryConnector(["browser-cancel",origin,revision],signal),
     status: (signal) => queryConnector(["status"], signal),
     workloadRunning,
     pauseAdmission: (signal) => queryConnector(["pause-for-stop"], signal),
@@ -302,25 +307,57 @@ function runWithNativeAuthorization(args) {
 }
 
 async function startInstalled(args) {
+  const desktopControl=args.includes("--desktop-control");
+  if (desktopControl && (!["darwin","linux"].includes(process.platform) || process.getuid?.()!==0 || process.stdin.isTTY || process.stdout.isTTY))
+    throw new Error("The desktop control channel requires the installed administrator child.");
+  const publicArgs=desktopControl ? args.filter((arg)=>arg!=="--desktop-control") : args;
   const { values } = parseArgs({
-    args, options: { web: { type: "string" }, "invitation-stdin": { type: "boolean" } },
+    args:publicArgs, options: { web: { type: "string" }, invitation: {type:"boolean"}, "invitation-stdin": { type: "boolean" } },
   });
-  if (!values.web) throw new Error(startHelp);
+  if (!values.web || (values.invitation && values["invitation-stdin"])) throw new Error(startHelp);
   const origin = supervisorWebOrigin(values.web);
+  const explicitInvitation=Boolean(values.invitation || values["invitation-stdin"]);
+  if (!desktopControl && !explicitInvitation) {
+    const helper=await trustedPosixBrowserPeerHelper(installation);
+    if (helper) return startFromPosixDesktop({launcher,args:publicArgs,origin,helper});
+  }
   if (runWithNativeAuthorization(["start", ...args])) return;
   requirePosixAdministrator();
   await assertProtectedReleaseDirectory(installation);
   const controller = new AbortController();
-  const abort = () => controller.abort(Object.assign(new Error("Start interrupted"), { code: "ABORT_ERR" }));
+  const abort = () => controller.abort(Object.assign(new Error("Supervisor operation interrupted"), { code: "ABORT_ERR" }));
   process.once("SIGINT", abort);
   process.once("SIGTERM", abort);
+  const desktop = desktopControl ? createDesktopControl(process.stdin, process.stdout, abort) : null;
   try {
-    const result = await startSupervisor(posixManager(controller.signal), {
-      origin, signal: controller.signal,
-      invitation: values["invitation-stdin"] ? () => readInvitationStdin(process.stdin, controller.signal) : () => promptInvitation(controller.signal),
+    const manager=posixManager(controller.signal);
+    const browser = desktop && desktopBrowserEnrollment(desktop, manager, origin, controller.signal, {
+      begin: (instance, revision, signal, attachment) => attachment
+        ? queryConnector(["browser-begin", instance, revision, "desktop"], signal, JSON.stringify(attachment))
+        : queryConnector(["browser-begin", instance, revision], signal),
+      bind: (instance, revision, signal, candidate) =>
+        queryConnector(["browser-bind", instance, revision], signal, JSON.stringify(candidate)),
     });
-    process.stdout.write(JSON.stringify(result) + "\n");
+    if (browser) manager.beginBrowser = browser.beginBrowser;
+    manager.onBrowserProgress = desktop ? desktop.progress : showHostBrowserProgress;
+    const result = await startSupervisor(manager, {
+      origin, signal: controller.signal,
+      invitation: desktop ? async () => {
+        throw new Error("An invitation enrollment is pending. Run start with --invitation to resume it.");
+      } : values["invitation-stdin"] ? () => readInvitationStdin(process.stdin, controller.signal) : () => promptInvitation(controller.signal),
+      invitationMode:explicitInvitation,
+      ...(browser ? { presentBrowser: browser.presentBrowser } : process.stdin.isTTY && process.stderr.isTTY ? {
+        presentBrowser:(presentation) => showHostBrowserAuthorization(presentation,origin),
+      } : {}),
+    });
+    if (desktop) await desktop.complete(result);
+    else process.stdout.write(JSON.stringify(result) + "\n");
+  } catch (error) {
+    // A disconnected parent may no longer accept a diagnostic frame.
+    if (desktop) await desktop.fail(error).catch(() => undefined);
+    throw error;
   } finally {
+    desktop?.close();
     process.off("SIGINT", abort);
     process.off("SIGTERM", abort);
   }
@@ -449,7 +486,7 @@ async function installVerifiedService(releaseDir, verificationKey, upgrade, expe
       "--no-same-owner",
       "--no-same-permissions",
     ]);
-    const { buildId, release, target } = JSON.parse(
+    const manifest = JSON.parse(
       run(
         node,
         [join(contents, "supervisor/dist/main.js"), "--release-info"],
@@ -460,6 +497,7 @@ async function installVerifiedService(releaseDir, verificationKey, upgrade, expe
         },
       ),
     );
+    const { buildId, release, target } = manifest;
     if (
       target !== `${process.platform}-${process.arch}` ||
       !/^[a-f0-9-]{36}$/u.test(buildId) ||
@@ -494,7 +532,10 @@ async function installVerifiedService(releaseDir, verificationKey, upgrade, expe
         "A different supervisor build is installed. Stop the supervisor and use install-service --upgrade",
       );
     }
-    if (replacing) requireStoppedSupervisor();
+    if (replacing) {
+      requireStoppedSupervisor();
+      assertConnectorStateReader(manifest);
+    }
     // Validate the entire privileged command path before accounts, units or activation.
     const commandDirectories = isMac ? [dirname(launcher)] : ["/usr", "/usr/local", dirname(launcher)];
     for (const directory of commandDirectories) {
@@ -533,6 +574,14 @@ async function installVerifiedService(releaseDir, verificationKey, upgrade, expe
         mode: 0o644,
       });
       await chmod(join(contents, "deploy/maister-supervisor.mjs"), 0o755);
+    }
+    const peerDirectory = join(existingVersion ? version : contents, "runtime");
+    await assertProtectedReleaseDirectory(peerDirectory);
+    const peer = join(peerDirectory, "maister-browser-peer");
+    const peerInfo = await existingStat(peer);
+    if (peerInfo) {
+      if (!peerInfo.isFile() || peerInfo.uid !== 0) throw new Error("The browser peer helper must be a regular root-owned file");
+      await chmod(peer, 0o755);
     }
     await bindInstalledNode(existingVersion ? version : contents, stage, node, previousVersion);
     if (!existingVersion) await rename(contents, version);

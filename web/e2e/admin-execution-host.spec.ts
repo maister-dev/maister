@@ -425,7 +425,7 @@ test("a personal host owner offers and withdraws offline project access through 
     await expect(page.getByText(label, { exact: true })).toHaveCount(0);
     await ownerPage.goto("/settings");
     await selectProject();
-    await ownerPage.getByRole("button", { name: "Offer to project" }).click();
+    await ownerPage.getByRole("button", { name: "Offer to a project" }).click();
     await expect(ownerPage.getByRole("button", { name: "Withdraw offer" })).toBeVisible();
 
     const row = page.getByRole("listitem").filter({ hasText: label });

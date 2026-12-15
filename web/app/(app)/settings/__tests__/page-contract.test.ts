@@ -1,3 +1,6 @@
+import type { ComponentProps } from "react";
+import type { PersonalExecutionHosts } from "@/components/settings/personal-execution-hosts";
+
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -9,6 +12,12 @@ const readPersonalHostInventoryMock = vi.hoisted(() =>
   vi.fn<
     typeof import("@/lib/execution-host/personal-inventory").readPersonalHostInventory
   >(),
+);
+const personalExecutionHostsMock = vi.hoisted(() =>
+  vi.fn(
+    (_props: ComponentProps<typeof PersonalExecutionHosts>) =>
+      PERSONAL_HOSTS_LABEL,
+  ),
 );
 const mcpServersPanelMock = vi.hoisted(() => vi.fn(() => null));
 const selectedTables = vi.hoisted(() => [] as unknown[]);
@@ -54,12 +63,19 @@ vi.mock("@/lib/execution-host", () => ({
   getFreshPlatformDiagnostics: checkSupervisorDiagnosticsMock,
 }));
 
+vi.mock("@/lib/execution-host/enrollment/personal-registration-policy", () => ({
+  readPersonalRegistrationPolicy: async () => ({
+    enabled: true,
+    instanceOrigin: "https://example.test",
+  }),
+}));
+
 vi.mock("@/lib/execution-host/personal-inventory", () => ({
   readPersonalHostInventory: readPersonalHostInventoryMock,
 }));
 
 vi.mock("@/components/settings/personal-execution-hosts", () => ({
-  PersonalExecutionHosts: () => PERSONAL_HOSTS_LABEL,
+  PersonalExecutionHosts: personalExecutionHostsMock,
 }));
 
 // The admin branch renders heavy client panels; stub them so this test asserts
@@ -103,6 +119,7 @@ describe("SettingsPage authorization contract", () => {
     hostToolStatusMock.mockReset();
     checkSupervisorDiagnosticsMock.mockReset();
     readPersonalHostInventoryMock.mockReset();
+    personalExecutionHostsMock.mockClear();
     mcpServersPanelMock.mockClear();
     selectedTables.length = 0;
     hostToolStatusMock.mockResolvedValue([]);
@@ -149,6 +166,41 @@ describe("SettingsPage authorization contract", () => {
     expect(selectedTables).toEqual([]);
     expect(hostToolStatusMock).not.toHaveBeenCalled();
     expect(checkSupervisorDiagnosticsMock).not.toHaveBeenCalled();
+  });
+
+  it("IT-EDGE-HBA-08 resolves a settings deep link only through the owner's visible inventory", async () => {
+    getSessionUserMock.mockResolvedValue({
+      id: "u1",
+      role: "member",
+      accountStatus: "active",
+    });
+    readPersonalHostInventoryMock.mockResolvedValue({
+      hosts: [
+        { id: "first", label: "First host", connected: true },
+        { id: "preferred", label: "Preferred host", connected: false },
+      ],
+      projects: [],
+      offers: [],
+    });
+    const { default: SettingsPage } = await import("../page");
+
+    async function select(host: string | string[]) {
+      renderToStaticMarkup(
+        await SettingsPage({ searchParams: Promise.resolve({ host }) }),
+      );
+
+      return personalExecutionHostsMock.mock.lastCall?.[0];
+    }
+    expect(await select("preferred")).toMatchObject({
+      initialHostId: "preferred",
+      requestedHostMissing: false,
+    });
+    for (const unavailable of ["unavailable", ["preferred", "first"]]) {
+      expect(await select(unavailable)).toMatchObject({
+        initialHostId: null,
+        requestedHostMissing: true,
+      });
+    }
   });
 
   it("renders admin content and loads admin data for an admin", async () => {

@@ -310,6 +310,9 @@ export const users = pgTable(
     mustChangePassword: boolean("must_change_password")
       .notNull()
       .default(false),
+    accountSecurityRevision: bigint("account_security_revision", { mode: "bigint" })
+      .notNull()
+      .default(sql`1`),
     lastLoginAt: timestamp("last_login_at", {
       withTimezone: true,
       mode: "date",
@@ -325,6 +328,7 @@ export const users = pgTable(
   },
   (t) => ({
     idxAccountStatus: index("users_account_status_idx").on(t.accountStatus),
+    accountSecurityRevisionCheck: check("users_account_security_revision_ck", sql`${t.accountSecurityRevision} > 0`),
     workspaceModeCheck: check(
       "users_workspace_mode_check",
       sql`${t.workspaceMode} IN ('engineering', 'product')`,
@@ -3450,11 +3454,22 @@ export const executionHostInstances = pgTable(
     id: text("id").primaryKey().default("singleton"),
     instanceId: text("instance_id").notNull().unique(),
     origin: text("origin").notNull(),
+    personalRegistrationEnabled: boolean("personal_registration_enabled").notNull().default(false),
+    personalRegistrationPolicyRevision: bigint("personal_registration_policy_revision", { mode: "bigint" }).notNull().default(sql`1`),
+    personalRegistrationUpdatedAt: timestamp("personal_registration_updated_at", { withTimezone: true }),
+    personalRegistrationUpdatedByUserId: text("personal_registration_updated_by_user_id")
+      .references(() => users.id, { onDelete: "restrict" }),
   },
   (t) => ({
     singleton: check("execution_host_instances_singleton_ck", sql`${t.id} = 'singleton'`),
+    policyRevision: check("execution_host_instances_personal_policy_revision_ck", sql`${t.personalRegistrationPolicyRevision} > 0`),
   }),
 );
+
+const executionHostChallengeActions = [
+  "enroll", "recoverEnrollment", "authenticate", "beginRotation", "confirmRotation", "recoverRotation", "unpair",
+  "browserBegin", "browserBind", "browserStatus", "browserComplete", "browserCancel",
+] as const;
 
 export const executionHostChallenges = pgTable(
   "execution_host_challenges",
@@ -3462,9 +3477,7 @@ export const executionHostChallenges = pgTable(
     id: text("id").primaryKey(),
     instanceId: text("instance_id").notNull()
       .references(() => executionHostInstances.instanceId, { onDelete: "restrict" }),
-    action: text("action", {
-      enum: ["enroll", "recoverEnrollment", "authenticate", "beginRotation", "confirmRotation", "recoverRotation", "unpair"],
-    }).notNull(),
+    action: text("action", { enum: executionHostChallengeActions }).notNull(),
     attemptId: text("attempt_id").notNull(),
     nonce: text("nonce").notNull(),
     expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
@@ -3472,7 +3485,135 @@ export const executionHostChallenges = pgTable(
   (t) => ({
     attemptScope: unique("execution_host_challenges_attempt_uq").on(t.instanceId, t.action, t.attemptId),
     expiry: index("execution_host_challenges_expiry_idx").on(t.expiresAt),
-    action: check("execution_host_challenges_action_ck", sql`${t.action} IN ('enroll', 'recoverEnrollment', 'authenticate', 'beginRotation', 'confirmRotation', 'recoverRotation', 'unpair')`),
+    action: check("execution_host_challenges_action_ck", inLiteralList(t.action, executionHostChallengeActions)),
+  }),
+);
+
+const browserAuthorizationOpenStates = ["pending", "browser_bound", "reviewing", "approved"] as const;
+const browserAuthorizationUnusedStates = ["rejected", "cancelled", "expired", "policy_invalid"] as const;
+
+export const executionHostBrowserAuthorizations = pgTable(
+  "execution_host_browser_authorizations",
+  {
+    id: text("id").primaryKey(),
+    instanceId: text("instance_id").notNull().references(() => executionHostInstances.instanceId, { onDelete: "restrict" }),
+    attemptId: text("attempt_id").notNull(),
+    publicLaunchRef: text("public_launch_ref").notNull().unique(),
+    hostKey: text("host_key").notNull(),
+    storeId: text("store_id").notNull(),
+    publicKey: text("public_key").notNull(),
+    keyFingerprint: text("key_fingerprint").notNull(),
+    displayLabel: text("display_label").notNull(),
+    platform: text("platform", { enum: ["darwin", "linux", "win32"] }).notNull(),
+    arch: text("arch", { enum: ["arm64", "x64"] }).notNull(),
+    protocolVersion: integer("protocol_version").notNull(),
+    displayDigest: text("display_digest").notNull(),
+    requestDigest: text("request_digest").notNull(),
+    discoveryAt: timestamp("discovery_at", { withTimezone: true }).notNull(),
+    policyRevision: bigint("policy_revision", { mode: "bigint" }).notNull(),
+    presentationMode: text("presentation_mode", { enum: ["manual", "loopback"] }).notNull(),
+    presentationGeneration: integer("presentation_generation").notNull().default(1),
+    launchGeneration: text("launch_generation"),
+    loopbackPort: integer("loopback_port"),
+    userCodeLookupDigest: text("user_code_lookup_digest"),
+    state: text("state", { enum: [...browserAuthorizationOpenStates, ...browserAuthorizationUnusedStates, "committed"] }).notNull(),
+    revision: integer("revision").notNull().default(1),
+    browserCookieDigest: text("browser_cookie_digest"),
+    sessionBindingDigest: text("session_binding_digest"),
+    decisionNonceDigest: text("decision_nonce_digest"),
+    decisionWitnessDigest: text("decision_witness_digest"),
+    reviewedByUserId: text("reviewed_by_user_id").references(() => users.id, { onDelete: "restrict" }),
+    reviewedAccountSecurityRevision: bigint("reviewed_account_security_revision", { mode: "bigint" }),
+    approvedByUserId: text("approved_by_user_id").references(() => users.id, { onDelete: "restrict" }),
+    approvedAccountSecurityRevision: bigint("approved_account_security_revision", { mode: "bigint" }),
+    approvedAt: timestamp("approved_at", { withTimezone: true }),
+    committedHostId: text("committed_host_id").unique().references(() => executionHostEnrollments.hostId, { onDelete: "restrict" }),
+    committedCredentialId: text("committed_credential_id").unique().references(() => executionHostCredentials.id, { onDelete: "restrict" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    settledAt: timestamp("settled_at", { withTimezone: true }),
+    outcomeExpiresAt: timestamp("outcome_expires_at", { withTimezone: true }),
+  },
+  (t) => ({
+    attempt: unique("execution_host_browser_auth_attempt_uq").on(t.instanceId, t.attemptId),
+    activeCode: uniqueIndex("execution_host_browser_auth_code_uq").on(t.userCodeLookupDigest)
+      .where(sql`${inLiteralList(t.state, ["pending", "browser_bound", "reviewing"])} AND ${t.userCodeLookupDigest} IS NOT NULL`),
+    activeExpiry: index("execution_host_browser_auth_active_exp_idx").on(t.expiresAt, t.id)
+      .where(inLiteralList(t.state, browserAuthorizationOpenStates)),
+    unusedRetention: index("execution_host_browser_auth_tombstone_idx").on(t.settledAt, t.id)
+      .where(inLiteralList(t.state, browserAuthorizationUnusedStates)),
+    reviewOwner: index("execution_host_browser_auth_review_owner_idx").on(t.reviewedByUserId)
+      .where(sql`${t.reviewedByUserId} IS NOT NULL`),
+    approvalOwner: index("execution_host_browser_auth_approval_owner_idx").on(t.approvedByUserId, t.settledAt)
+      .where(sql`${t.approvedByUserId} IS NOT NULL`),
+    presentation: check("execution_host_browser_auth_presentation_ck", sql`(
+      (${t.presentationMode} = 'manual' AND ${t.loopbackPort} IS NULL AND ${t.launchGeneration} IS NULL)
+      OR (${t.presentationMode} = 'loopback' AND ${t.loopbackPort} BETWEEN 1024 AND 65535 AND ${t.launchGeneration} IS NOT NULL)
+    ) IS TRUE`),
+    values: check("execution_host_browser_auth_values_ck", sql`
+      ${t.protocolVersion} > 0 AND ${t.policyRevision} > 0 AND ${t.revision} > 0 AND ${t.presentationGeneration} > 0
+      AND ${inLiteralList(t.platform, ["darwin", "linux", "win32"])}
+      AND ${inLiteralList(t.arch, ["arm64", "x64"])}
+      AND char_length(${t.displayLabel}) BETWEEN 1 AND 128
+      AND ${t.expiresAt} > ${t.createdAt}`),
+    stateShape: check("execution_host_browser_auth_state_shape_ck", sql`(
+      CASE WHEN ${inLiteralList(t.state, browserAuthorizationOpenStates)} THEN
+        ${t.committedHostId} IS NULL AND ${t.committedCredentialId} IS NULL AND ${t.settledAt} IS NULL
+        AND (${t.state} NOT IN ('browser_bound','reviewing') OR ${t.browserCookieDigest} IS NOT NULL)
+        AND (${t.state} NOT IN ('reviewing','approved') OR (${t.reviewedByUserId} IS NOT NULL
+          AND ${t.reviewedAccountSecurityRevision} IS NOT NULL AND ${t.sessionBindingDigest} IS NOT NULL))
+        AND (${t.state} <> 'approved' OR (${t.reviewedByUserId} = ${t.approvedByUserId}
+          AND ${t.reviewedAccountSecurityRevision} = ${t.approvedAccountSecurityRevision}
+          AND ${t.approvedAt} IS NOT NULL AND ${t.decisionWitnessDigest} IS NOT NULL))
+      WHEN ${t.state} = 'committed' THEN
+        ${t.committedHostId} IS NOT NULL AND ${t.committedCredentialId} IS NOT NULL
+        AND ${t.approvedByUserId} IS NOT NULL AND ${t.settledAt} IS NOT NULL
+        AND ${t.userCodeLookupDigest} IS NULL AND ${t.browserCookieDigest} IS NULL
+        AND ${t.sessionBindingDigest} IS NULL AND ${t.decisionNonceDigest} IS NULL AND ${t.decisionWitnessDigest} IS NULL
+      WHEN ${inLiteralList(t.state, browserAuthorizationUnusedStates)} THEN
+        ${t.committedHostId} IS NULL AND ${t.committedCredentialId} IS NULL AND ${t.settledAt} IS NOT NULL
+        AND ${t.userCodeLookupDigest} IS NULL AND ${t.browserCookieDigest} IS NULL
+        AND ${t.sessionBindingDigest} IS NULL AND ${t.decisionNonceDigest} IS NULL AND ${t.decisionWitnessDigest} IS NULL
+      ELSE false END
+    ) IS TRUE`),
+  }),
+);
+
+export const executionHostBrowserCandidates = pgTable(
+  "execution_host_browser_candidates",
+  {
+    id: text("id").primaryKey(),
+    authorizationId: text("authorization_id").notNull().references(() => executionHostBrowserAuthorizations.id, { onDelete: "cascade" }),
+    launchGeneration: text("launch_generation").notNull(),
+    cookieDigest: text("cookie_digest").notNull().unique(),
+    publicChallenge: text("public_challenge").notNull().unique(),
+    loopbackPort: integer("loopback_port").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    boundAt: timestamp("bound_at", { withTimezone: true }),
+    consumedAt: timestamp("consumed_at", { withTimezone: true }),
+  },
+  (t) => ({
+    generation: index("execution_host_browser_candidates_generation_idx").on(t.authorizationId, t.launchGeneration),
+    expiry: index("execution_host_browser_candidates_expiration_idx").on(t.expiresAt, t.id),
+    port: check("execution_host_browser_candidates_loopback_port_ck", sql`${t.loopbackPort} BETWEEN 1024 AND 65535`),
+  }),
+);
+
+export const executionHostBrowserRateLimits = pgTable(
+  "execution_host_browser_rate_limits",
+  {
+    bucketKind: text("bucket_kind").notNull(),
+    bucketKeyHash: text("bucket_key_hash").notNull(),
+    windowStart: timestamp("window_start", { withTimezone: true }).notNull(),
+    hits: integer("hits").notNull(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  },
+  (t) => ({
+    primary: primaryKey({ columns: [t.bucketKind, t.bucketKeyHash, t.windowStart] }),
+    expiry: index("execution_host_browser_rate_limits_expiry_idx").on(t.expiresAt),
+    activeByKind: index("execution_host_browser_rate_limits_kind_expiry_idx").on(t.bucketKind, t.expiresAt),
+    hits: check("execution_host_browser_rate_limits_hits_ck", sql`${t.hits} > 0`),
   }),
 );
 

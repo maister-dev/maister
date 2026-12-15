@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { createHash, createPrivateKey, randomUUID, sign } from "node:crypto";
 import { createReadStream } from "node:fs";
 import {
+  chmod,
   copyFile,
   mkdir,
   mkdtemp,
@@ -77,6 +78,7 @@ function pnpm(...args: string[]): void {
 try {
   const manifest = {
     schemaVersion: 1,
+    connectorStateReader: 2,
     release,
     buildId: randomUUID(),
     revision,
@@ -171,6 +173,25 @@ try {
     ],
     { stdio: "inherit" },
   );
+  if (process.platform === "darwin" || process.platform === "linux") {
+    const peer = join(root, "runtime/maister-browser-peer");
+
+    execFileSync(
+      process.platform === "darwin" ? "/usr/bin/clang" : "cc",
+      [
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        "-O2",
+        ...(process.platform === "linux" ? ["-static"] : []),
+        join(repo, "deploy", `maister-browser-peer-${process.platform}.c`),
+        "-o",
+        peer,
+      ],
+      { stdio: "inherit" },
+    );
+    await chmod(peer, 0o755);
+  }
   await copyFile(
     join(repo, "runtime/native-path-guard.mjs"),
     join(root, "runtime/native-path-guard.mjs"),
@@ -179,7 +200,7 @@ try {
     join(repo, "runtime/supervisor-release-verification.mjs"),
     join(root, "runtime/supervisor-release-verification.mjs"),
   );
-  for (const file of ["enrollment-invitation.mjs", "supervisor-console.mjs", "supervisor-start-controller.mjs"]) {
+  for (const file of ["enrollment-invitation.mjs", "supervisor-console.mjs", "supervisor-start-controller.mjs", "supervisor-browser-handoff.mjs"]) {
     await copyFile(join(repo, "runtime", file), join(root, "runtime", file));
   }
   await mkdir(join(root, "deploy"));
@@ -187,6 +208,7 @@ try {
     "maister-supervisor.mjs",
     "maister-supervisor-darwin.mjs",
     "supervisor-install-lock.mjs",
+    "supervisor-browser-parent.mjs",
     ...(process.platform === "win32" ? ["maister-supervisor-win32.mjs"] :
       process.platform === "darwin" ? ["maister-supervisor-workload-darwin.sh"] : [
       "maister-supervisor-workload.service",

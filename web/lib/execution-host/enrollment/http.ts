@@ -7,6 +7,8 @@ import { isMaisterError } from "@/lib/errors";
 
 import { EnrollmentProblem } from "./problem";
 
+const browserOperation = /^browser(?:Options|Begin|Bind|Status|Complete|Cancel)$/u;
+
 const log = pino({ name: "execution-host-enrollment-http" });
 
 export function enrollmentJson(body: unknown, status: number): Response {
@@ -29,15 +31,23 @@ export function enrollmentError(
     | "transfer"
     | "slotReleases"
     | "facadeProbe"
-    | "send",
+    | "send"
+    | "browserOptions"
+    | "browserBegin"
+    | "browserBind"
+    | "browserStatus"
+    | "browserComplete"
+    | "browserCancel",
 ): Response {
   if (error instanceof EnrollmentProblem) {
     const response = enrollmentJson(
       { reason: error.reason, message: error.message },
       error.status,
     );
-    if (error.status === 429) response.headers.set("Retry-After", "5");
-    if (error.status === 503) response.headers.set("Retry-After", "2");
+    if (error.status === 429 || error.status === 503) {
+      const delay = error.retryAfterSeconds ?? (error.status === 429 ? 5 : 2);
+      response.headers.set("Retry-After", String(Math.max(1, Math.min(60, Math.ceil(delay)))));
+    }
     return response;
   }
   if (isMaisterError(error)) {
@@ -53,7 +63,9 @@ export function enrollmentError(
       );
     if (error.code === "CONFIG")
       return enrollmentJson(
-        { reason: "invalid_enrollment_request", message: error.message },
+        { reason: browserOperation.test(operation) && error.details?.reason === "instance_origin_invalid"
+            ? "instance_origin_invalid"
+            : "invalid_enrollment_request", message: error.message },
         400,
       );
   }
@@ -61,11 +73,13 @@ export function enrollmentError(
     { operation, ...queryErrorDiagnostics(error) },
     "execution host enrollment request failed",
   );
-  return enrollmentJson(
+  const response = enrollmentJson(
     {
       reason: "enrollment_unavailable",
       message: "The enrollment service is temporarily unavailable",
     },
     503,
   );
+  if (browserOperation.test(operation)) response.headers.set("Retry-After", "5");
+  return response;
 }

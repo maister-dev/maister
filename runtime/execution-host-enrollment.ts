@@ -1,5 +1,6 @@
 import { createHash, createPublicKey } from "node:crypto";
 
+import { canonicalCommandJson } from "./command-json";
 import { invitationIds } from "./enrollment-invitation.mjs";
 
 export const machineProofActions = [
@@ -10,6 +11,61 @@ export const machineProofActions = [
   "unpair",
 ] as const;
 export type MachineProofAction = (typeof machineProofActions)[number];
+
+export const browserAuthorizationActions = [
+  "browserBegin", "browserBind", "browserStatus", "browserComplete", "browserCancel",
+] as const;
+
+export type BrowserAuthorizationAction = (typeof browserAuthorizationActions)[number];
+
+const browserAuthorizationProofPaths: Readonly<Record<BrowserAuthorizationAction, string>> = {
+  browserBegin: "/api/execution-host/v1/browser/begin",
+  browserBind: "/api/execution-host/v1/browser/bind",
+  browserStatus: "/api/execution-host/v1/browser/status",
+  browserComplete: "/api/execution-host/v1/browser/complete",
+  browserCancel: "/api/execution-host/v1/browser/cancel",
+};
+
+export type BrowserAuthorizationProofScope = Readonly<{
+  instanceId: string;
+  instanceOrigin: string;
+  challengeId: string;
+  nonce: string;
+  attemptId: string;
+  hostKey: string;
+  storeId: string;
+  publicKey: string;
+  displayDigest: string;
+}>;
+
+export function browserAuthorizationPayloadDigest(payload: Readonly<Record<string, unknown>>): string {
+  return createHash("sha256").update(canonicalCommandJson(payload)).digest("hex");
+}
+
+export function browserAuthorizationProofBytes(
+  input: BrowserAuthorizationProofScope & Readonly<{
+    action: BrowserAuthorizationAction;
+    actionPayloadDigest: string;
+  }>,
+): Buffer {
+  return Buffer.from(JSON.stringify([
+    "maister-execution-host-browser-proof-v1",
+    input.action,
+    "POST",
+    browserAuthorizationProofPaths[input.action],
+    input.instanceId,
+    input.instanceOrigin,
+    input.challengeId,
+    input.nonce,
+    input.attemptId,
+    input.hostKey,
+    input.storeId,
+    input.publicKey,
+    input.displayDigest,
+    input.actionPayloadDigest,
+  ]), "utf8");
+}
+
 const proofPaths: Readonly<Record<MachineProofAction, string>> = {
   authenticate: "/api/execution-host/v1/sessions",
   beginRotation: "/api/execution-host/v1/credentials/rotate",

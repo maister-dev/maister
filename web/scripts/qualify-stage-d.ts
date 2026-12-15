@@ -127,6 +127,37 @@ async function run(name: string, args: readonly string[], cases: readonly string
   console.log(`Verified fixture ${name}`);
 }
 
+async function verifyBrowserAuthorization(): Promise<void> {
+  const expectedPredecessor = process.env.MAISTER_BROWSER_AUTH_PREDECESSOR_REVISION;
+  const previousBrowserRelease = process.env.MAISTER_BROWSER_AUTH_PREVIOUS_RELEASE;
+  const previousBrowserWeb = process.env.MAISTER_BROWSER_AUTH_PREVIOUS_WEB;
+  if (process.env.GITHUB_ACTIONS === "true" || expectedPredecessor) {
+    assert(expectedPredecessor && /^[a-f0-9]{40}$/u.test(expectedPredecessor) && expectedPredecessor !== revision &&
+      previousBrowserRelease && previousBrowserWeb, "Hosted browser authorization requires a pinned, distinct CLI and Web predecessor");
+  }
+  const browserOutput = execFileSync(process.execPath, [
+    resolve("node_modules/@playwright/test/cli.js"), "test", "--config", "playwright.browser-host-authorization.config.ts",
+  ], {
+    encoding: "utf8", timeout: 250_000, maxBuffer: 4 * 1024 * 1024,
+    env: { ...process.env, MAISTER_STAGE_D_CURRENT_RELEASE: releaseDirectory },
+  });
+  const receipts = browserOutput.split("\n").filter((line) =>
+    line.startsWith('{"evidence":"production-web-browser-host-authorization"'));
+  assert.equal(receipts.length, 1, "A Chromium browser authorization case must finish and report its receipt");
+  const report = JSON.parse(receipts[0]);
+  assert.equal(report.artifactBuild, candidate.buildId);
+  assert.equal(report.artifactRevision, revision);
+  assert.equal(report.webBuildId, webBuildId);
+  if (expectedPredecessor) {
+    assert.equal(report.previousArtifactRevision, expectedPredecessor);
+    assertStageDWebBuild(report.oldWebBuild, expectedPredecessor);
+    assert.equal(report.newCliInvitationOnOldWeb, true);
+    assert.equal(report.previousReaderPreservedBrowserIdentity, true);
+  }
+  await writeFile(join(evidenceDir, "browser-host-authorization.json"), `${receipts[0]}\n`, { flag: "wx", mode: 0o600 });
+  console.log("Verified Chromium browser authorization through the production TLS proxy");
+}
+
 // Each fixture owns its Web replicas, database, proxy and installed state.
 // Use the promotion cooldown for independent functional cases and measure
 // control latency only after both groups have shut down.
@@ -148,6 +179,7 @@ const failures = functional.flatMap((result) => result.status === "rejected" ? [
 if (failures.length) throw new AggregateError(failures, "Stage D functional qualification failed");
 await run("wss-controls", ["--control-samples", "50", "--control-mode", "wss"]);
 await run("https-controls", ["--control-samples", "50", "--control-mode", "httpsPoll"]);
+await verifyBrowserAuthorization();
 
 const source = process.env.GITHUB_ACTIONS === "true" ? { kind: "hosted", repository, runId } : { kind: "local" };
 const archives = [...builds.values()].map(({ name, sha256, buildId }) => ({ name, sha256, buildId }));

@@ -3,6 +3,7 @@ import type { SessionUser } from "@/lib/authz";
 import type { ReactElement, ReactNode } from "react";
 
 import { getTranslations } from "next-intl/server";
+import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 
 import { getVisibleProjectIds } from "@/lib/queries/visible-projects";
@@ -28,6 +29,11 @@ import { ProjectRail } from "@/components/product-workspace/project-rail";
 import { WorkspaceRail } from "@/components/product-workspace/workspace-rail";
 import { summarizeAdapterReadiness } from "@/lib/acp-runners/readiness-summary";
 import { loadRunnerReadinessRows } from "@/lib/acp-runners/runner-readiness-rows";
+import {
+  CONNECT_PATH_HEADER,
+  POST_LOGIN_PATH,
+  parseConnectComputerReturnPath,
+} from "@/lib/auth/safe-redirect";
 import { getPublicAuthConfig } from "@/lib/auth/config";
 import {
   canChangeLocalPassword,
@@ -74,6 +80,18 @@ export default async function AppLayout({
   const renderedAt = readServerClockMs();
   const sessionUser = await getSessionUser();
   const publicAuth = getPublicAuthConfig();
+
+  if (
+    !sessionUser ||
+    sessionUser.accountStatus !== "active" ||
+    isPasswordChangeEnforced(sessionUser)
+  ) {
+    const path = parseConnectComputerReturnPath(
+      (await headers()).get(CONNECT_PATH_HEADER),
+    );
+
+    if (path) redirect(POST_LOGIN_PATH + "?next=" + encodeURIComponent(path));
+  }
 
   if (!sessionUser) {
     const reason = publicAuth.providers.length > 0 ? "session_revoked" : "none";

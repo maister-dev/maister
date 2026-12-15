@@ -4,6 +4,9 @@ import { NextRequest, NextResponse } from "next/server";
 import pino from "pino";
 
 import {
+  HOST_AUTH_CONTINUATION_COOKIE,
+  HOST_AUTH_CONTINUATION_OPTIONS,
+  parseConnectComputerReturnPath,
   resolveRequestPublicOrigin,
   sanitizeRelativeRedirect,
 } from "@/lib/auth/safe-redirect";
@@ -18,10 +21,19 @@ const log = pino({
 export async function GET(req: NextRequest): Promise<NextResponse> {
   const origin = resolveRequestPublicOrigin(req);
   const user = await getSessionUser();
+  const next = req.nextUrl.searchParams.get("next");
+  const continuation = parseConnectComputerReturnPath(next);
+  const returnQuery = continuation
+    ? "next=" + encodeURIComponent(continuation)
+    : "";
+  const invalidationQuery = returnQuery ? "&" + returnQuery : "";
 
   if (!user) {
     return NextResponse.redirect(
-      new URL("/api/auth/session-invalidated?reason=none", origin),
+      new URL(
+        "/api/auth/session-invalidated?reason=none" + invalidationQuery,
+        origin,
+      ),
       {
         status: 302,
         headers: { "Cache-Control": "no-store" },
@@ -33,21 +45,37 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
     const reason = user.accountStatus === "disabled" ? "disabled" : "pending";
 
     return NextResponse.redirect(
-      new URL(`/api/auth/session-invalidated?reason=${reason}`, origin),
+      new URL(
+        `/api/auth/session-invalidated?reason=${reason}` + invalidationQuery,
+        origin,
+      ),
       { status: 302, headers: { "Cache-Control": "no-store" } },
     );
   }
 
   if (isPasswordChangeEnforced(user)) {
-    return NextResponse.redirect(new URL("/change-password", origin), {
-      status: 302,
-      headers: { "Cache-Control": "no-store" },
-    });
+    const response = NextResponse.redirect(
+      new URL(
+        returnQuery ? "/change-password?" + returnQuery : "/change-password",
+        origin,
+      ),
+      {
+        status: 302,
+        headers: { "Cache-Control": "no-store" },
+      },
+    );
+
+    if (continuation)
+      response.cookies.set(
+        HOST_AUTH_CONTINUATION_COOKIE,
+        continuation,
+        HOST_AUTH_CONTINUATION_OPTIONS,
+      );
+
+    return response;
   }
 
-  const safeNext = sanitizeRelativeRedirect(
-    req.nextUrl.searchParams.get("next"),
-  );
+  const safeNext = sanitizeRelativeRedirect(next);
   const destination = resolveLandingRoute(safeNext, user.role);
 
   log.debug(
@@ -55,8 +83,16 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
     "[FIX:auth-redirect] resolved post-login landing",
   );
 
-  return NextResponse.redirect(new URL(`${origin}${destination}`), {
+  const response = NextResponse.redirect(new URL(`${origin}${destination}`), {
     status: 302,
     headers: { "Cache-Control": "no-store" },
   });
+
+  if (req.cookies.has(HOST_AUTH_CONTINUATION_COOKIE))
+    response.cookies.set(HOST_AUTH_CONTINUATION_COOKIE, "", {
+      ...HOST_AUTH_CONTINUATION_OPTIONS,
+      maxAge: 0,
+    });
+
+  return response;
 }

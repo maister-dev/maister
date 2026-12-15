@@ -67,18 +67,21 @@ test("isolation CI uses six independent serial VM parts and a failure-closed com
   assert.match(production.run, /remaining" -gt 2340; then remaining=2340/u);
   assert.match(production.run, /gtimeout --signal=TERM --kill-after=30s/u);
   assert.equal(job.steps.find((step) => step.name === "Prove filesystem driver and Testcontainers before production build")["timeout-minutes"], 10);
-  assert.equal(job.steps.find((step) => step.name === "Provision pinned isolated container runtime")["timeout-minutes"], 15);
+  const runtime = job.steps.find((step) => step.name === "Provision pinned isolated container runtime");
+  assert.equal(runtime["timeout-minutes"], 15);
+  assert.equal(runtime.id, "isolation_runtime");
   const reports = job.steps.find((step) => step.id === "isolation_reports");
 
   assert.equal(reports.with.name, "execution-isolation-part-${{ matrix.part }}-of-6-reports");
   assert.equal(reports.with.path, "${{ runner.temp }}/maister-isolation-evidence/ci-reports/");
   assert.equal(reports.with["if-no-files-found"], "error");
-  assert.equal(reports.if, "always()");
+  assert.equal(reports.if, "always() && steps.isolation_runtime.outcome == 'success'");
   assert(job.steps.indexOf(reports) < job.steps.indexOf(cleanup));
   const rawReports = job.steps.find((step) => step.name === "Preserve failed outer reports before runtime cleanup");
 
   assert(rawReports, "failed outer reporters must survive runtime teardown");
-  assert.equal(rawReports.if, "always()");
+  assert.equal(rawReports.if, reports.if);
+  assert.equal(cleanup.if, "always()");
   assert.equal(rawReports.with.name, "execution-isolation-part-${{ matrix.part }}-of-6-raw-reports");
   assert.equal(rawReports.with.path, "${{ runner.temp }}/maister-isolation-evidence/maister-ab-isolation-*/vitest.json");
   assert.equal(rawReports.with["if-no-files-found"], "error");
@@ -283,7 +286,7 @@ function installCommand(binDir, name, body) {
   chmodSync(path, 0o755);
 }
 
-async function runSetup(reportedSocket, maxSocketBytes, corruptArchive) {
+async function runSetup(reportedSocket, maxSocketBytes, { corruptArchive, startup = "ready" } = {}) {
   // The owning Unix socket fixture must fit Lima's path bound on both Darwin
   // and Linux; RUNNER_TEMP is padded below to exercise its exact byte limit.
   const root = mkdtempSync("/tmp/ci-");
@@ -350,6 +353,15 @@ appendFileSync(process.env.EVENTS_PATH, JSON.stringify({ command: "colima", args
 if (args.includes("start")) {
   const longestSocket = join(realpathSync(process.env.LIMA_HOME), "colima-maister-s52", "ssh.sock.1234567890123456");
   if (Buffer.byteLength(longestSocket) >= 104) throw new Error("Pinned Lima rejects an overlong SSH socket: " + longestSocket);
+  const scenario = process.env.STARTUP;
+  if (scenario !== "ready" && !existsSync(process.env.STOPPED)) {
+    const ready = "READY. Run limactl shell colima-maister-s52 to open the shell.";
+    console.error(ready);
+    console.error('[hostagent] Failed to wait for the guest SSH server to become available, falling back to usernet forwarder error="Get http://lima/services/dhcp/leases: context deadline exceeded"');
+    if (scenario === "later-timeout") console.error(ready);
+    process.exit(124);
+  }
+  if (scenario === "retry-failed") process.exit(29);
   const selectedHome = existsSync(home) ? home : process.env.FIXTURE_DEFAULT_HOME;
   mkdirSync(selectedHome, { recursive: true });
   const profileDir = join(selectedHome, "maister-s52");
@@ -361,6 +373,9 @@ if (args.includes("start")) {
   renameSync(process.env.SOURCE_SOCKET, socket);
   if (linked) symlinkSync(foreignDir, profileDir);
   writeFileSync(process.env.STATUS_SOCKET, linked ? join(profileDir, "docker.sock") : socket);
+} else if (args.includes("stop")) {
+  if (process.env.STARTUP === "stop-failed") process.exit(28);
+  writeFileSync(process.env.STOPPED, "stopped");
 } else if (args.includes("status")) {
   process.stdout.write(JSON.stringify({ docker_socket: "unix://" + readFileSync(process.env.STATUS_SOCKET, "utf8") }));
 } else if (args.includes("ssh")) {
@@ -374,7 +389,15 @@ if (args.includes("start")) {
     mkdirSync(join(tools, "bin"), { recursive: true });
     mkdirSync(join(tools, "coreutils/9.11/bin"), { recursive: true });
     installCommand(join(tools, "bin"), "limactl", "#!/bin/sh\nexit 0\n");
-    installCommand(join(tools, "coreutils/9.11/bin"), "gtimeout", "#!/bin/sh\ntest \"$1\" = --version\n");
+    installCommand(join(tools, "coreutils/9.11/bin"), "gtimeout", `#!/bin/sh
+set -eu
+if test "$1" = --version; then exit 0; fi
+test "$1" = --signal=TERM
+test "$2" = --kill-after=10s
+printf '{"command":"gtimeout","deadline":"%s"}\\n' "$3" >> "$EVENTS_PATH"
+shift 3
+exec "$@"
+`);
     installCommand(
       join(tools, "bin"),
       "docker",
@@ -408,6 +431,8 @@ appendFileSync(process.env.EVENTS_PATH, JSON.stringify({ command: "docker", args
         EVENTS_PATH: eventsPath,
         ARCHIVES: archives,
         CORRUPT_ARCHIVE: corruptArchive ?? "",
+        STARTUP: startup,
+        STOPPED: join(root, "stopped"),
         SOURCE_SOCKET: sourceSocket,
         STATUS_SOCKET: join(root, "status.socket"),
         REPORTED_SOCKET: reportedSocket,
@@ -514,10 +539,33 @@ test("isolation setup creates its job home before Colima and declares the guest 
   );
 });
 
+test("an Intel guest stuck waiting for DHCP gets one bounded recovery before socket publication", async () => {
+  const result = await runSetup("owned", 103, { startup: "dhcp-timeout" });
+  assert.equal(result.status, 0, result.stderr);
+  const commands = result.events.filter((event) => event.command === "colima").map((event) => event.args);
+  const start = commands.findIndex((args) => args.includes("start"));
+
+  assert.deepEqual(commands[start + 1], ["--profile", "maister-s52", "stop", "--force"]);
+  assert.deepEqual(commands[start + 2], commands[start]);
+  assert.deepEqual(commands[start + 3], ["--profile", "maister-s52", "status", "--json"]);
+  assert.deepEqual(result.events.filter((event) => event.command === "gtimeout").map((event) => event.deadline),
+    ["480s", "45s", "300s"]);
+  assert(result.githubEnv.includes(`DOCKER_HOST=unix://${result.ownedSocket}\n`));
+});
+
+test("isolation setup preserves later timeouts and failed recovery without publishing Docker", async () => {
+  for (const [startup, status, starts] of [["later-timeout", 124, 1], ["stop-failed", 28, 1], ["retry-failed", 29, 2]]) {
+    const result = await runSetup("owned", 103, { startup });
+    assert.equal(result.status, status, startup);
+    assert.equal(result.events.filter((event) => event.command === "colima" && event.args.includes("start")).length, starts);
+    assert.doesNotMatch(result.githubEnv, /DOCKER_HOST=|TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE=/u);
+  }
+});
+
 test("isolation setup rejects a corrupt CLI archive before starting Colima", async (context) => {
   for (const archive of ["docker-cli.tgz", "coreutils.tar.gz"]) {
     await context.test(archive, async () => {
-      const result = await runSetup("owned", 103, archive);
+      const result = await runSetup("owned", 103, { corruptArchive: archive });
       assert.notEqual(result.status, 0);
       assert.equal(result.events.some((event) => event.command === "colima"), false);
     });

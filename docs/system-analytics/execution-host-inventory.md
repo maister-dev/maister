@@ -18,6 +18,8 @@ The inventory distinguishes offline, authenticated incompatible, reconciling and
 
 ## Process flows
 
+Successful [personal browser registration](execution-host-browser-authorization.md) creates one owned inventory record. It can appear as disconnected until the connector establishes its authenticated lease. The owner can open that host's project-offer controls from the authorization screen.
+
 Read the release manifest from the installed artifact and negotiate wire and capabilities independently. Web timestamps each accepted observation. Page by stable key and use scoped SSE with replay authorization. EN and RU settings show mode, fallback reason, occupied and total slots, last contact and actionable readiness. Unknown legacy fields display as unknown, with the observation time that Web actually recorded.
 
 The admin page now reads the authenticated descriptor and delivery lease next to the original registry row. The lease is connected while it is current, unexpired and backed by an active credential and owner. Last contact follows the newest manager, observation or lease timestamp. The descriptor keeps its own observation timestamp. Credential revocation retains both timestamps and the last observed descriptor. An active read-only transport shows that required Run operations are unavailable.

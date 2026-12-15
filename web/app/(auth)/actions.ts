@@ -11,6 +11,7 @@ import {
 } from "@/lib/auth/config";
 import {
   POST_LOGIN_PATH,
+  parseConnectComputerReturnPath,
   sanitizeRelativeRedirect,
 } from "@/lib/auth/safe-redirect";
 import { isMaisterError } from "@/lib/errors";
@@ -111,10 +112,10 @@ export async function authenticate(
     // `NAV-02` (ADR-172 D5): a non-admin lands on `/work`, an admin on the Desk.
     // Resolved HERE, from the verified row, because this is the one moment the
     // role is known and no destination has been chosen yet.
-    const redirectTo = resolveLandingRoute(
-      requestedRedirect,
-      credentialResult.user.role,
-    );
+    const connect = parseConnectComputerReturnPath(requestedRedirect);
+    const redirectTo = connect
+      ? `${POST_LOGIN_PATH}?next=${encodeURIComponent(connect)}`
+      : resolveLandingRoute(requestedRedirect, credentialResult.user.role);
 
     await signIn("credentials", {
       email,

@@ -1,0 +1,3 @@
+CREATE INDEX "execution_host_browser_auth_review_owner_idx" ON "execution_host_browser_authorizations" USING btree ("reviewed_by_user_id") WHERE "execution_host_browser_authorizations"."reviewed_by_user_id" IS NOT NULL;--> statement-breakpoint
+CREATE INDEX "execution_host_browser_auth_approval_owner_idx" ON "execution_host_browser_authorizations" USING btree ("approved_by_user_id","settled_at") WHERE "execution_host_browser_authorizations"."approved_by_user_id" IS NOT NULL;--> statement-breakpoint
+CREATE INDEX "execution_host_browser_rate_limits_kind_expiry_idx" ON "execution_host_browser_rate_limits" USING btree ("bucket_kind","expires_at");

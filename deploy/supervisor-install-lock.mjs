@@ -1,14 +1,29 @@
 import { randomUUID } from "node:crypto";
-import { rename, rm, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { realpath, rename, rm, writeFile } from "node:fs/promises";
+import { basename, dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 
+// Check the signed reader capability before replacing a stopped installation.
+// The installer cannot inspect the connector account's protected state.
+export function assertConnectorStateReader(manifest) {
+  if (manifest.connectorStateReader !== 2) {
+    throw new Error("[FIX] The signed release cannot read browser enrollment state. Keep the current supervisor installed.");
+  }
+}
+
+async function installationLockPath(path) {
+  // The parent and the elevated launcher can see the same installation through
+  // different aliases. SQLite must open the same canonical path in both processes.
+  return join(await realpath(dirname(path)), basename(path));
+}
+
 export async function withInstallationTransition(path, effect, signal) {
+  const lockPath = await installationLockPath(path);
   const deadline = performance.now() + 120_000;
   for (;;) {
     signal?.throwIfAborted();
-    const db = new DatabaseSync(path);
+    const db = new DatabaseSync(lockPath);
     try {
       try {
         db.exec("BEGIN IMMEDIATE");
@@ -25,6 +40,21 @@ export async function withInstallationTransition(path, effect, signal) {
       // open transaction without a second statement masking effect failures.
       db.close();
     }
+  }
+}
+
+export async function withStartCoordinator(path, effect) {
+  const db = new DatabaseSync(await installationLockPath(path));
+  try {
+    try {
+      db.exec("BEGIN IMMEDIATE");
+    } catch (error) {
+      if (error?.code !== "ERR_SQLITE_ERROR" || (error.errcode & 0xff) !== 5) throw error;
+      return { acquired: false };
+    }
+    return { acquired: true, value: await effect() };
+  } finally {
+    db.close();
   }
 }
 
