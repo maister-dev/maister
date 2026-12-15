@@ -36,9 +36,10 @@ export function addressedClaudeSettings(
     permissions?: ClaudeNativePermissions;
     allowedPaths?: readonly string[];
     mustArbitrate: boolean;
+    skipsPermissions?: boolean;
   }>,
 ) {
-  const { permissions, allowedPaths, mustArbitrate } = input;
+  const { permissions, allowedPaths, mustArbitrate, skipsPermissions } = input;
   const mode = permissions?.defaultMode;
   const effectiveMode =
     mustArbitrate && mode === "bypassPermissions" ? "default" : mode;
@@ -53,6 +54,12 @@ export function addressedClaudeSettings(
 
   return {
     mode: effectiveMode,
+    // Without a declared mode claude-agent-acp may start in `auto`, where its
+    // classifier decides tool calls instead of the host's permission path.
+    fallbackMode:
+      effectiveMode === undefined && !skipsPermissions
+        ? ("default" as const)
+        : undefined,
     settings:
       command || permissions || mustArbitrate
         ? {
@@ -75,4 +82,36 @@ export function addressedClaudeSettings(
           }
         : undefined,
   };
+}
+
+/** The mode an addressed Claude session must be switched to, if any. */
+export function claudeModeToPin(
+  settings:
+    | Pick<ReturnType<typeof addressedClaudeSettings>, "mode" | "fallbackMode">
+    | undefined,
+  startedIn: string | undefined,
+): string | undefined {
+  if (settings?.mode) return settings.mode;
+  // An adapter that reports no mode has no `auto` to leave.
+  if (startedIn === undefined || startedIn === settings?.fallbackMode)
+    return undefined;
+
+  return settings?.fallbackMode;
+}
+
+/** The permission mode a session/new or session/resume response reports. */
+export function reportedSessionMode(
+  response: Readonly<{
+    modes?: { currentModeId: string } | null;
+    configOptions?: ReadonlyArray<{
+      id: string;
+      currentValue?: unknown;
+    }> | null;
+  }>,
+): string | undefined {
+  const option = response.configOptions?.find(({ id }) => id === "mode");
+
+  if (typeof option?.currentValue === "string") return option.currentValue;
+
+  return response.modes?.currentModeId ?? undefined;
 }

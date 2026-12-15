@@ -18,7 +18,9 @@ import { readSessionModels, type SessionModelView } from "./session-models";
 import {
   type addressedClaudeSettings,
   claudeModelOptions,
+  claudeModeToPin,
   claudeToolArbitrationOptions,
+  reportedSessionMode,
 } from "./claude-tool-arbitration";
 import {
   boundedAcpStream,
@@ -1232,8 +1234,11 @@ export async function createAcpConnection(
     args.adapter === "claude" && Object.keys(claudeOptions).length > 0
       ? { _meta: { claudeCode: { options: claudeOptions } } }
       : {};
-  const applyClaudeMode = async (acpSessionId: string): Promise<void> => {
-    const mode = args.claudeSettings?.mode;
+  const applyClaudeMode = async (
+    acpSessionId: string,
+    startedIn: string | undefined,
+  ): Promise<void> => {
+    const mode = claudeModeToPin(args.claudeSettings, startedIn);
     if (!mode) return;
     const acknowledgement = await callAcpMethod({
       adapter: args.adapter,
@@ -1287,7 +1292,7 @@ export async function createAcpConnection(
         "acp resume-session",
       );
       record.acpSessionId = resumeSessionId;
-      await applyClaudeMode(resumeSessionId);
+      await applyClaudeMode(resumeSessionId, reportedSessionMode(resumeResp));
       const resumedModels = readSessionModels(resumeResp);
 
       harvestSessionModels(
@@ -1340,7 +1345,10 @@ export async function createAcpConnection(
   );
 
   record.acpSessionId = newSessionResp.sessionId;
-  await applyClaudeMode(newSessionResp.sessionId);
+  await applyClaudeMode(
+    newSessionResp.sessionId,
+    reportedSessionMode(newSessionResp),
+  );
   const sessionModels = readSessionModels(newSessionResp);
 
   harvestSessionModels(args.runner, sessionModels, modelCatalogCache, logger);

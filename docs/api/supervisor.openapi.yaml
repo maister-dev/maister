@@ -5422,7 +5422,10 @@ components:
           description: >
             Optional policy for an addressed Claude workspace. The host
             builds native settings and requires mode acknowledgement before
-            dispatching a prompt. Read-only and strict tool arbitration take
+            dispatching a prompt. Without defaultMode the host switches a
+            session that reports another start mode to `default`, unless
+            the runner's permission policy skips permissions. Read-only and
+            strict tool arbitration take
             precedence over bypassPermissions. Any path guard comes from the
             existing hooksConfig and the host's packaged script.
           properties:
