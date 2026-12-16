@@ -297,3 +297,59 @@ describe("ReviewPanel — partial work on a pull-request promotion", () => {
     expect(byTestId("review-partial-work")).toBeNull();
   });
 });
+
+describe("Supervisor delivery from a local-only run", () => {
+  it("explains dirty worktrees before offering delivery", () => {
+    render("merge", { addressedDirty: true });
+    expect(byTestId("review-readiness")?.textContent).toContain(
+      "run.addressedDirty",
+    );
+    expect(byTestId("review-promote")).toBeNull();
+  });
+
+  const reviewedSource = {
+    head: "a".repeat(40),
+    fingerprint: "sha256:" + "b".repeat(64),
+  };
+
+  it.each(["merge", "pull_request"] as const)(
+    "requires explicit push consent and sends both review guards for %s",
+    async (mode) => {
+      refuseWith({
+        code: "PRECONDITION",
+        details: { reason: "workspace_protocol_unsupported" },
+      });
+      render(mode, {
+        reviewedSource,
+        deliveryPolicy: {
+          strategy: mode,
+          trigger: "manual",
+          targetBranch: "main",
+          push: "never",
+        },
+      });
+      await promote();
+      expect(fetch).not.toHaveBeenCalled();
+      const consent = byTestId("review-push-consent")?.querySelector("input");
+
+      if (!consent) throw new Error("Missing push consent");
+      await act(async () => consent.click());
+      await promote();
+      expect(fetch).toHaveBeenCalledTimes(1);
+      const request = vi.mocked(fetch).mock.calls[0]![1];
+
+      expect(JSON.parse(String(request?.body))).toMatchObject({
+        deliveryPolicyOverride: {
+          strategy: mode,
+          trigger: "manual",
+          push: "on_success",
+        },
+        reviewedTargetCommit: "deadbeefcafe0123",
+        reviewedSource,
+      });
+      expect(document.body.textContent).toContain(
+        "run.addressedDeliveryUnsupported",
+      );
+    },
+  );
+});

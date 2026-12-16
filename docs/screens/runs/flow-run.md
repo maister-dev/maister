@@ -199,6 +199,20 @@ non-immediately-promotable run opens the existing review surface; an
 immediately-promotable run still passes the inspector's mode, reviewed commit,
 readiness, target-drift, and diff-completeness guards before submitting.
 
+At final Review the workbench opens **Review changes** by default. This tab
+uses `wb=diff` and places readiness and delivery controls above one scoped
+diff. Added and deleted files use the full width. Modified files retain the
+selected layout. The earlier human review gate keeps its own `wb=review`
+decision workspace.
+
+For a checkout retained by a Supervisor, the header links to Review. The
+operator selects a delivery method there. When the saved policy disables
+push, merging or opening a pull request requires explicit permission to push
+for this operation only. Changing the method clears that permission. The
+request includes the reviewed source HEAD and fingerprint alongside the
+target commit. A pull request requires a supported provider at the approved
+remote.
+
 A task run launched with **Publish branch** pushes its committed branch after
 delivery readiness passes. The Run shows the remote and branch on completion.
 A failed push leaves the Run in Review with the Git error and **Retry delivery**.

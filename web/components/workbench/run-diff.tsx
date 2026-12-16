@@ -98,6 +98,12 @@ export interface RunDiffProps {
   // silently falls back to the normal committed-run diff when a copied URL
   // lacks `scope=review`.
   forcedScope?: DiffScope;
+  // Keep the full-run view bound to the exact snapshot used by Promote.
+  runSnapshot?: {
+    files: RunDiffFile[];
+    perFile: PreparedFile[];
+    truncated: boolean;
+  };
 }
 
 type DiffState =
@@ -362,13 +368,14 @@ export default function RunDiff({
   review,
   scopeSwitcher,
   forcedScope,
+  runSnapshot,
 }: RunDiffProps): ReactElement {
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
   const requestedScope =
     forcedScope ?? diffScopeOrDefault(searchParams.get("scope"));
-  const [state, setState] = useState<DiffState>({ kind: "loading" });
+  const [fetched, setState] = useState<DiffState>({ kind: "loading" });
   const [scope, setScope] = useState<DiffScope>(requestedScope);
   const [refreshNonce, setRefreshNonce] = useState(0);
   const [scopes, setScopes] = useState<DiffScopeAvailability | null>(null);
@@ -516,6 +523,16 @@ export default function RunDiff({
     router.refresh();
   };
 
+  const state: DiffState =
+    scope === "run" && runSnapshot
+      ? {
+          ...runSnapshot,
+          kind: "ready",
+          renderUnavailable: false,
+          workspaceMedia: fetched.kind === "ready" && fetched.workspaceMedia,
+        }
+      : fetched;
+
   if (state.kind === "loading") {
     return (
       <p
@@ -596,7 +613,6 @@ export default function RunDiff({
       </p>
       <DiffView
         files={state.files}
-        mediaRunId={state.workspaceMedia ? runId : undefined}
         labels={{
           empty: labels.empty,
           bodyUnavailable: labels.bodyUnavailable,
@@ -616,6 +632,7 @@ export default function RunDiff({
           unified: labels.unified,
           truncated: labels.truncated,
         }}
+        mediaRunId={state.workspaceMedia ? runId : undefined}
         perFile={state.perFile}
         renderUnavailable={state.renderUnavailable}
         review={hasReview ? diffReview : undefined}

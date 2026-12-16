@@ -3,6 +3,7 @@ import type { FlowRunResultDto } from "@/lib/runs/flow-result-dto";
 
 import Link from "next/link";
 
+import { runChangesHref } from "@/lib/runs/run-query-state";
 import {
   AttemptFailure,
   type AttemptFailureLabels,
@@ -66,7 +67,7 @@ export function AgentRunCenter({
           <Link
             className="rounded-full border border-line bg-ivory px-3 py-2 font-mono text-[11px] font-semibold text-ink hover:border-amber hover:text-amber"
             data-testid="agent-run-review-cta"
-            href={`/runs/${result.run.runId}?wb=diff`}
+            href={runChangesHref(`/runs/${result.run.runId}`)}
           >
             {labels.reviewChanges}
           </Link>
@@ -112,7 +113,7 @@ export function AgentRunCenter({
         <div className="mt-4">
           <Link
             className="font-mono text-[11px] font-semibold text-amber hover:text-ink"
-            href={`/runs/${result.run.runId}?wb=diff`}
+            href={runChangesHref(`/runs/${result.run.runId}`)}
           >
             {labels.openDiff}
           </Link>

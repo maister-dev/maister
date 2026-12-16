@@ -35,6 +35,7 @@ import {
   buildRunHref,
   parseRunQueryState,
   readRunPeekQuery,
+  runChangesHref,
 } from "@/lib/runs/run-query-state";
 import {
   AttemptFailure,
@@ -529,7 +530,7 @@ export function FlowRunCenter({
             <Link
               className="rounded-full border border-line bg-ivory px-3 py-2 font-mono text-[11px] font-semibold text-ink hover:border-amber hover:text-amber"
               data-testid="flow-run-review-cta"
-              href={buildRunHref(pathname, query, { wb: "diff" })}
+              href={runChangesHref(pathname, query)}
             >
               {labels.reviewChanges}
             </Link>

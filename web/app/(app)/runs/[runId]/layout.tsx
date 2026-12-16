@@ -239,7 +239,7 @@ import {
 } from "@/lib/runs/inspector-actions";
 import { type WorkbenchRunStatus } from "@/lib/workbench-lifecycle/policy";
 import { RUN_STATUS_KEYS, type RunStatusKey } from "@/lib/runs/run-status-tone";
-import { runReviewHref } from "@/lib/runs/run-query-state";
+import { runChangesHref, runReviewHref } from "@/lib/runs/run-query-state";
 import { DirtyResolutionBanner } from "@/components/runs/dirty-resolution-banner";
 import { DeliveryPolicyCancelButton } from "@/components/runs/delivery-policy-cancel-button";
 import { GateChatPanel } from "@/components/runs/gate-chat-panel";
@@ -279,6 +279,7 @@ type ReviewPanelData = {
   legacyNeedsRelaunch: boolean;
   reviewedSource?: ReviewedPromotionSource;
   addressedReviewUnavailable?: boolean;
+  addressedDirty?: boolean;
 };
 
 async function buildAddressedReviewPanelData(
@@ -322,7 +323,7 @@ async function buildAddressedReviewPanelData(
           targetRef: `refs/heads/${targetBranch}`,
         }),
   ]);
-  const { workspace: after } = await readAddressedWorkspaceStatus(
+  const { workspace: after, workingTree } = await readAddressedWorkspaceStatus(
     db,
     workspace,
   );
@@ -338,6 +339,7 @@ async function buildAddressedReviewPanelData(
     baseCommit: source.baseCommit,
     targetBranch,
     reviewedTargetCommit: target?.priorTarget ?? null,
+    addressedDirty: workingTree !== "clean",
     promotionMode: deliveryPolicy.strategy,
     deliveryPolicy,
     diff: await prepareDiff(source.diff, source.truncated),
@@ -1574,6 +1576,10 @@ export default async function RunDetailLayout({
           : null;
   const isCutoverHistory = detail.cutoverFailure !== null;
   const hasWorkbench = !!flowGraphData || showAgentCenter || isCutoverHistory;
+  const deliveryHref =
+    hasWorkbench && !isOperational
+      ? runChangesHref(`/runs/${detail.runId}`)
+      : "#review-panel";
   // ADR-181 D2: the viewer's own set — the claim owner of an open rework claim
   // gets the git set; `detail.lifecycleActions` is the viewer-less projection.
   const viewerLifecycleActions = lifecycleActionsForViewer(detail, user.id);
@@ -1680,7 +1686,7 @@ export default async function RunDetailLayout({
           {
             id: "reviewChanges",
             label: t("flowCenterReviewChanges"),
-            href: `/runs/${detail.runId}?wb=diff`,
+            href: deliveryHref,
           },
         ]
       : []),
@@ -2024,13 +2030,15 @@ export default async function RunDetailLayout({
   } else if (showReview && reviewData) {
     nextAction = {
       label: t("flowCenterReviewChanges"),
-      href: "#review-panel",
+      href: deliveryHref,
       reason: t(
-        !canAct
-          ? "outcomeReadOnly"
-          : headerPromotionOperation
-            ? "outcomeDeliveryAvailable"
-            : "outcomeReviewRequired",
+        reviewData.addressedDirty
+          ? "addressedDirty"
+          : !canAct
+            ? "outcomeReadOnly"
+            : headerPromotionOperation
+              ? "outcomeDeliveryAvailable"
+              : "outcomeReviewRequired",
       ),
     };
   } else if (canAct && detail.continuation.reworkClaimAvailable) {
@@ -2133,6 +2141,63 @@ export default async function RunDetailLayout({
       throw error;
     }
   }
+
+  const runDiff = (
+    <RunDiff
+      labels={flowGraphData?.diffLabels ?? workbenchDiffLabels}
+      runId={detail.runId}
+      runSnapshot={reviewData?.diff}
+      scopeSwitcher={workbenchDiffScopeLabels}
+    />
+  );
+  const deliveryPanel = showReview && reviewData ? (
+    <ReviewPanel
+      addressedDirty={reviewData.addressedDirty}
+      addressedReviewUnavailable={reviewData.addressedReviewUnavailable}
+      aheadBehind={syncPanel?.aheadBehind ?? null}
+      baseBranch={reviewData.baseBranch}
+      baseCommit={reviewData.baseCommit}
+      branchDeliveryAttempted={detail.branchDelivery?.attempted}
+      branchDeliveryError={detail.branchDelivery?.error}
+      canPromote={
+        canAct &&
+        (!detail.addressedCheckout ||
+          (!!reviewData.reviewedSource &&
+            (reviewData.promotionMode === "publish_branch" ||
+              !!reviewData.reviewedTargetCommit)))
+      }
+      checksLink={reviewOwnsChecks ? attention : null}
+      deliveryPolicy={reviewData.deliveryPolicy}
+      diff={reviewData.diff}
+      diffContent={hasWorkbench && !isOperational ? runDiff : undefined}
+      displayParentRepoPath={displayParentRepoPath}
+      driftDetected={reviewData.driftDetected}
+      id="review-panel"
+      labels={reviewLabels}
+      legacyNeedsRelaunch={reviewData.legacyNeedsRelaunch}
+      parentRepoPath={detail.parentRepoPath}
+      prNumber={detail.prNumber}
+      promotionMode={reviewData.promotionMode}
+      prUrl={detail.prUrl}
+      readiness={reviewReadiness}
+      reviewedSource={reviewData.reviewedSource}
+      reviewedTargetCommit={reviewData.reviewedTargetCommit}
+      runBranch={detail.branch}
+      runId={detail.runId}
+      sync={syncPanel?.sync ?? null}
+      targetBranch={reviewData.targetBranch}
+      taskResolutionEditable={
+        detail.taskNumber !== null &&
+        detail.prNumber === null &&
+        !detail.prUrl
+      }
+      updateHref={gitPanelHref({
+        runId: detail.runId,
+        runKind: detail.runKind,
+        actionId: "update",
+      })}
+    />
+  ) : null;
 
   return (
     <RunPeekController
@@ -2287,11 +2352,13 @@ export default async function RunDetailLayout({
         projectLabel={
           productText ? productText("projectWork") : t("backToBoard")
         }
-        promotionOperation={headerPromotionOperation}
+        promotionOperation={
+          detail.addressedCheckout ? null : headerPromotionOperation
+        }
         prState={detail.prState}
         reviewHref={
-          nextAction?.href === "#review-panel" && headerPromotionOperation
-            ? "#review-panel"
+          nextAction?.href === deliveryHref
+            ? deliveryHref
             : null
         }
         runId={detail.runId}
@@ -2921,13 +2988,8 @@ export default async function RunDetailLayout({
           {hasWorkbench ? (
             <section className="min-w-0 max-w-full" data-testid="run-workbench">
               <WorkbenchPanel
-                diff={
-                  <RunDiff
-                    labels={flowGraphData?.diffLabels ?? workbenchDiffLabels}
-                    runId={detail.runId}
-                    scopeSwitcher={workbenchDiffScopeLabels}
-                  />
-                }
+                diff={deliveryPanel ?? runDiff}
+                reviewLabel={deliveryPanel ? t("flowCenterReviewChanges") : undefined}
                 evidence={
                   <>
                     {checksSummary}
@@ -2974,53 +3036,7 @@ export default async function RunDetailLayout({
             </section>
           ) : null}
 
-          {showReview && reviewData ? (
-            <ReviewPanel
-              addressedReviewUnavailable={reviewData.addressedReviewUnavailable}
-              aheadBehind={syncPanel?.aheadBehind ?? null}
-              baseBranch={reviewData.baseBranch}
-              baseCommit={reviewData.baseCommit}
-              branchDeliveryAttempted={detail.branchDelivery?.attempted}
-              branchDeliveryError={detail.branchDelivery?.error}
-              canPromote={
-                canAct &&
-                (!detail.addressedCheckout ||
-                  (!!reviewData.reviewedSource &&
-                    (reviewData.promotionMode === "publish_branch" ||
-                      (reviewData.deliveryPolicy.push === "on_success" &&
-                        !!reviewData.reviewedTargetCommit))))
-              }
-              checksLink={reviewOwnsChecks ? attention : null}
-              deliveryPolicy={reviewData.deliveryPolicy}
-              diff={reviewData.diff}
-              displayParentRepoPath={displayParentRepoPath}
-              driftDetected={reviewData.driftDetected}
-              id="review-panel"
-              labels={reviewLabels}
-              legacyNeedsRelaunch={reviewData.legacyNeedsRelaunch}
-              parentRepoPath={detail.parentRepoPath}
-              prNumber={detail.prNumber}
-              promotionMode={reviewData.promotionMode}
-              prUrl={detail.prUrl}
-              readiness={reviewReadiness}
-              reviewedSource={reviewData.reviewedSource}
-              reviewedTargetCommit={reviewData.reviewedTargetCommit}
-              runBranch={detail.branch}
-              runId={detail.runId}
-              sync={syncPanel?.sync ?? null}
-              targetBranch={reviewData.targetBranch}
-              taskResolutionEditable={
-                detail.taskNumber !== null &&
-                detail.prNumber === null &&
-                !detail.prUrl
-              }
-              updateHref={gitPanelHref({
-                runId: detail.runId,
-                runKind: detail.runKind,
-                actionId: "update",
-              })}
-            />
-          ) : null}
+          {!hasWorkbench || isOperational ? deliveryPanel : null}
 
           {/* ADR-126: auto-promotion verdict + Hold/Release (Review flow runs) or
               the "promoted automatically via lane X" note (Done runs). Self-hides

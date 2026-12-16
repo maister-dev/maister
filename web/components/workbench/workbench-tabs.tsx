@@ -18,6 +18,7 @@ export interface WorkbenchTabsLabels {
 export interface WorkbenchTabsProps {
   runId: string;
   active: WorkbenchTab;
+  scroll?: boolean;
   labels: WorkbenchTabsLabels;
   pathname?: string;
   searchParams?: RunSearchParamsInput;
@@ -36,6 +37,7 @@ export const WORKBENCH_TABS: readonly WorkbenchTab[] = [
 export function WorkbenchTabs({
   runId,
   active,
+  scroll,
   labels,
   pathname,
   searchParams,
@@ -45,6 +47,7 @@ export function WorkbenchTabs({
 
   const items: TabItem[] = tabs.map((tab) => ({
     key: tab,
+    scroll,
     label: labels[tab],
     href: buildRunHref(hrefPath, searchParams, { wb: tab }),
   }));

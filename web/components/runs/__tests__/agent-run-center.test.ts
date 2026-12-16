@@ -188,7 +188,7 @@ describe("AgentRunCenter", () => {
     });
 
     expect(html).toContain('data-testid="agent-run-review-cta"');
-    expect(html).toContain('href="/runs/run-1?wb=diff"');
+    expect(html).toContain('href="/runs/run-1?wb=diff#workbench-changes"');
   });
 
   it("marks terminal agent runs without rendering scratch conversation controls", () => {
@@ -219,7 +219,7 @@ describe("AgentRunCenter", () => {
       },
     });
 
-    expect(html).toContain('href="/runs/run-1?wb=diff"');
+    expect(html).toContain('href="/runs/run-1?wb=diff#workbench-changes"');
     expect(html).not.toContain("node=");
   });
 });

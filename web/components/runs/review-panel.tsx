@@ -109,6 +109,7 @@ export interface ReviewPanelProps {
   checksLink?: ReactNode;
   readiness: ReadinessDTO | null;
   diff: ReviewPanelDiff;
+  diffContent?: ReactNode;
   labels: ReviewPanelLabels;
   prUrl?: string | null;
   prNumber?: number | null;
@@ -130,6 +131,7 @@ export interface ReviewPanelProps {
   // boundary — this is UI consistency / defense-in-depth.
   canPromote?: boolean;
   addressedReviewUnavailable?: boolean;
+  addressedDirty?: boolean;
   reviewedSource?: ReviewedPromotionSource;
   // ADR-141: behind/ahead of the run branch vs its target (null when
   // the count could not be derived); branch-sync dialog seed + in-progress state.
@@ -201,6 +203,7 @@ export function ReviewPanel({
   checksLink,
   readiness,
   diff,
+  diffContent,
   labels,
   prUrl,
   prNumber,
@@ -211,6 +214,7 @@ export function ReviewPanel({
   conflict,
   canPromote = true,
   addressedReviewUnavailable = false,
+  addressedDirty = false,
   reviewedSource,
   aheadBehind = null,
   sync = null,
@@ -222,6 +226,18 @@ export function ReviewPanel({
   const router = useRouter();
   const [mode, setMode] = useState<PromotionMode>(promotionMode);
   const publishesBranch = promotionMode === "publish_branch";
+  const needsPushConsent =
+    !!reviewedSource && !publishesBranch && deliveryPolicy.push === "never";
+  const [approvedPush, setApprovedPush] = useState<string | null>(null);
+  const pushKey = JSON.stringify([
+    runId,
+    mode,
+    targetBranch,
+    reviewedTargetCommit,
+    reviewedSource?.fingerprint,
+    reviewedSource?.head,
+  ]);
+  const awaitingConsent = needsPushConsent && approvedPush !== pushKey;
   const [busy, setBusy] = useState(false);
   const [promotionSlow, setPromotionSlow] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -244,14 +260,18 @@ export function ReviewPanel({
           }
         : null,
     );
-  const readinessReady = readiness
-    ? publishesBranch
-      ? isPhaseReady(readiness.readiness)
-      : readiness.readiness === "ready"
-    : false;
+  const readinessReady =
+    readiness && !addressedDirty
+      ? publishesBranch
+        ? isPhaseReady(readiness.readiness)
+        : readiness.readiness === "ready"
+      : false;
   const promotionInput = {
     targetBranch,
-    deliveryPolicy,
+    deliveryPolicy:
+      needsPushConsent && !awaitingConsent
+        ? { ...deliveryPolicy, push: "on_success" as const }
+        : deliveryPolicy,
     mode,
     reviewedTargetCommit,
     reviewedSource,
@@ -290,7 +310,7 @@ export function ReviewPanel({
   async function promote(allowTargetDrift: boolean): Promise<void> {
     const body = buildPromotionRequestBody(promotionInput, allowTargetDrift);
 
-    if (!body) return;
+    if (!body || awaitingConsent || busy) return;
 
     setBusy(true);
     setError(null);
@@ -341,7 +361,23 @@ export function ReviewPanel({
 
       const reason = data?.details?.reason;
 
-      if (reason === "review_source_changed") {
+      if (reason === "workspace_protocol_unsupported") {
+        setError(t("addressedDeliveryUnsupported"));
+
+        return;
+      }
+
+      if (reason === "dirty_worktree") {
+        setError(t("addressedDirty"));
+
+        return;
+      }
+
+      if (
+        reason === "review_source_changed" ||
+        reason === "review_source_required" ||
+        reason === "reviewed_target_required"
+      ) {
         setError(t("addressedReviewChanged"));
         router.refresh();
 
@@ -423,7 +459,7 @@ export function ReviewPanel({
   return (
     <section
       aria-busy={busy || syncClaimed}
-      className={clsx(shell, "mt-6 p-5")}
+      className={clsx(shell, !diffContent && "mt-6", "p-5")}
       data-testid="review-panel"
       id={id}
     >
@@ -530,6 +566,11 @@ export function ReviewPanel({
             {readinessReady ? labels.readinessReady : labels.readinessBlocked}
           </span>
           {checksLink}
+          {addressedDirty ? (
+            <p className="mt-2 text-sm text-amber" role="status">
+              {t("addressedDirty")}
+            </p>
+          ) : null}
           {!readinessReady && readiness.reasons.length > 0 ? (
             <ul className="mt-2 flex list-none flex-col gap-1 p-0 font-mono text-[10.5px] text-mute">
               {readiness.reasons.map((reason) => (
@@ -537,36 +578,6 @@ export function ReviewPanel({
               ))}
             </ul>
           ) : null}
-        </div>
-      ) : null}
-
-      {/* ADR-066 diff (server-built Shiki bundle, split/inline) */}
-      {!addressedReviewUnavailable ? (
-        <div className="mb-4">
-          <DiffView
-            files={diff.files}
-            labels={{
-              empty: tWorkbench("diff.empty"),
-              bodyUnavailable: tWorkbench("diff.bodyUnavailable"),
-              added: tWorkbench("diff.added"),
-              removed: tWorkbench("diff.removed"),
-              displayMode: tWorkbench("diff.displayMode"),
-              rich: tWorkbench("diff.rich"),
-              raw: tWorkbench("diff.raw"),
-              filterFiles: tWorkbench("diff.filterFiles"),
-              filterFilesPlaceholder: tWorkbench("diff.filterFilesPlaceholder"),
-              filterNoMatches: tWorkbench("diff.filterNoMatches"),
-              showFiles: tWorkbench("diff.showFiles"),
-              hideFiles: tWorkbench("diff.hideFiles"),
-              refresh: tWorkbench("diff.refresh"),
-              viewMode: tWorkbench("diff.viewMode"),
-              split: tWorkbench("diff.split"),
-              unified: tWorkbench("diff.unified"),
-              truncated: tWorkbench("diff.truncated"),
-            }}
-            perFile={diff.perFile}
-            truncated={diff.truncated}
-          />
         </div>
       ) : null}
 
@@ -646,7 +657,8 @@ export function ReviewPanel({
         >
           {t("relaunchToPromote")}
         </p>
-      ) : !canPromote ? null : diff.truncated && !truncationAck ? (
+      ) : !canPromote || addressedDirty ? null : diff.truncated &&
+        !truncationAck ? (
         <div
           className="rounded-[10px] border border-amber-line bg-amber-soft p-4"
           data-testid="review-diff-truncated"
@@ -701,8 +713,23 @@ export function ReviewPanel({
                 },
               ]}
               value={mode}
-              onChange={(value) => setMode(value as PromotionMode)}
+              onChange={(value) => {
+                setApprovedPush(null);
+                setMode(value as PromotionMode);
+              }}
             />
+          ) : null}
+
+          {needsPushConsent ? (
+            <CheckboxField
+              isSelected={!awaitingConsent}
+              testId="review-push-consent"
+              onChange={(checked) => setApprovedPush(checked ? pushKey : null)}
+            >
+              {mode === "pull_request"
+                ? t("addressedPushPr")
+                : t("addressedPushMerge", { branch: targetBranch ?? "" })}
+            </CheckboxField>
           ) : null}
 
           {offersPartialWork ? (
@@ -760,7 +787,7 @@ export function ReviewPanel({
                     "border-amber font-mono text-[10px] font-bold uppercase tracking-[0.06em]",
                     busy && "opacity-60",
                   )}
-                  isDisabled={busy || syncClaimed}
+                  isDisabled={busy || syncClaimed || awaitingConsent}
                   size="sm"
                   type="button"
                   variant="secondary"
@@ -783,7 +810,7 @@ export function ReviewPanel({
                 busy && "opacity-60",
               )}
               data-testid="review-promote"
-              isDisabled={busy || syncClaimed}
+              isDisabled={busy || syncClaimed || awaitingConsent}
               size="sm"
               type="button"
               variant="primary"
@@ -845,6 +872,39 @@ export function ReviewPanel({
           ) : null}
         </div>
       )}
+      {/* ADR-066 diff (server-built Shiki bundle, split/inline) */}
+      {!addressedReviewUnavailable ? (
+        <div className="mt-4">
+          {diffContent ?? (
+            <DiffView
+              files={diff.files}
+              labels={{
+                empty: tWorkbench("diff.empty"),
+                bodyUnavailable: tWorkbench("diff.bodyUnavailable"),
+                added: tWorkbench("diff.added"),
+                removed: tWorkbench("diff.removed"),
+                displayMode: tWorkbench("diff.displayMode"),
+                rich: tWorkbench("diff.rich"),
+                raw: tWorkbench("diff.raw"),
+                filterFiles: tWorkbench("diff.filterFiles"),
+                filterFilesPlaceholder: tWorkbench(
+                  "diff.filterFilesPlaceholder",
+                ),
+                filterNoMatches: tWorkbench("diff.filterNoMatches"),
+                showFiles: tWorkbench("diff.showFiles"),
+                hideFiles: tWorkbench("diff.hideFiles"),
+                refresh: tWorkbench("diff.refresh"),
+                viewMode: tWorkbench("diff.viewMode"),
+                split: tWorkbench("diff.split"),
+                unified: tWorkbench("diff.unified"),
+                truncated: tWorkbench("diff.truncated"),
+              }}
+              perFile={diff.perFile}
+              truncated={diff.truncated}
+            />
+          )}
+        </div>
+      ) : null}
     </section>
   );
 }
