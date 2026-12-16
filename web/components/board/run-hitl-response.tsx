@@ -158,8 +158,13 @@ export interface RunHitlResponseProps {
   // approve soft-warn there).
   reviewCounts?: ReviewThreadCountsView | null;
   // Server-derived `readRepoFiles` on the run's project; gates the consensus
-  // draft download link (the payload route enforces the same action).
+  // draft download link and the Plan-review document (the payload route
+  // enforces the same action).
   canReadRepoFiles?: boolean;
+  // Run detail only (ADR-137): the Plan-review children still open on the
+  // page, and a child's 1-based place in its parent's decision order.
+  pendingPlanDecisionIds?: readonly string[] | null;
+  planDecisionPosition?: { index: number; total: number } | null;
 }
 
 export function RunHitlResponse(props: RunHitlResponseProps): ReactElement {
@@ -220,6 +225,8 @@ function LegacyRunHitlResponse({
   criticality,
   reviewCounts,
   canReadRepoFiles = false,
+  pendingPlanDecisionIds,
+  planDecisionPosition,
   answerAttribution,
   additionalNote,
 }: RunHitlResponseProps): ReactElement {
@@ -446,7 +453,10 @@ function LegacyRunHitlResponse({
         onRespond();
       } else {
         if (restoreFocusAfterResponse) {
-          requestPendingHitlFocus(runId);
+          requestPendingHitlFocus(
+            runId,
+            kind === "decision_request" ? "plan-decision" : "first",
+          );
         }
 
         startTransition(() => router.refresh());
@@ -865,10 +875,34 @@ function LegacyRunHitlResponse({
     consensusAbort: t("consensusAbort"),
     planDecisionTitle: t("planDecisionTitle"),
     planDecisionRecommendation: t("planDecisionRecommendation"),
+    planDecisionBlocking: t("planDecisionBlocking"),
+    planDecisionPosition: t("planDecisionPosition"),
+    planDecisionPros: t("planDecisionPros"),
+    planDecisionCons: t("planDecisionCons"),
+    planDecisionSubmit: busy ? t("submitting") : t("planDecisionSubmit"),
+    planDecisionSelected: t("planDecisionSelected"),
+    planDecisionChoose: t("planDecisionChoose"),
     planReviewAssumptions: t("planReviewAssumptions"),
-    planReviewAssumptionDefault: t("planReviewAssumptionDefault"),
+    planReviewAssumptionsHint: t("planReviewAssumptionsHint"),
     planReviewAssumptionImpact: t("planReviewAssumptionImpact"),
     planReviewApprovalBlocked: t("planReviewApprovalBlocked"),
+    planReviewNextStepTitle: t("planReviewNextStepTitle"),
+    planReviewDecisionsProgress: t("planReviewDecisionsProgress"),
+    planReviewDecisionsAfter: t("planReviewDecisionsAfter"),
+    planReviewDecisionAnswered: t("planReviewDecisionAnswered"),
+    planReviewDecisionCarried: t("planReviewDecisionCarried"),
+    planReviewDecisionsResolvedTitle: t("planReviewDecisionsResolvedTitle"),
+    planReviewDecisionsResolved: t("planReviewDecisionsResolved"),
+    planReviewNoDecisions: t("planReviewNoDecisions"),
+    planReviewDocumentTitle: t("planReviewDocumentTitle"),
+    planReviewDocumentSections: t("planReviewDocumentSections"),
+    planReviewDocumentExpand: t("planReviewDocumentExpand"),
+    planReviewDocumentCollapse: t("planReviewDocumentCollapse"),
+    planReviewDocumentDownload: t("planReviewDocumentDownload"),
+    planReviewDocumentLoading: t("planReviewDocumentLoading"),
+    planReviewDocumentRestricted: t("planReviewDocumentRestricted"),
+    planReviewDocumentUnavailable: t("planReviewDocumentUnavailable"),
+    planReviewDocumentClipped: t("planReviewDocumentClipped"),
   };
 
   const specialized =
@@ -900,8 +934,11 @@ function LegacyRunHitlResponse({
       labels={labels}
       nodeInterrupt={nodeInterrupt}
       options={options}
+      pendingPlanDecisionIds={pendingPlanDecisionIds}
+      planDecisionPosition={planDecisionPosition}
       reviewCounts={reviewCounts}
       reviewSchema={reviewSchema}
+      runId={runId}
       schema={schema}
       onBudgetAbandon={handleBudgetAbandon}
       onBudgetBranchNameChange={setBudgetBranchName}

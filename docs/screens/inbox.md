@@ -138,7 +138,10 @@ the project-group header) with three disclosure tiers:
   **stage chip** (node label + type icon) · **branch chip** (the workspace) ·
   time · the prompt (1–2 lines) · a binary permission ask shows `Allow`/`Deny`
   inline (answerable without expanding) · `View run`. Form/human asks show a
-  Respond affordance + `View run`.
+  Respond affordance + `View run`. Respond opens the card, scrolls the
+  respond controls into view and focuses the selected choice of a radio group,
+  otherwise the first control; on an open card or a Desk row it does the same
+  without changing the disclosure.
 - **Expanded (decide), lazy:** fetches `inbox-context` (`role="status"` while
   loading, `role="alert"` + retry on error) → **Gates & evidence** (per-gate
   chips, blocking-first, capped with "+k more") + a **separate neutral stale
@@ -176,6 +179,20 @@ the project-group header) with three disclosure tiers:
 
 Per-card criticality accent (critical red / high amber / medium info / low
 neutral); the prior block-level amber "alarm" chrome is removed.
+
+### The task card
+
+Open requests of one run share one **task card** (`hitl-task-card`), in the
+order their first request appears. A lone request keeps the HITL card. A Plan
+review (ADR-137) always becomes a task card and shows its sequence as three
+steps: answer the plan decisions, the plan is reworked with the answers, then
+open the plan and approve it. While decisions are open the card shows one at a
+time, in the parent's decision order, as "Decision n of m" with its respond
+controls. After an answer the next decision takes its place and keeps focus.
+When nothing is left to ask, including a round whose decisions all kept their
+earlier answers, the card links to the run's pending input to read the plan
+and approve it. Other runs with several open requests list each request with
+its own disclosure.
 
 ### The clarification card (Designed — ADR-189)
 
@@ -423,9 +440,11 @@ Space-owned decisions appear in their own section. A confirmation requires the c
 
 The card identifies the immutable plan review, shows the blocking question,
 recommended option and consequences, and offers only the server-provided option
-IDs. On submit it disables the choice, reports localized failure/retry feedback,
-and removes itself when answered or parent-reworked. It does not create or mark
-social Inbox items; the parent review keeps its existing gate chat.
+IDs as a radio group with the recommendation preselected; **Answer** submits
+the selected option. On submit it disables the choice, reports localized
+failure/retry feedback, and removes itself when answered or parent-reworked.
+It does not create or mark social Inbox items; the parent review keeps its
+existing gate chat. The card is shared with the [run page](runs/flow-run.md#plan-review-panel-implemented--adr-137).
 
 ## Designed agent activity extension
 

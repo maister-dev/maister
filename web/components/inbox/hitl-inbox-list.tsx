@@ -6,6 +6,8 @@ import { FolderIcon } from "@heroicons/react/24/outline";
 import { getTranslations } from "next-intl/server";
 
 import { HitlCard } from "@/components/inbox/hitl-card";
+import { HitlTaskCard } from "@/components/inbox/hitl-task-card";
+import { groupHitlInbox } from "@/lib/inbox/hitl-task-groups";
 
 interface GridProps {
   items: HitlItem[];
@@ -17,7 +19,8 @@ interface GridProps {
 
 // Responsive grid of unified HITL cards — two columns on wide screens, one
 // otherwise. Used directly by the per-project board (single project, no group
-// header) and per group by the cross-project list below.
+// header) and per group by the cross-project list below. A run with several
+// open requests, or a Plan review, renders as one task card.
 export function HitlInboxGrid({
   items,
   canAct,
@@ -26,15 +29,25 @@ export function HitlInboxGrid({
 }: GridProps): ReactElement {
   return (
     <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
-      {items.map((item) => (
-        <HitlCard
-          key={item.hitlRequestId}
-          canAct={canAct}
-          canReadRepoFiles={canReadRepoFiles}
-          currentUserId={currentUserId}
-          item={item}
-        />
-      ))}
+      {groupHitlInbox(items).map((entry) =>
+        entry.kind === "request" ? (
+          <HitlCard
+            key={entry.item.hitlRequestId}
+            canAct={canAct}
+            canReadRepoFiles={canReadRepoFiles}
+            currentUserId={currentUserId}
+            item={entry.item}
+          />
+        ) : (
+          <HitlTaskCard
+            key={`run:${entry.runId}`}
+            canAct={canAct}
+            canReadRepoFiles={canReadRepoFiles}
+            currentUserId={currentUserId}
+            entry={entry}
+          />
+        ),
+      )}
     </div>
   );
 }

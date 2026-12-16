@@ -1482,6 +1482,35 @@
     "needsActionTitle": "Needs your action · {count}",
     "waiting": "{count} waiting",
     "respond": "Respond",
+    "taskCard": {
+      "summary": {
+        "decisions": "The plan needs your decisions: {left} of {total} left",
+        "approve": "The plan is ready for your approval"
+      },
+      "stepsLabel": "Plan review steps",
+      "steps": {
+        "decisions": {
+          "title": "Answer the plan decisions",
+          "progress": "{answered} of {total} answered",
+          "none": "none needed"
+        },
+        "rework": {
+          "title": "The plan is reworked with your answers",
+          "upcoming": "after the last answer, then it returns here",
+          "done": "done, the plan was updated",
+          "skipped": "not needed"
+        },
+        "approve": {
+          "title": "Open the plan and approve it",
+          "upcoming": "when the reworked plan returns",
+          "current": "read the plan on the run page, then approve"
+        }
+      },
+      "decisionPosition": "Decision {n} of {m}",
+      "openPlan": "Open the plan to approve",
+      "requestCount": "{count, plural, one {# request waits for an answer} other {# requests wait for an answer}}",
+      "requestPosition": "{n}/{m}"
+    },
     "agentQuestion": "Agent question",
     "answerClarification": "Answer clarification",
     "viewRun": "View run",
@@ -3526,6 +3555,11 @@
     "backToBoard": "Back to board",
     "runnerResolutionWarningTitle": "Runner changed by availability",
     "noPending": "No input is pending for this run.",
+    "nextPending": {
+      "title": "The next task waits for your answer",
+      "requests": "{count, plural, one {# request} other {# requests}}",
+      "go": "Go to the next task"
+    },
     "cutoverFailureTitle": "Failed during the engine 3.0 graph-only upgrade",
     "cutoverFailureReason": "This unfinished legacy steps[] run was closed during the upgrade. Its run history, evidence, and worktree remain available, but it cannot be resumed, recovered, promoted, or retried.",
     "cutoverFailureHistory": "View history",
@@ -4004,9 +4038,34 @@
     "planDecisionTitle": "Plan decision",
     "planDecisionRecommendation": "Recommended",
     "planReviewAssumptions": "Assumptions",
-    "planReviewAssumptionDefault": "Default",
     "planReviewAssumptionImpact": "Impact",
     "planReviewApprovalBlocked": "Answer blocking plan decisions before approval.",
+    "planReviewPrompt": "Review the plan prepared for this run.",
+    "planDecisionBlocking": "Blocks approval",
+    "planDecisionPosition": "$n of $m",
+    "planDecisionPros": "Pros",
+    "planDecisionCons": "Cons",
+    "planDecisionSubmit": "Answer",
+    "planDecisionSelected": "Your choice:",
+    "planDecisionChoose": "Choose an option",
+    "planReviewAssumptionsHint": "accepted as written on approval; open one to see the reasoning",
+    "planReviewNextStepTitle": "First answer the plan decisions",
+    "planReviewDecisionsProgress": "$n of $m answered",
+    "planReviewDecisionsAfter": "After the last answer the plan is sent back for rework with your answers, then returns here for review. You approve the new version.",
+    "planReviewDecisionAnswered": "Answered",
+    "planReviewDecisionCarried": "Kept from the previous round:",
+    "planReviewDecisionsResolvedTitle": "All plan decisions are answered",
+    "planReviewDecisionsResolved": "Your answers from the previous round were kept, so nothing is asked again. Read the plan, then approve it or request rework with a comment.",
+    "planReviewNoDecisions": "Read the plan and its assumptions, then approve it or request rework with a comment.",
+    "planReviewDocumentTitle": "Plan document",
+    "planReviewDocumentSections": "Plan sections",
+    "planReviewDocumentExpand": "Expand",
+    "planReviewDocumentCollapse": "Collapse",
+    "planReviewDocumentDownload": "Download .md",
+    "planReviewDocumentLoading": "Loading the plan…",
+    "planReviewDocumentRestricted": "You do not have access to the plan's content.",
+    "planReviewDocumentUnavailable": "The plan document is unavailable right now.",
+    "planReviewDocumentClipped": "Only the beginning of a long plan is shown. Download it to read everything.",
     "consensusResolutionRequired": "Write a resolution before submitting.",
     "error": {
       "generic": "Something went wrong. Try again.",

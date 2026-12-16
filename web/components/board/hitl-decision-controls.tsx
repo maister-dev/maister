@@ -43,6 +43,22 @@ import {
   decodeConsensusResolutionSchema,
   isConsensusDraftPickable,
 } from "@/lib/flows/consensus-resolution";
+import {
+  PlanDecisionCard,
+  PlanReviewAssumptions,
+  PlanReviewDocument,
+  PlanReviewOverview,
+  type PlanReviewPanelLabels,
+} from "@/components/board/plan-review-panels";
+import {
+  planReviewDecisionFromSchema,
+  planReviewParentFromSchema,
+} from "@/lib/flows/plan-review-view";
+
+export {
+  planReviewDecisionFromSchema,
+  type PlanReviewDecisionView,
+} from "@/lib/flows/plan-review-view";
 
 // Structural mirror of the server's NodeInterruptOptionMatrix. Declared from
 // the widget's own prop types rather than imported from the server-only
@@ -83,7 +99,8 @@ type ConsensusCardMappedLabels = Partial<
   >
 >;
 
-export interface HitlDecisionControlsLabels extends ConsensusCardMappedLabels {
+export interface HitlDecisionControlsLabels
+  extends ConsensusCardMappedLabels, PlanReviewPanelLabels {
   criticalityLabel: string;
   "criticality.low": string;
   "criticality.medium": string;
@@ -196,11 +213,6 @@ export interface HitlDecisionControlsLabels extends ConsensusCardMappedLabels {
   consensusTechnicalFailureRow?: string;
   consensusTechnicalFailureTarget?: string;
   consensusTechnicalDiagnostic?: string;
-  planDecisionTitle?: string;
-  planDecisionRecommendation?: string;
-  planReviewAssumptions?: string;
-  planReviewAssumptionDefault?: string;
-  planReviewAssumptionImpact?: string;
   planReviewApprovalBlocked?: string;
 }
 
@@ -215,66 +227,6 @@ export interface ReviewSchema {
   maxLoops?: number | null;
   gateAttempt?: number;
   planReview?: unknown;
-}
-
-type PlanReviewAssumptionView = {
-  id: string;
-  statement: string;
-  defaultLabel: string;
-  impact: string;
-};
-
-type PlanReviewParentView = {
-  assumptions: PlanReviewAssumptionView[];
-  decisionCount: number;
-};
-
-function planReviewParentFromSchema(
-  schema: ReviewSchema | null,
-): PlanReviewParentView | null {
-  const raw = schema?.planReview;
-
-  if (!raw || typeof raw !== "object") return null;
-  const value = raw as { assumptions?: unknown; decisions?: unknown };
-
-  if (!Array.isArray(value.assumptions) || !Array.isArray(value.decisions)) {
-    return null;
-  }
-
-  const assumptions = value.assumptions
-    .map((assumption) => {
-      if (!assumption || typeof assumption !== "object") return null;
-      const item = assumption as {
-        id?: unknown;
-        statement?: unknown;
-        impact?: unknown;
-        defaultDecision?: { label?: unknown };
-      };
-
-      if (
-        typeof item.id !== "string" ||
-        typeof item.statement !== "string" ||
-        typeof item.impact !== "string" ||
-        typeof item.defaultDecision?.label !== "string"
-      ) {
-        return null;
-      }
-
-      return {
-        id: item.id,
-        statement: item.statement,
-        defaultLabel: item.defaultDecision.label,
-        impact: item.impact,
-      };
-    })
-    .filter(
-      (assumption): assumption is PlanReviewAssumptionView =>
-        assumption !== null,
-    );
-
-  return assumptions.length === value.assumptions.length
-    ? { assumptions, decisionCount: value.decisions.length }
-    : null;
 }
 
 export interface ReviewLoopInfo {
@@ -443,6 +395,12 @@ export interface HitlDecisionControlsProps {
   // is agent output that can quote repository files; its download link is shown
   // only to readers the payload route will serve. Defaults to hidden.
   canReadRepoFiles?: boolean;
+  // The run that owns the HITL row; locates the Plan-review document snapshot.
+  runId?: string;
+  // Run-detail only: the Plan-review children still open on this page, and a
+  // child's place in its parent's decision order. Other surfaces omit both.
+  pendingPlanDecisionIds?: readonly string[] | null;
+  planDecisionPosition?: { index: number; total: number } | null;
   error: string | null;
   labels: HitlDecisionControlsLabels;
   onCommentsChange: (v: string) => void;
@@ -590,59 +548,6 @@ export function hookTripFromSchema(schema: unknown): HookTripView | null {
     rule: s.rule,
     ...(title ? { toolCallTitle: title } : {}),
     ...(diagnostics ? { diagnostics } : {}),
-  };
-}
-
-export interface PlanReviewDecisionView {
-  question: string;
-  options: Array<{ id: string; label: string; consequences: string }>;
-  recommendation?: string;
-}
-
-export function planReviewDecisionFromSchema(
-  schema: unknown,
-): PlanReviewDecisionView | null {
-  if (!schema || typeof schema !== "object") return null;
-  const value = schema as Record<string, unknown>;
-
-  if (value.version !== 1 || typeof value.question !== "string") return null;
-
-  const options = Array.isArray(value.options)
-    ? value.options
-        .map((option) => {
-          if (!option || typeof option !== "object") return null;
-          const record = option as Record<string, unknown>;
-
-          if (
-            typeof record.id !== "string" ||
-            typeof record.label !== "string" ||
-            typeof record.consequences !== "string"
-          ) {
-            return null;
-          }
-
-          return {
-            id: record.id,
-            label: record.label,
-            consequences: record.consequences,
-          };
-        })
-        .filter(
-          (
-            option,
-          ): option is { id: string; label: string; consequences: string } =>
-            option !== null,
-        )
-    : [];
-
-  if (options.length < 2) return null;
-
-  return {
-    question: value.question,
-    options,
-    ...(typeof value.recommendation === "string"
-      ? { recommendation: value.recommendation }
-      : {}),
   };
 }
 
@@ -1449,6 +1354,9 @@ export function HitlDecisionControls({
   disabled,
   compact,
   canReadRepoFiles = false,
+  runId,
+  pendingPlanDecisionIds,
+  planDecisionPosition,
   error,
   labels,
   onCommentsChange,
@@ -1502,6 +1410,12 @@ export function HitlDecisionControls({
   // from the server-computed counts. Approve is NEVER blocked.
   const loopInfo = reviewLoopInfo(reviewSchema);
   const planReviewParent = planReviewParentFromSchema(reviewSchema);
+  // Approval waits until every decision child is answered, here or kept from
+  // the previous round (the server rule). Without the pending list the plan's
+  // own decisions are the only evidence.
+  const planBlocked =
+    (planReviewParent?.decisionCount ?? 0) > 0 &&
+    (pendingPlanDecisionIds == null || pendingPlanDecisionIds.length > 0);
   const reworkExhausted = loopInfo?.exhausted ?? false;
   const openCount = reviewCounts?.openCount ?? 0;
   const outdatedCount = reviewCounts?.outdatedCount ?? 0;
@@ -1530,29 +1444,27 @@ export function HitlDecisionControls({
       {reviewSchema ? (
         <>
           {planReviewParent ? (
-            <div className="flex flex-col gap-2 rounded-[8px] border border-line bg-paper p-3">
-              <p className="font-mono text-[10.5px] font-semibold uppercase tracking-[0.06em] text-mute">
-                {labels.planReviewAssumptions ?? "Assumptions"}
-              </p>
-              {planReviewParent.assumptions.map((assumption) => (
-                <div key={assumption.id} className="text-[11.5px] text-ink-2">
-                  <p>{assumption.statement}</p>
-                  <p className="mt-1 text-mute">
-                    {labels.planReviewAssumptionDefault ?? "Default"}:{" "}
-                    {assumption.defaultLabel}
-                  </p>
-                  <p className="mt-1 text-mute">
-                    {labels.planReviewAssumptionImpact ?? "Impact"}:{" "}
-                    {assumption.impact}
-                  </p>
-                </div>
-              ))}
-              {planReviewParent.decisionCount > 0 ? (
-                <p className="font-mono text-[11px] text-amber">
-                  {labels.planReviewApprovalBlocked ??
-                    "Answer blocking plan decisions before approval."}
-                </p>
+            <div
+              className="flex flex-col gap-3"
+              data-testid="plan-review-panel"
+            >
+              <PlanReviewOverview
+                labels={labels}
+                parent={planReviewParent}
+                pendingDecisionIds={pendingPlanDecisionIds}
+              />
+              {runId && planReviewParent.documentArtifactId ? (
+                <PlanReviewDocument
+                  artifactId={planReviewParent.documentArtifactId}
+                  canRead={canReadRepoFiles}
+                  labels={labels}
+                  runId={runId}
+                />
               ) : null}
+              <PlanReviewAssumptions
+                assumptions={planReviewParent.assumptions}
+                labels={labels}
+              />
             </div>
           ) : null}
           {loopInfo !== null || openCount > 0 || outdatedCount > 0 ? (
@@ -1614,12 +1526,16 @@ export function HitlDecisionControls({
                 disabled={
                   disabled ||
                   reworkLocked(d) ||
-                  (d === "approve" &&
-                    (planReviewParent?.decisionCount ?? 0) > 0)
+                  (d === "approve" && planBlocked)
                 }
                 size="sm"
                 title={
-                  reworkLocked(d) ? (exhaustedText ?? undefined) : undefined
+                  reworkLocked(d)
+                    ? (exhaustedText ?? undefined)
+                    : d === "approve" && planBlocked
+                      ? (labels.planReviewApprovalBlocked ??
+                        "Answer blocking plan decisions before approval.")
+                      : undefined
                 }
                 type="button"
                 variant={isReworkDecision(d) ? "secondary" : "primary"}
@@ -1660,39 +1576,14 @@ export function HitlDecisionControls({
           onDecision={onDecision}
         />
       ) : kind === "decision_request" && planReviewDecision ? (
-        <div className="flex flex-col gap-3" data-testid="plan-decision-card">
-          <p className="font-mono text-[10.5px] font-semibold uppercase tracking-[0.06em] text-amber">
-            {labels.planDecisionTitle ?? "Plan decision"}
-          </p>
-          <p className="text-[13px] leading-[1.5] text-ink">
-            {planReviewDecision.question}
-          </p>
-          <div className="flex flex-col gap-2">
-            {planReviewDecision.options.map((option) => (
-              <Button
-                key={option.id}
-                className="h-auto justify-start whitespace-normal py-2 text-left"
-                disabled={disabled}
-                size="sm"
-                type="button"
-                variant="secondary"
-                onClick={() => onOption(option.id)}
-              >
-                <span className="block text-[12.5px] font-semibold text-ink">
-                  {option.label}
-                  {planReviewDecision.recommendation === option.id ? (
-                    <span className="ml-2 font-mono text-[10px] uppercase tracking-[0.06em] text-amber">
-                      {labels.planDecisionRecommendation ?? "Recommended"}
-                    </span>
-                  ) : null}
-                </span>
-                <span className="mt-1 block text-[11.5px] leading-[1.45] text-mute">
-                  {option.consequences}
-                </span>
-              </Button>
-            ))}
-          </div>
-        </div>
+        <PlanDecisionCard
+          compact={compact}
+          disabled={disabled}
+          labels={labels}
+          position={planDecisionPosition}
+          view={planReviewDecision}
+          onSubmit={onOption}
+        />
       ) : kind === "permission" ? (
         <div className="flex flex-wrap gap-2">
           {options.map((opt) => (

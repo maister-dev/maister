@@ -9,7 +9,10 @@ import { and, eq, inArray } from "drizzle-orm";
 import Link from "next/link";
 import { getLocale, getTranslations } from "next-intl/server";
 import { notFound, redirect } from "next/navigation";
-import { ExclamationTriangleIcon } from "@heroicons/react/24/outline";
+import {
+  ArrowRightIcon,
+  ExclamationTriangleIcon,
+} from "@heroicons/react/24/outline";
 import pino from "pino";
 
 import { ResultWorkspace } from "@/components/product-workspace/result-workspace";
@@ -48,6 +51,7 @@ import {
 } from "@/components/runs/run-public-result-panel";
 import { AssignmentActions } from "@/components/board/assignment-actions";
 import { PendingHitlFocusRestorer } from "@/components/board/pending-hitl-focus-restorer";
+import { buttonRecipe } from "@/components/ui/primitives";
 import { RunResultsAndChecksView } from "@/components/workbench/run-results-and-checks";
 import { type EvidenceGraphLabels } from "@/components/board/evidence-graph";
 import { type FlowGraphViewLabels } from "@/components/board/flow-graph-view";
@@ -179,6 +183,11 @@ import {
 import { compileManifest } from "@/lib/flows/graph/compile";
 import { buildFlowNodeTooltipsFromManifest } from "@/lib/flows/graph/node-tooltips";
 import { isFlowReviewGate } from "@/lib/flows/review-gate";
+import { nextPendingTask } from "@/lib/inbox/next-pending-task";
+import {
+  planReviewDecisionFromSchema,
+  planReviewParentFromSchema,
+} from "@/lib/flows/plan-review-view";
 import {
   getReviewGateThreadCounts,
   type ReviewThreadCounts,
@@ -999,6 +1008,63 @@ export default async function RunDetailLayout({
   // gate (one threads query + at most one diff prep, per the D5 perf rule);
   // every other run pays nothing.
   const hasReviewGate = isFlowReviewGate(detail.runKind, detail.pendingHitl);
+  // ADR-137: the Plan-review parent leads the pending list; its children are
+  // shown in the parent's decision order and numbered against it.
+  const planReviewParent = detail.pendingHitl
+    ? planReviewParentFromSchema(detail.pendingHitl.schema)
+    : null;
+  const planDecisionOrder = new Map(
+    (planReviewParent?.decisions ?? []).map((decision, index) => [
+      decision.id,
+      index,
+    ]),
+  );
+  const planDecisionIdOf = (
+    pendingHitl: (typeof detail.pendingHitls)[number],
+  ): string | null =>
+    pendingHitl.kind === "decision_request"
+      ? (planReviewDecisionFromSchema(pendingHitl.schema)?.decisionId ?? null)
+      : null;
+  const pendingPlanDecisionIds = detail.pendingHitls.flatMap((pendingHitl) => {
+    const decisionId = planDecisionIdOf(pendingHitl);
+
+    return decisionId ? [decisionId] : [];
+  });
+  const planDecisionOrdinal = (
+    pendingHitl: (typeof detail.pendingHitls)[number],
+  ): number | null => {
+    const decisionId = planDecisionIdOf(pendingHitl);
+
+    return decisionId === null
+      ? null
+      : (planDecisionOrder.get(decisionId) ?? null);
+  };
+  const planDecisionPositionOf = (
+    pendingHitl: (typeof detail.pendingHitls)[number],
+  ): { index: number; total: number } | null => {
+    const ordinal = planDecisionOrdinal(pendingHitl);
+
+    return ordinal === null || !planReviewParent
+      ? null
+      : { index: ordinal + 1, total: planReviewParent.decisionCount };
+  };
+  // A Plan decision card leads with its own question, so the row prompt
+  // ("Plan decision required: …") is not repeated above it.
+  const isPlanDecisionCard = (
+    pendingHitl: (typeof detail.pendingHitls)[number],
+  ): boolean =>
+    pendingHitl.kind === "decision_request" &&
+    planReviewDecisionFromSchema(pendingHitl.schema) !== null;
+  const secondaryPendingHitls = detail.pendingHitls
+    .slice(1)
+    .map((pendingHitl, position) => ({ pendingHitl, position }))
+    .sort(
+      (left, right) =>
+        (planDecisionOrdinal(left.pendingHitl) ?? -1) -
+          (planDecisionOrdinal(right.pendingHitl) ?? -1) ||
+        left.position - right.position,
+    )
+    .map(({ pendingHitl }) => pendingHitl);
   let reviewGateCounts: ReviewThreadCounts | null = null;
   let gateDiffReview: RunDiffReviewContext | undefined;
   const flowResultDegradations: FlowResultDegradationCode[] = [];
@@ -1575,6 +1641,12 @@ export default async function RunDetailLayout({
           ? "local"
           : null;
   const isCutoverHistory = detail.cutoverFailure !== null;
+  // Once nothing here waits for an answer (the last decision, an approval), a
+  // reviewer goes straight on to the next task in this project's inbox.
+  const nextPending =
+    !detail.pendingHitl && !isCutoverHistory && canAct && detail.projectId
+      ? await nextPendingTask(detail.projectId, user.id, detail.runId)
+      : null;
   const hasWorkbench = !!flowGraphData || showAgentCenter || isCutoverHistory;
   const deliveryHref =
     hasWorkbench && !isOperational
@@ -2599,7 +2671,9 @@ export default async function RunDetailLayout({
                     ) : null}
                   </h2>
                   <p className="mb-4 text-[14px] leading-[1.4] text-ink">
-                    {detail.pendingHitl.prompt}
+                    {planReviewParent
+                      ? t("planReviewPrompt")
+                      : detail.pendingHitl.prompt}
                   </p>
                   {requestCheck(detail.pendingHitl.verificationGateRowId)}
                   <div className="mb-4 flex flex-wrap gap-2 font-mono text-[10.5px] tracking-[0.02em] text-mute">
@@ -2739,6 +2813,7 @@ export default async function RunDetailLayout({
                           kind={detail.pendingHitl.kind}
                           nodeInterrupt={detail.pendingHitl.nodeInterrupt}
                           options={detail.pendingHitl.options}
+                          pendingPlanDecisionIds={pendingPlanDecisionIds}
                           prompt={detail.pendingHitl.prompt}
                           reviewCounts={reviewGateCounts}
                           runId={detail.runId}
@@ -2780,6 +2855,7 @@ export default async function RunDetailLayout({
                       kind={detail.pendingHitl.kind}
                       nodeInterrupt={detail.pendingHitl.nodeInterrupt}
                       options={detail.pendingHitl.options}
+                      pendingPlanDecisionIds={pendingPlanDecisionIds}
                       prompt={detail.pendingHitl.prompt}
                       reviewCounts={reviewGateCounts}
                       runId={detail.runId}
@@ -2804,23 +2880,67 @@ export default async function RunDetailLayout({
                 </section>
               );
             })()
+          ) : nextPending ? (
+            <section
+              aria-labelledby="next-pending-title"
+              className="rounded-[14px] border border-amber-line bg-[color-mix(in_oklab,var(--amber-soft)_25%,var(--paper))] p-5"
+              data-testid="next-pending-task"
+            >
+              <p className="font-mono text-[12px] text-mute">
+                {t("noPending")}
+              </p>
+              <h2
+                className="mt-2 text-[14px] font-semibold text-ink"
+                id="next-pending-title"
+              >
+                {t("nextPending.title")}
+              </h2>
+              <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-2">
+                <span className="min-w-0 text-[13.5px] text-ink-2">
+                  {nextPending.taskRef ? (
+                    <span className="font-mono text-[12px] font-semibold text-ink">
+                      {nextPending.taskRef} ·{" "}
+                    </span>
+                  ) : null}
+                  {nextPending.title}
+                </span>
+                <span className="font-mono text-[11px] text-mute">
+                  {t("nextPending.requests", {
+                    count: nextPending.requestCount,
+                  })}
+                </span>
+                <Link
+                  className={buttonRecipe({ variant: "primary", size: "sm" })}
+                  data-testid="next-pending-link"
+                  href={nextPending.href}
+                >
+                  {t("nextPending.go")}
+                  <ArrowRightIcon aria-hidden="true" className="h-3.5 w-3.5" />
+                </Link>
+              </div>
+            </section>
           ) : (
             <p className="rounded-[14px] border border-dashed border-line p-6 text-center font-mono text-[12px] text-mute">
               {t("noPending")}
             </p>
           )}
 
-          {detail.pendingHitls.slice(1).map((pendingHitl) => (
+          {secondaryPendingHitls.map((pendingHitl) => (
             <section
               key={pendingHitl.hitlRequestId}
               className="mt-4 rounded-[14px] border border-amber-line bg-[color-mix(in_oklab,var(--amber-soft)_25%,var(--paper))] p-5"
               data-pending-hitl-card="true"
+              data-plan-decision={
+                isPlanDecisionCard(pendingHitl) ? "true" : undefined
+              }
               data-testid="pending-input-card"
               tabIndex={-1}
             >
-              <p className="mb-3 text-[14px] leading-[1.4] text-ink">
-                {pendingHitl.prompt}
-              </p>
+              {isPlanDecisionCard(pendingHitl) ? null : (
+                <p className="mb-3 text-[14px] leading-[1.4] text-ink">
+                  {pendingHitl.prompt}
+                </p>
+              )}
               {requestCheck(pendingHitl.verificationGateRowId)}
               <div className="mb-4 flex flex-wrap gap-2 font-mono text-[10.5px] tracking-[0.02em] text-mute">
                 {pendingHitl.assignmentActionKind ? (
@@ -2857,6 +2977,7 @@ export default async function RunDetailLayout({
                 kind={pendingHitl.kind}
                 nodeInterrupt={pendingHitl.nodeInterrupt}
                 options={pendingHitl.options}
+                planDecisionPosition={planDecisionPositionOf(pendingHitl)}
                 prompt={pendingHitl.prompt}
                 reviewCounts={
                   pendingHitl.kind === "human" ? reviewGateCounts : null

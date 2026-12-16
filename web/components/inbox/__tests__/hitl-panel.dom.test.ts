@@ -13,7 +13,7 @@
 import type { HitlItem } from "@/lib/queries/hitl";
 import type { Root } from "react-dom/client";
 
-import { act, createElement } from "react";
+import { act, createElement, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -195,5 +195,95 @@ describe("T-D16 the panel fetches on first expand only", () => {
     // Retry is the reader's decision — an automatic one would hammer a failing
     // endpoint once per open panel.
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("Respond leads to the answer controls", () => {
+  const DECISION_ITEM: HitlItem = {
+    ...ITEM,
+    hitlRequestId: "h2",
+    kind: "decision_request",
+    prompt: "Plan decision required: Where should the crate live?",
+    options: [
+      { optionId: "root", label: "Repository root" },
+      { optionId: "crates", label: "crates/ workspace" },
+    ],
+    schema: {
+      version: 1,
+      decisionId: "crate-location",
+      question: "Where should the crate live?",
+      options: [
+        { id: "root", label: "Repository root", consequences: "Flat layout." },
+        {
+          id: "crates",
+          label: "crates/ workspace",
+          consequences: "Workspace layout.",
+        },
+      ],
+      // Not the first option: focus must land on the selected choice, the
+      // radio group's keyboard entry point.
+      recommendation: "crates",
+    },
+  };
+
+  function respondButton(): HTMLButtonElement {
+    const button = Array.from(container.querySelectorAll("button")).find(
+      (candidate) => candidate.textContent === "inbox.respond",
+    );
+
+    if (!button) throw new Error("Respond button not rendered");
+
+    return button;
+  }
+
+  function selectedChoice(): HTMLInputElement | null {
+    return container.querySelector<HTMLInputElement>(
+      '[data-testid="plan-decision-card"] input[type="radio"]:checked',
+    );
+  }
+
+  it("on an open panel (a Desk row), focuses the first answer control", async () => {
+    act(() => {
+      root.render(
+        createElement(HitlPanel, {
+          canAct: true,
+          currentUserId: "u1",
+          expanded: true,
+          item: DECISION_ITEM,
+        }),
+      );
+    });
+    await act(async () => {});
+
+    // The defect this forbids: a Desk row is always open and has no parent to
+    // ask, so Respond used to do nothing at all.
+    await act(async () => respondButton().click());
+
+    expect(selectedChoice()?.value).toBe("crates");
+    expect(document.activeElement).toBe(selectedChoice());
+  });
+
+  it("on a closed card, opens it and then focuses the first answer control", async () => {
+    function Card(): ReturnType<typeof createElement> {
+      const [expanded, setExpanded] = useState(false);
+
+      return createElement(HitlPanel, {
+        canAct: true,
+        currentUserId: "u1",
+        expanded,
+        item: DECISION_ITEM,
+        onRequestExpand: () => setExpanded(true),
+      });
+    }
+
+    act(() => {
+      root.render(createElement(Card));
+    });
+    expect(selectedChoice()).toBeNull();
+
+    await act(async () => respondButton().click());
+
+    expect(selectedChoice()?.value).toBe("crates");
+    expect(document.activeElement).toBe(selectedChoice());
   });
 });

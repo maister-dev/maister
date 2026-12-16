@@ -105,16 +105,25 @@ export function MarkdownRichView({
   source,
   path,
   images = "allow",
+  maxHeightClassName = "max-h-[520px]",
+  regionLabel,
 }: {
   source: string;
   path: string;
   images?: "allow" | "omit";
+  maxHeightClassName?: string;
+  // Names the scroll region and makes it keyboard-focusable, so the overflow
+  // of a capped document stays readable without a pointer.
+  regionLabel?: string;
 }): ReactElement {
   return (
     <article
-      className="markdown-rich-view max-h-[520px] overflow-auto rounded-[8px] border border-line bg-paper px-6 py-5 text-[14px] leading-[1.65] text-ink [&>*:first-child]:mt-0 [&>*:last-child]:mb-0 [&_blockquote]:my-3 [&_blockquote]:border-l-2 [&_blockquote]:border-amber-line [&_blockquote]:pl-3 [&_blockquote]:text-ink-2 [&_h1]:mb-3 [&_h1]:text-[26px] [&_h1]:font-bold [&_h2]:mb-2 [&_h2]:mt-5 [&_h2]:text-[19px] [&_h2]:font-bold [&_h3]:mb-2 [&_h3]:mt-4 [&_h3]:text-[16px] [&_h3]:font-semibold [&_li]:my-1 [&_ol]:my-3 [&_ol]:list-decimal [&_ol]:pl-6 [&_p]:my-2.5 [&_ul]:my-3 [&_ul]:list-disc [&_ul]:pl-6"
+      aria-label={regionLabel}
+      className={`markdown-rich-view ${maxHeightClassName} overflow-auto rounded-[8px] border border-line bg-paper px-6 py-5 text-[14px] leading-[1.65] text-ink [&>*:first-child]:mt-0 [&>*:last-child]:mb-0 [&_blockquote]:my-3 [&_blockquote]:border-l-2 [&_blockquote]:border-amber-line [&_blockquote]:pl-3 [&_blockquote]:text-ink-2 [&_h1]:mb-3 [&_h1]:text-[26px] [&_h1]:font-bold [&_h2]:mb-2 [&_h2]:mt-5 [&_h2]:text-[19px] [&_h2]:font-bold [&_h3]:mb-2 [&_h3]:mt-4 [&_h3]:text-[16px] [&_h3]:font-semibold [&_li]:my-1 [&_ol]:my-3 [&_ol]:list-decimal [&_ol]:pl-6 [&_p]:my-2.5 [&_ul]:my-3 [&_ul]:list-disc [&_ul]:pl-6`}
       data-path={path}
       data-testid="markdown-rich-view"
+      // eslint-disable-next-line jsx-a11y-x/no-noninteractive-tabindex
+      tabIndex={regionLabel ? 0 : undefined}
     >
       <ReactMarkdown
         components={markdownComponents}

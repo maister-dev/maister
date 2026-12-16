@@ -604,15 +604,43 @@ popover (admission, human input, idle/checkpoint, child Runs, other). See
 
 ## Plan-review panel (Implemented — ADR-137)
 
-The parent review displays captured plan provenance and each assumption's
-statement, default, and impact. Approve explicitly records those current
-defaults and is disabled while any decision child remains. The panel subscribes
-through the page's existing run stream provider; it opens no second EventSource.
+The parent card leads with a localized review prompt. While decisions remain,
+a next-step callout shows the answered count and lists every decision by its
+question; each open entry links to its card. The captured `plan-document`
+snapshot renders as GitHub-flavored markdown without raw HTML or images,
+through the bounded artifact preview. Its second-level headings become jump
+links, the body expands in place and the payload can be downloaded. Reading
+the document requires `readRepoFiles`; otherwise the panel states that the
+content is restricted. Assumptions form a numbered, collapsible list: the
+summary shows the default and the body shows the statement and impact.
+Approve explicitly records those current defaults and is disabled while any
+decision child remains. The panel subscribes through the page's existing run
+stream provider; it opens no second EventSource.
+
 Every unresolved Plan-review child is also rendered as its own actionable
-run-detail card. The primary card shows the total outstanding-request count;
-after an answer refreshes the page, focus moves to the first remaining pending
-card so keyboard users continue the decision sequence without searching the
-page.
+run-detail card, in the parent's decision order and numbered against its
+decision count. The card leads with the question; text after its first
+question mark follows as context, and inline code keeps code styling. Options
+form a labelled radio group with the recommended option preselected and
+badged; `Pros:` and `Cons:` consequences are listed separately. **Answer**
+submits only the selected server-provided option ID. The primary card shows
+the total outstanding-request count. After a decision answer refreshes the
+page, focus moves to the next remaining decision card, or to the first pending
+card when none remain, so keyboard users continue the sequence without
+searching the page. Source: `web/components/board/plan-review-panels.tsx`,
+`web/lib/flows/plan-review-view.ts`.
+
+When every decision of the round kept its answer from the previous round
+(ADR-137 amendment 2026-12-13), the callout turns into a resolved state: no
+decision card is rendered, each decision is checked with "Kept from the
+previous round" and the chosen option, and Approve is enabled.
+
+When nothing on the run waits for an answer, the pending-input region reports
+it. If another task in the same project waits for the viewer, a callout names
+it with its key, title and open request count, and **Go to the next task**
+opens that run at its pending input. Order follows the project inbox, the
+current run is skipped, and the callout needs a role that can respond. Source:
+`web/lib/inbox/next-pending-task.ts`.
 
 ## Child Run peek (Implemented)
 
