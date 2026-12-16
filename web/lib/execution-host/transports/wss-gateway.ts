@@ -1537,6 +1537,7 @@ export function createExecutionHostWssGateway(
     operation:
       | "sendWorkspacePreparation"
       | "sendWorkspaceMaterialization"
+      | "sendRetainedWorkspaceCommand"
       | "sendWorkspaceGitCommand"
       | "sendWorkspaceWorkload"
       | "cancelWorkspaceWorkload",
@@ -2019,6 +2020,8 @@ export function createExecutionHostWssGateway(
         commandId,
         "sendWorkspaceMaterialization",
       ),
+    sendRetainedWorkspaceCommand: (hostId: string, commandId: string) =>
+      sendAddressedWorkspaceCommand(hostId, commandId, "sendRetainedWorkspaceCommand"),
     sendWorkspaceGitCommand: (hostId: string, commandId: string) =>
       sendAddressedWorkspaceCommand(hostId, commandId, "sendWorkspaceGitCommand"),
     sendWorkspaceWorkload: (hostId: string, commandId: string) =>

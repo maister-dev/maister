@@ -34,6 +34,7 @@ import { closeDb } from "@/lib/db/client";
 import {
   artifactInstances,
   executionAssignments,
+  executionRuntimeObjects,
   hitlRequests,
   nodeAttempts,
   platformAcpRunners,
@@ -65,7 +66,14 @@ import { startRealSupervisor } from "@/test-support/real-supervisor";
 
 import { mintPlacement } from "../placement";
 import { ensureLocalExecutionHost } from "../registrar";
-import { getCommand, insertCommand } from "../commands";
+import { workspaceEvidenceDigest } from "../../../../runtime/workspace-prepare";
+import { reserveMediaPublication } from "../media-publication-evidence";
+import { requireRetainedCapture, reserveRetainedCapture } from "../workspace-retained-capture";
+import { assertRuntimeObjectHasNoMediaHold } from "../runtime-object-holds";
+import { resolveWorkspaceReceiptPeer } from "../workspace-prepare-delivery";
+import { nextRetainedWorkspaceFence } from "../workspace-retained-operation";
+import { executionHostLedgerRelaySchema, readLedgerControl } from "../transports/ledger-control";
+import { claimDelivering, getCommand, insertCommand } from "../commands";
 import { getLatestAssignment, mintAssignment, releaseAssignmentForRun } from "../assignments";
 import { createExecutionHosts } from "../client";
 import { canonicalLifecycleProjector } from "../events/lifecycle-projector";
@@ -1467,6 +1475,153 @@ it.each([
   const replayed = await replay.json();
   expect(replay.status, JSON.stringify(replayed)).toBe(200);
   expect(replayed).toMatchObject({ idempotent: true, runStatus });
+}, 60_000);
+
+it("IT-RPC-11 IT-EDGE-RPC-07 a retained preserve owns the physical fence across publication and release", async () => {
+  const { db, initial, host, runId, base, projectId, readWorkspace } = await prepareWorkspaceFixture();
+  const { id, workspaceGeneration: generation, executionWorkspaceId: handle } = await readWorkspace();
+  if (!handle || !generation) throw new Error("Expected a prepared workspace");
+  const claimId = randomUUID();
+  await db.transaction(async (tx) => {
+    await tx.update(runs).set({ status: "Review" }).where(eq(runs.id, runId));
+    await releaseAssignmentForRun(tx, runId, "run_terminal");
+    await tx.update(workspaces).set({
+      lifecycleOperationState: "claiming",
+      lifecycleOperationName: "archive",
+      lifecycleOperationAttemptId: claimId,
+      lifecycleOperationClaimedAt: new Date(),
+      lifecycleOperationExpectedRunStatus: "Review",
+      lifecycleOperationLeaseExpiresAt: new Date(Date.now() + 60_000),
+    }).where(eq(workspaces.id, id));
+  });
+  const owner = {
+    runId, assignmentId: initial.id, hostId: host.id, assignmentEpoch: initial.epoch,
+    targetSessionId: handle, maxAttempts: 3, driverless: true,
+  };
+  const evidence = { claimId, generation, fence: 1, quiescenceId: randomUUID() };
+  const preserve = await insertCommand(db, {
+    ...owner, kind: "workspace.preserve", payload: { ...evidence, disposition: "archive" },
+  });
+  await claimDelivering(db, preserve.id, 0);
+  const publish = (fence: number) => db.execute(sql`
+    INSERT INTO execution_commands(id, run_id, execution_assignment_id, execution_host_id,
+      assignment_epoch, kind, target_session_id, payload, max_attempts)
+    VALUES (${randomUUID()}, ${runId}, ${initial.id}, ${host.id}, ${initial.epoch}, 'workspace.publish',
+      ${handle}, ${JSON.stringify({ generation, claimId, fence, publication: "promote",
+        expected: { head: base, remoteId: projectId, targetRef: "refs/heads/main", priorTarget: base } })}::jsonb, 3)`);
+  await db.execute(sql`UPDATE execution_commands SET state='succeeded', completed_at=now(),
+    result=${JSON.stringify({ dispositionId: preserve.id, retainedCommit: base })}::jsonb WHERE id=${preserve.id}`);
+  await expect(publish(evidence.fence)).rejects.toMatchObject({
+    cause: { constraint: "retained_workspace_publication_owner" },
+  });
+  await expect(publish(evidence.fence + 1)).rejects.toMatchObject({
+    cause: { constraint: "retained_workspace_publication_owner" },
+  });
+  const release = await insertCommand(db, {
+    ...owner, kind: "workspace.release", payload: { ...evidence, dispositionId: preserve.id },
+  });
+  await claimDelivering(db, release.id, 0);
+  const relay = executionHostLedgerRelaySchema.parse({
+    operation: "sendRetainedWorkspaceCommand", arguments: [release.id],
+  });
+  const expected = { operation: relay.operation, arguments: [{
+    command: { id: release.id, kind: "workspace.release" },
+    owner: { kind: "workspaceOperation", workspaceHandle: handle, workspaceGeneration: generation, claimId, fence: 1 },
+    payload: { dispositionId: preserve.id, quiescenceId: evidence.quiescenceId, generation },
+  }] };
+  expect(await readLedgerControl(db, host.id, relay)).toMatchObject(expected);
+  expect(await readLedgerControl(db, host.id, relay)).toMatchObject(expected);
+  await db.update(workspaces).set({ retainedFence: 2 }).where(eq(workspaces.id, id));
+  await expect(readLedgerControl(db, host.id, relay))
+    .rejects.toMatchObject({ details: { reason: "execution_host_command_not_owned" } });
+  const peer = await resolveWorkspaceReceiptPeer(db, release, createLocalDirectTransport());
+  expect(peer.assignment).toMatchObject({ id: initial.id, state: "released" });
+  expect(peer.host.id).toBe(host.id);
+  expect((await getLatestAssignment(db, runId))?.state).toBe("released");
+}, 60_000);
+
+
+it("IT-RPC-08 IT-EDGE-RPC-07 retained capture has an expiring exclusive fence even after receipt GC", async () => {
+  const { db, initial, host, runId, base, readWorkspace } = await prepareWorkspaceFixture();
+  const { id, workspaceGeneration: generation, executionWorkspaceId: handle } = await readWorkspace();
+  if (!handle || !generation) throw new Error("Expected a prepared workspace");
+  await db.transaction(async (tx) => {
+    await tx.update(runs).set({ status: "Review" }).where(eq(runs.id, runId));
+    await releaseAssignmentForRun(tx, runId, "run_terminal");
+  });
+  const source = {
+    kind: "workspace_capture" as const, displayName: "Readme", workspaceId: id, workspaceGeneration: generation,
+    executionHostId: host.id, assignmentId: initial.id, assignmentEpoch: initial.epoch,
+    base, path: "README.md", side: "worktree" as const, witness: "d".repeat(64),
+  };
+  const reserve = () => reserveMediaPublication(db, {
+    runId, producerScope: "user:" + session.userId, intentKey: randomUUID(), source, requestDigest: workspaceEvidenceDigest(source),
+  });
+  const publication = await reserve();
+  const other = await reserve();
+  const capture = (publicationId: string, fence: number, seconds: number) => db.transaction(async (tx) => {
+    await tx.execute(sql`
+      INSERT INTO execution_runtime_objects(id, run_id, execution_host_id, execution_assignment_id,
+        assignment_epoch, kind, logical_name, mime_type, generation, retention_class, state)
+      SELECT reserved_object_id, run_id, ${host.id}, ${initial.id}, ${initial.epoch}, 'diagnostic',
+        'workspace-attachment', 'application/octet-stream', 1, 'run', 'pending'
+      FROM media_publications WHERE id=${publicationId}`);
+    await tx.execute(sql`
+      INSERT INTO retained_workspace_captures(command_id, claim_id, assignment_id, assignment_epoch,
+        actor_user_id, host_store_id, object_id, request_digest, workspace_id, run_id, execution_host_id,
+        workspace_handle, generation, fence, publication_id, claimed_at, expires_at)
+      SELECT p.reserved_object_id::uuid, ${randomUUID()}, ${initial.id}, ${initial.epoch}, ${session.userId},
+        h.capabilities->'capabilityEvidence'->>'storeId', p.reserved_object_id, p.request_digest,
+        ${id}, ${runId}, ${host.id}, ${handle}, ${generation}, ${fence}, p.id,
+        now() - interval '30 seconds', now() + make_interval(secs => ${seconds})
+      FROM media_publications p JOIN execution_hosts h ON h.id=${host.id} WHERE p.id=${publicationId}`);
+  });
+  const denied = { cause: { constraint: "retained_workspace_capture_owner" } };
+  await expect(capture(publication.id, 1, -1)).rejects.toMatchObject(denied);
+  const readClaim = () => db.transaction((tx) => requireRetainedCapture(tx, publication, session.userId));
+  const stale = { details: { reason: "stale_witness" } };
+  await expect(readClaim()).rejects.toMatchObject(stale);
+  const blocked = { cause: { constraint: "retained_workspace_capture_pending" } };
+  const archive = () => db.update(workspaces).set({
+    lifecycleOperationState: "claiming", lifecycleOperationName: "archive",
+    lifecycleOperationAttemptId: randomUUID(), lifecycleOperationClaimedAt: new Date(),
+    lifecycleOperationExpectedRunStatus: "Review",
+    lifecycleOperationLeaseExpiresAt: new Date(Date.now() + 60_000),
+  }).where(eq(workspaces.id, id));
+  let competing: Promise<unknown> | undefined;
+  const claim = await db.transaction(async (tx) => {
+    const reserved = await reserveRetainedCapture(tx, publication, session.userId);
+    competing = expect(archive()).rejects.toMatchObject(blocked);
+    await vi.waitFor(async () => {
+      const locks = await tx.execute(sql`SELECT 1 FROM pg_stat_activity
+        WHERE datname=current_database() AND pg_backend_pid() = ANY(pg_blocking_pids(pid))`);
+      expect(locks.rowCount).toBeGreaterThan(0);
+    }, { timeout: 5_000 });
+    return reserved;
+  });
+  await competing;
+  expect(await readClaim()).toEqual(claim);
+  await expect(capture(other.id, 2, 60)).rejects.toMatchObject(denied);
+  await db.execute(sql`UPDATE retained_workspace_captures SET state='uncertain' WHERE workspace_id=${id}`);
+  await expect(readClaim()).rejects.toMatchObject(stale);
+  const [object] = await db.select().from(executionRuntimeObjects)
+    .where(eq(executionRuntimeObjects.id, publication.reservedObjectId));
+  await expect(assertRuntimeObjectHasNoMediaHold(db, object)).rejects.toMatchObject({
+    details: { hold: "referenced_attachment" },
+  });
+  await expect(db.execute(sql`DELETE FROM retained_workspace_captures WHERE workspace_id=${id}`))
+    .rejects.toMatchObject(blocked);
+  await db.execute(sql`UPDATE retained_workspace_captures SET state='failed', settled_at=now() WHERE workspace_id=${id}`);
+  await assertRuntimeObjectHasNoMediaHold(db, object);
+  await db.execute(sql`DELETE FROM retained_workspace_captures WHERE workspace_id=${id}`);
+  await expect(capture(other.id, 1, 60)).rejects.toMatchObject(denied);
+  expect(await db.transaction((tx) => nextRetainedWorkspaceFence(tx, host.id, handle))).toBe(2);
+  await capture(other.id, 2, 1);
+  await vi.waitFor(async () => {
+    await expect(db.transaction((tx) => requireRetainedCapture(tx, other, session.userId))).rejects.toMatchObject(stale);
+  }, { timeout: 3_000 });
+  await expect(archive()).rejects.toMatchObject(blocked);
+  expect((await getLatestAssignment(db, runId))?.state).toBe("released");
 }, 60_000);
 
 it("C-10 projects a publication from the historical owner and holds removal until the outcome is verified", async () => {

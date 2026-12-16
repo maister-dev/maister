@@ -27,6 +27,7 @@ import { readCommandRetirementProof } from "@/lib/execution-host/retirement";
 import {
   retainedWorkspaceCancellation,
   retainedWorkspaceGitRequest,
+  retainedWorkspaceOperationRequest,
   retainedWorkspaceMaterializeRequest,
   retainedWorkspacePrepareRequest,
   retainedWorkspaceWorkloadRequest,
@@ -34,7 +35,7 @@ import {
 import { MaisterError } from "@/lib/errors";
 import { assertOutboundGitAuthority } from "../workspace-checkpoint";
 import { assertWorkspaceRunAuthority } from "../workspace-input-authority";
-import { admitsCommandEffect } from "../command-authority";
+import { admitsCommandEffect, isAddressedRetainedWorkspaceCommand } from "../command-authority";
 import { isPrivateCommandKind, readPrivateLedgerRequest } from "../private-command-request";
 import { requireAppliedProjectBinding } from "../project-binding-delivery";
 
@@ -63,6 +64,7 @@ const ledgerCommandKinds = {
   sendWorkspacePreparation: "workspace.prepare",
   sendWorkspaceMaterialization: "workspace.materialize",
   sendWorkspaceWorkload: "workspace.run",
+  sendRetainedWorkspaceCommand: ["workspace.sync", "workspace.publish", "workspace.preserve", "workspace.release"],
   sendWorkspaceGitCommand: ["workspace.checkpoint", "workspace.restore"],
   cancelWorkspaceWorkload: "workspace.cancel",
   reserveRuntimeObject: "runtime_object.reserve",
@@ -128,6 +130,7 @@ export async function readLedgerCommand(
 
   if (
     !owner ||
+    (request.operation === "sendRetainedWorkspaceCommand" && !isAddressedRetainedWorkspaceCommand(owner.command)) ||
     !(await admitsCommandEffect(db, owner.command, owner.assignment, payload)) ||
     (!target &&
       request.operation !== "createSession" &&
@@ -256,6 +259,11 @@ export function renderLedgerControl(
       "execution_host_command_not_owned",
       "The command has no recorded session",
     );
+  if (request.operation === "sendRetainedWorkspaceCommand")
+    return {
+      operation: request.operation,
+      arguments: [retainedWorkspaceOperationRequest(command, hostKey)],
+    };
   if (request.operation === "sendWorkspaceMaterialization")
     return {
       operation: request.operation,

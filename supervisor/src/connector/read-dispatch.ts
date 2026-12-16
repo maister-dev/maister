@@ -374,6 +374,15 @@ function workloadRequest(request: JsonControl): {
         materialize,
       );
     }
+    case "sendRetainedWorkspaceCommand": {
+      const [command] = request.arguments;
+      const workspace = "/v1/workspaces/" + encodeURIComponent(command.owner.workspaceHandle);
+      if (command.command.kind === "workspace.release")
+        return { ...addressedWorkspaceRequest(workspace, command), method: "DELETE" };
+      const action = command.command.kind === "workspace.preserve" ? "preserve" :
+        command.command.kind === "workspace.sync" ? "sync" : "publication";
+      return addressedWorkspaceRequest(workspace + "/" + action, command);
+    }
     case "sendWorkspaceGitCommand": {
       const [handle, command] = request.arguments;
       const action = command.command.kind === "workspace.checkpoint" ? "checkpoint" : "restore";

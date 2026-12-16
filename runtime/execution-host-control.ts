@@ -5,6 +5,7 @@ import type {
 } from "./execution-host-reads";
 import type {
   WorkspaceAssignmentOwner,
+  WorkspaceRetainedRequest,
   WorkspaceCancelWorkloadRequest,
   WorkspaceCheckpointRequest,
   WorkspaceRestoreRequest,
@@ -35,6 +36,7 @@ import {
 import { readProjectBindingUpdate } from "./execution-host-project-binding";
 import {
   isWorkspaceAssignmentOwner,
+  isWorkspaceRetainedRequest,
   WORKSPACE_MAX_ARTIFACTS,
   WORKSPACE_WORKLOAD_KINDS,
 } from "./workspace-prepare";
@@ -299,6 +301,10 @@ type RunWorkspaceControl = Readonly<{
   operation: "sendWorkspaceWorkload";
   arguments: [handle: string, request: WorkspaceWorkloadRequest];
 }>;
+type RetainedWorkspaceControl = Readonly<{
+  operation: "sendRetainedWorkspaceCommand";
+  arguments: [request: WorkspaceRetainedRequest];
+}>;
 type GitWorkspaceControl = Readonly<{
   operation: "sendWorkspaceGitCommand";
   arguments: [handle: string, request: WorkspaceCheckpointRequest | WorkspaceRestoreRequest];
@@ -536,6 +542,7 @@ export const executionHostLedgerOperations = [
   "sendWorkspacePreparation",
   "sendWorkspaceMaterialization",
   "sendWorkspaceWorkload",
+  "sendRetainedWorkspaceCommand",
   "sendWorkspaceGitCommand",
   "cancelWorkspaceWorkload",
   "reserveRuntimeObject",
@@ -578,6 +585,7 @@ export type ExecutionHostControl =
   | PrepareWorkspaceControl
   | MaterializeWorkspaceControl
   | RunWorkspaceControl
+  | RetainedWorkspaceControl
   | GitWorkspaceControl
   | CancelWorkspaceControl
   | ReserveRuntimeObjectControl
@@ -728,6 +736,8 @@ export function permitsExecutionHostControl(
   if (!effective.includes(request.operation)) return false;
   if (request.operation === "sendWorkspaceWorkload" && request.arguments[1].payload.artifactKeys)
     return effective.includes(workloadVariants.sendWorkspaceWorkload.token);
+  if (request.operation === "sendRetainedWorkspaceCommand")
+    return effective.includes(workloadVariants.sendRetainedWorkspaceCommand.token);
   if (request.operation === "sendWorkspaceGitCommand")
     return effective.includes(workloadVariants.sendWorkspaceGitCommand.token);
   if (request.operation === "checkProjectRunner")
@@ -756,7 +766,7 @@ export function executionHostControlTimeoutMs(
   if (operation === "captureWorkspaceAttachment") return 15_000;
   if (operation === "resolveWorkspaceRevision") return 75_000;
   if (operation === "listWorkspaceSourceRefs") return 10_000;
-  if (operation === "sendWorkspaceGitCommand") return 30_000;
+  if (operation === "sendWorkspaceGitCommand" || operation === "sendRetainedWorkspaceCommand") return 30_000;
   if (operation === "sendWorkspaceMaterialization") return 10_000;
   if (
     operation === "sendWorkspaceWorkload" ||
@@ -824,6 +834,12 @@ export function readWssCommand(value: unknown): ExecutionHostControlCommand {
         arguments: [readProjectBindingUpdate(payload.arguments[0])],
       },
     };
+  }
+  if (payload?.operation === "sendRetainedWorkspaceCommand") {
+    const args = payload.arguments;
+    if (!Array.isArray(args) || args.length !== 1 || !isWorkspaceRetainedRequest(args[0]))
+      throw new Error("Invalid retained workspace operation");
+    return { ...context, kind: "command", payload: { operation: payload.operation, arguments: [args[0]] } };
   }
   if (payload?.operation === "sendWorkspaceGitCommand") {
     const args = payload.arguments;
@@ -1183,6 +1199,7 @@ export function ledgerCommandId(request: ExecutionHostControl): string | undefin
       return request.arguments[1].commandId;
     case "retireCommand":
       return request.arguments[0];
+    case "sendRetainedWorkspaceCommand":
     case "sendWorkspacePreparation":
     case "reserveRuntimeObject":
     case "uploadRuntimeObject":

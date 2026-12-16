@@ -3,6 +3,7 @@
   "workloadVariants": {
     "checkProjectRunner": { "token": "project.runner.smoke-check.v1", "required": true },
     "probeProjectFacade": { "token": "project.facade.https-proof.v1", "required": false },
+    "sendRetainedWorkspaceCommand": { "token": "workspace.retained.v1", "required": true },
     "sendWorkspaceGitCommand": { "token": "workspace.git.v1", "required": true },
     "sendWorkspaceWorkload": { "token": "workspace.artifacts.v1", "required": false },
     "sendWorkspaceMaterialization": { "token": "workspace.protected-inputs.v1", "required": false },

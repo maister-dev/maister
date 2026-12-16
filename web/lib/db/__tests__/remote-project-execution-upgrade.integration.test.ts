@@ -8,6 +8,7 @@ import { migrate } from "drizzle-orm/node-postgres/migrator";
 import { expect, it } from "vitest";
 
 import { createMigrationRootThrough } from "@/lib/db/m43-cutover-migration-root";
+import { nextRetainedWorkspaceFence } from "@/lib/execution-host/workspace-retained-operation";
 import { mintAssignment } from "@/lib/execution-host/assignments";
 import * as schema from "@/lib/db/schema";
 import { evaluateRuntimeObjectHold } from "@/lib/execution-host/runtime-object-holds";
@@ -269,6 +270,49 @@ it("IT-RPC-02 IT-EDGE-RPC-02 preserves populated 0507 and refuses fabricated pri
     } finally {
       await closeTestPool(sibling);
     }
+  } finally {
+    await database.stop();
+    await rm(predecessor, { recursive: true, force: true });
+  }
+}, 180_000);
+
+it("IT-RPC-11 upgrades the physical fence of a 0509 owner even when its last command failed", async () => {
+  const database = await startBarePostgresTestDb({ databaseName: "retained_fences" });
+  const { db, pool } = database;
+  const migrationsFolder = resolve("lib/db/migrations");
+  const predecessor = await createMigrationRootThrough(migrationsFolder, "0509_scratch_input_composite_ownership");
+  try {
+    await migrate(db, { migrationsFolder: predecessor });
+    await declareCurrentTestDatabaseWriter(database);
+    const projectId = await seedProject(db);
+    const runId = await seedRun(db, { projectId, status: "Running" });
+    const { id: hostId } = await seedLocalHost(db);
+    const assignment = await db.transaction((tx) => mintAssignment(tx, { runId, hostId, reason: "launch" }));
+    const workspaceId = randomUUID();
+    const handle = "ws_" + randomUUID().replaceAll("-", "");
+    const claimId = randomUUID();
+    await pool.query("UPDATE execution_assignments SET execution_workspace_id=$1 WHERE id=$2", [handle, assignment.id]);
+    await pool.query(
+      `INSERT INTO workspaces(id, run_id, project_id, branch, ownership_kind, execution_host_id,
+        preparation_assignment_id, workspace_generation, workspace_input_digest, execution_workspace_id,
+        promotion_state, promotion_attempt_id, promotion_claimed_at)
+      VALUES ($1,$2,$3,'fixture','host_owned',$4,$5,1,$6,$7,'claiming',$8,now())`,
+      [workspaceId, runId, projectId, hostId, assignment.id, "a".repeat(64), handle, claimId],
+    );
+    const command = await insertCommand(db, {
+      assignmentId: assignment.id, hostId, runId, assignmentEpoch: assignment.epoch,
+      kind: "workspace.publish", targetSessionId: handle, maxAttempts: 3, driverless: true,
+      payload: {
+        fence: 41, generation: 1, claimId, publication: "push",
+        expected: { head: "b".repeat(40), remoteId: projectId, targetRef: "refs/heads/topic", priorTarget: null },
+      },
+    });
+    await pool.query("UPDATE execution_commands SET state='failed', completed_at=now() WHERE id=$1", [command.id]);
+    await migrate(db, { migrationsFolder });
+    const upgraded = drizzle(pool, { schema });
+    expect(await upgraded.transaction((tx) => nextRetainedWorkspaceFence(tx, hostId, handle))).toBe(42);
+    await expect(pool.query("UPDATE workspaces SET retained_fence=0 WHERE id=$1", [workspaceId]))
+      .rejects.toMatchObject({ constraint: "retained_workspace_fence_regression" });
   } finally {
     await database.stop();
     await rm(predecessor, { recursive: true, force: true });

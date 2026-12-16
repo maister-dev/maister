@@ -218,6 +218,55 @@ test("IT-RPC-07 accepts scoped summaries and fingerprints on W and H only with a
   ]) expect(() => readWssCommand(command)).toThrow();
 });
 
+test("IT-RPC-11 IT-EDGE-RPC-07 W and H require an exact retained claim and negotiated capability", () => {
+  const operation = "sendRetainedWorkspaceCommand";
+  const token = "workspace.retained.v1";
+  const id = randomUUID();
+  const owner = {
+    kind: "workspaceOperation", hostKey: "owner-host", claimId: randomUUID(), fence: 3,
+    workspaceHandle: "ws_" + randomUUID().replaceAll("-", ""), workspaceGeneration: 2,
+  };
+  const expected = { head: "a".repeat(40), remoteId: randomUUID(), targetRef: "refs/heads/main", priorTarget: null };
+  const release = { generation: 2, dispositionId: randomUUID(), quiescenceId: randomUUID() };
+  const frame = (kind: string, payload: object, claim: object = owner) => ({
+    sessionId: randomUUID(), generation: "1", correlationId: randomUUID(), kind: "command",
+    payload: { operation, arguments: [{
+      workspaceProtocol: 1, owner: claim, command: { kind, id, issuedAt: new Date().toISOString() }, payload,
+    }] },
+  });
+  const ajv = addFormats(new Ajv({ strict: false }));
+  const toHost = ajv.compile({ $ref: "#/components/schemas/ToHostFrame", components: { schemas: schema } });
+  for (const mode of ["wss", "httpsPoll"] as const) {
+    const capabilities = mode === "wss" ? [] : [HTTPS_POLL_LEDGER_CAPABILITY];
+    expect(effectiveExecutionHostOperations(mode, [...capabilities, operation])).not.toContain(operation);
+    expect(effectiveExecutionHostOperations(mode, [...capabilities, token])).not.toContain(token);
+    const effective = effectiveExecutionHostOperations(mode, [...capabilities, operation, token]);
+    expect(effective).toContain(operation);
+    for (const command of [
+      frame("workspace.sync", { generation: 2, expected, strategy: "fastForward" }),
+      frame("workspace.publish", { generation: 2, expected, publication: "push" }),
+      frame("workspace.preserve", { generation: 2, quiescenceId: release.quiescenceId, disposition: "archive" }),
+      frame("workspace.release", release),
+    ]) {
+      const parsed = readWssCommand(command);
+      expect(toHost(parsed), ajv.errorsText(toHost.errors)).toBe(true);
+      expect(ledgerCommandId(parsed.payload)).toBe(id);
+      expect(permitsExecutionHostControl(effective, parsed.payload)).toBe(true);
+      expect(permitsExecutionHostControl([operation], parsed.payload)).toBe(false);
+    }
+  }
+  for (const invalid of [
+    frame("workspace.release", { generation: 2 }),
+    frame("workspace.release", release, { ...owner, kind: "assignment" }),
+    frame("workspace.release", release, { ...owner, fence: 0 }),
+    frame("workspace.release", release, { ...owner, workspaceGeneration: 3 }),
+    frame("workspace.publish", { generation: 2, expected, publication: "push", path: "/private" }),
+    frame("workspace.sync", { generation: 2, expected, strategy: "reset" }),
+    frame("workspace.preserve", { generation: 2, quiescenceId: id, disposition: "ignore" }),
+    frame("workspace.prepare", release),
+  ]) expect(() => readWssCommand(invalid)).toThrow();
+});
+
 test("IT-RPC-05 requires both Git capabilities and accepts only addressed checkpoint and restore requests on W and H", () => {
   const operation = "sendWorkspaceGitCommand";
   const token = "workspace.git.v1";

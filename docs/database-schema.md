@@ -38,31 +38,11 @@ CREATE TABLE execution_command_requests (
 );
 ```
 
-**Designed.** Retained action claims and fences share the existing workspace owner.
+**Implemented in [0510](../web/lib/db/migrations/0510_retained_workspace_fences.sql).** The [capture claim](../web/lib/execution-host/workspace-retained-capture.ts) binds one user publication, its digest and its Run-owned pending object to the released assignment, epoch, physical handle, generation and store. The host command UUID is the object ID. The owner acquires the object hold and claim in one transaction. The claim expires for new effects after five minutes. Expiry alone cannot free the checkout. Settlement or a proven failure must resolve the hold before pruning the claim. T17 enables delivery and recovery of these retained captures.
 
-```sql
-ALTER TABLE workspaces ADD COLUMN retained_fence bigint NOT NULL DEFAULT 0 CHECK (retained_fence>=0);
-CREATE TABLE retained_workspace_captures (
-  command_id uuid PRIMARY KEY, claim_id text NOT NULL UNIQUE,
-  workspace_id text NOT NULL REFERENCES workspaces(id) ON DELETE RESTRICT,
-  assignment_id text NOT NULL REFERENCES execution_assignments(id) ON DELETE RESTRICT,
-  assignment_epoch integer NOT NULL CHECK (assignment_epoch>0),
-  actor_user_id text NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
-  host_store_id text NOT NULL, generation integer NOT NULL CHECK (generation>0),
-  fence bigint NOT NULL CHECK (fence>0),
-  request_digest text NOT NULL CHECK (request_digest ~ '^[a-f0-9]{64}$'),
-  object_id text NOT NULL REFERENCES execution_runtime_objects(id) ON DELETE RESTRICT,
-  CHECK (object_id=command_id::text),
-  state text NOT NULL CHECK (state IN ('claimed','uncertain','sealed','failed')),
-  UNIQUE (workspace_id,generation,fence)
-);
-CREATE UNIQUE INDEX retained_capture_active ON retained_workspace_captures(workspace_id)
-  WHERE state IN ('claimed','uncertain');
-```
+The migration backfills `workspaces.retained_fence` from all previously issued sync, publication and preservation commands, including failures. The physical owner lock serializes these operations with captures. Each fresh command increases the fence. Each resolver step may reuse its sync claim with a higher fence. The matching release consumes the successful preservation's original fence. Pruning a receipt never resets the counter.
 
-At T14 store retained `captureWorkspaceAttachment` in `retained_workspace_captures` under its existing `workspace.attachment-capture` command UUID, also the sealed object ID. Keep this host receipt outside the Run command-kind registry. Reserve a Run-owned object and hold in the same transaction. Lock the original host-owned workspace row, verify the live capture authorization, matching released assignment, epoch, host/store, handle, generation and source witness. Keep the exact request in its attachment intent, freeze the digest and owner and permit same-ID replay only for identical input. A successful seal requires the matching host receipt and object digest. An uncertain outcome keeps the hold and blocks disposal. Release the claim only after seal or proven failure. Prune settled claims before deleting their object, assignment or workspace.
-
-Backfill `retained_fence` from the greatest issued fence under that lock. All four guards including new `guard_retained_workspace_capture` take the same lock. Reject a competing open capture, sync, publication or preserve/release and advance the high-water mark atomically for each new fence. Keep it across receipt GC. A successful preserve awaiting release still owns the allocation. Only a matching release may reuse its fence.
+The remaining disposal proofs and Stop extensions are designed for T15 and T17.
 
 | Canonical guard | Required predicate under the locked physical owner |
 | --- | --- |

@@ -517,7 +517,20 @@ export async function admitsCommandEffect(
     const [claim] = await db
       .select({ id: workspaces.id })
       .from(workspaces)
-      .where(retainedClaimPredicate(command));
+      .innerJoin(runs, eq(runs.id, workspaces.runId))
+      .where(and(
+        retainedClaimPredicate(command),
+        eq(workspaces.retainedFence, Number(command.payload.fence)),
+        eq(runs.executionAssignmentId, assignment.id),
+        kind === "workspace.publish"
+          ? sql`${workspaces.lifecycleOperationState} <> 'claiming'`
+          : and(
+              eq(runs.status, workspaces.lifecycleOperationExpectedRunStatus),
+              kind === "workspace.sync"
+                ? eq(workspaces.lifecycleOperationName, "sync")
+                : inArray(workspaces.lifecycleOperationName, ["archive", "drop", "discard", "retention_gc"]),
+            ),
+      ));
 
     return !!claim;
   }

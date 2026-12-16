@@ -3,7 +3,7 @@ import "server-only";
 import type { Db } from "./db";
 import type { ExecutionCommand } from "@/lib/db/schema";
 
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, isNull } from "drizzle-orm";
 
 import { getCommand } from "./commands";
 import { defaultTransport } from "./default-transport";
@@ -12,7 +12,7 @@ import { isAddressedRetainedWorkspaceCommand } from "./command-authority";
 import { recoverWorkspacePreparation } from "./workspace-prepare-delivery";
 
 import { MaisterError } from "@/lib/errors";
-import { executionCommands } from "@/lib/db/schema";
+import { workspaces } from "@/lib/db/schema";
 
 /** The workspace row must be locked before calculating the next retained fence. */
 export async function nextRetainedWorkspaceFence(
@@ -21,24 +21,18 @@ export async function nextRetainedWorkspaceFence(
   handle: string,
 ): Promise<number> {
   const [row] = await db
-    .select({
-      fence: sql<
-        string | null
-      >`max((${executionCommands.payload}->>'fence')::bigint)`,
-    })
-    .from(executionCommands)
-    .where(
-      and(
-        eq(executionCommands.executionHostId, hostId),
-        eq(executionCommands.targetSessionId, handle),
-        inArray(executionCommands.kind, [
-          "workspace.sync",
-          "workspace.publish",
-          "workspace.preserve",
-        ]),
-      ),
-    );
-  const highest = Number(row?.fence ?? 0);
+    .select({ fence: workspaces.retainedFence })
+    .from(workspaces)
+    .where(and(
+      eq(workspaces.executionHostId, hostId),
+      eq(workspaces.executionWorkspaceId, handle),
+      eq(workspaces.ownershipKind, "host_owned"),
+      isNull(workspaces.removedAt),
+    ))
+    .for("update");
+  if (!row)
+    throw new MaisterError("CONFLICT", "The retained workspace no longer belongs to this host");
+  const highest = row.fence;
   if (!Number.isSafeInteger(highest + 1) || highest < 0)
     throw new MaisterError(
       "ACP_PROTOCOL",

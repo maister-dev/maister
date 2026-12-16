@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { canonicalCommandJson } from "./command-json";
 import { EXECUTION_HOST_KEY_PATTERN } from "./execution-host-address";
 import { branchNameViolation } from "./git-branch";
+import { GIT_OBJECT_ID } from "./wait-head";
 
 export const WORKSPACE_COMMAND_SCHEMA = "maister.workspace.command.request.v1";
 
@@ -606,6 +607,71 @@ export function workspaceTerminalOutcome(
   if (receipt.phase === "rejected") return { refusal: receipt.refusal };
 
   return { condition: receipt.condition };
+}
+
+function exactPayload(value: Record<string, unknown>, required: string[], optional: string[]): boolean {
+  return required.every((key) => Object.hasOwn(value, key)) &&
+    Object.keys(value).every((key) => required.includes(key) || optional.includes(key));
+}
+
+function isRetainedTarget(target: Record<string, unknown>): boolean {
+  return typeof target.targetRef === "string" && isWorkspaceSourceRef(target.targetRef) &&
+    (target.priorTarget === null || matches(target.priorTarget, GIT_OBJECT_ID));
+}
+
+function isRetainedSync(payload: Record<string, unknown>): boolean {
+  const { publish, resolver, strategy, onConflict } = payload;
+  if (!exactPayload(payload, ["generation", "expected", "strategy"], ["publish", "resolver", "onConflict"]) ||
+      !(strategy === "fastForward" || strategy === "merge" || strategy === "rebase") ||
+      !(onConflict === undefined || onConflict === "report" || onConflict === "prepareResolver") ||
+      (publish !== undefined && (!exactRecord(publish, ["targetRef", "priorTarget"]) || !isRetainedTarget(publish))))
+    return false;
+  if (resolver === undefined) return isWorkspaceSyncConflictPolicyValid({ strategy, onConflict });
+  if (!exactRecord(resolver, ["commandId", "action"]) || !matches(resolver.commandId, UUID) ||
+      !(resolver.action === "verify" || resolver.action === "abort")) return false;
+  return isWorkspaceSyncConflictPolicyValid({
+    strategy, onConflict, resolver: { commandId: resolver.commandId, action: resolver.action },
+  });
+}
+
+function isRetainedPublication(payload: Record<string, unknown>, expected: Record<string, unknown>): boolean {
+  const { pullRequest, publication, integration } = payload;
+  if (!exactPayload(payload, ["generation", "expected", "publication"], ["pullRequest", "integration"])) return false;
+  if (publication === "openPullRequest")
+    return integration === undefined && exactRecord(pullRequest, ["baseRef", "baseCommit", "title", "body", "draft"]) &&
+      typeof pullRequest.baseRef === "string" && isWorkspaceSourceRef(pullRequest.baseRef) &&
+      pullRequest.baseRef !== expected.targetRef && matches(pullRequest.baseCommit, GIT_OBJECT_ID) &&
+      typeof pullRequest.title === "string" && pullRequest.title.length > 0 && pullRequest.title.length <= 256 &&
+      typeof pullRequest.body === "string" && pullRequest.body.length <= 32_768 && typeof pullRequest.draft === "boolean";
+  return (publication === "push" || publication === "promote") && pullRequest === undefined &&
+    (integration === undefined || (publication === "promote" && expected.priorTarget !== null &&
+      (integration === "merge" || integration === "rebase")));
+}
+
+/** Independent retained owners cannot be represented by a session assignment. */
+export function isWorkspaceRetainedRequest(input: unknown): input is WorkspaceRetainedRequest {
+  if (!exactRecord(input, ["workspaceProtocol", "command", "owner", "payload"]) ||
+      input.workspaceProtocol !== 1 || !isWorkspaceOperationOwner(input.owner) ||
+      !exactRecord(input.command, ["id", "kind", "issuedAt"]) ||
+      !matches(input.command.id, UUID) || !matches(input.command.issuedAt, UTC_INSTANT) ||
+      input.command.issuedAt.length > 35 || !Number.isFinite(Date.parse(input.command.issuedAt)) ||
+      !input.payload || typeof input.payload !== "object" || Array.isArray(input.payload))
+    return false;
+  const payload = input.payload as Record<string, unknown>;
+  if (payload.generation !== input.owner.workspaceGeneration) return false;
+  const { kind } = input.command;
+  if (kind === "workspace.preserve")
+    return exactRecord(payload, ["generation", "disposition", "quiescenceId"]) &&
+      payload.disposition === "archive" && matches(payload.quiescenceId, RUN_ID);
+  if (kind === "workspace.release")
+    return exactRecord(payload, ["generation", "dispositionId", "quiescenceId"]) &&
+      matches(payload.dispositionId, UUID) && matches(payload.quiescenceId, RUN_ID);
+  const { expected } = payload;
+  if (!exactRecord(expected, ["head", "remoteId", "targetRef", "priorTarget"]) ||
+      !matches(expected.head, GIT_OBJECT_ID) || !matches(expected.remoteId, RUN_ID) || !isRetainedTarget(expected))
+    return false;
+  if (kind === "workspace.sync") return isRetainedSync(payload);
+  return kind === "workspace.publish" && isRetainedPublication(payload, expected);
 }
 
 export function isWorkspaceOperationOwner(

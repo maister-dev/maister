@@ -7235,6 +7235,7 @@ export const workspaces = pgTable(
     ),
     executionWorkspaceId: text("execution_workspace_id"),
     preparationAssignmentId: text("preparation_assignment_id"),
+    retainedFence: bigint("retained_fence", { mode: "number" }).notNull().default(0),
     workspaceGeneration: integer("workspace_generation"),
     workspaceMaterializationGeneration: integer(
       "workspace_materialization_generation",
@@ -7334,6 +7335,7 @@ export const workspaces = pgTable(
     }>(),
   },
   (t) => ({
+    retainedFenceRange: check("workspaces_retained_fence_range", sql`${t.retainedFence} BETWEEN 0 AND 9007199254740991`),
     hostScopedIdentity: unique("workspaces_host_scoped_identity_uq").on(
       t.id,
       t.executionHostId,
@@ -18282,6 +18284,52 @@ export const mediaPublications = pgTable(
           AND ${t.sha256} IS NOT NULL AND ${t.sha256} ~ '^[0-9a-f]{64}$'
           AND ${t.verifiedMediaType} IS NOT NULL)`,
     ),
+  }),
+);
+
+/** One pending retained capture owns its checkout until the original host settles it. */
+export const retainedWorkspaceCaptures = pgTable(
+  "retained_workspace_captures",
+  {
+    commandId: uuid("command_id").primaryKey(),
+    claimId: text("claim_id").notNull().unique(),
+    actorUserId: text("actor_user_id").notNull().references(() => users.id, { onDelete: "restrict" }),
+    assignmentId: text("assignment_id").notNull().references(() => executionAssignments.id, { onDelete: "restrict" }),
+    assignmentEpoch: integer("assignment_epoch").notNull(),
+    hostStoreId: text("host_store_id").notNull(),
+    requestDigest: text("request_digest").notNull(),
+    objectId: text("object_id").notNull().references(() => executionRuntimeObjects.id, { onDelete: "restrict" }),
+    workspaceId: text("workspace_id").notNull().references(() => workspaces.id, { onDelete: "restrict" }),
+    runId: text("run_id").notNull().references(() => runs.id, { onDelete: "cascade" }),
+    executionHostId: text("execution_host_id").notNull().references(() => executionHosts.id),
+    workspaceHandle: text("workspace_handle").notNull(),
+    generation: integer("generation").notNull(),
+    fence: bigint("fence", { mode: "number" }).notNull(),
+    publicationId: text("publication_id").notNull().unique(),
+    state: text("state", { enum: ["claimed", "uncertain", "sealed", "failed"] }).notNull().default("claimed"),
+    claimedAt: timestamp("claimed_at", { withTimezone: true }).notNull().defaultNow(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    settledAt: timestamp("settled_at", { withTimezone: true }),
+  },
+  (t) => ({
+    captureOwner: foreignKey({
+      name: "retained_workspace_capture_publication_fk",
+      columns: [t.runId, t.publicationId],
+      foreignColumns: [mediaPublications.runId, mediaPublications.id],
+    }).onDelete("cascade"),
+    physicalFence: unique("retained_workspace_capture_fence").on(t.workspaceId, t.generation, t.fence),
+    exclusive: uniqueIndex("retained_capture_active")
+      .on(t.workspaceId)
+      .where(sql`${t.settledAt} IS NULL`),
+    shape: check("retained_workspace_capture_shape", sql`
+      ${t.commandId}::text = ${t.objectId} AND ${t.assignmentEpoch} > 0
+      AND ${t.requestDigest} ~ '^[a-f0-9]{64}$' AND length(${t.hostStoreId}) > 0
+      AND ${t.claimId} ~ '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'
+      AND ${t.fence} BETWEEN 1 AND 9007199254740991 AND ${t.generation} > 0
+      AND ${t.expiresAt} > ${t.claimedAt} AND ${t.expiresAt} <= ${t.claimedAt} + interval '5 minutes'
+      AND ((${t.state} IN ('claimed', 'uncertain') AND ${t.settledAt} IS NULL)
+        OR (${t.state} IN ('sealed', 'failed') AND ${t.settledAt} IS NOT NULL))
+    `),
   }),
 );
 

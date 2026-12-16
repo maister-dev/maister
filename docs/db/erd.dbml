@@ -4104,6 +4104,35 @@ table repo_delivery_rollups {
   }
 }
 
+table retained_workspace_captures {
+  command_id uuid [pk, not null]
+  claim_id text [not null, unique]
+  actor_user_id text [not null]
+  assignment_id text [not null]
+  assignment_epoch integer [not null]
+  host_store_id text [not null]
+  request_digest text [not null]
+  object_id text [not null]
+  workspace_id text [not null]
+  run_id text [not null]
+  execution_host_id text [not null]
+  workspace_handle text [not null]
+  generation integer [not null]
+  fence bigint [not null]
+  publication_id text [not null, unique]
+  state text [not null, default: 'claimed']
+  claimed_at "timestamp with time zone" [not null, default: `now()`]
+  expires_at "timestamp with time zone" [not null]
+  settled_at "timestamp with time zone"
+
+  indexes {
+
+    (workspace_id, generation, fence) [name: 'retained_workspace_capture_fence', unique]
+    workspace_id [name: 'retained_capture_active', unique]
+
+  }
+}
+
 table review_comments {
   id text [pk, not null]
   run_id text [not null]
@@ -7014,6 +7043,7 @@ table workspaces {
   execution_host_id text
   execution_workspace_id text
   preparation_assignment_id text
+  retained_fence bigint [not null, default: 0]
   workspace_generation integer
   workspace_materialization_generation integer
   workspace_input_digest text
@@ -7058,6 +7088,7 @@ table workspaces {
   branch_delivery jsonb
 
   indexes {
+
     (id, execution_host_id) [name: 'workspaces_host_scoped_identity_uq', unique]
     (execution_host_id, execution_workspace_id) [name: 'workspaces_active_host_handle_uq', unique]
     run_id [name: 'workspaces_active_host_run_uq', unique]
@@ -8377,6 +8408,20 @@ ref recording_chunks_recording_fk: recording_chunks.(run_id, recording_id) > chu
 ref recording_chunks_publication_fk: recording_chunks.(run_id, publication_id) > media_publications.(run_id, id) [delete: cascade, update: no action]
 
 ref repo_delivery_rollups_project_id_projects_id_fk: repo_delivery_rollups.project_id > projects.id [delete: cascade, update: no action]
+
+ref retained_workspace_captures_actor_user_id_users_id_fk: retained_workspace_captures.actor_user_id > users.id [delete: restrict, update: no action]
+
+ref retained_workspace_captures_assignment_id_execution_assignments_id_fk: retained_workspace_captures.assignment_id > execution_assignments.id [delete: restrict, update: no action]
+
+ref retained_workspace_captures_object_id_execution_runtime_objects_id_fk: retained_workspace_captures.object_id > execution_runtime_objects.id [delete: restrict, update: no action]
+
+ref retained_workspace_captures_workspace_id_workspaces_id_fk: retained_workspace_captures.workspace_id > workspaces.id [delete: restrict, update: no action]
+
+ref retained_workspace_captures_run_id_runs_id_fk: retained_workspace_captures.run_id > runs.id [delete: cascade, update: no action]
+
+ref retained_workspace_captures_execution_host_id_execution_hosts_id_fk: retained_workspace_captures.execution_host_id > execution_hosts.id [delete: no action, update: no action]
+
+ref retained_workspace_capture_publication_fk: retained_workspace_captures.(run_id, publication_id) > media_publications.(run_id, id) [delete: cascade, update: no action]
 
 ref review_comments_run_id_runs_id_fk: review_comments.run_id > runs.id [delete: cascade, update: no action]
 

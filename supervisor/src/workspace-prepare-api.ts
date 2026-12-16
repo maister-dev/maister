@@ -40,7 +40,7 @@ import {
   isWorkspaceOperationOwner,
   isWorkspaceRetainedOperation,
   isWorkspaceSourceRef,
-  isWorkspaceSyncConflictPolicyValid,
+  isWorkspaceRetainedRequest,
   WORKSPACE_CANCEL_OPERATION,
   WORKSPACE_CHECKPOINT_OPERATION,
   WORKSPACE_LOG_MAX_PAGE_SIZE,
@@ -273,58 +273,17 @@ const restoreSchema = workloadSchema.extend({
   command: workloadSchema.shape.command.extend({ kind: z.literal("workspace.restore") }),
   payload: z.object({ generation, checkpointId: z.string().uuid(), policy: z.literal("fresh-attempt").optional() }).strict(),
 });
-const publishSchema = workloadSchema.extend({
-  command: workloadSchema.shape.command.extend({ kind: z.literal("workspace.publish") }),
-  owner: z.object({
-    kind: z.literal("workspaceOperation"),
-    hostKey: z.string().regex(EXECUTION_HOST_KEY_PATTERN),
-    workspaceHandle,
-    workspaceGeneration: generation,
-    claimId: z.string().uuid(),
-    fence: generation,
-  }).strict(),
-  payload: z.object({
-    generation,
-    expected: z.object({
-      head: z.string().regex(GIT_OBJECT_ID),
-      remoteId: opaqueId,
-      targetRef: z.string().refine(isWorkspaceSourceRef),
-      priorTarget: z.string().regex(GIT_OBJECT_ID).nullable(),
-    }).strict(),
-    publication: z.enum(["push", "promote", "openPullRequest"]),
-    integration: z.enum(["merge", "rebase"]).optional(),
-    pullRequest: z.object({
-      baseRef: z.string().refine(isWorkspaceSourceRef),
-      baseCommit: z.string().regex(GIT_OBJECT_ID),
-      title: z.string().min(1).max(256),
-      body: z.string().max(32_768),
-      draft: z.boolean(),
-    }).strict().optional(),
-  }).strict().refine(({ integration, publication, expected, pullRequest }) =>
-    (!integration || (publication === "promote" && expected.priorTarget !== null)) &&
-    (publication === "openPullRequest") === Boolean(pullRequest) &&
-    pullRequest?.baseRef !== expected.targetRef,
-  ),
-});
-const archiveSchema = publishSchema.extend({
-  command: publishSchema.shape.command.extend({ kind: z.literal("workspace.preserve") }),
-  payload: z.object({ generation, disposition: z.literal("archive"), quiescenceId: opaqueId }).strict(),
-});
-const syncSchema = publishSchema.extend({
-  command: publishSchema.shape.command.extend({ kind: z.literal("workspace.sync") }),
-  payload: z.object({
-    generation,
-    expected: publishSchema.shape.payload.shape.expected,
-    strategy: z.enum(["fastForward", "merge", "rebase"]),
-    onConflict: z.enum(["report", "prepareResolver"]).optional(),
-    publish: publishSchema.shape.payload.shape.expected.omit({ head: true, remoteId: true }).optional(),
-    resolver: z.object({ commandId: z.string().uuid(), action: z.enum(["verify", "abort"]) }).strict().optional(),
-  }).strict().refine(isWorkspaceSyncConflictPolicyValid),
-});
-const releaseSchema = publishSchema.extend({
-  command: publishSchema.shape.command.extend({ kind: z.literal("workspace.release") }),
-  payload: z.object({ generation, dispositionId: z.string().uuid(), quiescenceId: opaqueId }).strict(),
-});
+/** The local API and both outbound transports validate the same operation envelope. */
+function retainedRequestSchema<K extends WorkspaceRetainedRequest["command"]["kind"]>(kind: K) {
+  return z.custom<Extract<WorkspaceRetainedRequest, { command: { kind: K } }>>(
+    (value) => isWorkspaceRetainedRequest(value) && value.command.kind === kind,
+  );
+}
+
+const publishSchema = retainedRequestSchema("workspace.publish");
+const archiveSchema = retainedRequestSchema("workspace.preserve");
+const syncSchema = retainedRequestSchema("workspace.sync");
+const releaseSchema = retainedRequestSchema("workspace.release");
 
 type WorkspaceEffect = (
   | { request: WorkspaceCommandRequest; binding: WorkspaceCommandBinding }
@@ -686,6 +645,9 @@ export function registerWorkspacePreparation(args: {
         generation: request.owner.workspaceGeneration,
         claimId: request.owner.claimId,
         fence: request.owner.fence,
+        receiptKind: binding.operationId,
+        ...("disposition" in request.payload && { disposition: request.payload.disposition }),
+        ...("dispositionId" in request.payload && { dispositionId: request.payload.dispositionId }),
         phase,
         outcomeSha256,
         ...("expected" in request.payload && phase === "completed"
@@ -1374,8 +1336,7 @@ export function registerWorkspacePreparation(args: {
 
   app.post<{ Params: { id: string } }>("/v1/workspaces/:id/publication", async (req, reply) => {
     const parsed = publishSchema.safeParse(req.body);
-    if (!parsed.success || parsed.data.owner.workspaceHandle !== req.params.id ||
-      parsed.data.owner.workspaceGeneration !== parsed.data.payload.generation)
+    if (!parsed.success || parsed.data.owner.workspaceHandle !== req.params.id)
       return reply.status(400).send(refusal("PRECONDITION", "invalid_request", "Publication owner and workspace must match"));
 
     const request = parsed.data;
@@ -1414,8 +1375,7 @@ export function registerWorkspacePreparation(args: {
 
   app.post<{ Params: { id: string } }>("/v1/workspaces/:id/sync", async (req, reply) => {
     const parsed = syncSchema.safeParse(req.body);
-    if (!parsed.success || parsed.data.owner.workspaceHandle !== req.params.id ||
-      parsed.data.owner.workspaceGeneration !== parsed.data.payload.generation)
+    if (!parsed.success || parsed.data.owner.workspaceHandle !== req.params.id)
       return reply.status(400).send(refusal("PRECONDITION", "invalid_request", "Sync owner and workspace must match"));
     const request = parsed.data;
     const { workspaceHandle: handle, workspaceGeneration: generation } = request.owner;
@@ -1442,8 +1402,7 @@ export function registerWorkspacePreparation(args: {
 
   app.post<{ Params: { id: string } }>("/v1/workspaces/:id/preserve", async (req, reply) => {
     const parsed = archiveSchema.safeParse(req.body);
-    if (!parsed.success || parsed.data.owner.workspaceHandle !== req.params.id ||
-      parsed.data.owner.workspaceGeneration !== parsed.data.payload.generation)
+    if (!parsed.success || parsed.data.owner.workspaceHandle !== req.params.id)
       return reply.status(400).send(refusal("PRECONDITION", "invalid_request", "Archive owner and workspace must match"));
     const request = parsed.data;
     const { workspaceHandle: handle, workspaceGeneration: generation } = request.owner;
@@ -1457,8 +1416,7 @@ export function registerWorkspacePreparation(args: {
 
   app.delete<{ Params: { id: string } }>("/v1/workspaces/:id", async (req, reply) => {
     const parsed = releaseSchema.safeParse(req.body);
-    if (!parsed.success || parsed.data.owner.workspaceHandle !== req.params.id ||
-      parsed.data.owner.workspaceGeneration !== parsed.data.payload.generation)
+    if (!parsed.success || parsed.data.owner.workspaceHandle !== req.params.id)
       return reply.status(400).send(refusal("PRECONDITION", "invalid_request", "Release owner and workspace must match"));
     const request = parsed.data;
     const { workspaceHandle: handle, workspaceGeneration: generation } = request.owner;

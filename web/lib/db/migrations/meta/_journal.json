@@ -3543,6 +3543,13 @@
       "when": 1797426895645,
       "tag": "0509_scratch_input_composite_ownership",
       "breakpoints": true
+    },
+    {
+      "idx": 510,
+      "version": "7",
+      "when": 1797429645947,
+      "tag": "0510_retained_workspace_fences",
+      "breakpoints": true
     }
   ]
 }

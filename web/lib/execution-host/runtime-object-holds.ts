@@ -4,7 +4,7 @@ import type { Db } from "./db";
 import type { RuntimeObjectHoldReason } from "./types";
 import type { ExecutionRuntimeObject } from "@/lib/db/schema";
 
-import { and, asc, eq, gt, inArray, isNotNull, sql } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 
 import {
   artifactInstances,
@@ -14,6 +14,7 @@ import {
   hitlMediaUploads,
   hitlMediaUses,
   mediaPublications,
+  retainedWorkspaceCaptures,
   runResults,
   runSessionIncarnations,
   runs,
@@ -37,8 +38,13 @@ export async function assertRuntimeObjectHasNoMediaHold(
       id: mediaPublications.id,
       kind: mediaPublications.sourceKind,
       state: mediaPublications.state,
+      capture: retainedWorkspaceCaptures.commandId,
     })
     .from(mediaPublications)
+    .leftJoin(retainedWorkspaceCaptures, and(
+      eq(retainedWorkspaceCaptures.publicationId, mediaPublications.id),
+      isNull(retainedWorkspaceCaptures.settledAt),
+    ))
     .where(
       and(
         eq(mediaPublications.runId, object.runId),
@@ -49,7 +55,7 @@ export async function assertRuntimeObjectHasNoMediaHold(
 
   if (!publication) return;
   if (publication.kind !== "responder_upload") {
-    if (publication.state === "available")
+    if (publication.state === "available" || publication.capture)
       throw new RuntimeObjectHeldError("referenced_attachment");
     return;
   }

@@ -1687,6 +1687,7 @@ components:
                 - sendWorkspacePreparation
                 - sendWorkspaceMaterialization
                 - sendWorkspaceWorkload
+                - sendRetainedWorkspaceCommand
                 - sendWorkspaceGitCommand
                 - cancelWorkspaceWorkload
                 - reserveRuntimeObject
@@ -1762,6 +1763,7 @@ components:
                 - sendWorkspacePreparation
                 - sendWorkspaceMaterialization
                 - sendWorkspaceWorkload
+                - sendRetainedWorkspaceCommand
                 - sendWorkspaceGitCommand
                 - cancelWorkspaceWorkload
                 - reserveRuntimeObject
@@ -2133,6 +2135,7 @@ components:
             Web intersects the workload and connector offer with the supported delivery mode.
             checkProjectRunner requires project.runner.smoke-check.v1.
             sendWorkspaceGitCommand requires workspace.git.v1.
+            sendRetainedWorkspaceCommand requires workspace.retained.v1.
             sendWorkspaceWorkload with artifactKeys requires workspace.artifacts.v1.
             The optional
             project.facade.https-proof.v1, workspace.protected-inputs.v1 and

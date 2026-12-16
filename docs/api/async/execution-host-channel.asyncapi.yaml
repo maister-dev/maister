@@ -105,6 +105,7 @@ components:
                 - sendWorkspacePreparation
                 - sendWorkspaceMaterialization
                 - sendWorkspaceWorkload
+                - sendRetainedWorkspaceCommand
                 - sendWorkspaceGitCommand
                 - cancelWorkspaceWorkload
                 - reserveRuntimeObject
@@ -180,6 +181,7 @@ components:
                 - sendWorkspacePreparation
                 - sendWorkspaceMaterialization
                 - sendWorkspaceWorkload
+                - sendRetainedWorkspaceCommand
                 - sendWorkspaceGitCommand
                 - cancelWorkspaceWorkload
                 - reserveRuntimeObject
