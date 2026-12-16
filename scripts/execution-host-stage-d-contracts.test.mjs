@@ -143,7 +143,23 @@ test("remote project design keeps one closed profile separate from live Stage D 
     ["Models", "models"], ["Observation", "proof"], ["Receipt", "result"]]) {
     assert.equal(spec.definitions[schema].properties[field].$ref, "#/definitions/ProjectObject");
   }
-  assert.equal(check("Range", { ...examples.Range, objectId: undefined }), false);
+  const { ticketId, objectId, etag, generation, representation, byteLength } = examples.Range;
+  const next = { ...examples.Blob, offset: 1024, objectId, etag, generation, representation, byteLength };
+  assert.equal(check("Blob", { ...examples.Blob, representation: undefined }), true);
+  assert.ok(check("Blob", next));
+  for (const field of ["objectId", "etag", "generation", "representation", "byteLength"]) {
+    assert.equal(check("Blob", { ...next, [field]: undefined }), false, field);
+    assert.equal(check("Range", { ...examples.Range, [field]: undefined }), false, field);
+  }
+  const emptyDigest = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+  const empty = { objectId, etag, generation, offset: 0, length: 0, byteLength: 0,
+    representation: emptyDigest, sha256: emptyDigest };
+  assert.ok(check("Range", empty));
+  assert.equal(check("Range", { ...empty, ticketId }), false);
+  assert.equal(check("Range", { ...empty, sha256: representation }), false);
+  assert.equal(check("Range", { ...examples.Range, ticketId: undefined }), false);
+  assert.equal(check("Range", { ...examples.Range, length: 0 }), false);
+  assert.equal(check("ProjectObject", { ...preview.manifest, byteLength: 8388609 }), false);
   assert.equal(check("ProjectObject", { ...preview.manifest, byteLength: -1 }), false);
   assert.equal(check("TransferWindow", { ...examples.TransferWindow, length: 8388609 }), false);
   assert.equal(check("TransferWindow", { ...examples.TransferWindow, runId: "synthetic" }), false);

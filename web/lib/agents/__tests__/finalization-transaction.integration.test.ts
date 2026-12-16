@@ -117,6 +117,7 @@ async function seedRun(hostMode?: "none" | "repo_read"): Promise<{ runId: string
   });
   const agentId =
     hostMode === "repo_read" ? `fixture-${runId}:researcher` : null;
+
   if (agentId) {
     await initRepo(repoPath);
     await writeFile(
@@ -182,32 +183,68 @@ async function readOutcome(runId: string): Promise<{
   return { status: run.status, results: results.length, events: events.length };
 }
 
-it.each(["none", "repo_read"] as const)("RPE RPW-11 T46 incorrectly routes a clean host-owned %s result to Review", async (mode) => {
-  const { runId, projectId } = await seedRun(mode);
-  const { host } = await fakeExecutionHosts(db);
-  const commit = "a".repeat(40);
-  const inputDigest = "b".repeat(64);
-  await db.transaction(async (tx) => {
-    const assignment = await mintAssignment(tx, { runId, hostId: host.id, reason: "launch" });
-    await reserveHostWorkspace(tx, { host, assignment }, {
-      projectId, branch: "agent", baseBranch: "main", baseCommit: commit,
-    }, mode === "none"
-      ? { mode: "emptyDirectory", inputDigest }
-      : { mode: "readOnlyCheckout", repositoryId: projectId, commit, inputDigest });
-    await tx.update(runs).set({ status: "Running" }).where(eq(runs.id, runId));
-  });
-  const prepared = await prepareAgentRunFinalization(runId, "Done", { db, finalText });
-  expect(await db.transaction(prepared.apply)).toMatchObject({ finalized: true, status: "Review" });
-  expect(await readOutcome(runId)).toMatchObject({ status: "Review", results: 1 });
-  if (mode === "repo_read") {
-    const [agent] = await db
-      .select({ reason: agents.quarantineReason })
-      .from(agents)
-      .innerJoin(runs, eq(runs.agentId, agents.id))
-      .where(eq(runs.id, runId));
-    expect(agent.reason).toContain("web-only.txt");
-  }
-});
+it.each(["none", "repo_read"] as const)(
+  "RPE RPW-11 T46 incorrectly routes a clean host-owned %s result to Review",
+  async (mode) => {
+    const { runId, projectId } = await seedRun(mode);
+    const { host } = await fakeExecutionHosts(db);
+    const commit = "a".repeat(40);
+    const inputDigest = "b".repeat(64);
+
+    await db.transaction(async (tx) => {
+      const assignment = await mintAssignment(tx, {
+        runId,
+        hostId: host.id,
+        reason: "launch",
+      });
+
+      await reserveHostWorkspace(
+        tx,
+        { host, assignment },
+        {
+          projectId,
+          branch: "agent",
+          baseBranch: "main",
+          baseCommit: commit,
+        },
+        mode === "none"
+          ? { mode: "emptyDirectory", inputDigest }
+          : {
+              mode: "readOnlyCheckout",
+              repositoryId: projectId,
+              commit,
+              inputDigest,
+            },
+      );
+      await tx
+        .update(runs)
+        .set({ status: "Running" })
+        .where(eq(runs.id, runId));
+    });
+    const prepared = await prepareAgentRunFinalization(runId, "Done", {
+      db,
+      finalText,
+    });
+
+    expect(await db.transaction(prepared.apply)).toMatchObject({
+      finalized: true,
+      status: "Review",
+    });
+    expect(await readOutcome(runId)).toMatchObject({
+      status: "Review",
+      results: 1,
+    });
+    if (mode === "repo_read") {
+      const [agent] = await db
+        .select({ reason: agents.quarantineReason })
+        .from(agents)
+        .innerJoin(runs, eq(runs.agentId, agents.id))
+        .where(eq(runs.id, runId));
+
+      expect(agent.reason).toContain("web-only.txt");
+    }
+  },
+);
 
 async function operationalGeneration(): Promise<
   Awaited<ReturnType<typeof fakeExecutionHosts>> &

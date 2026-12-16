@@ -126,6 +126,7 @@ it("AC02 aborts an inconsistent upgrade, preserves real attachment provenance an
   expect((await revisions()).rows).toEqual(before);
   expect(receiptsBefore).toHaveLength(1);
   const [original] = receiptsBefore;
+
   expect((await historical()).rows).toEqual([
     {
       ...original,
@@ -140,9 +141,11 @@ it("AC02 aborts an inconsistent upgrade, preserves real attachment provenance an
     },
   ]);
   expect(
-    (await pool.query(`SELECT a.scope_revision
+    (
+      await pool.query(`SELECT a.scope_revision
       FROM runs r JOIN project_package_attachments a ON a.project_id = r.project_id
-      WHERE r.id = 'historical' AND a.id = 'bound'`)).rows,
+      WHERE r.id = 'historical' AND a.id = 'bound'`)
+    ).rows,
   ).toEqual([{ scope_revision: 1 }]);
   expect(
     (

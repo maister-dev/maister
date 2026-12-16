@@ -4,7 +4,6 @@ import Ajv from "ajv";
 import addFormats from "ajv-formats";
 import { expect, test } from "vitest";
 
-import { WorkspaceWorkloadPayloadSchema } from "@/lib/execution-host/workspace-prepare-schema";
 import schema from "../../../../runtime/execution-host-channel.schema.json";
 import {
   executionHostWssOperations,
@@ -12,6 +11,8 @@ import {
   readWssReply,
 } from "../../../../runtime/execution-host-control";
 import { readObjectTransferOffer } from "../../../../runtime/execution-host-object-transfer";
+
+import { WorkspaceWorkloadPayloadSchema } from "@/lib/execution-host/workspace-prepare-schema";
 
 test("EDGE-HCH-05 codec and published schema agree on commands, replies and separate transfer offers", () => {
   const ajv = addFormats(new Ajv({ strict: false }));
@@ -103,6 +104,7 @@ test("RPE RPW-03 T30 shared WSS and HTTPS command decoder rejects a valid answer
       ],
     },
   });
+
   expect(readWssCommand(frame(payload)).payload.operation).toBe(
     "sendWorkspaceWorkload",
   );
@@ -112,6 +114,7 @@ test("RPE RPW-03 T30 shared WSS and HTTPS command decoder rejects a valid answer
       { alias: "ANSWER", objectId: randomUUID(), sha256: "b".repeat(64) },
     ],
   });
+
   expect(() => readWssCommand(frame(answered))).toThrow(
     "Invalid execution-host workspace workload",
   );

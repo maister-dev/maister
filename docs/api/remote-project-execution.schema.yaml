@@ -93,8 +93,12 @@ x-project-transfer:
     Authorization uses Bearer ept1.<unpadded-base64url-signature>. Verify against
     the stored offer and active key. The ticket alone confers no authority. Require exact Content-Length and Content-Digest (SHA-256) on the byte
     body. No redirects or caching. See the project transfer owner in database-schema.md.
-    ProjectObject refers only to this catalog. A Range names one window and the
-    whole representation digest. Verify each window and the assembled object before use.
+    ProjectObject is a single bounded window. Reject oversize projections and
+    paginate metadata before transfer. A blob starts at offset zero without pins.
+    Range.byteLength and representation describe the whole immutable blob.
+    Range.sha256 describes only the returned window. For subsequent windows echo
+    all pins and request the next offset. Reject gaps, changes or overflow before
+    accepting bytes. Empty content requires the empty SHA-256 and no ticket.
 x-events:
   execution-host-events: Terminal
   execution-host-project-settings: SourceState
@@ -223,6 +227,7 @@ definitions:
       consentEpoch: {"$ref":"#/definitions/Offset"}
       locator: {"$ref":"#/definitions/Locator"}
       step: {"enum":["preview","confirm"]}
+  EmptyDigest: {"const":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}
   ProjectObject:
     type: object
     additionalProperties: false
@@ -230,7 +235,9 @@ definitions:
     properties:
       objectId: {"$ref":"#/definitions/Uuid"}
       sha256: {"$ref":"#/definitions/Digest"}
-      byteLength: {"$ref":"#/definitions/Offset"}
+      byteLength: {"type":"integer","minimum":0,"maximum":8388608}
+    if: {"properties":{"byteLength":{"const":0}}}
+    then: {"properties":{"sha256":{"$ref":"#/definitions/EmptyDigest"}}}
   TransferWindow:
     type: object
     additionalProperties: false
@@ -305,7 +312,7 @@ definitions:
   Blob:
     type: object
     additionalProperties: false
-    required: [projectId, hostId, storeId, grantRevision, sourceRevision, ref, commit, path, offset, size, representation]
+    required: [projectId, hostId, storeId, grantRevision, sourceRevision, ref, commit, path, offset, size]
     properties:
       projectId: {"$ref":"#/definitions/Id"}
       hostId: {"$ref":"#/definitions/Id"}
@@ -318,6 +325,13 @@ definitions:
       offset: {"$ref":"#/definitions/Offset"}
       size: {"$ref":"#/definitions/Size"}
       representation: {"$ref":"#/definitions/Digest"}
+      objectId: {"$ref":"#/definitions/Uuid"}
+      generation: {"$ref":"#/definitions/Positive"}
+      etag: {"$ref":"#/definitions/ETag"}
+      byteLength: {"$ref":"#/definitions/Positive"}
+    if: {"properties":{"offset":{"const":0}}}
+    then: {"properties":{"representation":false,"objectId":false,"generation":false,"etag":false,"byteLength":false}}
+    else: {"required":["representation","objectId","generation","etag","byteLength"]}
   Diff:
     type: object
     additionalProperties: false
@@ -344,16 +358,26 @@ definitions:
   Range:
     type: object
     additionalProperties: false
-    required: [ticketId, offset, length, etag, representation, generation, objectId, sha256]
+    required: [offset, length, byteLength, etag, representation, generation, objectId, sha256]
     properties:
       ticketId: {"$ref":"#/definitions/Uuid"}
       offset: {"$ref":"#/definitions/Offset"}
-      length: {"$ref":"#/definitions/Size"}
+      length: {"type":"integer","minimum":0,"maximum":8388608}
+      byteLength: {"$ref":"#/definitions/Offset"}
       etag: {"$ref":"#/definitions/ETag"}
       representation: {"$ref":"#/definitions/Digest"}
       generation: {"$ref":"#/definitions/Positive"}
       objectId: {"$ref":"#/definitions/Uuid"}
       sha256: {"$ref":"#/definitions/Digest"}
+    if: {"properties":{"byteLength":{"const":0}}}
+    then:
+      properties:
+        ticketId: false
+        offset: {"const":0}
+        length: {"const":0}
+        sha256: {"$ref":"#/definitions/EmptyDigest"}
+        representation: {"$ref":"#/definitions/EmptyDigest"}
+    else: {"required":["ticketId"],"properties":{"length":{"$ref":"#/definitions/Size"}}}
   Remote:
     type: object
     additionalProperties: false
@@ -916,10 +940,10 @@ x-examples:
   Preview: {"intentId":"fixture","previewRevision":1,"ref":"fixture","commit":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","manifestState":"present","manifest":{"objectId":"11111111-1111-4111-8111-111111111111","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","byteLength":1024},"previewDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
   Intent: {"intentId":"fixture","state":"reviewed","expiresAt":"2026-12-15T18:00:00Z","previewRevision":1,"consentEpoch":0,"preview":{"intentId":"fixture","previewRevision":1,"ref":"fixture","commit":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","manifestState":"present","manifest":{"objectId":"11111111-1111-4111-8111-111111111111","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","byteLength":1024},"previewDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"hostId":"fixture","locatorDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","consentRequired":false}
   Browse: {"projectId":"fixture","hostId":"fixture","storeId":"fixture","grantRevision":"1","sourceRevision":"0","ref":"fixture","commit":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","path":"fixture","cursor":"fixture"}
-  Blob: {"projectId":"fixture","hostId":"fixture","storeId":"fixture","grantRevision":"1","sourceRevision":"0","ref":"fixture","commit":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","path":"fixture","offset":0,"size":1024,"representation":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+  Blob: {"projectId":"fixture","hostId":"fixture","storeId":"fixture","grantRevision":"1","sourceRevision":"0","ref":"fixture","commit":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","path":"fixture","offset":0,"size":1024}
   Diff: {"projectId":"fixture","hostId":"fixture","storeId":"fixture","grantRevision":"1","sourceRevision":"0","ref":"fixture","commit":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","path":"fixture","cursor":"fixture","base":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}
   Page: {"commit":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","entries":{"objectId":"11111111-1111-4111-8111-111111111111","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","byteLength":1024},"cursor":"fixture"}
-  Range: {"ticketId":"11111111-1111-4111-8111-111111111111","offset":0,"length":1024,"etag":"fixture","representation":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","generation":1,"objectId":"11111111-1111-4111-8111-111111111111","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+  Range: {"ticketId":"11111111-1111-4111-8111-111111111111","offset":0,"length":1024,"byteLength":2048,"etag":"fixture","representation":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","generation":1,"objectId":"11111111-1111-4111-8111-111111111111","sha256":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"}
   Remote: {"operationId":"11111111-1111-4111-8111-111111111111","hostId":"fixture","storeId":"fixture","requestDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","authorityDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","deadline":"2026-12-15T18:00:00Z","projectId":"fixture","grantRevision":"1","sourceRevision":"0","checkoutGeneration":1,"fence":1,"action":"fetch","remoteId":"fixture","expectedHead":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","targetDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","decisionId":"fixture","branch":"refs/heads/main"}
   Commit: {"operationId":"11111111-1111-4111-8111-111111111111","hostId":"fixture","storeId":"fixture","requestDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","authorityDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","deadline":"2026-12-15T18:00:00Z","projectId":"fixture","grantRevision":"1","sourceRevision":"0","checkoutGeneration":1,"fence":1,"configRevision":1,"expectedHead":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","indexDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","projection":{"objectId":"11111111-1111-4111-8111-111111111111","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","byteLength":1024}}
   Push: {"operationId":"11111111-1111-4111-8111-111111111111","hostId":"fixture","storeId":"fixture","requestDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","authorityDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","deadline":"2026-12-15T18:00:00Z","projectId":"fixture","grantRevision":"1","sourceRevision":"0","checkoutGeneration":1,"fence":1,"commit":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","expectedRemote":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","ref":"fixture","destinationDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","decisionId":"fixture"}
@@ -957,7 +981,7 @@ x-examples:
   ModelResolveProbe: {"hostId":"fixture","storeId":"fixture","projectId":"fixture","grantRevision":"1","sourceRevision":"0","runnerId":"fixture","runnerRevision":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","approvedProfile":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
   McpProbe: {"operationId":"11111111-1111-4111-8111-111111111111","hostId":"fixture","storeId":"fixture","requestDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","authorityDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","deadline":"2026-12-15T18:00:00Z","projectId":"fixture","grantRevision":"1","sourceRevision":"0","runnerId":"fixture","runnerRevision":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","approvedProfile":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","bindingId":"binding","serverId":"server","transport":"stdio"}
   ProjectObject: {"objectId":"11111111-1111-4111-8111-111111111111","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","byteLength":1024}
-  TransferWindow: {"ticketId":"11111111-1111-4111-8111-111111111111","objectId":"11111111-1111-4111-8111-111111111111","hostId":"fixture","storeId":"fixture","sessionId":"11111111-1111-4111-8111-111111111111","generation":"1","correlationId":"11111111-1111-4111-8111-111111111111","direction":"fromHost","offset":0,"length":1024,"sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","expiresAt":"2026-12-15T18:00:00Z"}
+  TransferWindow: {"ticketId":"11111111-1111-4111-8111-111111111111","objectId":"11111111-1111-4111-8111-111111111111","hostId":"fixture","storeId":"fixture","sessionId":"11111111-1111-4111-8111-111111111111","generation":"1","correlationId":"11111111-1111-4111-8111-111111111111","direction":"fromHost","offset":0,"length":1024,"sha256":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc","expiresAt":"2026-12-15T18:00:00Z"}
   WorkspaceBase: {"handle":"fixture","generation":1,"base":"main"}
   ChangeSummary: {"handle":"fixture","generation":1,"base":"main","fingerprint":"review"}
   ChangePreview: {"handle":"fixture","generation":1,"base":"main","mode":"changes"}

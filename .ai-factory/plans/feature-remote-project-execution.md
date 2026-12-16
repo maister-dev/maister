@@ -588,6 +588,8 @@ Base `38a310dd2`, Darwin arm64, Node 26.13.1, pnpm 11.3. Review the full Phase 0
 
 - **Gate 0 audit on `2459beb67`.** Changes requested. The old schema accepted `file:/etc/passwd`. New contract probes cover invalid locators, state-dependent payloads, transfer isolation, owner proofs, both Gate Chat actions and the profile budget. Five focused integration files passed 56/56 including AC02, Web-only dirt causing a host-owned repo_read quarantine, and loss of intact glob chunks on a failed resume. The relocated decoder plus migration journal passed 21/21. Web typecheck passed. In a disposable transaction the Designed DDL loaded over master plus Scratch 0506/0507. Twelve invalid writes failed on temporary CHECK-only table copies with valid controls. SQLite in-memory checks rejected invalid purpose, receipt shape, digest and revision. These checks do not exercise future trigger code.
 
+- **Independent re-review of `24d5ed17a`.** Changes requested for first, empty and multi-window reads. The unpinned first `Blob` request failed validation. T23 now requires a ticket-free empty result and whole-object pins across sequential nonempty ranges. Non-blob `ProjectObject` descriptors fit one bounded window. Require a new verdict on the corrected commit.
+
 **Gate 0 (SDD Freeze).** Require `pnpm validate:docs:all`, `pnpm validate:contracts`, `pnpm validate:rpe-coverage`, and `node --test scripts/execution-host-stage-d-contracts.test.mjs` on the corrected candidate. Require independent PASS for that exact SHA. Use the S0 integration checkpoint before production work in either workstream.
 
 ---
@@ -735,7 +737,7 @@ Base `38a310dd2`, Darwin arm64, Node 26.13.1, pnpm 11.3. Review the full Phase 0
 - [ ] **T23. Read immutable repository objects without a Run** (T10, T18, T21, T22, T20b for bytes). `RPS-06`, `EDGE-RPS-06`. J02/03/13/14.
   - **Owner and spec** Source and Wire owners extend `E/{workspace-preparation,transports/read-authority}`, `W/{tasks/launch-source-authority,scratch-runs/project-git-visibility}`, `S/{workspace-source,prepare-owned-workspace}` and repository read schemas.
   - **RED** A pathless board fails to list trees/blobs/tags/history, a branch alias exposes a private Run, or a cached commit remains accessible after grant revocation (`IT-RPS-06`, `IT-EDGE-RPS-06`).
-  - **GREEN** Reuse scoped branch pages and pin verification for tags, visible-ref history/diff, tree/blob, exists and bounded content (dedicated `ProjectObject` transfers with pinned ranges up to 8 MiB outside the control frame, no synthetic Run or assignment); recheck project permission and source revision at reply.
+  - **GREEN** Reuse scoped branch pages and pin verification for tags, visible-ref history/diff, tree/blob, exists and bounded content (single-window `ProjectObject` pages and sequential blob `Range` windows up to 8 MiB outside the control frame, no synthetic Run or assignment); recheck project permission and source revision at reply. Test an unpinned first request, empty response without a ticket, whole-length and digest pins across windows, and rejection of changed window hashes.
   - **REFACTOR and accept** Share selectors and cursor validation (DRY); test tag alias, unadvertised SHA, linked file/symlink escape, cursor from C, cross-project cache isolation and revoke between ranges. Log selection, authorization and page class. Validate **Register, Relay, Host, Media**.
 
 - [ ] **T24. Manage approved remotes and source replacement on host checkouts** (T20b, T22, T23). `RPS-07`, `EDGE-RPS-07`. J02/13/14.
