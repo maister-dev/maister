@@ -10,7 +10,7 @@
 | RPC-04 | [Single Compiled Demand Placement](remote-project-channel-parity.md#expectations) · J03 J04 J11 J15 J18 | T07 | IT-RPC-04 | Implemented |
 | RPC-05 | [Outbound Git Checkpoint & Restore](remote-project-channel-parity.md#expectations) · J04 J12 J14 | T08 | IT-RPC-05 | Implemented |
 | RPC-06 | [Retry, Rework & Mutation Gate Consumption](remote-project-channel-parity.md#expectations) · J04 J05 | T09 | IT-RPC-06 | Implemented |
-| RPC-07 | [Unified Active & Retained Review Reads](remote-project-channel-parity.md#expectations) · J04 J05 J09 | T10 | IT-RPC-07 | Planned |
+| RPC-07 | [Unified Active & Retained Review Reads](remote-project-channel-parity.md#expectations) · J04 J05 J09 | T10 | IT-RPC-07 | Implemented |
 | RPC-08 | [Scoped Files, Media & Sealed Capture](remote-project-channel-parity.md#expectations) · J05 J09 J12 J14 J16 J17 J18 | T11, T14, T17 | IT-RPC-08 | Planned |
 | RPC-09 | [Host-Owned Nonvisual Outputs](remote-project-channel-parity.md#expectations) · J05 J07 | T12 | IT-RPC-09 | Planned |
 | RPC-10 | [Authorized Evidence Continuity](remote-project-channel-parity.md#expectations) · J05 J07 J09 J12 | T13 | IT-RPC-10 | Planned |

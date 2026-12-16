@@ -6,7 +6,7 @@ Refined: 2026-12-16 (Gate 0 audit against `2459beb67`, Scratch `19ac6d0bc` and f
 Baseline: `master` and GitHub `origin/master` at `38a310dd2a56ee7d6ab4119afa07c073b20c91e0` (personal host browser authorization, PR #75).
 Latest DB migrations on baseline: main journal `idx 505` (`0505_stage_d_browser_authorization_indexes`), brain journal `idx 18` (`0019_knowledge_persistence_guards`), supervisor SQLite `HOST_STATE_SCHEMA_VERSION = 27`. S0 integrates Scratch through `0507_scratch_input_delivery` (idx 507, timestamp `1797369051878`). P1a applies `0508_execution_command_requests` (idx 508, timestamp `1797415353243`).
 Latest ADR on baseline: `ADR-244` on master. Scratch committed `ADR-245` in `32b911bf4`. Phase 0 uses `ADR-246`. Recheck the sequence on integration.
-Status: Gate 0 design PASS at `0832dc402`. S0 integrated the reviewed Scratch parent `2e8fe6609` at `a7535598ab73922b33b09b78e5bb8756bc8e481e`. Phase 1 P1a (T05, T06, T06b) complete. T07 complete at `9f45ac74a`. T08 complete at `229966245`. T09 complete at `cfd7bc99d`. Independent Gate 1 PASS at `c8023aabc`. Phase 2 T10 in progress.
+Status: Gate 0 design PASS at `0832dc402`. S0 integrated the reviewed Scratch parent `2e8fe6609` at `a7535598ab73922b33b09b78e5bb8756bc8e481e`. Phase 1 P1a (T05, T06, T06b) complete. T07 complete at `9f45ac74a`. T08 complete at `229966245`. T09 complete at `cfd7bc99d`. Independent Gate 1 PASS at `c8023aabc`. Phase 2 T10 complete at `558ec5dde` with C-09 fixture follow-up. T11 in progress.
 
 ## Settings
 
@@ -668,11 +668,23 @@ pnpm --filter maister-web exec tsx --import ./scripts/_register-shim.mjs scripts
 
 ### Phase 2 — A. Run inspection and verified evidence
 
-- [ ] **T10. Unify live and retained review reads** (T06b). `RPC-07`, `EDGE-RPC-05`. J04/05/09.
+- [x] **T10. Unify live and retained review reads** (T06b). `RPC-07`, `EDGE-RPC-05`. J04/05/09.
   - **Owner and spec** Wire and Work owners change `E/{workspace-preparation,workspace-review,transports/outbound,transports/read-authority}`, `S/{connector/read-dispatch,workspace-review-snapshot}`, `W/runs/{change-summary,review-source}`, `R/execution-host-operations.json`, and `scripts/execution-host-stage-d-contracts.test.mjs` (moving `getWorkspaceChangeSummary` out of `directOnly`).
   - **RED** A W/H diff succeeds but fingerprint or change summary cannot load after release; replace workspace generation mid-reply (`IT-RPC-07`, `IT-EDGE-RPC-05`).
   - **GREEN** Route status, patch, log, review snapshot, change summary and fingerprint through one scoped reader; recheck owner, generation and source on reply including checkpoint ranges.
   - **REFACTOR and accept** Retire duplicate reader construction (`workspace-preparation.outboundWorkspaceReader` vs `read-authority.ts`, DRY); verify active and retained results against the same Git facts, suppressing stale and cross-project reads. Log read kind, range class and rejection. Validate **Contract, Relay, Host, Evidence**.
+
+**T10 qualification.** RED on `989d9a4b8` with the checks from `558ec5dde`. Negotiation returned an empty list, released B lacked summary transport and the installed WSS review returned HTTP 500 on change-summary after a successful diff. GREEN `558ec5dde63f9827d884bb0005933a2fcad62fa5`, local Darwin arm64, Node 26.13.1, pnpm 11.3.0. IT-RPC-07 uses two pools and compares live and retained summaries and fingerprints. IT-EDGE-RPC-05 denies a cross-project caller, wrong Run, unknown checkpoint, replacement source and generation changed between dispatch and reply. Sealed Git reads keep the same owner across object retrieval. Contract, Relay (2 + 10), Host (1 + 52), Evidence (96), wire (5), typechecks and focused lint passed. Recovery passed 6/6 on a clean rerun after an earlier process loaded the old review module during refactoring. Extended direct and enrollment suites passed 24/25 initially. C-09 used an arbitrary key for an attempt checkpoint. The fixture now uses the driver’s `attemptCheckpointKey` and the exact previously failing test passed without relaxing the production check.
+
+Installed Web `stage-d-558ec5dde63f9827d884bb0005933a2fcad62fa5-56e90aea-2b39-4bf6-8312-fee638c6f128` on two replicas and signed Supervisor `9fe0fe66-5da9-40bb-bad4-3066d5f68176` with scripted ACP returned identical summary and review fingerprints (`sha256:0961f6bd44c9aaf56bc0af742f057b321da953ed3b290efb2df0c8d435e21df0`) after retry. On WSS and HTTPS-poll respectively the last-node patch and summary used the second attempt’s exact SQLite-pinned Git commit `0b8e5dc00b484dc8bdf3937913c1007537b519fe` and `a86f2c5ff6442859a8a9a4a03d041fca09e85055`. No physical or provider claim.
+
+```sh
+pnpm --filter maister-web test:integration lib/execution-host/__tests__/selected-host-pair.integration.test.ts -t 'IT-RPC-07'
+pnpm --filter maister-web test:integration lib/execution-host/__tests__/workspace-prepare-recovery.integration.test.ts
+pnpm --filter maister-web test:integration lib/execution-host/__tests__/inherited-workspace.integration.test.ts app/api/admin/execution-hosts/invitations/__tests__/route.integration.test.ts
+pnpm --filter maister-web test:integration lib/execution-host/__tests__/inherited-workspace.integration.test.ts -t 'C-09 rejects stale rework feedback'
+pnpm --filter maister-web exec tsx --import ./scripts/_register-shim.mjs scripts/smoke-stage-d-web-replicas.ts --release-dir <installed10a> --lose-https-acceptance --rpe-rewind
+```
 
 - [ ] **T11. Deliver scoped files, media and attachment capture** (T10, S2). `RPC-08`, `EDGE-RPC-05`. J05/09/14/18.
   - **Owner and spec** Wire and Work owners extend `R/execution-host-{reads,operations.json}`, `scripts/execution-host-stage-d-contracts.test.mjs` (moving `getWorkspaceFileMedia` and `captureWorkspaceAttachment` out of `directOnly`), `E/{workspace-review,workspace-input-capture,workspace-media-publication}`, `S/workspace-{change-preview,attachment-capture}` and `W/services/scoped-media-publication`.

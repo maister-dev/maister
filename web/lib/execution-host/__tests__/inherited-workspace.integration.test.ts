@@ -80,7 +80,7 @@ import {
   stopCanonicalProjectionWorker,
 } from "../events/projection-runtime";
 import { createLocalDirectTransport } from "../transports/local-direct";
-import { reserveWorkspaceGitOperation } from "../workspace-checkpoint";
+import { attemptCheckpointKey, reserveWorkspaceGitOperation } from "../workspace-checkpoint";
 import {
   advanceAddressedWorkspaceAdmission,
   dispatchQueuedWorkspaceCommand,
@@ -428,15 +428,16 @@ it("C-09 rejects stale rework feedback after an addressed checkout changes and a
     throw new Error("The preview fixture has no retained handle");
   const path = privateCheckoutPath(owningHost, workspace.executionWorkspaceId);
   await writeFile(join(path, "README.md"), "pre-attempt worktree state\n");
+  const attemptId = randomUUID();
   const checkpoint = await reserveWorkspaceGitOperation(db, {
     runId,
     assignmentId: initial.id,
     kind: "workspace.checkpoint",
-    operationKey: "review-target",
+    operationKey: attemptCheckpointKey(attemptId),
   });
   await settle(checkpoint.id);
   await db.insert(nodeAttempts).values({
-    id: randomUUID(),
+    id: attemptId,
     runId,
     nodeId: "validate",
     nodeType: "cli",
