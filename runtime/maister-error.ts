@@ -66,7 +66,7 @@ export class MaisterError extends Error {
     this.name = "MaisterError";
     this.code = code;
     this.details = options?.details;
-    Object.setPrototypeOf(this, MaisterError.prototype);
+    Object.setPrototypeOf(this, new.target.prototype);
     Object.defineProperty(this, maisterErrorBrand, { value: true });
   }
 }

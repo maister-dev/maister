@@ -23,7 +23,7 @@ import {
   FlowDriverClaimLost,
 } from "./graph/driver-claim";
 
-import { MaisterError } from "@/lib/errors";
+import { isMaisterError, MaisterError } from "@/lib/errors";
 import { getCommand } from "@/lib/execution-host/commands";
 import { createExecutionHosts } from "@/lib/execution-host";
 import { runEventWakeBus } from "@/lib/execution-host/events/run-wake";
@@ -98,8 +98,10 @@ export async function runAddressedGitOperation(db: Db, operation: AddressedGitOp
     try {
       await dispatchQueuedWorkspaceCommand(db, { runId: operation.runId, commandId: command.id });
     } catch (error) {
-      if (!(error instanceof MaisterError) || (error.code !== "EXECUTOR_UNAVAILABLE" && error.code !== "ACP_PROTOCOL")) throw error;
-      throw new FlowWorkloadContinuationPending(command.id);
+      if (!isMaisterError(error) || (error.code !== "EXECUTOR_UNAVAILABLE" && error.code !== "ACP_PROTOCOL")) throw error;
+      // The event can commit on another replica before the acknowledgement times out.
+      log.warn({ runId: operation.runId, commandId: command.id, reason: error.details?.reason },
+        "checking projected Git result after uncertain delivery");
     }
   }
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(20_000)]);
@@ -298,7 +300,7 @@ export async function runAddressedCliWorkload(
       });
     } catch (error) {
       if (
-        !(error instanceof MaisterError) ||
+        !isMaisterError(error) ||
         error.code !== "EXECUTOR_UNAVAILABLE"
       )
         throw error;
@@ -348,7 +350,7 @@ export async function runAddressedCliWorkload(
       ).catch((error: unknown) => {
         if (signal.aborted) return null;
         if (
-          error instanceof MaisterError &&
+          isMaisterError(error) &&
           (error.code === "EXECUTOR_UNAVAILABLE" ||
             error.details?.reason === "command_in_progress" ||
             (error.code === "ACP_PROTOCOL" &&

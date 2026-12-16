@@ -12,7 +12,7 @@ type NativeReceipt = {
 };
 
 type CommandFence = Readonly<{ runId: string; hostId: string; assignmentId: string; epoch: number; commandId: string }>;
-type WorkspaceCommand = "workspace.prepare" | "workspace.run";
+type WorkspaceCommand = "workspace.prepare" | "workspace.run" | "workspace.checkpoint" | "workspace.restore";
 type TerminalReceipt = Readonly<{
   commandId: string; assignmentId: string; epoch: number; acceptedAt: string; terminalSequence: string; terminalEventId: string;
 }>;
@@ -96,7 +96,7 @@ export async function observeInstalledRun(
          FROM runs run JOIN execution_commands command ON command.run_id=run.id
          JOIN execution_hosts host ON host.id=command.execution_host_id
          WHERE run.id=$1 AND command.kind=$2 AND host.host_key=$3 AND command.state='succeeded'
-           AND run.status IN ('Review','Done','Failed','Crashed','Abandoned') ORDER BY command.assignment_epoch`,
+           AND run.status IN ('Review','Done','Failed','Crashed','Abandoned') ORDER BY command.assignment_epoch, command.created_at, command.id`,
       [runId, kind, host.hostKey]);
       const command = rows[0];
       if (!command) return null;

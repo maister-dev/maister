@@ -29,7 +29,7 @@ import { startMockOidcIdp, type StartedMockOidcIdp } from "../e2e/_fixtures/mock
 import { seedAdmin, seedMember, WORKER_ADMIN, WORKER_MEMBER } from "../test-support/durable-workers-seed";
 import { startMainAndBrainPostgresTestDb } from "../test-support/pg-container";
 import {
-  activateWorkload, approveInstalledHost, observeMissingEntryCheckpoint, bulkAssetTaskTitle, checkpointGateTaskTitle, pollingTaskTitle, prepareInstalledHost, prepareInstalledRun, questionTaskTitle, readInstalledHostArtifact, refuseInstalledRunnerAccess, restoreInstalledRunnerAccess, seedBusyHostTasks, seedCheckpointGateTask, seedControlQualificationTasks, seedQuestionTask, seedUngrantedProjectTask,
+  activateWorkload, approveInstalledHost, observeEntryCheckpoint, bulkAssetTaskTitle, checkpointGateTaskTitle, pollingTaskTitle, prepareInstalledHost, prepareInstalledRun, questionTaskTitle, readInstalledHostArtifact, refuseInstalledRunnerAccess, restoreInstalledRunnerAccess, seedBusyHostTasks, seedCheckpointGateTask, seedControlQualificationTasks, seedQuestionTask, seedUngrantedProjectTask,
   startQueuedInstalledRun, submitInstalledRun, taskTitle, verifyInstalledRun, verifyInstalledRunDiff, waitForOccupiedSlot, waitingPinnedTitle,
   type InstalledRunFixture,
 } from "./stage-d-installed-run";
@@ -370,6 +370,20 @@ async function qualifyBetweenReplicas(): Promise<string> {
   const questionAcceptanceDropped = Promise.withResolvers<string>();
   let droppedQuestionCommandId: string | undefined;
   const sessionRefusals: number[] = [];
+  const lostGitReplies: { mode: string; id: string; correlationId: string }[] = [];
+  const dropGitAcceptance = (value: unknown, mode: "wss" | "httpsPoll"): boolean => {
+    if (!values["rpe-rewind"] || !value || typeof value !== "object" || !("payload" in value) ||
+      !value.payload || typeof value.payload !== "object" || !("operation" in value.payload) ||
+      value.payload.operation !== "sendWorkspaceGitCommand") return false;
+    const reply = readWssReply(value);
+    if (reply.payload.result.status !== 202) return false;
+    const body = reply.payload.result.body;
+    assert(body && typeof body === "object" && "commandId" in body && typeof body.commandId === "string");
+    const prior = lostGitReplies.find((item) => item.mode === mode);
+    if (prior && prior.correlationId !== reply.correlationId) return false;
+    lostGitReplies.push({ mode, id: body.commandId, correlationId: reply.correlationId });
+    return true;
+  };
   let relayQuestionConnection = false;
   const relay = new WebSocketServer({ noServer: true, maxPayload: HOST_CONTROL_MAX_BYTES, autoPong: false });
   const attachments = new WeakMap<IncomingMessage, string>();
@@ -453,7 +467,7 @@ async function qualifyBetweenReplicas(): Promise<string> {
       incoming.headers["content-length"] === String(MAX_OBJECT_RESPONSE_BYTES))
       controlBulk.observe(incoming);
     const target = loseAcceptanceSession;
-    if ((!target && !(questionRecovery === "httpsToWss" && questionAcceptanceTarget)) || incoming.url !== deliveryRequestPaths.send) {
+    if ((!target && !values["rpe-rewind"] && !(questionRecovery === "httpsToWss" && questionAcceptanceTarget)) || incoming.url !== deliveryRequestPaths.send) {
       forward(incoming, response);
       return;
     }
@@ -461,6 +475,10 @@ async function qualifyBetweenReplicas(): Promise<string> {
       const { frames, sessionId, generation } = JSON.parse(body.toString("utf8")) as {
         frames: unknown[]; sessionId: string; generation: string;
       };
+      if (frames.some((frame) => dropGitAcceptance(frame, "httpsPoll"))) {
+        response.destroy();
+        return;
+      }
       const questionCommand = questionRecovery === "httpsToWss" ? frames.map(questionAcceptance).find(Boolean) : undefined;
       if (questionCommand) {
         response.destroy();
@@ -535,7 +553,9 @@ async function qualifyBetweenReplicas(): Promise<string> {
         device.on("pong", (data) => backend.pong(data));
         backend.on("message", (bytes, binary) => device.send(bytes, { binary }));
         device.on("message", (bytes, binary) => {
-          const commandId = !binary ? questionAcceptance(JSON.parse(bytes.toString())) : undefined;
+          const frame = !binary ? JSON.parse(bytes.toString()) : undefined;
+          if (dropGitAcceptance(frame, "wss")) return;
+          const commandId = questionAcceptance(frame);
           if (commandId) {
             denyUpgrade = true;
             device.terminate();
@@ -1351,7 +1371,7 @@ async function qualifyBetweenReplicas(): Promise<string> {
   }
   const startsOverHttps = thirdHostHttps || questionRecovery === "httpsToWss";
   if (startsOverHttps) denyUpgrade = true;
-  relayQuestionConnection = questionRecovery === "wssToHttps";
+  relayQuestionConnection = questionRecovery === "wssToHttps" || !!values["rpe-rewind"];
   const connection = await startEnrolledHost("Replica-owned supervisor", installed);
   const { connectorEnvironment, connectorArgs } = connection;
   let { connector } = connection;
@@ -1630,6 +1650,9 @@ async function qualifyBetweenReplicas(): Promise<string> {
       beforeBuild: artifact.manifest.buildId, afterBuild: replacement.manifest.buildId };
   }
 
+  const wssEntry = values["rpe-rewind"] && installed
+    ? await observeEntryCheckpoint(page, database, installed, lease.host_id, "wss") : undefined;
+  if (wssEntry) assert.deepEqual(lostGitReplies.map(({ id }) => id), [wssEntry.checkpoint.commandId]);
   upgradePort = secondPort;
   await stop(first);
   await expect.poll(async () => (await readLease())?.generation, { timeout: 25_000 })
@@ -1996,8 +2019,13 @@ async function qualifyBetweenReplicas(): Promise<string> {
     });
     await expect(row.getByText("Slots: 0 / 2", { exact: true })).toBeVisible({ timeout: 10_000 });
   }
-  const missingEntryCheckpoint = values["rpe-rewind"] && installed
-    ? await observeMissingEntryCheckpoint(page, database, installed, lease.host_id) : undefined;
+  const polledEntry = values["rpe-rewind"] && installed
+    ? await observeEntryCheckpoint(page, database, installed, lease.host_id, "httpsPoll") : undefined;
+  if (polledEntry) {
+    const dropped = lostGitReplies.filter(({ mode }) => mode === "httpsPoll");
+    assert.deepEqual(dropped.map(({ id }) => id), [polledEntry.checkpoint.commandId, polledEntry.checkpoint.commandId]);
+    assert.equal(dropped[0].correlationId, dropped[1].correlationId);
+  }
   let rewoundStore: { hostId: string; beforeBootId: string; afterBootId: string; generation: string } | undefined;
   if (storedState && installed) {
     const before = await readLease();
@@ -2199,7 +2227,7 @@ async function qualifyBetweenReplicas(): Promise<string> {
   }
   return JSON.stringify({
     evidence: "stage-d-production-web-two-replicas", webPids: [first.pid, second.pid, replacement.pid],
-    ...(missingEntryCheckpoint ? { missingEntryCheckpoint } : {}),
+    ...(wssEntry && polledEntry ? { wssEntry, polledEntry, lostGitReplies } : {}),
     webBuildId: (await readFile(join(process.cwd(), ".next/BUILD_ID"), "utf8")).trim(),
     hostId: lease.host_id, previousGeneration: lease.generation, recoveredGeneration: successor?.generation,
     polledGeneration, capacityGeneration,

@@ -1917,8 +1917,8 @@ async function assertAddressedRequirement({
   const checkpoint = await reserveWorkspaceGitOperation(db, {
     runId, assignmentId: assignment.id, kind: "workspace.checkpoint", operationKey: "fixture:checkpoint",
   });
-  // T08. Isolate the sender after successful direct preparation and preflight.
-  // Roll the claim back so the same checkpoint can prove the direct control.
+  // A gateway on a separate pool connection must not see an uncommitted delivery claim.
+  // The same untouched checkpoint can then prove the direct path.
   const gateway = createExecutionHostWssGateway(db);
   try {
     const outbound = createOutboundExecutionHostTransport(host.id, gateway);
@@ -1927,12 +1927,12 @@ async function assertAddressedRequirement({
     await expect(db.transaction((tx) =>
       recoverWorkspacePreparation(tx, checkpoint, sender, new Date(Date.now() + 90_000)),
     )).rejects.toMatchObject({
-      code: "EXECUTOR_UNAVAILABLE", message: "Transport lacks the addressed operation",
-      details: { reason: "workspace_protocol_unsupported" },
+      code: "EXECUTOR_UNAVAILABLE", details: { reason: "execution_host_command_not_owned" },
     });
   } finally {
     await gateway.shutdown();
   }
+  expect(await getCommand(db, checkpoint.id)).toMatchObject({ state: "queued", attempts: 0 });
   const projectGit = async (future: number, id: string): Promise<Record<string, unknown>> => {
     expect(await recoverAt(future)).toMatchObject({ errors: [], redelivered: 1 });
     expect(await consumeRuntimeEventStreamOnce({

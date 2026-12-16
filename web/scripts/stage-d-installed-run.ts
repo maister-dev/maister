@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { chmod, mkdir, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { observeInstalledRun } from "./stage-d-run-proof";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { expect, type Page } from "@playwright/test";
@@ -174,43 +175,73 @@ export async function seedBusyHostTasks(database: StartedPostgresTestDb, fixture
   return titles;
 }
 
-/** T08 replaces this Phase 0 refusal with a successful pre-attempt checkpoint. */
-export async function observeMissingEntryCheckpoint(
-  page: Page, database: StartedPostgresTestDb, host: InstalledRunFixture, hostId: string,
-): Promise<{ runId: string; commandId: string; mode: string }> {
+/** IT-RPC-05. Correlate both Git commands with B's private receipt and Web's projected event. */
+export async function observeEntryCheckpoint(
+  page: Page, database: StartedPostgresTestDb, host: InstalledRunFixture, hostId: string, mode: "wss" | "httpsPoll",
+) {
   const { fixture } = host;
-  const title = "RPE RPC-05 aif-bugfix entry rewind";
+  const title = `RPE RPC-05 aif-bugfix entry rewind ${mode}`;
   const flowId = await seedInstalledFixtureFlow(database, fixture, {
     schemaVersion: 1, name: title, compat: { engine_min: "3.17.0" },
     nodes: [{ id: "fix", type: "ai_coding", retry_policy: bugfixEntryRetry,
-      action: { prompt: "Run the fixture" }, transitions: { success: "done" } }],
+      action: { prompt: "RPE fixture changes tracked input then fails once" }, transitions: { success: "done" } }],
   });
   await database.pool.query(
-    "INSERT INTO tasks (id,project_id,number,title,prompt,flow_id) VALUES ($1,$2,90,$3,$3,$4)",
-    [randomUUID(), fixture.projectId, title, flowId],
+    "INSERT INTO tasks (id,project_id,number,title,prompt,flow_id) VALUES ($1,$2,$3,$4,$4,$5)",
+    [randomUUID(), fixture.projectId, mode === "wss" ? 90 : 91, title, flowId],
   );
   const { requestId } = await submitInstalledRun(page, fixture.projectId, title);
-  const checkpoint = async () => (await database.pool.query<{
-    runId: string; commandId: string; mode: string; state: string; attempts: number; created: boolean;
-  }>(`SELECT r.id AS "runId", c.id AS "commandId", d.mode, c.state, c.attempts,
-             EXISTS (SELECT FROM execution_commands WHERE run_id=r.id AND kind='session.create') AS created
-        FROM runs r JOIN execution_commands c ON c.run_id=r.id AND c.kind='workspace.checkpoint'
-        JOIN execution_host_delivery d ON d.host_id=c.execution_host_id AND d.closed_at IS NULL
-       WHERE r.task_launch_intent_id=$1 AND c.execution_host_id=$2
-         AND EXISTS (SELECT FROM execution_commands WHERE run_id=r.id AND kind='workspace.prepare' AND state='succeeded')
-         AND NOT (d.effective_operations ? 'sendWorkspaceGitCommand')`, [requestId, hostId])).rows;
   try {
-    await expect.poll(checkpoint, { timeout: 45_000 }).toEqual([
-      expect.objectContaining({ state: "delivering", attempts: 1, created: false }),
-    ]);
-    const [{ runId, commandId, mode }] = await checkpoint();
+    const observed = async () => (await database.pool.query<{ id: string; status: string }>(
+      "SELECT id,status FROM runs WHERE task_launch_intent_id=$1", [requestId],
+    )).rows[0];
+    await expect.poll(observed, { timeout: 150_000 }).toMatchObject({
+      status: expect.stringMatching(/^(Review|Failed|Crashed|Abandoned)$/u),
+    });
+    const { id: runId, status } = await observed();
+    const attempts = (await database.pool.query(
+      "SELECT attempt,status,checkpoint_ref,error_code FROM node_attempts WHERE run_id=$1 AND node_id='fix' ORDER BY attempt", [runId],
+    )).rows;
+    assert.equal(status, "Review", JSON.stringify(attempts));
+    const checkpoint = await observeInstalledRun(database, host, runId, "workspace.checkpoint");
+    const restore = await observeInstalledRun(database, host, runId, "workspace.restore");
+    assert.equal(checkpoint.hostId, hostId);
+    assert.equal(restore.hostId, hostId);
+    assert.equal(checkpoint.assignmentId, restore.assignmentId);
+    assert.equal(checkpoint.epoch, restore.epoch);
+    assert.equal(attempts.length, 2);
+    assert.equal(attempts[0].checkpoint_ref, "host-checkpoint:" + checkpoint.commandId);
+    assert.equal(attempts[1].status, "Succeeded");
     const native = new DatabaseSync(join(host.env.MAISTER_RUNTIME_ROOT!, ".maister", "execution-host", "state.sqlite"), { readOnly: true });
     try {
-      assert.equal(native.prepare("SELECT 1 FROM command_receipts WHERE command_id=?").get(commandId), undefined);
+      const rows = native.prepare(`SELECT kind,command_id,json_extract(body_json,'$.result.tree') AS tree,
+        json_extract(body_json,'$.result.checkpointId') AS checkpoint_id,
+        json_extract(body_json,'$.workspaceTarget.handle') AS handle,
+        json_extract(body_json,'$.workspaceTarget.generation') AS generation,
+        json_extract(body_json,'$.checkpointCommit') AS snapshot
+        FROM command_receipts WHERE run_id=? AND kind IN ('workspace.checkpoint','workspace.restore')
+        ORDER BY CAST(terminal_sequence AS INTEGER)`).all(runId);
+      const nextRef = attempts[1].checkpoint_ref;
+      assert.match(nextRef, /^host-checkpoint:[0-9a-f-]{36}$/u);
+      assert.deepEqual(rows.map(({ command_id }) => command_id), [
+        checkpoint.commandId, restore.commandId, nextRef.slice("host-checkpoint:".length),
+      ]);
+      assert.equal(rows[1].checkpoint_id, checkpoint.commandId);
+      assert.equal(rows[0].tree, rows[1].tree);
+      assert.match(String(rows[0].snapshot), /^[a-f0-9]{40,64}$/u);
+      assert.equal(rows[0].handle, rows[1].handle);
+      assert.equal(rows[0].generation, rows[1].generation);
+      const worktree = native.prepare("SELECT real_path FROM workspaces WHERE id=? AND run_id=?").get(rows[0].handle, runId);
+      assert(worktree && typeof worktree.real_path === "string");
+      const ref = `refs/maister/owned-checkpoints/${rows[0].handle}/${rows[0].generation}/${checkpoint.commandId}`;
+      assert.equal(await git(worktree.real_path, "rev-parse", "--verify", ref), rows[0].snapshot);
+      assert.equal(await git(worktree.real_path, "rev-parse", "--verify", ref + "^{tree}"), rows[0].tree);
+      assert.equal(await readFile(join(worktree.real_path, proofFile), "utf8"), "Before the Run\nRewound on the enrolled supervisor\n");
+      assert.equal(native.prepare("SELECT count(*) AS n FROM command_receipts WHERE run_id=? AND kind='session.prompt'").get(runId)?.n, 2);
+      return { mode, checkpoint, restore, tree: rows[0].tree, attempts };
     } finally {
       native.close();
     }
-    return { runId, commandId, mode };
   } catch (error) {
     return reportInstalledRunFailure(database, requestId, hostId, error);
   }

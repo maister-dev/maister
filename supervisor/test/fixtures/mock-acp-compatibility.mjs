@@ -229,6 +229,21 @@ class CompatibilityAgent {
 
   async prompt(params) {
     const text = promptText(params);
+    if (text.includes("RPE fixture changes tracked input then fails once")) {
+      const { cwd } = this.workspaces.get(params.sessionId);
+      const proof = path.join(cwd, "stage-d-proof.txt");
+      const attempts = path.join(cwd, "rpe-attempts.txt");
+      await appendFile(attempts, "attempt\n");
+      const history = await readFile(attempts, "utf8");
+      if (history === "attempt\n") {
+        await writeFile(proof, "failed mutation\n");
+        throw new Error("Fixture requests an ACP retry after mutation");
+      }
+      if (history !== "attempt\nattempt\n" || await readFile(proof, "utf8") !== "Before the Run\n")
+        throw new Error("Retry executed on the wrong tree or more than once");
+      await appendFile(proof, "Rewound on the enrolled supervisor\n");
+      return { stopReason: "end_turn" };
+    }
     if (text.includes("Stage D qualification: exercise permission and cancellation")) {
       const stopped = Promise.withResolvers();
       this.pendingQuestion.set(params.sessionId, stopped.resolve);
