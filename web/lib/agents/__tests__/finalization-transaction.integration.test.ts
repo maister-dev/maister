@@ -15,9 +15,11 @@ import {
   prepareAgentRunFinalization,
   prepareUndispatchedAgentFailure,
 } from "@/lib/agents/finalization";
+import { initRepo } from "@/test-support/git-fixture";
 import { RUN_SETTLED_EVENT_KINDS } from "@/lib/domain-events/taxonomy";
 import { agentWorkdirPath } from "@/lib/agents/workspace-paths";
 import {
+  agents,
   agentTurns,
   executionCommands,
   domainEvents,
@@ -113,8 +115,33 @@ async function seedRun(hostMode?: "none" | "repo_read"): Promise<{ runId: string
     repoPath,
     maisterYamlPath: path.join(repoPath, "maister.yaml"),
   });
+  const agentId =
+    hostMode === "repo_read" ? `fixture-${runId}:researcher` : null;
+  if (agentId) {
+    await initRepo(repoPath);
+    await writeFile(
+      path.join(repoPath, "web-only.txt"),
+      "unrelated local change",
+    );
+    await db.insert(agents).values({
+      id: agentId,
+      packageName: `fixture-${runId}`,
+      versionLabel: "v1.0.0",
+      origin: "git",
+      name: "Researcher",
+      description: "Read-only agent",
+      workspace: "repo_read",
+      kind: "code_delivery",
+      mode: "session",
+      triggers: ["manual"],
+      riskTier: "read_only",
+      sourcePath: path.join(directory, "researcher.md"),
+      enabled: true,
+    });
+  }
   await db.insert(runs).values({
     id: runId,
+    agentId,
     runKind: "agent",
     projectId,
     status: hostMode ? "Pending" : "Running",
@@ -172,6 +199,14 @@ it.each(["none", "repo_read"] as const)("RPE RPW-11 T46 incorrectly routes a cle
   const prepared = await prepareAgentRunFinalization(runId, "Done", { db, finalText });
   expect(await db.transaction(prepared.apply)).toMatchObject({ finalized: true, status: "Review" });
   expect(await readOutcome(runId)).toMatchObject({ status: "Review", results: 1 });
+  if (mode === "repo_read") {
+    const [agent] = await db
+      .select({ reason: agents.quarantineReason })
+      .from(agents)
+      .innerJoin(runs, eq(runs.agentId, agents.id))
+      .where(eq(runs.id, runId));
+    expect(agent.reason).toContain("web-only.txt");
+  }
 });
 
 async function operationalGeneration(): Promise<

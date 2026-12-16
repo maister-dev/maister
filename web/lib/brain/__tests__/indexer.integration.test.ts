@@ -383,6 +383,41 @@ describe("Project Brain source indexer (ADR-127)", () => {
     expect(pathsAfterSecond.rows).toHaveLength(fileCount);
   });
 
+  it("RPE RPS-02 T19 a failed glob resume retires an intact first batch", async () => {
+    const root = await createIndexerRepo();
+    const projectId = await seedIndexerProject(ctx, root, "brain-offline-glob");
+    await addManyMarkdownFiles(root, BRAIN_SOURCE_MAX_GLOB_MATCHES + 1);
+    const source = await createBrainSource(ctx.db, {
+      projectId,
+      repoPath: root,
+      mainBranch: "main",
+      input: { path: "many/**/*.md", kind: "markdown" },
+    });
+    await enqueueBrainSourceReindex(ctx.db, {
+      projectId,
+      sourceId: source.id,
+      reason: "manual",
+    });
+    const sweep = () =>
+      runBrainReindexSweep({
+        db: ctx.db,
+        client: fakeEmbeddingClient(),
+        maxItemsPerJob: 10,
+      });
+    expect(await sweep()).toMatchObject({ jobsProcessed: 1, jobsCompleted: 0 });
+    expect(await chunkCount(ctx, source.id)).toBeGreaterThan(0);
+    const metadata = join(root, ".git");
+    const offline = join(root, ".git-offline");
+    await rename(metadata, offline);
+    try {
+      await sweep();
+      expect(await chunkCount(ctx, source.id)).toBe(0);
+    } finally {
+      await rename(offline, metadata);
+    }
+    await git(root, ["fsck", "--no-dangling"]);
+  });
+
   it("excludes exact peer sources from glob chunks for the same project and kind", async () => {
     const overlapRepoPath = await createIndexerRepo();
     const overlapProjectId = await seedIndexerProject(

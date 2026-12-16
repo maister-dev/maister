@@ -54,9 +54,11 @@ sequenceDiagram
 
 ### Separate decisions
 
-Project package attachment does not authorize setup. Verify the declaration generation, runner revision and project trust again before any process or network call, including stdio probes. Keep environment values on the selected host. Confirm the installed platform facade through a permitted tool call and a denied control.
+Project package attachment does not authorize setup. Verify the declaration generation, runner revision and project trust again before any process or network call, including stdio probes. Bind setup to the physical exclusion key, package and member. Environment and model lookups are read-only. Return exactly one presence flag per requested name. An MCP probe needs a durable `mcp_probe` claim matching binding, server and transport. Keep environment values on the selected host. Confirm the installed platform facade through a permitted tool call and a denied control.
 
-For steering, recheck adapter, incarnation, parent prompt, assignment and delivery lease. Preserve supported blocks exactly. Only proven unsent input can return to the queue. Respect outstanding Ask and permission priority. A child never inherits permission to dispose of a shared root.
+For steering, recheck adapter, incarnation, parent prompt, assignment and delivery lease. Preserve supported blocks exactly. Require `workspaceFileRefV1` and ordinal 0–29 for protected references. Outbound Steer excludes inline `resource` bytes and `resource_link` URIs because they lack sealed ownership and confinement evidence. Only proven unsent input can return to the queue. Respect outstanding Ask and permission priority. A child never inherits permission to dispose of a shared root.
+
+Gate Chat in `NeedsInput` or `NeedsInputIdle` requires the pause owner and negotiated `workspace.git.recovery.v1`. Capture the baseline with `gate_chat_baseline` before the chat writes. Only `gate_chat_rollback` can restore that verified checkpoint under the same claim after quiescence.
 
 Keep network reads outside SQL locks. Compare preview, review, source, base and target again under the claim and immediately before effect. Reconcile PR identity and head after ambiguous success. Record Run status, result validity, human approval and provider delivery separately. A valid result-only Run needs no Git publication.
 
@@ -69,7 +71,7 @@ Keep network reads outside SQL locks. Compare preview, review, source, base and 
 - **RPW-05:** Installed facade executable, approved HTTPS origin, per-session tool scopes, and materialized package skills are verified on B before opening remote project creation.
 - **RPW-06:** `getWorkspacePublicationTarget`/`getWorkspacePullRequest` and outbound `workspace.publication` verify approved-binding destinations with hardened `executeWorkspaceGit` flags and local B credentials (zero Web `configuredPrCredential` forwarding).
 - **RPW-07:** Outbound `workspace.observe_head`, scoped B CI/PR scans, and preflight-split manual `promoteRun` (zero network calls under SQL locks) bind observations to exact publication generation, issuer, and reviewed source/target.
-- **RPW-08:** Host-owned restart preview, rescue, dirty resolution, and Gate Chat rollback use claim-bound `guard_workspace_git_command.sql` (`RPE-M4`) with verified restoration before retry.
+- **RPW-08:** Host-owned restart preview, rescue, dirty resolution, and Gate Chat capture and rollback use claim-bound `guard_workspace_git_command.sql` (`RPE-M4`) with verified restoration before retry.
 - **RPW-09:** Runner-backed and agent-backed consensus drafts, verifiers, synthesizers, and orchestrated children prepare owned `repo_read`/`none`/shared workspaces on B without Web paths, removing the blanket refusal in `web/lib/services/runs.ts` only under full demand checks.
 - **RPW-10:** Outbound `session.steer` carries full `contentBlocks` (`text`, `runtime_object`, `workspace_file_ref` when supported) via `execution_command_requests` gated by adapter+lease verdict (compatible with Scratch `T26`). Takeover and Review rework return verify generation, clean tree, commit range, and sealed outputs.
 - **RPW-11:** All supported `code_delivery` origins route without Web paths. Finalization settles by effective workspace mode (fixing `workspaceRows.length > 0` false Review and local `-ro` watchdog on host rows). Continuation recovery converges on original receipts across all 10 node kinds.

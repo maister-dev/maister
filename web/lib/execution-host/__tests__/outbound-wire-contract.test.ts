@@ -1,7 +1,10 @@
+import { randomUUID } from "node:crypto";
+
 import Ajv from "ajv";
 import addFormats from "ajv-formats";
 import { expect, test } from "vitest";
 
+import { WorkspaceWorkloadPayloadSchema } from "@/lib/execution-host/workspace-prepare-schema";
 import schema from "../../../../runtime/execution-host-channel.schema.json";
 import {
   executionHostWssOperations,
@@ -62,4 +65,54 @@ test("EDGE-HCH-05 codec and published schema agree on commands, replies and sepa
   const operations = [...executionHostWssOperations].sort();
   expect([...schema.HostCommand.properties.payload.properties.operation.enum].sort()).toEqual(operations);
   expect([...schema.HostReply.properties.payload.properties.operation.enum].sort()).toEqual(operations);
+});
+
+test("RPE RPW-03 T30 shared WSS and HTTPS command decoder rejects a valid answer file", () => {
+  const payload = {
+    generation: 1,
+    inputGeneration: 1,
+    inputDigest: "a".repeat(64),
+    workload: "check",
+    declarationId: "node:check",
+  };
+  const frame = (input: typeof payload) => ({
+    sessionId: randomUUID(),
+    generation: "1",
+    correlationId: randomUUID(),
+    kind: "command",
+    payload: {
+      operation: "sendWorkspaceWorkload",
+      arguments: [
+        `ws_${randomUUID().replaceAll("-", "")}`,
+        {
+          workspaceProtocol: 1,
+          command: {
+            id: randomUUID(),
+            kind: "workspace.run",
+            issuedAt: new Date().toISOString(),
+          },
+          owner: {
+            kind: "assignment",
+            hostKey: `eh_${randomUUID().replaceAll("-", "")}`,
+            runId: randomUUID(),
+            assignmentId: randomUUID(),
+            assignmentEpoch: 1,
+          },
+          payload: input,
+        },
+      ],
+    },
+  });
+  expect(readWssCommand(frame(payload)).payload.operation).toBe(
+    "sendWorkspaceWorkload",
+  );
+  const answered = WorkspaceWorkloadPayloadSchema.parse({
+    ...payload,
+    answerFiles: [
+      { alias: "ANSWER", objectId: randomUUID(), sha256: "b".repeat(64) },
+    ],
+  });
+  expect(() => readWssCommand(frame(answered))).toThrow(
+    "Invalid execution-host workspace workload",
+  );
 });

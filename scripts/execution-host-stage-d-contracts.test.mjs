@@ -79,7 +79,74 @@ test("remote project design keeps one closed profile separate from live Stage D 
     assert.equal(check(schema, { ...command, recovery: { ...recovery, expectedTree: undefined } }), false);
     assert.equal(check(schema, { ...command, recovery: { ...recovery, action: "unclaimed" } }), false);
   }
-  assert.equal(check("Inspection", { ...examples.Inspection, locator: "file:///etc" }), false);
+  for (const locator of ["file:///etc", "file:/etc/passwd", "file:relative", "C:/Windows",
+    "C:\\Users\\x", "ext::sh", "https://user@host/repo", "https://host/a\\b", "host:relative",
+    "ssh://user:password@host/repo", "https://host/repo#fragment", "git@host:repo?query"]) {
+    assert.equal(check("Inspection", { ...examples.Inspection, locator }), false, locator);
+  }
+  for (const locator of ["git@host:team/repo.git", "ssh://git@host:22/repo", "https://host/" + "a".repeat(4083)]) {
+    assert.ok(check("Locator", locator), locator);
+  }
+  assert.equal(check("Locator", "https://host/" + "a".repeat(4084)), false);
+  for (const [schema, key, length] of [
+    ["Blob", "path", 1024], ["Browse", "cursor", 512], ["Page", "cursor", 512], ["Diff", "path", 1024],
+    ["Preview", "ref", 512], ["Push", "ref", 512], ["Publish", "base", 512], ["Checks", "ref", 512],
+    ["Range", "etag", 512],
+  ]) {
+    assert.ok(check(schema, { ...examples[schema], [key]: "a".repeat(length) }), schema);
+    assert.equal(check(schema, { ...examples[schema], [key]: "a".repeat(length + 1) }), false, schema);
+  }
+  const defaults = { ...examples.Register, manifestDecision: "defaults" };
+  assert.equal(check("Register", defaults), false);
+  assert.ok(check("Register", { ...defaults, name: "Fixture" }));
+  const { preview, ...intent } = examples.Intent;
+  assert.equal(check("Intent", { ...intent, state: "committed" }), false);
+  assert.ok(check("Intent", { ...intent, state: "committed", committedProjectId: "project" }));
+  assert.equal(check("Intent", { ...intent, state: "pending_consent", consentRequired: false }), false);
+  assert.equal(check("Intent", { ...examples.Intent, committedProjectId: "project" }), false);
+  assert.equal(check("Intent", { ...intent, state: "failed" }), false);
+  assert.ok(check("Intent", { ...intent, state: "failed", errorCode: "CONFIG", errorReason: "source_manifest_invalid" }));
+  assert.equal(check("Intent", { ...intent, state: "failed", errorCode: "CONFIG", errorReason: "private value" }), false);
+  const { branch, ...remote } = examples.Remote;
+  assert.ok(check("Remote", { ...remote, action: "add", expectedHead: null, locator: examples.Inspection.locator }));
+  assert.equal(check("Remote", { ...remote, action: "replace" }), false);
+  assert.equal(check("Remote", { ...remote, action: "push" }), false);
+  assert.equal(check("Remote", { ...remote, action: "remove", branch }), false);
+  assert.ok(check("Remote", { ...remote, action: "upstream", branch, upstream: "refs/heads/main" }));
+  for (const field of ["physicalKey", "packageId", "memberId"]) {
+    assert.equal(check("Setup", { ...examples.Setup, [field]: undefined }), false);
+  }
+  assert.equal(check("EnvRefProbe", { ...examples.EnvRefProbe, operationId: examples.Remote.operationId }), false);
+  assert.equal(check("EnvRefProbe", { ...examples.EnvRefProbe, envRefNames: ["FOO", "FOO"] }), false);
+  assert.equal(check("Presence", { ...examples.Presence, present: { FOO: "value" } }), false);
+  assert.equal(check("McpProbe", { ...examples.McpProbe, bindingId: undefined }), false);
+  for (const [kind, action] of [["Workspace", "gate_chat_baseline"], ["Restore", "gate_chat_rollback"]]) {
+    const claim = { ...recovery, action };
+    assert.ok(check(kind, { ...examples[kind], recovery: claim }));
+    const other = kind === "Workspace" ? "Restore" : "Workspace";
+    assert.equal(check(other, { ...examples[other], recovery: claim }), false);
+  }
+  for (const ordinal of [0, 29, -1, 30]) {
+    assert.equal(check("Block", { type: "workspace_file_ref", relativePath: "file", ordinal }), ordinal >= 0 && ordinal <= 29);
+  }
+  for (const type of ["resource", "resource_link"]) assert.equal(check("Block", { type, uri: "file:///tmp" }), false);
+  for (const method of ["getWorkspaceReviewFingerprint", "getWorkspaceRepositoryFiles", "getWorkspaceChangeSummary",
+    "getWorkspaceChangePreview", "getWorkspaceFileMedia", "getWorkspacePublicationTarget", "getWorkspacePullRequest"]) {
+    assert.ok(spec["x-run-fragments"][method], method);
+  }
+  assert.equal(check("ChangePreview", { ...examples.ChangePreview, mode: "file" }), false);
+  const transfer = spec["x-project-transfer"];
+  assert.equal(transfer.toHost.method, "GET");
+  assert.equal(transfer.fromHost.method, "PUT");
+  assert.ok(check(transfer.offer, examples.TransferWindow));
+  for (const [schema, field] of [["Preview", "manifest"], ["Page", "entries"], ["Commit", "projection"],
+    ["Models", "models"], ["Observation", "proof"], ["Receipt", "result"]]) {
+    assert.equal(spec.definitions[schema].properties[field].$ref, "#/definitions/ProjectObject");
+  }
+  assert.equal(check("Range", { ...examples.Range, objectId: undefined }), false);
+  assert.equal(check("ProjectObject", { ...preview.manifest, byteLength: -1 }), false);
+  assert.equal(check("TransferWindow", { ...examples.TransferWindow, length: 8388609 }), false);
+  assert.equal(check("TransferWindow", { ...examples.TransferWindow, runId: "synthetic" }), false);
   for (const [schema, field] of [["Publish", "priorHead"], ["Push", "expectedRemote"]]) {
     assert.equal(check(schema, { ...examples[schema], [field]: null }), true);
     assert.equal(check(schema, { ...examples[schema], [field]: undefined }), false);
@@ -91,10 +158,12 @@ test("remote project design keeps one closed profile separate from live Stage D 
   ]) {
     const preserve = { ...examples.Preserve, disposition };
     assert.ok(check("Preserve", preserve));
-    const result = { ...preserve, dispositionId: "saved", proof: "a".repeat(64) };
+    const result = { ...preserve, dispositionId: examples.Release.dispositionId, proof: "a".repeat(64) };
     assert.equal(check("PreserveResult", result), false);
     assert.ok(check("PreserveResult", { ...result, ...witness }));
     assert.ok(check("Release", result));
+    assert.equal(check("Release", { ...result, dispositionId: "saved" }), false);
+    assert.equal(check("PreserveResult", { ...result, ...witness, dispositionId: "saved" }), false);
     assert.equal(check("Release", preserve), false);
   }
   assert.equal(check("ReleaseResult", { ...examples.ReleaseResult, removed: false }), false);
@@ -104,7 +173,18 @@ test("remote project design keeps one closed profile separate from live Stage D 
   const { operations } = JSON.parse(read("runtime/execution-host-operations.json"));
   const proposed = Object.keys(spec["x-operations"]).filter((name) => spec["x-operations"][name].scope === "project");
   assert.equal(proposed.length, 17);
-  assert.ok(new Set([...Object.keys(operations), ...proposed, ...spec["x-variants"]]).size <= 128);
+  // Conservative union includes even direct-only methods and connector-only offers.
+  const capabilities = [
+    "project.facade.https-proof.v1", "project.runner.smoke-check.v1", "workspace.protected-inputs.v1",
+    "capacity.local-claims.v1", "delivery.https-poll.ledger.v1", "delivery.https-poll.events.v1",
+    "delivery.https-poll.object-read.v1", "delivery.https-poll.object-upload.v1",
+    "delivery.object-upload.multi-window.v2",
+  ];
+  const offers = new Set([...Object.keys(operations), ...proposed, ...spec["x-variants"], ...capabilities,
+    "acknowledgeRuntimeEvents", "applyProjectBinding", "checkProjectRunner"]);
+  assert.ok(offers.has("workspace.git.recovery.v1"));
+  assert.equal(spec["x-variants"].length, 10);
+  assert.ok(offers.size <= 128, "profile exceeds 128 tokens");
   const direct = Object.keys(operations).filter((key) => operations[key].profile === "directOnly");
   const preserved = direct.filter((key) => key.includes("Stand") || key === "writeSharedMedia");
   assert.deepEqual(spec["x-remain-direct-only"], ["writeSharedMedia", "*Stand*"]);

@@ -21,7 +21,7 @@ supported.
 
 ## Remote project execution
 
-**Designed.** [ADR-246](decisions/adr-246.md) separates assignment commands, discovery and project operations. The SQL below specifies target shapes for the [source](system-analytics/remote-project-source.md), [channel](system-analytics/remote-project-channel-parity.md) and [workload](system-analytics/remote-project-workloads.md) owners. It is outside the migration journal. Split changes by shipping slice, expand before switching constraints and regenerate the ERD only on application. Main head `0505`, Brain `0019` and SQLite 27 are the design predecessors. Coordinate with Scratch's relay and input migrations before allocating the next tag, timestamp, snapshot and store version. Never rewrite published migrations.
+**Designed.** [ADR-246](decisions/adr-246.md) separates assignment commands, discovery and project operations. The SQL below specifies target shapes for the [source](system-analytics/remote-project-source.md), [channel](system-analytics/remote-project-channel-parity.md) and [workload](system-analytics/remote-project-workloads.md) owners. It is outside the migration journal. Split changes by shipping slice, expand before switching constraints and regenerate the ERD only on application. Main head `0505`, Brain `0019` and SQLite 27 are the design predecessors. Scratch `19ac6d0bc` adds `0506` and `0507_scratch_input_delivery` with writer `maister.scratch_input_delivery_writer = 'v1'`. Integrate the reviewed successor first. Allocate `0508` or later and recheck the next journal index, timestamp, snapshot and store version on that parent. Never rewrite published migrations.
 
 ### RPE-M1. Private requests and retained actions
 
@@ -34,15 +34,39 @@ CREATE TABLE execution_command_requests (
   payload jsonb NOT NULL CHECK (jsonb_typeof(payload) = 'object' AND octet_length(payload::text) <= 1048576),
   created_at timestamptz NOT NULL DEFAULT now()
 );
+ALTER TABLE workspaces ADD COLUMN retained_fence bigint NOT NULL DEFAULT 0 CHECK (retained_fence>=0);
+CREATE TABLE retained_workspace_captures (
+  command_id uuid PRIMARY KEY, claim_id text NOT NULL UNIQUE,
+  workspace_id text NOT NULL REFERENCES workspaces(id) ON DELETE RESTRICT,
+  assignment_id text NOT NULL REFERENCES execution_assignments(id) ON DELETE RESTRICT,
+  assignment_epoch integer NOT NULL CHECK (assignment_epoch>0),
+  actor_user_id text NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+  host_store_id text NOT NULL, generation integer NOT NULL CHECK (generation>0),
+  fence bigint NOT NULL CHECK (fence>0),
+  request_digest text NOT NULL CHECK (request_digest ~ '^[a-f0-9]{64}$'),
+  object_id text NOT NULL REFERENCES execution_runtime_objects(id) ON DELETE RESTRICT,
+  CHECK (object_id=command_id::text),
+  state text NOT NULL CHECK (state IN ('claimed','uncertain','sealed','failed')),
+  UNIQUE (workspace_id,generation,fence)
+);
+CREATE UNIQUE INDEX retained_capture_active ON retained_workspace_captures(workspace_id)
+  WHERE state IN ('claimed','uncertain');
 ```
 
 Insert in the issuing transaction. An insert trigger locks the command and verifies kind, target, assignment and canonical digest for its version. Reject all updates and delete/reinsert. Guard parent deletion including Run and assignment cascades until application and two-sided retirement. Purge on the parent retention schedule. Keep referenced objects held and private inputs out of diagnostic payloads. Existing redacted commands can settle against original receipts but cannot be reconstructed from summaries.
 
+At T14 store retained `captureWorkspaceAttachment` in `retained_workspace_captures` under its existing `workspace.attachment-capture` command UUID, also the sealed object ID. Keep this host receipt outside the Run command-kind registry. Reserve a Run-owned object and hold in the same transaction. Lock the original host-owned workspace row, verify the live capture authorization, matching released assignment, epoch, host/store, handle, generation and source witness. Keep the exact request in its attachment intent, freeze the digest and owner and permit same-ID replay only for identical input. A successful seal requires the matching host receipt and object digest. An uncertain outcome keeps the hold and blocks disposal. Release the claim only after seal or proven failure. Prune settled claims before deleting their object, assignment or workspace.
+
+Backfill `retained_fence` from the greatest issued fence under that lock. All four guards including new `guard_retained_workspace_capture` take the same lock. Reject a competing open capture, sync, publication or preserve/release and advance the high-water mark atomically for each new fence. Keep it across receipt GC. A successful preserve awaiting release still owns the allocation. Only a matching release may reuse its fence.
+
 | Canonical guard | Required predicate under the locked physical owner |
 | --- | --- |
 | `guard_retained_workspace_publication`, `guard_retained_workspace_sync`, `guard_retained_workspace_archive` | Compare host, handle and generation across sync, publish and preservation. Refuse another unsettled claim or a fence at or below the maximum. Later sync steps advance under the same claim. Only paired release consumes the successful preserve's identical claim, fence, disposition and quiescence proof. Recheck archive, clean or empty disposition under the host lock. |
-| `guard_addressed_stop_owner` | Preserve Pending Flow with both handles null and its preparation assignment. Admit a project delivery agent or eligible Scratch owner only on its original active preparation or matching handle. Check the parent generation for shared work. No operational or company authority expansion. |
-| `guard_addressed_stop_before_execution` | Cover current and ancestor Stop for new Git, publication, wait, MCP and object inputs. Keep cancellation, claimed rollback, settlement and teardown possible. A late preparation result goes only to its stopped owner's cleanup path. |
+| `require_addressed_workspace_disposal_receipt` | Keep the successful preserve/release join on the preserve command UUID (`dispositionId`). Verify the locked owner, claim, generation, fence, quiescence, equal disposition and proof, positive removal and Git deregistration. Require the disposition-specific evidence below. |
+| `guard_addressed_stop_owner` | Extend Scratch 0507's Flow and Scratch predicate to eligible project delivery agents. Preserve Pending owners with both handles null and the original active preparation or matching handle. Check the parent generation for shared work. No operational or company authority expansion. |
+| `guard_addressed_stop_before_execution` | Extend 0507, retaining `runtime_object.reserve` and `runtime_object.upload`. Cover current and ancestor Stop for `workspace.checkpoint`, `workspace.restore`, `workspace.publication`, `workspace.observe_head` and `mcp.prepare`. Keep cancellation, claimed rollback, settlement and teardown possible. A late preparation result goes only to its stopped owner's cleanup path. |
+
+In `guard_retained_workspace_archive` and `require_addressed_workspace_disposal_receipt`, require a true branch under the same physical owner. For `archive` require a verified retained ref and non-null `preserved.result->>'retainedCommit' = NEW.archived_commit`. For `clean_verified` require an exact approved non-null baseline commit and sealed clean proof. For `empty_verified` require positive owned-empty proof (`empty: true`). Both latter branches require `NEW.archived_commit IS NULL` and absence of retained commit and ref keys. Reject missing, mixed or unknown evidence with `23514`. The workload rechecks the disposition under exclusive lock before removal. Preserve prior successful archive evidence under its original schema version.
 
 ### RPE-M2. Source, registration and operation ownership
 
@@ -50,6 +74,7 @@ Keep the unique constraint on `repo_path`. Nulls are distinct. Drain old readers
 
 ```sql
 ALTER TABLE projects
+  ADD COLUMN managed_checkout_generation integer NOT NULL DEFAULT 0 CHECK (managed_checkout_generation>=0),
   ADD COLUMN source_kind text NOT NULL DEFAULT 'local' CHECK (source_kind IN ('local','remote')),
   ADD COLUMN source_locator_digest text CHECK (source_locator_digest ~ '^[a-f0-9]{64}$'),
   ALTER COLUMN repo_path DROP NOT NULL,
@@ -74,22 +99,25 @@ CREATE TABLE project_registration_intents (
   observed_default_ref text, observed_commit text,
   manifest_state text CHECK (manifest_state IN ('present','absent')),
   manifest_digest text CHECK (manifest_digest ~ '^[a-f0-9]{64}$'),
-  manifest_snapshot jsonb CHECK (octet_length(manifest_snapshot::text) <= 1048576),
+  manifest_snapshot jsonb CHECK (manifest_snapshot IS NULL OR
+    (jsonb_typeof(manifest_snapshot)='object' AND octet_length(manifest_snapshot::text)<=1048576) IS TRUE),
   committed_project_id text REFERENCES projects(id) ON DELETE RESTRICT,
   error_code text, error_reason text, expires_at timestamptz NOT NULL,
   created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now(),
   UNIQUE (actor_user_id, idempotency_key),
   CHECK ((state='committed') = (committed_project_id IS NOT NULL)),
   CHECK ((state='committed') = (confirmation_digest IS NOT NULL)),
-  CHECK (committed_project_id = reserved_project_id),
+  CHECK (committed_project_id IS NULL OR (committed_project_id = reserved_project_id) IS TRUE),
+  CHECK (state<>'pending_consent' OR consent_required),
+  CHECK ((state='failed')=(error_code IS NOT NULL) AND (state='failed')=(error_reason IS NOT NULL)),
   CHECK (NOT consent_required OR consent_owner_user_id IS NOT NULL),
-  CHECK (state NOT IN ('inspecting','reviewed','committed') OR NOT consent_required OR
-    (consent_epoch > 0 AND consent_granted_at IS NOT NULL AND consent_revoked_at IS NULL)),
-  CHECK (state NOT IN ('reviewed','committed') OR (
+  CHECK ((state NOT IN ('inspecting','reviewed','committed') OR NOT consent_required OR
+    (consent_epoch > 0 AND consent_granted_at IS NOT NULL AND consent_revoked_at IS NULL)) IS TRUE),
+  CHECK ((state NOT IN ('reviewed','committed') OR (
     length(observed_default_ref)>0 AND observed_commit ~ '^[a-f0-9]{40}([a-f0-9]{24})?$' AND
     ((manifest_state='absent' AND manifest_snapshot IS NULL AND manifest_digest IS NULL) OR
      (manifest_state='present' AND manifest_digest IS NOT NULL AND
-       (state='committed' OR manifest_snapshot IS NOT NULL)))) IS TRUE)
+       (state='committed' OR manifest_snapshot IS NOT NULL))))) IS TRUE)
 );
 CREATE INDEX project_registration_expiry ON project_registration_intents(expires_at,id)
   WHERE state IN ('pending_consent','inspecting','reviewed','failed');
@@ -109,7 +137,8 @@ CREATE TABLE project_host_operations (
      'dependency_setup','mcp_probe','provider_observation','checkout_disposal')),
   actor_user_id text REFERENCES users(id) ON DELETE RESTRICT, service_owner_ref text,
   execution_host_id text NOT NULL REFERENCES execution_hosts(id) ON DELETE RESTRICT,
-  host_store_id text NOT NULL, consent_epoch bigint, grant_revision bigint, source_revision bigint,
+  host_store_id text NOT NULL, consent_epoch bigint CHECK (consent_epoch>=0),
+  grant_revision bigint CHECK (grant_revision>=1), source_revision bigint CHECK (source_revision>=0),
   checkout_generation integer CHECK (checkout_generation > 0),
   request_digest text NOT NULL CHECK (request_digest ~ '^[a-f0-9]{64}$'),
   request_payload jsonb NOT NULL CHECK (jsonb_typeof(request_payload)='object' AND octet_length(request_payload::text)<=1048576),
@@ -122,14 +151,16 @@ CREATE TABLE project_host_operations (
   created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now(),
   CHECK (num_nonnulls(project_id, registration_intent_id)=1 AND num_nonnulls(actor_user_id,service_owner_ref)=1),
   CHECK ((purpose='registration_inspect')=(registration_intent_id IS NOT NULL)),
-  CHECK ((registration_intent_id IS NOT NULL AND actor_user_id IS NOT NULL AND consent_epoch IS NOT NULL
+  CHECK (((registration_intent_id IS NOT NULL AND actor_user_id IS NOT NULL AND consent_epoch IS NOT NULL
           AND grant_revision IS NULL AND source_revision IS NULL)
-      OR (project_id IS NOT NULL AND grant_revision IS NOT NULL AND source_revision IS NOT NULL AND consent_epoch IS NULL)),
+      OR (project_id IS NOT NULL AND grant_revision IS NOT NULL AND source_revision IS NOT NULL AND consent_epoch IS NULL)) IS TRUE),
   CHECK (purpose NOT IN ('remote_mutation','config_commit','config_push','flow_link_sync','checkout_disposal')
       OR checkout_generation IS NOT NULL),
   CHECK (attempts BETWEEN 0 AND max_attempts),
   CHECK ((claim_token IS NULL)=(lease_expires_at IS NULL)),
   CHECK (state<>'delivering' OR claim_token IS NOT NULL),
+  CHECK (state<>'accepted' OR accepted_at IS NOT NULL),
+  CHECK (state NOT IN ('succeeded','failed','cancelled') OR claim_token IS NULL),
   CHECK (state IN ('succeeded','failed','cancelled') OR next_attempt_at IS NOT NULL),
   CHECK (state<>'cancelled' OR accepted_at IS NULL),
   CHECK (state<>'succeeded' OR (accepted_at IS NOT NULL AND applied_at IS NOT NULL AND receipt_digest IS NOT NULL)),
@@ -141,11 +172,41 @@ CREATE UNIQUE INDEX project_operation_once ON project_host_operations(project_id
 CREATE UNIQUE INDEX registration_operation_once ON project_host_operations(registration_intent_id,purpose,scoped_key)
   WHERE registration_intent_id IS NOT NULL;
 CREATE INDEX project_operation_due ON project_host_operations(next_attempt_at,id) WHERE next_attempt_at IS NOT NULL;
+CREATE TABLE project_transfer_objects (
+  id uuid PRIMARY KEY,
+  project_id text REFERENCES projects(id) ON DELETE RESTRICT,
+  registration_intent_id text REFERENCES project_registration_intents(id) ON DELETE RESTRICT,
+  operation_id uuid REFERENCES project_host_operations(id) ON DELETE RESTRICT,
+  execution_host_id text NOT NULL REFERENCES execution_hosts(id) ON DELETE RESTRICT,
+  host_store_id text NOT NULL, direction text NOT NULL CHECK (direction IN ('toHost','fromHost')),
+  authority_digest text NOT NULL CHECK (authority_digest ~ '^[a-f0-9]{64}$'),
+  request_digest text NOT NULL CHECK (request_digest ~ '^[a-f0-9]{64}$'),
+  sha256 text NOT NULL CHECK (sha256 ~ '^[a-f0-9]{64}$'),
+  byte_length bigint NOT NULL CHECK (byte_length BETWEEN 0 AND 9007199254740991),
+  sealed_at timestamptz, expires_at timestamptz NOT NULL,
+  CHECK (num_nonnulls(project_id,registration_intent_id)=1),
+  CHECK (registration_intent_id IS NULL OR operation_id IS NOT NULL)
+);
+CREATE INDEX project_transfer_operation ON project_transfer_objects(operation_id) WHERE operation_id IS NOT NULL;
+CREATE INDEX project_transfer_expiry ON project_transfer_objects(expires_at);
+CREATE TABLE project_transfer_windows (
+  ticket_id uuid PRIMARY KEY, object_id uuid NOT NULL REFERENCES project_transfer_objects(id) ON DELETE CASCADE,
+  session_id text NOT NULL, generation bigint NOT NULL CHECK (generation>0), correlation_id uuid NOT NULL,
+  start_byte bigint NOT NULL CHECK (start_byte>=0), byte_length integer NOT NULL CHECK (byte_length BETWEEN 1 AND 8388608),
+  sha256 text NOT NULL CHECK (sha256 ~ '^[a-f0-9]{64}$'),
+  body bytea, expires_at timestamptz NOT NULL, consumed_at timestamptz,
+  CHECK (body IS NULL OR octet_length(body)=byte_length),
+  UNIQUE (object_id,start_byte)
+);
 ```
+
+Use the dedicated catalog for every `ProjectObject` and blob range, including discovery manifests and config projections. It does not reference `execution_runtime_objects`. Keep `execution_host_read_relays_transfer_ck` unchanged. Relay only JSON control messages. Respect the 4096-byte relay request limit. Send operation ID and digest for durable requests and resolve the payload at the delivering replica. Bound read-only requests including framing before enqueue and split large name lists into authorized batches. Stage bounded byte windows in Postgres for replica handoff and the immutable source in the sender's private spool. Bind the authority digest to requester or service, purpose, project and grant/source revisions or intent and consent epoch, plus the visible ref, commit and representation where applicable. Match any operation FK to that owner, host/store and request under lock.
+
+For a blob, B proposes the opaque window ID in `Range`. Web validates that unused ID and reserves it with the object. For other descriptors Web allocates the ID. Web issues a [TransferWindow](api/remote-project-execution.schema.yaml) over the active channel after verifying the producer's descriptor and limits. Require the authenticated outbound machine and current session even for WSS peers using the HTTPS byte endpoint. Verify the host signature over the exact method, route and offer. Lock the object and ticket, check expiry, direction, bounds and exact hash, and consume once. Verify contiguous nonoverlapping windows and whole digest before sealing. Empty content uses a verified empty digest without a window. Retry a lost window only under fresh authorization with a new ticket for identical content. Recheck authority before serving each window and before disclosure. A revoked, expired or stale ticket cannot authorize another transfer. Pin unresolved operations and reviewed manifests until application or snapshot replacement. Purge expired unheld bytes on both sides before pruning the owner. Enforce configured per-purpose byte limits before allocating the spool. Retain the immutable digest for settlement.
 
 Lock the intent for consent, cancellation, explicit retry and commitment. Increase the consent epoch on grant or revocation. Key preview and final observation separately by revision. Require matching host, store, actor, consent, fresh deadline and canonical approved destination before access and disclosure. Verify exact manifest contents through commit. Only terminal states permit private snapshot removal.
 
-Freeze `canonical_digest` over the initial inspection scope. Under the same lock as creation, persist `confirmation_digest` once with `committed_project_id`. Hash the versioned canonical Register request including slug, task key and manifest decision. A current authorized creator replaying the same confirmation receives the existing project and current binding state without another Git effect. Reject changed input with `409 idempotency_payload_mismatch` even after a lost reply. Never treat a repeated inspection as confirmation.
+Freeze `canonical_digest` over the initial inspection scope. Under the same lock as creation, persist `confirmation_digest` once with `committed_project_id`. Hash the versioned canonical Register request including the asserted slug, trimmed defaults name when present, task key and manifest decision. Derive the slug server-side from the chosen project name and require equality. A current authorized creator replaying the same confirmation receives the existing project and current binding state without another Git effect. Reject changed input with `409 idempotency_payload_mismatch` even after a lost reply. Never treat a repeated inspection as confirmation.
 
 During retention keep the live row for authorized replay. After terminal expiry or before deleting the project, settle and retire operations, purge their private data and replace the intent atomically with a tombstone through the remaining replay horizon. Hash the length-delimited actor/key and actor/intent pairs separately with domain separation. Serialize creation and compaction on the same actor/key transaction lock and check both tables. A matching tombstone returns `409 registration_intent_expired`, a mismatched digest conflicts. No locator, manifest, foreign key or authority survives compaction.
 
@@ -158,16 +219,38 @@ ALTER TABLE project_config_persist_operations
   ADD COLUMN execution_host_id text REFERENCES execution_hosts(id) ON DELETE RESTRICT,
   ADD COLUMN host_store_id text,
   ADD COLUMN host_operation_id uuid REFERENCES project_host_operations(id) ON DELETE RESTRICT,
+  ADD COLUMN settled_operation_digest text CHECK (settled_operation_digest ~ '^[a-f0-9]{64}$'),
   ADD COLUMN checkout_generation integer CHECK (checkout_generation>0),
-  ADD CHECK ((num_nonnulls(execution_host_id,host_store_id,checkout_generation)=0 AND host_operation_id IS NULL)
-          OR num_nonnulls(execution_host_id,host_store_id,checkout_generation)=3);
+  ADD CHECK ((
+    num_nonnulls(execution_host_id,host_store_id,checkout_generation,host_operation_id,settled_operation_digest)=0
+    OR (execution_host_id IS NOT NULL AND host_store_id IS NOT NULL AND owner_process_id IS NULL AND (
+      (accepted_at IS NULL AND state IN ('previewed','noop','stale','failed')
+        AND host_operation_id IS NULL AND settled_operation_digest IS NULL)
+      OR (accepted_at IS NOT NULL AND state<>'previewed' AND checkout_generation IS NOT NULL AND
+        ((host_operation_id IS NOT NULL AND settled_operation_digest IS NULL)
+         OR (state IN ('committed','noop','stale','failed') AND host_operation_id IS NULL
+             AND settled_operation_digest IS NOT NULL))))
+  )) IS TRUE);
+CREATE INDEX config_persist_host_operation ON project_config_persist_operations(host_operation_id)
+  WHERE host_operation_id IS NOT NULL;
 ALTER TABLE project_config_push_intents
   ADD COLUMN execution_host_id text REFERENCES execution_hosts(id) ON DELETE RESTRICT,
   ADD COLUMN host_store_id text,
   ADD COLUMN host_operation_id uuid REFERENCES project_host_operations(id) ON DELETE RESTRICT,
+  ADD COLUMN settled_operation_digest text CHECK (settled_operation_digest ~ '^[a-f0-9]{64}$'),
   ADD COLUMN checkout_generation integer CHECK (checkout_generation>0),
-  ADD CHECK ((num_nonnulls(execution_host_id,host_store_id,checkout_generation)=0 AND host_operation_id IS NULL)
-          OR num_nonnulls(execution_host_id,host_store_id,checkout_generation)=3);
+  ADD CHECK ((
+    num_nonnulls(execution_host_id,host_store_id,checkout_generation,host_operation_id,settled_operation_digest)=0
+    OR (execution_host_id IS NOT NULL AND host_store_id IS NOT NULL AND owner_process_id IS NULL AND (
+      (accepted_at IS NULL AND state IN ('previewed','stale')
+        AND host_operation_id IS NULL AND settled_operation_digest IS NULL AND checkout_generation IS NOT NULL)
+      OR (accepted_at IS NOT NULL AND state<>'previewed' AND checkout_generation IS NOT NULL AND
+        ((host_operation_id IS NOT NULL AND settled_operation_digest IS NULL)
+         OR (state IN ('succeeded','stale','failed') AND host_operation_id IS NULL
+             AND settled_operation_digest IS NOT NULL))))
+  )) IS TRUE);
+CREATE INDEX config_push_host_operation ON project_config_push_intents(host_operation_id)
+  WHERE host_operation_id IS NOT NULL;
 ALTER TABLE project_config_push_intents DROP CONSTRAINT project_config_push_owner_check,
   ADD CONSTRAINT project_config_push_owner_check CHECK (
     (execution_host_id IS NULL AND (process_group IS NULL OR process_group>0)
@@ -177,7 +260,9 @@ ALTER TABLE project_config_push_intents DROP CONSTRAINT project_config_push_owne
       AND (state NOT IN ('pending','unknown') OR (owner_token IS NOT NULL AND host_operation_id IS NOT NULL))));
 ```
 
-In `project_config_guard_intent` freeze the target at preview and permit one matching operation link on acceptance. Persist and push have different operation IDs. Bind `repository_key` on the persist row to project, host/store and checkout generation. Keep the push identity FK. Remote recovery checks its receipt before any PID logic. A null process group cannot prove the push was unsent.
+In `project_config_guard_intent` freeze the project, host/store and reviewed source at preview. A read-only persist preview may have no checkout yet. At acceptance lock the project, reuse its current allocation or reserve the next positive generation by incrementing `projects.managed_checkout_generation` under that lock. Never reset this counter, even after a store change. Record that generation with the operation in one transaction. B materializes it exactly once under the writer lock. Permit a single change from the provisional `repository_key` to the unique project, host/store and generation key at this boundary. A push preview inherits the committed generation and acquires its own operation ID on acceptance. Keep the push identity FK. Remote recovery checks its receipt before any PID logic. A null process group cannot prove the push was unsent.
+
+For all four domain links use indexed `ON DELETE RESTRICT` until settlement. Lock the operation and its dependants. Only after application, two-sided retirement (or positive proof of no send), cleanup and replay expiry may the compactor atomically replace each terminal config/setup FK with `settled_operation_digest` over the immutable operation ID, owner, request and outcome. Forbid edits to this witness. A new setup attempt requires a fresh live link. Delete acknowledged projection jobs, then unheld transfers and the operation. Never detach pending or unknown effects. Invalidate setup reuse on detach or project deletion, then prune obsolete receipts by operation identity before losing the link or by the project-scoped material key. Honor config audit retention and delete push rows before persist rows before project deletion.
 
 ### RPE-M3. Package projection and setup
 
@@ -193,27 +278,37 @@ ALTER TABLE project_flow_link_publications
   ADD CHECK ((target_kind='local_path' AND workspace_root IS NOT NULL AND
       num_nonnulls(execution_host_id,host_store_id,host_operation_id,checkout_generation)=0)
     OR (target_kind='host_managed' AND workspace_root IS NULL AND
-      num_nonnulls(execution_host_id,host_store_id,host_operation_id,checkout_generation)=4));
+      execution_host_id IS NOT NULL AND host_store_id IS NOT NULL AND
+      (host_operation_id IS NULL)=(checkout_generation IS NULL)));
+CREATE INDEX flow_link_host_operation ON project_flow_link_publications(host_operation_id)
+  WHERE host_operation_id IS NOT NULL;
 ALTER TABLE project_dependency_setup_receipts
   ADD COLUMN execution_host_id text REFERENCES execution_hosts(id) ON DELETE RESTRICT,
   ADD COLUMN host_store_id text,
   ADD COLUMN host_operation_id uuid REFERENCES project_host_operations(id) ON DELETE RESTRICT,
+  ADD COLUMN settled_operation_digest text CHECK (settled_operation_digest ~ '^[a-f0-9]{64}$'),
   ADD COLUMN install_generation integer CHECK (install_generation>0),
   DROP CONSTRAINT project_dependency_setup_receipts_physical_key_unique,
-  ADD CHECK (num_nonnulls(execution_host_id,host_store_id,host_operation_id,install_generation)=0
-    OR (num_nonnulls(execution_host_id,host_store_id,host_operation_id,install_generation)=4
+  ADD CHECK (num_nonnulls(execution_host_id,host_store_id,host_operation_id,install_generation,settled_operation_digest)=0
+    OR (num_nonnulls(execution_host_id,host_store_id,install_generation)=3
+      AND num_nonnulls(host_operation_id,settled_operation_digest)=1
+      AND (status<>'running' OR host_operation_id IS NOT NULL)
       AND physical_key IS NOT NULL AND owner_host IS NULL AND owner_pid IS NULL));
+CREATE INDEX setup_host_operation ON project_dependency_setup_receipts(host_operation_id)
+  WHERE host_operation_id IS NOT NULL;
 CREATE UNIQUE INDEX setup_local_resource ON project_dependency_setup_receipts(physical_key)
   WHERE execution_host_id IS NULL;
 CREATE UNIQUE INDEX setup_host_resource ON project_dependency_setup_receipts(execution_host_id,host_store_id,physical_key)
   WHERE execution_host_id IS NOT NULL;
 ```
 
-Keep the projection key `(operation_id,flow_ref_id)` with one child operation per target revision and an immutable reference to its domain intent. Fence stale projection writes on detach and reconcile removals before allowing project cascade. Preserve the local material key. Host material keys include project/install identity, store, generation, script, content, config and runner revision. Serialize different material on the same physical resource. Update upsert targets and all lookups in the cutover. `guard_workspace_requirements_before_effect` must check the frozen setup revision before Git checkpoint, restore and MCP preparation, exempting setup itself and narrowly claimed rollback, cleanup and settlement.
+Before a target is selected keep only the package declaration. A host-managed job awaiting binding ACK or allocation records host/store with both operation and generation null. It cannot dispatch. After ACK and trust checks, reserve the managed generation and set both fields once under the project lock. An unapplied job may be cancelled on detach without a physical write. Keep the projection key `(operation_id,flow_ref_id)` with one child operation per target revision and an immutable reference to its domain intent. Fence stale projection writes on detach and reconcile removals before allowing project cascade. Preserve the local material key. Host material keys include project/install identity, store, generation, script, content, config and runner revision. Serialize different material on the same physical resource. Update upsert targets and all lookups in the cutover. `guard_workspace_requirements_before_effect` must check the frozen setup revision before Git checkpoint, restore and MCP preparation, exempting setup itself and narrowly claimed rollback, cleanup and settlement.
 
 ### RPE-M4. Recovery and takeover
 
-Keep `guard_workspace_git_command` and its existing active-driver predicate for Running and NeedsInput. For recovery use a separate closed claim proof in the immutable command payload. Require negotiated `workspace.git.recovery.v1` and a closed `recovery` object with action, actor, durable domain claim ID, fence, original Run, assignment and epoch, host/store, checkpoint and expected tree. Bind the enclosing handle and generation. Match the recovery checkpoint ID to the new command ID for capture or to the selected checkpoint for restore. Resolve and lock the live claim for that exact purpose before insert. Failed or Crashed permits only claimed restart or rework, HumanWorking only takeover return, and NeedsInput only the matching chat rollback for a chat claim. Review requires the reviewed rework owner. Reject status-only, obsolete or cross-generation proofs with SQLSTATE `23514`. Require matching successful checkpoint evidence for restoration. Compare the same identity in the workload receipt and terminal projector. This is a canonical function change with no new status or table.
+Keep `guard_workspace_git_command` and its existing active-driver predicate for Running and NeedsInput. For recovery use a separate closed claim proof in the immutable command payload. Require negotiated `workspace.git.recovery.v1` and a closed `recovery` object with action, actor, durable domain claim ID, fence, original Run, assignment and epoch, host/store, checkpoint and expected tree. Bind the enclosing handle and generation. Match the recovery checkpoint ID to the new command ID for capture or to the selected checkpoint for restore. Resolve and lock the live claim for that exact purpose before insert. Failed or Crashed permits only claimed restart or rework and HumanWorking only takeover return. In both NeedsInput and NeedsInputIdle lock the matching Gate Chat pause and claim, including for a released owner. Allow `gate_chat_baseline` only with `workspace.checkpoint` and `gate_chat_rollback` only with `workspace.restore` of that same sealed baseline. Reject cross-kind substitutions, resumed pauses and obsolete owners. Review requires the reviewed rework owner. Reject status-only, obsolete or cross-generation proofs with SQLSTATE `23514`. Require matching successful checkpoint evidence for restoration. Compare the same identity in the workload receipt and terminal projector. Keep the existing Run statuses.
+
+The first baseline precedes the first `gate_chat_turns` row. Lock `hitl_requests` before looking up a pending turn, verify the authorized user and still-open pause, then reserve the baseline command in that transaction. Use the pause ID as `claimId` and the next locked workspace fence. Enforce one unresolved or successful baseline per pause. Block competing responses and turn admission during capture. Recheck under the same locks after host I/O. Reuse that checkpoint for all later turns. For rollback verify the specific pending turn under this pause and its recovery owner. Hold the turn through restoration, including after lease expiry. Compare the monotone fence and selected baseline before terminal projection.
 
 ### Workload store
 
@@ -221,7 +316,9 @@ The next private SQLite schema after version 27 adds two tables in one forward t
 
 ```sqlite
 CREATE TABLE non_run_command_receipts (
-  operation_id TEXT PRIMARY KEY NOT NULL, purpose TEXT NOT NULL, host_key TEXT NOT NULL,
+  operation_id TEXT PRIMARY KEY NOT NULL, purpose TEXT NOT NULL CHECK (purpose IN
+    ('registration_inspect','remote_mutation','config_commit','config_push','flow_link_sync',
+     'dependency_setup','mcp_probe','provider_observation','checkout_disposal')), host_key TEXT NOT NULL,
   store_id TEXT NOT NULL, project_id TEXT, registration_intent_id TEXT,
   authority_digest TEXT NOT NULL CHECK(length(authority_digest)=64 AND authority_digest NOT GLOB '*[^a-f0-9]*'),
   request_sha256 TEXT NOT NULL CHECK(length(request_sha256)=64 AND request_sha256 NOT GLOB '*[^a-f0-9]*'),
@@ -230,12 +327,17 @@ CREATE TABLE non_run_command_receipts (
   expires_at TEXT NOT NULL, acknowledged_at TEXT, retired_at TEXT,
   CHECK ((project_id IS NULL) <> (registration_intent_id IS NULL)),
   CHECK ((purpose='registration_inspect')=(registration_intent_id IS NOT NULL)),
+  CHECK ((phase='completed')=(result_json IS NOT NULL)),
+  CHECK ((phase='rejected')=(error_json IS NOT NULL)),
+  CHECK (result_json IS NULL OR (json_valid(result_json) AND json_type(result_json)='object')),
+  CHECK (error_json IS NULL OR (json_valid(error_json) AND json_type(error_json)='object')),
   CHECK (retired_at IS NULL OR (acknowledged_at IS NOT NULL AND phase IN ('completed','rejected')))
 );
 CREATE TABLE managed_project_checkouts (
   project_id TEXT NOT NULL, checkout_generation INTEGER NOT NULL CHECK (checkout_generation>0),
-  real_path TEXT NOT NULL UNIQUE, source_locator_digest TEXT NOT NULL CHECK(length(source_locator_digest)=64),
-  source_revision INTEGER NOT NULL, writer_claim_id TEXT, writer_fence INTEGER NOT NULL DEFAULT 0 CHECK(writer_fence>=0),
+  real_path TEXT NOT NULL UNIQUE, source_locator_digest TEXT NOT NULL
+    CHECK(length(source_locator_digest)=64 AND source_locator_digest NOT GLOB '*[^a-f0-9]*'),
+  source_revision INTEGER NOT NULL CHECK (source_revision>=0), writer_claim_id TEXT, writer_fence INTEGER NOT NULL DEFAULT 0 CHECK(writer_fence>=0),
   created_at TEXT NOT NULL, removed_at TEXT, PRIMARY KEY (project_id,checkout_generation)
 );
 CREATE UNIQUE INDEX managed_project_current ON managed_project_checkouts(project_id) WHERE removed_at IS NULL;
@@ -245,7 +347,7 @@ Accept before I/O. Resolve indeterminate outcomes against physical evidence. Rec
 
 ### Cutover and populated predecessor cases
 
-Require session settings `maister.remote_project_source_writer = 'v1'` for remote source changes and `maister.remote_project_ops_writer = 'v1'` for intents, project operations and host-scoped config, projection and setup writes. Triggers check OLD and NEW on updates and deletes. Declare on every writing connection including workers. Reject undeclared connections independently of authorization. Drain incompatible readers before admitting new shapes.
+Require session settings `maister.remote_project_source_writer = 'v1'` for remote source changes and `maister.remote_project_ops_writer = 'v1'` for intents, project operations, transfer objects and windows, and host-scoped config, projection and setup writes. Triggers check OLD and NEW on updates and deletes. Declare on every writing connection including workers. Reject undeclared connections independently of authorization. Drain incompatible readers before admitting new shapes.
 
 | Fixture before upgrade | Verification after each forward slice |
 | --- | --- |

@@ -12,8 +12,6 @@ import { DatabaseSync } from "node:sqlite";
 import { eq, sql } from "drizzle-orm";
 import { expect, it, vi } from "vitest";
 
-import { readWssCommand } from "../../../../runtime/execution-host-control";
-import { WorkspaceWorkloadPayloadSchema } from "@/lib/execution-host/workspace-prepare-schema";
 import { WORKSPACE_WORKLOAD_FILE } from "../../../../runtime/workspace-prepare";
 import { closeDb } from "@/lib/db/client";
 import { declareStageDPlacementWriter } from "@/lib/db/stage-d-writer-capability";
@@ -409,33 +407,6 @@ it("RPE RPS-04 RPC-01 only B can resolve the approved source and seeded readines
     }
   }
 }, 90_000);
-
-it("RPE RPW-03 T30 shared WSS and HTTPS command decoder rejects a valid answer file", () => {
-  const payload = {
-    generation: 1, inputGeneration: 1, inputDigest: "a".repeat(64),
-    workload: "check", declarationId: "node:check",
-  };
-  const frame = (input: typeof payload) => ({
-    sessionId: randomUUID(), generation: "1", correlationId: randomUUID(), kind: "command",
-    payload: {
-      operation: "sendWorkspaceWorkload",
-      arguments: [`ws_${randomUUID().replaceAll("-", "")}`, {
-        workspaceProtocol: 1,
-        command: { id: randomUUID(), kind: "workspace.run", issuedAt: new Date().toISOString() },
-        owner: {
-          kind: "assignment", hostKey: `eh_${randomUUID().replaceAll("-", "")}`,
-          runId: randomUUID(), assignmentId: randomUUID(), assignmentEpoch: 1,
-        },
-        payload: input,
-      }],
-    },
-  });
-  expect(readWssCommand(frame(payload)).payload.operation).toBe("sendWorkspaceWorkload");
-  const answered = WorkspaceWorkloadPayloadSchema.parse({
-    ...payload, answerFiles: [{ alias: "ANSWER", objectId: randomUUID(), sha256: "b".repeat(64) }],
-  });
-  expect(() => readWssCommand(frame(answered))).toThrow("Invalid execution-host workspace workload");
-});
 
 it("C-13/C-14 isolate transport and retain a slot through partition, restart and drain", async () => {
   const database = await startMainPostgresTestDb({ databaseName: "stage_c_host_pair" });
