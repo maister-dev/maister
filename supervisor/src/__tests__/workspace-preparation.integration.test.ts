@@ -339,6 +339,37 @@ it("IT-EDGE-RPC-02 C-07/C-08 materializes sealed inputs and executes bounded add
   expect(
     host.hostState.getWorkspaceExecutionState(handle)?.materializationDigest,
   ).toBeNull();
+  {
+    // Hold the real publication lock across Stop. Only the original command's abandoned staging is disposable.
+    const interrupted = { ...request, command: { ...request.command, id: randomUUID() } };
+    const inputs = join(root, ".maister", owned.projectSlug, "runs", owned.runId, "inputs");
+    await mkdir(inputs, { recursive: true });
+    const sibling = await mkdtemp(join(inputs, ".staging-"));
+    const mutex = new DatabaseSync(join(inputs, "generation.mutex.sqlite"));
+    let partial = "";
+    try {
+      mutex.exec("BEGIN IMMEDIATE");
+      expect((await addressedRequest(host, route, interrupted)).status).toBe(202);
+      const pending = host.hostState.getReceipt(interrupted.command.id);
+      const stage = (pending?.body as { inputStagingId?: string }).inputStagingId;
+      if (!stage) throw new Error("Missing durable input staging owner");
+      partial = join(inputs, ".staging-" + stage);
+      await mkdir(partial);
+      await writeFile(join(partial, "partial"), "incomplete");
+      expect((await addressedRequest(host, route + "/stop", interrupted)).status).toBe(202);
+      expect(host.hostState.getReceipt(interrupted.command.id)).toMatchObject({
+        phase: "accepted", body: { preparationStopped: true },
+      });
+    } finally {
+      mutex.close();
+    }
+    expect(await waitForWorkspaceReceipt(host, interrupted.command.id)).toMatchObject({
+      phase: "rejected", refusal: { details: { reason: "addressed_stop_before_workspace_delivery" } },
+    });
+    await expect(stat(partial)).rejects.toMatchObject({ code: "ENOENT" });
+    expect((await stat(sibling)).isDirectory()).toBe(true);
+    expect(host.hostState.getWorkspaceExecutionState(handle)?.materializationDigest).toBeNull();
+  }
   const accepted = await addressedRequest(host, route, request);
   expect(accepted.status).toBe(202);
   await accepted.body?.cancel();
@@ -1732,6 +1763,57 @@ it("IT-MP-01 C-06 observes an approved Git ref and replays pinned workspace prep
   expect(await oversizedLog.json()).toMatchObject({
     details: { reason: "workspace_log_too_large" },
   });
+}, 30_000);
+
+it("IT-RPC-11 stops the exact checkout before delivery and recovers an existing checkout after lost terminal evidence", async () => {
+  const root = await mkdtemp(join(tmpdir(), "stage-c-stop-"));
+  roots.push(root);
+  const source = join(root, "source");
+  git(root, "init", "-b", "main", source);
+  git(source, "commit", "--allow-empty", "-m", "base");
+  const commit = git(source, "rev-parse", "HEAD");
+  vi.stubEnv("MAISTER_WORKSPACE_REPOSITORIES", JSON.stringify({ source }));
+  const host = await bootHost({ runtimeRoot: root });
+  hosts.push(host);
+  const request = () => ({
+    workspaceProtocol: 1,
+    command: { id: randomUUID(), kind: "workspace.prepare", issuedAt: new Date().toISOString() },
+    owner: { kind: "assignment", hostKey: host.hostState.hostKey, runId: randomUUID(),
+      assignmentId: randomUUID(), assignmentEpoch: 1 },
+    payload: { mode: "ownWorktree", repositoryId: "source", commit, inputDigest: "a".repeat(64) },
+  });
+  const before = request();
+  const route = "/v1/workspaces/prepare";
+  const stopped = await addressedRequest(host, route + "/stop", before);
+  expect(stopped.status, await stopped.text()).toBe(202);
+  const refusal = await waitForWorkspaceReceipt(host, before.command.id);
+  expect(refusal).toMatchObject({ phase: "rejected", refusal: { details: { reason: "addressed_stop_before_workspace_delivery" } } });
+  expect((await addressedRequest(host, route, before)).status).toBe(202);
+  expect(await waitForWorkspaceReceipt(host, before.command.id)).toEqual(refusal);
+  const accepted = request();
+  const lost = vi.spyOn(host.hostState, "putReceiptWithRuntimeEvent").mockImplementationOnce(() => {
+    throw new Error("Crash after checkout before recording terminal evidence");
+  });
+  expect((await addressedRequest(host, route, accepted)).status).toBe(202);
+  await vi.waitFor(() => expect(lost).toHaveBeenCalledOnce(), { timeout: 10_000 });
+  expect(host.hostState.getReceipt(accepted.command.id)?.phase).toBe("accepted");
+  await host.stop();
+  hosts.splice(hosts.indexOf(host), 1);
+  const restarted = await bootHost({ runtimeRoot: root });
+  hosts.push(restarted);
+  expect((await addressedRequest(restarted, route + "/stop", {
+    ...accepted, owner: before.owner,
+  })).status).toBe(409);
+  expect((await addressedRequest(restarted, route + "/stop", accepted)).status).toBe(202);
+  const result = await waitForWorkspaceReceipt(restarted, accepted.command.id) as WorkspacePrepareReceipt;
+  if (result.phase !== "completed") throw new Error("Lost checkout has no cleanup handle");
+  const entry = restarted.hostState.getWorkspace(result.result.workspace.handle);
+  if (!entry) throw new Error("Missing checkout after restart");
+  expect(git(entry.realPath, "rev-parse", "HEAD")).toBe(commit);
+  expect(await readdir(join(root, ".maister", "managed-workspaces", "runs")))
+    .toEqual([workspaceEvidenceDigest([accepted.owner.runId, accepted.command.id])]);
+  expect((await addressedRequest(restarted, route + "/stop", accepted)).status).toBe(202);
+  expect(await waitForWorkspaceReceipt(restarted, accepted.command.id)).toEqual(result);
 }, 30_000);
 
 async function prepareAndRead(

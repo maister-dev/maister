@@ -293,6 +293,10 @@ type PrepareWorkspaceControl = Readonly<{
   ];
 }>;
 
+type StopPreparationControl = Readonly<{
+  operation: "stopWorkspacePreparation";
+  arguments: [null, PrepareWorkspaceControl["arguments"][0]] | [string, WorkspaceMaterializeRequest];
+}>;
 type MaterializeWorkspaceControl = Readonly<{
   operation: "sendWorkspaceMaterialization";
   arguments: [handle: string, request: WorkspaceMaterializeRequest];
@@ -540,6 +544,7 @@ export const executionHostLedgerOperations = [
   "deliverInput",
   "startPrompt",
   "sendWorkspacePreparation",
+  "stopWorkspacePreparation",
   "sendWorkspaceMaterialization",
   "sendWorkspaceWorkload",
   "sendRetainedWorkspaceCommand",
@@ -583,6 +588,7 @@ export type ExecutionHostControl =
   | DeleteSessionControl
   | DeliverInputControl
   | PrepareWorkspaceControl
+  | StopPreparationControl
   | MaterializeWorkspaceControl
   | RunWorkspaceControl
   | RetainedWorkspaceControl
@@ -767,6 +773,7 @@ export function executionHostControlTimeoutMs(
   if (operation === "resolveWorkspaceRevision") return 75_000;
   if (operation === "listWorkspaceSourceRefs") return 10_000;
   if (operation === "sendWorkspaceGitCommand" || operation === "sendRetainedWorkspaceCommand") return 30_000;
+  if (operation === "stopWorkspacePreparation") return 5_000;
   if (operation === "sendWorkspaceMaterialization") return 10_000;
   if (
     operation === "sendWorkspaceWorkload" ||
@@ -1057,6 +1064,16 @@ export function readWssCommand(value: unknown): ExecutionHostControlCommand {
       },
     };
   }
+  if (payload?.operation === "stopWorkspacePreparation") {
+    const args = payload.arguments;
+    if (!Array.isArray(args) || args.length !== 2 ||
+        !(args[0] === null || (typeof args[0] === "string" && /^ws_[0-9a-f]{32}$/u.test(args[0]))))
+      throw new Error("Invalid execution-host preparation Stop target");
+    const target: StopPreparationControl["arguments"] = args[0] === null
+      ? [null, parseWorkspaceCommand(args[1], "workspace.prepare")]
+      : [args[0], parseMaterialization(args[1])];
+    return { ...context, kind: "command", payload: { operation: payload.operation, arguments: target } };
+  }
   if (payload?.operation === "sendWorkspaceMaterialization") {
     const args = payload.arguments;
     if (
@@ -1213,6 +1230,7 @@ export function ledgerCommandId(request: ExecutionHostControl): string | undefin
     case "startPrompt":
     case "deliverInput":
     case "deleteRuntimeObject":
+    case "stopWorkspacePreparation":
     case "sendWorkspaceMaterialization":
     case "sendWorkspaceWorkload":
     case "sendWorkspaceGitCommand":

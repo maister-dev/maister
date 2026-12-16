@@ -2013,6 +2013,12 @@ async function sendWorkspaceCommand(path: string, input: WorkspaceCommandRequest
     throw new MaisterError("ACP_PROTOCOL", "Selected host returned an invalid workspace acceptance");
 }
 
+export function stopWorkspacePreparation(handle: string | null, input: WorkspacePrepareRequest | WorkspaceMaterializeRequest): Promise<void> {
+  const path = handle === null ? "/v1/workspaces/prepare/stop" :
+    "/v1/workspaces/" + encodeURIComponent(handle) + "/materialization/stop";
+  return sendWorkspaceCommand(path, input);
+}
+
 export function sendWorkspacePreparation(input: WorkspacePrepareRequest): Promise<void> {
   return sendWorkspaceCommand("/v1/workspaces/prepare", input);
 }

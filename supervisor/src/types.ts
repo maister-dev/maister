@@ -784,6 +784,7 @@ export const REASON_TOKENS = [
   "workspace_rejected",
   "source_ref_unapproved",
   "source_commit_unavailable",
+  "addressed_stop_before_workspace_delivery",
   "invalid_request",
   "request_too_large",
   "stale_assignment_epoch",

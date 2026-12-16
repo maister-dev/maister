@@ -318,3 +318,57 @@ it("IT-RPC-11 upgrades the physical fence of a 0509 owner even when its last com
     await rm(predecessor, { recursive: true, force: true });
   }
 }, 180_000);
+
+it("IT-RPC-11 IT-EDGE-RPC-07 upgrades Pending agents and fences Git writes under an ancestor Stop", async () => {
+  const database = await startBarePostgresTestDb({ databaseName: "addressed_stop" });
+  const { db, pool } = database;
+  const migrationsFolder = resolve("lib/db/migrations");
+  const predecessor = await createMigrationRootThrough(migrationsFolder, "0510_retained_workspace_fences");
+  try {
+    await migrate(db, { migrationsFolder: predecessor });
+    await declareCurrentTestDatabaseWriter(database);
+    const projectId = await seedProject(db);
+    const { id: hostId } = await seedLocalHost(db);
+    const reserve = async (runKind: "agent" | "flow" | "scratch", handle: string | null) => {
+      const runId = await seedRun(db, { projectId, status: handle ? "Running" : "Pending", runKind });
+      const assignment = await db.transaction((tx) => mintAssignment(tx, { runId, hostId, reason: "launch" }));
+      if (handle) await pool.query("UPDATE execution_assignments SET execution_workspace_id=$1 WHERE id=$2", [handle, assignment.id]);
+      await pool.query(
+        `INSERT INTO workspaces(id, run_id, project_id, branch, ownership_kind, execution_host_id,
+          preparation_assignment_id, workspace_generation, workspace_input_digest, execution_workspace_id)
+        VALUES ($1,$2,$3,'fixture','host_owned',$4,$5,1,$6,$7)`,
+        [randomUUID(), runId, projectId, hostId, assignment.id, "a".repeat(64), handle],
+      );
+      return { runId, assignment };
+    };
+    const agent = await reserve("agent", null);
+    await pool.query("UPDATE runs SET agent_kind='code_delivery',agent_workspace='worktree' WHERE id=$1", [agent.runId]);
+    const scratch = await reserve("scratch", null);
+    const parent = await reserve("flow", null);
+    const handle = "ws_" + randomUUID().replaceAll("-", "");
+    const child = await reserve("flow", handle);
+    await pool.query("UPDATE runs SET parent_run_id=$1 WHERE id=$2", [parent.runId, child.runId]);
+    const stop = (assignmentId: string) => pool.query(
+      `UPDATE execution_assignments SET addressed_stop_requested_at=clock_timestamp(),
+        addressed_stop_requested_by='operator' WHERE id=$1`, [assignmentId],
+    );
+    const checkpoint = () => pool.query(
+      `INSERT INTO execution_commands(id,run_id,execution_assignment_id,execution_host_id,
+        assignment_epoch,kind,target_session_id,payload,max_attempts)
+       VALUES ($1,$2,$3,$4,$5,'workspace.checkpoint',$6,'{"generation":1}',3)`,
+      [randomUUID(), child.runId, child.assignment.id, hostId, child.assignment.epoch, handle],
+    );
+    await expect(stop(agent.assignment.id)).rejects.toMatchObject({ constraint: "addressed_stop_workspace_owner_required" });
+    await stop(parent.assignment.id);
+    await checkpoint();
+    await migrate(db, { migrationsFolder });
+    await stop(scratch.assignment.id);
+    await expect.soft(checkpoint()).rejects.toMatchObject({ constraint: "addressed_stop_pending" });
+    await stop(agent.assignment.id);
+    const unrelated = await reserve("agent", null);
+    await expect(stop(unrelated.assignment.id)).rejects.toMatchObject({ constraint: "addressed_stop_workspace_owner_required" });
+  } finally {
+    await database.stop();
+    await rm(predecessor, { recursive: true, force: true });
+  }
+}, 180_000);

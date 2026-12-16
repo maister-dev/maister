@@ -41,6 +41,8 @@ import {
   platformRuntimeSettings,
   projects,
   runs,
+  scratchRuns,
+  executionCommands,
   runPublications,
   runPublicationObservations,
   runWaits,
@@ -74,6 +76,8 @@ import { resolveWorkspaceReceiptPeer } from "../workspace-prepare-delivery";
 import { nextRetainedWorkspaceFence } from "../workspace-retained-operation";
 import { executionHostLedgerRelaySchema, readLedgerControl } from "../transports/ledger-control";
 import { claimDelivering, getCommand, insertCommand } from "../commands";
+import { admitsCommandEffect } from "../command-authority";
+import { claimAddressedRunStop } from "../workspace-stop";
 import { getLatestAssignment, mintAssignment, releaseAssignmentForRun } from "../assignments";
 import { createExecutionHosts } from "../client";
 import { canonicalLifecycleProjector } from "../events/lifecycle-projector";
@@ -136,7 +140,7 @@ afterEach(async () => {
     if (result.status === "rejected") throw result.reason;
 });
 
-async function prepareWorkspaceFixture(options?: { usePullRequestProvider?: true; fixture?: string; fixtureArgs?: string[]; upgradeRetainedSync?: true }) {
+async function reserveWorkspaceFixture(options?: { usePullRequestProvider?: true; fixture?: string; fixtureArgs?: string[]; upgradeRetainedSync?: true }) {
   const validation = `printf 'validation continued%s' "{{ review_comments ?? '' }}"`;
   root = await mkdtemp(join(tmpdir(), "stage-c-inherited-workspace-"));
   const repository = await initRepo(join(root, "approved-source"));
@@ -370,17 +374,6 @@ async function prepareWorkspaceFixture(options?: { usePullRequestProvider?: true
       await reading;
     }
   };
-  await vi.waitFor(
-    async () => {
-      await advanceAddressedWorkspaceAdmission(db, runId);
-      await projectEvidence();
-      expect(await readWorkspace()).toMatchObject({
-        worktreePath: null,
-        workspaceMaterializationGeneration: 1,
-      });
-    },
-    { timeout: 10_000 },
-  );
 
   return {
     db,
@@ -397,6 +390,151 @@ async function prepareWorkspaceFixture(options?: { usePullRequestProvider?: true
     supervisor,
   };
 }
+
+async function prepareWorkspaceFixture(options?: Parameters<typeof reserveWorkspaceFixture>[0]) {
+  const fixture = await reserveWorkspaceFixture(options);
+  const { db, runId, readWorkspace, projectEvidence } = fixture;
+  await vi.waitFor(
+    async () => {
+      await advanceAddressedWorkspaceAdmission(db, runId);
+      await projectEvidence();
+      expect(await readWorkspace()).toMatchObject({
+        worktreePath: null,
+        workspaceMaterializationGeneration: 1,
+      });
+    },
+    { timeout: 10_000 },
+  );
+
+  return fixture;
+}
+
+it("IT-RPC-11 IT-EDGE-RPC-07 settles a late stopped checkout without resuming preparation", async () => {
+  const { db, initial, runId, projectEvidence, readWorkspace, supervisor: owner } = await reserveWorkspaceFixture();
+  const [prepare] = await listCommandsForRun(db, runId);
+  expect(prepare.kind).toBe("workspace.prepare");
+  await dispatchQueuedWorkspaceCommand(db, { runId, commandId: prepare.id });
+  const operation = await getCommand(db, prepare.id);
+  expect(operation?.state).toBe("accepted");
+  const claim = await claimAddressedRunStop(db, runId, session.userId);
+  expect(claim.assignmentId).toBe(initial.id);
+  const assignment = await getLatestAssignment(db, runId);
+  expect(assignment?.addressedStopRequestedAt).toBeInstanceOf(Date);
+  expect.soft(await admitsCommandEffect(db, prepare, assignment ?? undefined)).toBe(false);
+  // Simulate another replica winning the terminal transition before outbox replay.
+  await db.transaction(async (tx) => {
+    await tx.update(runs).set({ status: "Review" }).where(eq(runs.id, runId));
+    await releaseAssignmentForRun(tx, runId, "stopped");
+  });
+  await vi.waitFor(async () => {
+    await projectEvidence();
+    expect(await getCommand(db, prepare.id)).toMatchObject({ state: "succeeded" });
+  }, { timeout: 10_000 });
+  const recovered = await readWorkspace();
+  const handle = recovered.executionWorkspaceId;
+  if (!handle) throw new Error("Late checkout must be retained for cleanup");
+  expect(privateCheckoutPath(owner, handle)).toContain("managed-workspaces");
+  expect(recovered.workspaceMaterializationGeneration).toBeNull();
+  expect(await getLatestAssignment(db, runId)).toMatchObject({
+    id: initial.id, state: "released", executionWorkspaceId: handle, releasedReason: "stopped",
+  });
+  await projectEvidence();
+  expect((await listCommandsForRun(db, runId)).map(({ kind }) => kind)).toEqual(["workspace.prepare"]);
+  expect(await db.select({ status: runs.status }).from(runs).where(eq(runs.id, runId))).toEqual([{ status: "Review" }]);
+}, 60_000);
+
+it("IT-RPC-11 IT-EDGE-RPC-07 Stop retires a delivery agent while its accepted inputs finish", async () => {
+  const { db, runId, projectEvidence, readWorkspace, initial, settle } = await reserveWorkspaceFixture();
+  const [prepare] = await listCommandsForRun(db, runId);
+  await settle(prepare.id);
+  await advanceAddressedWorkspaceAdmission(db, runId);
+  const materialize = (await listCommandsForRun(db, runId)).find((command) => command.kind === "workspace.materialize");
+  if (!materialize) throw new Error("Expected pending materialization");
+  expect(materialize.state).toBe("accepted");
+  await db.update(runs).set({ runKind: "agent", agentKind: "code_delivery", agentWorkspace: "worktree" })
+    .where(eq(runs.id, runId));
+  const claim = await claimAddressedRunStop(db, runId, session.userId);
+  expect(claim.assignmentId).toBe(initial.id);
+  await vi.waitFor(async () => {
+    await projectEvidence();
+    expect(await getCommand(db, materialize.id)).toMatchObject({ state: "succeeded", result: { cleanupOnly: true } });
+  }, { timeout: 10_000 });
+  expect((await readWorkspace()).workspaceMaterializationGeneration).toBeNull();
+  const { stopRunForUser } = await import("@/lib/runs/stop");
+  expect(await stopRunForUser(session.userId, runId)).toMatchObject({ ok: true, runStatus: "Abandoned" });
+  expect(await getLatestAssignment(db, runId)).toMatchObject({ id: initial.id, state: "released" });
+  expect((await listCommandsForRun(db, runId)).some(({ kind }) => kind === "session.create")).toBe(false);
+}, 60_000);
+
+it("IT-RPC-11 Scratch Stop owns pending settlement across worker restart", async () => {
+  const { db, runId, base, projectId, initial } = await reserveWorkspaceFixture();
+  const { settlePendingScratchPreCreateTerminal, reconcileExpiredPendingScratchDeadlines } =
+    await import("@/lib/scratch-runs/pending-recovery");
+  const { recoverAddressedFlowStop } = await import("@/lib/runs/stop");
+  await db.update(runs).set({ runKind: "scratch", flowId: null, taskId: null }).where(eq(runs.id, runId));
+  await db.insert(scratchRuns).values({
+    runId, projectId, name: "Pending Stop", initialPrompt: "stop before preparation",
+    baseBranch: "main", baseCommit: base, targetBranch: "main", dialogStatus: "Running",
+    createdByUserId: session.userId, preCreateStage: "pending_workspace", preCreateDeadlineAt: new Date(0),
+  });
+
+  await claimAddressedRunStop(db, runId, session.userId);
+  expect(await reconcileExpiredPendingScratchDeadlines(db, { runId })).toBe(0);
+  expect(await settlePendingScratchPreCreateTerminal({
+    db, runId, errorCode: "PRECONDITION", reason: "workspace_preparation_refused",
+  })).toEqual({ settled: false, reason: "uncertain_external_effect" });
+  expect(await getLatestAssignment(db, runId)).toMatchObject({ id: initial.id, state: "active" });
+  await recoverAddressedFlowStop(db);
+  expect(await getLatestAssignment(db, runId)).toMatchObject({ id: initial.id, state: "released", releasedReason: "stopped" });
+  expect(await db.select().from(scratchRuns).where(eq(scratchRuns.runId, runId))).toMatchObject([{
+    dialogStatus: "Abandoned", preCreateStage: "pending_workspace",
+  }]);
+  expect(await listCommandsForRun(db, runId)).toMatchObject([{ kind: "workspace.prepare", state: "failed" }]);
+}, 60_000);
+
+it("IT-RPC-11 Stop fences lost delivery before checkout and waits for outbox proof", async () => {
+  const { db, runId, host, initial, readWorkspace } = await reserveWorkspaceFixture();
+  const [prepare] = await listCommandsForRun(db, runId);
+  await claimDelivering(db, prepare.id, 0);
+  await db.update(executionCommands).set({ transportState: "reconciliation_required" })
+    .where(eq(executionCommands.id, prepare.id));
+  const stop = executionHostLedgerRelaySchema.parse({ operation: "stopWorkspacePreparation", arguments: [prepare.id] });
+  const unauthorized = { details: { reason: "execution_host_command_not_owned" } };
+  await expect(readLedgerControl(db, host.id, stop)).rejects.toMatchObject(unauthorized);
+  await claimAddressedRunStop(db, runId, session.userId);
+  expect(await readLedgerControl(db, host.id, stop)).toMatchObject({
+    arguments: [null, { command: { id: prepare.id }, owner: { assignmentId: initial.id } }],
+  });
+  await expect(readLedgerControl(db, host.id, { ...stop, operation: "sendWorkspacePreparation" }))
+    .rejects.toMatchObject(unauthorized);
+  const { stopRunForUser } = await import("@/lib/runs/stop");
+  startCanonicalProjectionWorker();
+  const result = await stopRunForUser(session.userId, runId);
+  expect(result).toMatchObject({ ok: true, runStatus: "Review" });
+  expect(await getCommand(db, prepare.id)).toMatchObject({
+    state: "failed", transportState: "acknowledged", lastError: { details: { reason: "addressed_stop_before_workspace_delivery" }, eventId: expect.any(String) },
+  });
+  expect((await readWorkspace()).executionWorkspaceId).toBeNull();
+  expect(await getLatestAssignment(db, runId)).toMatchObject({ id: initial.id, state: "released", releasedReason: "stopped" });
+  await expect(readLedgerControl(db, host.id, stop)).rejects.toMatchObject(unauthorized);
+}, 60_000);
+
+it("IT-EDGE-RPC-07 retains a late checkout only against its superseded preparation", async () => {
+  const { db, runId, host, initial, readWorkspace, projectEvidence } = await reserveWorkspaceFixture();
+  const [prepare] = await listCommandsForRun(db, runId);
+  await dispatchQueuedWorkspaceCommand(db, { runId, commandId: prepare.id });
+  expect(await getCommand(db, prepare.id)).toMatchObject({ state: "accepted" });
+  const next = await db.transaction((tx) => mintAssignment(tx, { runId, hostId: host.id, reason: "launch" }));
+  await vi.waitFor(async () => {
+    await projectEvidence();
+    expect(await getCommand(db, prepare.id)).toMatchObject({ state: "succeeded", result: { cleanupOnly: true } });
+  }, { timeout: 10_000 });
+  const [old] = await db.select().from(executionAssignments).where(eq(executionAssignments.id, initial.id));
+  expect(old).toMatchObject({ state: "superseded", executionWorkspaceId: expect.stringMatching(/^ws_/) });
+  expect(await getLatestAssignment(db, runId)).toMatchObject({ id: next.id, executionWorkspaceId: null });
+  expect((await readWorkspace()).executionWorkspaceId).toBeNull();
+  expect(await listCommandsForRun(db, runId)).toHaveLength(1);
+}, 60_000);
 
 function privateCheckoutPath(
   owningHost: RealSupervisor,

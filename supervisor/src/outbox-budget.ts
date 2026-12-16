@@ -57,6 +57,7 @@ export type ReceiptAdmission =
   | { kind: "teardown"; walletId?: string };
 
 export type BudgetReceipt = Readonly<{
+  body?: unknown;
   commandId: string;
   kind: string;
   runId: string;
@@ -675,7 +676,10 @@ function admitTeardown(
   walletId: string | undefined,
   nowMs: number,
 ): void {
+  const preparationStop = (receipt.kind === "workspace.prepare" || receipt.kind === "workspace.materialize") &&
+    (receipt.body as { preparationStopped?: unknown } | undefined)?.preparationStopped === true;
   if (
+    !preparationStop &&
     !TEARDOWN_KINDS.includes(receipt.kind as (typeof TEARDOWN_KINDS)[number])
   ) {
     throw new HostRuntimeEventError(

@@ -41,6 +41,7 @@ type OutboundGateway = Pick<
   | "deliverInput"
   | "deleteSession"
   | "retireCommand"
+  | "stopWorkspacePreparation"
   | "sendWorkspacePreparation"
   | "sendWorkspaceMaterialization"
   | "sendRetainedWorkspaceCommand"
@@ -318,6 +319,8 @@ export function createOutboundExecutionHostTransport(
     deleteSession: (_sessionId, envelope) =>
       gateway.deleteSession(hostId, envelope.command.id),
     retireCommand: (id, proof) => gateway.retireCommand(hostId, id, proof),
+    stopWorkspacePreparation: (_handle, request) =>
+      gateway.stopWorkspacePreparation(hostId, request.command.id),
     sendWorkspacePreparation: (request) =>
       gateway.sendWorkspacePreparation(hostId, request.command.id),
     sendWorkspaceMaterialization: (_handle, request) =>

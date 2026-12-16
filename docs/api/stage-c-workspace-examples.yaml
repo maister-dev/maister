@@ -50,7 +50,7 @@ operationCases:
       repositoryId: repo-main
       ref: refs/heads/main
       hostUrl: http://localhost:9999
-  stageCPrepare:
+  stageCPrepare: &originalPreparation
     request: &a3
       workspaceProtocol: 1
       command: &a1
@@ -105,7 +105,7 @@ operationCases:
       request: *a3
       response: *a4
       newEffects: 0
-  stageCMaterialize:
+  stageCMaterialize: &originalMaterialization
     request: &a7
       workspaceProtocol: 1
       command: &a5
@@ -152,6 +152,9 @@ operationCases:
       request: *a7
       response: *a8
       newEffects: 0
+  # These two controls deliberately reuse the original request, location and digest.
+  stageCStopPreparation: *originalPreparation
+  stageCStopMaterialization: *originalMaterialization
   stageCRunWorkload:
     request: &a11
       workspaceProtocol: 1

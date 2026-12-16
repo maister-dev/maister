@@ -77,13 +77,18 @@ export function classifyPendingScratchFailure(
   return "transient";
 }
 
+const noPendingStop = sql`NOT EXISTS (
+  SELECT 1 FROM ${executionAssignments} owner
+  WHERE owner.id = ${runs.executionAssignmentId} AND owner.addressed_stop_requested_at IS NOT NULL
+)`;
+
 /**
  * Shared SQL predicate for actionable Pending Scratch preparation work
  * (queued workspace command, pending input capture publication, or a failed
  * workspace preparation command requiring terminal refusal settlement).
  */
 export function pendingScratchActionableSql(nowExpr: SQL = sql`clock_timestamp()`): SQL {
-  return sql`(
+  return sql`(${noPendingStop} AND (
     EXISTS (
       SELECT 1 FROM ${executionCommands} cmd
       WHERE cmd.run_id = ${runs.id}
@@ -128,7 +133,7 @@ export function pendingScratchActionableSql(nowExpr: SQL = sql`clock_timestamp()
         AND failed_cmd.kind IN ('workspace.prepare','workspace.materialize','workspace.run')
         AND failed_cmd.state = 'failed'
     )
-  )`;
+  ))`;
 }
 
 export type SettlePendingScratchResult =
@@ -169,6 +174,14 @@ export async function settlePendingScratchPreCreateTerminal(args: {
       .for("update");
     if (!run || run.status !== "Pending") {
       return { settled: false as const, reason: "not_pending" as const };
+    }
+
+    if (run.executionAssignmentId) {
+      const [stopped] = await tx.select({ id: executionAssignments.id })
+        .from(executionAssignments)
+        .where(and(eq(executionAssignments.id, run.executionAssignmentId),
+          isNotNull(executionAssignments.addressedStopRequestedAt)));
+      if (stopped) return { settled: false, reason: "uncertain_external_effect" } as const;
     }
 
     const [scratch] = await tx
@@ -372,6 +385,7 @@ export async function reconcileLegacyPendingScratchRuns(
         opts.runId ? eq(runs.id, opts.runId) : undefined,
         eq(runs.runKind, "scratch"),
         eq(runs.status, "Pending"),
+        noPendingStop,
         isNull(scratchRuns.preCreateStage),
         eq(workspaces.ownershipKind, "host_owned"),
         isNull(workspaces.removedAt),
@@ -390,7 +404,7 @@ export async function reconcileLegacyPendingScratchRuns(
           executionAssignmentId: runs.executionAssignmentId,
         })
         .from(runs)
-        .where(and(eq(runs.id, item.runId), eq(runs.status, "Pending")))
+        .where(and(eq(runs.id, item.runId), eq(runs.status, "Pending"), noPendingStop))
         .for("update");
       if (!run) return false;
 
@@ -503,6 +517,7 @@ export async function reconcileExpiredPendingScratchDeadlines(
         opts.runId ? eq(runs.id, opts.runId) : undefined,
         eq(runs.runKind, "scratch"),
         eq(runs.status, "Pending"),
+        noPendingStop,
         inArray(scratchRuns.preCreateStage, [
           "pending_workspace",
           "pending_inputs",

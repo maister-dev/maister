@@ -991,6 +991,10 @@ export async function releaseStaleAssignments(
       and(
         eq(executionAssignments.state, "active"),
         lt(executionAssignments.createdAt, new Date(now.getTime() - graceMs)),
+        sql`(${executionAssignments.addressedStopRequestedAt} IS NULL OR EXISTS (
+          SELECT 1 FROM runs terminal WHERE terminal.id = ${executionAssignments.runId}
+            AND terminal.status IN ('Done', 'Failed', 'Abandoned')
+        ))`,
         inArray(executionAssignments.runId, staleRuns),
         sql`NOT EXISTS (SELECT 1 FROM ${executionHosts} h
           WHERE h.id=${executionAssignments.executionHostId}

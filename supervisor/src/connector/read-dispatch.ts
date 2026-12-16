@@ -362,6 +362,11 @@ function workloadRequest(request: JsonControl): {
         path: "/runtime-objects",
         body: JSON.stringify(request.arguments[0]),
       };
+    case "stopWorkspacePreparation": {
+      const [handle, command] = request.arguments;
+      return addressedWorkspaceRequest(handle === null ? "/v1/workspaces/prepare/stop" :
+        "/v1/workspaces/" + encodeURIComponent(handle) + "/materialization/stop", command);
+    }
     case "sendWorkspacePreparation":
       return addressedWorkspaceRequest(
         "/v1/workspaces/prepare",

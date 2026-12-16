@@ -102,7 +102,7 @@ After Stop, a late preparation handle goes to cleanup under its original owner. 
 - **RPC-08:** Bounded worktree file listing, change previews, media reads, and idempotent sealed attachment capture enforce viewer/capture authority and bounded verified transfers.
 - **RPC-09:** Nonvisual `produces.path` declarations seal directly from B's attempt output root with regular-file, symlink, race, size, and SHA-256 verification without Web `stat`.
 - **RPC-10:** RSC, browser, REST, and MCP readers enforce live source/destination grants, canonical event span completeness, and retained object holds past workspace disposal.
-- **RPC-11:** Retained `workspace.sync`/`publish`/`preserve`/claimed `release` enforce monotonic cross-kind fences (`guard_retained_workspace_*`). `workspace-stop.ts` + `workspace-prepare-projector.ts` + `guard_addressed_stop_*` (`'flow','scratch','agent'`) fence and settle partial preparations into cleanup.
+- **RPC-11:** Retained `workspace.sync`/`publish`/`preserve`/claimed `release` enforce monotonic cross-kind fences (`guard_retained_workspace_*`). `workspace-stop.ts` and `guard_addressed_stop_*` fence project Flows, Scratch and delivery agents, including children. The urgent `stopWorkspacePreparation` control reuses the exact prepare or materialize request. The supervisor records cancellation before replying, returns an existing checkout for cleanup, and removes only the recorded staging directory. The original terminal event resolves transport uncertainty in `workspace-prepare-projector.ts`. Scratch retains its dialog settlement.
 - **RPC-12:** Retained sync/resolver and archival/clean/empty/read-only disposal require verified quiescence, positive host removal + Git registration proof, and single-owner recovery.
 
 ## Edge cases

@@ -1535,6 +1535,7 @@ export function createExecutionHostWssGateway(
     hostId: string,
     commandId: string,
     operation:
+      | "stopWorkspacePreparation"
       | "sendWorkspacePreparation"
       | "sendWorkspaceMaterialization"
       | "sendRetainedWorkspaceCommand"
@@ -2008,6 +2009,8 @@ export function createExecutionHostWssGateway(
     uploadRuntimeObject,
     createSession,
     deliverInput,
+    stopWorkspacePreparation: (hostId: string, commandId: string) =>
+      sendAddressedWorkspaceCommand(hostId, commandId, "stopWorkspacePreparation"),
     sendWorkspacePreparation: (hostId: string, commandId: string) =>
       sendAddressedWorkspaceCommand(
         hostId,

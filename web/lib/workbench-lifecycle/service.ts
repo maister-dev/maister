@@ -307,7 +307,7 @@ export type WorkbenchLifecycleDeps = {
     runId: string;
     worktreePath: string;
   }) => Promise<void>;
-  stopScratchWorkbench: (runId: string) => Promise<{
+  stopScratchWorkbench: (runId: string, requestedBy?: string) => Promise<{
     runStatus: WorkbenchRunStatus;
     supervisorStopped: boolean;
   }>;
@@ -2611,7 +2611,7 @@ async function stopRunByKind(
       };
     }
     case "scratch": {
-      const result = await deps.stopScratchWorkbench(runId);
+      const result = await deps.stopScratchWorkbench(runId, ctx.viewerUserId ?? undefined);
 
       if (result.runStatus !== "Review" && result.runStatus !== "Abandoned")
         throw new MaisterError(
@@ -3023,11 +3023,11 @@ function defaultWorkbenchLifecycleDeps(): WorkbenchLifecycleDeps {
         db: db(),
       });
     },
-    stopScratchWorkbench: async (runId) => {
+    stopScratchWorkbench: async (runId, requestedBy) => {
       const { stopScratchWorkbench } =
         await import("@/lib/scratch-runs/service");
 
-      return stopScratchWorkbench(runId);
+      return stopScratchWorkbench(runId, { requestedBy });
     },
     assertWorkspaceRemovalAllowed,
     preserveWorktree,

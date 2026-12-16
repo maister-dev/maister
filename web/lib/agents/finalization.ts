@@ -328,7 +328,7 @@ type FinalizationContext = Readonly<{
     | "taskLaunchIntentId"
     | "deliveryPolicySnapshot"
   >;
-  workspaceRows: readonly Pick<Workspace, "id" | "worktreePath">[];
+  workspaceRows: readonly Pick<Workspace, "id" | "worktreePath" | "ownershipKind">[];
   workspaceContext: Awaited<ReturnType<typeof loadAgentWorkspaceContext>>;
   project: Pick<Project, "slug" | "repoPath"> | null;
 }>;
@@ -400,7 +400,7 @@ async function loadFinalizationContext(
       },
     );
   const workspaceRows = await db
-    .select({ id: workspaces.id, worktreePath: workspaces.worktreePath })
+    .select({ id: workspaces.id, worktreePath: workspaces.worktreePath, ownershipKind: workspaces.ownershipKind })
     .from(workspaces)
     .where(eq(workspaces.runId, runId))
     .orderBy(workspaces.id);
@@ -712,7 +712,9 @@ async function prepareAgentFinalization(
   // runner-backed consensus drafts intentionally have no agent id; both still
   // own L2/package materialization that must release after the terminal flip.
   const wsCtx = original.workspaceContext;
-  const project = original.project;
+  // Host-owned checkouts, including stopped agents, can only be inspected
+  // and disposed of by their retained supervisor.
+  const project = workspaceRows.some((row) => row.ownershipKind === "host_owned") ? null : original.project;
   // Persisted agent_workspace is authoritative. The live agent definition is
   // only a compatibility fallback for historical rows that predate the run
   // snapshot and still have an agent row.

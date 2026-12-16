@@ -329,6 +329,7 @@ export interface ExecutionHostTransport {
     signal?: AbortSignal;
   }): Promise<RuntimeEventSpanPage>;
   getCommandReceipt(commandId: string): Promise<CommandReceipt | null>;
+  stopWorkspacePreparation?(handle: string | null, request: WorkspacePrepareRequest | WorkspaceMaterializeRequest): Promise<void>;
   sendWorkspacePreparation?(request: WorkspacePrepareRequest): Promise<void>;
   sendWorkspaceMaterialization?(handle: string, request: WorkspaceMaterializeRequest): Promise<void>;
   sendWorkspaceWorkload?(handle: string, request: WorkspaceWorkloadRequest): Promise<void>;

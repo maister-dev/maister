@@ -262,6 +262,15 @@
       "deadlineMs": 5000,
       "outcome": "reconcileReceipt"
     },
+    "stopWorkspacePreparation": {
+      "profile": "urgent",
+      "direction": "webToHost",
+      "direct": "createLocalDirectTransport.stopWorkspacePreparation",
+      "authority": "assignment",
+      "owner": "command_receipts",
+      "deadlineMs": 5000,
+      "outcome": "reconcileReceipt"
+    },
     "sendWorkspacePreparation": {
       "profile": "control",
       "direction": "webToHost",

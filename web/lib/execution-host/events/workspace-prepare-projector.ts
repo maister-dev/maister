@@ -114,7 +114,8 @@ export async function prepareWorkspaceEvidence(
       : await db
           .select({ streamId: executionEventStreams.streamId })
           .from(executionEventStreams)
-          .where(eq(executionEventStreams.id, event.eventStreamId));
+          .where(and(eq(executionEventStreams.id, event.eventStreamId),
+            eq(executionEventStreams.executionHostId, command.executionHostId)));
   if (
     receipt.eventId !== event.id ||
     receipt.streamId !== stream?.streamId ||
@@ -286,8 +287,7 @@ export async function applyWorkspaceEvidence(
     .for("update");
   if (
     !run ||
-    (isPreparation && run.status !== "Pending") ||
-    (receipt.owner.kind === "assignment" && run.executionAssignmentId !== receipt.owner.assignmentId)
+    (!isPreparation && receipt.owner.kind === "assignment" && run.executionAssignmentId !== receipt.owner.assignmentId)
   )
     return;
   const [command] = await tx
@@ -313,20 +313,34 @@ export async function applyWorkspaceEvidence(
     .where(eq(executionAssignments.id, receipt.owner.assignmentId))
     .for("update");
   if (
-    (!assignment || (assignment.state !== "active" && (
+    (!assignment || (!isPreparation && assignment.state !== "active" && (
       assignment.state !== "released" ||
       (receipt.operationId !== "stageCRunWorkload" && receipt.operationId !== "stageCCancelWorkload")
     ))) ||
-    assignment.epoch !== receipt.owner.assignmentEpoch ||
-    assignment.executionHostId !== event.executionHostId
+    assignment.runId !== run.id || assignment.id !== command.executionAssignmentId ||
+    assignment.epoch !== receipt.owner.assignmentEpoch || assignment.epoch !== command.assignmentEpoch ||
+    assignment.executionHostId !== event.executionHostId || assignment.executionHostId !== command.executionHostId
   )
     return;
 
+  // A verified terminal receipt resolves even a lost delivery ACK. Leaving
+  // reconciliation_required here would hold the original slot indefinitely.
+  if (isPreparation && (receipt.phase === "completed" || receipt.phase === "rejected")) {
+    if (command.attempts < 1 || (command.state !== "accepted" && command.state !== "delivering"))
+      throw inconsistent();
+    if (command.transportState !== "acknowledged")
+      await casTransition(tx, command.id, [command.state], command.attempts, {
+        transportState: "acknowledged", nextAttemptAt: null,
+      });
+  }
+  const historical = run.executionAssignmentId !== assignment.id || assignment.state !== "active";
+  const cleanupOnly = isPreparation && (historical || !!assignment.addressedStopRequestedAt || run.status !== "Pending");
   if (receipt.phase === "rejected") {
     await markFailed(tx, command.id, null, {
       ...receipt.refusal,
       eventId: event.id,
     });
+    if (cleanupOnly || assignment.addressedStopRequestedAt) return;
     const isPendingScratchPrepFailure =
       run.runKind === "scratch" &&
       run.status === "Pending" &&
@@ -458,6 +472,7 @@ export async function applyWorkspaceEvidence(
     });
     if (!transition.changed) throw inconsistent();
     if (
+      !assignment.addressedStopRequestedAt &&
       receipt.operationId === "stageCRunWorkload" &&
       (command.payload.workload === "requirementProbe" || command.payload.workload === "setup") &&
       run.status === "Pending" &&
@@ -532,6 +547,21 @@ export async function applyWorkspaceEvidence(
       result.manifestDigest !== request.payload.manifestDigest
     )
       throw inconsistent();
+    if (cleanupOnly) {
+      const [owner] = await tx.select({ id: workspaces.id }).from(workspaces).where(and(
+        eq(workspaces.runId, run.id), eq(workspaces.executionHostId, assignment.executionHostId),
+        eq(workspaces.preparationAssignmentId, assignment.id), eq(workspaces.workspaceGeneration, result.generation),
+        isNull(workspaces.removedAt),
+      )).for("update");
+      if (!owner || receipt.target.generation !== result.generation || command.targetSessionId !== receipt.target.handle)
+        throw inconsistent();
+      await markSucceeded(tx, command.id, null, {
+        ...result, cleanupOnly: true, eventId: event.id, outcomeSha256: receipt.outcomeSha256,
+      });
+      gitLog.info({ runId: run.id, assignmentId: assignment.id, commandId: command.id, generation: result.generation },
+        "stopped-materialization-settled");
+      return;
+    }
     const [applied] = await tx
       .update(workspaces)
       .set({ workspaceMaterializationGeneration: result.inputGeneration })
@@ -617,14 +647,23 @@ export async function applyWorkspaceEvidence(
     (candidate.rootWorkspaceId !== null) !== (payload.mode === "sharedWorktree")
   )
     throw inconsistent();
-  if (candidate.rootWorkspaceId === null)
+  const originalOwner = run.executionAssignmentId === assignment.id && (!historical || !!assignment.addressedStopRequestedAt) &&
+    assignment.state !== "superseded";
+  if (cleanupOnly)
+    gitLog.info({
+      runId: run.id, assignmentId: assignment.id, commandId: command.id, generation: result.workspace.generation,
+      originalOwner, shared: candidate.rootWorkspaceId !== null,
+    }, "late-workspace-preparation-retained-for-cleanup");
+  if (originalOwner && candidate.rootWorkspaceId === null)
     await tx
       .update(workspaces)
       .set({ executionWorkspaceId: result.workspace.handle })
       .where(eq(workspaces.id, candidate.id));
+  if (assignment.executionWorkspaceId && assignment.executionWorkspaceId !== result.workspace.handle) throw inconsistent();
   await setAssignmentWorkspace(tx, assignment.id, result.workspace.handle);
   const transition = await markSucceeded(tx, command.id, null, {
     ...result,
+    ...(cleanupOnly ? { cleanupOnly: true } : {}),
     eventId: event.id,
     outcomeSha256: receipt.outcomeSha256,
   });

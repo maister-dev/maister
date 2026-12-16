@@ -43,6 +43,20 @@ x-operations:
     status: 202
     result: MaterializedInputs
     replay: sameCommand
+  stageCStopPreparation:
+    method: POST
+    path: /v1/workspaces/prepare/stop
+    request: StageCPrepareRequest
+    response: CommandAccepted
+    status: 202
+    replay: sameCommand
+  stageCStopMaterialization:
+    method: POST
+    path: /v1/workspaces/{id}/materialization/stop
+    request: StageCMaterializeRequest
+    response: CommandAccepted
+    status: 202
+    replay: sameCommand
   stageCRunWorkload:
     method: POST
     path: /v1/workspaces/{id}/commands
@@ -1130,6 +1144,7 @@ definitions:
             source_commit_unavailable,
             source_ref_unapproved,
             workspace_rejected,
+            addressed_stop_before_workspace_delivery,
             tool_not_declared,
             command_digest_mismatch,
             retained_disposition_required,

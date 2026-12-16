@@ -264,6 +264,53 @@ paths:
         "404": { description: Approved repository is absent. }
         "409": { description: Ref refusal or addressed host key mismatch. }
         "503": { description: Upstream observation failed. }
+  /v1/workspaces/prepare/stop:
+    post:
+      tags: [execution-host]
+      operationId: stageCStopPreparation
+      summary: Stop the original checkout or recover its handle for cleanup
+      x-stage-c-schema: stage-c-workspace.schema.yaml#/definitions/StageCPrepareRequest
+      description: >
+        Submit the identical command, owner and payload. The supervisor retains Stop
+        before replying. The original stageCPrepare receipt and terminal event identify
+        a checkout that already exists or prove a refusal before creation.
+      parameters:
+        - { name: X-Maister-Execution-Host-Key, in: header, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses: &preparationStopResponses
+        "202":
+          description: Stop retained. Await the original terminal receipt before releasing capacity.
+          headers:
+            Location:
+              schema: { type: string }
+              description: Original addressed command receipt resource.
+        "400": { description: Invalid payload or owner shape. }
+        "409": { description: Command digest or ownership mismatch. }
+        "503": { description: Workspace protocol or execution storage unavailable. }
+  /v1/workspaces/{id}/materialization/stop:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+    post:
+      tags: [execution-host]
+      operationId: stageCStopMaterialization
+      summary: Stop input publication for this generation
+      x-stage-c-schema: stage-c-workspace.schema.yaml#/definitions/StageCMaterializeRequest
+      description: >
+        Replay the original request against the same handle. Stop fences file writes and
+        cleans only the staging directory recorded for the accepted command. A completed
+        publication remains bound to the original stageCMaterialize receipt.
+      parameters:
+        - { name: X-Maister-Execution-Host-Key, in: header, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses: *preparationStopResponses
   /v1/workspaces/prepare:
     post:
       tags: [execution-host]

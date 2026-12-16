@@ -295,6 +295,9 @@ export function createLocalDirectTransport(
 
       return receipt ? toReceipt(receipt) : null;
     },
+    stopWorkspacePreparation(...args) {
+      return call(wire.stopWorkspacePreparation, ...args);
+    },
     sendWorkspacePreparation(...args) {
       return call(wire.sendWorkspacePreparation, ...args);
     },

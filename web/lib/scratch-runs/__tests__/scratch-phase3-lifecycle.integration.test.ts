@@ -46,6 +46,7 @@ import {
   createExecutionHosts,
   ensureLocalExecutionDataPlane,
 } from "@/lib/execution-host";
+import { claimDelivering, listCommandsForRun } from "@/lib/execution-host/commands";
 import { declareExecutionHostRegistryWriter } from "@/lib/execution-host/hosts";
 import { resetRegistrarStateForTests } from "@/lib/execution-host/registrar";
 import { resetResolverForTests } from "@/lib/execution-host/resolver";
@@ -1159,6 +1160,27 @@ describe.each<TransportMode>(["L", "D", "W", "H"])(
 
     afterAll(async () => {
       await harness?.stop();
+    }, 60_000);
+
+    it.runIf(mode !== "L")("IT-RPC-11 IT-EDGE-RPC-07 fences an uncertain initial checkout on the assigned host", async () => {
+      const { projectId, runnerId, userId, db } = harness;
+      const runId = await consumeLaunchGenerator(launchScratchRunStaged({
+        body: { projectId, runnerId, prompt: fixturePrompt("STOP-" + mode), baseBranch: "main",
+          visibility: "private", reasoningEffort: "high", attachments: [] },
+        userId,
+      }));
+      const [command] = await listCommandsForRun(db, runId);
+      expect(command).toMatchObject({ kind: "workspace.prepare", state: "queued", attempts: 0 });
+      expect((await claimDelivering(db, command.id, 0)).changed).toBe(true);
+      const stopped = await stopScratchWorkbench(runId, { db, requestedBy: userId });
+      expect(stopped).toMatchObject({ runStatus: "Abandoned", stopped: true, workspaceActive: false });
+      expect(await listCommandsForRun(db, runId)).toMatchObject([{
+        id: command.id, kind: "workspace.prepare", state: "failed",
+        lastError: { details: { reason: "addressed_stop_before_workspace_delivery" }, eventId: expect.any(String) },
+      }]);
+      expect(await readScratchState(db, runId)).toMatchObject({
+        scratch: { dialogStatus: "Abandoned" }, workspace: { executionWorkspaceId: null },
+      });
     }, 60_000);
 
     it("Scenarios 1–5: launch-options, initial turn, empty launch + 1st & 2nd subsequent text turns, Web restart restore, and supervisor restart restore", async () => {

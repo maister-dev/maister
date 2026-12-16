@@ -1685,6 +1685,7 @@ components:
                 - deliverInput
                 - startPrompt
                 - sendWorkspacePreparation
+                - stopWorkspacePreparation
                 - sendWorkspaceMaterialization
                 - sendWorkspaceWorkload
                 - sendRetainedWorkspaceCommand
@@ -1761,6 +1762,7 @@ components:
                 - deliverInput
                 - startPrompt
                 - sendWorkspacePreparation
+                - stopWorkspacePreparation
                 - sendWorkspaceMaterialization
                 - sendWorkspaceWorkload
                 - sendRetainedWorkspaceCommand
@@ -2136,6 +2138,9 @@ components:
             checkProjectRunner requires project.runner.smoke-check.v1.
             sendWorkspaceGitCommand requires workspace.git.v1.
             sendRetainedWorkspaceCommand requires workspace.retained.v1.
+            stopWorkspacePreparation takes the original prepare request with a null
+            handle or the materialize request with its original handle. Only a Stop
+            committed against that assignment permits relay of this control.
             sendWorkspaceWorkload with artifactKeys requires workspace.artifacts.v1.
             The optional
             project.facade.https-proof.v1, workspace.protected-inputs.v1 and

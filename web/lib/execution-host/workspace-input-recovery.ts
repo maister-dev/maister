@@ -10,6 +10,7 @@ import { and, asc, eq, isNotNull, isNull, sql } from "drizzle-orm";
 import { WORKSPACE_FLOW_SETUP_ID, workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
 
 import { transportForExecutionHost } from "./default-transport";
+import { hasAddressedStop } from "./command-authority";
 import { createExecutionHosts } from "./client";
 import { assertWorkspaceRunAuthority } from "./workspace-input-authority";
 import { queueWorkspaceInputs } from "./workspace-inputs";
@@ -45,14 +46,21 @@ async function publishWorkspaceInputCapture(
   entry: Readonly<{ workspaceId: string; runId: string; assignmentId: string }>,
 ): Promise<void> {
   const token = randomUUID();
-  const [claim] = await db.insert(workspaceInputPublicationLeases)
-    .values({ workspaceId: entry.workspaceId, token, expiresAt: publicationDeadline })
-    .onConflictDoUpdate({
-      target: workspaceInputPublicationLeases.workspaceId,
-      set: { token, expiresAt: publicationDeadline },
-      setWhere: publicationExpired,
-    })
-    .returning({ token: workspaceInputPublicationLeases.token });
+  const [claim] = await db.transaction(async (tx) => {
+    const [owner] = await tx.select({ id: executionAssignments.id }).from(executionAssignments)
+      .where(and(eq(executionAssignments.id, entry.assignmentId), eq(executionAssignments.state, "active"),
+        eq(executionAssignments.runId, entry.runId), isNull(executionAssignments.addressedStopRequestedAt)))
+      .for("share");
+    if (!owner || await hasAddressedStop(tx, entry.runId, entry.assignmentId)) return [];
+    return tx.insert(workspaceInputPublicationLeases)
+      .values({ workspaceId: entry.workspaceId, token, expiresAt: publicationDeadline })
+      .onConflictDoUpdate({
+        target: workspaceInputPublicationLeases.workspaceId,
+        set: { token, expiresAt: publicationDeadline },
+        setWhere: publicationExpired,
+      })
+      .returning({ token: workspaceInputPublicationLeases.token });
+  });
   if (!claim) return;
 
   const ownsPublication = and(
@@ -83,6 +91,10 @@ async function publishWorkspaceInputCapture(
       })),
       assertAuthority: async (tx) => {
         await assertWorkspaceRunAuthority(tx, entry.runId);
+        if (await hasAddressedStop(tx, entry.runId, entry.assignmentId))
+          throw new MaisterError("CONFLICT", "Stop fenced workspace input publication", {
+            details: { reason: "addressed_stop_pending", runId: entry.runId },
+          });
         const [renewed] = await tx.update(workspaceInputPublicationLeases)
           .set({ expiresAt: publicationDeadline })
           .where(and(ownsPublication, sql`${workspaceInputPublicationLeases.expiresAt} > clock_timestamp()`))

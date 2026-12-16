@@ -541,6 +541,7 @@ export type HostState = {
   recordWorkspaceInput(id: string, generation: number, digest: string, mode: WorkspacePrepareInput["mode"]): void;
   recordWorkspaceMaterialization(id: string, generation: number, digest: string): void;
   recordWorkspaceWorkloadProcess(commandId: string, group: number, physicalKey: string, ownerToken?: string): boolean;
+  recordWorkspacePreparationStop(commandId: string, requestDigest: string): void;
   recordWorkspaceWorkloadRetirement(commandId: string, group: number): void;
   pinCheckpointCommit(commandId: string, snapshot: string): boolean;
   claimWorkspaceGitOperation(input: Readonly<{
@@ -2818,6 +2819,19 @@ export function openHostState(opts: OpenHostStateOptions = {}): HostState {
         `).run(JSON.stringify(witness.data), commandId, physicalKey);
 
         return updated.changes === 1;
+      });
+    },
+    recordWorkspacePreparationStop(commandId, requestDigest) {
+      storage.write(() => {
+        const updated = db.prepare(`
+          UPDATE command_receipts SET body_json=json_set(body_json, '$.preparationStopped', json('true'))
+          WHERE command_id=? AND request_digest=? AND phase='accepted'
+            AND kind IN ('workspace.prepare','workspace.materialize')
+            AND EXISTS (SELECT 1 FROM run_fences f WHERE f.run_id=command_receipts.run_id
+              AND f.assignment_id=command_receipts.assignment_id AND f.epoch=command_receipts.epoch)
+        `).run(commandId, requestDigest);
+        if (updated.changes !== 1)
+          throw new HostRuntimeEventError("command_invariant_conflict", "Preparation Stop lost its command owner");
       });
     },
     recordWorkspaceWorkloadRetirement(commandId, group) {

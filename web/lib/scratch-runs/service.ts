@@ -100,6 +100,7 @@ import {
   prepareInteractiveProjectPlacement,
   selectInteractiveProjectHost,
 } from "@/lib/execution-host/project-placement";
+import { claimAddressedRunStop, settleAddressedWorkloadStops } from "@/lib/execution-host/workspace-stop";
 import { runEventWakeBus } from "@/lib/execution-host/events/run-wake";
 import {
   buildScratchPreCreateIntent,
@@ -5009,7 +5010,7 @@ export async function interruptScratchRun(
 
 export async function stopScratchWorkbench(
   runId: string,
-  opts: { db?: Db; executionHosts?: ExecutionHosts } = {},
+  opts: { db?: Db; executionHosts?: ExecutionHosts; requestedBy?: string } = {},
 ): Promise<StopScratchWorkbenchResult> {
   const db = opts.db ?? getDb();
 
@@ -5053,6 +5054,11 @@ export async function stopScratchWorkbench(
       workspaceActive: Boolean(workspace && !workspace.removedAt),
       stopped: false,
     };
+  }
+
+  if (run.projectId && workspace?.ownershipKind === "host_owned" && !workspace.removedAt && opts.requestedBy) {
+    const claim = await claimAddressedRunStop(db, runId, opts.requestedBy);
+    if (!claim.alreadyStopped) await settleAddressedWorkloadStops(db, claim);
   }
 
   const workspaceActive = Boolean(

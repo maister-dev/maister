@@ -67,7 +67,7 @@ export async function POST(
       });
     }
 
-    const result = await stopScratchWorkbench(runId);
+    const result = await stopScratchWorkbench(runId, { requestedBy: user.id });
 
     return NextResponse.json({
       runId: result.runId,

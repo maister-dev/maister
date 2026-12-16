@@ -461,8 +461,8 @@ async function isBoundHistoricalEvent(
   }
   if (input.eventType === "workspace.command.terminal" && isWorkspaceTerminalPayload(input.payload) &&
     input.payload.owner.kind === "assignment" &&
-    (input.payload.operationId === "stageCRunWorkload" || input.payload.operationId === "stageCCancelWorkload") &&
-    "handle" in input.payload.target
+    (input.payload.operationId === "stageCPrepare" || input.payload.operationId === "stageCMaterialize" ||
+      input.payload.operationId === "stageCRunWorkload" || input.payload.operationId === "stageCCancelWorkload")
   ) {
     const { owner, target, commandId, operationId } = input.payload;
     if (owner.runId !== input.runId || owner.assignmentId !== input.assignmentId ||
@@ -472,12 +472,19 @@ async function isBoundHistoricalEvent(
       .innerJoin(executionHosts, eq(executionHosts.id, executionCommands.executionHostId))
       .where(and(
         eq(executionCommands.id, commandId),
-        eq(executionCommands.kind, operationId === "stageCRunWorkload" ? "workspace.run" : "workspace.cancel"),
+        eq(executionCommands.kind, operationId === "stageCPrepare" ? "workspace.prepare" :
+          operationId === "stageCMaterialize" ? "workspace.materialize" :
+          operationId === "stageCRunWorkload" ? "workspace.run" : "workspace.cancel"),
         eq(executionCommands.runId, input.runId),
         eq(executionCommands.executionHostId, input.executionHostId),
         eq(executionCommands.executionAssignmentId, input.assignmentId),
         eq(executionCommands.assignmentEpoch, input.assignmentEpoch),
-        eq(executionCommands.targetSessionId, target.handle),
+        "handle" in target
+          ? eq(executionCommands.targetSessionId, target.handle)
+          : sql`EXISTS (SELECT 1 FROM workspaces w
+              WHERE w.id = ${executionCommands.targetSessionId} AND w.run_id = ${input.runId}
+                AND w.execution_host_id = ${input.executionHostId}
+                AND w.preparation_assignment_id = ${input.assignmentId})`,
         eq(executionHosts.hostKey, owner.hostKey),
       ));
     return !!command;

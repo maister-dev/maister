@@ -9,7 +9,11 @@ import pino from "pino";
 
 import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
 
+import { addressedStopEffectKinds } from "./command-authority";
+import { wasProvenUnsent } from "./outbound-command-continuity";
 import { markFailed } from "./commands";
+import { defaultTransport } from "./default-transport";
+import { recoverWorkspacePreparation } from "./workspace-prepare-delivery";
 import { COMMAND_POLICY } from "./deliverer";
 import { issueCommand } from "./ledger";
 import { deterministicRuntimeObjectId } from "./runtime-objects";
@@ -22,6 +26,7 @@ import {
   executionHosts,
   runs,
   workspaces,
+  workspaceInputPublicationLeases,
 } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import { assertTaskLaunchUserAuthority } from "@/lib/tasks/launch-authority";
@@ -41,7 +46,11 @@ export type AddressedStopClaim = Readonly<{
   alreadyStopped: boolean;
 }>;
 
-export const addressedFlowStopStates: readonly Run["status"][] = [
+const preparationEffects = new Set<string>(addressedStopEffectKinds.filter((kind) =>
+  kind !== "workspace.run" && kind !== "session.prompt" && kind !== "session.input" && kind !== "session.steer",
+));
+
+export const addressedRunStopStates: readonly Run["status"][] = [
   "Pending", "Running", "NeedsInput", "NeedsInputIdle", "WaitingOnChildren",
   "Waiting", "HumanWorking", "Review", "Crashed",
 ];
@@ -75,7 +84,7 @@ function cancellationProved(command: ExecutionCommand): boolean {
 }
 
 /** Claim Stop and queue cancellation before talking to the selected supervisor. */
-export async function claimAddressedFlowStop(
+export async function claimAddressedRunStop(
   db: Db,
   runId: string,
   userId: string,
@@ -86,7 +95,9 @@ export async function claimAddressedFlowStop(
       .from(runs)
       .where(eq(runs.id, runId))
       .for("no key update");
-    if (!run?.projectId || run.runKind !== "flow" || !run.executionAssignmentId)
+    if (!run?.projectId || run.companyId !== null || !run.executionAssignmentId ||
+        !(run.runKind === "flow" || run.runKind === "scratch" ||
+          (run.runKind === "agent" && run.agentKind === "code_delivery")))
       throw stopChanged();
     const projectId = run.projectId;
     await assertTaskLaunchUserAuthority(tx, projectId, userId, ["recoverRun"]);
@@ -117,7 +128,7 @@ export async function claimAddressedFlowStop(
       return { ...claim, commands: [], alreadyStopped: true };
     if (
       assignment.state !== "active" ||
-      !addressedFlowStopStates.includes(run.status)
+      !addressedRunStopStates.includes(run.status)
     )
       throw stopChanged();
     const [workspace] = await tx
@@ -127,7 +138,8 @@ export async function claimAddressedFlowStop(
         and(
           eq(workspaces.runId, runId),
           eq(workspaces.executionHostId, assignment.executionHostId),
-          sql`${workspaces.executionWorkspaceId} IS NOT DISTINCT FROM ${assignment.executionWorkspaceId}`,
+          sql`(${workspaces.executionWorkspaceId} IS NOT DISTINCT FROM ${assignment.executionWorkspaceId}
+            OR (${workspaces.rootWorkspaceId} IS NOT NULL AND ${workspaces.preparationAssignmentId} = ${assignment.id}))`,
           eq(workspaces.ownershipKind, "host_owned"),
           isNull(workspaces.removedAt),
         ),
@@ -176,11 +188,10 @@ export async function claimAddressedFlowStop(
     const pending: string[] = [];
     for (const target of commands) {
       if (
-        ["session.create", "workspace.prepare", "workspace.materialize", "workspace.checkpoint", "workspace.restore"].includes(target.kind) &&
-        target.state === "queued" &&
-        target.attempts === 0
+        preparationEffects.has(target.kind) && (target.state === "queued" || target.state === "delivering") &&
+        wasProvenUnsent(target)
       ) {
-        await markFailed(tx, target.id, 0, {
+        await markFailed(tx, target.id, target.attempts, {
           reason: target.kind === "session.create" ? "addressed_stop_before_session_delivery" : "addressed_stop_before_workspace_delivery",
         });
       }
@@ -224,6 +235,14 @@ export async function settleAddressedWorkloadStops(
 ): Promise<void> {
   for (const commandId of claim.commands)
     await dispatchQueuedWorkspaceCommand(db, { runId: claim.runId, commandId });
+  const outstanding = await db.select().from(executionCommands)
+    .where(and(eq(executionCommands.executionAssignmentId, claim.assignmentId),
+      sql`${executionCommands.kind} IN ('workspace.prepare','workspace.materialize')`,
+      sql`${executionCommands.state} IN ('delivering','accepted')`));
+  log.debug({ runId: claim.runId, assignmentId: claim.assignmentId,
+    preparation: outstanding.map(({ id }) => id), workloads: claim.commands }, "addressed Stop awaiting quiescence");
+  for (const command of outstanding)
+    await recoverWorkspacePreparation(db, command, defaultTransport(), new Date());
   const deadline = AbortSignal.timeout(10_000);
   while (!deadline.aborted) {
     const commands = await db
@@ -232,9 +251,14 @@ export async function settleAddressedWorkloadStops(
       .where(eq(executionCommands.executionAssignmentId, claim.assignmentId));
     const pendingExecution = commands.some(
       ({ kind, state }) =>
-        ["session.create", "workspace.prepare", "workspace.materialize", "workspace.checkpoint", "workspace.restore"].includes(kind) &&
+        preparationEffects.has(kind) &&
         (state === "accepted" || state === "delivering" || state === "queued"),
     );
+    const [inputLease] = await db.select({ id: workspaceInputPublicationLeases.workspaceId })
+      .from(workspaceInputPublicationLeases)
+      .innerJoin(workspaces, eq(workspaces.id, workspaceInputPublicationLeases.workspaceId))
+      .where(and(eq(workspaces.preparationAssignmentId, claim.assignmentId),
+        sql`${workspaceInputPublicationLeases.expiresAt} > clock_timestamp()`));
     const cancellations = commands.filter(({ id }) =>
       claim.commands.includes(id),
     );
@@ -248,11 +272,13 @@ export async function settleAddressedWorkloadStops(
     )
       throw stopPending();
     if (
-      !pendingExecution &&
+      !pendingExecution && !inputLease &&
       cancellations.length === claim.commands.length &&
       cancellations.every(cancellationProved)
-    )
+    ) {
+      log.info({ runId: claim.runId, assignmentId: claim.assignmentId }, "addressed workspaces quiescent");
       return;
+    }
     await runEventWakeBus.wait(claim.runId, 500, deadline);
   }
   throw stopPending();

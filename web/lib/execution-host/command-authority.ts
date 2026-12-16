@@ -489,6 +489,57 @@ export function retainedClaimPredicate(command: ExecutionCommand) {
   );
 }
 
+/** Keep this list aligned with guard_addressed_stop_before_execution. */
+export const addressedStopEffectKinds = [
+  "workspace.prepare", "workspace.materialize", "workspace.run", "workspace.checkpoint",
+  "workspace.restore", "workspace.publication", "workspace.observe_head", "mcp.prepare",
+  "session.create", "session.prompt", "session.input", "session.steer",
+  "runtime_object.reserve", "runtime_object.upload",
+] as const satisfies readonly CommandKind[];
+
+const stopEffects = new Set<CommandKind>(addressedStopEffectKinds);
+
+/** A committed command may wait in another replica after Stop takes the Run tree. */
+export async function hasAddressedStop(db: Db, runId: string, assignmentId: string): Promise<boolean> {
+  const result = await db.execute(sql`
+    WITH RECURSIVE owners AS (
+      SELECT parent_run_id, ${assignmentId}::text AS assignment_id FROM runs WHERE id=${runId}
+      UNION
+      SELECT parent.parent_run_id, parent.execution_assignment_id
+      FROM owners child JOIN runs parent ON parent.id=child.parent_run_id
+    )
+    SELECT 1 FROM owners JOIN execution_assignments a ON a.id=owners.assignment_id
+    WHERE a.addressed_stop_requested_at IS NOT NULL LIMIT 1
+  `);
+  return result.rows.length > 0;
+}
+
+/** Teardown may address only the immutable preparation claimed by Stop. */
+export async function admitsPreparationStop(
+  db: Db,
+  command: ExecutionCommand,
+  assignment: ExecutionAssignment,
+): Promise<boolean> {
+  if (!assignment.addressedStopRequestedAt || assignment.state !== "active" ||
+      command.executionAssignmentId !== assignment.id || command.runId !== assignment.runId ||
+      command.executionHostId !== assignment.executionHostId || command.assignmentEpoch !== assignment.epoch ||
+      (command.state !== "delivering" && command.state !== "accepted") || command.attempts < 1 ||
+      !command.targetSessionId ||
+      (command.kind !== "workspace.prepare" && command.kind !== "workspace.materialize")) return false;
+  if (command.kind === "workspace.materialize" && command.targetSessionId !== assignment.executionWorkspaceId)
+    return false;
+  const target = command.kind === "workspace.prepare"
+    ? and(eq(workspaces.id, command.targetSessionId), eq(workspaces.workspaceGeneration, 1),
+      eq(workspaces.workspaceInputDigest, command.payload.inputDigest as string))
+    : eq(workspaces.workspaceGeneration, command.payload.generation as number);
+  const [workspace] = await db.select({ id: workspaces.id }).from(workspaces)
+    .innerJoin(runs, eq(runs.id, workspaces.runId))
+    .where(and(eq(runs.id, command.runId), eq(runs.executionAssignmentId, assignment.id),
+      eq(workspaces.ownershipKind, "host_owned"), eq(workspaces.executionHostId, assignment.executionHostId),
+      eq(workspaces.preparationAssignmentId, assignment.id), isNull(workspaces.removedAt), target));
+  return !!workspace;
+}
+
 /** New effects require live authority. Looking up a prior effect never grants it. */
 export async function admitsCommandEffect(
   db: Db,
@@ -506,6 +557,9 @@ export async function admitsCommandEffect(
     return false;
   const { kind, targetSessionId } = command;
   const input = { assignment, kind, targetSessionId, payload };
+  if (stopEffects.has(kind) &&
+      (assignment.addressedStopRequestedAt || await hasAddressedStop(db, command.runId, assignment.id)))
+    return false;
 
   if (kind === "workspace.observe_head")
     return admitsWaitHeadObservation(db, input);

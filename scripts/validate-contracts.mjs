@@ -881,6 +881,7 @@ function validateKnowledgeWorkspaceExamples() {
 // independent prevents deleting both an operation and its example silently.
 const STAGE_C_REQUIRED_OPERATIONS = [
   "stageCHostCapabilities", "stageCRepositoryRefs", "stageCResolveRevision",
+  "stageCStopPreparation", "stageCStopMaterialization",
   "stageCPrepare", "stageCMaterialize", "stageCRunWorkload", "stageCCancelWorkload",
   "stageCGetWorkspace", "stageCGetWorkspaceStatus", "stageCGetWorkspaceDiff", "stageCGetWorkspaceChangeSummary", "stageCGetReviewFingerprint", "stageCGetWorkspaceRepositoryFiles", "stageCGetWorkspaceChangePreview", "stageCGetWorkspaceMediaObject",
   "stageCGetWorkspaceLog", "stageCCheckpoint", "stageCRestore", "stageCSync",
@@ -1001,6 +1002,11 @@ export function validateStageCWorkspaceExamples(
       validate("CommandTarget", example.target, true, id);
       const kind = path.includes("{commandId}") ? "cancelWorkload" :
         path.includes("{id}") ? "workspace" : "prepare";
+      const original = id === "stageCStopPreparation" ? "stageCPrepare" :
+        id === "stageCStopMaterialization" ? "stageCMaterialize" : id;
+      if (original !== id && (!existing || !isDeepStrictEqual(example.request, cases[original].request) ||
+          example.requestSha256 !== cases[original].requestSha256))
+        throw new Error(`${id}: Stop requires the original addressed request`);
       const location = `/v1/commands/${example.request.command.id}`;
       if (example.location !== location || example.replay.location !== location ||
           example.target.kind !== kind ||
@@ -1009,7 +1015,7 @@ export function validateStageCWorkspaceExamples(
             example.target.handle !== example.request.owner.workspaceHandle) ||
           !isDeepStrictEqual(example.target, example.replay.target) ||
           example.request.command.id !== example.response.commandId ||
-          stageCRequestDigest(id, example.request, example.target) !== example.requestSha256) {
+          stageCRequestDigest(original, example.request, example.target) !== example.requestSha256) {
         throw new Error(`${id}: replay must retain the exact command and resolved target`);
       }
     }

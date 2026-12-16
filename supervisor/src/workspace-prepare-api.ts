@@ -26,7 +26,7 @@ import type { RuntimeObjectRegistry } from "./runtime-objects";
 import type { RuntimeEventPublisher } from "./runtime-event-publisher";
 
 import { isAbsolute } from "node:path";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 
 import { z } from "zod";
 
@@ -290,8 +290,10 @@ type WorkspaceEffect = (
   | { request: WorkspaceRetainedRequest; binding: WorkspaceRetainedBinding }
 ) & Readonly<{
   sourceDigest: string | null;
+  preparationStop?: true;
   run: (
     assertOwner: () => void,
+    assertMayCreate: () => void,
   ) => Promise<
     | PreparedWorkspace
     | MaterializedWorkspaceInputs
@@ -532,7 +534,16 @@ export function registerWorkspacePreparation(args: {
     let outcome: Record<string, unknown>;
     let phase: "completed" | "rejected" | "indeterminate";
     try {
-      const result = await effect.run(() => assertCurrent(row));
+      const assertMayCreate = (): void => {
+        assertCurrent(row);
+        const witness = state.getReceipt(row.commandId);
+        if (!witness || witness.phase !== "accepted" ||
+          (witness.body as { preparationStopped?: unknown }).preparationStopped === true)
+          throw new SupervisorError("FENCED", "The owner stopped workspace preparation", {
+            details: { reason: "addressed_stop_before_workspace_delivery" },
+          });
+      };
+      const result = await effect.run(() => assertCurrent(row), assertMayCreate);
       if (result === null) return;
       if (reconciling && request.command.kind === "workspace.cancel" &&
         (result as { quiescence?: unknown }).quiescence !== "proved") return;
@@ -694,6 +705,12 @@ export function registerWorkspacePreparation(args: {
         .status(202)
         .send(acceptance(command.id));
     if (existing) reply.header(REPLAYED_HEADER, "true");
+    if (effect.preparationStop && existing?.phase === "accepted") {
+      assertCurrent(existing);
+      state.recordWorkspacePreparationStop(command.id, requestDigest);
+      logger.info({ commandId: command.id, runId: existing.runId, assignmentId: existing.assignmentId,
+        active: inflight.has(command.id) }, "workspace preparation Stop retained");
+    }
     if (existing && ((existing.phase !== "accepted" && !reconcile) || inflight.has(command.id)))
       return accept();
 
@@ -741,6 +758,8 @@ export function registerWorkspacePreparation(args: {
       httpStatus: 202,
       body: {
         sourceDigest,
+        ...(effect.preparationStop && { preparationStopped: true }),
+        ...(command.kind === "workspace.materialize" && { inputStagingId: randomUUID() }),
         workspaceTarget: binding.target,
         ...(owner.kind === "workspaceOperation" ? { workspaceOwner: owner } : {}),
         ...("dispositionId" in request.payload ? { archiveDispositionId: request.payload.dispositionId } : {}),
@@ -750,7 +769,7 @@ export function registerWorkspacePreparation(args: {
     };
     if (!existing)
       state.putReceipt(row, {
-        kind: command.kind === "workspace.cancel" || command.kind === "workspace.release" ? "teardown" : "new_work",
+        kind: effect.preparationStop || command.kind === "workspace.cancel" || command.kind === "workspace.release" ? "teardown" : "new_work",
       });
 
     const execution = finish(
@@ -1045,7 +1064,8 @@ export function registerWorkspacePreparation(args: {
     return result ?? reply.status(404).send(missingWorkspace);
   });
 
-  app.post("/v1/workspaces/prepare", async (req, reply) => {
+  for (const route of ["/v1/workspaces/prepare", "/v1/workspaces/prepare/stop"])
+  app.post(route, async (req, reply) => {
     if (
       req.body &&
       typeof req.body === "object" &&
@@ -1081,8 +1101,10 @@ export function registerWorkspacePreparation(args: {
         target: WORKSPACE_PREPARE_TARGET,
       },
       sourceDigest: source === null ? null : workspaceEvidenceDigest(source),
-      run: (assertOwner) =>
+      ...(route.endsWith("/stop") && { preparationStop: true as const }),
+      run: (assertOwner, assertMayCreate) =>
         prepareOwnedWorkspace({
+          assertMayCreate,
           request,
           source,
           state,
@@ -1093,8 +1115,9 @@ export function registerWorkspacePreparation(args: {
     });
   });
 
+  for (const route of ["/v1/workspaces/:id/materialization", "/v1/workspaces/:id/materialization/stop"])
   app.post<{ Params: { id: string } }>(
-    "/v1/workspaces/:id/materialization",
+    route,
     async (req, reply) => {
       const parsed = materializeSchema.safeParse(req.body);
       const handle = workspaceHandle.safeParse(req.params.id);
@@ -1120,7 +1143,8 @@ export function registerWorkspacePreparation(args: {
           },
         },
         sourceDigest: null,
-        run: (assertOwner) =>
+        ...(route.endsWith("/stop") && { preparationStop: true as const }),
+        run: (_assertOwner, assertMayCreate) =>
           materializeWorkspaceInputs({
             handle: handle.data,
             request,
@@ -1128,7 +1152,7 @@ export function registerWorkspacePreparation(args: {
             objects,
             runtimeRoot,
             sources,
-            assertOwner,
+            assertOwner: assertMayCreate,
           }),
       });
     },

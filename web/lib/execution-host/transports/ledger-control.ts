@@ -35,7 +35,7 @@ import {
 import { MaisterError } from "@/lib/errors";
 import { assertOutboundGitAuthority } from "../workspace-checkpoint";
 import { assertWorkspaceRunAuthority } from "../workspace-input-authority";
-import { admitsCommandEffect, isAddressedRetainedWorkspaceCommand } from "../command-authority";
+import { admitsCommandEffect, admitsPreparationStop, isAddressedRetainedWorkspaceCommand } from "../command-authority";
 import { isPrivateCommandKind, readPrivateLedgerRequest } from "../private-command-request";
 import { requireAppliedProjectBinding } from "../project-binding-delivery";
 
@@ -61,6 +61,7 @@ const ledgerCommandKinds = {
   deleteSession: "session.delete",
   deliverInput: "session.input",
   startPrompt: "session.prompt",
+  stopWorkspacePreparation: ["workspace.prepare", "workspace.materialize"],
   sendWorkspacePreparation: "workspace.prepare",
   sendWorkspaceMaterialization: "workspace.materialize",
   sendWorkspaceWorkload: "workspace.run",
@@ -117,7 +118,7 @@ export async function readLedgerCommand(
         eq(executionCommands.id, commandId),
         eq(executionCommands.executionHostId, hostId),
         typeof kind === "string" ? eq(executionCommands.kind, kind) : inArray(executionCommands.kind, [...kind]),
-        (typeof kind === "string" ? canReconcileWorkspaceCommand(kind) : kind.every(canReconcileWorkspaceCommand))
+        request.operation === "stopWorkspacePreparation" || (typeof kind === "string" ? canReconcileWorkspaceCommand(kind) : kind.every(canReconcileWorkspaceCommand))
           ? inArray(executionCommands.state, ["delivering", "accepted"])
           : eq(executionCommands.state, "delivering"),
         gt(executionCommands.attempts, 0),
@@ -131,7 +132,9 @@ export async function readLedgerCommand(
   if (
     !owner ||
     (request.operation === "sendRetainedWorkspaceCommand" && !isAddressedRetainedWorkspaceCommand(owner.command)) ||
-    !(await admitsCommandEffect(db, owner.command, owner.assignment, payload)) ||
+    !(request.operation === "stopWorkspacePreparation"
+      ? await admitsPreparationStop(db, owner.command, owner.assignment)
+      : await admitsCommandEffect(db, owner.command, owner.assignment, payload)) ||
     (!target &&
       request.operation !== "createSession" &&
       request.operation !== "sendWorkspacePreparation")
@@ -235,6 +238,12 @@ export function renderLedgerControl(
   const { owner, target } = witness;
   const { command, hostKey } = owner;
 
+  if (request.operation === "stopWorkspacePreparation") {
+    if (command.kind === "workspace.prepare")
+      return { operation: request.operation, arguments: [null, retainedWorkspacePrepareRequest(command, hostKey)] };
+    if (!target) throw unavailable("execution_host_command_not_owned", "Missing workspace Stop target");
+    return { operation: request.operation, arguments: [target, retainedWorkspaceMaterializeRequest(command, hostKey)] };
+  }
   if (request.operation === "sendWorkspacePreparation") {
     return {
       operation: request.operation,

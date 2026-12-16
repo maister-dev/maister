@@ -29,6 +29,7 @@ import { canReconcileWorkspaceCommand, workspaceCommandRequestDigest, workspaceP
 
 import {
   admitsCommandEffect,
+  admitsPreparationStop,
   commandReceiptFamily,
   isAddressedRetainedWorkspaceCommand,
   readCommandAssignment,
@@ -473,6 +474,18 @@ export async function recoverWorkspacePreparation(
       : await transport.getWorkspaceCommandReceipt(command.id);
 
   if (retained) assertWorkspaceReceipt(command, host.hostKey, retained);
+  if (assignment.addressedStopRequestedAt &&
+      (command.kind === "workspace.prepare" || command.kind === "workspace.materialize")) {
+    if (retained?.phase === "completed" || retained?.phase === "rejected") return false;
+    if (!transport.stopWorkspacePreparation || !(await admitsPreparationStop(db, command, assignment)))
+      throw workspaceAssignmentFenced(command.id);
+    // This method cannot execute a fresh prepare, even if delivery of the original is uncertain.
+    if (command.kind === "workspace.prepare")
+      await transport.stopWorkspacePreparation(null, retainedWorkspacePrepareRequest(command, host.hostKey));
+    else
+      await transport.stopWorkspacePreparation(command.targetSessionId, retainedWorkspaceMaterializeRequest(command, host.hostKey));
+    return true;
+  }
   if (!retained && host.kind === "outbound" && !wasProvenUnsent(command)) {
     await holdOutboundCommandForReceipt(db, command, at);
     return false;

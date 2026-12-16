@@ -167,12 +167,14 @@ export async function prepareGitWorktree(args: {
   workspacePath: string;
   commit: string;
   assertOwner: () => void;
+  assertMayCreate?: () => void;
 }): Promise<{ path: string; repositoryPath: string; observedCommit: string }> {
   const { source, managedRoot, workspacePath, commit, assertOwner } = args;
 
   return withRepositoryCache(source, managedRoot, async (repositoryPath) => {
     assertOwner();
     if (!(await realDirectory(workspacePath))) {
+      args.assertMayCreate?.();
       await fetchWorkspaceCommit(repositoryPath, commit);
       const kind = await executeWorkspaceGit([
         "-C",
@@ -184,6 +186,7 @@ export async function prepareGitWorktree(args: {
       if (kind !== "commit")
         throw workspaceRefused("the pinned Git object is not a commit");
       assertOwner();
+      args.assertMayCreate?.();
       await executeWorkspaceGit([
         "-C",
         repositoryPath,
@@ -253,6 +256,7 @@ export async function prepareOwnedWorkspace(args: {
   registry: WorkspaceRegistry;
   runtimeRoot: string;
   assertOwner: () => void;
+  assertMayCreate: () => void;
 }): Promise<PreparedWorkspace> {
   const { request, source, state, registry, runtimeRoot, assertOwner } = args;
   const { payload, owner } = request;
@@ -282,6 +286,10 @@ export async function prepareOwnedWorkspace(args: {
   let projectSlug = "addressed";
 
   assertOwner();
+  // Once the physical checkout exists, registration must finish even during Stop.
+  // A replay can only recover this command's own private path.
+  if (payload.mode === "sharedWorktree" || payload.mode === "directory" || !(await realDirectory(workspacePath)))
+    args.assertMayCreate();
   if (payload.mode === "ownWorktree" || payload.mode === "readOnlyCheckout") {
     if (!source)
       throw workspaceRefused(
@@ -293,6 +301,7 @@ export async function prepareOwnedWorkspace(args: {
       workspacePath,
       commit: payload.commit,
       assertOwner,
+      assertMayCreate: args.assertMayCreate,
     });
     repositoryPath = prepared.repositoryPath;
     observedCommit = prepared.observedCommit;
