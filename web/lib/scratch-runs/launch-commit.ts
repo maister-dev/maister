@@ -13,6 +13,8 @@ import type {
   ScratchWorkMode,
 } from "@/lib/db/schema";
 
+import { randomUUID } from "node:crypto";
+
 import { and, eq, isNull } from "drizzle-orm";
 import { z } from "zod";
 
@@ -24,6 +26,9 @@ import {
   runs,
   scratchRuns,
   scratchCapabilityProfiles,
+  scratchTurnInputBytes,
+  scratchTurnInputCaptures,
+  scratchTurnInputItems,
   workspaceInputCaptures,
   workspaces,
 } from "@/lib/db/schema";
@@ -33,6 +38,10 @@ import {
   captureWorkspaceBundles,
   encodeWorkspaceInputCapture,
 } from "@/lib/execution-host/workspace-input-capture";
+import {
+  computeScratchTurnManifestDigest,
+  type CanonicalTurnInputItem,
+} from "@/lib/scratch-runs/canonical-input";
 import { decoratePromptForPlanMode } from "@/lib/scratch-runs/launch";
 
 type AddressedCapabilityInput = Parameters<
@@ -42,7 +51,8 @@ type AddressedCapabilityResult = ReturnType<
   typeof prepareAddressedCapabilityProfile
 >;
 type AddressedMcpServers = AddressedCapabilityResult["mcpServers"];
-type AddressedClaudePermissions = AddressedCapabilityResult["claudePermissions"];
+type AddressedClaudePermissions =
+  AddressedCapabilityResult["claudePermissions"];
 
 export const SCRATCH_PRE_CREATE_DEADLINE_MS = 15 * 60_000;
 export const SCRATCH_PRE_CREATE_LEASE_MS = 2 * 60_000;
@@ -98,6 +108,7 @@ const scratchPreCreateIntentSchema = z.strictObject({
   bundleContentDigest: sha256HexSchema,
   setupDigest: sha256HexSchema,
   workspaceInputDigest: sha256HexSchema,
+  turnInputManifestDigest: sha256HexSchema.nullable().optional(),
   intentDigest: sha256HexSchema,
   addressedCapability: z.strictObject({
     capabilityContent: capabilityBundleContentSchema,
@@ -127,6 +138,7 @@ export type ScratchPreCreateIntentV1 = {
   bundleContentDigest: string;
   setupDigest: string;
   workspaceInputDigest: string;
+  turnInputManifestDigest?: string | null;
   intentDigest: string;
   addressedCapability: {
     capabilityContent: CapabilityBundleContent;
@@ -208,6 +220,9 @@ export function computeScratchIntentDigest(
     bundleContentDigest: intent.bundleContentDigest,
     setupDigest: intent.setupDigest,
     workspaceInputDigest: intent.workspaceInputDigest,
+    ...(intent.turnInputManifestDigest !== undefined
+      ? { turnInputManifestDigest: intent.turnInputManifestDigest }
+      : {}),
     addressedCapability: {
       capabilityContent: intent.addressedCapability.capabilityContent,
       mcpServers: intent.addressedCapability.mcpServers,
@@ -298,6 +313,7 @@ export function buildScratchPreCreateIntent(args: {
   baseCommit: string;
   profileDigest: string;
   setup: PreparedHostOwnedScratchSetup;
+  turnInputManifestDigest?: string | null;
 }): ScratchPreCreateIntentV1 {
   const runnerSnapshotDigest = computeScratchRunnerSnapshotDigest(
     args.runnerSnapshot,
@@ -326,6 +342,9 @@ export function buildScratchPreCreateIntent(args: {
     bundleContentDigest: args.setup.bundleContentDigest,
     setupDigest: args.setup.setupDigest,
     workspaceInputDigest,
+    ...(args.turnInputManifestDigest !== undefined
+      ? { turnInputManifestDigest: args.turnInputManifestDigest }
+      : {}),
     addressedCapability: {
       capabilityContent: args.setup.capabilityContent,
       mcpServers: args.setup.mcpServers,
@@ -349,8 +368,10 @@ export function parseScratchPreCreateIntent(
   raw: unknown,
 ): ScratchPreCreateIntentV1 | null {
   const parsed = scratchPreCreateIntentSchema.safeParse(raw);
+
   if (!parsed.success) return null;
   const intent = parsed.data as ScratchPreCreateIntentV1;
+
   if (intent.hasInitialPrompt && intent.messageId === null) return null;
   if (
     !intent.hasInitialPrompt &&
@@ -401,6 +422,7 @@ export async function verifyScratchPreCreateIntent(
   }>,
 ): Promise<ScratchPreCreateIntentV1> {
   const intent = parseScratchPreCreateIntent(args.scratch.preCreateIntent);
+
   if (!intent) intentMismatch("intent_malformed");
 
   if (
@@ -421,11 +443,13 @@ export async function verifyScratchPreCreateIntent(
     claudePermissions: intent.addressedCapability.claudePermissions,
     supportedMcps: intent.addressedCapability.supportedMcps,
   });
+
   if (expectedSetupDigest !== intent.setupDigest) {
     intentMismatch("setup_digest_mismatch");
   }
 
   const { intentDigest, ...intentBody } = intent;
+
   if (computeScratchIntentDigest(intentBody) !== intentDigest) {
     intentMismatch("intent_digest_mismatch");
   }
@@ -451,6 +475,7 @@ export async function verifyScratchPreCreateIntent(
         prompt: intent.rawPrompt,
       })
     : "";
+
   if (intent.prompt !== expectedDecoratedPrompt) {
     intentMismatch("decorated_prompt_mismatch");
   }
@@ -471,6 +496,7 @@ export async function verifyScratchPreCreateIntent(
     .from(scratchCapabilityProfiles)
     .where(eq(scratchCapabilityProfiles.runId, args.run.id))
     .limit(1);
+
   if (!profileRow || profileRow.profileDigest !== intent.profileDigest) {
     intentMismatch("profile_digest_mismatch");
   }
@@ -489,9 +515,7 @@ export async function verifyScratchPreCreateIntent(
       baseCommit: workspaces.baseCommit,
     })
     .from(workspaces)
-    .where(
-      and(eq(workspaces.runId, args.run.id), isNull(workspaces.removedAt)),
-    )
+    .where(and(eq(workspaces.runId, args.run.id), isNull(workspaces.removedAt)))
     .limit(1);
 
   if (
@@ -516,6 +540,7 @@ export async function verifyScratchPreCreateIntent(
     prompt: intent.rawPrompt,
     runnerId: intent.runnerId,
   });
+
   if (
     workspace.workspaceInputDigest !== intent.workspaceInputDigest ||
     recomputedWorkspaceDigest !== intent.workspaceInputDigest
@@ -529,6 +554,7 @@ export async function verifyScratchPreCreateIntent(
     .from(workspaceInputCaptures)
     .where(eq(workspaceInputCaptures.workspaceId, workspace.id))
     .limit(1);
+
   if (capture) {
     if (capture.contentDigest !== intent.bundleContentDigest) {
       intentMismatch("bundle_capture_digest_mismatch");
@@ -557,8 +583,37 @@ export async function verifyScratchPreCreateIntent(
         ),
       )
       .limit(1);
+
     if (!message || message.content !== intent.rawPrompt) {
       intentMismatch("source_message_mismatch");
+    }
+  }
+
+  // Verify launch turn input capture manifest digest when bound at admission.
+  if (
+    typeof intent.turnInputManifestDigest === "string" &&
+    intent.turnInputManifestDigest.length > 0
+  ) {
+    const [turnCapture] = await db
+      .select({
+        manifestDigest: scratchTurnInputCaptures.manifestDigest,
+        state: scratchTurnInputCaptures.state,
+      })
+      .from(scratchTurnInputCaptures)
+      .where(
+        and(
+          eq(scratchTurnInputCaptures.runId, args.run.id),
+          eq(scratchTurnInputCaptures.turnScopeKey, "launch"),
+        ),
+      )
+      .limit(1);
+
+    if (
+      !turnCapture ||
+      turnCapture.manifestDigest !== intent.turnInputManifestDigest ||
+      turnCapture.state !== "published"
+    ) {
+      intentMismatch("turn_input_manifest_mismatch");
     }
   }
 
@@ -593,4 +648,144 @@ export async function verifyCurrentScratchSetup(
     .limit(1);
   if (!owner) intentMismatch("assignment_owner_mismatch");
   return verifyScratchPreCreateIntent(db, owner);
+}
+
+export type PersistedScratchTurnInputCapture = Readonly<{
+  captureId: string | null;
+  manifestDigest: string | null;
+  hasUploads: boolean;
+  uploadedItemIds: ReadonlyArray<{ itemId: string; ordinal: number }>;
+}>;
+
+/**
+ * Atomically persist the durable turn input capture, ordered descriptors, and
+ * transient `bytea` staging rows inside the caller's admission transaction.
+ */
+export async function persistScratchTurnInputCaptureInTx(
+  tx: Db,
+  args: Readonly<{
+    runId: string;
+    messageId: string | null;
+    turnScopeKey: string;
+    requestId?: string | null;
+    requestDigest?: string | null;
+    actorUserId: string;
+    executionAssignmentId: string | null;
+    assignmentEpoch: number | null;
+    workspaceId: string | null;
+    workspaceHandle?: string | null;
+    workspaceGeneration?: number | null;
+    items: readonly CanonicalTurnInputItem[];
+    now?: Date;
+    deadlineMs?: number;
+  }>,
+): Promise<PersistedScratchTurnInputCapture> {
+  if (args.items.length === 0) {
+    return {
+      captureId: null,
+      manifestDigest: null,
+      hasUploads: false,
+      uploadedItemIds: [],
+    };
+  }
+
+  const now = args.now ?? new Date();
+  const captureId = randomUUID();
+  const manifestDigest = computeScratchTurnManifestDigest(args.items);
+  const hasUploads = args.items.some((item) => item.kind === "uploaded_file");
+  const deadlineAt = new Date(
+    now.getTime() + (args.deadlineMs ?? SCRATCH_PRE_CREATE_DEADLINE_MS),
+  );
+
+  await tx.insert(scratchTurnInputCaptures).values({
+    id: captureId,
+    runId: args.runId,
+    messageId: args.messageId,
+    turnScopeKey: args.turnScopeKey,
+    requestId: args.requestId ?? null,
+    requestDigest: args.requestDigest ?? null,
+    actorUserId: args.actorUserId,
+    captureVersion: 1,
+    executionAssignmentId: args.executionAssignmentId,
+    assignmentEpoch: args.assignmentEpoch,
+    workspaceId: args.workspaceId,
+    workspaceHandle: args.workspaceHandle ?? null,
+    workspaceGeneration: args.workspaceGeneration ?? null,
+    manifestDigest,
+    state: hasUploads ? "staged" : "published",
+    nextAttemptAt: hasUploads ? now : null,
+    deadlineAt,
+    createdAt: now,
+    updatedAt: now,
+  });
+
+  const itemValues: Array<typeof scratchTurnInputItems.$inferInsert> = [];
+  const byteValues: Array<typeof scratchTurnInputBytes.$inferInsert> = [];
+  const uploadedItemIds: Array<{ itemId: string; ordinal: number }> = [];
+
+  for (const item of args.items) {
+    const itemId = randomUUID();
+
+    if (item.kind === "uploaded_file") {
+      itemValues.push({
+        id: itemId,
+        captureId,
+        runId: args.runId,
+        ordinal: item.ordinal,
+        kind: "uploaded_file",
+        label: item.originalFileName,
+        value: item.fileName,
+        fileName: item.fileName,
+        mimeType: item.mimeType,
+        byteSize: item.byteSize,
+        sha256: item.sha256,
+        sourceProvenance: item.sourceProvenance,
+        runtimeObjectId: null,
+        runtimeObjectGeneration: null,
+        publicationState: "pending",
+        createdAt: now,
+        updatedAt: now,
+      });
+      byteValues.push({
+        itemId,
+        runId: args.runId,
+        bytes: Buffer.from(item.bytes),
+        sha256: item.sha256,
+        createdAt: now,
+      });
+      uploadedItemIds.push({ itemId, ordinal: item.ordinal });
+    } else {
+      itemValues.push({
+        id: itemId,
+        captureId,
+        runId: args.runId,
+        ordinal: item.ordinal,
+        kind: item.kind,
+        label: item.label,
+        value: item.value,
+        fileName: null,
+        mimeType: null,
+        byteSize: null,
+        sha256: null,
+        sourceProvenance: null,
+        runtimeObjectId: null,
+        runtimeObjectGeneration: null,
+        publicationState: "verified",
+        createdAt: now,
+        updatedAt: now,
+      });
+    }
+  }
+
+  await tx.insert(scratchTurnInputItems).values(itemValues);
+  if (byteValues.length > 0) {
+    await tx.insert(scratchTurnInputBytes).values(byteValues);
+  }
+
+  return {
+    captureId,
+    manifestDigest,
+    hasUploads,
+    uploadedItemIds,
+  };
 }

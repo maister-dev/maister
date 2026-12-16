@@ -4,7 +4,7 @@ import type { Db } from "./db";
 import type { RuntimeObjectHoldReason } from "./types";
 import type { ExecutionRuntimeObject } from "@/lib/db/schema";
 
-import { and, asc, eq, gt, inArray, isNotNull, isNull, sql } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 
 import {
   artifactInstances,
@@ -19,6 +19,8 @@ import {
   runSessionIncarnations,
   runs,
   scratchAttachments,
+  scratchTurnInputCaptures,
+  scratchTurnInputItems,
   workspaces,
 } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
@@ -57,6 +59,7 @@ export async function assertRuntimeObjectHasNoMediaHold(
   if (publication.kind !== "responder_upload") {
     if (publication.state === "available" || publication.capture)
       throw new RuntimeObjectHeldError("referenced_attachment");
+
     return;
   }
 
@@ -189,12 +192,35 @@ async function referenceHold(
       and(
         eq(scratchAttachments.runId, object.runId),
         eq(scratchAttachments.kind, "uploaded_file"),
-        eq(scratchAttachments.value, object.id),
+        or(
+          eq(scratchAttachments.value, object.id),
+          eq(scratchAttachments.runtimeObjectId, object.id),
+        ),
       ),
     )
     .limit(1);
 
-  return attachment ? "referenced_attachment" : null;
+  if (attachment) return "referenced_attachment";
+
+  // ADR-245 (T23): Hold provisional/rebound Scratch turn input objects against
+  // retention GC while their capture is staged or actively publishing.
+  const [provisionalTurnInput] = await tx
+    .select({ id: scratchTurnInputItems.id })
+    .from(scratchTurnInputItems)
+    .innerJoin(
+      scratchTurnInputCaptures,
+      eq(scratchTurnInputCaptures.id, scratchTurnInputItems.captureId),
+    )
+    .where(
+      and(
+        eq(scratchTurnInputItems.runId, object.runId),
+        eq(scratchTurnInputItems.runtimeObjectId, object.id),
+        inArray(scratchTurnInputCaptures.state, ["staged", "publishing"]),
+      ),
+    )
+    .limit(1);
+
+  return provisionalTurnInput ? "referenced_attachment" : null;
 }
 
 export async function hasOpenRuntimeObjectCommand(

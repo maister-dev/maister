@@ -7,8 +7,7 @@ import type {
 } from "../../runtime/workspace-change-preview";
 import type { HostState } from "./host-state";
 
-import { constants } from "node:fs";
-import { open, realpath, stat } from "node:fs/promises";
+import { realpath } from "node:fs/promises";
 import { join } from "node:path";
 
 import { MAX_LOGICAL_OBJECT_BYTES, MAX_OBJECT_RESPONSE_BYTES } from "../../runtime/object-integrity";
@@ -28,6 +27,7 @@ import {
   WORKSPACE_MEDIA_OBJECT_NAME,
 } from "../../runtime/workspace-change-preview";
 
+import { readStableRegularFile } from "./prompt-confinement";
 import { isSupervisorError, SupervisorError } from "./types";
 import { sealWorkspaceOutput } from "./workspace-output-object";
 import { withPreparedGitIndex } from "./workspace-git-index";
@@ -121,48 +121,16 @@ export async function sealWorkspaceFilePreview(
 }
 
 async function readStableWorktreeFile(
-  path: string,
+  filePath: string,
   fail: WorkspaceChangeSource["fail"],
   maximum: number = MAX_OBJECT_RESPONSE_BYTES,
 ): Promise<Buffer> {
-  let descriptor;
-  try {
-    if ((await realpath(path)) !== path) return fail("resource_unavailable");
-    descriptor = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return fail("resource_unavailable");
-    throw error;
-  }
-
-  try {
-    const before = await descriptor.stat({ bigint: true });
-    if (!before.isFile()) return fail("resource_unavailable");
-    if (before.size > BigInt(maximum)) return fail("unsupported_representation");
-
-    const bytes = Buffer.alloc(Number(before.size));
-    let offset = 0;
-    while (offset < bytes.length) {
-      const { bytesRead } = await descriptor.read(bytes, offset, bytes.length - offset, offset);
-      if (bytesRead === 0) return fail("stale_source");
-      offset += bytesRead;
-    }
-    const after = await descriptor.stat({ bigint: true });
-    const current = await stat(path, { bigint: true });
-    if (
-      before.ctimeNs !== after.ctimeNs ||
-      before.mtimeNs !== after.mtimeNs ||
-      before.size !== after.size ||
-      after.ino !== current.ino ||
-      after.dev !== current.dev ||
-      after.mtimeNs !== current.mtimeNs ||
-      after.ctimeNs !== current.ctimeNs ||
-      (await realpath(path)) !== path
-    ) return fail("stale_source");
-
-    return bytes;
-  } finally {
-    await descriptor.close();
-  }
+  const result = await readStableRegularFile({
+    filePath,
+    maxBytes: maximum,
+    onFailure: (reason) => fail(reason),
+  });
+  return result.bytes;
 }
 
 async function readOwnedWorkspaceSnapshot<T>(

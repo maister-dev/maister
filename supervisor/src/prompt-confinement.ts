@@ -1,6 +1,23 @@
+import { createHash, randomUUID } from "node:crypto";
+import { constants } from "node:fs";
+import {
+  chmod,
+  lstat,
+  mkdir,
+  open,
+  readFile,
+  realpath,
+  rename,
+  rm,
+  stat,
+} from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { normalizeWorkspaceRelativeFilePath } from "../../runtime/repository-path";
+
+import { MAX_RUNTIME_OBJECT_BYTES } from "./runtime-objects";
+import { SupervisorError } from "./types";
 import { isUnderRoot } from "./workspace-roots";
 
 // Defense-in-depth (ADR-041 trust boundary): the web tier already confines the
@@ -26,6 +43,11 @@ export type ConfinementRoots = {
    * uploaded files); a `file:` URI outside it is rejected.
    */
   confineRoot?: string;
+  /**
+   * ADR-245: on host-owned workspaces, caller-supplied raw `file:` `resource_link`
+   * URIs are prohibited — callers must use `runtime_object` or `workspace_file_ref`.
+   */
+  forbidCallerFileLinks?: boolean;
 };
 
 /** Resolve a `file:` URI to its filesystem path, or null for any other scheme. */
@@ -95,6 +117,10 @@ export function contentBlockUriViolation(
       continue;
     }
 
+    if (isLink && roots.forbidCallerFileLinks) {
+      return "host-owned workspaces prohibit caller-supplied file: resource_link URIs";
+    }
+
     const resolved = path.resolve(fsPath);
 
     if (!allowed.some((root) => isUnderRoot(root, resolved))) {
@@ -103,4 +129,504 @@ export function contentBlockUriViolation(
   }
 
   return null;
+}
+
+export type StableRegularFileResult = Readonly<{
+  bytes: Buffer;
+  sha256: string;
+  byteSize: number;
+  dev: string;
+  ino: string;
+  size: string;
+  mtimeNs: string;
+  ctimeNs: string;
+}>;
+
+export type StableRegularFileErrorReason =
+  | "resource_unavailable"
+  | "unsupported_representation"
+  | "stale_source";
+
+/**
+ * Shared race-safe regular-file reader used by both workspace previews
+ * (`workspace-change-preview.ts`) and host-confined `workspace_file_ref`
+ * resolution (`TurnWorkspaceViewStore`).
+ *
+ * Opens without following symlinks (`O_NOFOLLOW | O_NONBLOCK`), verifies
+ * regular-file kind, optional single-link invariant (`nlink === 1n` to block
+ * external hard-link swaps), bounded byte size, exact EOF, and unchanged
+ * `(dev, ino, size, mtimeNs, ctimeNs)` + `realpath` before and after read.
+ */
+export async function readStableRegularFile(input: {
+  filePath: string;
+  maxBytes: number;
+  requireSingleLink?: boolean;
+  onFailure: (reason: StableRegularFileErrorReason) => never;
+}): Promise<StableRegularFileResult> {
+  const openFlags =
+    constants.O_RDONLY |
+    (process.platform === "win32"
+      ? 0
+      : constants.O_NOFOLLOW | constants.O_NONBLOCK);
+
+  let descriptor;
+  try {
+    const linkInfo = await lstat(input.filePath, { bigint: true });
+    if (linkInfo.isSymbolicLink() || !linkInfo.isFile()) {
+      return input.onFailure("resource_unavailable");
+    }
+    if (input.requireSingleLink && linkInfo.nlink !== 1n) {
+      return input.onFailure("resource_unavailable");
+    }
+    if ((await realpath(input.filePath)) !== input.filePath) {
+      return input.onFailure("resource_unavailable");
+    }
+    descriptor = await open(input.filePath, openFlags);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException)?.code;
+    if (
+      code === "ENOENT" ||
+      code === "ENOTDIR" ||
+      code === "ELOOP" ||
+      code === "EACCES" ||
+      code === "EPERM" ||
+      code === "EISDIR" ||
+      code === "ENXIO"
+    ) {
+      return input.onFailure("resource_unavailable");
+    }
+    throw error;
+  }
+
+  try {
+    const before = await descriptor.stat({ bigint: true });
+    if (!before.isFile()) {
+      return input.onFailure("resource_unavailable");
+    }
+    if (input.requireSingleLink && before.nlink !== 1n) {
+      return input.onFailure("resource_unavailable");
+    }
+    if (before.size > BigInt(input.maxBytes)) {
+      return input.onFailure("unsupported_representation");
+    }
+
+    const expectedLength = Number(before.size);
+    const bytes = Buffer.alloc(expectedLength);
+    let offset = 0;
+    while (offset < expectedLength) {
+      const { bytesRead } = await descriptor.read(
+        bytes,
+        offset,
+        expectedLength - offset,
+        offset,
+      );
+      if (bytesRead === 0) return input.onFailure("stale_source");
+      offset += bytesRead;
+    }
+
+    // Confirm EOF (detect concurrent growth while descriptor was open).
+    const probe = Buffer.allocUnsafe(1);
+    const extra = await descriptor.read(probe, 0, 1, expectedLength);
+    if (extra.bytesRead > 0) return input.onFailure("stale_source");
+
+    const after = await descriptor.stat({ bigint: true });
+    const current = await lstat(input.filePath, { bigint: true });
+    const currentReal = await realpath(input.filePath);
+    if (
+      current.isSymbolicLink() ||
+      !current.isFile() ||
+      (input.requireSingleLink && (after.nlink !== 1n || current.nlink !== 1n)) ||
+      before.dev !== after.dev ||
+      before.ino !== after.ino ||
+      before.ctimeNs !== after.ctimeNs ||
+      before.mtimeNs !== after.mtimeNs ||
+      before.size !== after.size ||
+      after.ino !== current.ino ||
+      after.dev !== current.dev ||
+      after.size !== current.size ||
+      after.mtimeNs !== current.mtimeNs ||
+      after.ctimeNs !== current.ctimeNs ||
+      currentReal !== input.filePath
+    ) {
+      return input.onFailure("stale_source");
+    }
+
+    const sha256 = createHash("sha256").update(bytes).digest("hex");
+    return {
+      bytes,
+      sha256,
+      byteSize: expectedLength,
+      dev: after.dev.toString(),
+      ino: after.ino.toString(),
+      size: after.size.toString(),
+      mtimeNs: after.mtimeNs.toString(),
+      ctimeNs: after.ctimeNs.toString(),
+    };
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException)?.code;
+    if (
+      code === "ENOENT" ||
+      code === "EACCES" ||
+      code === "EPERM" ||
+      code === "ELOOP"
+    ) {
+      return input.onFailure("resource_unavailable");
+    }
+    throw error;
+  } finally {
+    await descriptor.close();
+  }
+}
+
+function invalidFileRefError(): SupervisorError {
+  return new SupervisorError(
+    "PRECONDITION",
+    "Referenced workspace file is invalid or unavailable",
+    { details: { reason: "invalid_file_reference" } },
+  );
+}
+
+/**
+ * Resolve and read a workspace-relative file under `rootRealPath` with
+ * segment-by-segment parent directory pinning (rejecting symlinks, intermediate
+ * symlink hops, `.git/` internals, hard-link swaps, non-regular files,
+ * unreadable files, and concurrent parent directory swaps).
+ */
+export async function readConfinedWorkspaceFile(input: {
+  rootRealPath: string;
+  relativePath: string;
+  maxBytes?: number;
+}): Promise<StableRegularFileResult> {
+  const normalized = normalizeWorkspaceRelativeFilePath(input.relativePath);
+  if (!normalized) {
+    throw invalidFileRefError();
+  }
+
+  let canonicalRoot: string;
+  try {
+    const rootStat = await lstat(input.rootRealPath, { bigint: true });
+    if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
+      throw invalidFileRefError();
+    }
+    canonicalRoot = await realpath(input.rootRealPath);
+    if (canonicalRoot !== path.resolve(input.rootRealPath)) {
+      throw invalidFileRefError();
+    }
+  } catch (err) {
+    if (err instanceof SupervisorError) throw err;
+    throw invalidFileRefError();
+  }
+
+  const segments = normalized.split("/");
+  const parentChain: Array<{ dirPath: string; dev: bigint; ino: bigint }> = [];
+  let cursor = canonicalRoot;
+  for (const segment of segments.slice(0, -1)) {
+    cursor = path.join(cursor, segment);
+    try {
+      const dirStat = await lstat(cursor, { bigint: true });
+      if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
+        throw invalidFileRefError();
+      }
+      parentChain.push({ dirPath: cursor, dev: dirStat.dev, ino: dirStat.ino });
+    } catch (err) {
+      if (err instanceof SupervisorError) throw err;
+      throw invalidFileRefError();
+    }
+  }
+
+  const targetPath = path.join(canonicalRoot, ...segments);
+  if (!isUnderRoot(canonicalRoot, targetPath)) {
+    throw invalidFileRefError();
+  }
+
+  const read = await readStableRegularFile({
+    filePath: targetPath,
+    maxBytes: input.maxBytes ?? MAX_RUNTIME_OBJECT_BYTES,
+    requireSingleLink: true,
+    onFailure: () => {
+      throw invalidFileRefError();
+    },
+  });
+
+  // Re-verify every parent directory segment kept the exact same (dev, ino)
+  // and remained a non-symlink directory across the entire read.
+  for (const parent of parentChain) {
+    try {
+      const dirAfter = await lstat(parent.dirPath, { bigint: true });
+      if (
+        dirAfter.isSymbolicLink() ||
+        !dirAfter.isDirectory() ||
+        dirAfter.dev !== parent.dev ||
+        dirAfter.ino !== parent.ino
+      ) {
+        throw invalidFileRefError();
+      }
+    } catch (err) {
+      if (err instanceof SupervisorError) throw err;
+      throw invalidFileRefError();
+    }
+  }
+
+  // Re-verify root still points to canonicalRoot.
+  try {
+    const rootAfter = await realpath(input.rootRealPath);
+    if (rootAfter !== canonicalRoot) {
+      throw invalidFileRefError();
+    }
+  } catch (err) {
+    if (err instanceof SupervisorError) throw err;
+    throw invalidFileRefError();
+  }
+
+  return read;
+}
+
+type PinnedViewMeta = Readonly<{
+  runId: string;
+  commandId: string;
+  ordinal: number;
+  workspaceId: string;
+  workspaceGeneration: number | null;
+  relativePath: string;
+  viewPath: string;
+  name: string;
+  byteSize: number;
+  sha256: string;
+  dev: string;
+  ino: string;
+  size: string;
+  mtimeNs: string;
+  ctimeNs: string;
+}>;
+
+function sanitizeViewBasename(rawName: string): string {
+  const base = path.posix.basename(rawName).replace(/[^A-Za-z0-9._-]/g, "_");
+  const trimmed = base.replace(/^\.+/, "").slice(0, 80);
+  return trimmed.length > 0 ? trimmed : "file";
+}
+
+function safeDirSegment(raw: string): string {
+  return raw.replace(/[^A-Za-z0-9._-]/g, "_").slice(0, 128) || "id";
+}
+
+/**
+ * Host-private read-only turn view store for negotiated `workspace_file_ref`
+ * prompt blocks (ADR-245 T24).
+ *
+ * Each resolved `workspace_file_ref` is verified race-safely, pinned with its
+ * source `(dev, ino, size, mtimeNs, ctimeNs, sha256)`, and materialized into a
+ * turn-bound private read-only (`0o400`) file inside a `0o700` directory under
+ * `<runtimeRoot>/.maister/turn-views/<runId>/<commandId>/`.
+ *
+ * - Isolated across concurrent Runs even when two Runs reference the same name.
+ * - Reused across retry of the same `(commandId, ordinal)` only when live
+ *   source identity and SHA-256 remain identical; parent swap or mutation on
+ *   retry fails closed with `invalid_file_reference`.
+ * - Cleaned up cleanly when a turn fails preparation, finishes, or when the
+ *   session/workspace releases.
+ */
+export class TurnWorkspaceViewStore {
+  private readonly viewsRoot: string;
+  private readonly pinned = new Map<string, PinnedViewMeta>();
+
+  constructor(runtimeRoot: string) {
+    this.viewsRoot = path.resolve(runtimeRoot, ".maister", "turn-views");
+  }
+
+  private keyFor(runId: string, commandId: string, ordinal: number): string {
+    return `${runId}:${commandId}:${ordinal}`;
+  }
+
+  private turnDir(runId: string, commandId: string): string {
+    return path.join(
+      this.viewsRoot,
+      safeDirSegment(runId),
+      safeDirSegment(commandId),
+    );
+  }
+
+  private metaPath(runId: string, commandId: string, ordinal: number): string {
+    return path.join(this.turnDir(runId, commandId), `${ordinal}.meta.json`);
+  }
+
+  private async loadPinnedMeta(
+    runId: string,
+    commandId: string,
+    ordinal: number,
+  ): Promise<PinnedViewMeta | null> {
+    const key = this.keyFor(runId, commandId, ordinal);
+    const cached = this.pinned.get(key);
+    if (cached) return cached;
+
+    try {
+      const raw = await readFile(this.metaPath(runId, commandId, ordinal), "utf8");
+      const parsed = JSON.parse(raw) as PinnedViewMeta;
+      if (
+        parsed &&
+        typeof parsed.viewPath === "string" &&
+        typeof parsed.sha256 === "string" &&
+        typeof parsed.relativePath === "string"
+      ) {
+        this.pinned.set(key, parsed);
+        return parsed;
+      }
+    } catch {
+      // No prior pinned meta on disk.
+    }
+    return null;
+  }
+
+  async pinWorkspaceFileRef(input: {
+    runId: string;
+    commandId: string;
+    workspaceId: string;
+    workspaceGeneration: number | null;
+    rootRealPath: string;
+    relativePath: string;
+    ordinal: number;
+    name?: string;
+  }): Promise<{ viewPath: string; name: string; sha256: string; byteSize: number }> {
+    const canonicalRoot = await realpath(input.rootRealPath).catch(() => {
+      throw invalidFileRefError();
+    });
+
+    // Always confine and verify the live workspace file first (detects symlink
+    // hops, hard-link swaps, parent swaps, and mutations even on retries).
+    const live = await readConfinedWorkspaceFile({
+      rootRealPath: canonicalRoot,
+      relativePath: input.relativePath,
+      maxBytes: MAX_RUNTIME_OBJECT_BYTES,
+    });
+
+    const existing = await this.loadPinnedMeta(
+      input.runId,
+      input.commandId,
+      input.ordinal,
+    );
+    if (existing) {
+      const identityMatches =
+        existing.workspaceId === input.workspaceId &&
+        existing.workspaceGeneration === input.workspaceGeneration &&
+        existing.relativePath === input.relativePath &&
+        existing.dev === live.dev &&
+        existing.ino === live.ino &&
+        existing.size === live.size &&
+        existing.mtimeNs === live.mtimeNs &&
+        existing.ctimeNs === live.ctimeNs &&
+        existing.sha256 === live.sha256;
+
+      if (!identityMatches) {
+        throw invalidFileRefError();
+      }
+
+      // Verify the pinned private view itself is still intact and matches SHA-256.
+      const viewCheck = await readStableRegularFile({
+        filePath: existing.viewPath,
+        maxBytes: MAX_RUNTIME_OBJECT_BYTES,
+        requireSingleLink: true,
+        onFailure: () => {
+          throw invalidFileRefError();
+        },
+      });
+      if (viewCheck.sha256 !== existing.sha256) {
+        throw invalidFileRefError();
+      }
+
+      return {
+        viewPath: existing.viewPath,
+        name: existing.name,
+        sha256: existing.sha256,
+        byteSize: existing.byteSize,
+      };
+    }
+
+    const dir = this.turnDir(input.runId, input.commandId);
+    await mkdir(dir, { recursive: true, mode: 0o700 });
+    const dirReal = await realpath(dir);
+
+    const displayName =
+      input.name?.trim() || path.posix.basename(input.relativePath);
+    const safeFileName = `${input.ordinal}-${sanitizeViewBasename(displayName)}`;
+    const viewPath = path.join(dirReal, safeFileName);
+    const tmpPath = path.join(dirReal, `.${safeFileName}.${randomUUID()}.tmp`);
+
+    const fh = await open(tmpPath, "wx", 0o600);
+    try {
+      let written = 0;
+      while (written < live.bytes.byteLength) {
+        const res = await fh.write(
+          live.bytes,
+          written,
+          live.bytes.byteLength - written,
+        );
+        if (res.bytesWritten === 0) throw invalidFileRefError();
+        written += res.bytesWritten;
+      }
+      await fh.sync();
+    } catch (err) {
+      await fh.close().catch(() => {});
+      await rm(tmpPath, { force: true }).catch(() => {});
+      throw err;
+    }
+    await fh.close();
+
+    // Mark private view strictly read-only (0o400) before publishing into viewPath.
+    await chmod(tmpPath, 0o400);
+    await rename(tmpPath, viewPath);
+
+    const meta: PinnedViewMeta = {
+      runId: input.runId,
+      commandId: input.commandId,
+      ordinal: input.ordinal,
+      workspaceId: input.workspaceId,
+      workspaceGeneration: input.workspaceGeneration,
+      relativePath: input.relativePath,
+      viewPath,
+      name: displayName,
+      byteSize: live.byteSize,
+      sha256: live.sha256,
+      dev: live.dev,
+      ino: live.ino,
+      size: live.size,
+      mtimeNs: live.mtimeNs,
+      ctimeNs: live.ctimeNs,
+    };
+
+    const metaFile = this.metaPath(input.runId, input.commandId, input.ordinal);
+    const metaTmp = `${metaFile}.${randomUUID()}.tmp`;
+    const mfh = await open(metaTmp, "wx", 0o600);
+    try {
+      await mfh.writeFile(JSON.stringify(meta), "utf8");
+      await mfh.sync();
+    } finally {
+      await mfh.close();
+    }
+    await rename(metaTmp, metaFile);
+
+    this.pinned.set(
+      this.keyFor(input.runId, input.commandId, input.ordinal),
+      meta,
+    );
+
+    return {
+      viewPath,
+      name: displayName,
+      sha256: live.sha256,
+      byteSize: live.byteSize,
+    };
+  }
+
+  async releaseTurnViews(runId: string, commandId?: string): Promise<void> {
+    const prefix = commandId ? `${runId}:${commandId}:` : `${runId}:`;
+    for (const key of this.pinned.keys()) {
+      if (key.startsWith(prefix)) {
+        this.pinned.delete(key);
+      }
+    }
+
+    const targetDir = commandId
+      ? this.turnDir(runId, commandId)
+      : path.join(this.viewsRoot, safeDirSegment(runId));
+    await rm(targetDir, { recursive: true, force: true }).catch(() => {});
+  }
 }

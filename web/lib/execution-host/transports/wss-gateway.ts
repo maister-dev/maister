@@ -1330,7 +1330,8 @@ export function createExecutionHostWssGateway(
   async function uploadRuntimeObject(
     hostId: string,
     commandId: string,
-    bytes: Uint8Array,
+    bytes?: Uint8Array,
+    readWindow?: (offset: number, length: number) => Promise<Uint8Array>,
   ): Promise<RuntimeObjectMetadata> {
     const upload = {
       operation: "uploadRuntimeObject",
@@ -1347,27 +1348,75 @@ export function createExecutionHostWssGateway(
     const supportsMultiWindow = lease.effectiveOperations.includes(
       MULTI_WINDOW_OBJECT_UPLOAD_CAPABILITY,
     );
-    const { target, generation, sizeBytes, sha256 } = checkedUpload(
-      witness,
-      bytes,
-      { multiWindowV2: supportsMultiWindow },
-    );
+    const declaredSize = witness.owner.command.payload.sizeBytes;
+    const declaredGen = witness.owner.command.payload.generation;
+    const declaredSha = witness.owner.command.payload.sha256;
+
+    let target: string;
+    let generation: number;
+    let sizeBytes: number;
+    let sha256: string;
+    let singleWindowBytes: Uint8Array | undefined = bytes;
+
+    if (bytes !== undefined) {
+      ({ target, generation, sizeBytes, sha256 } = checkedUpload(
+        witness,
+        bytes,
+        { multiWindowV2: supportsMultiWindow },
+      ));
+    } else {
+      if (
+        !readWindow ||
+        !witness.target ||
+        typeof declaredGen !== "number" ||
+        !Number.isSafeInteger(declaredGen) ||
+        declaredGen < 1 ||
+        typeof declaredSize !== "number" ||
+        !Number.isSafeInteger(declaredSize) ||
+        declaredSize < 0 ||
+        typeof declaredSha !== "string"
+      ) {
+        throw new MaisterError(
+          "CONFLICT",
+          "Runtime object upload differs from its committed declaration",
+          { details: { reason: "runtime_object_integrity_mismatch" } },
+        );
+      }
+      const maxBytes = supportsMultiWindow
+        ? MAX_LOGICAL_OBJECT_BYTES
+        : MAX_OBJECT_RESPONSE_BYTES;
+
+      if (declaredSize > maxBytes) {
+        throw new MaisterError(
+          "PRECONDITION",
+          "Runtime object upload exceeds the transfer window",
+          { details: { reason: "runtime_object_too_large" } },
+        );
+      }
+      target = witness.target;
+      generation = declaredGen;
+      sizeBytes = declaredSize;
+      sha256 = declaredSha;
+    }
+
     const useMultiWindow =
       supportsMultiWindow &&
-      (bytes.byteLength > MAX_OBJECT_RESPONSE_BYTES || bytes.byteLength === 0);
+      (sizeBytes > MAX_OBJECT_RESPONSE_BYTES || sizeBytes === 0);
     const source: MultiWindowUploadSource = {
       totalLength: sizeBytes,
       objectSha256: sha256,
       generation,
       assignmentId: witness.owner.command.executionAssignmentId,
       commandAttempts: witness.owner.command.attempts,
-      readWindow: async (offset, length) =>
-        bytes.subarray(offset, offset + length),
+      readWindow:
+        readWindow ??
+        (async (offset, length) => bytes!.subarray(offset, offset + length)),
     };
     let result: ExecutionHostReadResult;
 
     try {
       const retained = await recoverLedgerReply(hostId, upload, witness);
+
       if (retained) result = retained;
       else if (useMultiWindow) {
         if (lease.mode === "httpsPoll" || lease.gatewayId !== gatewayId) {
@@ -1385,24 +1434,35 @@ export function createExecutionHostWssGateway(
             source,
           );
         }
-      } else if (lease.mode === "httpsPoll" || lease.gatewayId !== gatewayId)
-        result = await relay.requestObjectUpload(
-          hostId,
-          lease,
-          upload,
-          sha256,
-          bytes,
-        );
-      else
-        result = await sendWssObjectUpload(
-          lease,
-          upload,
-          witness,
-          sha256,
-          bytes,
-        );
+      } else {
+        if (singleWindowBytes === undefined) {
+          singleWindowBytes = await readWindow!(0, sizeBytes);
+          checkedUpload(witness, singleWindowBytes, {
+            multiWindowV2: supportsMultiWindow,
+          });
+        }
+        if (lease.mode === "httpsPoll" || lease.gatewayId !== gatewayId)
+          result = await relay.requestObjectUpload(
+            hostId,
+            lease,
+            upload,
+            sha256,
+            singleWindowBytes,
+          );
+        else
+          result = await sendWssObjectUpload(
+            lease,
+            upload,
+            witness,
+            sha256,
+            singleWindowBytes,
+          );
+      }
     } catch (error) {
-      if (error instanceof MaisterError && error.details?.reason === OUTBOUND_RECEIPT_UNPROVEN)
+      if (
+        error instanceof MaisterError &&
+        error.details?.reason === OUTBOUND_RECEIPT_UNPROVEN
+      )
         throw error;
       throw unknownCommandOutcome("uploadRuntimeObject", "network", error);
     }
@@ -1412,8 +1472,13 @@ export function createExecutionHostWssGateway(
         result.body,
         "ACP_PROTOCOL",
       );
+
       if (error.details?.reason === "command_in_progress")
-        throw unknownCommandOutcome("uploadRuntimeObject", "command_receipt_pending", error);
+        throw unknownCommandOutcome(
+          "uploadRuntimeObject",
+          "command_receipt_pending",
+          error,
+        );
       throw error;
     }
     try {

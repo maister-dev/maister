@@ -73,14 +73,14 @@ export function placementUploadCapabilityRefusal(
     return "attachment_too_large";
   }
 
+  const needsDataPlaneMedia = demand.maxUploadBytes !== undefined;
   const needsMultiWindow =
     host.kind === "outbound" &&
     demand.maxUploadBytes !== undefined &&
     demand.maxUploadBytes > MAX_OBJECT_RESPONSE_BYTES;
-  const needsWorkspaceFileRef =
-    host.kind === "outbound" && demand.requireWorkspaceFileRef === true;
+  const needsWorkspaceFileRef = demand.requireWorkspaceFileRef === true;
 
-  if (!needsMultiWindow && !needsWorkspaceFileRef) {
+  if (!needsDataPlaneMedia && !needsMultiWindow && !needsWorkspaceFileRef) {
     return null;
   }
 

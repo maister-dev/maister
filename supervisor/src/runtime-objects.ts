@@ -14,6 +14,7 @@ import { once } from "node:events";
 import { createHash, randomUUID } from "node:crypto";
 import {
   closeSync,
+  constants,
   fsyncSync,
   fstatSync,
   lstatSync,
@@ -1106,13 +1107,16 @@ export class RuntimeObjectRegistry {
     assignmentId: string;
     assignmentEpoch: number;
     expectedKind: ReserveRuntimeObjectPayload["kind"];
+    expectedGeneration?: number;
   }): Promise<{ metadata: RuntimeObjectPublicMetadata; path: string }> {
     const object = requireObject(this.state, input.objectId);
 
     if (
       object.runId !== input.runId ||
       object.assignmentId !== input.assignmentId ||
-      object.assignmentEpoch !== input.assignmentEpoch
+      object.assignmentEpoch !== input.assignmentEpoch ||
+      (input.expectedGeneration !== undefined &&
+        object.generation !== input.expectedGeneration)
     ) {
       throw new SupervisorError(
         "FENCED",
@@ -1136,7 +1140,13 @@ export class RuntimeObjectRegistry {
     }
     const [resolvedRoot, resolvedObject, metadata] = await Promise.all([
       realpath(this.root),
-      realpath(object.privatePath),
+      realpath(object.privatePath).catch(() => {
+        throw new SupervisorError(
+          "PRECONDITION",
+          "runtime object content is unavailable for the prompt",
+          { details: { reason: "runtime_object_missing" } },
+        );
+      }),
       Promise.resolve(publicMetadata(object)),
     ]);
 
@@ -1149,12 +1159,85 @@ export class RuntimeObjectRegistry {
         { details: { reason: "runtime_object_missing" } },
       );
     }
-    if (!(await lstat(resolvedObject)).isFile()) {
-      throw new SupervisorError(
-        "PRECONDITION",
-        "runtime object content is not a regular file",
-        { details: { reason: "runtime_object_missing" } },
-      );
+
+    const expectedSizeBytes = object.sizeBytes;
+    const expectedSha256 = object.sha256;
+    if (expectedSizeBytes === null || expectedSha256 === null) {
+      throw objectIntegrityError();
+    }
+
+    // ADR-245 T24: fresh byte & file-identity verification before handing a
+    // host-private link to ACP.
+    const openFlags =
+      constants.O_RDONLY |
+      (process.platform === "win32"
+        ? 0
+        : constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    let fh;
+    try {
+      const linkStat = await lstat(resolvedObject, { bigint: true });
+      if (linkStat.isSymbolicLink() || !linkStat.isFile()) {
+        throw new SupervisorError(
+          "PRECONDITION",
+          "runtime object content is not a regular file",
+          { details: { reason: "runtime_object_missing" } },
+        );
+      }
+      fh = await open(resolvedObject, openFlags);
+      const before = await fh.stat({ bigint: true });
+      if (!before.isFile() || before.size !== BigInt(expectedSizeBytes)) {
+        throw objectIntegrityError();
+      }
+      if (
+        object.sealedDevice !== null &&
+        object.sealedInode !== null &&
+        (before.dev.toString() !== object.sealedDevice ||
+          before.ino.toString() !== object.sealedInode)
+      ) {
+        throw objectIntegrityError();
+      }
+      const hash = createHash("sha256");
+      const chunkBuf = Buffer.allocUnsafe(64 * 1024);
+      let total = 0;
+      for (;;) {
+        const { bytesRead } = await fh.read(
+          chunkBuf,
+          0,
+          chunkBuf.length,
+          total,
+        );
+        if (bytesRead === 0) break;
+        hash.update(chunkBuf.subarray(0, bytesRead));
+        total += bytesRead;
+        if (total > expectedSizeBytes) {
+          throw objectIntegrityError();
+        }
+      }
+      const after = await fh.stat({ bigint: true });
+      if (
+        total !== expectedSizeBytes ||
+        hash.digest("hex") !== expectedSha256 ||
+        after.dev !== before.dev ||
+        after.ino !== before.ino ||
+        after.size !== before.size ||
+        after.mtimeNs !== before.mtimeNs ||
+        after.ctimeNs !== before.ctimeNs
+      ) {
+        throw objectIntegrityError();
+      }
+    } catch (error) {
+      if (error instanceof SupervisorError) throw error;
+      const code = (error as NodeJS.ErrnoException)?.code;
+      if (code === "ENOENT") {
+        throw new SupervisorError(
+          "PRECONDITION",
+          "runtime object content is unavailable for the prompt",
+          { details: { reason: "runtime_object_missing" } },
+        );
+      }
+      throw objectIntegrityError();
+    } finally {
+      await fh?.close().catch(() => {});
     }
 
     return { metadata, path: resolvedObject };

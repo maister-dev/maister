@@ -11,7 +11,10 @@ import { createHash } from "node:crypto";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
+import { normalizeWorkspaceRelativeFilePath } from "../../../runtime/repository-path";
+
 import { MaisterError } from "@/lib/errors";
+import { sanitizeScratchUploadFileName } from "@/lib/scratch-runs/canonical-input";
 
 function isInside(parent: string, child: string): boolean {
   const relative = path.relative(parent, child);
@@ -27,27 +30,71 @@ export function resolveScratchAttachmentPath(args: {
   projectRepoPath: string;
   worktreePath: string;
 }): string {
+  if (
+    /^file:/i.test(args.value) ||
+    /[\u0000-\u001f\u007f\ufffd]/u.test(args.value)
+  ) {
+    throw new MaisterError(
+      "PRECONDITION",
+      "Attachment file path is outside the project workspace",
+      { details: { reason: "invalid_file_reference" } },
+    );
+  }
+
   const candidate = path.resolve(args.worktreePath, args.value);
   const repoPath = path.resolve(args.projectRepoPath);
   const worktreePath = path.resolve(args.worktreePath);
 
-  if (isInside(repoPath, candidate) || isInside(worktreePath, candidate)) {
+  const insideRoot = isInside(worktreePath, candidate)
+    ? worktreePath
+    : isInside(repoPath, candidate)
+      ? repoPath
+      : null;
+
+  if (insideRoot) {
+    const rel = path.relative(insideRoot, candidate);
+    const segments = rel.split(path.sep);
+
+    if (segments.some((seg) => seg.toLowerCase() === ".git")) {
+      throw new MaisterError(
+        "PRECONDITION",
+        "Attachment file path is outside the project workspace",
+        { details: { reason: "invalid_file_reference" } },
+      );
+    }
+
     return candidate;
   }
 
   throw new MaisterError(
     "PRECONDITION",
-    `attachment file_path is outside project/worktree: ${args.value}`,
+    "Attachment file path is outside the project workspace",
+    { details: { reason: "invalid_file_reference" } },
   );
 }
 
 export function validateScratchAttachments(
   attachments: readonly ScratchAttachmentInput[],
   paths: { projectRepoPath: string | null; worktreePath: string | null },
+  opts: Readonly<{ allowWorkspaceFileRef?: boolean }> = {},
 ): ScratchAttachmentInput[] {
   return attachments.map((attachment) => {
     if (attachment.kind !== "file_path") return { ...attachment };
     if (!paths.projectRepoPath || !paths.worktreePath) {
+      if (opts.allowWorkspaceFileRef) {
+        const normalized = normalizeWorkspaceRelativeFilePath(attachment.value);
+
+        if (!normalized) {
+          throw new MaisterError(
+            "PRECONDITION",
+            "Attachment file path is invalid or outside the workspace",
+            { details: { reason: "invalid_file_reference" } },
+          );
+        }
+
+        return { ...attachment, value: normalized };
+      }
+
       throw new MaisterError(
         "PRECONDITION",
         "Selected supervisor preparation requires staged workspace attachments",
@@ -67,36 +114,7 @@ export function validateScratchAttachments(
 }
 
 export function safeUploadFileName(fileName: string): string {
-  const trimmed = fileName.trim();
-
-  if (
-    trimmed.length === 0 ||
-    path.isAbsolute(trimmed) ||
-    path.win32.isAbsolute(trimmed) ||
-    trimmed.includes("/") ||
-    trimmed.includes("\\") ||
-    trimmed !== path.basename(trimmed) ||
-    trimmed !== path.win32.basename(trimmed)
-  ) {
-    throw new MaisterError(
-      "PRECONDITION",
-      `invalid upload filename: ${fileName}`,
-    );
-  }
-
-  const safeName = trimmed
-    .replace(/[^a-zA-Z0-9._-]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 160);
-
-  if (safeName.length === 0 || safeName === "." || safeName === "..") {
-    throw new MaisterError(
-      "PRECONDITION",
-      `invalid upload filename: ${fileName}`,
-    );
-  }
-
-  return safeName;
+  return sanitizeScratchUploadFileName(fileName);
 }
 
 export function scratchUploadLogicalName(input: {
@@ -128,7 +146,9 @@ export function uploadedFileMetadata(args: {
     byteSize: args.file.byteSize,
     sha256: createHash("sha256").update(args.file.bytes).digest("hex"),
     storagePath: null,
-    ...(args.file.sourceProvenance ? { sourceProvenance: args.file.sourceProvenance } : {}),
+    ...(args.file.sourceProvenance
+      ? { sourceProvenance: args.file.sourceProvenance }
+      : {}),
   };
 }
 
@@ -151,11 +171,38 @@ export function metadataAttachmentRow(
 // execution-object references; their host paths are deliberately unavailable to
 // the manager. Repository file-path attachments remain a Stage C workspace
 // concern and retain their existing confined file URI contract.
-/** A re-sent prompt carries its metadata attachments ahead of its uploaded
- * files, as a directly sent message does. */
-export function promptAttachmentOrder<T extends { kind: string }>(
-  rows: readonly T[],
-): T[] {
+/**
+ * Preserve explicit `ordinal` order when present (ADR-245); fall back to the
+ * legacy ordering (metadata ahead of uploaded files) for pre-0507 rows whose
+ * `ordinal` is null/absent.
+ */
+export function promptAttachmentOrder<
+  T extends { kind: string; ordinal?: number | null },
+>(rows: readonly T[]): T[] {
+  const hasExplicitOrdinal = rows.some(
+    (row) => typeof row.ordinal === "number" && Number.isFinite(row.ordinal),
+  );
+
+  if (hasExplicitOrdinal) {
+    return rows
+      .map((row, index) => ({ row, index }))
+      .sort((a, b) => {
+        const aOrd =
+          typeof a.row.ordinal === "number"
+            ? a.row.ordinal
+            : Number.POSITIVE_INFINITY;
+        const bOrd =
+          typeof b.row.ordinal === "number"
+            ? b.row.ordinal
+            : Number.POSITIVE_INFINITY;
+
+        if (aOrd !== bOrd) return aOrd - bOrd;
+
+        return a.index - b.index;
+      })
+      .map((entry) => entry.row);
+  }
+
   return [
     ...rows.filter((row) => row.kind !== "uploaded_file"),
     ...rows.filter((row) => row.kind === "uploaded_file"),
@@ -165,10 +212,13 @@ export function promptAttachmentOrder<T extends { kind: string }>(
 export function scratchPromptContentBlocks(
   text: string,
   attachments: readonly StoredScratchAttachment[],
+  opts: Readonly<{ useWorkspaceFileRef?: boolean }> = {},
 ): PromptContentBlock[] | undefined {
   const links: PromptContentBlock[] = [];
 
-  for (const attachment of attachments) {
+  for (let idx = 0; idx < attachments.length; idx += 1) {
+    const attachment = attachments[idx]!;
+
     if (attachment.kind === "uploaded_file") {
       links.push({
         type: "runtime_object",
@@ -177,11 +227,37 @@ export function scratchPromptContentBlocks(
         ...(attachment.mimeType ? { mimeType: attachment.mimeType } : {}),
       });
     } else if (attachment.kind === "file_path") {
-      links.push({
-        type: "resource_link",
-        uri: pathToFileURL(attachment.value).href,
-        name: attachment.label ?? path.basename(attachment.value),
-      });
+      if (opts.useWorkspaceFileRef || !path.isAbsolute(attachment.value)) {
+        const normalized = normalizeWorkspaceRelativeFilePath(attachment.value);
+
+        if (!normalized) {
+          throw new MaisterError(
+            "PRECONDITION",
+            "Attachment file path is invalid or outside the workspace",
+            { details: { reason: "invalid_file_reference" } },
+          );
+        }
+        const ordinal =
+          typeof attachment.ordinal === "number" &&
+          Number.isInteger(attachment.ordinal) &&
+          attachment.ordinal >= 0 &&
+          attachment.ordinal <= 29
+            ? attachment.ordinal
+            : Math.min(idx, 29);
+
+        links.push({
+          type: "workspace_file_ref",
+          relativePath: normalized,
+          ordinal,
+          name: attachment.label ?? path.posix.basename(normalized),
+        });
+      } else {
+        links.push({
+          type: "resource_link",
+          uri: pathToFileURL(attachment.value).href,
+          name: attachment.label ?? path.basename(attachment.value),
+        });
+      }
     }
   }
 

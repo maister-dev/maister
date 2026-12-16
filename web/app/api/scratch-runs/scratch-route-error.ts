@@ -43,6 +43,16 @@ const FORWARDED_DETAILS: Readonly<Record<string, readonly string[]>> = {
   scratch_checkpoint_unavailable: [],
   unsafe_to_retry: [],
   scratch_branch_attachment_unavailable: [],
+  request_id_conflict: [],
+  launch_key_conflict: [],
+  runner_unqualified: [],
+  file_limit_exceeded: [],
+  invalid_file_reference: [],
+  transfer_interrupted: [],
+  pending_recovery: [],
+  capacity_exhausted: [],
+  host_unavailable: [],
+  validation_error: [],
 };
 
 function httpStatusForError(err: MaisterError): number {

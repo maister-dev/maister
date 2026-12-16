@@ -5,8 +5,10 @@
 
 import { randomUUID } from "node:crypto";
 
-import { and, eq, inArray, isNull } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+
+import { WORKSPACE_TERMINAL_EVENT } from "../../../../runtime/workspace-prepare";
 
 import { contentDigest } from "@/lib/evaluations/digest";
 import * as schema from "@/lib/db/schema";
@@ -17,7 +19,6 @@ import { encodeWorkspaceInputCapture } from "@/lib/execution-host/workspace-inpu
 import { runEventWakeBus } from "@/lib/execution-host/events/run-wake";
 import { applyWorkspaceEvidence } from "@/lib/execution-host/events/workspace-prepare-projector";
 import { startTaskLaunchWorker } from "@/lib/tasks/launch-worker";
-import { WORKSPACE_TERMINAL_EVENT } from "../../../../runtime/workspace-prepare";
 import { mintPlacement, type ExecutionHosts } from "@/lib/execution-host";
 import { reserveRunHostCapacity } from "@/lib/execution-host/host-capacity";
 import {
@@ -134,6 +135,7 @@ beforeAll(async () => {
     .onConflictDoNothing();
   fake = createFakeExecutionHost();
   const setup = await fakeExecutionHosts(testDb.db, { fake });
+
   hosts = setup.hosts;
   hostRow = setup.host;
 });
@@ -202,6 +204,7 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
       prompt: "Pinned host",
       placement: { kind: "pinned", executionHostId: "host-123" },
     }) as Record<string, unknown>;
+
     expect(parsedPinned.placement).toEqual({
       kind: "pinned",
       executionHostId: "host-123",
@@ -213,6 +216,7 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
       baseBranch: "main",
       prompt: "Inherited default",
     }) as Record<string, unknown>;
+
     expect(parsedOmitted.placement).toBeUndefined();
 
     // Malformed placement combinations MUST fail
@@ -233,21 +237,30 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
       }),
     ).toThrow();
 
-    // M3: Ordinary requestId replay belongs to Phase 4 — fail closed until replay & conflict enforcement exist
+    // Phase 4 (T21/T22): requestId UUID is accepted and mutually exclusive with launchKey
+    const parsedWithReqId = scratchLaunchInputSchema.parse({
+      projectId,
+      baseBranch: "main",
+      prompt: "with request id",
+      requestId: randomUUID(),
+    }) as Record<string, unknown>;
+
+    expect(typeof parsedWithReqId.requestId).toBe("string");
     expect(() =>
       scratchLaunchInputSchema.parse({
         projectId,
         baseBranch: "main",
-        prompt: "premature",
+        prompt: "both keys",
+        launchKey: randomUUID(),
         requestId: randomUUID(),
       }),
     ).toThrow();
-    expect(() =>
-      scratchMessageInputSchema.parse({
-        content: "premature",
-        requestId: randomUUID(),
-      }),
-    ).toThrow();
+    const parsedMsgWithReqId = scratchMessageInputSchema.parse({
+      content: "with request id",
+      requestId: randomUUID(),
+    }) as Record<string, unknown>;
+
+    expect(typeof parsedMsgWithReqId.requestId).toBe("string");
   });
 
   it("IT-SID-07(b): resolves inherited outbound pin, explicit anyEligible/pinned policies, blocks unauthorized pinned ref probes, and filters private addressed branches without local Web Git", async () => {
@@ -268,6 +281,7 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
       slots: 2,
     });
     const hostId = seeded.hostId;
+
     await testDb.db.transaction(async (tx) => {
       await declareStageDHostRegistryWriter(tx as never);
       await tx
@@ -292,6 +306,7 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
         projRow!,
         userId,
       );
+
       expect(inherited.inherited).toBe(true);
       expect(inherited.effectivePolicy).toEqual({
         kind: "pinned",
@@ -310,6 +325,7 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
         userId,
         { kind: "pinned", executionHostId: randomUUID() },
       );
+
       expect(unauthorizedPin.branchHostId).toBeNull();
 
       // Explicit anyEligible overrides inherited default
@@ -319,6 +335,7 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
         userId,
         { kind: "anyEligible" },
       );
+
       expect(explicitAuto.inherited).toBe(false);
       expect(explicitAuto.effectivePolicy).toEqual({ kind: "anyEligible" });
       expect(explicitAuto.usesAddressedCatalog).toBe(true);
@@ -335,10 +352,8 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
         ],
         null,
       );
-      expect(visibleBranches).toEqual([
-        "main",
-        "feature/remote-only-branch",
-      ]);
+
+      expect(visibleBranches).toEqual(["main", "feature/remote-only-branch"]);
     } finally {
       await testDb.db
         .delete(schema.projects)
@@ -346,38 +361,35 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
     }
   });
 
-  // Phase 0 RED witness (T05 -> promoted in T21/T30)
-  it.fails(
-    "Phase 0 RED witness: attachment validation errors never echo raw filenames or paths",
-    () => {
-      const filenameCanary = "canary-secret-upload-9876.pdf";
-      const pathCanary = "../../canary-secret-file-5432.env";
+  // Promoted from Phase 0 RED witness in T21
+  it("IT-SID-09(redaction): attachment validation errors never echo raw filenames or paths", () => {
+    const filenameCanary = "canary-secret-upload-9876.pdf";
+    const pathCanary = "../../canary-secret-file-5432.env";
 
-      let fileErr: unknown;
+    let fileErr: unknown;
 
-      try {
-        safeUploadFileName(`../${filenameCanary}`);
-      } catch (err) {
-        fileErr = err;
-      }
-      expect(fileErr).toBeInstanceOf(MaisterError);
-      expect((fileErr as MaisterError).message).not.toContain(filenameCanary);
+    try {
+      safeUploadFileName(`../${filenameCanary}`);
+    } catch (err) {
+      fileErr = err;
+    }
+    expect(fileErr).toBeInstanceOf(MaisterError);
+    expect((fileErr as MaisterError).message).not.toContain(filenameCanary);
 
-      let pathErr: unknown;
+    let pathErr: unknown;
 
-      try {
-        resolveScratchAttachmentPath({
-          value: pathCanary,
-          projectRepoPath: "/tmp/repo-root",
-          worktreePath: "/tmp/worktree-root",
-        });
-      } catch (err) {
-        pathErr = err;
-      }
-      expect(pathErr).toBeInstanceOf(MaisterError);
-      expect((pathErr as MaisterError).message).not.toContain(pathCanary);
-    },
-  );
+    try {
+      resolveScratchAttachmentPath({
+        value: pathCanary,
+        projectRepoPath: "/tmp/repo-root",
+        worktreePath: "/tmp/worktree-root",
+      });
+    } catch (err) {
+      pathErr = err;
+    }
+    expect(pathErr).toBeInstanceOf(MaisterError);
+    expect((pathErr as MaisterError).message).not.toContain(pathCanary);
+  });
 
   // T17: Reproducible trusted setup capture with null Web paths
   it("IT-SID-08(a): prepareHostOwnedScratchSetup captures reproducible setup digest and round-trips preCreateIntent without local Web paths", async () => {
@@ -449,6 +461,7 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
     const parsed = parseScratchPreCreateIntent(
       JSON.parse(JSON.stringify(intent)),
     );
+
     expect(parsed).not.toBeNull();
     expect(parsed?.setupDigest).toBe(setup.setupDigest);
     expect(parsed?.hasInitialPrompt).toBe(true);
@@ -524,6 +537,7 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
           reason: "launch",
           host: hostRow,
         });
+
         await tx.insert(schema.workspaces).values({
           id: wsId,
           runId: rId,
@@ -566,6 +580,7 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
           kind,
           targetSessionId: kind === "workspace.materialize" ? handle : wsId,
           state: "accepted",
+          attempts: 1,
           payload: payload as Record<string, unknown>,
           maxAttempts: 3,
           createdAt: now,
@@ -577,42 +592,46 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
     try {
       // 1. stageCMaterialize completed -> pre_create_stage advances to ready_for_create
       const evOkId = randomUUID();
+
       await testDb.db.transaction(async (tx) => {
-        await applyWorkspaceEvidence(tx as never, {
-          id: evOkId,
-          runId: runIdOk,
-          executionHostId: hostRow.id,
-          executionAssignmentId: assignmentOk.id,
-          assignmentEpoch: assignmentOk.epoch,
-          source: "host",
-          ingestDisposition: "accepted",
-          eventType: WORKSPACE_TERMINAL_EVENT,
-          occurredAt: now,
-          payload: {
-            workspaceReceipt: {
-              operationId: "stageCMaterialize",
-              commandId: cmdIdOk,
-              requestSha256: "4".repeat(64),
-              phase: "completed",
-              streamId: randomUUID(),
-              eventId: evOkId,
-              outcomeSha256: "1".repeat(64),
-              owner: {
-                kind: "assignment",
-                hostKey: hostRow.hostKey,
-                runId: runIdOk,
-                assignmentId: assignmentOk.id,
-                assignmentEpoch: assignmentOk.epoch,
-              },
-              target: { kind: "workspace", handle: handleOk, generation: 1 },
-              result: {
-                generation: 1,
-                inputGeneration: 1,
-                manifestDigest,
+        await applyWorkspaceEvidence(
+          tx as never,
+          {
+            id: evOkId,
+            runId: runIdOk,
+            executionHostId: hostRow.id,
+            executionAssignmentId: assignmentOk.id,
+            assignmentEpoch: assignmentOk.epoch,
+            source: "host",
+            ingestDisposition: "accepted",
+            eventType: WORKSPACE_TERMINAL_EVENT,
+            occurredAt: now,
+            payload: {
+              workspaceReceipt: {
+                operationId: "stageCMaterialize",
+                commandId: cmdIdOk,
+                requestSha256: "4".repeat(64),
+                phase: "completed",
+                streamId: randomUUID(),
+                eventId: evOkId,
+                outcomeSha256: "1".repeat(64),
+                owner: {
+                  kind: "assignment",
+                  hostKey: hostRow.hostKey,
+                  runId: runIdOk,
+                  assignmentId: assignmentOk.id,
+                  assignmentEpoch: assignmentOk.epoch,
+                },
+                target: { kind: "workspace", handle: handleOk, generation: 1 },
+                result: {
+                  generation: 1,
+                  inputGeneration: 1,
+                  manifestDigest,
+                },
               },
             },
-          },
-        } as never);
+          } as never,
+        );
       });
 
       const [okScratch] = await testDb.db
@@ -622,6 +641,7 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
         })
         .from(schema.scratchRuns)
         .where(eq(schema.scratchRuns.runId, runIdOk));
+
       expect(okScratch).toEqual({
         preCreateStage: "ready_for_create",
         dialogStatus: "Starting",
@@ -629,42 +649,46 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
 
       // 2. stageCPrepare rejected while Pending -> BOTH runs.status=Failed AND scratchRuns.dialogStatus=Crashed
       const evFailId = randomUUID();
+
       await testDb.db.transaction(async (tx) => {
-        await applyWorkspaceEvidence(tx as never, {
-          id: evFailId,
-          runId: runIdFail,
-          executionHostId: hostRow.id,
-          executionAssignmentId: assignmentFail.id,
-          assignmentEpoch: assignmentFail.epoch,
-          source: "host",
-          ingestDisposition: "accepted",
-          eventType: WORKSPACE_TERMINAL_EVENT,
-          occurredAt: now,
-          payload: {
-            workspaceReceipt: {
-              operationId: "stageCPrepare",
-              commandId: cmdIdFail,
-              requestSha256: "5".repeat(64),
-              phase: "rejected",
-              streamId: randomUUID(),
-              eventId: evFailId,
-              outcomeSha256: "2".repeat(64),
-              owner: {
-                kind: "assignment",
-                hostKey: hostRow.hostKey,
-                runId: runIdFail,
-                assignmentId: assignmentFail.id,
-                assignmentEpoch: assignmentFail.epoch,
-              },
-              target: { kind: "prepare" },
-              refusal: {
-                code: "PRECONDITION",
-                message: "Git revision missing",
-                details: { reason: "git_revision_missing" },
+        await applyWorkspaceEvidence(
+          tx as never,
+          {
+            id: evFailId,
+            runId: runIdFail,
+            executionHostId: hostRow.id,
+            executionAssignmentId: assignmentFail.id,
+            assignmentEpoch: assignmentFail.epoch,
+            source: "host",
+            ingestDisposition: "accepted",
+            eventType: WORKSPACE_TERMINAL_EVENT,
+            occurredAt: now,
+            payload: {
+              workspaceReceipt: {
+                operationId: "stageCPrepare",
+                commandId: cmdIdFail,
+                requestSha256: "5".repeat(64),
+                phase: "rejected",
+                streamId: randomUUID(),
+                eventId: evFailId,
+                outcomeSha256: "2".repeat(64),
+                owner: {
+                  kind: "assignment",
+                  hostKey: hostRow.hostKey,
+                  runId: runIdFail,
+                  assignmentId: assignmentFail.id,
+                  assignmentEpoch: assignmentFail.epoch,
+                },
+                target: { kind: "prepare" },
+                refusal: {
+                  code: "PRECONDITION",
+                  message: "Git revision missing",
+                  details: { reason: "git_revision_missing" },
+                },
               },
             },
-          },
-        } as never);
+          } as never,
+        );
       });
 
       const [failRun] = await testDb.db
@@ -679,6 +703,7 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
         })
         .from(schema.scratchRuns)
         .where(eq(schema.scratchRuns.runId, runIdFail));
+
       expect(failRun?.status).toBe("Failed");
       expect(failScratch).toEqual({
         dialogStatus: "Crashed",
@@ -820,8 +845,10 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
             },
           }),
         );
+
         handle = adopted.executionWorkspaceId;
         const capReason = await reserveRunHostCapacity(tx as never, runId);
+
         expect(capReason).toBeNull();
         await tx.insert(schema.workspaces).values({
           id: workspaceId,
@@ -868,10 +895,12 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
       //    exactly one winner, ZERO runFlow calls, exactly ONE createScratchRun call.
       const runFlowSpy = vi.fn(async () => undefined);
       const createScratchCalls: Array<{ id: string; leaseToken?: string }> = [];
-      const createScratchSpy = vi.fn(async (id: string, leaseToken?: string) => {
-        // Simulate worker dying right after C1 claim before session.create!
-        createScratchCalls.push({ id, leaseToken });
-      });
+      const createScratchSpy = vi.fn(
+        async (id: string, leaseToken?: string) => {
+          // Simulate worker dying right after C1 claim before session.create!
+          createScratchCalls.push({ id, leaseToken });
+        },
+      );
 
       const [r1, r2] = await Promise.all([
         promoteNextPending({
@@ -887,10 +916,12 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
           createScratchRun: createScratchSpy,
         }),
       ]);
+
       // Flush microtask dispatch queue
       await new Promise((resolve) => setTimeout(resolve, 25));
 
       const winners = [r1.promotedRunId, r2.promotedRunId].filter(Boolean);
+
       expect(winners).toEqual([runId]);
       expect(runFlowSpy).not.toHaveBeenCalled();
       expect(createScratchCalls).toHaveLength(1);
@@ -905,6 +936,7 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
         })
         .from(schema.scratchRuns)
         .where(eq(schema.scratchRuns.runId, runId));
+
       expect(claimed?.preCreateStage).toBe("claimed_for_create");
       expect(claimed?.preCreateAttempts).toBe(1);
       expect(claimed?.preCreateLeaseToken).toBe(
@@ -926,6 +958,7 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
         testDb.db as never,
         { executionHosts: hosts, runId },
       );
+
       expect(recovered).toBe(1);
 
       const [afterRecover] = await testDb.db
@@ -936,6 +969,7 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
         })
         .from(schema.scratchRuns)
         .where(eq(schema.scratchRuns.runId, runId));
+
       expect(afterRecover?.preCreateStage).toBe("create_issued");
       expect(afterRecover?.preCreateAttempts).toBe(2);
       expect(afterRecover?.dialogStatus).toBe("WaitingForUser");
@@ -1069,6 +1103,7 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
             },
           }),
         );
+
         handle = adopted.executionWorkspaceId;
         await tx.insert(schema.workspaces).values({
           id: workspaceId,
@@ -1113,6 +1148,7 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
         leaseToken,
         executionHosts: hosts,
       });
+
       expect(outcome).toMatchObject({
         outcome: "dispatched",
         prompted: false,
@@ -1125,6 +1161,7 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
         })
         .from(schema.scratchRuns)
         .where(eq(schema.scratchRuns.runId, runId));
+
       expect(row).toEqual({
         dialogStatus: "WaitingForUser",
         preCreateStage: "create_issued",
@@ -1133,19 +1170,26 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
       // B1: Deliver first AND second subsequent text messages through production
       // `sendScratchUserMessage` on the pathless (`worktreePath: null`) workspace!
       const seenPrompts: string[] = [];
+
       fake.setPromptBehavior(async ({ envelope }) => {
         const payload = envelope?.payload as { prompt?: string } | undefined;
+
         if (typeof payload?.prompt === "string") {
           seenPrompts.push(payload.prompt);
         }
+
         return { stopReason: "end_turn", meta: null };
       });
       const firstReply = await sendScratchUserMessage({
         runId,
-        body: { content: "First remote turn after empty launch", attachments: [] },
+        body: {
+          content: "First remote turn after empty launch",
+          attachments: [],
+        },
         operatorUserId: userId,
         executionHosts: hosts,
       });
+
       expect(firstReply).toMatchObject({
         delivery: "prompted",
         dialogStatus: "WaitingForUser",
@@ -1157,6 +1201,7 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
         operatorUserId: userId,
         executionHosts: hosts,
       });
+
       expect(secondReply).toMatchObject({
         delivery: "prompted",
         dialogStatus: "WaitingForUser",
@@ -1188,6 +1233,7 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
         details: { reason: "host_capacity_full", path: canaryPath },
       });
       const frame = formatScratchLaunchErrorFrame(safe);
+
       expect(frame).not.toContain(canaryPath);
       expect(safe).toMatchObject({
         code: "CONFLICT",
@@ -1199,6 +1245,7 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
         code: "PRECONDITION",
         details: { reason: "internal_secret_reason_not_allowlisted" },
       });
+
       expect(safeUnknown.reason).toBeUndefined();
       expect(safeUnknown.message).not.toContain("internal_secret_reason");
 
@@ -1206,6 +1253,7 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
         code: "EXECUTOR_UNAVAILABLE",
         details: { reason: "launch_execution_host_capacity" },
       });
+
       expect(safeCap).toMatchObject({
         code: "EXECUTOR_UNAVAILABLE",
         reason: "capacity_exhausted",
@@ -1265,6 +1313,7 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
     });
 
     const worker = startTaskLaunchWorker({ db: testDb.db as never });
+
     try {
       await testDb.db.transaction(async (tx) => {
         await tx.insert(schema.runs).values({
@@ -1331,6 +1380,7 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
           }),
         );
         const capReason = await reserveRunHostCapacity(tx as never, runId);
+
         expect(capReason).toBeNull();
         await tx.insert(schema.workspaces).values({
           id: workspaceId,
@@ -1383,6 +1433,7 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
                 eq(schema.scratchRuns.runId, schema.runs.id),
               )
               .where(eq(schema.runs.id, runId));
+
             return row;
           },
           { timeout: 10_000, interval: 50 },
@@ -1543,6 +1594,7 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
             },
           }),
         );
+
         await tx.insert(schema.workspaces).values({
           id: wsId,
           runId: args.runId,
@@ -1585,6 +1637,7 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
     try {
       // 1. Untrusted platform MCP must be withheld (never executed on host)
       const mcpLease = randomUUID();
+
       await seedClaimedHostOwnedScratch({
         runId: runIdMcp,
         leaseToken: mcpLease,
@@ -1615,24 +1668,33 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
         leaseToken: mcpLease,
         executionHosts: hosts,
       });
+
       expect(mcpRes).toMatchObject({ outcome: "dispatched", prompted: false });
 
       const createCall = fake
         .callsOf("createSession")
         .find((c) => c.envelope?.fence.runId === runIdMcp);
       const sentMcpNames = (
-        (createCall?.envelope?.payload as { mcpServers?: Array<{ name: string }> })
-          ?.mcpServers ?? []
+        (
+          createCall?.envelope?.payload as {
+            mcpServers?: Array<{ name: string }>;
+          }
+        )?.mcpServers ?? []
       ).map((s) => s.name);
+
       expect(sentMcpNames).not.toContain(mcpId);
 
       const [mcpRunRow] = await testDb.db
         .select({ withheldMcps: schema.runs.withheldMcps })
         .from(schema.runs)
         .where(eq(schema.runs.id, runIdMcp));
+
       expect(mcpRunRow?.withheldMcps).toEqual(
         expect.arrayContaining([
-          expect.objectContaining({ refId: mcpId, reason: "platform-untrusted" }),
+          expect.objectContaining({
+            refId: mcpId,
+            reason: "platform-untrusted",
+          }),
         ]),
       );
 
@@ -1641,6 +1703,7 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
       const reconcileLease = randomUUID();
       const t0 = new Date(now.getTime() - 95_000);
       const leaseExpiry = new Date(t0.getTime() + 120_000); // now + 25s
+
       await seedClaimedHostOwnedScratch({
         runId: runIdReconcile,
         leaseToken: reconcileLease,
@@ -1667,6 +1730,7 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
           eq(schema.scratchRuns.runId, schema.runs.id),
         )
         .where(eq(schema.runs.id, runIdReconcile));
+
       expect(midReconcile).toEqual({
         status: "Running",
         preCreateStage: "claimed_for_create",
@@ -1675,6 +1739,7 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
 
       // Advance past lease expiry (t0 + 125s): sweep reclaims, refreshes resumeStartedAt & completes create
       const afterExpiry = new Date(t0.getTime() + 125_000);
+
       await runReconcileSweep({
         db: testDb.db as never,
         executionHosts: hosts,
@@ -1692,6 +1757,7 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
           eq(schema.scratchRuns.runId, schema.runs.id),
         )
         .where(eq(schema.runs.id, runIdReconcile));
+
       expect(afterReconcile).toEqual({
         status: "Running",
         preCreateStage: "create_issued",
@@ -1701,6 +1767,7 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
       // 3. Prompt dispatch failure routes through failScratchMessageTurn (no stranded Running dialog)
       const failLease = randomUUID();
       const failMsgId = randomUUID();
+
       await seedClaimedHostOwnedScratch({
         runId: runIdPromptFail,
         leaseToken: failLease,
@@ -1710,7 +1777,10 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
         messageId: failMsgId,
       });
       fake.setPromptBehavior(async () => {
-        throw new MaisterError("EXECUTOR_UNAVAILABLE", "transient prompt outage");
+        throw new MaisterError(
+          "EXECUTOR_UNAVAILABLE",
+          "transient prompt outage",
+        );
       });
       try {
         await expect(
@@ -1739,6 +1809,7 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
           eq(schema.scratchRuns.runId, schema.runs.id),
         )
         .where(eq(schema.runs.id, runIdPromptFail));
+
       expect(afterPromptFail?.preCreateStage).toBe("create_issued");
       // Terminal prompt failure routes through failScratchMessageTurn -> Crashed (never stranded Running)
       expect(afterPromptFail?.dialogStatus).toBe("Crashed");
@@ -1802,6 +1873,7 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
       });
 
       let assignmentId = "";
+
       await testDb.db.transaction(async (tx) => {
         await tx.insert(schema.runs).values({
           id: runId,
@@ -1851,6 +1923,7 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
           reason: "launch",
           host: hostRow,
         });
+
         assignmentId = placement.id;
         const adopted = await fake.transport.adoptWorkspace(
           buildEnvelope({
@@ -1868,6 +1941,7 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
             },
           }),
         );
+
         await tx.insert(schema.workspaces).values({
           id: wsId,
           runId,
@@ -1905,6 +1979,7 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
           .set({ status: "Running", resumeStartedAt: now })
           .where(eq(schema.runs.id, runId));
       });
+
       return assignmentId;
     };
 
@@ -1925,6 +2000,7 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
           leaseToken: staleToken,
         },
       });
+
       expect(staleRes).toEqual({ applied: false });
 
       const [stillClaimed] = await testDb.db
@@ -1944,6 +2020,7 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
           eq(schema.executionAssignments.id, schema.runs.executionAssignmentId),
         )
         .where(eq(schema.runs.id, runIdFence));
+
       expect(stillClaimed).toEqual({
         runStatus: "Running",
         preCreateStage: "claimed_for_create",
@@ -1957,6 +2034,7 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
         leaseToken: activeToken,
         executionHosts: hosts,
       });
+
       expect(created).toMatchObject({ outcome: "dispatched", prompted: false });
 
       for (const mode of ["claimed_for_create", "create_failed"] as const) {
@@ -1968,6 +2046,7 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
           terminal: "failed",
           preCreateFence: { mode, leaseToken: activeToken },
         });
+
         expect(postCreateBlock).toEqual({ applied: false });
       }
 
@@ -1988,6 +2067,7 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
           eq(schema.executionAssignments.id, schema.runs.executionAssignmentId),
         )
         .where(eq(schema.runs.id, runIdFence));
+
       expect(stillLive).toEqual({
         runStatus: "Running",
         dialogStatus: "WaitingForUser",
@@ -1998,19 +2078,25 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
       // 2. Pre-issueCommand failure in preparePayload must NOT flip pre_create_stage to create_issued
       //    and must recover cleanly after lease expiry into a single session.create
       const preToken = randomUUID();
+
       await seedClaimed(runIdPreCommit, preToken);
 
       const facadeSpy = vi
         .spyOn(knowledgeCredential, "prepareScratchKnowledgeFacade")
         .mockRejectedValueOnce(
-          new MaisterError("EXECUTOR_UNAVAILABLE", "transient preparePayload outage"),
+          new MaisterError(
+            "EXECUTOR_UNAVAILABLE",
+            "transient preparePayload outage",
+          ),
         );
+
       try {
         const firstTry = await dispatchOwnedScratchCreate(runIdPreCommit, {
           db: testDb.db as never,
           leaseToken: preToken,
           executionHosts: hosts,
         });
+
         expect(firstTry).toEqual({
           outcome: "pending",
           reason: "pre_create_retryable",
@@ -2031,6 +2117,7 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
           eq(schema.scratchRuns.runId, schema.runs.id),
         )
         .where(eq(schema.runs.id, runIdPreCommit));
+
       expect(afterPreFailure).toEqual({
         runStatus: "Running",
         preCreateStage: "claimed_for_create",
@@ -2046,6 +2133,7 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
             eq(schema.executionCommands.kind, "session.create"),
           ),
         );
+
       expect(createCmdsBefore).toHaveLength(0);
 
       // Expire lease -> recoverExpiredScratchPreCreateClaims reclaims & completes create once
@@ -2058,6 +2146,7 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
         testDb.db as never,
         { executionHosts: hosts, runId: runIdPreCommit },
       );
+
       expect(recovered).toBe(1);
 
       const [afterRecovery] = await testDb.db
@@ -2072,6 +2161,7 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
           eq(schema.scratchRuns.runId, schema.runs.id),
         )
         .where(eq(schema.runs.id, runIdPreCommit));
+
       expect(afterRecovery).toEqual({
         runStatus: "Running",
         dialogStatus: "WaitingForUser",
@@ -2088,6 +2178,7 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
       //    MUST be an atomic no-op (never crash the live in-flight create or release assignment).
       const runIdStaleRace = randomUUID();
       const staleWorkerToken = randomUUID();
+
       await seedClaimed(runIdStaleRace, staleWorkerToken);
 
       const raceSpy = vi
@@ -2106,12 +2197,14 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
             .where(eq(schema.scratchRuns.runId, runIdStaleRace));
           throw new Error("stale pre-admission network glitch");
         });
+
       try {
         const staleOutcome = await dispatchOwnedScratchCreate(runIdStaleRace, {
           db: testDb.db as never,
           leaseToken: staleWorkerToken,
           executionHosts: hosts,
         });
+
         expect(staleOutcome).toEqual({
           outcome: "skipped",
           reason: "lease_mismatch",
@@ -2137,6 +2230,7 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
           eq(schema.executionAssignments.id, schema.runs.executionAssignmentId),
         )
         .where(eq(schema.runs.id, runIdStaleRace));
+
       expect(inflightCreate).toEqual({
         runStatus: "Running",
         dialogStatus: "Starting",
@@ -2239,12 +2333,11 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
       provider: runnerRow.provider,
     };
 
-    const capSpy = vi
-      .spyOn(fake.transport, "capabilities")
-      .mockResolvedValue({
-        ...readyExecutionHostCapabilities(),
-        workspaceProtocol: [1],
-      });
+    const capSpy = vi.spyOn(fake.transport, "capabilities").mockResolvedValue({
+      ...readyExecutionHostCapabilities(),
+      workspaceProtocol: [1],
+    });
+
     vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_KEY", hostRow.hostKey);
     vi.stubEnv("MAISTER_SUPERVISOR_URL", "http://127.0.0.1:4199");
     vi.stubEnv("MAISTER_API_BASE_URL", "http://127.0.0.1:3000");
@@ -2279,6 +2372,7 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
     });
 
     let assignmentId = "";
+
     try {
       await testDb.db.transaction(async (tx) => {
         await tx.insert(schema.runs).values({
@@ -2338,6 +2432,7 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
           reason: "launch",
           host: hostRow,
         });
+
         assignmentId = placement.id;
         const adopted = await fake.transport.adoptWorkspace(
           buildEnvelope({
@@ -2355,6 +2450,7 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
             },
           }),
         );
+
         await tx.insert(schema.workspaces).values({
           id: wsId,
           runId,
@@ -2401,6 +2497,7 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
           await new Promise<void>((done) => {
             releasePrompt = done;
           });
+
           return { stopReason: "end_turn", meta: null };
         });
       });
@@ -2449,12 +2546,14 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
         })
         .from(schema.projectTokens)
         .where(eq(schema.projectTokens.bound_run_id, runId));
+
       expect(tokensBeforeResume).toHaveLength(2);
       expect(tokensBeforeResume.every((t) => t.revokedAt === null)).toBe(true);
 
       // Now allow stale Worker 1 to resume!
       resumeWorker1();
       const worker1Outcome = await worker1Promise;
+
       expect(worker1Outcome).toEqual({ outcome: "skipped", reason: "fenced" });
 
       // Assert single session, single logical session.create command, and ZERO revoked recovered credentials!
@@ -2472,6 +2571,7 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
             eq(schema.executionCommands.kind, "session.create"),
           ),
         );
+
       expect(createCmds).toHaveLength(1);
 
       const tokensAfterResume = await testDb.db
@@ -2482,13 +2582,17 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
         })
         .from(schema.projectTokens)
         .where(eq(schema.projectTokens.bound_run_id, runId));
+
       expect(tokensAfterResume).toHaveLength(2);
-      expect(tokensAfterResume.filter((t) => t.revokedAt !== null)).toHaveLength(0);
+      expect(
+        tokensAfterResume.filter((t) => t.revokedAt !== null),
+      ).toHaveLength(0);
 
       // Verify ACTUAL usability of the recovered knowledge credential against the live turn!
       const knowledgeToken = tokensAfterResume.find(
         (t) => t.originKind === "scratch_knowledge",
       );
+
       expect(knowledgeToken).toBeDefined();
       const verifiedCtx = await testDb.db.transaction((tx) =>
         knowledgeCredential.lockScratchKnowledgeContext(
@@ -2496,6 +2600,7 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
           knowledgeToken!.id,
         ),
       );
+
       expect(verifiedCtx).toMatchObject({
         run_id: runId,
         project_id: projectId,
@@ -2506,7 +2611,10 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
       expect(await recoveryPromise).toBe(1);
     } finally {
       capSpy.mockRestore();
-      fake.setPromptBehavior(async () => ({ stopReason: "end_turn", meta: null }));
+      fake.setPromptBehavior(async () => ({
+        stopReason: "end_turn",
+        meta: null,
+      }));
       vi.unstubAllEnvs();
       await testDb.db
         .update(schema.runs)
@@ -2559,6 +2667,7 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
     });
 
     let assignmentId = "";
+
     try {
       await testDb.db.transaction(async (tx) => {
         await tx.insert(schema.runs).values({
@@ -2597,6 +2706,7 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
           reason: "launch",
           host: hostRow,
         });
+
         assignmentId = placement.id;
         await tx.insert(schema.workspaces).values({
           id: wsId,
@@ -2620,6 +2730,7 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
           ...encodeWorkspaceInputCapture([]),
         });
         const wsHandle = `ws_${randomUUID().replace(/-/g, "")}`;
+
         await tx
           .update(schema.workspaces)
           .set({
@@ -2659,6 +2770,7 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
         terminal: "failed",
         preCreateFence: { mode: "claimed_for_create", leaseToken },
       });
+
       expect(directBlock).toEqual({ applied: false });
 
       // Invoke recovery well past preCreateDeadlineAt -> MUST reconcile to create_issued, NOT kill the Run!
@@ -2670,6 +2782,7 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
           now: new Date(now.getTime() + 60_000),
         },
       );
+
       expect(recovered).toBe(1);
 
       const [state] = await testDb.db
@@ -2816,6 +2929,7 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
           reason: "launch",
           host: hostRow,
         });
+
         await tx.insert(schema.workspaces).values({
           id: wsId,
           runId,
@@ -2838,6 +2952,7 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
           ...encodeWorkspaceInputCapture([]),
         });
         const wsHandle = `ws_${randomUUID().replace(/-/g, "")}`;
+
         await tx
           .update(schema.workspaces)
           .set({
@@ -2866,6 +2981,7 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
         const cap = intent.addressedCapability as {
           capabilityContent: { profile: string; instructions: string };
         };
+
         return {
           ...intent,
           addressedCapability: {
@@ -2924,12 +3040,7 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
 
   // B7: Fair Pending recovery (4 permanently failing older Runs must not starve a 5th healthy Run) + Pending deadline settlement & capacity release
   it("IT-SID-08(k): pending recovery backs off failing older Runs so a 5th healthy Run progresses, and settles expired Pending deadlines with capacity release (B7)", async () => {
-    const failingIds = [
-      randomUUID(),
-      randomUUID(),
-      randomUUID(),
-      randomUUID(),
-    ];
+    const failingIds = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
     const healthyId = randomUUID();
     const expiredId = randomUUID();
     const allIds = [...failingIds, healthyId, expiredId];
@@ -2942,6 +3053,7 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
       deadlineAt: Date,
     ) => {
       const startedAt = new Date(baseTime.getTime() + startedOffsetMs);
+
       await testDb.db.transaction(async (tx) => {
         await tx.insert(schema.runs).values({
           id: runId,
@@ -2971,6 +3083,7 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
           reason: "launch",
           host: hostRow,
         });
+
         await reserveHostWorkspace(
           tx as never,
           { host: hostRow, assignment: placement },
@@ -3002,6 +3115,7 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
         );
 
       const futureDeadline = new Date(baseTime.getTime() + 10 * 60_000);
+
       for (let i = 0; i < failingIds.length; i += 1) {
         await seedPendingWorkspaceRun(
           failingIds[i]!,
@@ -3021,6 +3135,7 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
           );
         }
         advancedRuns.push(runId);
+
         return true;
       };
 
@@ -3031,6 +3146,7 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
         jitterRatio: 0.5,
         advanceAdmission: fakeAdvance,
       });
+
       expect(pass1).toBe(true);
       expect(advancedRuns).toEqual([]);
 
@@ -3042,6 +3158,7 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
         })
         .from(schema.scratchRuns)
         .where(inArray(schema.scratchRuns.runId, failingIds));
+
       expect(backedOffRows).toHaveLength(4);
       for (const row of backedOffRows) {
         expect(row.attempts).toBe(1);
@@ -3057,6 +3174,7 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
         jitterRatio: 0.5,
         advanceAdmission: fakeAdvance,
       });
+
       expect(pass2).toBe(true);
       expect(advancedRuns).toEqual([healthyId]);
 
@@ -3084,6 +3202,7 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
         testDb.db as never,
         { runId: expiredId, now: baseTime },
       );
+
       expect(settledCount).toBe(1);
 
       const [settledRow] = await testDb.db
@@ -3103,6 +3222,7 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
           eq(schema.executionAssignments.id, schema.runs.executionAssignmentId),
         )
         .where(eq(schema.runs.id, expiredId));
+
       expect(settledRow).toEqual({
         runStatus: "Failed",
         dialogStatus: "Crashed",
@@ -3114,6 +3234,7 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
       const capAfter = await testDb.db.transaction((tx) =>
         assertScratchCapacityAvailableInTransaction(tx),
       );
+
       expect(capAfter).toMatchObject({ allowed: true, liveCount: 0 });
     } finally {
       if (priorCap === undefined)

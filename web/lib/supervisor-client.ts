@@ -304,6 +304,17 @@ export type PromptContentBlock =
       name: string;
       mimeType?: string;
       description?: string;
+    }
+  // Negotiated workspace-relative file reference (ADR-245): resolved and
+  // confined strictly on the owning supervisor into a turn-bound private
+  // read-only view; never forwarded to ACP verbatim.
+  | {
+      type: "workspace_file_ref";
+      relativePath: string;
+      ordinal: number;
+      name?: string;
+      mimeType?: string;
+      description?: string;
     };
 
 export type SendPromptInput = {

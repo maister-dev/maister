@@ -117,7 +117,8 @@ export function createOutboundExecutionHostTransport(
 
   return {
     platformStatus,
-    checkProjectRunner: (request) => gateway.checkProjectRunner(hostId, request),
+    checkProjectRunner: (request) =>
+      gateway.checkProjectRunner(hostId, request),
     async health() {
       const status = await platformStatus();
 
@@ -194,6 +195,7 @@ export function createOutboundExecutionHostTransport(
           result.body,
           "ACP_PROTOCOL",
         );
+
       return readTransportCommandReceipt(result.body);
     },
     async getWorkspaceCommandReceipt(commandId, eventId) {
@@ -279,23 +281,34 @@ export function createOutboundExecutionHostTransport(
       );
     },
     async resolveWorkspaceRevision(repositoryId, ref, pinnedCommit) {
-      return WorkspaceRevisionObservationSchema.parse(await read({
-        operation: "resolveWorkspaceRevision",
-        arguments: pinnedCommit === undefined ? [repositoryId, ref] : [repositoryId, ref, pinnedCommit],
-      }));
+      return WorkspaceRevisionObservationSchema.parse(
+        await read({
+          operation: "resolveWorkspaceRevision",
+          arguments:
+            pinnedCommit === undefined
+              ? [repositoryId, ref]
+              : [repositoryId, ref, pinnedCommit],
+        }),
+      );
     },
     async observeWorkspaceRevision(repositoryId, ref) {
-      const observation = WorkspaceRevisionObservationSchema.parse(await read({
-        operation: "resolveWorkspaceRevision",
-        arguments: [repositoryId, ref],
-      }));
+      const observation = WorkspaceRevisionObservationSchema.parse(
+        await read({
+          operation: "resolveWorkspaceRevision",
+          arguments: [repositoryId, ref],
+        }),
+      );
+
       return observation.commit;
     },
     async listWorkspaceSourceRefs(repositoryId, cursor) {
-      return WorkspaceSourceRefPageSchema.parse(await read({
-        operation: "listWorkspaceSourceRefs",
-        arguments: cursor === undefined ? [repositoryId] : [repositoryId, cursor],
-      }));
+      return WorkspaceSourceRefPageSchema.parse(
+        await read({
+          operation: "listWorkspaceSourceRefs",
+          arguments:
+            cursor === undefined ? [repositoryId] : [repositoryId, cursor],
+        }),
+      );
     },
     openRuntimeObjectContent,
     async getRuntimeObjectContent(id, opts) {
@@ -341,8 +354,13 @@ export function createOutboundExecutionHostTransport(
       gateway.cancelWorkspaceWorkload(hostId, request.command.id),
     reserveRuntimeObject: (envelope) =>
       gateway.reserveRuntimeObject(hostId, envelope.command.id),
-    uploadRuntimeObject: ({ envelope, bytes }) =>
-      gateway.uploadRuntimeObject(hostId, envelope.command.id, bytes),
+    uploadRuntimeObject: ({ envelope, bytes, readWindow }) =>
+      gateway.uploadRuntimeObject(
+        hostId,
+        envelope.command.id,
+        bytes,
+        readWindow,
+      ),
     deleteRuntimeObject: (_id, envelope) =>
       gateway.deleteRuntimeObject(hostId, envelope.command.id),
     checkEnvRefs: unsupported("checkEnvRefs"),

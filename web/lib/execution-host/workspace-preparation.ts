@@ -547,7 +547,7 @@ export async function reserveHostWorkspace(
     requirementProbeCount?: number;
     flowSetupRevisionId?: string;
   }> = {},
-): Promise<void> {
+): Promise<string> {
   const { host, assignment } = placement;
   const workspaceId = randomUUID();
   const capture = encodeWorkspaceInputCapture(files);
@@ -589,6 +589,7 @@ export async function reserveHostWorkspace(
     payload,
     maxAttempts: COMMAND_POLICY["workspace.prepare"].maxAttempts,
   });
+  return workspaceId;
 }
 
 export function workspacePreparationReadySql(runId: SQL): SQL {

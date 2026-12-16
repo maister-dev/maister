@@ -105,6 +105,9 @@ type FakeDb = {
       where: (predicate: unknown) => Promise<void>;
     };
   };
+  delete: (table: unknown) => {
+    where: (predicate: unknown) => Promise<void>;
+  };
   transaction: <T>(fn: (tx: FakeDb) => Promise<T>) => Promise<T>;
   execute: (query?: unknown) => Promise<{ rows: unknown[] }>;
 };
@@ -194,18 +197,25 @@ const fakeDb: FakeDb = {
       };
 
       return {
-        where: () => ({
-          for: () => lockable(),
-          then: <TResult1 = Record<string, unknown>[], TResult2 = never>(
-            onfulfilled?:
-              | ((
-                  value: Record<string, unknown>[],
-                ) => TResult1 | PromiseLike<TResult1>)
-              | null,
-            onrejected?:
-              ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null,
-          ) => nextRows().then(onfulfilled, onrejected),
-        }),
+        where: () => {
+          const rows = nextRows() as Promise<Record<string, unknown>[]> & {
+            for: () => ReturnType<typeof lockable>;
+            limit: () => Promise<Record<string, unknown>[]>;
+            orderBy: () => {
+              for: () => ReturnType<typeof lockable>;
+              limit: () => Promise<Record<string, unknown>[]>;
+            };
+          };
+
+          rows.for = () => lockable();
+          rows.limit = () => nextRows();
+          rows.orderBy = () => ({
+            for: () => lockable(),
+            limit: () => nextRows(),
+          });
+
+          return rows;
+        },
         then: <TResult1 = Record<string, unknown>[], TResult2 = never>(
           onfulfilled?:
             | ((
@@ -253,6 +263,9 @@ const fakeDb: FakeDb = {
         return result;
       },
     }),
+  }),
+  delete: () => ({
+    where: async () => undefined,
   }),
   transaction: async <T>(fn: (tx: typeof fakeDb) => Promise<T>) => fn(fakeDb),
 };
@@ -444,6 +457,7 @@ beforeEach(async () => {
       capabilityAgent: "codex",
       model: "gpt-5",
       provider: { kind: "openai" },
+      env: {},
       permissionPolicy: "default",
       readinessStatus: "Ready",
       enabled: true,
@@ -734,6 +748,8 @@ describe("POST /api/scratch-runs", () => {
     const body = (frames.find((f) => f.type === "scratch.launch_result")
       ?.result ?? {}) as { runId?: string };
     const attachmentInsert = state.inserts.find((call) => {
+      if (getTableName(call.table as never) !== "scratch_attachments")
+        return false;
       if (!Array.isArray(call.values)) return false;
 
       return call.values.some(
@@ -946,7 +962,7 @@ describe("POST /api/scratch-runs", () => {
     expect(frames.map((f) => f.stage)).toContain("worktree_created");
     expect(frames.find((f) => f.type === "error")).toMatchObject({
       type: "error",
-      code: "CRASH",
+      code: "INTERNAL",
     });
     expect(mocks.removeWorktree).toHaveBeenCalledWith(
       expect.objectContaining({ projectRepoPath: "/repo/demo", force: true }),

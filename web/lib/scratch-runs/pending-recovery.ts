@@ -1,16 +1,31 @@
 import "server-only";
 
 import type { Db } from "@/lib/execution-host/db";
+import type { ExecutionHosts } from "@/lib/execution-host";
 import type { SQL } from "drizzle-orm";
 
-import { and, asc, eq, inArray, isNotNull, isNull, lte, or, sql } from "drizzle-orm";
+import {
+  and,
+  asc,
+  eq,
+  inArray,
+  isNotNull,
+  isNull,
+  lte,
+  or,
+  sql,
+} from "drizzle-orm";
 import pino from "pino";
 
 import {
   executionAssignments,
   executionCommands,
   runs,
+  scratchCapabilityProfiles,
   scratchRuns,
+  scratchTurnInputBytes,
+  scratchTurnInputCaptures,
+  scratchTurnInputItems,
   workspaceInputCaptures,
   workspaceInputPublicationLeases,
   workspaces,
@@ -21,6 +36,10 @@ import { releaseAssignmentForRun } from "@/lib/execution-host/assignments";
 import { defaultTransport } from "@/lib/execution-host/default-transport";
 import { advanceAddressedWorkspaceAdmission } from "@/lib/execution-host/workspace-dispatch";
 import { recoverWorkspacePreparation } from "@/lib/execution-host/workspace-prepare-delivery";
+import {
+  advancePendingScratchInputPublications,
+  publishScratchTurnInputCaptureById,
+} from "@/lib/scratch-runs/input-publication";
 import { closeOpenScratchPermissions } from "@/lib/scratch-runs/open-permissions";
 import { recoverExpiredScratchPreCreateClaims } from "@/lib/scratch-runs/owned-create-dispatch";
 import { emitWebhookEvent } from "@/lib/webhooks/outbox";
@@ -52,12 +71,16 @@ export function computePreCreateBackoffMs(
   const safeAttempts = Math.max(1, Math.floor(attempts));
   const raw = Math.min(
     PENDING_SCRATCH_MAX_BACKOFF_MS,
-    PENDING_SCRATCH_BASE_BACKOFF_MS * Math.pow(2, Math.min(safeAttempts - 1, 6)),
+    PENDING_SCRATCH_BASE_BACKOFF_MS *
+      Math.pow(2, Math.min(safeAttempts - 1, 6)),
   );
   const clampedJitter = Math.min(1, Math.max(0, jitterRatio));
   const factor = 0.8 + 0.4 * clampedJitter;
 
-  return Math.max(500, Math.min(PENDING_SCRATCH_MAX_BACKOFF_MS, Math.round(raw * factor)));
+  return Math.max(
+    500,
+    Math.min(PENDING_SCRATCH_MAX_BACKOFF_MS, Math.round(raw * factor)),
+  );
 }
 
 export function classifyPendingScratchFailure(
@@ -70,10 +93,12 @@ export function classifyPendingScratchFailure(
   if (error.code === "PRECONDITION") {
     const reason =
       typeof error.details?.reason === "string" ? error.details.reason : null;
+
     if (reason === null || DEFINITIVE_PRECONDITION_REASONS.has(reason)) {
       return "definitive_refusal";
     }
   }
+
   return "transient";
 }
 
@@ -133,6 +158,15 @@ export function pendingScratchActionableSql(nowExpr: SQL = sql`clock_timestamp()
         AND failed_cmd.kind IN ('workspace.prepare','workspace.materialize','workspace.run')
         AND failed_cmd.state = 'failed'
     )
+    OR EXISTS (
+      SELECT 1 FROM ${scratchTurnInputCaptures} turn_cap
+      WHERE turn_cap.run_id = ${runs.id}
+        AND turn_cap.turn_scope_key = 'launch'
+        AND ${scratchRuns.preCreateStage} = 'pending_inputs'
+        AND turn_cap.state IN ('staged', 'publishing')
+        AND (turn_cap.lease_expires_at IS NULL OR turn_cap.lease_expires_at <= ${nowExpr})
+        AND (turn_cap.next_attempt_at IS NULL OR turn_cap.next_attempt_at <= ${nowExpr})
+    )
   ))`;
 }
 
@@ -172,6 +206,7 @@ export async function settlePendingScratchPreCreateTerminal(args: {
       .from(runs)
       .where(and(eq(runs.id, args.runId), eq(runs.runKind, "scratch")))
       .for("update");
+
     if (!run || run.status !== "Pending") {
       return { settled: false as const, reason: "not_pending" as const };
     }
@@ -189,6 +224,7 @@ export async function settlePendingScratchPreCreateTerminal(args: {
       .from(scratchRuns)
       .where(eq(scratchRuns.runId, args.runId))
       .for("update");
+
     if (!scratch) {
       return { settled: false as const, reason: "not_pending" as const };
     }
@@ -216,6 +252,7 @@ export async function settlePendingScratchPreCreateTerminal(args: {
         ),
       )
       .limit(1);
+
     if (existingCreate) {
       return {
         settled: false as const,
@@ -262,8 +299,10 @@ export async function settlePendingScratchPreCreateTerminal(args: {
       if (uncertain) {
         const nextAttempts = scratch.preCreateAttempts + 1;
         const nextAt = new Date(
-          now.getTime() + computePreCreateBackoffMs(nextAttempts, args.jitterRatio),
+          now.getTime() +
+            computePreCreateBackoffMs(nextAttempts, args.jitterRatio),
         );
+
         await tx
           .update(scratchRuns)
           .set({
@@ -326,10 +365,56 @@ export async function settlePendingScratchPreCreateTerminal(args: {
       .where(eq(scratchRuns.runId, args.runId));
 
     await closeOpenScratchPermissions(tx, args.runId, now);
+
+    // Abandon any staged/publishing turn input captures and purge transient
+    // staging bytes so provisional runtime-object GC holds are released.
+    const activeCaptures = await tx
+      .select({ id: scratchTurnInputCaptures.id })
+      .from(scratchTurnInputCaptures)
+      .where(
+        and(
+          eq(scratchTurnInputCaptures.runId, args.runId),
+          inArray(scratchTurnInputCaptures.state, ["staged", "publishing"]),
+        ),
+      );
+
+    if (activeCaptures.length > 0) {
+      const capIds = activeCaptures.map((c) => c.id);
+
+      await tx
+        .delete(scratchTurnInputBytes)
+        .where(eq(scratchTurnInputBytes.runId, args.runId));
+      await tx
+        .update(scratchTurnInputItems)
+        .set({ publicationState: "failed", updatedAt: now })
+        .where(
+          and(
+            inArray(scratchTurnInputItems.captureId, capIds),
+            inArray(scratchTurnInputItems.publicationState, [
+              "pending",
+              "reserved",
+              "uploaded",
+            ]),
+          ),
+        );
+      await tx
+        .update(scratchTurnInputCaptures)
+        .set({
+          state: "abandoned",
+          leaseToken: null,
+          leaseExpiresAt: null,
+          nextAttemptAt: null,
+          lastErrorCode: args.reason,
+          updatedAt: now,
+        })
+        .where(inArray(scratchTurnInputCaptures.id, capIds));
+    }
+
     await releaseAssignmentForRun(tx, args.runId, args.reason, { now });
 
     if (updatedRun[0].projectId) {
       const projectId = updatedRun[0].projectId;
+
       await emitWebhookEvent({
         db: tx,
         type: "run.failed",
@@ -395,6 +480,7 @@ export async function reconcileLegacyPendingScratchRuns(
     .limit(opts.limit ?? PENDING_SCRATCH_BATCH_LIMIT);
 
   let classified = 0;
+
   for (const item of candidates) {
     const applied = await db.transaction(async (tx) => {
       const [run] = await tx
@@ -406,6 +492,7 @@ export async function reconcileLegacyPendingScratchRuns(
         .from(runs)
         .where(and(eq(runs.id, item.runId), eq(runs.status, "Pending"), noPendingStop))
         .for("update");
+
       if (!run) return false;
 
       const [scratch] = await tx
@@ -416,6 +503,7 @@ export async function reconcileLegacyPendingScratchRuns(
         .from(scratchRuns)
         .where(eq(scratchRuns.runId, item.runId))
         .for("update");
+
       if (!scratch || scratch.preCreateStage !== null) return false;
 
       const [existingCreate] = await tx
@@ -451,6 +539,7 @@ export async function reconcileLegacyPendingScratchRuns(
             ),
           )
           .returning({ runId: scratchRuns.runId });
+
         return updated.length === 1;
       }
 
@@ -479,6 +568,7 @@ export async function reconcileLegacyPendingScratchRuns(
 
       return updated.length === 1;
     });
+
     if (applied) {
       classified += 1;
       log.info(
@@ -535,19 +625,19 @@ export async function reconcileExpiredPendingScratchDeadlines(
     .limit(opts.limit ?? PENDING_SCRATCH_BATCH_LIMIT);
 
   let handled = 0;
+
   for (const row of expired) {
     const result = await settlePendingScratchPreCreateTerminal({
       db,
       runId: row.runId,
       expectedStage: row.stage as
-        | "pending_workspace"
-        | "pending_inputs"
-        | "ready_for_create",
+        "pending_workspace" | "pending_inputs" | "ready_for_create",
       errorCode: "EXECUTOR_UNAVAILABLE",
       reason: "pre_create_deadline_exceeded",
       now,
       jitterRatio: opts.jitterRatio,
     });
+
     if (result.settled) {
       handled += 1;
     }
@@ -602,6 +692,7 @@ async function recoverPendingScratchWorkspaceCommand(
     .limit(1);
 
   if (!row) return false;
+
   return recoverWorkspacePreparation(db, row.command, defaultTransport(), now);
 }
 
@@ -616,6 +707,121 @@ async function recoverPendingScratchWorkspaceCommand(
  *    persisting bounded jittered backoff on transient failures so failing older
  *    Runs never starve healthy newer Runs, and settling definitive refusals cleanly.
  */
+/**
+ * Recover locally Running pre-create Scratch owners whose process died after
+ * `persistScratchRun` committed with unpublished staged inputs (`pending_inputs`
+ * or `ready_for_create`), WITHOUT re-running local worktree or capability setup.
+ */
+export async function recoverLocalPendingScratchRuns(
+  db: Db,
+  opts: Readonly<{
+    limit?: number;
+    now?: Date;
+    executionHosts?: ExecutionHosts;
+  }> = {},
+): Promise<number> {
+  const now = opts.now ?? new Date();
+  const limit = opts.limit ?? PENDING_SCRATCH_BATCH_LIMIT;
+
+  const candidates = await db
+    .select({
+      runId: runs.id,
+      stage: scratchRuns.preCreateStage,
+    })
+    .from(runs)
+    .innerJoin(scratchRuns, eq(scratchRuns.runId, runs.id))
+    .innerJoin(
+      workspaces,
+      and(eq(workspaces.runId, runs.id), isNull(workspaces.removedAt)),
+    )
+    .innerJoin(
+      scratchCapabilityProfiles,
+      eq(scratchCapabilityProfiles.runId, runs.id),
+    )
+    .where(
+      and(
+        eq(runs.runKind, "scratch"),
+        eq(runs.status, "Running"),
+        eq(workspaces.ownershipKind, "legacy_path"),
+        isNotNull(scratchCapabilityProfiles.materializedPath),
+        inArray(scratchRuns.preCreateStage, [
+          "pending_inputs",
+          "ready_for_create",
+        ]),
+        or(
+          isNull(scratchRuns.preCreateNextAttemptAt),
+          lte(scratchRuns.preCreateNextAttemptAt, now),
+        ),
+        sql`NOT EXISTS (
+          SELECT 1 FROM ${executionCommands} cmd
+          WHERE cmd.run_id = ${runs.id}
+            AND cmd.kind = 'session.create'
+        )`,
+      ),
+    )
+    .orderBy(asc(runs.startedAt), asc(runs.id))
+    .limit(limit);
+
+  let recovered = 0;
+
+  for (const row of candidates) {
+    try {
+      if (row.stage === "pending_inputs") {
+        const [cap] = await db
+          .select({
+            id: scratchTurnInputCaptures.id,
+            state: scratchTurnInputCaptures.state,
+          })
+          .from(scratchTurnInputCaptures)
+          .where(
+            and(
+              eq(scratchTurnInputCaptures.runId, row.runId),
+              eq(scratchTurnInputCaptures.turnScopeKey, "launch"),
+            ),
+          )
+          .limit(1);
+
+        if (cap && (cap.state === "staged" || cap.state === "publishing")) {
+          const pub = await publishScratchTurnInputCaptureById(db, cap.id, {
+            executionHosts: opts.executionHosts,
+            now,
+          });
+
+          if (pub.outcome !== "published") continue;
+        } else {
+          await db
+            .update(scratchRuns)
+            .set({ preCreateStage: "ready_for_create", updatedAt: now })
+            .where(
+              and(
+                eq(scratchRuns.runId, row.runId),
+                eq(scratchRuns.preCreateStage, "pending_inputs"),
+              ),
+            );
+        }
+      }
+
+      const { finishLocalCommittedScratchLaunch } =
+        await import("@/lib/scratch-runs/service");
+      const finished = await finishLocalCommittedScratchLaunch(db, row.runId, {
+        executionHosts: opts.executionHosts,
+      });
+
+      if (finished) recovered += 1;
+    } catch (error) {
+      log.warn(
+        {
+          runId: row.runId,
+          code: isMaisterError(error) ? error.code : "CRASH",
+        },
+        "local pending scratch recovery attempt failed",
+      );
+    }
+  }
+
+  return recovered;
+}
+
 export async function advancePendingScratchWorkPass(
   db: Db,
   opts: Readonly<{
@@ -623,6 +829,7 @@ export async function advancePendingScratchWorkPass(
     now?: Date;
     maxAttempts?: number;
     jitterRatio?: number;
+    executionHosts?: ExecutionHosts;
     advanceAdmission?: (db: Db, runId: string) => Promise<boolean>;
   }> = {},
 ): Promise<boolean> {
@@ -638,6 +845,7 @@ export async function advancePendingScratchWorkPass(
     limit,
     now,
   });
+
   if (legacyClassified > 0) progressed = true;
 
   const deadlinesSettled = await reconcileExpiredPendingScratchDeadlines(db, {
@@ -645,13 +853,31 @@ export async function advancePendingScratchWorkPass(
     now,
     jitterRatio: opts.jitterRatio,
   });
+
   if (deadlinesSettled > 0) progressed = true;
 
   const reclaimed = await recoverExpiredScratchPreCreateClaims(db, {
     limit,
     now,
   });
+
   if (reclaimed > 0) progressed = true;
+
+  const publishedInputs = await advancePendingScratchInputPublications(db, {
+    limit,
+    now,
+    executionHosts: opts.executionHosts,
+  });
+
+  if (publishedInputs) progressed = true;
+
+  const localRecovered = await recoverLocalPendingScratchRuns(db, {
+    limit,
+    now,
+    executionHosts: opts.executionHosts,
+  });
+
+  if (localRecovered > 0) progressed = true;
 
   const dueRows = await db
     .select({
@@ -691,6 +917,7 @@ export async function advancePendingScratchWorkPass(
   for (const row of dueRows) {
     try {
       let advanced = await advanceAdmission(db, row.runId);
+
       if (!advanced && opts.advanceAdmission === undefined) {
         advanced = await recoverPendingScratchWorkspaceCommand(
           db,
@@ -703,6 +930,7 @@ export async function advancePendingScratchWorkPass(
       }
     } catch (error) {
       const disposition = classifyPendingScratchFailure(error);
+
       if (disposition === "definitive_refusal") {
         const reason =
           isMaisterError(error) && typeof error.details?.reason === "string"
@@ -721,6 +949,7 @@ export async function advancePendingScratchWorkPass(
           now,
           jitterRatio: opts.jitterRatio,
         });
+
         if (settled.settled) {
           progressed = true;
         }
@@ -728,17 +957,21 @@ export async function advancePendingScratchWorkPass(
       }
 
       const nextAttempts = row.attempts + 1;
+
       if (nextAttempts >= maxAttempts) {
         const settled = await settlePendingScratchPreCreateTerminal({
           db,
           runId: row.runId,
           expectedStage: row.stage as "pending_workspace" | "pending_inputs",
-          errorCode: isMaisterError(error) ? error.code : "EXECUTOR_UNAVAILABLE",
+          errorCode: isMaisterError(error)
+            ? error.code
+            : "EXECUTOR_UNAVAILABLE",
           reason: "pre_create_retry_exhausted",
           err: error,
           now,
           jitterRatio: opts.jitterRatio,
         });
+
         if (settled.settled) {
           progressed = true;
         }

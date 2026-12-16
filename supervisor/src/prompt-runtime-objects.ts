@@ -18,6 +18,15 @@ export type PromptRuntimeObjectBlock = {
   description?: string;
 };
 
+export type PromptWorkspaceFileRefBlock = {
+  type: "workspace_file_ref";
+  relativePath: string;
+  ordinal: number;
+  name?: string;
+  mimeType?: string;
+  description?: string;
+};
+
 export type PromptObjectResolver = {
   resolvePromptReference(input: {
     objectId: string;
@@ -25,7 +34,16 @@ export type PromptObjectResolver = {
     assignmentId: string;
     assignmentEpoch: number;
     expectedKind: ReserveRuntimeObjectPayload["kind"];
+    expectedGeneration?: number;
   }): Promise<{ metadata: { mimeType: string }; path: string }>;
+};
+
+export type PromptWorkspaceFileResolver = {
+  resolveWorkspaceFileRef(input: {
+    relativePath: string;
+    ordinal: number;
+    name?: string;
+  }): Promise<{ path: string; name: string; mimeType?: string }>;
 };
 
 function isRuntimeObjectBlock(
@@ -38,20 +56,34 @@ function isRuntimeObjectBlock(
   );
 }
 
-// The object ID is resolved at the host trust boundary. The manager never sees
-// the host-private path and ACP never receives the custom wrapper type.
+function isWorkspaceFileRefBlock(
+  value: unknown,
+): value is PromptWorkspaceFileRefBlock {
+  return (
+    Boolean(value) &&
+    typeof value === "object" &&
+    (value as { type?: unknown }).type === "workspace_file_ref"
+  );
+}
+
+// The object ID and workspace_file_ref are resolved at the host trust boundary
+// sequentially in exact ordinal order. The manager never sees host-private
+// paths and ACP never receives custom wrapper types. If any single block fails
+// verification, the entire turn is aborted before any ACP call occurs.
 export async function resolvePromptRuntimeObjects(input: {
   blocks: readonly unknown[] | undefined;
   resolver: PromptObjectResolver;
+  workspaceFileResolver?: PromptWorkspaceFileResolver;
   runId: string;
   assignmentId: string;
   assignmentEpoch: number;
 }): Promise<acp.ContentBlock[] | undefined> {
   if (!input.blocks || input.blocks.length === 0) return undefined;
 
-  return Promise.all(
-    input.blocks.map(async (block): Promise<acp.ContentBlock> => {
-      if (!isRuntimeObjectBlock(block)) return block as acp.ContentBlock;
+  const resolvedBlocks: acp.ContentBlock[] = [];
+
+  for (const block of input.blocks) {
+    if (isRuntimeObjectBlock(block)) {
       const resolved = await input.resolver.resolvePromptReference({
         objectId: block.objectId,
         runId: input.runId,
@@ -60,13 +92,38 @@ export async function resolvePromptRuntimeObjects(input: {
         expectedKind: PROMPT_REFERENCE_KIND,
       });
 
-      return {
+      resolvedBlocks.push({
         type: "resource_link",
         uri: pathToFileURL(resolved.path).href,
         name: block.name,
         mimeType: block.mimeType ?? resolved.metadata.mimeType,
         ...(block.description ? { description: block.description } : {}),
-      } as acp.ContentBlock;
-    }),
-  );
+      } as acp.ContentBlock);
+    } else if (isWorkspaceFileRefBlock(block)) {
+      if (!input.workspaceFileResolver) {
+        throw new Error(
+          "workspace_file_ref block requires a host workspace file resolver",
+        );
+      }
+      const resolved = await input.workspaceFileResolver.resolveWorkspaceFileRef({
+        relativePath: block.relativePath,
+        ordinal: block.ordinal,
+        name: block.name,
+      });
+
+      resolvedBlocks.push({
+        type: "resource_link",
+        uri: pathToFileURL(resolved.path).href,
+        name: block.name ?? resolved.name,
+        ...(block.mimeType ?? resolved.mimeType
+          ? { mimeType: block.mimeType ?? resolved.mimeType }
+          : {}),
+        ...(block.description ? { description: block.description } : {}),
+      } as acp.ContentBlock);
+    } else {
+      resolvedBlocks.push(block as acp.ContentBlock);
+    }
+  }
+
+  return resolvedBlocks;
 }

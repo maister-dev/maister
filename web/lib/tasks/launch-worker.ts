@@ -9,6 +9,8 @@ import { performance } from "node:perf_hooks";
 import { inArray, sql } from "drizzle-orm";
 import pino from "pino";
 
+import { reconcilePendingTaskLaunchSources } from "./launch-v2-source";
+
 import { runWorkerLoop } from "@/lib/workers/loop";
 import {
   runs,
@@ -26,7 +28,6 @@ import {
   pendingScratchActionableSql,
 } from "@/lib/scratch-runs/pending-recovery";
 import { upgradeMaintenanceEngaged } from "@/lib/maintenance/upgrade-fence";
-import { reconcilePendingTaskLaunchSources } from "./launch-v2-source";
 
 const log = pino({
   name: "task-launch-worker",
@@ -98,6 +99,17 @@ async function readPoolWork(db: Db, pool: LaunchPool): Promise<PoolWork> {
               AND ${scratchRuns.preCreateStage} = 'claimed_for_create'
               AND ${scratchRuns.preCreateLeaseExpiresAt} IS NOT NULL
               AND ${scratchRuns.preCreateLeaseExpiresAt} <= clock_timestamp()
+            )
+            OR (
+              ${runs.status} = 'Running'
+              AND ${scratchRuns.preCreateStage} IN ('pending_inputs', 'ready_for_create')
+              AND (${scratchRuns.preCreateNextAttemptAt} IS NULL OR ${scratchRuns.preCreateNextAttemptAt} <= clock_timestamp())
+              AND EXISTS (
+                SELECT 1 FROM ${workspaces} w
+                WHERE w.run_id = ${runs.id}
+                  AND w.ownership_kind = 'legacy_path'
+                  AND w.removed_at IS NULL
+              )
             )
           )
         LIMIT 1
@@ -262,13 +274,18 @@ export function startTaskLaunchWorker(input: { db: Db }): DurableWorkerHandle {
       }
     });
   };
-  let sourceCursor: Awaited<ReturnType<typeof reconcilePendingTaskLaunchSources>>;
+  let sourceCursor: Awaited<
+    ReturnType<typeof reconcilePendingTaskLaunchSources>
+  >;
   const source = runWorkerLoop(controller.signal, async () => {
     try {
       if (upgradeMaintenanceEngaged()) {
         sourceCursor = undefined;
       } else {
-        sourceCursor = await reconcilePendingTaskLaunchSources(input.db, sourceCursor);
+        sourceCursor = await reconcilePendingTaskLaunchSources(
+          input.db,
+          sourceCursor,
+        );
       }
       failures.delete("source");
       if (sourceCursor === undefined)
@@ -277,8 +294,14 @@ export function startTaskLaunchWorker(input: { db: Db }): DurableWorkerHandle {
           controller.signal,
         );
     } catch (error) {
-      failures.set("source", isMaisterError(error) ? error.code : "service_failure");
-      log.error({ workerId, causeChain: operationalCauseChain(error) }, "task launch source worker degraded");
+      failures.set(
+        "source",
+        isMaisterError(error) ? error.code : "service_failure",
+      );
+      log.error(
+        { workerId, causeChain: operationalCauseChain(error) },
+        "task launch source worker degraded",
+      );
       await waitAfterNoProgress(MAX_RECONCILE_WAIT_MS, controller.signal);
     }
   });

@@ -62,6 +62,7 @@ export function executionHostCapabilities(opts?: {
     asyncPrompt: true,
     runtimeObjects: true,
     multiWindowUploadV2: true,
+    workspaceFileRefV1: true,
     ...(fileRunners
       ? {
           structuredAskMediaVersion: 2 as const,

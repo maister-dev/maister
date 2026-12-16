@@ -11,6 +11,8 @@ import { randomUUID } from "node:crypto";
 import { and, asc, eq, isNull, lte, sql } from "drizzle-orm";
 import pino from "pino";
 
+import { normalizeWorkspaceRelativeFilePath } from "../../../runtime/repository-path";
+
 import { ADAPTER_IDS, type AdapterId } from "@/lib/acp-runners/adapter-support";
 import {
   mergeRunnerAdapterLaunch,
@@ -196,6 +198,7 @@ async function blockPreCreateRun(args: {
       leaseToken: args.leaseToken,
     },
   });
+
   return applied;
 }
 
@@ -282,6 +285,7 @@ export async function dispatchOwnedScratchCreate(
   };
 
   let intent;
+
   try {
     intent = await verifyScratchPreCreateIntent(db, {
       run: row.run,
@@ -299,9 +303,11 @@ export async function dispatchOwnedScratchCreate(
       err,
       terminal: "failed",
     });
+
     if (!blocked) {
       return { outcome: "skipped", reason: "lease_mismatch" };
     }
+
     return { outcome: "blocked", reason: "pre_create_intent_invalid" };
   }
 
@@ -324,9 +330,11 @@ export async function dispatchOwnedScratchCreate(
         err,
         terminal: "failed",
       });
+
       if (!blocked) {
         return { outcome: "skipped", reason: "lease_mismatch" };
       }
+
       return { outcome: "blocked", reason: "session_authority_refused" };
     }
     throw err;
@@ -337,6 +345,7 @@ export async function dispatchOwnedScratchCreate(
   });
 
   const runnerSnapshot = row.session.runnerSnapshot;
+
   if (!runnerSnapshot) {
     const blocked = await blockPreCreateRun({
       db,
@@ -349,9 +358,11 @@ export async function dispatchOwnedScratchCreate(
       }),
       terminal: "failed",
     });
+
     if (!blocked) {
       return { outcome: "skipped", reason: "lease_mismatch" };
     }
+
     return { outcome: "blocked", reason: "runner_snapshot_missing" };
   }
   const supportedEntries = intent.addressedCapability.supportedMcps.map(
@@ -375,6 +386,7 @@ export async function dispatchOwnedScratchCreate(
     execTrust: "trusted",
     adapter,
   });
+
   if (gated.withheld.length > 0) {
     log.warn(
       {
@@ -410,6 +422,7 @@ export async function dispatchOwnedScratchCreate(
   // persistence runs atomically inside the fenced admission transaction.
   let ambientBundle: AmbientMemoryBundle | null = null;
   let ambientBlock = "";
+
   if (intent.hasInitialPrompt && intent.messageId) {
     try {
       await assertActiveScratchPreCreateLease(db, leaseCheck);
@@ -421,6 +434,7 @@ export async function dispatchOwnedScratchCreate(
     }
     const { assembleScratchAmbientContext } =
       await import("@/lib/scratch-runs/service");
+
     ambientBundle = await assembleScratchAmbientContext({
       db: db as never,
       runId,
@@ -462,6 +476,8 @@ export async function dispatchOwnedScratchCreate(
       kind: att.kind,
       label: att.label,
       value: att.value,
+      ordinal: att.ordinal,
+      runtimeObjectId: att.runtimeObjectId,
       fileName: att.fileName,
       mimeType: att.mimeType,
       byteSize: att.byteSize,
@@ -471,6 +487,38 @@ export async function dispatchOwnedScratchCreate(
     }),
   );
 
+  // ADR-245 T24: validate path-only idle metadata (`hasInitialPrompt === false`)
+  // on the owner without prompting ACP.
+  if (!intent.hasInitialPrompt) {
+    for (const att of storedAttachments) {
+      if (
+        att.kind === "file_path" &&
+        !normalizeWorkspaceRelativeFilePath(att.value)
+      ) {
+        const invalidErr = new MaisterError(
+          "PRECONDITION",
+          "Attachment file path is invalid or outside the workspace",
+          { details: { reason: "invalid_file_reference" } },
+        );
+        const blocked = await blockPreCreateRun({
+          db,
+          runId,
+          assignmentId: row.assignment.id,
+          leaseToken: activeLeaseToken,
+          fenceMode: "claimed_for_create",
+          err: invalidErr,
+          terminal: "failed",
+        });
+
+        if (!blocked) {
+          return { outcome: "skipped", reason: "lease_mismatch" };
+        }
+
+        return { outcome: "blocked", reason: "invalid_file_reference" };
+      }
+    }
+  }
+
   const launchPrompt = assembleScratchTurnPrompt({
     rawPrompt: intent.prompt,
     capabilityAgent: runnerSnapshot.adapter,
@@ -478,10 +526,11 @@ export async function dispatchOwnedScratchCreate(
     skillsPrompt: "",
     ambientPromptBlock: ambientBlock,
   });
-  const launchBlocks = scratchPromptContentBlocks(
-    launchPrompt,
-    storedAttachments,
-  );
+  const launchBlocks = intent.hasInitialPrompt
+    ? scratchPromptContentBlocks(launchPrompt, storedAttachments, {
+        useWorkspaceFileRef: true,
+      })
+    : undefined;
   const launchPayload = {
     stepId: scratchStepId(),
     prompt: launchPrompt,
@@ -515,6 +564,7 @@ export async function dispatchOwnedScratchCreate(
 
   let session;
   let admitted = false;
+
   try {
     session = await client.createOwnedSession(
       createOwner,
@@ -539,11 +589,12 @@ export async function dispatchOwnedScratchCreate(
           executor: runnerExecutorInput(runnerSnapshot),
           runner: runnerSupervisorInput({ snapshot: runnerSnapshot }),
           capabilityProfileObjectId: capabilityBundle.profileObjectId,
-          capabilityInstructionsObjectId:
-            capabilityBundle.instructionsObjectId,
+          capabilityInstructionsObjectId: capabilityBundle.instructionsObjectId,
           adapterLaunch: mergeRunnerAdapterLaunch(runnerSnapshot, {}),
           ...(intent.addressedCapability.claudePermissions
-            ? { claudePermissions: intent.addressedCapability.claudePermissions }
+            ? {
+                claudePermissions: intent.addressedCapability.claudePermissions,
+              }
             : {}),
           mcpServers: [...gated.mcpServers],
         };
@@ -576,9 +627,14 @@ export async function dispatchOwnedScratchCreate(
         bindCredentials: async (tx) => {
           await assertActiveScratchPreCreateLease(tx, leaseCheck);
 
-          if (ambientBundle && ambientBundle.facts.length > 0 && intent.messageId) {
+          if (
+            ambientBundle &&
+            ambientBundle.facts.length > 0 &&
+            intent.messageId
+          ) {
             const { persistScratchAmbientSnapshotInTx } =
               await import("@/lib/scratch-runs/service");
+
             await persistScratchAmbientSnapshotInTx(tx, {
               runId,
               projectId: row.project.id,
@@ -602,6 +658,7 @@ export async function dispatchOwnedScratchCreate(
               preparedFacades.product,
               fence,
             );
+
             if (server) issuedServers.push(server);
           }
           if (preparedFacades.question) {
@@ -612,6 +669,7 @@ export async function dispatchOwnedScratchCreate(
               runnerSnapshot,
               fence,
             );
+
             if (server) issuedServers.push(server);
           }
           if (preparedFacades.knowledge) {
@@ -621,6 +679,7 @@ export async function dispatchOwnedScratchCreate(
               preparedFacades.knowledge,
               fence,
             );
+
             if (server) issuedServers.push(server);
           }
 
@@ -693,6 +752,7 @@ export async function dispatchOwnedScratchCreate(
           ? "failed"
           : "crashed",
     });
+
     if (!blocked && !admitted) {
       return { outcome: "skipped", reason: "lease_mismatch" };
     }
@@ -708,6 +768,7 @@ export async function dispatchOwnedScratchCreate(
   }
 
   let completedCreate: Awaited<ReturnType<typeof completeOwnedScratchCreate>>;
+
   try {
     completedCreate = await completeOwnedScratchCreate(
       db,
@@ -728,7 +789,9 @@ export async function dispatchOwnedScratchCreate(
   if (!intent.hasInitialPrompt || !completedCreate?.payload) {
     const { wakeQueuedScratchDispatch } =
       await import("@/lib/scratch-runs/service");
+
     wakeQueuedScratchDispatch(db as never, runId, hosts);
+
     return {
       outcome: "dispatched",
       sessionId: session.sessionId,
@@ -747,6 +810,7 @@ export async function dispatchOwnedScratchCreate(
   } catch (err) {
     const { failScratchMessageTurn } =
       await import("@/lib/scratch-runs/service");
+
     await failScratchMessageTurn({
       db: db as never,
       runId,
@@ -813,6 +877,7 @@ export async function recoverExpiredScratchPreCreateClaims(
     .limit(opts.limit ?? 8);
 
   let recovered = 0;
+
   for (const item of candidates) {
     const decision = await db.transaction(async (tx) => {
       // Canonical `runs -> scratch_runs` lock order.
@@ -824,6 +889,7 @@ export async function recoverExpiredScratchPreCreateClaims(
         .from(runs)
         .where(and(eq(runs.id, item.runId), eq(runs.status, "Running")))
         .for("update");
+
       if (!liveRun) return { kind: "skip" as const };
 
       const [lockedScratch] = await tx
@@ -976,6 +1042,7 @@ export async function recoverExpiredScratchPreCreateClaims(
         ),
         terminal: "failed",
       });
+
       if (blocked) {
         recovered += 1;
       }
@@ -999,5 +1066,6 @@ export async function recoverExpiredScratchPreCreateClaims(
       );
     }
   }
+
   return recovered;
 }

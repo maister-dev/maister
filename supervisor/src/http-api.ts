@@ -139,7 +139,10 @@ import {
 } from "./session-create-outcome";
 import { PRODUCER_PAUSE_MAX_MS } from "./producer-pressure";
 import { pendingPermissions } from "./pending-permissions";
-import { contentBlockUriViolation } from "./prompt-confinement";
+import {
+  contentBlockUriViolation,
+  TurnWorkspaceViewStore,
+} from "./prompt-confinement";
 import { resolvePromptRuntimeObjects } from "./prompt-runtime-objects";
 import { SESSION_EVENT_CHANNEL } from "./registry";
 import { RuntimeEventPublisher } from "./runtime-event-publisher";
@@ -957,6 +960,7 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
             record.executionWorkspaceId === id && record.status === "live",
         ),
   });
+  const turnWorkspaceViews = new TurnWorkspaceViewStore(runtimeRoot);
   const fenceLog = logger.child({ component: "execution-fence" });
 
   // ADR-166 D4/D10 (strict): every host-bound command is a `CommandEnvelope`
@@ -1454,38 +1458,106 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
     reply.status(outcome.status).send(outcome.body);
   }
 
-  // ADR-182: the prompt and steer routes confine and resolve content blocks
-  // through one helper, so a steer can carry exactly what a prompt can.
+  // ADR-182 / ADR-245: the prompt and steer routes confine and resolve content
+  // blocks through one helper, so a steer can carry exactly what a prompt can.
+  // Any single bad block aborts the entire turn before ACP is ever invoked.
   async function preparePromptContentBlocks(input: {
     entry: RegistryEntry;
     sessionId: string;
+    commandId: string;
     fence: CommandEnvelope["fence"];
     blocks: readonly unknown[] | undefined;
     route: "prompt" | "steer";
   }): Promise<acp.ContentBlock[] | undefined> {
     const { entry } = input;
+    const isHostOwned = entry.record.workspaceOwnershipKind === "host_owned";
     const uriViolation = contentBlockUriViolation(input.blocks, {
       worktreePath: entry.record.worktreePath,
       repoPath: entry.record.repoPath,
       runDir: dirname(entry.record.logPath),
       confineRoot: entry.record.confineRoot,
+      forbidCallerFileLinks: isHostOwned,
     });
 
     if (uriViolation) {
       logger.warn(
-        { sessionId: input.sessionId, status: 409, message: uriViolation },
+        { sessionId: input.sessionId, status: 409 },
         `${input.route} route: content-block URI confinement violation`,
       );
-      throw new SupervisorError("PRECONDITION", uriViolation);
+      throw new SupervisorError(
+        "PRECONDITION",
+        "Prompt resource reference failed confinement validation",
+        { details: { reason: "invalid_file_reference" } },
+      );
     }
 
-    return resolvePromptRuntimeObjects({
-      blocks: input.blocks,
-      resolver: runtimeObjects,
-      runId: entry.record.runId,
-      assignmentId: input.fence.assignmentId,
-      assignmentEpoch: input.fence.assignmentEpoch,
-    });
+    const hasWorkspaceFileRef = Boolean(
+      input.blocks?.some(
+        (b) =>
+          Boolean(b) &&
+          typeof b === "object" &&
+          (b as { type?: unknown }).type === "workspace_file_ref",
+      ),
+    );
+
+    let workspaceRootRealPath: string | null = null;
+    let authenticatedWorkspaceGeneration: number | null = null;
+    if (hasWorkspaceFileRef) {
+      const ws = hostState.getWorkspace(entry.record.executionWorkspaceId);
+      if (!ws || ws.releasedAt || ws.runId !== entry.record.runId) {
+        throw new SupervisorError(
+          "PRECONDITION",
+          "Referenced workspace is unavailable or no longer owned by this run",
+          { details: { reason: "invalid_file_reference" } },
+        );
+      }
+      const execState = hostState.getWorkspaceExecutionState(ws.id);
+      if (entry.record.workspaceGeneration !== undefined) {
+        if (!execState || execState.generation !== entry.record.workspaceGeneration) {
+          throw new SupervisorError(
+            "FENCED",
+            "Workspace generation has changed",
+            { details: { reason: "stale_workspace_generation" } },
+          );
+        }
+        authenticatedWorkspaceGeneration = execState.generation;
+      }
+      workspaceRootRealPath = entry.record.confineRoot ?? ws.realPath;
+    }
+
+    try {
+      return await resolvePromptRuntimeObjects({
+        blocks: input.blocks,
+        resolver: runtimeObjects,
+        workspaceFileResolver:
+          hasWorkspaceFileRef && workspaceRootRealPath
+            ? {
+                resolveWorkspaceFileRef: async (ref) => {
+                  const pinned = await turnWorkspaceViews.pinWorkspaceFileRef({
+                    runId: entry.record.runId,
+                    commandId: input.commandId,
+                    workspaceId: entry.record.executionWorkspaceId,
+                    workspaceGeneration: authenticatedWorkspaceGeneration,
+                    rootRealPath: workspaceRootRealPath,
+                    relativePath: ref.relativePath,
+                    ordinal: ref.ordinal,
+                    name: ref.name,
+                  });
+                  return { path: pinned.viewPath, name: pinned.name };
+                },
+              }
+            : undefined,
+        runId: entry.record.runId,
+        assignmentId: input.fence.assignmentId,
+        assignmentEpoch: input.fence.assignmentEpoch,
+      });
+    } catch (error) {
+      await turnWorkspaceViews.releaseTurnViews(
+        entry.record.runId,
+        input.commandId,
+      );
+      throw error;
+    }
   }
 
   // ADR-182 D-B6: a prompt is not written to the adapter while a steer named
@@ -1595,6 +1667,7 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
     const contentBlocks = (await preparePromptContentBlocks({
       entry,
       sessionId,
+      commandId,
       fence: parsed.envelope.fence,
       blocks: parsed.payload.contentBlocks,
       route: "steer",
@@ -1693,6 +1766,7 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
       release();
       if (entry.record.steerInFlight === barrier)
         delete entry.record.steerInFlight;
+      await turnWorkspaceViews.releaseTurnViews(entry.record.runId, commandId);
     }
   }
 
@@ -1812,6 +1886,7 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
     const contentBlocks = await preparePromptContentBlocks({
       entry,
       sessionId,
+      commandId: parsed.envelope.command.id,
       fence: parsed.envelope.fence,
       blocks: body.contentBlocks,
       route: "prompt",
@@ -1991,6 +2066,10 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
         );
       entry.record.cancelRequested = false;
       if (chatHitlId) entry.emitter.off(SESSION_EVENT_CHANNEL, chatListener);
+      await turnWorkspaceViews.releaseTurnViews(
+        entry.record.runId,
+        parsed.envelope.command.id,
+      );
     }
     try {
       throwIfFenced(entry, parsed.envelope);
@@ -3166,6 +3245,9 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
       expectedRunId: handle.runId,
       execute: async () => {
         const released = await workspaces.release(handle.id);
+        if (released) {
+          await turnWorkspaceViews.releaseTurnViews(handle.runId);
+        }
 
         logger.info(
           { executionWorkspaceId: handle.id, released, status: 200 },
@@ -3442,6 +3524,15 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
           // M34 lifecycle: propagate the reap-on-end-turn flag onto the record so
           // the prompt handler can reap a one-shot agent session when its turn ends.
           record.reapOnEndTurn = request.reapOnEndTurn === true;
+          const wsExec = hostState.getWorkspaceExecutionState(
+            workspace.executionWorkspaceId,
+          );
+          if (wsExec) {
+            record.workspaceGeneration = wsExec.generation;
+          }
+          if (workspace.ownershipKind) {
+            record.workspaceOwnershipKind = workspace.ownershipKind;
+          }
           await attachCost({
             sessionId,
             sessionName: record.sessionName,

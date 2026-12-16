@@ -782,6 +782,7 @@ export const REASON_TOKENS = [
   "workspace_in_use",
   "invalid_librarian_workspace",
   "workspace_rejected",
+  "invalid_file_reference",
   "source_ref_unapproved",
   "source_commit_unavailable",
   "addressed_stop_before_workspace_delivery",
@@ -1138,6 +1139,19 @@ const PromptContentBlockSchema = z.union([
       description: z.string().max(4_000).optional(),
     })
     .strict(),
+  // Negotiated workspace-relative file reference (ADR-245): resolved and
+  // confined strictly on the owning supervisor into a turn-bound private
+  // read-only view; never forwarded to ACP verbatim.
+  z
+    .object({
+      type: z.literal("workspace_file_ref"),
+      relativePath: z.string().min(1).max(1024),
+      ordinal: z.number().int().min(0).max(29),
+      name: z.string().min(1).max(255).optional(),
+      mimeType: z.string().min(1).max(255).optional(),
+      description: z.string().max(4_000).optional(),
+    })
+    .strict(),
 ]);
 
 export const SendPromptRequestSchema = z
@@ -1480,6 +1494,8 @@ export type SessionRecord = {
   // ADR-166: the adopted handle this session runs in, and the fence of the
   // `session.create` command that spawned it.
   executionWorkspaceId: string;
+  workspaceGeneration?: number;
+  workspaceOwnershipKind?: "host_owned";
   assignmentId: string;
   assignmentEpoch: number;
   createdByCommandId: string;

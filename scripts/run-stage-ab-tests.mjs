@@ -18,6 +18,7 @@ export const laneSuites = {
     "runtime-storage", "runtime-file-budget", "runtime-event-pressure",
     "runtime-objects", "command-receipts", "lifecycle", "output-memory",
     "wss-workload-control", "workspace-preparation",
+    "workspace-file-ref",
   ].map((name) => `src/__tests__/${name}.integration.test.ts`),
   web: [
     "lib/__tests__/supervisor-client-binary.integration.test.ts",
@@ -68,6 +69,7 @@ export const laneSuites = {
     "lib/scratch-runs/__tests__/scratch-placement.integration.test.ts",
     "lib/scratch-runs/__tests__/scratch-input-delivery.integration.test.ts",
     "lib/scratch-runs/__tests__/scratch-phase3-lifecycle.integration.test.ts",
+    "lib/scratch-runs/__tests__/scratch-phase4-resources.integration.test.ts",
     "lib/db/__tests__/stage-d-multi-window-relay-upgrade.integration.test.ts",
     "lib/db/__tests__/scratch-input-delivery-upgrade.integration.test.ts",
     "lib/db/__tests__/remote-project-execution-upgrade.integration.test.ts",

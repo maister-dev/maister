@@ -390,7 +390,8 @@ export interface ExecutionHostTransport {
       sizeBytes: number;
       sha256: string;
     }>;
-    bytes: Uint8Array;
+    bytes?: Uint8Array;
+    readWindow?: (offset: number, length: number) => Promise<Uint8Array>;
     timeoutMs?: number | null;
   }): Promise<RuntimeObjectMetadata>;
   deleteRuntimeObject(

@@ -1454,11 +1454,17 @@ export function createFakeExecutionHost(
         },
       });
     },
-    uploadRuntimeObject(input) {
+    async uploadRuntimeObject(input) {
+      const resolvedBytes =
+        input.bytes ??
+        (input.readWindow
+          ? await input.readWindow(0, input.envelope.payload.sizeBytes)
+          : new Uint8Array(0));
+
       return runCommand<RuntimeObjectMetadata>({
         method: "uploadRuntimeObject",
         envelope: input.envelope,
-        args: [input.objectId, input.bytes],
+        args: [input.objectId, resolvedBytes],
         guard: () => runtimeObjects.get(input.objectId)?.runId,
         execute: async () => {
           const object = runtimeObjects.get(input.objectId);
@@ -1468,11 +1474,13 @@ export function createFakeExecutionHost(
               reason: "runtime_object_missing",
             });
           }
-          const digest = createHash("sha256").update(input.bytes).digest("hex");
+          const digest = createHash("sha256")
+            .update(resolvedBytes)
+            .digest("hex");
 
           if (
             digest !== input.envelope.payload.sha256 ||
-            input.bytes.byteLength !== input.envelope.payload.sizeBytes ||
+            resolvedBytes.byteLength !== input.envelope.payload.sizeBytes ||
             input.envelope.payload.generation !== object.metadata.generation
           ) {
             throw precondition("fake: runtime object checksum is invalid", {
@@ -1481,7 +1489,7 @@ export function createFakeExecutionHost(
           }
           const metadata: RuntimeObjectMetadata = {
             ...object.metadata,
-            sizeBytes: input.bytes.byteLength,
+            sizeBytes: resolvedBytes.byteLength,
             sha256: digest,
             state: "available",
             sealedAt: new Date().toISOString(),
@@ -1490,7 +1498,7 @@ export function createFakeExecutionHost(
           runtimeObjects.set(input.objectId, {
             ...object,
             metadata,
-            bytes: input.bytes,
+            bytes: resolvedBytes,
           });
 
           await publishObjectAvailable(input.envelope, metadata);
@@ -2508,23 +2516,6 @@ export async function fakeExecutionHosts(
   const { mintAssignment } = await import("@/lib/execution-host/assignments");
   const { getActiveAssignment } =
     await import("@/lib/execution-host/assignments");
-  const { ingestRuntimeEvent } =
-    await import("@/lib/execution-host/events/ingest");
-  const { canonicalTranscriptProjector } =
-    await import("@/lib/execution-host/events/transcript-projector");
-  const { projectExecutionEvents } =
-    await import("@/lib/execution-host/events/projector");
-  const { projectCanonicalRuntimeObjects } =
-    await import("@/lib/execution-host/events/runtime-object-projector");
-  const { projectCanonicalPromptCommands } =
-    await import("@/lib/execution-host/events/prompt-projector");
-  const { projectCanonicalSessionLifecycle } =
-    await import("@/lib/execution-host/events/lifecycle-projector");
-  const {
-    RUNTIME_EVENT_PAYLOAD_SCHEMAS,
-    RUNTIME_EVENT_TYPES,
-    redactRuntimeEventPayload,
-  } = await import("@/lib/execution-host/runtime-events");
 
   resetResolverForTests();
   const active = await db
@@ -2620,6 +2611,51 @@ export async function fakeExecutionHosts(
       ));
   }
 
+  await attachFakeCanonicalEventSink(db, fake, hostId);
+
+  return {
+    hosts: createExecutionHosts({
+      db,
+      transport: fake.transport,
+      sleep: async () => {},
+    }),
+    fake,
+    hostId,
+    host,
+    assignment,
+  };
+}
+
+/**
+ * Wire a `FakeExecutionHost`'s canonical event sink directly into Postgres
+ * ingestion and prompt/lifecycle/transcript projectors for any already-seeded
+ * `execution_hosts` row (including enrolled outbound hosts).
+ */
+export async function attachFakeCanonicalEventSink(
+  db: Db,
+  fake: FakeExecutionHost,
+  hostId: string,
+  opts: Readonly<{
+    delivery?: import("@/lib/execution-host/enrollment/session-lease").ActiveDeliveryLease;
+  }> = {},
+): Promise<void> {
+  const { ingestRuntimeEventBatch } =
+    await import("@/lib/execution-host/events/ingest");
+  const { canonicalTranscriptProjector } =
+    await import("@/lib/execution-host/events/transcript-projector");
+  const { projectExecutionEvents } =
+    await import("@/lib/execution-host/events/projector");
+  const { projectCanonicalRuntimeObjects } =
+    await import("@/lib/execution-host/events/runtime-object-projector");
+  const { projectCanonicalPromptCommands } =
+    await import("@/lib/execution-host/events/prompt-projector");
+  const { projectCanonicalSessionLifecycle } =
+    await import("@/lib/execution-host/events/lifecycle-projector");
+  const {
+    RUNTIME_EVENT_PAYLOAD_SCHEMAS,
+    RUNTIME_EVENT_TYPES,
+    redactRuntimeEventPayload,
+  } = await import("@/lib/execution-host/runtime-events");
   let canonicalStreamState = canonicalStreamStates.get(fake);
 
   if (!canonicalStreamState) {
@@ -2817,15 +2853,17 @@ export async function fakeExecutionHosts(
       } as RuntimeEventEnvelope;
 
       await fake.deliverCanonical(canonical, async (delivered) => {
-        const ingested = await ingestRuntimeEvent({
+        const batch = await ingestRuntimeEventBatch({
           db,
           executionHostId: hostId,
-          envelope: delivered,
+          envelopes: [delivered],
+          ...(opts.delivery ? { delivery: opts.delivery } : {}),
         });
+        const ingested = batch.results[0];
 
         // The skip ledger holds it; like the real consumer, which projects only
         // the runs a batch promoted, there is no run to project it for.
-        if (ingested.disposition === "skipped_unknown_run") return;
+        if (!ingested || ingested.disposition === "skipped_unknown_run") return;
         if (delivered.eventType === "runtime_object.available")
           await projectCanonicalRuntimeObjects({ db, runId: delivered.runId });
         await projectExecutionEvents({
@@ -2840,18 +2878,6 @@ export async function fakeExecutionHosts(
       });
     },
   );
-
-  return {
-    hosts: createExecutionHosts({
-      db,
-      transport: fake.transport,
-      sleep: async () => {},
-    }),
-    fake,
-    hostId,
-    host,
-    assignment,
-  };
 }
 
 // Script one agent turn the way the graph tests used to stub `SupervisorApi`:
@@ -3207,10 +3233,11 @@ export function memoryBoundClient(args: {
         objectId: input.objectId,
         envelope: envelope("runtime_object.upload", {
           generation: input.generation,
-          sizeBytes: input.bytes.byteLength,
+          sizeBytes: input.bytes?.byteLength ?? input.sizeBytes ?? 0,
           sha256: input.sha256,
         }),
-        bytes: input.bytes,
+        ...(input.bytes ? { bytes: input.bytes } : {}),
+        ...(input.readWindow ? { readWindow: input.readWindow } : {}),
       }),
     deleteRuntimeObject: (input) =>
       fake.transport.deleteRuntimeObject(
