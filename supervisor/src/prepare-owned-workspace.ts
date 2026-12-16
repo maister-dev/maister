@@ -22,7 +22,7 @@ function workspaceRefused(message: string): SupervisorError {
   });
 }
 
-async function realDirectory(path: string): Promise<string | null> {
+export async function realDirectory(path: string): Promise<string | null> {
   try {
     const info = await lstat(path);
     if (!info.isDirectory() || (await realpath(path)) !== path)
@@ -37,7 +37,7 @@ async function realDirectory(path: string): Promise<string | null> {
   }
 }
 
-async function privateDirectory(parent: string, name: string): Promise<string> {
+export async function privateDirectory(parent: string, name: string): Promise<string> {
   const path = join(parent, name);
   await mkdir(path, { recursive: true, mode: 0o700 });
   if (!isUnderRoot(parent, path) || !(await realDirectory(path)))

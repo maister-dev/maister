@@ -19,6 +19,7 @@ import { isWorkspaceCancelTarget, isWorkspaceGenerationTarget } from "../../runt
 import type { WorkspacePrepareInput, WorkspaceTerminalPayload } from "../../runtime/workspace-prepare";
 import { SupervisorError } from "./types";
 
+import { PROJECT_RECEIPTS_SCHEMA, projectReceiptStore } from "./non-run-receipts";
 import { reuseSqliteStatements } from "./sqlite-statements";
 import {
   readHostProcessContext,
@@ -136,7 +137,7 @@ export type ReceiptRetirementOutcome =
     };
 export const EXECUTION_HOST_PROTOCOL_VERSION = 1;
 // `PRAGMA user_version` of the state file; bumped with every migration below.
-export const HOST_STATE_SCHEMA_VERSION = 27;
+export const HOST_STATE_SCHEMA_VERSION = 28;
 
 /** Native retirement survives registry loss. Released identities share the receipt tombstone's permanent retention and cannot reactivate. */
 export type SessionProcessObligation = Readonly<{
@@ -484,6 +485,7 @@ export type HostState = {
   readonly hostKey: string;
   readonly bootId: string;
   readonly storeId: string;
+  readonly projectOperations: ReturnType<typeof projectReceiptStore>;
   applyProjectBinding(update: ProjectBindingUpdate): ProjectBindingOutcome;
   getProjectRepository(repositoryId: string): string | undefined;
   getProjectRepositoryRevision(repositoryId: string): string | undefined;
@@ -854,6 +856,7 @@ CREATE TABLE IF NOT EXISTS host_project_bindings (
 const SCHEMA = `
 ${HOST_CHANNEL_SCHEMA}
 ${HOST_PROJECT_BINDING_SCHEMA}
+${PROJECT_RECEIPTS_SCHEMA}
 CREATE TABLE IF NOT EXISTS host_identity (
   id INTEGER PRIMARY KEY CHECK (id = 1),
   host_key TEXT NOT NULL,
@@ -1259,6 +1262,7 @@ function assertSupportedHostStore(db: DatabaseSync, version: number): void {
   if (version >= 23) required.push("session_process_run_idx");
   if (version >= 24) required.push("host_channel_state");
   if (version >= 25) required.push("host_project_bindings");
+  if (version >= 28) required.push("non_run_command_receipts", "managed_project_checkouts", "managed_project_current");
   const divergences = objects.filter(({ name }) =>
     name.startsWith("operation_") || name === "session_isolation_scopes" ||
     name === "workspace_root_identities",
@@ -1378,6 +1382,9 @@ function applySchema(
       if (db.isTransaction) db.exec("ROLLBACK");
       throw error;
     }
+  }
+  if (userVersion < 28) {
+    db.exec(`BEGIN IMMEDIATE; ${PROJECT_RECEIPTS_SCHEMA} PRAGMA user_version = 28; COMMIT;`);
   }
 }
 
@@ -2045,6 +2052,7 @@ export function openHostState(opts: OpenHostStateOptions = {}): HostState {
     bootId,
     storeId,
     stateDirReal,
+    projectOperations: projectReceiptStore({db,storage,hostKey,storeId,stateDirReal,now,assertPhysicalAdmission}),
     applyProjectBinding(update) {
       return storage.write(() => applyHostProjectBinding(db, update));
     },

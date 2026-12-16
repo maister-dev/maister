@@ -307,7 +307,7 @@ The next private SQLite schema after version 27 adds two tables in one forward t
 CREATE TABLE non_run_command_receipts (
   operation_id TEXT PRIMARY KEY NOT NULL, purpose TEXT NOT NULL CHECK (purpose IN
     ('registration_inspect','remote_mutation','config_commit','config_push','flow_link_sync',
-     'dependency_setup','mcp_probe','provider_observation','checkout_disposal')), host_key TEXT NOT NULL,
+     'dependency_setup','mcp_probe','provider_observation','checkout_disposal')), host_key TEXT NOT NULL, host_id TEXT NOT NULL,
   store_id TEXT NOT NULL, project_id TEXT, registration_intent_id TEXT,
   authority_digest TEXT NOT NULL CHECK(length(authority_digest)=64 AND authority_digest NOT GLOB '*[^a-f0-9]*'),
   request_sha256 TEXT NOT NULL CHECK(length(request_sha256)=64 AND request_sha256 NOT GLOB '*[^a-f0-9]*'),

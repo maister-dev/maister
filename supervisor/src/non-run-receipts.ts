@@ -1,0 +1,323 @@
+import type { DatabaseSync } from "node:sqlite";
+import type {
+  ProjectFetch,
+  ProjectLookup,
+  ProjectObject,
+  ProjectReceipt,
+  ProjectRetirement,
+  ProjectFailure,
+} from "../../runtime/execution-host-project-operation";
+import type { SqliteStorage } from "./sqlite-storage";
+
+import { createHash } from "node:crypto";
+import { join } from "node:path";
+
+import {
+  projectRemoteTargetDigest,
+  projectReceiptDigest,
+  projectLookup,
+  readProjectFetch,
+  readProjectReceipt,
+} from "../../runtime/execution-host-project-operation";
+import { SupervisorError } from "./types";
+
+export const PROJECT_RECEIPTS_SCHEMA = `
+CREATE TABLE IF NOT EXISTS non_run_command_receipts (
+  operation_id TEXT PRIMARY KEY NOT NULL, purpose TEXT NOT NULL CHECK (purpose IN
+    ('registration_inspect','remote_mutation','config_commit','config_push','flow_link_sync',
+     'dependency_setup','mcp_probe','provider_observation','checkout_disposal')), host_key TEXT NOT NULL, host_id TEXT NOT NULL,
+  store_id TEXT NOT NULL, project_id TEXT, registration_intent_id TEXT,
+  authority_digest TEXT NOT NULL CHECK(length(authority_digest)=64 AND authority_digest NOT GLOB '*[^a-f0-9]*'),
+  request_sha256 TEXT NOT NULL CHECK(length(request_sha256)=64 AND request_sha256 NOT GLOB '*[^a-f0-9]*'),
+  phase TEXT NOT NULL CHECK(phase IN ('accepted','completed','rejected','indeterminate')),
+  result_json TEXT, error_json TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL, acknowledged_at TEXT, retired_at TEXT,
+  CHECK ((project_id IS NULL) <> (registration_intent_id IS NULL)),
+  CHECK ((purpose='registration_inspect')=(registration_intent_id IS NOT NULL)),
+  CHECK ((phase='completed')=(result_json IS NOT NULL)),
+  CHECK ((phase='rejected')=(error_json IS NOT NULL)),
+  CHECK (result_json IS NULL OR (json_valid(result_json) AND json_type(result_json)='object')),
+  CHECK (error_json IS NULL OR (json_valid(error_json) AND json_type(error_json)='object')),
+  CHECK (retired_at IS NULL OR (acknowledged_at IS NOT NULL AND phase IN ('completed','rejected')))
+);
+CREATE TABLE IF NOT EXISTS managed_project_checkouts (
+  project_id TEXT NOT NULL, checkout_generation INTEGER NOT NULL CHECK (checkout_generation>0),
+  real_path TEXT NOT NULL UNIQUE, source_locator_digest TEXT NOT NULL
+    CHECK(length(source_locator_digest)=64 AND source_locator_digest NOT GLOB '*[^a-f0-9]*'),
+  source_revision INTEGER NOT NULL CHECK (source_revision>=0), writer_claim_id TEXT, writer_fence INTEGER NOT NULL DEFAULT 0 CHECK(writer_fence>=0),
+  created_at TEXT NOT NULL, removed_at TEXT, PRIMARY KEY (project_id,checkout_generation)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS managed_project_current ON managed_project_checkouts(project_id) WHERE removed_at IS NULL;
+`;
+
+type StoredReceipt = {
+  host_id: string;
+  host_key: string;
+  store_id: string;
+  request_sha256: string;
+  phase: string;
+  result_json: string | null;
+  error_json: string | null;
+  retired_at: string | null;
+};
+type ReceiptContext = {
+  db: DatabaseSync;
+  storage: SqliteStorage;
+  hostKey: string;
+  storeId: string;
+  stateDirReal: string | null;
+  now: () => Date;
+  assertPhysicalAdmission: () => void;
+};
+type Checkout = Readonly<{ locator: string; path: string }>;
+type Acceptance =
+  | { kind: "execute"; checkout: Checkout }
+  | { kind: "replay"; receipt: ProjectReceipt };
+
+function conflict(): never {
+  throw new SupervisorError(
+    "CONFLICT",
+    "Project operation identity or outcome conflict",
+  );
+}
+
+function receiptOf(row: StoredReceipt, key: ProjectLookup): ProjectReceipt {
+  return readProjectReceipt({
+    ...projectLookup(key),
+    phase: row.phase,
+    ...(row.result_json !== null
+      ? { result: JSON.parse(row.result_json) }
+      : {}),
+    ...(row.error_json !== null ? { error: JSON.parse(row.error_json) } : {}),
+  });
+}
+
+function checkoutForClaim(ctx: ReceiptContext, claim: ProjectFetch): Checkout {
+  const binding = ctx.db
+    .prepare(
+      `SELECT locator FROM host_project_bindings WHERE repository_id=? AND project_id=?
+    AND revision=? AND source_revision=? AND ref=? AND locator IS NOT NULL`,
+    )
+    .get(
+      claim.projectId,
+      claim.projectId,
+      BigInt(claim.grantRevision),
+      claim.sourceRevision,
+      claim.branch,
+    );
+  if (
+    typeof binding?.locator !== "string" ||
+    claim.targetDigest !==
+      projectRemoteTargetDigest(binding.locator, claim.branch)
+  ) {
+    throw new SupervisorError(
+      "PRECONDITION",
+      "Current approved project binding required",
+    );
+  }
+  if (!ctx.stateDirReal)
+    throw new SupervisorError(
+      "PRECONDITION",
+      "Project operations require durable host storage",
+    );
+  const projectKey = createHash("sha256").update(claim.projectId).digest("hex");
+  return {
+    locator: binding.locator,
+    path: join(
+      ctx.stateDirReal,
+      "managed-projects",
+      projectKey,
+      String(claim.checkoutGeneration),
+    ),
+  };
+}
+
+function reserveCheckout(
+  ctx: ReceiptContext,
+  claim: ProjectFetch,
+  checkout: Checkout,
+  stamp: string,
+): void {
+  const locatorDigest = createHash("sha256")
+    .update(checkout.locator)
+    .digest("hex");
+  const result = ctx.db
+    .prepare(
+      `INSERT INTO managed_project_checkouts
+    (project_id,checkout_generation,real_path,source_locator_digest,source_revision,writer_claim_id,writer_fence,created_at)
+    VALUES (?,?,?,?,?,?,?,?)
+    ON CONFLICT(project_id,checkout_generation) DO UPDATE SET writer_claim_id=excluded.writer_claim_id,writer_fence=excluded.writer_fence
+      WHERE removed_at IS NULL AND real_path=excluded.real_path AND source_locator_digest=excluded.source_locator_digest
+        AND source_revision=excluded.source_revision AND writer_claim_id IS NULL AND writer_fence<excluded.writer_fence
+    ON CONFLICT DO NOTHING`,
+    )
+    .run(
+      claim.projectId,
+      claim.checkoutGeneration,
+      checkout.path,
+      locatorDigest,
+      BigInt(claim.sourceRevision),
+      claim.operationId,
+      claim.fence,
+      stamp,
+    );
+  if (result.changes !== 1) conflict();
+}
+
+export function projectReceiptStore(ctx: ReceiptContext) {
+  const { db, storage, now } = ctx;
+  const write = <T>(fn: () => T): T =>
+    storage.write(() => {
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        const result = fn();
+        db.exec("COMMIT");
+        return result;
+      } finally {
+        if (db.isTransaction) db.exec("ROLLBACK");
+      }
+    });
+  function load(key: ProjectLookup): StoredReceipt | undefined {
+    if (key.storeId !== ctx.storeId)
+      throw new SupervisorError(
+        "CONFLICT",
+        "Different project operation store",
+      );
+    const row = db
+      .prepare("SELECT * FROM non_run_command_receipts WHERE operation_id=?")
+      .get(key.operationId) as StoredReceipt | undefined;
+    if (
+      row &&
+      (row.host_id !== key.hostId ||
+        row.host_key !== ctx.hostKey ||
+        row.store_id !== key.storeId ||
+        row.request_sha256 !== key.requestDigest)
+    )
+      conflict();
+    return row;
+  }
+  function lookup(key: ProjectLookup): ProjectReceipt | null {
+    const row = load(key);
+    if (!row) return null;
+    return row.retired_at
+      ? { ...projectLookup(key), phase: "retired" }
+      : receiptOf(row, key);
+  }
+  function acceptFetch(input: ProjectFetch): Acceptance {
+    const claim = readProjectFetch(input);
+    return write(() => {
+      const receipt = lookup(claim);
+      if (receipt) return { kind: "replay", receipt };
+      const stamp = now().toISOString();
+      if (stamp >= claim.deadline)
+        throw new SupervisorError(
+          "PRECONDITION",
+          "Project operation expired before acceptance",
+        );
+      const checkout = checkoutForClaim(ctx, claim);
+      ctx.assertPhysicalAdmission();
+      reserveCheckout(ctx, claim, checkout, stamp);
+      db.prepare(
+        `INSERT INTO non_run_command_receipts
+        (operation_id,purpose,host_key,host_id,store_id,project_id,authority_digest,request_sha256,phase,created_at,updated_at,expires_at)
+        VALUES (?,'remote_mutation',?,?,?,?,?,?,'accepted',?,?,?)`,
+      ).run(
+        claim.operationId,
+        ctx.hostKey,
+        claim.hostId,
+        ctx.storeId,
+        claim.projectId,
+        claim.authorityDigest,
+        claim.requestDigest,
+        stamp,
+        stamp,
+        claim.deadline,
+      );
+      return { kind: "execute", checkout };
+    });
+  }
+  function requireWriter(claim: ProjectFetch): Checkout {
+    const active = lookup(claim);
+    if (
+      active?.phase !== "accepted" ||
+      now().toISOString() >= claim.deadline ||
+      !db
+        .prepare(
+          `SELECT 1 FROM managed_project_checkouts
+      WHERE project_id=? AND checkout_generation=? AND writer_claim_id=? AND writer_fence=? AND removed_at IS NULL`,
+        )
+        .get(
+          claim.projectId,
+          claim.checkoutGeneration,
+          claim.operationId,
+          claim.fence,
+        )
+    )
+      conflict();
+    return checkoutForClaim(ctx, readProjectFetch(claim));
+  }
+  function settle(value: ProjectReceipt): ProjectReceipt {
+    const receipt = readProjectReceipt(value);
+    return write(() => {
+      const previous = lookup(receipt);
+      if (!previous) conflict();
+      if (previous.phase !== "accepted" && previous.phase !== "indeterminate") {
+        if (projectReceiptDigest(previous) !== projectReceiptDigest(receipt))
+          conflict();
+        return previous;
+      }
+      db.prepare(
+        `UPDATE non_run_command_receipts SET phase=?,result_json=?,error_json=?,updated_at=? WHERE operation_id=?`,
+      ).run(
+        receipt.phase,
+        receipt.phase === "completed" ? JSON.stringify(receipt.result) : null,
+        receipt.phase === "rejected" ? JSON.stringify(receipt.error) : null,
+        now().toISOString(),
+        receipt.operationId,
+      );
+      if (receipt.phase !== "indeterminate")
+        db.prepare(
+          "UPDATE managed_project_checkouts SET writer_claim_id=NULL WHERE writer_claim_id=?",
+        ).run(receipt.operationId);
+      return receipt;
+    });
+  }
+  function retire(ack: ProjectRetirement): ProjectReceipt {
+    const stamp = now().toISOString();
+    write(() => {
+      const row = load(ack);
+      if (
+        !row ||
+        !["completed", "rejected"].includes(row.phase) ||
+        projectReceiptDigest(receiptOf(row, ack)) !== ack.appliedDigest
+      )
+        throw new SupervisorError(
+          "CONFLICT",
+          "Invalid project receipt acknowledgement",
+        );
+      db.prepare(
+        "UPDATE non_run_command_receipts SET acknowledged_at=?,updated_at=? WHERE operation_id=? AND acknowledged_at IS NULL",
+      ).run(stamp, stamp, ack.operationId);
+    });
+    return write(() => {
+      db.prepare(
+        "UPDATE non_run_command_receipts SET retired_at=?,updated_at=? WHERE operation_id=? AND acknowledged_at IS NOT NULL AND retired_at IS NULL",
+      ).run(stamp, stamp, ack.operationId);
+      const receipt = lookup(ack);
+      if (receipt?.phase !== "retired") conflict();
+      return receipt;
+    });
+  }
+  return {
+    acceptFetch,
+    lookup,
+    retire,
+    requireWriter,
+    complete: (key: ProjectLookup, result: ProjectObject) =>
+      settle({ ...projectLookup(key), phase: "completed", result }),
+    reject: (key: ProjectLookup, error: ProjectFailure) =>
+      settle({ ...projectLookup(key), phase: "rejected", error }),
+    markIndeterminate: (key: ProjectLookup) =>
+      settle({ ...projectLookup(key), phase: "indeterminate" }),
+  };
+}

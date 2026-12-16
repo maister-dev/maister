@@ -1,0 +1,265 @@
+import { exactRecord, isRuntimeEventWatermark } from "./execution-host-reads";
+import {
+  isWorkspaceSourceRef,
+  workspaceEvidenceDigest,
+} from "./workspace-prepare";
+import { GIT_OBJECT_ID } from "./wait-head";
+
+export type ProjectLookup = Readonly<{
+  operationId: string;
+  hostId: string;
+  storeId: string;
+  requestDigest: string;
+}>;
+export type ProjectRetirement = ProjectLookup &
+  Readonly<{ appliedDigest: string }>;
+export type ProjectObject = Readonly<{
+  objectId: string;
+  sha256: string;
+  byteLength: number;
+}>;
+export type ProjectFetch = ProjectLookup &
+  Readonly<{
+    authorityDigest: string;
+    deadline: string;
+    projectId: string;
+    grantRevision: string;
+    sourceRevision: string;
+    checkoutGeneration: number;
+    fence: number;
+    action: "fetch";
+    remoteId: "origin";
+    branch: string;
+    expectedHead: string;
+    targetDigest: string;
+    decisionId: string;
+  }>;
+export type ProjectFailure =
+  | { status: 422; code: "CONFIG"; reason: "source_locator_unapproved" }
+  | { status: 409; code: "PRECONDITION"; reason: "project_binding_required" }
+  | { status: 409; code: "CONFLICT"; reason: "non_run_operation_conflict" }
+  | {
+      status: 503;
+      code: "EXECUTOR_UNAVAILABLE";
+      reason: "source_unavailable" | "effect_unconfirmed";
+    };
+
+export type ProjectReceipt = ProjectLookup &
+  (
+    | { phase: "accepted" | "indeterminate" | "retired" }
+    | { phase: "completed"; result: ProjectObject }
+    | { phase: "rejected"; error: ProjectFailure }
+  );
+
+export function projectRemoteTargetDigest(
+  locator: string,
+  branch: string,
+): string {
+  return workspaceEvidenceDigest([
+    "project-remote-target.v1",
+    "fetch",
+    "origin",
+    locator,
+    branch,
+  ]);
+}
+
+export function projectOperationDigest(
+  input: Omit<ProjectFetch, "requestDigest"> & { requestDigest?: string },
+): string {
+  const { requestDigest: _, ...payload } = input;
+  return workspaceEvidenceDigest([
+    "project-operation.v1",
+    "remote_mutation",
+    payload,
+  ]);
+}
+
+export function projectReceiptDigest(receipt: ProjectReceipt): string {
+  return workspaceEvidenceDigest(["project-receipt.v1", receipt]);
+}
+
+const lookupFields = ["operationId", "hostId", "storeId", "requestDigest"];
+const id = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/u;
+const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/iu;
+const digest = /^[a-f0-9]{64}$/u;
+function matches(v: unknown, pattern: RegExp): v is string {
+  return typeof v === "string" && pattern.test(v);
+}
+function positive(v: unknown): v is number {
+  return typeof v === "number" && Number.isSafeInteger(v) && v > 0;
+}
+export function projectLookup({
+  operationId,
+  hostId,
+  storeId,
+  requestDigest,
+}: ProjectLookup): ProjectLookup {
+  return { operationId, hostId, storeId, requestDigest };
+}
+function lookupFromFields(
+  r: Record<string, unknown> | undefined,
+): ProjectLookup {
+  if (
+    !r ||
+    !matches(r.operationId, uuid) ||
+    !matches(r.hostId, id) ||
+    !matches(r.storeId, id) ||
+    !matches(r.requestDigest, digest)
+  )
+    throw new Error("Invalid project operation identity");
+  return {
+    operationId: r.operationId,
+    hostId: r.hostId,
+    storeId: r.storeId,
+    requestDigest: r.requestDigest,
+  };
+}
+export function readProjectLookup(value: unknown): ProjectLookup {
+  return lookupFromFields(exactRecord(value, lookupFields));
+}
+export function readProjectRetirement(value: unknown): ProjectRetirement {
+  const r = exactRecord(value, [...lookupFields, "appliedDigest"]);
+  if (!r || !matches(r.appliedDigest, digest))
+    throw new Error("Invalid project acknowledgement");
+  return { ...lookupFromFields(r), appliedDigest: r.appliedDigest };
+}
+export function readProjectFetch(value: unknown): ProjectFetch {
+  const r = exactRecord(value, [
+    ...lookupFields,
+    "authorityDigest",
+    "deadline",
+    "projectId",
+    "grantRevision",
+    "sourceRevision",
+    "checkoutGeneration",
+    "fence",
+    "action",
+    "remoteId",
+    "branch",
+    "expectedHead",
+    "targetDigest",
+    "decisionId",
+  ]);
+  if (
+    !r ||
+    !matches(r.projectId, id) ||
+    !matches(r.authorityDigest, digest) ||
+    !matches(r.targetDigest, digest) ||
+    !matches(r.decisionId, id) ||
+    !isRuntimeEventWatermark(r.grantRevision) ||
+    r.grantRevision === "0" ||
+    !isRuntimeEventWatermark(r.sourceRevision) ||
+    !positive(r.checkoutGeneration) ||
+    !positive(r.fence) ||
+    r.action !== "fetch" ||
+    r.remoteId !== "origin" ||
+    typeof r.branch !== "string" ||
+    r.branch.length > 512 ||
+    !isWorkspaceSourceRef(r.branch) ||
+    !matches(r.expectedHead, GIT_OBJECT_ID) ||
+    typeof r.deadline !== "string" ||
+    !Number.isFinite(Date.parse(r.deadline)) ||
+    new Date(r.deadline).toISOString() !== r.deadline
+  )
+    throw new Error("Invalid project acquisition claim");
+  const claim: ProjectFetch = {
+    ...lookupFromFields(r),
+    action: r.action,
+    remoteId: r.remoteId,
+    branch: r.branch,
+    authorityDigest: r.authorityDigest,
+    deadline: r.deadline,
+    projectId: r.projectId,
+    grantRevision: r.grantRevision,
+    sourceRevision: r.sourceRevision,
+    checkoutGeneration: r.checkoutGeneration,
+    fence: r.fence,
+    expectedHead: r.expectedHead,
+    decisionId: r.decisionId,
+    targetDigest: r.targetDigest,
+  };
+  if (projectOperationDigest(claim) !== claim.requestDigest)
+    throw new Error("Project request digest mismatch");
+  return claim;
+}
+
+export function readProjectObject(value: unknown): ProjectObject {
+  const r = exactRecord(value, ["objectId", "sha256", "byteLength"]);
+  if (
+    !r ||
+    !matches(r.objectId, uuid) ||
+    !matches(r.sha256, digest) ||
+    !(r.byteLength === 0 || positive(r.byteLength)) ||
+    r.byteLength > 8_388_608 ||
+    (r.byteLength === 0 &&
+      r.sha256 !==
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
+  )
+    throw new Error("Invalid project object");
+  return { objectId: r.objectId, sha256: r.sha256, byteLength: r.byteLength };
+}
+
+export function readProjectReceipt(value: unknown): ProjectReceipt {
+  const keys = [...lookupFields, "phase"];
+  const simple = exactRecord(value, keys);
+  if (
+    simple &&
+    (simple.phase === "accepted" ||
+      simple.phase === "retired" ||
+      simple.phase === "indeterminate")
+  )
+    return { ...lookupFromFields(simple), phase: simple.phase };
+  const completed = exactRecord(value, [...keys, "result"]);
+  if (completed?.phase === "completed")
+    return {
+      ...lookupFromFields(completed),
+      phase: "completed",
+      result: readProjectObject(completed.result),
+    };
+  const rejected = exactRecord(value, [...keys, "error"]);
+  if (rejected?.phase === "rejected") {
+    const e = exactRecord(rejected.error, ["code", "status", "reason"]);
+    if (
+      e?.code === "CONFIG" &&
+      e.status === 422 &&
+      e.reason === "source_locator_unapproved"
+    )
+      return {
+        ...lookupFromFields(rejected),
+        phase: "rejected",
+        error: { code: e.code, status: e.status, reason: e.reason },
+      };
+    if (
+      e?.code === "PRECONDITION" &&
+      e.status === 409 &&
+      e.reason === "project_binding_required"
+    )
+      return {
+        ...lookupFromFields(rejected),
+        phase: "rejected",
+        error: { code: e.code, status: e.status, reason: e.reason },
+      };
+    if (
+      e?.code === "CONFLICT" &&
+      e.status === 409 &&
+      e.reason === "non_run_operation_conflict"
+    )
+      return {
+        ...lookupFromFields(rejected),
+        phase: "rejected",
+        error: { code: e.code, status: e.status, reason: e.reason },
+      };
+    if (
+      e?.code === "EXECUTOR_UNAVAILABLE" &&
+      e.status === 503 &&
+      (e.reason === "source_unavailable" || e.reason === "effect_unconfirmed")
+    )
+      return {
+        ...lookupFromFields(rejected),
+        phase: "rejected",
+        error: { code: e.code, status: e.status, reason: e.reason },
+      };
+  }
+  throw new Error("Invalid project receipt");
+}
