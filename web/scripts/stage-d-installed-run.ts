@@ -9,7 +9,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { expect, type Page } from "@playwright/test";
 
-import { MAX_OBJECT_RESPONSE_BYTES } from "../../runtime/object-integrity";
+import { MAX_LOGICAL_OBJECT_BYTES, MAX_OBJECT_RESPONSE_BYTES } from "../../runtime/object-integrity";
 import type { SupervisorRelease } from "../../supervisor/src/release-manifest";
 import { TASK_LAUNCH_V2_MEDIA_TYPE, taskLaunchV2ReceiptSchema, type TaskLaunchV2Receipt } from "@/lib/tasks/launch-v2-receipt";
 import { seedTaskLaunchFixture, type TaskLaunchFixture } from "../test-support/task-launch-admission";
@@ -175,6 +175,65 @@ export async function seedBusyHostTasks(database: StartedPostgresTestDb, fixture
   return titles;
 }
 
+/** IT-RPC-08. Keep the workload open until the capture receipt is visible on both peers. */
+async function captureDuringEdit(
+  page: Page, database: StartedPostgresTestDb, host: InstalledRunFixture, requestId: string,
+) {
+  const native = new DatabaseSync(join(host.env.MAISTER_RUNTIME_ROOT!, ".maister", "execution-host", "state.sqlite"), { readOnly: true });
+  try {
+    const source = async () => {
+      const run = (await database.pool.query<{ id: string }>(
+        "SELECT id FROM runs WHERE task_launch_intent_id=$1 AND status='Running'", [requestId],
+      )).rows[0];
+      if (!run) return null;
+      const checkout = native.prepare("SELECT real_path FROM workspaces WHERE run_id=?").get(run.id);
+      if (typeof checkout?.real_path !== "string") return null;
+      const content = await readFile(join(checkout.real_path, proofFile), "utf8");
+      return content.endsWith("change") ? { path: checkout.real_path, runId: run.id } : null;
+    };
+    await expect.poll(source, { timeout: 90_000 }).toBeTruthy();
+    const active = await source();
+    assert(active);
+    const { path, runId } = active;
+    const base = `/api/runs/${runId}`;
+    const witnessReply = await page.request.get(`${base}/changes/media?path=${proofFile}`);
+    assert.equal(witnessReply.status(), 200, "Read the active worktree");
+    const { workspaceId, witness } = await witnessReply.json();
+    const publish = (intentKey: string) => page.request.post(base + "/attachments", {
+      headers: { origin: new URL(page.url()).origin },
+      data: { intentKey, name: "Proof", source: { kind: "workspace_capture", workspaceId, witness, path: proofFile, side: "worktree" } },
+    });
+    const intent = randomUUID();
+    const admitted = await publish(intent);
+    assert([201, 202].includes(admitted.status()), `Capture admission returned ${admitted.status()} ${await admitted.text()}`);
+    const { intentId } = await admitted.json();
+    await expect.poll(async () => (await page.request.get(`${base}/attachments/intents/${intent}`)).json(),
+      { timeout: 30_000 }).toMatchObject({ state: "sealed", attachmentId: intentId });
+    const replay = await publish(intent);
+    assert.equal(replay.status(), 200);
+    assert.equal((await replay.json()).attachmentId, intentId);
+    const receipts = native.prepare("SELECT command_id,phase FROM command_receipts WHERE run_id=? AND kind='workspace.attachment-capture'").all(runId);
+    assert.equal(receipts.length, 1);
+    assert.equal(receipts[0].phase, "completed");
+    const publication = (await database.pool.query(
+      "SELECT reserved_object_id,object_id FROM media_publications WHERE id=$1", [intentId],
+    )).rows[0];
+    assert.equal(publication.reserved_object_id, receipts[0].command_id);
+    assert.equal(publication.object_id, receipts[0].command_id);
+    await writeFile(join(path, ".capture-complete"), "", { flag: "wx" });
+    return async () => {
+      const prior = await publish(intent);
+      assert.equal(prior.status(), 200);
+      assert.equal((await prior.json()).attachmentId, intentId);
+      const rejected = await publish(randomUUID());
+      assert.equal(rejected.status(), 409, `Released assignment capture returned ${rejected.status()}`);
+      return { objectId: publication.object_id, released: rejected.status() };
+    };
+  } finally {
+    native.close();
+  }
+}
+
 /** IT-RPC-06. Exercise node-relative and cumulative restrictions through the enrolled reader. */
 export async function observeMutationGates(
   page: Page, database: StartedPostgresTestDb, host: InstalledRunFixture, hostId: string, mode: "wss" | "httpsPoll",
@@ -190,8 +249,10 @@ export async function observeMutationGates(
   const results = [];
   for (const rule of ["must_touch", "must_not_touch"] as const) {
     const title = `RPE RPC-06 ${rule} ${mode}`;
+    const barrier = rule === "must_touch"
+      ? "; while test ! -f .capture-complete; do sleep 0.2; done; rm .capture-complete" : "";
     const edit = {
-      id: "edit", type: "cli", action: { command: `printf 'change' >> ${proofFile}` },
+      id: "edit", type: "cli", action: { command: `printf 'change' >> ${proofFile}${barrier}` },
       transitions: { success: rule === "must_touch" ? "done" : "review" },
     };
     const gate = { id: "guard", kind: "artifact_required", mode: "blocking" };
@@ -214,6 +275,7 @@ export async function observeMutationGates(
       const observed = async () => (await database.pool.query<{ id: string; status: string }>(
         "SELECT id,status FROM runs WHERE task_launch_intent_id=$1", [requestId],
       )).rows[0];
+      const afterRelease = rule === "must_touch" ? await captureDuringEdit(page, database, host, requestId) : null;
       await expect.poll(observed, { timeout: 90_000 }).toMatchObject({
         status: expect.stringMatching(/^(Review|Failed|Crashed|Abandoned)$/u),
       });
@@ -239,12 +301,45 @@ export async function observeMutationGates(
         assert.equal(rows[0].status, "failed");
         assert.deepEqual(rows[0].verdict.reasons, ["must_not_touch: 1 violation(s): " + proofFile]);
       }
-      results.push({ rule, checkpoint, verdict: rows[0].verdict });
+      results.push({ rule, checkpoint, verdict: rows[0].verdict, capture: await afterRelease?.() });
     } catch (error) {
       return reportInstalledRunFailure(database, requestId, hostId, error);
     }
   }
   return results;
+}
+
+/** IT-RPC-08. Read a real witnessed change on a private host after the driver finished. */
+async function verifyWorkspaceMedia(page: Page, runId: string, checkout: string) {
+  const path = "rpe-preview.png";
+  const target = join(checkout, path);
+  const small = await page.screenshot({ type: "png", clip: { x: 0, y: 0, width: 8, height: 8 } });
+  const url = `/api/runs/${runId}/changes/media?path=${path}`;
+  const select = async () => {
+    const response = await page.request.get(url);
+    assert.equal(response.status(), 200, `media witness returned ${response.status()}`);
+    const { workspaceId, witness, after } = await response.json();
+    assert.equal(after, path);
+    assert.match(witness, /^[0-9a-f]{64}$/u);
+    return url + "&" + new URLSearchParams({ workspaceId, witness, side: "worktree" });
+  };
+  await writeFile(target, small, { flag: "wx" });
+  try {
+    const selected = await select();
+    const preview = await page.request.get(selected);
+    assert.equal(preview.status(), 200, `media read returned ${preview.status()}`);
+    assert.equal(preview.headers()["x-content-type-options"], "nosniff");
+    assert.equal((await preview.body()).subarray(1, 4).toString(), "PNG");
+    await writeFile(target, Buffer.from("changed since selection"));
+    const replaced = await page.request.get(selected);
+    assert.equal(replaced.status(), 409);
+    await writeFile(target, Buffer.alloc(MAX_LOGICAL_OBJECT_BYTES + 1));
+    const oversize = await page.request.get(await select());
+    assert.equal(oversize.status(), 415);
+    return { preview: preview.status(), replaced: replaced.status(), oversize: oversize.status() };
+  } finally {
+    await rm(target);
+  }
 }
 
 /** IT-RPC-07. Read the retained owner through both authenticated browser routes. */
@@ -337,7 +432,8 @@ export async function observeEntryCheckpoint(
       assert.equal(await readFile(join(worktree.real_path, proofFile), "utf8"), "Before the Run\nRewound on the enrolled supervisor\n");
       assert.equal(native.prepare("SELECT count(*) AS n FROM command_receipts WHERE run_id=? AND kind='session.prompt'").get(runId)?.n, 2);
       const review = await verifyRetainedReview(page, runId, String(rows[2].snapshot));
-      return { mode, checkpoint, restore, tree: rows[0].tree, attempts, review };
+      const media = await verifyWorkspaceMedia(page, runId, worktree.real_path);
+      return { mode, checkpoint, restore, tree: rows[0].tree, attempts, review, media };
     } finally {
       native.close();
     }

@@ -43,6 +43,7 @@ import {
   readHttpsMultiWindowOffer,
   readHttpsObjectTransfer,
 } from "./https-object-data";
+import { workspaceCaptureControl } from "../workspace-capture-control";
 import { bindingControl } from "../project-binding-delivery";
 
 import {
@@ -228,6 +229,8 @@ export async function receiveHttpsFrames(
                 ? transfer.command.payload
                 : ledger.success
                   ? await readLedgerControl(tx, lease.hostId, ledger.data)
+                  : row.request.operation === "captureWorkspaceAttachment"
+                    ? await workspaceCaptureControl(tx, lease.hostId, row.request)
                   : eventAck.success
                     ? {
                         operation: eventAck.data.operation,
@@ -261,6 +264,7 @@ export async function receiveHttpsFrames(
               } else if (
                 !ledger.success &&
                 !transfer &&
+                control.operation !== "captureWorkspaceAttachment" &&
                 control.operation !== "applyProjectBinding" &&
                 control.operation !== "checkProjectRunner" &&
                 control.operation !== "streamRuntimeEvents"
@@ -718,6 +722,7 @@ export async function acceptHttpsFrames(
           eventAck.data.claimOwner,
         );
       } else if (
+        relay.request.operation !== "captureWorkspaceAttachment" &&
         relay.request.operation !== "applyProjectBinding" &&
         relay.request.operation !== "checkProjectRunner" &&
         !ledger.success

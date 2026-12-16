@@ -25,6 +25,7 @@ export async function sealWorkspaceOutput(
     bytes: Buffer;
     source:
       | { workspaceWorkloadCommandId: string }
+      | { workspaceGitMedia: { handle: string; generation: number; base: string; sourceWitness: string } }
       | {
           workspaceGitDiff: {
             handle: string;

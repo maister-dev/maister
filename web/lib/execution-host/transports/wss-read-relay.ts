@@ -8,6 +8,7 @@ import type {
   ExecutionHostBindingRelay,
   ExecutionHostRelayOperation,
   ExecutionHostLedgerRelay,
+  WorkspaceCaptureRelay,
 } from "../../../../runtime/execution-host-control";
 import type { ImmutableObjectReference } from "../../../../runtime/command-evidence";
 import type {
@@ -176,6 +177,9 @@ export function createWssReadRelay(
     dispatchBindingLocal: (
       lease: ActiveDeliveryLease,
       request: ExecutionHostBindingRelay,
+    ) => Promise<ExecutionHostReadResult>;
+    dispatchCaptureLocal?: (
+      lease: ActiveDeliveryLease, request: WorkspaceCaptureRelay,
     ) => Promise<ExecutionHostReadResult>;
     dispatchRunnerCheckLocal?: (
       lease: ActiveDeliveryLease, request: ProjectRunnerCheckRelay,
@@ -478,6 +482,11 @@ export function createWssReadRelay(
       if (!matches(lease, row) || lease.gatewayId !== gatewayId) {
         await report(row, null);
 
+        return;
+      }
+      if (row.request.operation === "captureWorkspaceAttachment") {
+        if (!input.dispatchCaptureLocal) throw refusal("execution_host_operation_unavailable", "Capture is unavailable");
+        await report(row, await input.dispatchCaptureLocal(lease, row.request));
         return;
       }
       if (row.request.operation === "checkProjectRunner") {

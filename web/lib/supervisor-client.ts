@@ -20,7 +20,7 @@ import type {
   WorkspaceRevisionObservation,
   WorkspaceSourceRefPage,
 } from "../../runtime/workspace-prepare";
-import type { WorkspaceCommandReceipt, WorkspaceCommandRequest, WorkspaceDiffQuery, WorkspaceEvidenceObject, WorkspaceLogQuery, WorkspaceMaterializeRequest, WorkspacePrepareRequest, WorkspaceStatus, WorkspaceWorkloadRequest, WorkspaceCancelWorkloadRequest } from "../../runtime/workspace-prepare";
+import type { WorkspaceCommandReceipt, WorkspaceCommandRequest, WorkspaceDiffQuery, WorkspaceEvidenceObject, WorkspaceMediaEvidence, WorkspaceLogQuery, WorkspaceMaterializeRequest, WorkspacePrepareRequest, WorkspaceStatus, WorkspaceWorkloadRequest, WorkspaceCancelWorkloadRequest } from "../../runtime/workspace-prepare";
 import type { WorkspaceAttachmentCapture, WorkspaceAttachmentSeal, WorkspaceChangePreview, WorkspaceChangeQuery, WorkspaceFileMediaQuery } from "../../runtime/workspace-change-preview";
 import type { WorkspacePullRequestQuery, WorkspacePullRequestStatus } from "../../runtime/workspace-prepare";
 import type {
@@ -97,6 +97,8 @@ import {
   WorkspacePrepareAcceptanceSchema,
   WorkspaceCommandReceiptSchema,
   WorkspaceEvidenceObjectSchema,
+  WorkspaceMediaEvidenceSchema,
+  WorkspaceAttachmentSealSchema,
   WorkspacePublicationTargetSchema,
   WorkspacePullRequestStatusSchema,
   WorkspaceChangeSummarySchema,
@@ -2307,10 +2309,7 @@ export async function captureWorkspaceAttachment(
     fallbackCode: "ACP_PROTOCOL",
     timeoutMs: 15_000,
   });
-  const receipt = z.strictObject({
-    objectId: z.uuid(), generation: z.literal(1),
-    sha256: z.string().regex(/^[a-f0-9]{64}$/), byteSize: z.int().nonnegative(),
-  }).safeParse(result.body);
+  const receipt = WorkspaceAttachmentSealSchema.safeParse(result.body);
   if (!receipt.success || receipt.data.objectId !== input.commandId)
     throw new MaisterError("ACP_PROTOCOL", "Selected host returned an invalid attachment capture seal");
 
@@ -2748,13 +2747,17 @@ export async function getWorkspaceFileMedia(
   handle: string,
   input: WorkspaceFileMediaQuery,
   signal?: AbortSignal,
-): Promise<Uint8Array> {
+): Promise<WorkspaceMediaEvidence> {
   const query = new URLSearchParams({ ...input, generation: String(input.generation) });
-  const content = await verifyRuntimeObjectResponse(
-    await openBoundedHostContent(`/v1/workspaces/${encodeURIComponent(handle)}/file-content?${query}`, "getWorkspaceFileMedia", { signal }),
-    {},
-  );
-  return new Uint8Array(await new Response(content.body).arrayBuffer());
+  const response = await request<unknown>({
+    method: "GET",
+    path: `/v1/workspaces/${encodeURIComponent(handle)}/media-object?${query}`,
+    ctx: "getWorkspaceFileMedia", fallbackCode: "ACP_PROTOCOL", timeoutMs: ADMIN_READ_TIMEOUT_MS, signal,
+  });
+  const result = WorkspaceMediaEvidenceSchema.safeParse(response.body);
+  if (response.status !== 200 || !result.success)
+    throw new MaisterError("ACP_PROTOCOL", "The host returned an invalid media object");
+  return result.data;
 }
 
 async function openBoundedHostContent(

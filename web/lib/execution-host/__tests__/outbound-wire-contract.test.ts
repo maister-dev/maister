@@ -138,6 +138,43 @@ test("RPE RPW-03 T30 shared WSS and HTTPS command decoder rejects a valid answer
   );
 });
 
+test("IT-RPC-08 negotiates owner-scoped file inspection and attachment capture with both channels", () => {
+  const methods = ["getWorkspaceRepositoryFiles", "getWorkspaceChangePreview", "getWorkspaceFileMedia", "captureWorkspaceAttachment"];
+  const id = randomUUID();
+  const handle = "ws_" + randomUUID().replaceAll("-", "");
+  const base = "f".repeat(40);
+  const sourceWitness = "a".repeat(64);
+  const frame = (operation: string, query: object) => ({
+    kind: "command", sessionId: id, generation: "1", correlationId: id,
+    payload: { operation, arguments: [handle, query] },
+  });
+  for (const mode of ["wss", "httpsPoll"] as const) {
+    const advertised = [HTTPS_POLL_LEDGER_CAPABILITY, ...methods];
+    expect(effectiveExecutionHostOperations(mode, advertised)).toEqual(expect.arrayContaining(methods));
+    expect(effectiveExecutionHostOperations(mode, [HTTPS_POLL_LEDGER_CAPABILITY]))
+      .not.toEqual(expect.arrayContaining(methods));
+  }
+  const range = { generation: 2, base };
+  const selected = { ...range, sourceWitness, path: "docs/page.md" };
+  const capture = {
+    commandId: id, assignmentId: randomUUID(), assignmentEpoch: 3, runId: randomUUID(),
+    payload: { intentKey: "fixture", workspaceGeneration: 2, base, witness: sourceWitness, path: selected.path, side: "worktree" },
+  };
+  for (const request of [
+    frame(methods[0], range), frame(methods[1], { ...range, mode: "changes", includeIndexWitness: true }),
+    frame(methods[1], { ...selected, mode: "file" }), frame(methods[2], { ...selected, side: "base" }),
+    frame(methods[3], capture),
+  ]) expect(readWssCommand(request)).toEqual(request);
+  for (const request of [
+    frame(methods[0], { ...range, base: "main" }), frame(methods[1], { ...range, mode: "file" }),
+    frame(methods[1], { ...selected, mode: "literal", cursor: "x" }),
+    frame(methods[1], { ...range, mode: "changes", limit: 51 }),
+    frame(methods[2], { ...selected, side: "index" }), frame(methods[2], { ...selected, side: "base", path: ".env" }),
+    frame(methods[3], { ...capture, assignmentEpoch: 0 }),
+    frame(methods[3], { ...capture, payload: { ...capture.payload, path: "../secret" } }),
+  ]) expect(() => readWssCommand(request)).toThrow();
+});
+
 test("IT-RPC-07 accepts scoped summaries and fingerprints on W and H only with a valid Git range", () => {
   const summary = "getWorkspaceChangeSummary";
   const fingerprint = "getWorkspaceReviewFingerprint";

@@ -5,6 +5,10 @@ import type { createExecutionHostWssGateway } from "./wss-gateway";
 import { readTransportCommandReceipt } from "../command-receipt";
 import { verifyRuntimeObjectResponse } from "../runtime-object-response";
 import {
+  WorkspaceAttachmentSealSchema,
+  WorkspaceChangePreviewSchema,
+  WorkspaceRepositoryFilesSchema,
+  WorkspaceMediaEvidenceSchema,
   WorkspaceChangeSummarySchema,
   WorkspaceCommandReceiptSchema,
   WorkspaceReviewFingerprintSchema,
@@ -28,6 +32,7 @@ type OutboundGateway = Pick<
   ReturnType<typeof createExecutionHostWssGateway>,
   | "read"
   | "checkProjectRunner"
+  | "captureWorkspaceAttachment"
   | "openObject"
   | "createSession"
   | "startPrompt"
@@ -230,6 +235,32 @@ export function createOutboundExecutionHostTransport(
       return WorkspaceReviewFingerprintSchema.parse(
         await read({ operation: "getWorkspaceReviewFingerprint", arguments: [handle, query] }),
       );
+    },
+    async getWorkspaceRepositoryFiles(handle, query) {
+      return WorkspaceRepositoryFilesSchema.parse(
+        await read({ operation: "getWorkspaceRepositoryFiles", arguments: [handle, query] }),
+      ).paths;
+    },
+    async getWorkspaceChangePreview(handle, query) {
+      return WorkspaceChangePreviewSchema.parse(
+        await read({ operation: "getWorkspaceChangePreview", arguments: [handle, query] }),
+      );
+    },
+    async getWorkspaceFileMedia(handle, query, signal) {
+      signal?.throwIfAborted();
+      const result = await read({ operation: "getWorkspaceFileMedia", arguments: [handle, query] });
+      signal?.throwIfAborted();
+      return WorkspaceMediaEvidenceSchema.parse(result);
+    },
+    async captureWorkspaceAttachment(handle, input) {
+      const result = await gateway.captureWorkspaceAttachment(hostId, {
+        operation: "captureWorkspaceAttachment", arguments: [handle, input],
+      });
+      if (result.status !== 200) throw supervisorErrorToMaister(result.status, result.body, "ACP_PROTOCOL");
+      const seal = WorkspaceAttachmentSealSchema.safeParse(result.body);
+      if (!seal.success || seal.data.objectId !== input.commandId)
+        throw new MaisterError("ACP_PROTOCOL", "Workspace capture returned a different object");
+      return seal.data;
     },
     async getWorkspaceLog(handle, query) {
       return WorkspaceEvidenceObjectSchema.parse(

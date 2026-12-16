@@ -1,3 +1,4 @@
+import type { WorkspaceAttachmentCapture } from "./workspace-change-preview";
 import type {
   ExecutionHostRead,
   ExecutionHostReadResult,
@@ -21,6 +22,8 @@ import type { ProjectRunnerCheckControl, ProjectRunnerCheckRelay } from "./execu
 import type { ExecutionHostMode } from "./execution-host-hello";
 import type { ProjectBindingUpdate } from "./execution-host-project-binding";
 
+import { GIT_OBJECT_ID } from "./wait-head";
+import { isPublicChangePath } from "./workspace-change-preview";
 import { connectorCapabilities, intersectOperations, workloadTokens, workloadVariants } from "./execution-host-profile";
 import { PROJECT_RUNNER_CHECK_TIMEOUT_MS, readProjectRunnerCheckWorkloadInput } from "./execution-host-runner-check";
 import { EXECUTION_HOST_KEY_PATTERN } from "./execution-host-address";
@@ -544,7 +547,16 @@ export type ExecutionHostBindingRelay = Readonly<{
   operation: "applyProjectBinding";
   arguments: [projectId: string, revision: string];
 }>;
+export type WorkspaceCaptureControl = Readonly<{
+  operation: "captureWorkspaceAttachment";
+  arguments: [handle: string, input: WorkspaceAttachmentCapture];
+}>;
+export type WorkspaceCaptureRelay = Readonly<{
+  operation: "captureWorkspaceAttachment";
+  arguments: [commandId: string];
+}>;
 export type ExecutionHostControl =
+  | WorkspaceCaptureControl
   | ProjectRunnerCheckControl
   | ExecutionHostRead
   | ExecutionHostBindingControl
@@ -577,6 +589,7 @@ export type ExecutionHostEventAckRelay = RuntimeEventAckControl & {
   claimOwner: string;
 };
 export type ExecutionHostRelayOperation =
+  | WorkspaceCaptureRelay
   | ProjectRunnerCheckRelay
   | ExecutionHostRead
   | ExecutionHostBindingRelay
@@ -610,6 +623,7 @@ export const executionHostWssOperations = [
   "openRuntimeObjectContent",
   "applyProjectBinding",
   "checkProjectRunner",
+  "captureWorkspaceAttachment",
 ] as const;
 export const EXECUTION_HOST_CONTROL_PROTOCOL = "maister.execution-host.v1";
 
@@ -670,6 +684,7 @@ export const executionHostPollControlOperations = [
   ),
   "applyProjectBinding",
   "checkProjectRunner",
+  "captureWorkspaceAttachment",
 ] as const;
 
 /** The same mode ceiling applies at offer, activation and connector reply verification. */
@@ -724,7 +739,9 @@ export function executionHostControlTimeoutMs(
     return options?.multiWindowV2 ? MULTI_WINDOW_ATTEMPT_DEADLINE_MS : 20_000;
   if (operation === "getWorkspaceDiff" || operation === "getWorkspaceChangeSummary" ||
       operation === "getWorkspaceReviewFingerprint") return 10_000;
-  if (operation === "getWorkspaceLog") return 10_000;
+  if (operation === "getWorkspaceLog" || operation === "getWorkspaceChangePreview" ||
+      operation === "getWorkspaceFileMedia" || operation === "getWorkspaceRepositoryFiles") return 10_000;
+  if (operation === "captureWorkspaceAttachment") return 15_000;
   if (operation === "resolveWorkspaceRevision") return 75_000;
   if (operation === "listWorkspaceSourceRefs") return 10_000;
   if (operation === "sendWorkspaceGitCommand") return 30_000;
@@ -740,9 +757,40 @@ export function executionHostControlTimeoutMs(
   return 5_000;
 }
 
+function captureArguments(value: unknown): WorkspaceCaptureControl["arguments"] {
+  if (!Array.isArray(value) || value.length !== 2 || typeof value[0] !== "string" || !/^ws_[a-f0-9]{32}$/u.test(value[0]))
+    throw new Error("Invalid workspace capture handle");
+  const input = exactRecord(value[1], ["commandId", "runId", "assignmentId", "assignmentEpoch", "payload"]);
+  const fields = ["intentKey", "workspaceGeneration", "base", "witness", "path", "side"];
+  const payload = exactRecord(input?.payload, fields) ?? exactRecord(input?.payload, [...fields, "declaredOutput"]);
+  if (!input || !payload ||
+      typeof input.commandId !== "string" || !executionHostCommandIdPattern.test(input.commandId) ||
+      typeof input.runId !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/u.test(input.runId) ||
+      typeof input.assignmentId !== "string" || !executionHostCommandIdPattern.test(input.assignmentId) ||
+      typeof input.assignmentEpoch !== "number" || !Number.isInteger(input.assignmentEpoch) ||
+      input.assignmentEpoch < 1 || input.assignmentEpoch > 2_147_483_647 ||
+      typeof payload.intentKey !== "string" || !payload.intentKey || payload.intentKey.length > 256 ||
+      typeof payload.workspaceGeneration !== "number" || !Number.isSafeInteger(payload.workspaceGeneration) ||
+      payload.workspaceGeneration < 1 || typeof payload.base !== "string" || !GIT_OBJECT_ID.test(payload.base) ||
+      typeof payload.witness !== "string" || !/^[a-f0-9]{64}$/u.test(payload.witness) ||
+      typeof payload.path !== "string" || !isPublicChangePath(payload.path) ||
+      (payload.side !== "base" && payload.side !== "worktree" && payload.side !== "index") ||
+      ("declaredOutput" in payload && (payload.declaredOutput !== true || payload.side !== "worktree")))
+    throw new Error("Invalid workspace capture request");
+  return [value[0], {
+    commandId: input.commandId, runId: input.runId, assignmentId: input.assignmentId, assignmentEpoch: input.assignmentEpoch,
+    payload: { base: payload.base, workspaceGeneration: payload.workspaceGeneration, intentKey: payload.intentKey,
+      path: payload.path, witness: payload.witness, side: payload.side, ...(payload.declaredOutput ? { declaredOutput: true } : {}) },
+  }];
+}
+
 export function readWssCommand(value: unknown): ExecutionHostControlCommand {
   const { payload: body, ...context } = controlContext(value, "command");
   const payload = exactRecord(body, ["operation", "arguments"]);
+  if (payload?.operation === "captureWorkspaceAttachment")
+    return { ...context, kind: "command", payload: {
+      operation: payload.operation, arguments: captureArguments(payload.arguments),
+    } };
   if (payload?.operation === "checkProjectRunner") {
     if (!Array.isArray(payload.arguments) || payload.arguments.length !== 1)
       throw new Error("Invalid project runner check arguments");
@@ -1119,6 +1167,8 @@ export function readWssCommand(value: unknown): ExecutionHostControlCommand {
 
 export function ledgerCommandId(request: ExecutionHostControl): string | undefined {
   switch (request.operation) {
+    case "captureWorkspaceAttachment":
+      return request.arguments[1].commandId;
     case "retireCommand":
       return request.arguments[0];
     case "sendWorkspacePreparation":
@@ -1178,6 +1228,7 @@ export function readWssReply(value: unknown): ExecutionHostControlReply {
   const operation =
     payload?.operation === "acknowledgeRuntimeEvents" ||
     payload?.operation === "applyProjectBinding" ||
+    payload?.operation === "captureWorkspaceAttachment" ||
     payload?.operation === "checkProjectRunner" ||
     payload?.operation === "openRuntimeObjectContent" ||
     payload?.operation === "uploadRuntimeObject"

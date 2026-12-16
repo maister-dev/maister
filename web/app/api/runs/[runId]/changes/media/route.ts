@@ -137,7 +137,13 @@ export async function GET(
       const bytes = Buffer.from(source === "legacy_branch"
         ? await readWorkspaceBranchComparison(workspace, base, request.signal,
             (branch) => readWitnessedGitSide(branch, selection))
-        : await readWorkspaceFileMedia(db, workspace, { base, ...selection }, request.signal));
+        : await readWorkspaceFileMedia(db, workspace, { base, ...selection }, request.signal, async () => {
+            const current = await read();
+            if (current.source !== source || workspaceWitness(current.workspace) !== workspaceWitness(workspace))
+              throw new MaisterError("UNAUTHORIZED", "Workspace access changed during transfer", {
+                details: { reason: "source_access_revoked" },
+              });
+          }));
       if (isPdfReviewCandidate(path)) return pdfMediaPreviewResponse(bytes, request);
       const recording = recordingMediaTypeForPath(path);
       if (recording) {

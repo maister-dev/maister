@@ -175,6 +175,12 @@ export const WorkspaceEvidenceObjectSchema = z
     headCommit: z.string().regex(GIT_OBJECT_ID).optional(),
   })
   .strict();
+export const WorkspaceMediaEvidenceSchema = z.strictObject({
+  generation, object: WorkspaceEvidenceObjectSchema.shape.object, baseCommit: gitObject, sourceWitness: digest,
+});
+export const WorkspaceAttachmentSealSchema = z.strictObject({
+  objectId: z.uuid(), generation: z.literal(1), sha256: digest, byteSize: z.int().nonnegative(),
+});
 export const WorkspaceGitReviewFileSchema = z.strictObject({
   path: z.string().min(1),
   oldPath: z.string().min(1).optional(),

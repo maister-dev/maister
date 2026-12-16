@@ -404,6 +404,24 @@
       "deadlineMs": 10000,
       "outcome": "read"
     },
+    "getWorkspaceFileMedia": {
+      "profile": "control",
+      "direction": "webToHost",
+      "direct": "createLocalDirectTransport.getWorkspaceFileMedia",
+      "authority": "workspaceReader",
+      "owner": "workspace generation and bounded file",
+      "deadlineMs": 10000,
+      "outcome": "retryRange"
+    },
+    "captureWorkspaceAttachment": {
+      "profile": "control",
+      "direction": "webToHost",
+      "direct": "createLocalDirectTransport.captureWorkspaceAttachment",
+      "authority": "workspaceOwner",
+      "owner": "current Run assignment and workspace generation",
+      "deadlineMs": 15000,
+      "outcome": "reconcileReceipt"
+    },
     "getWorkspacePublicationTarget": {
       "profile": "control",
       "direction": "webToHost",
@@ -546,24 +564,6 @@
       "authority": "standOperationGrant",
       "owner": "stand connector operation journal",
       "deadlineMs": null,
-      "outcome": "directOnly"
-    },
-    "getWorkspaceFileMedia": {
-      "profile": "directOnly",
-      "direction": "webToHost",
-      "direct": "createLocalDirectTransport.getWorkspaceFileMedia",
-      "authority": "workspaceReader",
-      "owner": "workspace generation and bounded file",
-      "deadlineMs": 10000,
-      "outcome": "directOnly"
-    },
-    "captureWorkspaceAttachment": {
-      "profile": "directOnly",
-      "direction": "webToHost",
-      "direct": "createLocalDirectTransport.captureWorkspaceAttachment",
-      "authority": "workspaceOwner",
-      "owner": "current Run assignment and workspace generation",
-      "deadlineMs": 15000,
       "outcome": "directOnly"
     },
     "writeSharedMedia": {

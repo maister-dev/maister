@@ -277,6 +277,7 @@ export async function getRuntimeObjectForRun(input: {
 }
 
 type ObjectRead = {
+  authorizeWindow?: () => Promise<void>;
   db: Db;
   runId: string;
   objectId: string;
@@ -383,6 +384,7 @@ async function openCatalogueObject(
       verify(
         async () => {
           async function openHostContent(): Promise<RuntimeObjectContentStream> {
+            await input.authorizeWindow?.();
             const options = { range: windowRange, signal: input.signal };
             if (input.transportForHost) {
               const transport = await input.transportForHost(executionHost);

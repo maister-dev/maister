@@ -118,6 +118,20 @@ function workloadReadPath(
       const query = new URLSearchParams({ generation: String(generation), base });
       return `/v1/workspaces/${encodeURIComponent(handle)}/review-fingerprint?${query}`;
     }
+    case "getWorkspaceRepositoryFiles":
+    case "getWorkspaceChangePreview":
+    case "getWorkspaceFileMedia": {
+      const [handle, selection] = request.arguments;
+      const resource = request.operation === "getWorkspaceRepositoryFiles" ? "repository-files" :
+        request.operation === "getWorkspaceChangePreview" ? "change-preview" : "media-object";
+      const query = new URLSearchParams();
+      for (const [key, value] of Object.entries(selection)) {
+        if (key === "includeIndexWitness") {
+          if (value) query.set(key, "1");
+        } else if (value !== undefined) query.set(key, String(value));
+      }
+      return `/v1/workspaces/${encodeURIComponent(handle)}/${resource}?${query}`;
+    }
     case "getWorkspaceLog": {
       const [handle, { generation, base, head, cursor, limit }] =
         request.arguments;
@@ -316,6 +330,11 @@ function workloadRequest(request: JsonControl): {
         body: JSON.stringify({ repositoryId, ref, pinnedCommit }),
       };
     }
+    case "captureWorkspaceAttachment":
+      return {
+        path: `/v1/workspaces/${encodeURIComponent(request.arguments[0])}/attachment-captures`,
+        body: JSON.stringify(request.arguments[1]),
+      };
     case "checkProjectRunner":
       return { path: "/_workload/runner-checks", body: JSON.stringify(request.arguments[0]) };
     case "applyProjectBinding":

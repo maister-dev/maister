@@ -67,6 +67,7 @@ import {
   readOwnedWorkspaceChangePreview,
   readOwnedWorkspaceFileBytes,
   readOwnedWorkspaceRepositoryFiles,
+  sealWorkspaceFilePreview,
 } from "./workspace-change-preview";
 import { isSupervisorError, SupervisorError } from "./types";
 import { prepareOwnedWorkspace } from "./prepare-owned-workspace";
@@ -936,6 +937,21 @@ export function registerWorkspacePreparation(args: {
       return result ?? reply.status(404).send(missingWorkspace);
     },
   );
+  app.get<StatusRequest>("/v1/workspaces/:id/media-object", async (req, reply) => {
+    const handle = workspaceHandle.safeParse(req.params.id);
+    const parsed = workspaceFileMediaQuery.safeParse(req.query);
+    if (!handle.success || !parsed.success)
+      return reply.status(400).send(refusal("PRECONDITION", "invalid_request", "Invalid workspace media selector"));
+    try {
+      const sealed = await sealWorkspaceFilePreview({ state, objects, events }, handle.data, parsed.data);
+      return sealed ?? reply.status(410).send(refusal("PRECONDITION", "workspace_released", "Workspace is no longer retained"));
+    } catch (error) {
+      if (!isSupervisorError(error)) throw error;
+      const reason = String(error.details?.reason ?? "resource_unavailable");
+      const status = reason === "unsupported_representation" ? 415 : reason.startsWith("stale_") ? 409 : 404;
+      return reply.status(status).send(refusal(error.code, reason, "Workspace representation is unavailable"));
+    }
+  });
   app.get<StatusRequest>(
     "/v1/workspaces/:id/file-content",
     async (req, reply) => {

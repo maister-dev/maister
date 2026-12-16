@@ -70,6 +70,12 @@ export type WorkspaceGitReview = Readonly<{
   patch: string;
   files: WorkspaceGitReviewFile[];
 }>;
+export type WorkspaceMediaEvidence = Readonly<{
+  generation: number;
+  object: WorkspaceInputObject;
+  baseCommit: string;
+  sourceWitness: string;
+}>;
 export type WorkspaceChangeSummaryQuery = Readonly<{
   generation: number;
   base?: string;

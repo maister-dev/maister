@@ -12,6 +12,9 @@ import { executionCommands, executionHostEnrollments, executionHosts, projects, 
 import { MaisterError } from "@/lib/errors";
 import { requireAppliedProjectBinding } from "./project-binding-authority";
 import {
+  WorkspaceChangePreviewSchema,
+  WorkspaceMediaEvidenceSchema,
+  WorkspaceRepositoryFilesSchema,
   WorkspaceChangeSummarySchema,
   WorkspaceEvidenceObjectSchema,
   WorkspaceReviewFingerprintSchema,
@@ -22,13 +25,15 @@ const log = pino({ name: "workspace-read-authority" });
 
 export type WorkspaceRead = Extract<ExecutionHostRead, {
   operation: "getWorkspaceStatus" | "getWorkspaceDiff" | "getWorkspaceLog" |
-    "getWorkspaceChangeSummary" | "getWorkspaceReviewFingerprint";
+    "getWorkspaceChangeSummary" | "getWorkspaceReviewFingerprint" | "getWorkspaceChangePreview" |
+    "getWorkspaceRepositoryFiles" | "getWorkspaceFileMedia";
 }>;
 
 export function isWorkspaceRead(request: ExecutionHostRead): request is WorkspaceRead {
   return request.operation === "getWorkspaceStatus" || request.operation === "getWorkspaceDiff" ||
     request.operation === "getWorkspaceLog" || request.operation === "getWorkspaceChangeSummary" ||
-    request.operation === "getWorkspaceReviewFingerprint";
+    request.operation === "getWorkspaceReviewFingerprint" || request.operation === "getWorkspaceChangePreview" ||
+    request.operation === "getWorkspaceRepositoryFiles" || request.operation === "getWorkspaceFileMedia";
 }
 
 export type RetainedWorkspaceRead = Pick<typeof workspaces.$inferSelect,
@@ -73,6 +78,9 @@ async function findOwner(db: Db, hostId: string, request: WorkspaceRead) {
       )` : undefined,
     )).limit(1);
   if (!owner) return null;
+  if ((request.operation === "getWorkspaceChangePreview" || request.operation === "getWorkspaceRepositoryFiles" ||
+       request.operation === "getWorkspaceFileMedia") && request.arguments[1].base !== owner.baseCommit)
+    throw revoked();
   if (owner.kind !== "outbound") return { ...owner, grant: null };
   const binding = await requireAppliedProjectBinding(db, hostId, owner.projectId);
   if (binding.projectId !== owner.projectId || binding.sourceRevision !== owner.sourceRevision.toString())
@@ -134,6 +142,33 @@ export async function validateWorkspaceRead(
       const result = WorkspaceReviewFingerprintSchema.safeParse(body);
       if (result.success && result.data.generation === range.generation && result.data.baseCommit === range.base) return;
       break;
+    }
+    case "getWorkspaceRepositoryFiles": {
+      const range = request.arguments[1];
+      const parsed = WorkspaceRepositoryFilesSchema.safeParse(body);
+      if (parsed.success && parsed.data.generation === range.generation && parsed.data.baseCommit === range.base) return;
+      break;
+    }
+    case "getWorkspaceFileMedia": {
+      const range = request.arguments[1];
+      const parsed = WorkspaceMediaEvidenceSchema.safeParse(body);
+      if (parsed.success && parsed.data.generation === range.generation &&
+          parsed.data.baseCommit === range.base && parsed.data.sourceWitness === range.sourceWitness) return;
+      break;
+    }
+    case "getWorkspaceChangePreview": {
+      const selection = request.arguments[1];
+      const parsed = WorkspaceChangePreviewSchema.safeParse(body);
+      if (!parsed.success || parsed.data.workspaceId !== handle ||
+          (selection.sourceWitness !== undefined && parsed.data.sourceWitness !== selection.sourceWitness)) break;
+      const preview = parsed.data;
+      if ("items" in preview) {
+        if (selection.mode !== "changes" || (preview.indexWitness !== undefined) !== Boolean(selection.includeIndexWitness) ||
+            preview.items.length > (selection.limit ?? 50) ||
+            (selection.path && (preview.items.length !== 1 || preview.items[0].path !== selection.path))) break;
+      } else if (selection.mode === "changes" || (selection.mode === "file") !== Boolean(preview.entry) ||
+          (preview.entry && preview.entry.path !== selection.path)) break;
+      return;
     }
     case "getWorkspaceLog":
     case "getWorkspaceDiff": {

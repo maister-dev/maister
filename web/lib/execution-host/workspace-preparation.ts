@@ -32,6 +32,9 @@ import { configuredExecutionEndpointForHost, configuredSelectedExecutionEndpoint
 import { encodeWorkspaceInputCapture } from "./workspace-input-capture";
 import { hostForAssignment } from "./resolver";
 import { lockCurrentSessionAssignment } from "./session-binding";
+import { MAX_LOGICAL_OBJECT_BYTES } from "../../../runtime/object-integrity";
+import { WORKSPACE_MEDIA_OBJECT_NAME } from "../../../runtime/workspace-change-preview";
+import { readWorkspaceEvidence } from "./workspace-evidence-content";
 import { bindWorkspaceRead } from "./workspace-read-authority";
 
 import { executionAssignments, runs, workspaceInputCaptures, workspaces } from "@/lib/db/schema";
@@ -379,7 +382,11 @@ export async function readAddressedWorkspaceRepositoryFiles(
       "Transport cannot read the workspace repository catalog",
     );
 
-  return transport.getWorkspaceRepositoryFiles(handle, { generation, base });
+  const query = { generation, base };
+  const scope = await bindWorkspaceRead(db, workspace, { operation: "getWorkspaceRepositoryFiles", arguments: [handle, query] });
+  const paths = await transport.getWorkspaceRepositoryFiles(handle, query);
+  await scope.validate({ generation, baseCommit: base, paths });
+  return paths;
 }
 
 export async function readAddressedWorkspaceChangePreview(
@@ -400,7 +407,10 @@ export async function readAddressedWorkspaceChangePreview(
       "Transport cannot read a bounded workspace preview",
     );
 
-  return transport.getWorkspaceChangePreview(handle, { ...query, generation });
+  const send = transport.getWorkspaceChangePreview;
+  const selection = { ...query, generation };
+  return (await readScopedWorkspace(db, workspace,
+    { operation: "getWorkspaceChangePreview", arguments: [handle, selection] }, () => send(handle, selection))).result;
 }
 
 export async function captureAddressedWorkspaceAttachment(
@@ -422,7 +432,12 @@ export async function captureAddressedWorkspaceAttachment(
     log.debug({ runId: input.runId, workspaceId: workspace.id, assignmentEpoch: input.assignmentEpoch },
       "workspace-capture-reuses-prepared-handle");
 
-  return transport.captureWorkspaceAttachment(handle, input);
+  const seal = await transport.captureWorkspaceAttachment(handle, input);
+  await db.transaction(async (tx) => {
+    await authorize(tx);
+    await lockWorkspaceCaptureSource(tx, workspace, input);
+  });
+  return seal;
 }
 
 export async function readAddressedWorkspaceFileMedia(
@@ -430,12 +445,28 @@ export async function readAddressedWorkspaceFileMedia(
   workspace: RetainedWorkspaceRead,
   input: Omit<WorkspaceFileMediaQuery, "generation">,
   signal: AbortSignal,
+  authorize?: () => Promise<void>,
 ): Promise<Uint8Array> {
   const { handle, generation, transport } = await resolveAddressedWorkspaceRead(db, workspace, defaultTransport());
   if (!transport.getWorkspaceFileMedia)
     throw new MaisterError("EXECUTOR_UNAVAILABLE", "Transport cannot read worktree media");
 
-  return transport.getWorkspaceFileMedia(handle, { ...input, generation }, signal);
+  const query = { ...input, generation };
+  const send = transport.getWorkspaceFileMedia;
+  const { result, recheck } = await readScopedWorkspace(db, workspace,
+    { operation: "getWorkspaceFileMedia", arguments: [handle, query] }, () => send(handle, query, signal));
+  const bytes = await readWorkspaceEvidence({ db, workspace, signal }, result.object, async () => {
+    await recheck();
+    await authorize?.();
+  }, {
+    logicalName: WORKSPACE_MEDIA_OBJECT_NAME,
+    mimeType: "application/octet-stream",
+    maxBytes: MAX_LOGICAL_OBJECT_BYTES,
+    pendingReason: "workspace_media_pending",
+  });
+  log.debug({ runId: workspace.runId, generation, mediaClass: "workspace", byteSize: bytes.byteLength },
+    "verified workspace media");
+  return bytes;
 }
 
 export async function readAddressedWorkspacePublicationTarget(

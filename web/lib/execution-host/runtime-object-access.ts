@@ -2,7 +2,7 @@ import "server-only";
 
 import type { RuntimeObjectWithRun } from "@/lib/execution-host/runtime-objects";
 
-import { WORKSPACE_CAPTURE_OBJECT_NAME } from "../../../runtime/workspace-change-preview";
+import { WORKSPACE_CAPTURE_OBJECT_NAME, WORKSPACE_MEDIA_OBJECT_NAME } from "../../../runtime/workspace-change-preview";
 import { STRUCTURED_ASK_UPLOAD_OBJECT_NAME } from "../../../runtime/object-integrity";
 
 import { requireProjectAction } from "@/lib/authz";
@@ -24,7 +24,7 @@ function assertNativeObjectVisibility(loaded: RuntimeObjectWithRun): void {
   if (loaded.runKind === "librarian" || loaded.runKind === "space_librarian") {
     throw runtimeObjectNotFound();
   }
-  if (loaded.object.logicalName === STRUCTURED_ASK_UPLOAD_OBJECT_NAME) throw runtimeObjectNotFound();
+  if (loaded.object.logicalName === WORKSPACE_MEDIA_OBJECT_NAME || loaded.object.logicalName === STRUCTURED_ASK_UPLOAD_OBJECT_NAME) throw runtimeObjectNotFound();
 }
 
 async function authorizeCapturedObject(loaded: RuntimeObjectWithRun, userId: string): Promise<void> {

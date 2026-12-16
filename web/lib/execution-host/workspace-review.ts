@@ -30,13 +30,9 @@ import {
 import { WorkspaceGitReviewFileSchema } from "./workspace-prepare-schema";
 import { getActiveAssignment } from "./assignments";
 import { createExecutionHosts } from "./client";
-import { runEventWakeBus } from "./events/run-wake";
+import { readWorkspaceEvidence, type WorkspaceRepresentation } from "./workspace-evidence-content";
 import { reserveMediaPublicationIntent } from "./media-publication-evidence";
-import {
-  getRuntimeObjectForRun,
-  publishRuntimeObject,
-  readRuntimeObjectContent,
-} from "./runtime-objects";
+import { publishRuntimeObject } from "./runtime-objects";
 import {
   captureAddressedWorkspaceAttachment,
   lockWorkspaceCaptureSource,
@@ -359,59 +355,8 @@ async function readWorkspaceReviewText(
   input: WorkspaceReview,
   reference: WorkspaceInputObject,
   recheck: () => Promise<void>,
-  expected: Readonly<{
-    logicalName: string;
-    mimeType: string;
-    maxBytes: number;
-    pendingReason: string;
-  }>,
+  expected: WorkspaceRepresentation,
 ): Promise<{ text: string; sizeBytes: number }> {
-  const { db, workspace } = input;
-  const runId = workspace.runId;
-  const signal = AbortSignal.any([input.signal, AbortSignal.timeout(10_000)]);
-  while (!signal.aborted) {
-    const record = await getRuntimeObjectForRun({
-      db,
-      runId,
-      objectId: reference.objectId,
-    });
-    if (record && record.object.state !== "pending") {
-      const object = record.object;
-      if (
-        object.executionHostId !== workspace.executionHostId ||
-        object.sha256 !== reference.sha256 ||
-        object.mimeType !== expected.mimeType ||
-        object.logicalName !== expected.logicalName ||
-        object.kind !== "diagnostic" ||
-        object.sizeBytes === null ||
-        object.sizeBytes > expected.maxBytes
-      )
-        throw new MaisterError(
-          "ACP_PROTOCOL",
-          "The sealed evidence does not match the addressed workspace reference",
-        );
-      const { content } = await readRuntimeObjectContent({
-        db,
-        runId,
-        objectId: reference.objectId,
-        signal,
-      });
-
-      await recheck();
-      signal.throwIfAborted();
-      return {
-        text: new TextDecoder().decode(content.bytes),
-        sizeBytes: Number(object.sizeBytes),
-      };
-    }
-    await runEventWakeBus.wait(runId, 2_000, signal);
-  }
-
-  throw new MaisterError(
-    "EXECUTOR_UNAVAILABLE",
-    "The selected host's evidence has not been applied",
-    {
-      details: { reason: expected.pendingReason },
-    },
-  );
+  const bytes = await readWorkspaceEvidence(input, reference, recheck, expected);
+  return { text: new TextDecoder().decode(bytes), sizeBytes: bytes.byteLength };
 }

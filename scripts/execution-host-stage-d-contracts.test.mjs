@@ -300,7 +300,7 @@ test("Stage D inventory covers the complete direct transport and marks operation
   const methods = [...direct.matchAll(/^  (\w+)\??\(/gm)].map((entry) => entry[1]);
   assert.deepEqual(Object.keys(operations).sort(), methods.sort());
   const directOnly = new Set([
-    "getWorkspaceFileMedia", "captureWorkspaceAttachment", "writeSharedMedia",
+    "writeSharedMedia",
   ]);
   for (const [name, operation] of Object.entries(operations)) {
     assert.ok(operation.authority && operation.owner);

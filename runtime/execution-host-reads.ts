@@ -1,9 +1,11 @@
+import type { WorkspaceChangeQuery, WorkspaceFileMediaQuery } from "./workspace-change-preview";
 import type {
   WorkspaceChangeSummaryQuery,
   WorkspaceDiffQuery,
   WorkspaceLogQuery,
 } from "./workspace-prepare";
 
+import { isPublicChangePath } from "./workspace-change-preview";
 import { GIT_OBJECT_ID } from "./wait-head";
 import { isWorkspaceSourceRef, WORKSPACE_LOG_MAX_PAGE_SIZE } from "./workspace-prepare";
 
@@ -20,6 +22,9 @@ export const executionHostReadOperations = [
   "getWorkspaceDiff",
   "getWorkspaceChangeSummary",
   "getWorkspaceReviewFingerprint",
+  "getWorkspaceRepositoryFiles",
+  "getWorkspaceChangePreview",
+  "getWorkspaceFileMedia",
   "getWorkspaceLog",
   "listSessionsForRun",
   "streamRuntimeEvents",
@@ -69,6 +74,18 @@ export type ExecutionHostRead =
   | {
       operation: "getWorkspaceReviewFingerprint";
       arguments: [handle: string, query: { generation: number; base: string }];
+    }
+  | {
+      operation: "getWorkspaceRepositoryFiles";
+      arguments: [handle: string, query: { generation: number; base: string }];
+    }
+  | {
+      operation: "getWorkspaceChangePreview";
+      arguments: [handle: string, query: WorkspaceChangeQuery];
+    }
+  | {
+      operation: "getWorkspaceFileMedia";
+      arguments: [handle: string, query: WorkspaceFileMediaQuery];
     }
   | {
       operation: "getWorkspaceLog";
@@ -223,11 +240,42 @@ function readWorkspaceSummaryQuery(value: unknown): WorkspaceChangeSummaryQuery 
   return { ...query, fingerprint };
 }
 
-function readWorkspaceFingerprintQuery(value: unknown): { generation: number; base: string } {
+function readWorkspaceBase(value: unknown): { generation: number; base: string } {
   const range = exactRecord(value, ["generation", "base"]);
   const { generation, base } = readWorkspaceDiffQuery(range);
   if (!base) throw new Error("Missing execution-host review base");
   return { generation, base };
+}
+
+function readWorkspaceChangeQuery(value: unknown): WorkspaceChangeQuery {
+  if (!value || typeof value !== "object" || Array.isArray(value) ||
+      Object.keys(value).some((key) => !["generation", "base", "mode", "path", "sourceWitness", "limit", "cursor", "includeIndexWitness"].includes(key)))
+    throw new Error("Invalid workspace change query");
+  const { mode, path, sourceWitness, cursor, limit, includeIndexWitness, ...range } = value as Record<string, unknown>;
+  const selected = readWorkspaceBase(range);
+  if (
+    (mode !== "changes" && mode !== "diff" && mode !== "file" && mode !== "literal") ||
+    (path !== undefined && (typeof path !== "string" || !isPublicChangePath(path))) ||
+    (sourceWitness !== undefined && (typeof sourceWitness !== "string" || !/^[a-f0-9]{64}$/u.test(sourceWitness))) ||
+    ((mode === "file" || mode === "literal") && (!path || !sourceWitness)) ||
+    (includeIndexWitness !== undefined && typeof includeIndexWitness !== "boolean") ||
+    (cursor !== undefined && (typeof cursor !== "string" || !cursor || cursor.length > 2048)) ||
+    (limit !== undefined && (typeof limit !== "number" || !Number.isInteger(limit) || limit < 1 || limit > 50)) ||
+    ((mode !== "changes" || path !== undefined) && (cursor !== undefined || limit !== undefined || includeIndexWitness))
+  ) throw new Error("Invalid workspace change selection");
+  return { ...selected, mode, ...(path === undefined ? {} : { path }),
+    ...(sourceWitness === undefined ? {} : { sourceWitness }), ...(limit === undefined ? {} : { limit }),
+    ...(cursor === undefined ? {} : { cursor }), ...(includeIndexWitness === undefined ? {} : { includeIndexWitness }) };
+}
+
+function readWorkspaceMediaQuery(value: unknown): WorkspaceFileMediaQuery {
+  const query = exactRecord(value, ["generation", "base", "path", "sourceWitness", "side"]);
+  if (!query || (query.side !== "worktree" && query.side !== "base") ||
+      typeof query.path !== "string" || !isPublicChangePath(query.path) ||
+      typeof query.sourceWitness !== "string" || !/^[a-f0-9]{64}$/u.test(query.sourceWitness))
+    throw new Error("Invalid workspace file media selection");
+  const { generation, base } = readWorkspaceBase({ generation: query.generation, base: query.base });
+  return { generation, base, path: query.path, sourceWitness: query.sourceWitness, side: query.side };
 }
 
 function readWorkspaceLogQuery(value: unknown): WorkspaceLogQuery {
@@ -401,7 +449,13 @@ export function readCommand(value: unknown): ExecutionHostReadCommand {
       case "getWorkspaceChangeSummary":
         return { ...frame, payload: { operation, arguments: [handle, readWorkspaceSummaryQuery(args[1])] } };
       case "getWorkspaceReviewFingerprint":
-        return { ...frame, payload: { operation, arguments: [handle, readWorkspaceFingerprintQuery(args[1])] } };
+        return { ...frame, payload: { operation, arguments: [handle, readWorkspaceBase(args[1])] } };
+      case "getWorkspaceRepositoryFiles":
+        return { ...frame, payload: { operation, arguments: [handle, readWorkspaceBase(args[1])] } };
+      case "getWorkspaceChangePreview":
+        return { ...frame, payload: { operation, arguments: [handle, readWorkspaceChangeQuery(args[1])] } };
+      case "getWorkspaceFileMedia":
+        return { ...frame, payload: { operation, arguments: [handle, readWorkspaceMediaQuery(args[1])] } };
       case "getWorkspaceLog":
         return { ...frame, payload: { operation, arguments: [handle, readWorkspaceLogQuery(args[1])] } };
     }

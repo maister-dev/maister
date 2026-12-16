@@ -85,6 +85,10 @@ components:
                 - getWorkspaceDiff
                 - getWorkspaceChangeSummary
                 - getWorkspaceReviewFingerprint
+                - getWorkspaceRepositoryFiles
+                - getWorkspaceChangePreview
+                - getWorkspaceFileMedia
+                - captureWorkspaceAttachment
                 - getWorkspaceLog
                 - listSessionsForRun
                 - streamRuntimeEvents
@@ -156,6 +160,10 @@ components:
                 - getWorkspaceDiff
                 - getWorkspaceChangeSummary
                 - getWorkspaceReviewFingerprint
+                - getWorkspaceRepositoryFiles
+                - getWorkspaceChangePreview
+                - getWorkspaceFileMedia
+                - captureWorkspaceAttachment
                 - getWorkspaceLog
                 - listSessionsForRun
                 - streamRuntimeEvents

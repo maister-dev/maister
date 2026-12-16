@@ -8,6 +8,7 @@ import { MAX_OBJECT_RESPONSE_BYTES } from "./object-integrity";
 export { isLiteralRepositoryPath } from "./repository-path";
 
 export const TEXT_PREVIEW_MAX_BYTES = 65_536;
+export const WORKSPACE_MEDIA_OBJECT_NAME = "workspace-media-preview";
 export const WORKSPACE_CAPTURE_OBJECT_NAME = "workspace-attachment";
 export const TEXT_PREVIEW_LOOKAHEAD_BYTES = TEXT_PREVIEW_MAX_BYTES + 4096;
 const INVENTORY_MAX_BYTES = 256 * 1024;
@@ -260,13 +261,14 @@ function workspaceIndexWitness(source: WorkspaceChangeSource): string {
 export async function readWitnessedGitSide(
   source: WorkspaceChangeSource,
   input: { path: string; sourceWitness: string; side: "base" | "index" | "worktree" },
+  maximum: number = MAX_OBJECT_RESPONSE_BYTES,
 ): Promise<Buffer> {
   const indexed = input.side === "index";
   const witness = indexed ? workspaceIndexWitness(source) : workspaceSourceWitness(source);
   if (witness !== input.sourceWitness) return source.fail("stale_source");
   const tree = indexed ? source.indexTree : input.side === "base" ? source.base : source.tree;
   if (!tree || !GIT_OBJECT_ID.test(tree)) return source.fail("stale_source");
-  const result = await readRegularTreeBlob(source, tree, input.path, MAX_OBJECT_RESPONSE_BYTES);
+  const result = await readRegularTreeBlob(source, tree, input.path, maximum);
   if (result.truncated) return source.fail("unsupported_representation");
 
   return result.bytes;

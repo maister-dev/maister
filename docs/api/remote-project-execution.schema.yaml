@@ -16,7 +16,7 @@ description: |
   the named personal owner regardless of admin role. Other Web methods require admin authority.
   Deny other viewers as source_not_visible. Check Sec-Fetch-Site before
   mutation and return private, no-store responses. Expiry never grants a new effect.
-x-transition-from-direct-only: [getWorkspaceFileMedia, captureWorkspaceAttachment]
+x-transition-from-direct-only: []
 x-remain-direct-only: [writeSharedMedia, "*Stand*"]
 x-variants:
   - workspace.git.v1

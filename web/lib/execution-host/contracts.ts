@@ -60,7 +60,7 @@ import type {
   WorkspaceRevisionObservation,
   WorkspaceSourceRefPage,
 } from "../../../runtime/workspace-prepare";
-import type { WorkspaceMaterializeRequest, WorkspacePrepareRequest, WorkspaceCommandReceipt, WorkspaceDiffQuery, WorkspaceEvidenceObject, WorkspaceLogQuery, WorkspaceStatus, WorkspaceWorkloadRequest, WorkspaceCancelWorkloadRequest } from "../../../runtime/workspace-prepare";
+import type { WorkspaceMaterializeRequest, WorkspacePrepareRequest, WorkspaceCommandReceipt, WorkspaceDiffQuery, WorkspaceEvidenceObject, WorkspaceMediaEvidence, WorkspaceLogQuery, WorkspaceStatus, WorkspaceWorkloadRequest, WorkspaceCancelWorkloadRequest } from "../../../runtime/workspace-prepare";
 import type { WorkspacePullRequestQuery, WorkspacePullRequestStatus } from "../../../runtime/workspace-prepare";
 
 // ADR-166 D10: the typed boundary domain code addresses execution through.
@@ -353,7 +353,7 @@ export interface ExecutionHostTransport {
     handle: string,
     query: WorkspaceChangeQuery,
   ): Promise<WorkspaceChangePreview>;
-  getWorkspaceFileMedia?(handle: string, query: WorkspaceFileMediaQuery, signal?: AbortSignal): Promise<Uint8Array>;
+  getWorkspaceFileMedia?(handle: string, query: WorkspaceFileMediaQuery, signal?: AbortSignal): Promise<WorkspaceMediaEvidence>;
   captureWorkspaceAttachment?(
     handle: string,
     input: WorkspaceAttachmentCapture,

@@ -31,12 +31,16 @@ import type {
   ExecutionHostControlCommand,
   ExecutionHostLedgerOperation,
   ExecutionHostLedgerRelay,
+  WorkspaceCaptureControl,
+  WorkspaceCaptureRelay,
 } from "../../../../runtime/execution-host-control";
 import {
   acknowledgeBinding,
   bindingControl,
   pendingBindings,
 } from "../project-binding-delivery";
+import { workspaceCaptureControl } from "../workspace-capture-control";
+import { workspaceEvidenceDigest } from "../../../../runtime/workspace-prepare";
 import { createOutboundCapabilityRefresher } from "../capability-refresh";
 import {
   pendingProjectRunnerReadiness,
@@ -1565,7 +1569,29 @@ export function createExecutionHostWssGateway(
       : relay.request(hostId, lease, request);
   }
 
+  async function dispatchCaptureLocal(lease: ActiveDeliveryLease, request: WorkspaceCaptureRelay) {
+    const current = await revalidateLedgerLease(lease);
+    const control = await workspaceCaptureControl(db, current.hostId, request);
+    return dispatchLocal(current, control);
+  }
+
+  async function captureWorkspaceAttachment(hostId: string, input: WorkspaceCaptureControl) {
+    const lease = await readActiveDeliveryLease(db, hostId);
+    if (!lease || !permitsExecutionHostControl(lease.effectiveOperations, input))
+      throw unavailable("execution_host_operation_unavailable", "The assigned host cannot capture workspace attachments");
+    const request: WorkspaceCaptureRelay = { operation: input.operation, arguments: [input.arguments[1].commandId] };
+    const expected = await workspaceCaptureControl(db, hostId, request);
+    if (workspaceEvidenceDigest(expected) !== workspaceEvidenceDigest(input))
+      throw new MaisterError("CONFLICT", "Workspace attachment request differs from its publication", {
+        details: { reason: "stale_witness" },
+      });
+    return lease.mode === "wss" && lease.gatewayId === gatewayId
+      ? dispatchCaptureLocal(lease, request)
+      : relay.request(hostId, lease, request);
+  }
+
   const relay = createWssReadRelay({
+    dispatchCaptureLocal,
     db,
     gatewayId,
     readLocal,
@@ -1970,6 +1996,7 @@ export function createExecutionHostWssGateway(
     shutdown: () => (shutdownPromise ??= closeGateway()),
     read,
     checkProjectRunner,
+    captureWorkspaceAttachment,
     openObject,
     cancelPrompt,
     deleteSession,

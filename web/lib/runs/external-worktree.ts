@@ -218,9 +218,10 @@ export async function readWorkspaceFileMedia(
   workspace: typeof workspaces.$inferSelect,
   query: Omit<WorkspaceFileMediaQuery, "generation">,
   signal: AbortSignal,
+  authorize?: () => Promise<void>,
 ): Promise<Uint8Array> {
   return workspace.ownershipKind === "host_owned"
-    ? readAddressedWorkspaceFileMedia(db, workspace, query, signal)
+    ? readAddressedWorkspaceFileMedia(db, workspace, query, signal, authorize)
     : readLocalWorktreeMedia({
         ...localWorktreeSnapshot(workspace, query.base, signal),
         selection: query,
