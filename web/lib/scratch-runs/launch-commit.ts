@@ -4,17 +4,36 @@ import type { Db } from "@/lib/execution-host/db";
 import type { WorkspaceInputFile } from "@/lib/execution-host/workspace-inputs";
 import type { CapabilityBundleContent } from "@/lib/execution-host/capability-profile";
 import type {
+  ExecutionAssignment,
+  Run,
+  RunSession,
   ScratchPlanMode,
   ScratchReasoningEffort,
+  ScratchRun,
   ScratchWorkMode,
 } from "@/lib/db/schema";
 
+import { and, eq, isNull } from "drizzle-orm";
+import { z } from "zod";
+
 import { prepareAddressedCapabilityProfile } from "@/lib/capabilities/materialize";
+import {
+  executionAssignments,
+  runMessages,
+  runSessions,
+  runs,
+  scratchRuns,
+  scratchCapabilityProfiles,
+  workspaceInputCaptures,
+  workspaces,
+} from "@/lib/db/schema";
+import { MaisterError } from "@/lib/errors";
 import { contentDigest } from "@/lib/evaluations/digest";
 import {
   captureWorkspaceBundles,
   encodeWorkspaceInputCapture,
 } from "@/lib/execution-host/workspace-input-capture";
+import { decoratePromptForPlanMode } from "@/lib/scratch-runs/launch";
 
 type AddressedCapabilityInput = Parameters<
   typeof prepareAddressedCapabilityProfile
@@ -33,8 +52,66 @@ export type SupportedMcpDescriptor = Readonly<{
   source: string;
 }>;
 
+const workModeSchema = z.enum(["auto", "plan_first", "manual_approval"]);
+const reasoningEffortSchema = z.enum(["low", "high", "extra", "ultra"]);
+const planModeSchema = z.enum(["off", "plan-first"]);
+const sha256HexSchema = z.string().regex(/^[0-9a-f]{64}$/u);
+
+const capabilityBundleContentSchema = z.strictObject({
+  profile: z.string(),
+  instructions: z.string(),
+});
+
+const supportedMcpDescriptorSchema = z.strictObject({
+  capabilityRefId: z.string().min(1),
+  source: z.string().min(1),
+});
+
+const mcpServerRecordSchema = z
+  .object({
+    name: z.string().min(1),
+  })
+  .passthrough();
+
+const claudePermissionsSchema = z.strictObject({
+  allow: z.array(z.string()).optional(),
+  deny: z.array(z.string()).optional(),
+});
+
+const scratchPreCreateIntentSchema = z.strictObject({
+  version: z.literal(1),
+  runId: z.string().min(1),
+  projectId: z.string().min(1),
+  createdByUserId: z.string().min(1),
+  hasInitialPrompt: z.boolean(),
+  messageId: z.string().min(1).nullable(),
+  rawPrompt: z.string(),
+  prompt: z.string(),
+  policy: z.strictObject({
+    workMode: workModeSchema,
+    reasoningEffort: reasoningEffortSchema,
+    planMode: planModeSchema,
+  }),
+  runnerId: z.string().min(1),
+  runnerSnapshotDigest: sha256HexSchema,
+  profileDigest: sha256HexSchema,
+  bundleContentDigest: sha256HexSchema,
+  setupDigest: sha256HexSchema,
+  workspaceInputDigest: sha256HexSchema,
+  intentDigest: sha256HexSchema,
+  addressedCapability: z.strictObject({
+    capabilityContent: capabilityBundleContentSchema,
+    mcpServers: z.array(mcpServerRecordSchema),
+    claudePermissions: claudePermissionsSchema.optional(),
+    supportedMcps: z.array(supportedMcpDescriptorSchema),
+  }),
+});
+
 export type ScratchPreCreateIntentV1 = {
   version: 1;
+  runId: string;
+  projectId: string;
+  createdByUserId: string;
   hasInitialPrompt: boolean;
   messageId: string | null;
   rawPrompt: string;
@@ -44,8 +121,13 @@ export type ScratchPreCreateIntentV1 = {
     reasoningEffort: ScratchReasoningEffort;
     planMode: ScratchPlanMode;
   };
+  runnerId: string;
+  runnerSnapshotDigest: string;
   profileDigest: string;
+  bundleContentDigest: string;
   setupDigest: string;
+  workspaceInputDigest: string;
+  intentDigest: string;
   addressedCapability: {
     capabilityContent: CapabilityBundleContent;
     mcpServers: AddressedMcpServers;
@@ -56,12 +138,84 @@ export type ScratchPreCreateIntentV1 = {
 
 export type PreparedHostOwnedScratchSetup = Readonly<{
   bundleFiles: readonly WorkspaceInputFile[];
+  bundleContentDigest: string;
   setupDigest: string;
   capabilityContent: CapabilityBundleContent;
   mcpServers: AddressedMcpServers;
   claudePermissions?: AddressedClaudePermissions;
   supportedMcps: readonly SupportedMcpDescriptor[];
 }>;
+
+export function computeScratchSetupDigest(args: {
+  profileDigest: string;
+  bundleContentDigest: string;
+  capabilityContent: CapabilityBundleContent;
+  mcpServers: readonly unknown[];
+  claudePermissions?: AddressedClaudePermissions;
+  supportedMcps: readonly SupportedMcpDescriptor[];
+}): string {
+  return contentDigest({
+    version: 1,
+    profileDigest: args.profileDigest,
+    bundleContentDigest: args.bundleContentDigest,
+    capabilityContent: args.capabilityContent,
+    mcpServers: args.mcpServers,
+    claudePermissions: args.claudePermissions ?? null,
+    supportedMcps: args.supportedMcps,
+  });
+}
+
+export function computeScratchWorkspaceInputDigest(args: {
+  runId: string;
+  baseCommit: string;
+  profileDigest: string;
+  setupDigest: string;
+  prompt: string;
+  runnerId: string;
+}): string {
+  return contentDigest({
+    runId: args.runId,
+    baseCommit: args.baseCommit,
+    profileDigest: args.profileDigest,
+    setupDigest: args.setupDigest,
+    prompt: args.prompt,
+    runnerId: args.runnerId,
+  });
+}
+
+export function computeScratchRunnerSnapshotDigest(
+  runnerSnapshot: unknown,
+): string {
+  return contentDigest(runnerSnapshot);
+}
+
+export function computeScratchIntentDigest(
+  intent: Omit<ScratchPreCreateIntentV1, "intentDigest">,
+): string {
+  return contentDigest({
+    version: intent.version,
+    runId: intent.runId,
+    projectId: intent.projectId,
+    createdByUserId: intent.createdByUserId,
+    hasInitialPrompt: intent.hasInitialPrompt,
+    messageId: intent.messageId,
+    rawPrompt: intent.rawPrompt,
+    prompt: intent.prompt,
+    policy: intent.policy,
+    runnerId: intent.runnerId,
+    runnerSnapshotDigest: intent.runnerSnapshotDigest,
+    profileDigest: intent.profileDigest,
+    bundleContentDigest: intent.bundleContentDigest,
+    setupDigest: intent.setupDigest,
+    workspaceInputDigest: intent.workspaceInputDigest,
+    addressedCapability: {
+      capabilityContent: intent.addressedCapability.capabilityContent,
+      mcpServers: intent.addressedCapability.mcpServers,
+      claudePermissions: intent.addressedCapability.claudePermissions ?? null,
+      supportedMcps: intent.addressedCapability.supportedMcps,
+    },
+  });
+}
 
 /**
  * Capture reproducible trusted setup (broad project skill/agent bundles +
@@ -104,15 +258,18 @@ export async function prepareHostOwnedScratchSetup(
       capabilityRefId: entry.capabilityRefId,
       source: entry.source,
     }));
-  const setupDigest = contentDigest({
+  const setupDigest = computeScratchSetupDigest({
     profileDigest: args.profile.profileDigest,
     bundleContentDigest: encodedBundles.contentDigest,
     capabilityContent: addressed.capabilityContent,
-    mcpServerNames: addressed.mcpServers.map((s) => s.name),
+    mcpServers: addressed.mcpServers,
+    claudePermissions: addressed.claudePermissions,
+    supportedMcps,
   });
 
   return {
     bundleFiles,
+    bundleContentDigest: encodedBundles.contentDigest,
     setupDigest,
     capabilityContent: addressed.capabilityContent,
     mcpServers: addressed.mcpServers,
@@ -124,6 +281,9 @@ export async function prepareHostOwnedScratchSetup(
 }
 
 export function buildScratchPreCreateIntent(args: {
+  runId: string;
+  projectId: string;
+  createdByUserId: string;
   hasInitialPrompt: boolean;
   messageId: string | null;
   rawPrompt: string;
@@ -133,18 +293,39 @@ export function buildScratchPreCreateIntent(args: {
     reasoningEffort: ScratchReasoningEffort;
     planMode: ScratchPlanMode;
   };
+  runnerId: string;
+  runnerSnapshot: unknown;
+  baseCommit: string;
   profileDigest: string;
   setup: PreparedHostOwnedScratchSetup;
 }): ScratchPreCreateIntentV1 {
-  return {
+  const runnerSnapshotDigest = computeScratchRunnerSnapshotDigest(
+    args.runnerSnapshot,
+  );
+  const workspaceInputDigest = computeScratchWorkspaceInputDigest({
+    runId: args.runId,
+    baseCommit: args.baseCommit,
+    profileDigest: args.profileDigest,
+    setupDigest: args.setup.setupDigest,
+    prompt: args.rawPrompt,
+    runnerId: args.runnerId,
+  });
+  const base: Omit<ScratchPreCreateIntentV1, "intentDigest"> = {
     version: 1,
+    runId: args.runId,
+    projectId: args.projectId,
+    createdByUserId: args.createdByUserId,
     hasInitialPrompt: args.hasInitialPrompt,
     messageId: args.messageId,
     rawPrompt: args.rawPrompt,
     prompt: args.prompt,
     policy: args.policy,
+    runnerId: args.runnerId,
+    runnerSnapshotDigest,
     profileDigest: args.profileDigest,
+    bundleContentDigest: args.setup.bundleContentDigest,
     setupDigest: args.setup.setupDigest,
+    workspaceInputDigest,
     addressedCapability: {
       capabilityContent: args.setup.capabilityContent,
       mcpServers: args.setup.mcpServers,
@@ -157,47 +338,259 @@ export function buildScratchPreCreateIntent(args: {
       })),
     },
   };
+
+  return {
+    ...base,
+    intentDigest: computeScratchIntentDigest(base),
+  };
 }
 
 export function parseScratchPreCreateIntent(
   raw: unknown,
 ): ScratchPreCreateIntentV1 | null {
-  if (!raw || typeof raw !== "object") return null;
-  const candidate = raw as Partial<ScratchPreCreateIntentV1>;
-  if (candidate.version !== 1) return null;
-  if (typeof candidate.hasInitialPrompt !== "boolean") return null;
+  const parsed = scratchPreCreateIntentSchema.safeParse(raw);
+  if (!parsed.success) return null;
+  const intent = parsed.data as ScratchPreCreateIntentV1;
+  if (intent.hasInitialPrompt && intent.messageId === null) return null;
   if (
-    candidate.messageId !== null &&
-    typeof candidate.messageId !== "string"
+    !intent.hasInitialPrompt &&
+    (intent.messageId !== null ||
+      intent.rawPrompt.length > 0 ||
+      intent.prompt.length > 0)
   ) {
     return null;
   }
-  if (
-    typeof candidate.rawPrompt !== "string" ||
-    typeof candidate.prompt !== "string" ||
-    typeof candidate.profileDigest !== "string" ||
-    typeof candidate.setupDigest !== "string"
-  ) {
-    return null;
-  }
-  if (
-    !candidate.addressedCapability ||
-    typeof candidate.addressedCapability !== "object" ||
-    !candidate.addressedCapability.capabilityContent ||
-    !Array.isArray(candidate.addressedCapability.mcpServers) ||
-    !Array.isArray(candidate.addressedCapability.supportedMcps)
-  ) {
-    return null;
-  }
-  const validMcps = candidate.addressedCapability.supportedMcps.every(
-    (entry) =>
-      entry &&
-      typeof entry === "object" &&
-      typeof entry.capabilityRefId === "string" &&
-      entry.capabilityRefId.length > 0 &&
-      typeof entry.source === "string" &&
-      entry.source.length > 0,
+
+  return intent;
+}
+
+function intentMismatch(mismatch: string): never {
+  throw new MaisterError(
+    "CONFLICT",
+    "Retained Scratch pre-create intent failed integrity verification",
+    { details: { reason: "unsafe_to_retry", mismatch } },
   );
-  if (!validMcps) return null;
-  return candidate as ScratchPreCreateIntentV1;
+}
+
+/**
+ * Verify that the retained `pre_create_intent` strictly matches its immutable
+ * cryptographic digests, durable policy, source message content, runner
+ * snapshot, capability profile, workspace capture, execution owner and
+ * workspace generation before any publication or ACP effect occurs.
+ */
+export async function verifyScratchPreCreateIntent(
+  db: Db,
+  args: Readonly<{
+    run: Pick<Run, "id" | "projectId" | "executionAssignmentId">;
+    scratch: Pick<
+      ScratchRun,
+      | "runId"
+      | "projectId"
+      | "createdByUserId"
+      | "initialPrompt"
+      | "workMode"
+      | "reasoningEffort"
+      | "planMode"
+      | "preCreateIntent"
+    >;
+    session: Pick<RunSession, "runnerId" | "runnerSnapshot">;
+    assignment: Pick<
+      ExecutionAssignment,
+      "id" | "executionHostId" | "executionWorkspaceId"
+    >;
+  }>,
+): Promise<ScratchPreCreateIntentV1> {
+  const intent = parseScratchPreCreateIntent(args.scratch.preCreateIntent);
+  if (!intent) intentMismatch("intent_malformed");
+
+  if (
+    intent.runId !== args.run.id ||
+    intent.projectId !== args.run.projectId ||
+    intent.projectId !== args.scratch.projectId ||
+    intent.createdByUserId !== args.scratch.createdByUserId
+  ) {
+    intentMismatch("intent_owner_mismatch");
+  }
+
+  // Recompute trusted setup and canonical intent digests.
+  const expectedSetupDigest = computeScratchSetupDigest({
+    profileDigest: intent.profileDigest,
+    bundleContentDigest: intent.bundleContentDigest,
+    capabilityContent: intent.addressedCapability.capabilityContent,
+    mcpServers: intent.addressedCapability.mcpServers,
+    claudePermissions: intent.addressedCapability.claudePermissions,
+    supportedMcps: intent.addressedCapability.supportedMcps,
+  });
+  if (expectedSetupDigest !== intent.setupDigest) {
+    intentMismatch("setup_digest_mismatch");
+  }
+
+  const { intentDigest, ...intentBody } = intent;
+  if (computeScratchIntentDigest(intentBody) !== intentDigest) {
+    intentMismatch("intent_digest_mismatch");
+  }
+
+  // Verify durable Scratch policy columns and initial prompt match intent.
+  if (
+    intent.policy.workMode !== args.scratch.workMode ||
+    intent.policy.reasoningEffort !== args.scratch.reasoningEffort ||
+    intent.policy.planMode !== args.scratch.planMode
+  ) {
+    intentMismatch("policy_mismatch");
+  }
+
+  if (args.scratch.initialPrompt.trim() !== intent.rawPrompt) {
+    intentMismatch("initial_prompt_mismatch");
+  }
+
+  const expectedDecoratedPrompt = intent.hasInitialPrompt
+    ? decoratePromptForPlanMode({
+        planMode: intent.policy.planMode,
+        workMode: intent.policy.workMode,
+        reasoningEffort: intent.policy.reasoningEffort,
+        prompt: intent.rawPrompt,
+      })
+    : "";
+  if (intent.prompt !== expectedDecoratedPrompt) {
+    intentMismatch("decorated_prompt_mismatch");
+  }
+
+  // Verify runner snapshot binding.
+  if (
+    !args.session.runnerSnapshot ||
+    args.session.runnerId !== intent.runnerId ||
+    computeScratchRunnerSnapshotDigest(args.session.runnerSnapshot) !==
+      intent.runnerSnapshotDigest
+  ) {
+    intentMismatch("runner_snapshot_mismatch");
+  }
+
+  // Verify durable capability profile digest.
+  const [profileRow] = await db
+    .select({ profileDigest: scratchCapabilityProfiles.profileDigest })
+    .from(scratchCapabilityProfiles)
+    .where(eq(scratchCapabilityProfiles.runId, args.run.id))
+    .limit(1);
+  if (!profileRow || profileRow.profileDigest !== intent.profileDigest) {
+    intentMismatch("profile_digest_mismatch");
+  }
+
+  // Verify active host-owned workspace owner, generation, and input digest.
+  const [workspace] = await db
+    .select({
+      id: workspaces.id,
+      ownershipKind: workspaces.ownershipKind,
+      executionHostId: workspaces.executionHostId,
+      executionWorkspaceId: workspaces.executionWorkspaceId,
+      workspaceGeneration: workspaces.workspaceGeneration,
+      workspaceMaterializationGeneration:
+        workspaces.workspaceMaterializationGeneration,
+      workspaceInputDigest: workspaces.workspaceInputDigest,
+      baseCommit: workspaces.baseCommit,
+    })
+    .from(workspaces)
+    .where(
+      and(eq(workspaces.runId, args.run.id), isNull(workspaces.removedAt)),
+    )
+    .limit(1);
+
+  if (
+    !workspace ||
+    workspace.ownershipKind !== "host_owned" ||
+    !workspace.baseCommit ||
+    workspace.executionHostId !== args.assignment.executionHostId ||
+    workspace.executionWorkspaceId === null ||
+    workspace.executionWorkspaceId !== args.assignment.executionWorkspaceId ||
+    workspace.workspaceGeneration === null ||
+    workspace.workspaceMaterializationGeneration !==
+      workspace.workspaceGeneration
+  ) {
+    intentMismatch("workspace_ownership_mismatch");
+  }
+
+  const recomputedWorkspaceDigest = computeScratchWorkspaceInputDigest({
+    runId: args.run.id,
+    baseCommit: workspace.baseCommit,
+    profileDigest: intent.profileDigest,
+    setupDigest: intent.setupDigest,
+    prompt: intent.rawPrompt,
+    runnerId: intent.runnerId,
+  });
+  if (
+    workspace.workspaceInputDigest !== intent.workspaceInputDigest ||
+    recomputedWorkspaceDigest !== intent.workspaceInputDigest
+  ) {
+    intentMismatch("workspace_input_digest_mismatch");
+  }
+
+  // Verify retained bundle capture content digest when a capture row exists or was required.
+  const [capture] = await db
+    .select({ contentDigest: workspaceInputCaptures.contentDigest })
+    .from(workspaceInputCaptures)
+    .where(eq(workspaceInputCaptures.workspaceId, workspace.id))
+    .limit(1);
+  if (capture) {
+    if (capture.contentDigest !== intent.bundleContentDigest) {
+      intentMismatch("bundle_capture_digest_mismatch");
+    }
+  } else if (
+    intent.bundleContentDigest !== encodeWorkspaceInputCapture([]).contentDigest
+  ) {
+    intentMismatch("bundle_capture_missing");
+  }
+
+  // Verify source user message identity and exact prompt content.
+  if (intent.hasInitialPrompt) {
+    if (!intent.messageId) intentMismatch("source_message_missing");
+    const [message] = await db
+      .select({
+        id: runMessages.id,
+        role: runMessages.role,
+        content: runMessages.content,
+      })
+      .from(runMessages)
+      .where(
+        and(
+          eq(runMessages.id, intent.messageId),
+          eq(runMessages.runId, args.run.id),
+          eq(runMessages.role, "user"),
+        ),
+      )
+      .limit(1);
+    if (!message || message.content !== intent.rawPrompt) {
+      intentMismatch("source_message_mismatch");
+    }
+  }
+
+  return intent;
+}
+
+/** Bind the retained launch to the current placement for both admission and recovery. */
+export async function verifyCurrentScratchSetup(
+  db: Db,
+  runId: string,
+  assignmentId: string,
+): Promise<ScratchPreCreateIntentV1> {
+  const [owner] = await db.select({
+    run: runs,
+    scratch: scratchRuns,
+    session: runSessions,
+    assignment: executionAssignments,
+  }).from(runs)
+    .innerJoin(scratchRuns, eq(scratchRuns.runId, runs.id))
+    .innerJoin(runSessions, and(eq(runSessions.runId, runs.id), eq(runSessions.sessionName, "default")))
+    .innerJoin(executionAssignments, and(
+      eq(executionAssignments.id, runs.executionAssignmentId),
+      eq(executionAssignments.runId, runs.id),
+    ))
+    .where(and(
+      eq(runs.id, runId),
+      eq(runs.runKind, "scratch"),
+      eq(executionAssignments.id, assignmentId),
+      eq(executionAssignments.state, "active"),
+      isNull(executionAssignments.addressedStopRequestedAt),
+    ))
+    .limit(1);
+  if (!owner) intentMismatch("assignment_owner_mismatch");
+  return verifyScratchPreCreateIntent(db, owner);
 }

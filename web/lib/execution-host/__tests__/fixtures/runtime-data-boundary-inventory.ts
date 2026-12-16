@@ -1328,6 +1328,15 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
       ],
     ),
     ...classified(
+      "lib/execution-host/runtime-object-multi-range.ts",
+      "manager-response-spool",
+      "ADR-245 bounded multi-window whole/range verification in manager-owned anonymous temporary files; no host locator or caller-selected path",
+      [
+        ["tryUnlinkSpool", "node:fs/promises.unlink", "remove"],
+        ["createVerifiedSpoolStream", "node:fs/promises.open", "open"],
+      ],
+    ),
+    ...classified(
       "app/(app)/projects/[slug]/packages/[flowRefId]/page.tsx",
       "manager-flow-state",
       "pages rendering installed package content through the confined package-content readers",
@@ -3606,6 +3615,14 @@ export const filesystemWrapperInventory: readonly FilesystemWrapperEntry[] = [
   ...wrappers("lib/media-review/pdf-page.ts", "manager-response-spool", [
     ["renderPdfPage", false],
   ]),
+  ...wrappers(
+    "lib/execution-host/runtime-object-multi-range.ts",
+    "manager-response-spool",
+    [
+      ["createVerifiedSpoolStream", false],
+      ["openVerifiedMultiRangeStream", false],
+    ],
+  ),
   ...wrappers("../runtime/package-skill-tree.ts", "repository-worktree", [
     ["confinedPackageSkillPath", true],
     ["packageSkillSourceDigest", true],

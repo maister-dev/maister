@@ -9,6 +9,7 @@ import {
   deterministicRuntimeObjectId,
   readRuntimeObjectContent,
 } from "@/lib/execution-host/runtime-objects";
+import { createVerifiedSpoolStream } from "@/lib/execution-host/runtime-object-multi-range";
 import { MaisterError } from "@/lib/errors";
 
 describe("deterministicRuntimeObjectId", () => {
@@ -259,5 +260,155 @@ describe("openRuntimeObjectContent range clamping", () => {
     expect(sliceResult.content.contentRange).toBe(`bytes ${sliceStart}-${sliceEnd}/${total}`);
     expect(sliceResult.content.contentDigest).toBe(objectDigest(expectedSliceSha));
     expect(sliceResult.content.reprDigest).toBe(objectDigest(fullSha));
+  });
+});
+
+describe("createVerifiedSpoolStream cleanup and early-EOF integrity (H3)", () => {
+  const dummyMeta = {
+    contentDigest: objectDigest("a".repeat(64)),
+    reprDigest: objectDigest("a".repeat(64)),
+    etag: objectEtag(1, "a".repeat(64)),
+    contentRange: null,
+  };
+
+  it("retries spool unlink after handle close on completion, cancellation, and pre-handoff failure when initial unlink fails", async () => {
+    const events: string[] = [];
+    let unlinkAttempts = 0;
+    const makeFakeFs = (data: Uint8Array, failFirstUnlink: boolean) => ({
+      open: async (path: string) => {
+        events.push(`open:${path}`);
+        return {
+          write: async (chunk: Uint8Array, offset: number, length: number) => ({
+            bytesWritten: Math.min(length, chunk.byteLength - offset),
+            buffer: chunk,
+          }),
+          read: async (buf: Buffer, bufOffset: number, length: number, pos: number) => {
+            const slice = data.subarray(pos, pos + length);
+            buf.set(slice, bufOffset);
+            return { bytesRead: slice.byteLength, buffer: buf };
+          },
+          close: async () => {
+            events.push("close");
+          },
+        } as unknown as import("node:fs/promises").FileHandle;
+      },
+      unlink: async () => {
+        unlinkAttempts += 1;
+        if (failFirstUnlink && unlinkAttempts === 1) {
+          events.push("unlink:EBUSY");
+          const err = Object.assign(new Error("busy"), { code: "EBUSY" });
+          throw err;
+        }
+        events.push("unlink:ok");
+      },
+    });
+
+    // 1. Stream completion retries unlink after close
+    const payload = new Uint8Array([1, 2, 3, 4]);
+    const completed = await createVerifiedSpoolStream({
+      totalBytes: payload.byteLength,
+      writeInto: async (writeChunk) => {
+        await writeChunk(payload);
+        return dummyMeta;
+      },
+      _fs: makeFakeFs(payload, true),
+    });
+    const reader = completed.body.getReader();
+    while (!(await reader.read()).done) {
+      // drain
+    }
+    expect(events).toEqual([
+      expect.stringMatching(/^open:/),
+      "unlink:EBUSY",
+      "close",
+      "unlink:ok",
+    ]);
+
+    // 2. Stream cancellation retries unlink after close
+    events.length = 0;
+    unlinkAttempts = 0;
+    const cancelled = await createVerifiedSpoolStream({
+      totalBytes: payload.byteLength,
+      writeInto: async (writeChunk) => {
+        await writeChunk(payload);
+        return dummyMeta;
+      },
+      _fs: makeFakeFs(payload, true),
+    });
+    await cancelled.body.cancel();
+    expect(events).toEqual([
+      expect.stringMatching(/^open:/),
+      "unlink:EBUSY",
+      "close",
+      "unlink:ok",
+    ]);
+
+    // 3. Pre-handoff error retries unlink after close
+    events.length = 0;
+    unlinkAttempts = 0;
+    await expect(
+      createVerifiedSpoolStream({
+        totalBytes: payload.byteLength,
+        writeInto: async () => {
+          throw new Error("write boom");
+        },
+        _fs: makeFakeFs(payload, true),
+      }),
+    ).rejects.toThrow("write boom");
+    expect(events).toEqual([
+      expect.stringMatching(/^open:/),
+      "unlink:EBUSY",
+      "close",
+      "unlink:ok",
+    ]);
+  });
+
+  it("treats unexpected early zero-byte EOF before totalBytes as an integrity failure and cleans up", async () => {
+    const events: string[] = [];
+    let unlinkAttempts = 0;
+    const stream = await createVerifiedSpoolStream({
+      totalBytes: 16,
+      writeInto: async (writeChunk) => {
+        await writeChunk(new Uint8Array(16).fill(0x55));
+        return dummyMeta;
+      },
+      _fs: {
+        open: async () =>
+          ({
+            write: async (chunk: Uint8Array, offset: number, length: number) => ({
+              bytesWritten: Math.min(length, chunk.byteLength - offset),
+              buffer: chunk,
+            }),
+            // Simulate truncated spool returning 4 bytes then 0 bytes (premature EOF)
+            read: async (buf: Buffer, bufOffset: number, _length: number, pos: number) => {
+              if (pos === 0) {
+                buf.fill(0x55, bufOffset, bufOffset + 4);
+                return { bytesRead: 4, buffer: buf };
+              }
+              return { bytesRead: 0, buffer: buf };
+            },
+            close: async () => {
+              events.push("close");
+            },
+          }) as unknown as import("node:fs/promises").FileHandle,
+        unlink: async () => {
+          unlinkAttempts += 1;
+          if (unlinkAttempts === 1) {
+            throw Object.assign(new Error("busy"), { code: "EBUSY" });
+          }
+          events.push("unlink:ok");
+        },
+      },
+    });
+
+    const reader = stream.body.getReader();
+    const first = await reader.read();
+    expect(first.done).toBe(false);
+    expect(first.value?.byteLength).toBe(4);
+    await expect(reader.read()).rejects.toMatchObject({
+      code: "CONFLICT",
+      details: { reason: "runtime_object_integrity_mismatch" },
+    });
+    expect(events).toEqual(["close", "unlink:ok"]);
   });
 });

@@ -6,7 +6,7 @@ import type { AgentMcpServer } from "@/lib/capabilities/agent-map";
 
 import { randomUUID } from "node:crypto";
 
-import { and, eq, isNull, like } from "drizzle-orm";
+import { and, eq, isNull, like, sql } from "drizzle-orm";
 
 import {
   SCRATCH_QUESTION_SCOPE,
@@ -20,85 +20,127 @@ import { stampRunHostGrant } from "@/lib/execution-host/project-run-credentials"
 import { generateToken } from "@/lib/tokens/secret";
 import { readMediaQuestionVersion } from "@/lib/services/structured-ask-media";
 
+export type PreparedScratchQuestionFacade = Readonly<{
+  credential: ReturnType<typeof generateToken>;
+  facade: AgentMcpServer;
+}>;
+
+export type PreCreateLeaseFence = Readonly<{
+  leaseToken: string;
+}>;
+
+export async function prepareScratchQuestionFacade(
+  db: Db,
+  client: BoundClient,
+): Promise<PreparedScratchQuestionFacade | null> {
+  const credential = generateToken();
+  const facade = await agentFacadeMcpServerForRun(
+    db,
+    client.assignment.runId,
+    credential.secret,
+    "scratch-ask",
+  );
+
+  return facade ? { credential, facade } : null;
+}
+
+export async function issueScratchQuestionFacadeInTx(
+  tx: Db,
+  client: BoundClient,
+  prepared: PreparedScratchQuestionFacade,
+  runner: { adapter: string; model: string } | null,
+  fence?: PreCreateLeaseFence,
+): Promise<AgentMcpServer | null> {
+  const { runId, id: assignmentId, epoch } = client.assignment;
+  const assignment = await lockCurrentSessionAssignment(tx, {
+    runId,
+    assignmentId,
+  });
+
+  if (!assignment || assignment.epoch !== epoch) return null;
+  const [owner] = await tx
+    .select({
+      projectId: scratchRuns.projectId,
+      userId: scratchRuns.createdByUserId,
+      preCreateStage: scratchRuns.preCreateStage,
+      preCreateLeaseToken: scratchRuns.preCreateLeaseToken,
+      leaseValid: sql<boolean>`${scratchRuns.preCreateLeaseExpiresAt} > clock_timestamp()`,
+      deadlineValid: sql<boolean>`(${scratchRuns.preCreateDeadlineAt} IS NULL OR ${scratchRuns.preCreateDeadlineAt} > clock_timestamp())`,
+    })
+    .from(scratchRuns)
+    .innerJoin(runs, eq(runs.id, scratchRuns.runId))
+    .where(
+      and(
+        eq(runs.id, runId),
+        eq(runs.runKind, "scratch"),
+        isNull(runs.localPackageId),
+      ),
+    )
+    .for("update", { of: scratchRuns });
+
+  if (!owner?.projectId) return null;
+  if (
+    fence &&
+    (owner.preCreateStage !== "claimed_for_create" ||
+      owner.preCreateLeaseToken !== fence.leaseToken ||
+      !owner.leaseValid ||
+      !owner.deadlineValid)
+  ) {
+    return null;
+  }
+
+  const prefix = SCRATCH_QUESTION_PREFIX + runId + ":";
+
+  await tx
+    .update(projectTokens)
+    .set({ revoked_at: new Date(), revocation_reason: "revoked" })
+    .where(
+      and(
+        eq(projectTokens.project_id, owner.projectId),
+        like(projectTokens.name, prefix + "%"),
+        isNull(projectTokens.revoked_at),
+      ),
+    );
+  const tokenId = randomUUID();
+  await tx.insert(projectTokens).values({
+    id: tokenId,
+    project_id: owner.projectId,
+    bound_run_id: runId,
+    origin_kind: "scratch_question",
+    owner_user_id: owner.userId,
+    name: prefix + assignmentId + ":" + String(epoch),
+    token_kind: "project",
+    prefix: prepared.credential.prefix,
+    token_hash: prepared.credential.hash,
+    scopes: [SCRATCH_QUESTION_SCOPE],
+    expires_at: new Date(Date.now() + 8 * 60 * 60 * 1000),
+  });
+  await stampRunHostGrant(tx, { tokenId, runId, projectId: owner.projectId });
+
+  const version = await readMediaQuestionVersion(tx, assignment.id, runner, {
+    domain: "scratch",
+  });
+
+  return {
+    ...prepared.facade,
+    name: "maister-ask",
+    env: {
+      ...prepared.facade.env,
+      ...(version && { MAISTER_SCOPED_ASK_VERSION: version }),
+    },
+  };
+}
+
 export async function scratchQuestionFacade(
   db: Db,
   client: BoundClient,
   runner: { adapter: string; model: string } | null,
 ): Promise<AgentMcpServer | null> {
-  const { runId, id: assignmentId, epoch } = client.assignment;
-  const credential = generateToken();
-  const facade = await agentFacadeMcpServerForRun(
-    db,
-    runId,
-    credential.secret,
-    "scratch-ask",
+  const prepared = await prepareScratchQuestionFacade(db, client);
+
+  if (!prepared) return null;
+
+  return db.transaction((tx) =>
+    issueScratchQuestionFacadeInTx(tx, client, prepared, runner),
   );
-
-  if (!facade) return null;
-
-  const valid = await db.transaction(async (tx) => {
-    const assignment = await lockCurrentSessionAssignment(tx, {
-      runId,
-      assignmentId,
-    });
-
-    if (!assignment || assignment.epoch !== epoch) return false;
-    const [owner] = await tx
-      .select({
-        projectId: scratchRuns.projectId,
-        userId: scratchRuns.createdByUserId,
-      })
-      .from(scratchRuns)
-      .innerJoin(runs, eq(runs.id, scratchRuns.runId))
-      .where(
-        and(
-          eq(runs.id, runId),
-          eq(runs.runKind, "scratch"),
-          isNull(runs.localPackageId),
-        ),
-      )
-      .for("update", { of: scratchRuns });
-
-    if (!owner?.projectId) return false;
-    const prefix = SCRATCH_QUESTION_PREFIX + runId + ":";
-
-    await tx
-      .update(projectTokens)
-      .set({ revoked_at: new Date(), revocation_reason: "revoked" })
-      .where(
-        and(
-          eq(projectTokens.project_id, owner.projectId),
-          like(projectTokens.name, prefix + "%"),
-          isNull(projectTokens.revoked_at),
-        ),
-      );
-    const tokenId = randomUUID();
-    await tx.insert(projectTokens).values({
-      id: tokenId,
-      project_id: owner.projectId,
-      bound_run_id: runId,
-      origin_kind: "scratch_question",
-      owner_user_id: owner.userId,
-      name: prefix + assignmentId + ":" + String(epoch),
-      token_kind: "project",
-      prefix: credential.prefix,
-      token_hash: credential.hash,
-      scopes: [SCRATCH_QUESTION_SCOPE],
-      expires_at: new Date(Date.now() + 8 * 60 * 60 * 1000),
-    });
-    await stampRunHostGrant(tx, { tokenId, runId, projectId: owner.projectId });
-
-    return { version: await readMediaQuestionVersion(tx, assignment.id, runner, { domain: "scratch" }) };
-  });
-
-  return valid
-    ? {
-        ...facade,
-        name: "maister-ask",
-        env: {
-          ...facade.env,
-          ...(valid.version && { MAISTER_SCOPED_ASK_VERSION: valid.version }),
-        },
-      }
-    : null;
 }

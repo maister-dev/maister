@@ -1996,3 +1996,652 @@ it("IT-SID-05(i): WSS multi-window upload returns early connector error immediat
     await database.stop();
   }
 }, 60_000);
+
+it("IT-SID-05(j): real >60s throttled 25 MiB WSS multi-window upload survives active recoverExecutionCommands under one command and attempt (H2)", async () => {
+  const database = await startMainPostgresTestDb({
+    databaseName: "wss_throttled_65s",
+  });
+  const gateway = createExecutionHostWssGateway(database.db as never);
+  const server = createServer((_req, res) => {
+    res.writeHead(404).end();
+  });
+  server.on("upgrade", (req, socket, head) => {
+    void gateway.upgrade(req, socket, head);
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("no port");
+  const wsUrl = `ws://127.0.0.1:${address.port}/api/execution-host/v1/channel`;
+
+  let clientWs: WebSocket | undefined;
+  try {
+    const db = database.db;
+    const hostId = randomUUID();
+    const offerId = randomUUID();
+    const startedAt = new Date();
+    const expiresAt = new Date(startedAt.getTime() + 180_000);
+    const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+    const pubKey = publicKey
+      .export({ format: "der", type: "spki" })
+      .toString("base64url");
+    const bootId = `boot-${hostId.slice(0, 8)}`;
+    const storeId = `store-${hostId.slice(0, 8)}`;
+    const effectiveOperations = [
+      "capabilities",
+      "uploadRuntimeObject",
+      MULTI_WINDOW_OBJECT_UPLOAD_CAPABILITY,
+    ];
+
+    await db.transaction(async (tx) => {
+      await declareStageDHostRegistryWriter(tx);
+      await tx.insert(executionHosts).values({
+        id: hostId,
+        kind: "outbound",
+        hostKey: `eh_${hostId.replace(/-/g, "").slice(0, 24)}`,
+        displayName: "WSS Slow 25MiB Host",
+        transport: { kind: "outbound" },
+        capabilities: {},
+        readiness: "ready",
+        registeredAt: startedAt,
+        updatedAt: startedAt,
+      });
+      await tx.insert(executionHostEnrollments).values({
+        hostId,
+        instanceId: randomUUID(),
+        storeId,
+        enrolledAt: startedAt,
+      });
+      await tx.insert(executionHostCredentials).values({
+        id: randomUUID(),
+        hostId,
+        generation: 1n,
+        publicKey: pubKey,
+        keyFingerprint: createHash("sha256").update(pubKey).digest("hex"),
+        state: "active",
+        createdAt: startedAt,
+      });
+      await tx.insert(executionHostSessionOffers).values({
+        id: offerId,
+        hostId,
+        credentialGeneration: 1n,
+        attemptId: randomUUID(),
+        mode: "wss",
+        hello: {
+          wireVersion: 1,
+          bootId,
+          storeId,
+          supportedWireVersions: [1],
+          capabilities: effectiveOperations,
+          transportMode: "wss",
+          successorPublicKey: pubKey,
+        } as never,
+        helloDigest: "a".repeat(64),
+        wireVersion: 1,
+        effectiveOperations,
+        expiresAt,
+      });
+    });
+
+    const project = await seedProjectRow(db);
+    const runId = await seedRun(db, { projectId: project.id });
+    const assignment = await db.transaction((tx) =>
+      mintAssignment(tx as never, { runId, hostId, reason: "launch" }),
+    );
+
+    clientWs = new WebSocket(wsUrl, EXECUTION_HOST_CONTROL_PROTOCOL, {
+      headers: { authorization: `Bearer eho1.${offerId}` },
+    });
+    await new Promise<void>((resolve, reject) => {
+      clientWs!.once("open", () => resolve());
+      clientWs!.once("error", reject);
+    });
+    const [attachedOffer] = await db
+      .select({
+        attachmentId: executionHostSessionOffers.attachmentId,
+        gatewayId: executionHostSessionOffers.gatewayId,
+        attemptId: executionHostSessionOffers.attemptId,
+      })
+      .from(executionHostSessionOffers)
+      .where(eq(executionHostSessionOffers.id, offerId));
+    const sessionId = randomUUID();
+    await db.insert(executionHostDelivery).values({
+      hostId,
+      generation: 1n,
+      credentialGeneration: 1n,
+      sessionId,
+      bootId,
+      gatewayId: attachedOffer!.gatewayId!,
+      mode: "wss",
+      wireVersion: 1,
+      effectiveOperations,
+      attemptId: attachedOffer!.attemptId,
+      attemptDigest: "a".repeat(64),
+      successorPublicKey: pubKey,
+      attachmentId: attachedOffer!.attachmentId!,
+      pollNonce: null,
+      expiresAt,
+      lastContactAt: startedAt,
+      closedAt: null,
+    });
+
+    const bytes = Buffer.alloc(MAX_LOGICAL_OBJECT_BYTES, 0x6b);
+    const objectSha = sha256Hex(bytes);
+    const objectId = randomUUID();
+    const commandId = randomUUID();
+    await db.transaction(async (tx) => {
+      await tx.insert(executionRuntimeObjects).values({
+        id: objectId,
+        runId,
+        executionHostId: hostId,
+        executionAssignmentId: assignment.id,
+        assignmentEpoch: assignment.epoch,
+        kind: "attachment",
+        logicalName: "slow-wss-25mib.bin",
+        mimeType: "application/octet-stream",
+        retentionClass: "run",
+        generation: 1,
+        state: "pending",
+        declaredSizeBytes: BigInt(MAX_LOGICAL_OBJECT_BYTES),
+        declaredSha256: objectSha,
+        createdAt: startedAt,
+      });
+      await tx.insert(executionCommands).values({
+        id: commandId,
+        runId,
+        executionHostId: hostId,
+        executionAssignmentId: assignment.id,
+        assignmentEpoch: assignment.epoch,
+        kind: "runtime_object.upload",
+        state: "delivering",
+        attempts: 1,
+        maxAttempts: 3,
+        driverless: false,
+        targetSessionId: objectId,
+        payload: {
+          objectId,
+          generation: 1,
+          sizeBytes: MAX_LOGICAL_OBJECT_BYTES,
+          sha256: objectSha,
+        },
+        deliveringSince: startedAt,
+        createdAt: startedAt,
+        updatedAt: startedAt,
+      });
+    });
+
+    const assembled = createHash("sha256");
+    let receivedBytes = 0;
+    let recoveryRanPast60s = false;
+    let finalFrameResolve!: () => void;
+    const finalReady = new Promise<void>((resolve) => {
+      finalFrameResolve = resolve;
+    });
+    let lastMeta: { sessionId: string; generation: string; correlationId: string } | null = null;
+
+    clientWs.on("message", (raw) => {
+      const frame = JSON.parse(raw.toString()) as {
+        kind: string;
+        sessionId: string;
+        generation: string;
+        correlationId: string;
+        payload: Record<string, unknown>;
+      };
+      if (frame.kind !== "window_offer") return;
+      const offer = frame as unknown as ObjectWindowOffer;
+      lastMeta = {
+        sessionId: frame.sessionId,
+        generation: frame.generation,
+        correlationId: frame.correlationId,
+      };
+      void (async () => {
+        // Keep delivery lease fresh across >60s transfer.
+        await db
+          .update(executionHostDelivery)
+          .set({
+            lastContactAt: new Date(),
+            expiresAt: new Date(Date.now() + 60_000),
+          })
+          .where(eq(executionHostDelivery.hostId, hostId));
+        // Pace each window ~15.5s total (download after ~10s, ack after ~5.5s):
+        // well inside 15s ticket & 20s window deadlines, crossing 60s on window 3.
+        await delay(10_000);
+        const dataWs = new WebSocket(wsUrl, OBJECT_DATA_PROTOCOL, {
+          headers: {
+            authorization: objectWindowWssAuthorization(offer, privateKey),
+          },
+        });
+        const winHash = createHash("sha256");
+        let winLen = 0;
+        await new Promise<void>((resolve, reject) => {
+          dataWs.on("message", (chunk) => {
+            const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as ArrayBuffer);
+            winHash.update(buf);
+            assembled.update(buf);
+            winLen += buf.byteLength;
+            receivedBytes += buf.byteLength;
+          });
+          dataWs.once("close", () => resolve());
+          dataWs.once("error", reject);
+        });
+        expect(winLen).toBe(offer.payload.length);
+        expect(winHash.digest("hex")).toBe(offer.payload.windowSha256);
+
+        await delay(5_500);
+        clientWs!.send(
+          JSON.stringify({
+            kind: "window_ack",
+            sessionId: frame.sessionId,
+            generation: frame.generation,
+            correlationId: frame.correlationId,
+            payload: {
+              attemptId: offer.payload.attemptId,
+              transferId: offer.payload.transferId,
+              windowIndex: offer.payload.windowIndex,
+              offset: offer.payload.offset,
+              length: offer.payload.length,
+              windowSha256: offer.payload.windowSha256,
+              status: "accepted",
+            },
+          }),
+        );
+        if (offer.payload.windowIndex === 3) {
+          finalFrameResolve();
+        }
+      })();
+    });
+
+    const uploadPromise = gateway.uploadRuntimeObject(hostId, commandId, bytes);
+    await finalReady;
+
+    const elapsedMs = Date.now() - startedAt.getTime();
+    if (elapsedMs < 61_000) {
+      await delay(61_500 - elapsedMs);
+    }
+    registerApplicationLifecycle({
+      quiesce: () => undefined,
+      drain: async () => undefined,
+      outboundExecutionHostTransport: () =>
+        ({
+          getCommandReceipt: async () => ({
+            commandId,
+            kind: "runtime_object.upload",
+            phase: "accepted" as const,
+            inflight: false,
+            status: 202,
+            body: null,
+            recordedAt: new Date().toISOString(),
+          }),
+        }) as never,
+    });
+    try {
+      await recoverExecutionCommands({ db: db as never });
+    } finally {
+      delete (globalThis as Record<symbol, unknown>)[
+        Symbol.for("maister.application-lifecycle.v1")
+      ];
+    }
+    recoveryRanPast60s = true;
+
+    const [cmdAfterRecovery] = await db
+      .select({
+        state: executionCommands.state,
+        attempts: executionCommands.attempts,
+      })
+      .from(executionCommands)
+      .where(eq(executionCommands.id, commandId));
+    expect(cmdAfterRecovery).toEqual({ state: "delivering", attempts: 1 });
+
+    const nowIso = new Date().toISOString();
+    clientWs.send(
+      JSON.stringify({
+        kind: "reply",
+        sessionId: lastMeta!.sessionId,
+        generation: lastMeta!.generation,
+        correlationId: lastMeta!.correlationId,
+        payload: {
+          operation: "uploadRuntimeObject",
+          result: {
+            status: 200,
+            body: {
+              objectId,
+              generation: 1,
+              state: "available",
+              kind: "attachment",
+              logicalName: "slow-wss-25mib.bin",
+              mimeType: "application/octet-stream",
+              retentionClass: "run",
+              sizeBytes: MAX_LOGICAL_OBJECT_BYTES,
+              sha256: objectSha,
+              createdAt: nowIso,
+              sealedAt: nowIso,
+              expiresAt: null,
+              deletedAt: null,
+            },
+          },
+        },
+      }),
+    );
+
+    const result = await uploadPromise;
+    expect(recoveryRanPast60s).toBe(true);
+    expect(Date.now() - startedAt.getTime()).toBeGreaterThanOrEqual(61_000);
+    expect(receivedBytes).toBe(MAX_LOGICAL_OBJECT_BYTES);
+    expect(assembled.digest("hex")).toBe(objectSha);
+    expect(result.sha256).toBe(objectSha);
+  } finally {
+    clientWs?.close();
+    await gateway.shutdown();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await database.stop();
+  }
+}, 180_000);
+
+it("IT-SID-05(k): 100 MiB aggregate (4x25 MiB) enforces per-host 2-slot transfer budget without leaking slots (H2)", async () => {
+  const database = await startMainPostgresTestDb({
+    databaseName: "wss_100mib_budget",
+  });
+  const gateway = createExecutionHostWssGateway(database.db as never);
+  const server = createServer((_req, res) => {
+    res.writeHead(404).end();
+  });
+  server.on("upgrade", (req, socket, head) => {
+    void gateway.upgrade(req, socket, head);
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("no port");
+  const wsUrl = `ws://127.0.0.1:${address.port}/api/execution-host/v1/channel`;
+
+  let clientWs: WebSocket | undefined;
+  try {
+    const db = database.db;
+    const hostId = randomUUID();
+    const offerId = randomUUID();
+    const now = new Date();
+    const expiresAt = new Date(now.getTime() + 180_000);
+    const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+    const pubKey = publicKey
+      .export({ format: "der", type: "spki" })
+      .toString("base64url");
+    const bootId = `boot-${hostId.slice(0, 8)}`;
+    const storeId = `store-${hostId.slice(0, 8)}`;
+    const effectiveOperations = [
+      "capabilities",
+      "uploadRuntimeObject",
+      MULTI_WINDOW_OBJECT_UPLOAD_CAPABILITY,
+    ];
+
+    await db.transaction(async (tx) => {
+      await declareStageDHostRegistryWriter(tx);
+      await tx.insert(executionHosts).values({
+        id: hostId,
+        kind: "outbound",
+        hostKey: `eh_${hostId.replace(/-/g, "").slice(0, 24)}`,
+        displayName: "WSS 100MiB Budget Host",
+        transport: { kind: "outbound" },
+        capabilities: {},
+        readiness: "ready",
+        registeredAt: now,
+        updatedAt: now,
+      });
+      await tx.insert(executionHostEnrollments).values({
+        hostId,
+        instanceId: randomUUID(),
+        storeId,
+        enrolledAt: now,
+      });
+      await tx.insert(executionHostCredentials).values({
+        id: randomUUID(),
+        hostId,
+        generation: 1n,
+        publicKey: pubKey,
+        keyFingerprint: createHash("sha256").update(pubKey).digest("hex"),
+        state: "active",
+        createdAt: now,
+      });
+      await tx.insert(executionHostSessionOffers).values({
+        id: offerId,
+        hostId,
+        credentialGeneration: 1n,
+        attemptId: randomUUID(),
+        mode: "wss",
+        hello: {
+          wireVersion: 1,
+          bootId,
+          storeId,
+          supportedWireVersions: [1],
+          capabilities: effectiveOperations,
+          transportMode: "wss",
+          successorPublicKey: pubKey,
+        } as never,
+        helloDigest: "a".repeat(64),
+        wireVersion: 1,
+        effectiveOperations,
+        expiresAt,
+      });
+    });
+
+    const project = await seedProjectRow(db);
+    const runId = await seedRun(db, { projectId: project.id });
+    const assignment = await db.transaction((tx) =>
+      mintAssignment(tx as never, { runId, hostId, reason: "launch" }),
+    );
+
+    clientWs = new WebSocket(wsUrl, EXECUTION_HOST_CONTROL_PROTOCOL, {
+      headers: { authorization: `Bearer eho1.${offerId}` },
+    });
+    await new Promise<void>((resolve, reject) => {
+      clientWs!.once("open", () => resolve());
+      clientWs!.once("error", reject);
+    });
+    const [attachedOffer] = await db
+      .select({
+        attachmentId: executionHostSessionOffers.attachmentId,
+        gatewayId: executionHostSessionOffers.gatewayId,
+        attemptId: executionHostSessionOffers.attemptId,
+      })
+      .from(executionHostSessionOffers)
+      .where(eq(executionHostSessionOffers.id, offerId));
+    await db.insert(executionHostDelivery).values({
+      hostId,
+      generation: 1n,
+      credentialGeneration: 1n,
+      sessionId: randomUUID(),
+      bootId,
+      gatewayId: attachedOffer!.gatewayId!,
+      mode: "wss",
+      wireVersion: 1,
+      effectiveOperations,
+      attemptId: attachedOffer!.attemptId,
+      attemptDigest: "a".repeat(64),
+      successorPublicKey: pubKey,
+      attachmentId: attachedOffer!.attachmentId!,
+      pollNonce: null,
+      expiresAt,
+      lastContactAt: now,
+      closedAt: null,
+    });
+
+    const metaBySha = new Map<string, { objectId: string; sha: string; name: string }>();
+    const hashesByCorr = new Map<string, ReturnType<typeof createHash>>();
+    let inflightTransfers = 0;
+    let peakInflightTransfers = 0;
+    let totalDeliveredBytes = 0;
+    const activeCorrs = new Set<string>();
+
+    clientWs.on("message", (raw) => {
+      const frame = JSON.parse(raw.toString()) as {
+        kind: string;
+        sessionId: string;
+        generation: string;
+        correlationId: string;
+        payload: Record<string, unknown>;
+      };
+      if (frame.kind !== "window_offer") return;
+      const offer = frame as unknown as ObjectWindowOffer;
+      if (!activeCorrs.has(frame.correlationId)) {
+        activeCorrs.add(frame.correlationId);
+        inflightTransfers += 1;
+        peakInflightTransfers = Math.max(peakInflightTransfers, inflightTransfers);
+        hashesByCorr.set(frame.correlationId, createHash("sha256"));
+      }
+      void (async () => {
+        // Hold window 0 briefly so a 3rd concurrent transfer hits the 2/host budget.
+        if (offer.payload.windowIndex === 0) await delay(80);
+        const dataWs = new WebSocket(wsUrl, OBJECT_DATA_PROTOCOL, {
+          headers: {
+            authorization: objectWindowWssAuthorization(offer, privateKey),
+          },
+        });
+        const fullHash = hashesByCorr.get(frame.correlationId)!;
+        await new Promise<void>((resolve, reject) => {
+          dataWs.on("message", (chunk) => {
+            const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as ArrayBuffer);
+            fullHash.update(buf);
+            totalDeliveredBytes += buf.byteLength;
+          });
+          dataWs.once("close", () => resolve());
+          dataWs.once("error", reject);
+        });
+        clientWs!.send(
+          JSON.stringify({
+            kind: "window_ack",
+            sessionId: frame.sessionId,
+            generation: frame.generation,
+            correlationId: frame.correlationId,
+            payload: {
+              attemptId: offer.payload.attemptId,
+              transferId: offer.payload.transferId,
+              windowIndex: offer.payload.windowIndex,
+              offset: offer.payload.offset,
+              length: offer.payload.length,
+              windowSha256: offer.payload.windowSha256,
+              status: "accepted",
+            },
+          }),
+        );
+        if (offer.payload.windowIndex === 3) {
+          const info = metaBySha.get(offer.payload.objectSha256)!;
+          expect(fullHash.digest("hex")).toBe(info.sha);
+          activeCorrs.delete(frame.correlationId);
+          inflightTransfers -= 1;
+          const nowIso = new Date().toISOString();
+          clientWs!.send(
+            JSON.stringify({
+              kind: "reply",
+              sessionId: frame.sessionId,
+              generation: frame.generation,
+              correlationId: frame.correlationId,
+              payload: {
+                operation: "uploadRuntimeObject",
+                result: {
+                  status: 200,
+                  body: {
+                    objectId: info.objectId,
+                    generation: 1,
+                    state: "available",
+                    kind: "attachment",
+                    logicalName: info.name,
+                    mimeType: "application/octet-stream",
+                    retentionClass: "run",
+                    sizeBytes: MAX_LOGICAL_OBJECT_BYTES,
+                    sha256: info.sha,
+                    createdAt: nowIso,
+                    sealedAt: nowIso,
+                    expiresAt: null,
+                    deletedAt: null,
+                  },
+                },
+              },
+            }),
+          );
+        }
+      })();
+    });
+
+    const seed25MiB = async (fillByte: number, idx: number) => {
+      const buf = Buffer.alloc(MAX_LOGICAL_OBJECT_BYTES, fillByte);
+      const sha = sha256Hex(buf);
+      const objectId = randomUUID();
+      const commandId = randomUUID();
+      const name = `agg-${idx}.bin`;
+      metaBySha.set(sha, { objectId, sha, name });
+      await db.transaction(async (tx) => {
+        await tx.insert(executionRuntimeObjects).values({
+          id: objectId,
+          runId,
+          executionHostId: hostId,
+          executionAssignmentId: assignment.id,
+          assignmentEpoch: assignment.epoch,
+          kind: "attachment",
+          logicalName: name,
+          mimeType: "application/octet-stream",
+          retentionClass: "run",
+          generation: 1,
+          state: "pending",
+          declaredSizeBytes: BigInt(MAX_LOGICAL_OBJECT_BYTES),
+          declaredSha256: sha,
+          createdAt: now,
+        });
+        await tx.insert(executionCommands).values({
+          id: commandId,
+          runId,
+          executionHostId: hostId,
+          executionAssignmentId: assignment.id,
+          assignmentEpoch: assignment.epoch,
+          kind: "runtime_object.upload",
+          state: "delivering",
+          attempts: 1,
+          maxAttempts: 3,
+          driverless: false,
+          targetSessionId: objectId,
+          payload: { objectId, generation: 1, sizeBytes: MAX_LOGICAL_OBJECT_BYTES, sha256: sha },
+          deliveringSince: now,
+          createdAt: now,
+          updatedAt: now,
+        });
+      });
+      return { buf, sha, commandId };
+    };
+
+    const items = await Promise.all([
+      seed25MiB(0x11, 0),
+      seed25MiB(0x22, 1),
+      seed25MiB(0x33, 2),
+      seed25MiB(0x44, 3),
+    ]);
+
+    // Wave 1: 3 simultaneous uploads -> 2 succeed within the 2/host budget, 3rd hits host_transfer_busy.
+    const wave1 = await Promise.allSettled([
+      gateway.uploadRuntimeObject(hostId, items[0]!.commandId, items[0]!.buf),
+      gateway.uploadRuntimeObject(hostId, items[1]!.commandId, items[1]!.buf),
+      gateway.uploadRuntimeObject(hostId, items[2]!.commandId, items[2]!.buf),
+    ]);
+    const wave1Fulfilled = wave1.filter((r) => r.status === "fulfilled");
+    const wave1Rejected = wave1.filter((r) => r.status === "rejected");
+    expect(wave1Fulfilled).toHaveLength(2);
+    expect(wave1Rejected).toHaveLength(1);
+    expect(wave1Rejected[0]!.reason).toMatchObject({
+      code: "EXECUTOR_UNAVAILABLE",
+      cause: expect.objectContaining({
+        details: expect.objectContaining({ reason: "command_in_progress" }),
+      }),
+    });
+    expect(peakInflightTransfers).toBeLessThanOrEqual(2);
+
+    // Wave 2: the rejected 3rd + 4th upload both succeed cleanly once slots free up (100 MiB total, zero slot leak).
+    const retryIdx = wave1.findIndex((r) => r.status === "rejected");
+    const wave2 = await Promise.all([
+      gateway.uploadRuntimeObject(hostId, items[retryIdx]!.commandId, items[retryIdx]!.buf),
+      gateway.uploadRuntimeObject(hostId, items[3]!.commandId, items[3]!.buf),
+    ]);
+    expect(wave2).toHaveLength(2);
+    expect(totalDeliveredBytes).toBe(4 * MAX_LOGICAL_OBJECT_BYTES);
+    expect(inflightTransfers).toBe(0);
+  } finally {
+    clientWs?.close();
+    await gateway.shutdown();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await database.stop();
+  }
+}, 90_000);

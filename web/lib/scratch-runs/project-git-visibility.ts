@@ -2,8 +2,11 @@ import "server-only";
 
 import type { Db } from "@/lib/execution-host/db";
 
-import { and, eq, isNotNull, or, sql } from "drizzle-orm";
+import { and, eq, is, isNotNull, or, sql } from "drizzle-orm";
+import { NodePgTransaction } from "drizzle-orm/node-postgres";
 import pino from "pino";
+
+import { isWorkspaceSourceRef } from "../../../runtime/workspace-prepare";
 
 import { canReadScratchBranchGit } from "./branch-git-disclosure";
 
@@ -22,7 +25,8 @@ const log = pino({
 });
 
 export const PRIVATE_SCRATCH_BRANCH_PREFIX = "maister/private-scratch/";
-const ARCHIVE_BRANCH_PREFIX = "maister/archive/";
+export const ARCHIVE_BRANCH_PREFIX = "maister/archive/";
+const RAW_COMMIT_OID = /^[0-9a-f]{40}$/iu;
 
 /** A project Git destination has no personal Scratch reader. */
 export async function scratchGitIsShared(
@@ -44,18 +48,45 @@ export async function scratchGitIsShared(
   );
 }
 
-type ProjectGit = Readonly<{
+type ProjectBranchScope = Readonly<{
   db: Db;
   projectId: string;
-  repoPath: string;
   viewerUserId: string | null;
 }>;
+
+type ProjectGit = ProjectBranchScope &
+  Readonly<{
+    repoPath: string;
+  }>;
+
+export function normalizeAddressedScratchSourceBranch(
+  ref: string,
+): string | null {
+  const trimmed = ref.trim();
+  if (trimmed.length === 0 || trimmed !== ref) return null;
+  const branch = trimmed.startsWith("refs/heads/")
+    ? trimmed.slice("refs/heads/".length)
+    : trimmed;
+  if (
+    branch.length === 0 ||
+    branch === "HEAD" ||
+    branch.startsWith("refs/") ||
+    RAW_COMMIT_OID.test(branch)
+  ) {
+    return null;
+  }
+  if (!isWorkspaceSourceRef(`refs/heads/${branch}`)) {
+    return null;
+  }
+
+  return branch;
+}
 
 async function readScratchBranchAccess({
   db,
   projectId,
   viewerUserId,
-}: ProjectGit): Promise<ReadonlyMap<string, boolean>> {
+}: ProjectBranchScope): Promise<ReadonlyMap<string, boolean>> {
   const rows = await db
     .select({
       runId: runs.id,
@@ -71,19 +102,21 @@ async function readScratchBranchAccess({
     .where(
       and(
         eq(runs.projectId, projectId),
-        eq(workspaces.ownershipKind, "legacy_path"),
         or(eq(runs.runKind, "scratch"), isNotNull(workspaces.archivedBranch)),
       ),
     );
   const access = new Map<string, boolean>();
+  const inTx = is(db, NodePgTransaction);
 
   for (const row of rows) {
     const visible =
       row.visible &&
       (!row.source ||
-        (await db.transaction((tx) =>
-          canReadScratchBranchGit(tx, row.runId, viewerUserId),
-        )));
+        (inTx
+          ? await canReadScratchBranchGit(db, row.runId, viewerUserId)
+          : await db.transaction((tx) =>
+              canReadScratchBranchGit(tx, row.runId, viewerUserId),
+            )));
     const ownedBranches =
       row.runKind === "scratch"
         ? [
@@ -113,18 +146,35 @@ function branchCanBeRead(
   );
 }
 
+/** Shared source-branch filter for both local and addressed branch discovery. */
+export async function filterVisibleProjectBranchNames(
+  scope: ProjectBranchScope & Readonly<{ refs: readonly string[] }>,
+): Promise<string[]> {
+  const access = await readScratchBranchAccess(scope);
+
+  return scope.refs
+    .map((ref) =>
+      ref.startsWith("refs/heads/") ? ref.slice("refs/heads/".length) : ref,
+    )
+    .filter((name) => branchCanBeRead(name, access));
+}
+
 export async function listVisibleProjectBranches(
   project: ProjectGit,
 ): Promise<string[]> {
   const branches = await listBranches(project.repoPath, {
     includeRemotes: true,
   });
-  const access = await readScratchBranchAccess(project);
 
-  return branches.filter((name) => branchCanBeRead(name, access));
+  return filterVisibleProjectBranchNames({
+    db: project.db,
+    projectId: project.projectId,
+    viewerUserId: project.viewerUserId,
+    refs: branches,
+  });
 }
 
-function unavailableBase(project: ProjectGit): never {
+function unavailableBase(project: ProjectBranchScope): never {
   log.debug(
     { projectId: project.projectId, viewerUserId: project.viewerUserId },
     "project Git base unavailable",
@@ -132,6 +182,24 @@ function unavailableBase(project: ProjectGit): never {
   throw new MaisterError("PRECONDITION", "Git source is unavailable", {
     details: { reason: "project_git_source_unavailable" },
   });
+}
+
+/**
+ * Authorize a submitted branch ref for addressed Scratch launch before probing
+ * the selected supervisor and again inside the commit transaction.
+ * `viewerUserId` is `null` for `project`-visible Runs (preventing private
+ * branch publication) and the launching actor's ID for `private` Runs.
+ */
+export async function assertAddressedScratchBaseVisible(
+  scope: ProjectBranchScope & Readonly<{ baseBranch: string }>,
+): Promise<string> {
+  const branch = normalizeAddressedScratchSourceBranch(scope.baseBranch);
+  if (!branch) unavailableBase(scope);
+  const access = await readScratchBranchAccess(scope);
+
+  if (!branchCanBeRead(branch, access)) unavailableBase(scope);
+
+  return branch;
 }
 
 /** Pin a local Git source after checking its ref and the commit that will reach the worktree. */

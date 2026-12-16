@@ -2013,17 +2013,30 @@ export async function runReconcileSweep(
     );
   }
   try {
+    const {
+      reconcileExpiredPendingScratchDeadlines,
+      reconcileLegacyPendingScratchRuns,
+    } = await import("@/lib/scratch-runs/pending-recovery");
+    const sweepNow = now();
+
+    await reconcileLegacyPendingScratchRuns(db as unknown as ExecutionDb, {
+      now: sweepNow,
+    });
+    await reconcileExpiredPendingScratchDeadlines(db as unknown as ExecutionDb, {
+      now: sweepNow,
+    });
+
     const { recoverExpiredScratchPreCreateClaims } =
       await import("@/lib/scratch-runs/owned-create-dispatch");
 
     await recoverExpiredScratchPreCreateClaims(db as unknown as ExecutionDb, {
       executionHosts: hosts,
-      now: now(),
+      now: sweepNow,
     });
   } catch (error) {
     log.warn(
       { code: isMaisterError(error) ? error.code : "INTERNAL" },
-      "Expired scratch pre-create claim recovery unavailable",
+      "Expired scratch pre-create recovery unavailable",
     );
   }
   await closeTerminalRunAssignments(db);

@@ -26,6 +26,7 @@ import { projectRunnerRevision } from "@/lib/acp-runners/readiness";
 import { z } from "zod";
 import { runnerTransportRefusal } from "./project-readiness-predicate";
 import { assessRunnerEvidence, assertRetainedProjectDemand } from "./project-admission";
+import { assertProjectExecutionHost } from "./project-preference";
 import { usesHostWorkspacePreparation } from "./workspace-preparation";
 
 type Intent = typeof taskLaunchIntents.$inferSelect;
@@ -149,13 +150,45 @@ export async function enrolledLaunchRunnerPreview(
 
 const directRunnerEvidence = z.strictObject({ checkedAt: z.iso.datetime(), revisions: z.record(z.string(), z.string()) });
 
-async function directRunnersAreReady(db: Db, host: ExecutionHost, runnerIds: readonly string[]): Promise<boolean> {
-  if (runnerIds.length === 0) return true;
+async function directRunnersAreReady(
+  db: Db,
+  host: ExecutionHost,
+  runnerIds: readonly string[],
+  options: Readonly<{
+    requireEvidence: boolean;
+    expectedRevisions?: Readonly<Record<string, string>>;
+    lockRows?: boolean;
+  }> = { requireEvidence: true },
+): Promise<boolean> {
+  const uniqueIds = [...new Set(runnerIds)];
+  if (uniqueIds.length === 0) return true;
+  const query = db
+    .select()
+    .from(platformAcpRunners)
+    .where(
+      and(
+        inArray(platformAcpRunners.id, uniqueIds),
+        eq(platformAcpRunners.enabled, true),
+      ),
+    );
+  const runners = options.lockRows ? await query.for("share") : await query;
+  if (runners.length !== uniqueIds.length) return false;
+  if (options.expectedRevisions) {
+    for (const runner of runners) {
+      const expected = options.expectedRevisions[runner.id];
+      if (expected !== undefined && projectRunnerRevision(runner) !== expected) {
+        return false;
+      }
+    }
+  }
+  const shouldCheckEvidence =
+    options.requireEvidence || host.capabilities.directProjectRunners !== undefined;
+  if (!shouldCheckEvidence) return true;
   const evidence = directRunnerEvidence.safeParse(host.capabilities.directProjectRunners);
-  if (!evidence.success || Date.now() - Date.parse(evidence.data.checkedAt) > 60_000) return false;
-  const runners = await db.select().from(platformAcpRunners)
-    .where(and(inArray(platformAcpRunners.id, [...runnerIds]), eq(platformAcpRunners.enabled, true)));
-  return runners.length === new Set(runnerIds).size && runners.every((runner) =>
+  if (!evidence.success) return false;
+  const ageMs = Date.now() - Date.parse(evidence.data.checkedAt);
+  if (!Number.isFinite(ageMs) || ageMs > 60_000 || ageMs < -60_000) return false;
+  return runners.every((runner) =>
     evidence.data.revisions[runner.id] === projectRunnerRevision(runner));
 }
 
@@ -203,7 +236,11 @@ async function eligibleCandidate(db: Db, demand: PlacementDemand, host: Executio
       if (direct.maxConcurrentRuns === undefined) return { reason: "launch_execution_host_limit_required" };
       const decision = await evaluateOperationDemand(db, host, null, demand);
       if (decision.reason) return { reason: decision.reason };
-      if (demand.policyKind === "anyEligible" && !await directRunnersAreReady(db, host, demand.runnerIds))
+      if (
+        !(await directRunnersAreReady(db, host, demand.runnerIds, {
+          requireEvidence: demand.policyKind === "anyEligible",
+        }))
+      )
         return { reason: "launch_runner_readiness_required" };
       await readLaunchSourceHost(db, demand.projectId, hostId);
       offered = { total: direct.maxConcurrentRuns, witness: { kind: "local_direct", policyKind: demand.policyKind } };
@@ -287,6 +324,115 @@ export async function assertInteractiveProjectPlacement(
     throw new MaisterError("EXECUTOR_UNAVAILABLE", "The supervisor evidence changed before admission", {
       details: { reason: "launch_execution_host_unavailable" },
     });
+}
+
+/**
+ * Equivalent admission validation for addressed direct-default Scratch launches
+ * (implicit configured direct supervisor or project-default direct supervisor),
+ * matching `assertInteractiveProjectPlacement` for project revision, host
+ * readiness/pressure/draining, project scope, capability, runner readiness and
+ * configured host concurrency cap.
+ */
+export async function assertDirectHostScratchAdmission(
+  db: Db,
+  project: InteractiveProject,
+  hostId: string,
+  runnerIds: readonly string[],
+  workspace: InteractiveWorkspace,
+  expectedRunnerRevisions?: Readonly<Record<string, string>>,
+  options: Readonly<{ lockRows?: boolean }> = {},
+): Promise<void> {
+  const projectQuery = db.select().from(projects).where(eq(projects.id, project.id));
+  const [current] = options.lockRows ? await projectQuery.for("share") : await projectQuery;
+  if (
+    !current ||
+    current.archivedAt ||
+    current.executionHostPreferenceRevision !== project.executionHostPreferenceRevision ||
+    current.executionHostSourceRevision !== project.executionHostSourceRevision
+  ) {
+    throw new MaisterError("CONFLICT", "Project placement or source changed before admission", {
+      details: { reason: "launch_settings_changed" },
+    });
+  }
+
+  const hostQuery = db.select().from(executionHosts).where(eq(executionHosts.id, hostId));
+  const [host] = options.lockRows ? await hostQuery.for("share") : await hostQuery;
+  if (!host || host.retiredAt || host.kind !== "local_direct") {
+    throw new MaisterError("EXECUTOR_UNAVAILABLE", "The supervisor can no longer accept this project Run", {
+      details: { reason: "launch_execution_host_unavailable" },
+    });
+  }
+
+  const [pressure] = await db
+    .select({ hostId: executionHostPressure.executionHostId })
+    .from(executionHostPressure)
+    .where(eq(executionHostPressure.executionHostId, host.id));
+  if (pressure) {
+    throw new MaisterError("EXECUTOR_UNAVAILABLE", "The supervisor is currently under pressure", {
+      details: { reason: "host_pressured" },
+    });
+  }
+
+  const direct = configuredExecutionEndpointForHost(host.hostKey);
+  if (!direct || host.readiness !== "ready") {
+    throw new MaisterError("EXECUTOR_UNAVAILABLE", "The supervisor can no longer accept this project Run", {
+      details: { reason: "launch_execution_host_unavailable" },
+    });
+  }
+  if (!usesHostWorkspacePreparation(host)) {
+    throw new MaisterError("EXECUTOR_UNAVAILABLE", "The supervisor does not support host workspace preparation", {
+      details: { reason: "host_transport_operations_unavailable" },
+    });
+  }
+  if (direct.draining) {
+    throw new MaisterError("EXECUTOR_UNAVAILABLE", "The supervisor is draining", {
+      details: { reason: "launch_execution_host_draining" },
+    });
+  }
+  assertProjectExecutionHost(current, host);
+
+  try {
+    await readLaunchSourceHost(db, project.id, host.id);
+  } catch (error) {
+    if (isMaisterError(error) && error.code === "EXECUTOR_UNAVAILABLE") {
+      throw new MaisterError("EXECUTOR_UNAVAILABLE", "The supervisor can no longer verify this project source", {
+        cause: error,
+        details: { reason: "project_binding_required" },
+      });
+    }
+    throw error;
+  }
+
+  const { reason: capabilityRefusal } = await evaluateOperationDemand(db, host, null, {
+    projectId: project.id,
+    runnerIds,
+    ...workspace,
+  });
+  if (capabilityRefusal) {
+    throw new MaisterError("EXECUTOR_UNAVAILABLE", "The supervisor lacks required capabilities for this Run", {
+      details: { reason: capabilityRefusal },
+    });
+  }
+
+  const runnersReady = await directRunnersAreReady(db, host, runnerIds, {
+    requireEvidence: false,
+    expectedRevisions: expectedRunnerRevisions,
+    lockRows: options.lockRows,
+  });
+  if (!runnersReady) {
+    throw new MaisterError("EXECUTOR_UNAVAILABLE", "The selected runner is not ready or enabled on this supervisor", {
+      details: { reason: "launch_runner_readiness_required" },
+    });
+  }
+
+  if (direct.maxConcurrentRuns !== undefined) {
+    const slots = await occupancy(db, host.id, undefined);
+    if (slots.occupied >= direct.maxConcurrentRuns) {
+      throw new MaisterError("EXECUTOR_UNAVAILABLE", "The supervisor has reached its concurrent Run limit", {
+        details: { reason: "launch_execution_host_capacity" },
+      });
+    }
+  }
 }
 
 /** The scheduler lock serializes candidates with slot, grant, pressure and lease changes. */

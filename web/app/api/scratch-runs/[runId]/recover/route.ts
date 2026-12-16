@@ -30,6 +30,7 @@ import {
 } from "@/lib/scratch-runs/recovery";
 import { normalizeScratchPrompt } from "@/lib/scratch-runs/events";
 import { scratchStepId } from "@/lib/scratch-runs/launch";
+import { verifyCurrentScratchSetup } from "@/lib/scratch-runs/launch-commit";
 import { appendScratchMessage } from "@/lib/scratch-runs/messages";
 import {
   isYieldedScratchTurn,
@@ -325,6 +326,8 @@ export async function POST(
         reason: "scratch_recover",
         host: placementHost,
       });
+      if (rows.workspaceOwnershipKind === "host_owned")
+        await verifyCurrentScratchSetup(tx, runId, assignment.id);
       const queued = await queueScratchRecoverMessageBehind(
         tx,
         runId,

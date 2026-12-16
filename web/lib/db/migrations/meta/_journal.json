@@ -3536,6 +3536,13 @@
       "when": 1797415353243,
       "tag": "0508_execution_command_requests",
       "breakpoints": true
+    },
+    {
+      "idx": 509,
+      "version": "7",
+      "when": 1797426895645,
+      "tag": "0509_scratch_input_composite_ownership",
+      "breakpoints": true
     }
   ]
 }

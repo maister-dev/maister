@@ -43,22 +43,24 @@ export function resolveScratchAttachmentPath(args: {
 
 export function validateScratchAttachments(
   attachments: readonly ScratchAttachmentInput[],
-  paths: { projectRepoPath: string; worktreePath: string } | null,
+  paths: { projectRepoPath: string | null; worktreePath: string | null },
 ): ScratchAttachmentInput[] {
   return attachments.map((attachment) => {
     if (attachment.kind !== "file_path") return { ...attachment };
-    if (!paths)
+    if (!paths.projectRepoPath || !paths.worktreePath) {
       throw new MaisterError(
         "PRECONDITION",
-        "A supervisor-owned conversation requires staged workspace attachments",
+        "Selected supervisor preparation requires staged workspace attachments",
         { details: { reason: "workspace_protocol_unsupported" } },
       );
+    }
 
     return {
       ...attachment,
       value: resolveScratchAttachmentPath({
         value: attachment.value,
-        ...paths,
+        projectRepoPath: paths.projectRepoPath,
+        worktreePath: paths.worktreePath,
       }),
     };
   });

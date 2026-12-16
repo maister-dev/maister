@@ -271,5 +271,69 @@ describe("evaluateHostCapability (Decision A — 5-step evaluator)", () => {
         kind: "data_plane_media",
       }),
     ).toEqual({ allowed: false, reason: "evidence_stale_or_missing" });
+
+    // Regression (H1): direct-host capability freshness MUST be enforced against observedAt.
+    const ancientDirect = directHost({
+      dataPlane: DATA_PLANE,
+      structuredAskMediaVersion: 2,
+      structuredAskFileRunners: ["claude:claude-sonnet-4-6"],
+      capabilityEvidence: {
+        evidenceVersion: 1,
+        sourceMode: "direct",
+        bootId: "boot-1",
+        observedAt: "2020-01-01T00:00:00.000Z",
+      },
+    });
+    expect(
+      evaluateHostCapability(ancientDirect, null, {
+        kind: "ai_file_question",
+        runner: { adapter: "claude", model: "claude-sonnet-4-6" },
+        domain: "scratch",
+      }),
+    ).toEqual({ allowed: false, reason: "evidence_stale_or_missing" });
+    expect(
+      evaluateHostCapability(ancientDirect, null, {
+        kind: "data_plane_media",
+      }),
+    ).toEqual({ allowed: false, reason: "evidence_stale_or_missing" });
+    // Ordinary non-file control (steer) stays allowed on a ready direct host.
+    expect(evaluateHostCapability(ancientDirect, null, { kind: "steer" })).toEqual({
+      allowed: true,
+      reason: "allowed",
+    });
+
+    // Future-skewed observedAt is also refused.
+    const futureDirect = directHost({
+      dataPlane: DATA_PLANE,
+      structuredAskMediaVersion: 2,
+      structuredAskFileRunners: ["claude:claude-sonnet-4-6"],
+      capabilityEvidence: {
+        evidenceVersion: 1,
+        sourceMode: "direct",
+        bootId: "boot-1",
+        observedAt: new Date(Date.now() + 10 * 60_000).toISOString(),
+      },
+    });
+    expect(
+      evaluateHostCapability(futureDirect, null, {
+        kind: "ai_file_question",
+        runner: { adapter: "claude", model: "claude-sonnet-4-6" },
+        domain: "scratch",
+      }),
+    ).toEqual({ allowed: false, reason: "evidence_stale_or_missing" });
+
+    // Direct host claiming AI file-runner qualification without capabilityEvidence is refused.
+    const unevidencedAiDirect = directHost({
+      dataPlane: DATA_PLANE,
+      structuredAskMediaVersion: 2,
+      structuredAskFileRunners: ["claude:claude-sonnet-4-6"],
+    });
+    expect(
+      evaluateHostCapability(unevidencedAiDirect, null, {
+        kind: "ai_file_question",
+        runner: { adapter: "claude", model: "claude-sonnet-4-6" },
+        domain: "scratch",
+      }),
+    ).toEqual({ allowed: false, reason: "evidence_stale_or_missing" });
   });
 });

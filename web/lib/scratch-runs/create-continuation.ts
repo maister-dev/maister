@@ -8,7 +8,7 @@ import type { ScratchExecution } from "./events";
 import type { ScratchPromptOwner } from "./prompt-owner";
 import type { ScratchPromptResult } from "./prompt-owner";
 
-import { and, eq, isNull, sql, type SQL } from "drizzle-orm";
+import { and, eq, isNull, sql } from "drizzle-orm";
 import pino from "pino";
 
 import { lockScratchRunRows } from "./turn-completion";
@@ -22,10 +22,7 @@ import { scratchPromptOperationKey } from "./prompt-owner";
 
 import { hitlRequests, runMessages, runs, scratchRuns } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
-import {
-  assertCurrentSessionBinding,
-  staleSessionBinding,
-} from "@/lib/execution-host/session-binding";
+import { assertCurrentSessionBinding } from "@/lib/execution-host/session-binding";
 import { assertRuntimeObjectsReferenceable } from "@/lib/execution-host/runtime-object-holds";
 import { readOwnedCreateContinuation } from "@/lib/execution-host/owned-session-create";
 import { projectPrivateCreateFailure } from "@/lib/execution-host/private-create-failure";
@@ -63,19 +60,13 @@ const log = pino({
   level: process.env.LOG_LEVEL ?? "info",
 });
 
-export function scratchCreateClaim(runId: string, token: string): SQL {
-  return sql`${scratchRuns.runId} = ${runId}
-    AND ${scratchRuns.preCreateStage} = 'claimed_for_create'
-    AND ${scratchRuns.preCreateLeaseToken} = ${token}`;
-}
-
 /** New create admission freezes the next action before any host executable effect. */
 export async function assertScratchCreateContinuation(
   tx: Db,
   client: BoundClient,
   owner: ScratchCreateOwner,
   continuation: ScratchCreateContinuation,
-  preCreateLeaseToken?: string,
+  options?: Readonly<{ expectedRawPrompt?: string }>,
 ): Promise<void> {
   if (owner.scratchRunId !== client.assignment.runId)
     throw new MaisterError(
@@ -89,7 +80,7 @@ export async function assertScratchCreateContinuation(
   await lockScratchRunRows(tx, owner.scratchRunId);
   if (continuation.sourceMessageId) {
     const [message] = await tx
-      .select({ id: runMessages.id })
+      .select({ id: runMessages.id, content: runMessages.content })
       .from(runMessages)
       .where(
         and(
@@ -106,6 +97,16 @@ export async function assertScratchCreateContinuation(
         "Scratch create source message is no longer available",
         { details: { reason: "scratch_create_source_missing" } },
       );
+    if (
+      options?.expectedRawPrompt !== undefined &&
+      message.content !== options.expectedRawPrompt
+    ) {
+      throw new MaisterError(
+        "CONFLICT",
+        "Scratch create source message content diverged from admitted intent",
+        { details: { reason: "unsafe_to_retry", mismatch: "source_message_mismatch" } },
+      );
+    }
   }
   const objectIds =
     continuation.payload?.contentBlocks?.flatMap((block) =>
@@ -113,7 +114,7 @@ export async function assertScratchCreateContinuation(
     ) ?? [];
 
   await assertRuntimeObjectsReferenceable(tx, objectIds);
-  const [updated] = await tx
+  await tx
     .update(scratchRuns)
     .set({
       dialogStatus: "Starting",
@@ -122,15 +123,7 @@ export async function assertScratchCreateContinuation(
       errorMetadata: null,
       updatedAt: new Date(),
     })
-    .where(
-      preCreateLeaseToken === undefined
-        ? eq(scratchRuns.runId, owner.scratchRunId)
-        : scratchCreateClaim(owner.scratchRunId, preCreateLeaseToken),
-    )
-    .returning({ id: scratchRuns.runId });
-
-  if (!updated)
-    throw staleSessionBinding(owner.scratchRunId, client.assignment.id);
+    .where(eq(scratchRuns.runId, owner.scratchRunId));
 }
 
 function promptOwner(

@@ -1,7 +1,11 @@
 import "server-only";
 
+import type { ScratchCapabilityProfile, ScratchRun } from "@/lib/db/schema";
 import type { Db as ExecutionDb } from "@/lib/execution-host/db";
-import type { AdapterId } from "@/lib/acp-runners/adapter-support";
+import {
+  ADAPTER_IDS,
+  type AdapterId,
+} from "@/lib/acp-runners/adapter-support";
 import type { RunnerSnapshot } from "@/lib/acp-runners/resolve";
 import type { ExecutionHosts } from "@/lib/execution-host/client";
 import type { ScratchCreateOwner } from "@/lib/execution-host/create-owner-contract";
@@ -29,6 +33,15 @@ import {
   publishCapabilityBundle,
   releaseAssignmentForRun,
 } from "@/lib/execution-host";
+import { publishCapabilityBundleContent } from "@/lib/execution-host/capability-profile";
+import { mapProfileToAgentArtifacts } from "@/lib/capabilities/agent-map";
+import { resolveCapabilityProfile } from "@/lib/capabilities/resolver";
+import { loadScratchCapabilityCatalog } from "@/lib/capabilities/scratch-catalog";
+import { gateAndOverlayMcpServers } from "@/lib/mcp/materialization-gate";
+import {
+  computeScratchRunnerSnapshotDigest,
+  verifyCurrentScratchSetup,
+} from "@/lib/scratch-runs/launch-commit";
 import { productScratchFacade } from "@/lib/product-workspace/scratch-publication-capability";
 import { assertProductScratchSourceAccess } from "@/lib/product-workspace/scratch-source";
 import { loadActiveRunSession } from "@/lib/runs/active-run-session";
@@ -119,7 +132,8 @@ export async function loadScratchRecoveryRows(db: Db, runId: string) {
   // NO project — its cwd + sole confinement root is the local package's
   // git-backed working_dir. Resolve a workspace-/project-SHAPED view (and carry
   // confineRoot) so the resume path stays uniform; a project run keeps its rows.
-  let worktreePath: string;
+  let worktreePath: string | null;
+  let workspaceOwnershipKind: "local" | "host_owned";
   let workspaceRemoved: boolean;
   let projectSlug: string;
   let confineRoot: string | undefined;
@@ -138,6 +152,7 @@ export async function loadScratchRecoveryRows(db: Db, runId: string) {
       );
     }
     worktreePath = pkg.workingDir;
+    workspaceOwnershipKind = "local";
     workspaceRemoved = false;
     projectSlug = pkg.slug;
     confineRoot = pkg.workingDir;
@@ -158,7 +173,10 @@ export async function loadScratchRecoveryRows(db: Db, runId: string) {
         `project not found: ${run.projectId}`,
       );
     }
-    worktreePath = workspace.worktreePath;
+    workspaceOwnershipKind =
+      workspace.ownershipKind === "host_owned" ? "host_owned" : "local";
+    worktreePath =
+      workspaceOwnershipKind === "host_owned" ? null : workspace.worktreePath;
     workspaceRemoved = Boolean(workspace.removedAt);
     projectSlug = project.slug;
     confineRoot = undefined;
@@ -168,6 +186,7 @@ export async function loadScratchRecoveryRows(db: Db, runId: string) {
     run,
     scratch,
     worktreePath,
+    workspaceOwnershipKind,
     workspaceRemoved,
     projectSlug,
     confineRoot,
@@ -331,6 +350,44 @@ export async function rollbackScratchClaim(
   );
 }
 
+function selectedIds(value: unknown): string[] {
+  if (!Array.isArray(value) || !value.every((item) => typeof item === "string"))
+    throw new MaisterError("CONFLICT", "The Scratch capability selection is incomplete", {
+      details: { reason: "unsafe_to_retry" },
+    });
+  return value;
+}
+
+/** Local launches retain the exact selection and profile digest instead of a host setup. */
+async function restoreLocalMcp(
+  db: ExecutionDb,
+  scratch: ScratchRun,
+  saved: ScratchCapabilityProfile,
+  agent: AdapterId,
+) {
+  if (!scratch.projectId || !saved.selectedMcpIds.length) return [];
+  const { catalog, mcpBindings } = await loadScratchCapabilityCatalog(scratch.projectId, db);
+  const profile = resolveCapabilityProfile({
+    projectId: scratch.projectId, executorAgent: agent, catalog, mcpBindings,
+    selectedMcpIds: saved.selectedMcpIds,
+    selectedSkillIds: saved.selectedSkillIds,
+    selectedRuleIds: saved.selectedRuleIds,
+    selectedAgentDefinitionIds: selectedIds(saved.restrictions.selectedAgentDefinitionIds),
+    selectedRestrictionIds: selectedIds(saved.restrictions.selectedRestrictionIds),
+    planMode: scratch.planMode, workMode: scratch.workMode, reasoningEffort: scratch.reasoningEffort,
+  });
+  if (saved.profileDigest !== profile.profileDigest)
+    throw new MaisterError("CONFLICT", "The Scratch capability profile changed before recovery", {
+      details: { reason: "unsafe_to_retry" },
+    });
+  const { mcpServers } = mapProfileToAgentArtifacts({ agent, profile });
+  const gated = await gateAndOverlayMcpServers({
+    db, projectId: scratch.projectId, runId: scratch.runId, supported: profile.supported,
+    mcpServers, execTrust: "trusted", adapter: agent,
+  });
+  return gated.mcpServers;
+}
+
 /** Respawns the run's `default` session with `session/resume` on the ACP
  * handle, through the client bound to the placement the caller's claim minted.
  * A failed create rolls the claim back to `observed` — except a fenced one,
@@ -345,7 +402,7 @@ export async function respawnScratchSession(args: {
   acpSessionId: string;
   rows: Pick<
     ScratchRespawnRows,
-    "executor" | "runnerSnapshot" | "profile" | "run" | "scratch"
+    "executor" | "runnerSnapshot" | "profile" | "run" | "scratch" | "workspaceOwnershipKind"
   >;
   continuation: ScratchRecoveryCreateContinuation;
   recordSuccessAudit?: (tx: ExecutionDb) => Promise<void>;
@@ -393,23 +450,80 @@ export async function respawnScratchSession(args: {
         "Reopen the local package and acquire its edit lock before recovering the assistant",
         { details: { reason: "assistant_edit_lock_required", runId } },
       );
+    const setup = rows.workspaceOwnershipKind === "host_owned"
+      ? await verifyCurrentScratchSetup(db as unknown as ExecutionDb, runId, args.assignmentId)
+      : null;
+    if (setup && (setup.runnerSnapshotDigest !== computeScratchRunnerSnapshotDigest(rows.runnerSnapshot) ||
+        setup.profileDigest !== rows.profile?.profileDigest))
+      throw new MaisterError("CONFLICT", "The Scratch recovery settings changed", {
+        details: { reason: "unsafe_to_retry" },
+      });
     const session = await execution.client.createOwnedSession(
       owner,
       async () => {
-        const capabilityBundle = rows.profile?.materializedPath
-          ? await publishCapabilityBundle({
+        let capabilityBundle:
+          | { profileObjectId: string; instructionsObjectId: string }
+          | undefined;
+        let projectMcpServers: Awaited<
+          ReturnType<typeof gateAndOverlayMcpServers>
+        >["mcpServers"] = [];
+        let addressedClaudePermissions:
+          | { allow?: string[]; deny?: string[] }
+          | undefined;
+
+        if (!setup && rows.profile?.materializedPath) {
+          projectMcpServers = await restoreLocalMcp(
+            db as unknown as ExecutionDb, rows.scratch, rows.profile, rows.executor.agent,
+          );
+          capabilityBundle = await publishCapabilityBundle({
+            client: execution.client,
+            runId,
+            sourceId: "scratch-session",
+            profileLogicalName: "scratch-capability-profile.json",
+            profilePath: join(rows.profile.materializedPath, "profile.json"),
+            instructionsLogicalName: "scratch-capability-instructions.md",
+            instructionsPath: join(
+              rows.profile.materializedPath,
+              "instructions.md",
+            ),
+          });
+        } else if (setup) {
+          capabilityBundle = await publishCapabilityBundleContent(
+            {
               client: execution.client,
               runId,
               sourceId: "scratch-session",
               profileLogicalName: "scratch-capability-profile.json",
-              profilePath: join(rows.profile.materializedPath, "profile.json"),
               instructionsLogicalName: "scratch-capability-instructions.md",
-              instructionsPath: join(
-                rows.profile.materializedPath,
-                "instructions.md",
+            },
+            setup.addressedCapability.capabilityContent,
+          );
+          const adapter: AdapterId | null = (
+            ADAPTER_IDS as readonly string[]
+          ).includes(rows.runnerSnapshot.adapter)
+            ? (rows.runnerSnapshot.adapter as AdapterId)
+            : null;
+          if (rows.scratch.projectId) {
+            const gated = await gateAndOverlayMcpServers({
+              db: db as never,
+              projectId: rows.scratch.projectId,
+              runId,
+              supported: setup.addressedCapability.supportedMcps.map(
+                (entry) => ({
+                  kind: "mcp" as const,
+                  capabilityRefId: entry.capabilityRefId,
+                  source: entry.source,
+                }),
               ),
-            })
-          : undefined;
+              mcpServers: setup.addressedCapability.mcpServers,
+              execTrust: "trusted",
+              adapter,
+            });
+            projectMcpServers = gated.mcpServers;
+          }
+          addressedClaudePermissions =
+            setup.addressedCapability.claudePermissions;
+        }
 
         const facade = rows.scratch.launchKey
           ? await productScratchFacade(
@@ -428,16 +542,17 @@ export async function respawnScratchSession(args: {
           db as unknown as ExecutionDb,
           execution.client,
         );
+        const allMcpServers = [
+          ...projectMcpServers,
+          ...(facade ? [facade] : []),
+          ...(ask ? [ask] : []),
+          ...(knowledge ? [knowledge] : []),
+        ];
 
         return {
-          ...(facade || ask || knowledge
-            ? {
-                mcpServers: [
-                  ...(facade ? [facade] : []),
-                  ...(ask ? [ask] : []),
-                  ...(knowledge ? [knowledge] : []),
-                ],
-              }
+          ...(allMcpServers.length > 0 ? { mcpServers: allMcpServers } : {}),
+          ...(addressedClaudePermissions
+            ? { claudePermissions: addressedClaudePermissions }
             : {}),
           ...(packageId ? { readOnlySession: true } : {}),
           stepId: scratchStepId(),
@@ -462,6 +577,13 @@ export async function respawnScratchSession(args: {
             owner,
             continuation,
           );
+          if (setup) {
+            const current = await verifyCurrentScratchSetup(tx, runId, args.assignmentId);
+            if (current.intentDigest !== setup.intentDigest)
+              throw new MaisterError("CONFLICT", "The Scratch recovery setup changed before admission", {
+                details: { reason: "unsafe_to_retry" },
+              });
+          }
           await args.recordSuccessAudit?.(tx);
         },
       },

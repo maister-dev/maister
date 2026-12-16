@@ -41,6 +41,7 @@ const FORWARDED_DETAILS: Readonly<Record<string, readonly string[]>> = {
   knowledge_body_too_large: [],
   scratch_not_recoverable: ["status", "next"],
   scratch_checkpoint_unavailable: [],
+  unsafe_to_retry: [],
   scratch_branch_attachment_unavailable: [],
 };
 

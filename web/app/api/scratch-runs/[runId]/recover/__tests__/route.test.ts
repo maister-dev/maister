@@ -497,6 +497,7 @@ function seedScratchRun(
   dbState.tables.scratch_capability_profiles.push({
     id: "profile-1",
     runId,
+    selectedMcpIds: [],
     materializedPath: "/worktrees/demo/run-recover/.maister/profile.json",
     adapterLaunch: { postArgs: ["--profile"] },
   });
@@ -558,6 +559,7 @@ function seedAssistantRun(
   dbState.tables.scratch_capability_profiles.push({
     id: "profile-1",
     runId,
+    selectedMcpIds: [],
     materializedPath: "/home/.maister/local/my-package/.maister/profile.json",
     adapterLaunch: { postArgs: ["--profile"] },
   });

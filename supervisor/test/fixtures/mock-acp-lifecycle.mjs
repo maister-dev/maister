@@ -40,6 +40,7 @@ let supportsResume = false;
 let sessionStateDir;
 let invocationLog;
 let inspectPackageSkills = false;
+let verifyScratchMcp = false;
 let controlledPrompt = false;
 let completionOnCheckpoint;
 let controlledTerminal = false;
@@ -118,6 +119,8 @@ for (let i = 0; i < args.length; i += 1) {
     contextUsage = JSON.parse(args[++i]);
   } else if (arg === "--supports-resume") {
     supportsResume = true;
+  } else if (arg === "--verify-scratch-mcp") {
+    verifyScratchMcp = true;
   } else if (arg === "--inspect-package-skills") {
     inspectPackageSkills = true;
   } else if (arg === "--session-state-dir") {
@@ -189,6 +192,29 @@ if (controlledPrompt && controlledTerminal)
   );
 if (controlledTerminal && !invocationLog)
   throw new Error("--controlled-terminal requires --invocation-log");
+
+async function checkScratchMcp(request, phase) {
+  const target = request.mcpServers.find((entry) => entry.name === "scratch-recovery");
+  if (!target) return;
+  const fixture = fileURLToPath(new URL("./scratch-recovery-mcp.mjs", import.meta.url));
+  if (target.args?.length !== 1 || target.args[0] !== fixture ||
+      await realpath(target.command) !== await realpath(process.execPath))
+    throw new Error("Only the local Scratch recovery fixture is allowed");
+  const [{ Client }, { StdioClientTransport }] = await Promise.all([
+    import("@modelcontextprotocol/sdk/client/index.js"),
+    import("@modelcontextprotocol/sdk/client/stdio.js"),
+  ]);
+  const client = new Client({ name: "scratch-recovery-child", version: "1.0.0" });
+  try {
+    await client.connect(new StdioClientTransport({ command: process.execPath, args: [fixture] }));
+    const result = await client.callTool({ name: "check_recovery", arguments: {} });
+    if (result.isError || result.content[0]?.text !== "available")
+      throw new Error("The Scratch MCP tool was unavailable");
+    await logInvocation({ method: "scratch-mcp/" + phase });
+  } finally {
+    await client.close();
+  }
+}
 
 async function logInvocation(entry) {
   if (!invocationLog) return;
@@ -420,6 +446,7 @@ class LifecycleAgent {
   }
 
   async newSession(request) {
+    if (verifyScratchMcp) await checkScratchMcp(request, "new");
     if (inspectPackageSkills) {
       const home = process.env.CLAUDE_CONFIG_DIR;
       const directory = join(home, "skills");
@@ -499,6 +526,7 @@ class LifecycleAgent {
   }
 
   async resumeSession(request) {
+    if (verifyScratchMcp) await checkScratchMcp(request, "resume");
     if (request.sessionId === "fixture-missing-session")
       throw new acp.RequestError(
         -32000,

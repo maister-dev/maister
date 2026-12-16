@@ -42,7 +42,6 @@ export const scratchLaunchInputSchema = z
   .object({
     projectId: z.string().guid(),
     launchKey: z.string().uuid().optional(),
-    requestId: z.string().uuid().optional(),
     placement: taskLaunchPlacementSchema.optional(),
     productSource: z
       .object({
@@ -73,21 +72,11 @@ export const scratchLaunchInputSchema = z
       })
       .optional(),
   })
-  .strict()
-  .superRefine((value, ctx) => {
-    if (value.launchKey && value.requestId) {
-      ctx.addIssue({
-        code: "custom",
-        path: ["requestId"],
-        message: "launchKey and requestId cannot both be set",
-      });
-    }
-  });
+  .strict();
 
 export const scratchMessageInputSchema = z
   .object({
     content: z.string().max(60_000),
-    requestId: z.string().uuid().optional(),
     attachments: z.array(scratchAttachmentInputSchema).max(20).default([]),
   })
   .strict();

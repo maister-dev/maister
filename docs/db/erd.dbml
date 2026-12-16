@@ -4296,6 +4296,7 @@ table run_messages {
     (run_id, sequence) [name: 'run_messages_scratch_assistant_idx']
     (run_id, node_attempt_id, projection_tool_key, sequence) [name: 'run_messages_projection_tool_idx']
     (run_id, node_attempt_id, sequence) [name: 'run_messages_run_node_attempt_sequence_uq', unique]
+    (id, run_id) [name: 'run_messages_id_run_uq', unique]
     via_operation_id [name: 'run_messages_via_operation_uq', unique]
     (run_id, node_attempt_id, prompt_dispatch_key) [name: 'run_messages_prompt_dispatch_key_uq', unique]
 
@@ -4902,6 +4903,7 @@ table scratch_attachments {
     (run_id, message_id, ordinal) [name: 'scratch_attachments_message_ordinal_uq', unique]
     (run_id, ordinal) [name: 'scratch_attachments_launch_ordinal_uq', unique]
 
+
   }
 }
 
@@ -5069,7 +5071,9 @@ table scratch_turn_input_captures {
   updated_at "timestamp with time zone" [not null, default: `now()`]
 
   indexes {
+    (id, run_id) [name: 'scratch_turn_input_captures_id_run_uq', unique]
     (run_id, turn_scope_key) [name: 'scratch_turn_input_captures_run_scope_uq', unique]
+
     (run_id, actor_user_id, request_id) [name: 'scratch_turn_input_captures_request_uq', unique]
     (next_attempt_at, id) [name: 'scratch_turn_input_captures_due_idx']
 
@@ -5097,7 +5101,9 @@ table scratch_turn_input_items {
   updated_at "timestamp with time zone" [not null, default: `now()`]
 
   indexes {
+    (id, run_id) [name: 'scratch_turn_input_items_id_run_uq', unique]
     (capture_id, ordinal) [name: 'scratch_turn_input_items_capture_ordinal_uq', unique]
+
     runtime_object_id [name: 'scratch_turn_input_items_runtime_object_idx']
 
 
@@ -8532,6 +8538,8 @@ ref scratch_attachments_message_id_run_messages_id_fk: scratch_attachments.messa
 
 ref scratch_attachments_runtime_object_id_execution_runtime_objects_id_fk: scratch_attachments.runtime_object_id > execution_runtime_objects.id [delete: set null, update: no action]
 
+ref scratch_attachments_message_run_fk: scratch_attachments.(message_id, run_id) > run_messages.(id, run_id) [delete: cascade, update: no action]
+
 ref scratch_capability_profiles_run_id_scratch_runs_run_id_fk: scratch_capability_profiles.run_id > scratch_runs.run_id [delete: cascade, update: no action]
 
 ref scratch_checkpoint_message_versions_checkpoint_fk: scratch_checkpoint_message_versions.(run_id, ordinal) > scratch_turn_checkpoints.(run_id, ordinal) [delete: cascade, update: no action]
@@ -8560,6 +8568,8 @@ ref scratch_turn_input_bytes_item_id_scratch_turn_input_items_id_fk: scratch_tur
 
 ref scratch_turn_input_bytes_run_id_scratch_runs_run_id_fk: scratch_turn_input_bytes.run_id > scratch_runs.run_id [delete: cascade, update: no action]
 
+ref scratch_turn_input_bytes_item_run_fk: scratch_turn_input_bytes.(item_id, run_id) > scratch_turn_input_items.(id, run_id) [delete: cascade, update: no action]
+
 ref scratch_turn_input_captures_run_id_scratch_runs_run_id_fk: scratch_turn_input_captures.run_id > scratch_runs.run_id [delete: cascade, update: no action]
 
 ref scratch_turn_input_captures_message_id_run_messages_id_fk: scratch_turn_input_captures.message_id > run_messages.id [delete: cascade, update: no action]
@@ -8570,11 +8580,15 @@ ref scratch_turn_input_captures_execution_assignment_id_execution_assignments_id
 
 ref scratch_turn_input_captures_workspace_id_workspaces_id_fk: scratch_turn_input_captures.workspace_id > workspaces.id [delete: set null, update: no action]
 
+ref scratch_turn_input_captures_message_run_fk: scratch_turn_input_captures.(message_id, run_id) > run_messages.(id, run_id) [delete: cascade, update: no action]
+
 ref scratch_turn_input_items_capture_id_scratch_turn_input_captures_id_fk: scratch_turn_input_items.capture_id > scratch_turn_input_captures.id [delete: cascade, update: no action]
 
 ref scratch_turn_input_items_run_id_scratch_runs_run_id_fk: scratch_turn_input_items.run_id > scratch_runs.run_id [delete: cascade, update: no action]
 
 ref scratch_turn_input_items_runtime_object_id_execution_runtime_objects_id_fk: scratch_turn_input_items.runtime_object_id > execution_runtime_objects.id [delete: set null, update: no action]
+
+ref scratch_turn_input_items_capture_run_fk: scratch_turn_input_items.(capture_id, run_id) > scratch_turn_input_captures.(id, run_id) [delete: cascade, update: no action]
 
 ref sessions_user_id_users_id_fk: sessions.user_id > users.id [delete: cascade, update: no action]
 

@@ -1,5 +1,7 @@
 import "server-only";
 
+import type { AmbientMemoryBundle } from "@/lib/brain/ambient-context";
+import type { AgentMcpServer } from "@/lib/capabilities/agent-map";
 import type { Db } from "@/lib/execution-host/db";
 import type { ScratchCreateOwner } from "@/lib/execution-host/create-owner-contract";
 import type { StoredScratchAttachment } from "@/lib/scratch-runs/types";
@@ -18,6 +20,7 @@ import {
 import { getDb } from "@/lib/db/client";
 import {
   executionAssignments,
+  executionCommands,
   projects,
   runs,
   runSessions,
@@ -27,27 +30,40 @@ import {
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { createExecutionHosts, isFencedError } from "@/lib/execution-host";
 import { publishCapabilityBundleContent } from "@/lib/execution-host/capability-profile";
+import { runEventWakeBus } from "@/lib/execution-host/events/run-wake";
 import { SessionCreatePending } from "@/lib/execution-host/owned-session-create";
 import { staleSessionBinding } from "@/lib/execution-host/session-binding";
 import { assertAddressedWorkspaceSessionAuthority } from "@/lib/execution-host/workspace-input-authority";
 import { gateAndOverlayMcpServers } from "@/lib/mcp/materialization-gate";
-import { productScratchFacade } from "@/lib/product-workspace/scratch-publication-capability";
+import {
+  issueProductScratchFacadeInTx,
+  prepareProductScratchFacade,
+  type PreparedProductScratchFacade,
+} from "@/lib/product-workspace/scratch-publication-capability";
 import { scratchPromptContentBlocks } from "@/lib/scratch-runs/attachments";
 import {
   assertScratchCreateContinuation,
   completeOwnedScratchCreate,
   dispatchOwnedScratchCreatePrompt,
-  scratchCreateClaim,
   ScratchCreateHandoffPending,
 } from "@/lib/scratch-runs/create-continuation";
-import { normalizeScratchPrompt } from "@/lib/scratch-runs/events";
-import { issueScratchKnowledgeFacade } from "@/lib/scratch-runs/knowledge-credential";
+import { assembleScratchTurnPrompt } from "@/lib/scratch-runs/prompt-assembly";
+import {
+  issueScratchKnowledgeFacadeInTx,
+  prepareScratchKnowledgeFacade,
+  type PreparedScratchKnowledgeFacade,
+} from "@/lib/scratch-runs/knowledge-credential";
 import { scratchStepId } from "@/lib/scratch-runs/launch";
 import {
-  parseScratchPreCreateIntent,
   SCRATCH_PRE_CREATE_LEASE_MS,
+  verifyCurrentScratchSetup,
+  verifyScratchPreCreateIntent,
 } from "@/lib/scratch-runs/launch-commit";
-import { scratchQuestionFacade } from "@/lib/scratch-runs/question-facade";
+import {
+  issueScratchQuestionFacadeInTx,
+  prepareScratchQuestionFacade,
+  type PreparedScratchQuestionFacade,
+} from "@/lib/scratch-runs/question-facade";
 
 const log = pino({
   name: "scratch-owned-create-dispatch",
@@ -59,6 +75,105 @@ export type OwnedScratchCreateDispatchResult =
   | { outcome: "skipped"; reason: string }
   | { outcome: "pending"; reason: string }
   | { outcome: "blocked"; reason: string };
+
+type ActivePreCreateLeaseCheck = Readonly<{
+  runId: string;
+  assignmentId: string;
+  assignmentEpoch: number;
+  leaseToken: string | undefined;
+}>;
+
+/**
+ * Verify that this worker still owns the active `claimed_for_create` lease,
+ * assignment, epoch, and deadline. Throws a fenced `staleSessionBinding` error
+ * when ownership has moved or expired.
+ */
+async function assertActiveScratchPreCreateLease(
+  txOrDb: Db,
+  check: ActivePreCreateLeaseCheck,
+): Promise<void> {
+  const [current] = await txOrDb
+    .select({
+      runStatus: runs.status,
+      runKind: runs.runKind,
+      executionAssignmentId: runs.executionAssignmentId,
+      assignmentState: executionAssignments.state,
+      assignmentEpoch: executionAssignments.epoch,
+      assignmentStoppedAt: executionAssignments.addressedStopRequestedAt,
+      preCreateStage: scratchRuns.preCreateStage,
+      preCreateLeaseToken: scratchRuns.preCreateLeaseToken,
+      leaseValid: sql<boolean>`${scratchRuns.preCreateLeaseExpiresAt} > clock_timestamp()`,
+      deadlineValid: sql<boolean>`(${scratchRuns.preCreateDeadlineAt} IS NULL OR ${scratchRuns.preCreateDeadlineAt} > clock_timestamp())`,
+    })
+    .from(runs)
+    .innerJoin(scratchRuns, eq(scratchRuns.runId, runs.id))
+    .innerJoin(
+      executionAssignments,
+      eq(executionAssignments.id, runs.executionAssignmentId),
+    )
+    .where(eq(runs.id, check.runId))
+    .limit(1);
+
+  const leaseMatches =
+    check.leaseToken !== undefined
+      ? current?.preCreateLeaseToken === check.leaseToken
+      : current?.preCreateLeaseToken === null;
+
+  if (
+    !current ||
+    current.runKind !== "scratch" ||
+    current.runStatus !== "Running" ||
+    current.executionAssignmentId !== check.assignmentId ||
+    current.assignmentState !== "active" ||
+    current.assignmentEpoch !== check.assignmentEpoch ||
+    current.assignmentStoppedAt !== null ||
+    current.preCreateStage !== "claimed_for_create" ||
+    !leaseMatches ||
+    !current.leaseValid ||
+    !current.deadlineValid
+  ) {
+    throw staleSessionBinding(check.runId, check.assignmentId);
+  }
+}
+
+async function assertPostAdmittedScratchOwnership(
+  txOrDb: Db,
+  check: Readonly<{
+    runId: string;
+    assignmentId: string;
+    assignmentEpoch: number;
+  }>,
+): Promise<void> {
+  const [current] = await txOrDb
+    .select({
+      runStatus: runs.status,
+      executionAssignmentId: runs.executionAssignmentId,
+      assignmentState: executionAssignments.state,
+      assignmentEpoch: executionAssignments.epoch,
+      assignmentStoppedAt: executionAssignments.addressedStopRequestedAt,
+      preCreateStage: scratchRuns.preCreateStage,
+    })
+    .from(runs)
+    .innerJoin(scratchRuns, eq(scratchRuns.runId, runs.id))
+    .innerJoin(
+      executionAssignments,
+      eq(executionAssignments.id, runs.executionAssignmentId),
+    )
+    .where(eq(runs.id, check.runId))
+    .limit(1);
+
+  if (
+    !current ||
+    current.runStatus !== "Running" ||
+    current.executionAssignmentId !== check.assignmentId ||
+    current.assignmentState !== "active" ||
+    current.assignmentEpoch !== check.assignmentEpoch ||
+    current.assignmentStoppedAt !== null ||
+    current.preCreateStage !== "create_issued"
+  ) {
+    throw staleSessionBinding(check.runId, check.assignmentId);
+  }
+}
 
 async function blockPreCreateRun(args: {
   db: Db;
@@ -95,6 +210,8 @@ export async function dispatchOwnedScratchCreate(
     db?: Db;
     leaseToken?: string;
     executionHosts?: ReturnType<typeof createExecutionHosts>;
+    /** Deterministic test barrier invoked inside payload preparation before admission. */
+    onBeforePreparePayload?: () => Promise<void>;
   } = {},
 ): Promise<OwnedScratchCreateDispatchResult> {
   const db = opts.db ?? (getDb() as unknown as Db);
@@ -107,6 +224,8 @@ export async function dispatchOwnedScratchCreate(
       project: projects,
       session: runSessions,
       assignment: executionAssignments,
+      leaseValid: sql<boolean>`${scratchRuns.preCreateLeaseExpiresAt} > clock_timestamp()`,
+      deadlineValid: sql<boolean>`(${scratchRuns.preCreateDeadlineAt} IS NULL OR ${scratchRuns.preCreateDeadlineAt} > clock_timestamp())`,
     })
     .from(runs)
     .innerJoin(scratchRuns, eq(scratchRuns.runId, runs.id))
@@ -149,26 +268,41 @@ export async function dispatchOwnedScratchCreate(
   ) {
     return { outcome: "skipped", reason: "assignment_stopped_or_inactive" };
   }
-
-  const activeLeaseToken = row.scratch.preCreateLeaseToken;
-
-  if (!activeLeaseToken) {
-    return { outcome: "skipped", reason: "lease_mismatch" };
+  if (!row.leaseValid || !row.deadlineValid) {
+    return { outcome: "skipped", reason: "lease_expired" };
   }
-  const intent = parseScratchPreCreateIntent(row.scratch.preCreateIntent);
-  if (!intent) {
-    await blockPreCreateRun({
+
+  const activeLeaseToken =
+    opts.leaseToken ?? row.scratch.preCreateLeaseToken ?? undefined;
+  const leaseCheck: ActivePreCreateLeaseCheck = {
+    runId,
+    assignmentId: row.assignment.id,
+    assignmentEpoch: row.assignment.epoch,
+    leaseToken: activeLeaseToken,
+  };
+
+  let intent;
+  try {
+    intent = await verifyScratchPreCreateIntent(db, {
+      run: row.run,
+      scratch: row.scratch,
+      session: row.session,
+      assignment: row.assignment,
+    });
+  } catch (err) {
+    const blocked = await blockPreCreateRun({
       db,
       runId,
       assignmentId: row.assignment.id,
       leaseToken: activeLeaseToken,
       fenceMode: "claimed_for_create",
-      err: new MaisterError("PRECONDITION", "pre_create_intent_missing", {
-        details: { reason: "unsafe_to_retry" },
-      }),
+      err,
       terminal: "failed",
     });
-    return { outcome: "blocked", reason: "pre_create_intent_missing" };
+    if (!blocked) {
+      return { outcome: "skipped", reason: "lease_mismatch" };
+    }
+    return { outcome: "blocked", reason: "pre_create_intent_invalid" };
   }
 
   try {
@@ -181,7 +315,7 @@ export async function dispatchOwnedScratchCreate(
       isMaisterError(err) &&
       (err.code === "UNAUTHORIZED" || err.code === "PRECONDITION")
     ) {
-      await blockPreCreateRun({
+      const blocked = await blockPreCreateRun({
         db,
         runId,
         assignmentId: row.assignment.id,
@@ -190,6 +324,9 @@ export async function dispatchOwnedScratchCreate(
         err,
         terminal: "failed",
       });
+      if (!blocked) {
+        return { outcome: "skipped", reason: "lease_mismatch" };
+      }
       return { outcome: "blocked", reason: "session_authority_refused" };
     }
     throw err;
@@ -201,7 +338,7 @@ export async function dispatchOwnedScratchCreate(
 
   const runnerSnapshot = row.session.runnerSnapshot;
   if (!runnerSnapshot) {
-    await blockPreCreateRun({
+    const blocked = await blockPreCreateRun({
       db,
       runId,
       assignmentId: row.assignment.id,
@@ -212,6 +349,9 @@ export async function dispatchOwnedScratchCreate(
       }),
       terminal: "failed",
     });
+    if (!blocked) {
+      return { outcome: "skipped", reason: "lease_mismatch" };
+    }
     return { outcome: "blocked", reason: "runner_snapshot_missing" };
   }
   const supportedEntries = intent.addressedCapability.supportedMcps.map(
@@ -245,6 +385,16 @@ export async function dispatchOwnedScratchCreate(
     );
   }
 
+  // Revalidate active lease before publishing capability runtime objects or reading ambient context.
+  try {
+    await assertActiveScratchPreCreateLease(db, leaseCheck);
+  } catch (err) {
+    if (isFencedError(err)) {
+      return { outcome: "skipped", reason: "fenced" };
+    }
+    throw err;
+  }
+
   const capabilityBundle = await publishCapabilityBundleContent(
     {
       client,
@@ -256,12 +406,22 @@ export async function dispatchOwnedScratchCreate(
     intent.addressedCapability.capabilityContent,
   );
 
-  // Assemble authorized ambient memory bundle when an initial prompt is present.
+  // Assemble authorized ambient memory bundle without persisting yet; snapshot
+  // persistence runs atomically inside the fenced admission transaction.
+  let ambientBundle: AmbientMemoryBundle | null = null;
   let ambientBlock = "";
   if (intent.hasInitialPrompt && intent.messageId) {
+    try {
+      await assertActiveScratchPreCreateLease(db, leaseCheck);
+    } catch (err) {
+      if (isFencedError(err)) {
+        return { outcome: "skipped", reason: "fenced" };
+      }
+      throw err;
+    }
     const { assembleScratchAmbientContext } =
       await import("@/lib/scratch-runs/service");
-    const bundle = await assembleScratchAmbientContext({
+    ambientBundle = await assembleScratchAmbientContext({
       db: db as never,
       runId,
       projectId: row.project.id,
@@ -271,9 +431,9 @@ export async function dispatchOwnedScratchCreate(
       queryText: intent.rawPrompt,
       scratchMessageId: intent.messageId,
       scratchTurnSeq: 1,
-      persistSnapshot: true,
+      persistSnapshot: false,
     });
-    ambientBlock = bundle?.promptBlock ?? "";
+    ambientBlock = ambientBundle?.promptBlock ?? "";
   }
 
   // Load ordered attachments for the initial turn (Phase 3 metadata + Phase 4 uploads).
@@ -311,13 +471,13 @@ export async function dispatchOwnedScratchCreate(
     }),
   );
 
-  const basePrompt = normalizeScratchPrompt(
-    intent.prompt,
-    runnerSnapshot.adapter,
-    { runId },
-  );
-  const launchPrompt =
-    ambientBlock.length > 0 ? `${basePrompt}\n\n${ambientBlock}` : basePrompt;
+  const launchPrompt = assembleScratchTurnPrompt({
+    rawPrompt: intent.prompt,
+    capabilityAgent: runnerSnapshot.adapter,
+    runId,
+    skillsPrompt: "",
+    ambientPromptBlock: ambientBlock,
+  });
   const launchBlocks = scratchPromptContentBlocks(
     launchPrompt,
     storedAttachments,
@@ -343,21 +503,36 @@ export async function dispatchOwnedScratchCreate(
     payload: intent.hasInitialPrompt ? launchPayload : null,
   };
 
+  let preparedFacades: {
+    product: PreparedProductScratchFacade | null;
+    question: PreparedScratchQuestionFacade | null;
+    knowledge: PreparedScratchKnowledgeFacade | null;
+  } = {
+    product: null,
+    question: null,
+    knowledge: null,
+  };
+
   let session;
   let admitted = false;
   try {
     session = await client.createOwnedSession(
       createOwner,
       async () => {
-        const facade = row.scratch.launchKey
-          ? await productScratchFacade(db, client)
-          : null;
-        const questions = await scratchQuestionFacade(
-          db,
-          client,
-          runnerSnapshot,
-        );
-        const knowledge = await issueScratchKnowledgeFacade(db, client);
+        if (opts.onBeforePreparePayload) {
+          await opts.onBeforePreparePayload();
+        }
+        await assertActiveScratchPreCreateLease(db, leaseCheck);
+
+        // Prepare MCP facade credentials in memory ONLY (zero DB token
+        // revocations or inserts outside the fenced admission transaction).
+        preparedFacades = {
+          product: row.scratch.launchKey
+            ? await prepareProductScratchFacade(db, client)
+            : null,
+          question: await prepareScratchQuestionFacade(db, client),
+          knowledge: await prepareScratchKnowledgeFacade(db, client),
+        };
 
         return {
           stepId: scratchStepId(),
@@ -370,33 +545,91 @@ export async function dispatchOwnedScratchCreate(
           ...(intent.addressedCapability.claudePermissions
             ? { claudePermissions: intent.addressedCapability.claudePermissions }
             : {}),
-          mcpServers: [
-            ...gated.mcpServers,
-            ...(facade ? [facade] : []),
-            ...(questions ? [questions] : []),
-            ...(knowledge ? [knowledge] : []),
-          ],
+          mcpServers: [...gated.mcpServers],
         };
       },
       {
         prepareContinuation: async () => createContinuation,
-        // Lookup and issuance can be separated by a slow preparation. Both
-        // transactions must still own the claim before resetting the dialog.
+        // Runs in initial lookup tx, admission tx (before and after issueCommand),
+        // and later receipt/requeue transactions.
         assertCommit: async (tx) => {
-          if (admitted) return;
           await assertScratchCreateContinuation(
             tx,
             client,
             createOwner,
             createContinuation,
-            activeLeaseToken,
+            {
+              expectedRawPrompt: intent.hasInitialPrompt
+                ? intent.rawPrompt
+                : undefined,
+            },
           );
+          if (!admitted) {
+            await assertActiveScratchPreCreateLease(tx, leaseCheck);
+            await verifyCurrentScratchSetup(tx, runId, client.assignment.id);
+          } else {
+            await assertPostAdmittedScratchOwnership(tx, leaseCheck);
+          }
         },
-        // Transition pre_create_stage to create_issued strictly AFTER
-        // issueCommand has durably committed the session.create command row.
-        onAdmitted: async () => {
-          if (admitted) return;
-          const [released] = await db
+        // Runs strictly inside the admission transaction AFTER `assertOwner`
+        // and `latestOwnedCreate` confirmed no successor already admitted create.
+        bindCredentials: async (tx) => {
+          await assertActiveScratchPreCreateLease(tx, leaseCheck);
+
+          if (ambientBundle && ambientBundle.facts.length > 0 && intent.messageId) {
+            const { persistScratchAmbientSnapshotInTx } =
+              await import("@/lib/scratch-runs/service");
+            await persistScratchAmbientSnapshotInTx(tx, {
+              runId,
+              projectId: row.project.id,
+              userId: row.scratch.createdByUserId,
+              scratchMessageId: intent.messageId,
+              scratchTurnSeq: 1,
+              bundle: ambientBundle,
+            });
+          }
+
+          const fence =
+            activeLeaseToken !== undefined
+              ? { leaseToken: activeLeaseToken }
+              : undefined;
+          const issuedServers: AgentMcpServer[] = [];
+
+          if (preparedFacades.product) {
+            const server = await issueProductScratchFacadeInTx(
+              tx,
+              client,
+              preparedFacades.product,
+              fence,
+            );
+            if (server) issuedServers.push(server);
+          }
+          if (preparedFacades.question) {
+            const server = await issueScratchQuestionFacadeInTx(
+              tx,
+              client,
+              preparedFacades.question,
+              runnerSnapshot,
+              fence,
+            );
+            if (server) issuedServers.push(server);
+          }
+          if (preparedFacades.knowledge) {
+            const server = await issueScratchKnowledgeFacadeInTx(
+              tx,
+              client,
+              preparedFacades.knowledge,
+              fence,
+            );
+            if (server) issuedServers.push(server);
+          }
+
+          return issuedServers;
+        },
+        // Atomic handoff inside the admission transaction immediately after
+        // `issueCommand` persists `session.create` and before COMMIT.
+        afterIssueCommand: async (tx) => {
+          const updated = await tx
             .update(scratchRuns)
             .set({
               preCreateStage: "create_issued",
@@ -404,10 +637,25 @@ export async function dispatchOwnedScratchCreate(
               preCreateLeaseExpiresAt: null,
               updatedAt: new Date(),
             })
-            .where(scratchCreateClaim(runId, activeLeaseToken))
-            .returning({ id: scratchRuns.runId });
+            .where(
+              and(
+                eq(scratchRuns.runId, runId),
+                eq(scratchRuns.preCreateStage, "claimed_for_create"),
+                activeLeaseToken !== undefined
+                  ? eq(scratchRuns.preCreateLeaseToken, activeLeaseToken)
+                  : isNull(scratchRuns.preCreateLeaseToken),
+                sql`${scratchRuns.preCreateLeaseExpiresAt} > clock_timestamp()`,
+                sql`(${scratchRuns.preCreateDeadlineAt} IS NULL OR ${scratchRuns.preCreateDeadlineAt} > clock_timestamp())`,
+              ),
+            )
+            .returning({ runId: scratchRuns.runId });
 
-          if (!released) throw staleSessionBinding(runId, client.assignment.id);
+          if (updated.length !== 1) {
+            throw staleSessionBinding(runId, client.assignment.id);
+          }
+        },
+        // Runs strictly AFTER the admission transaction has durably committed.
+        onAdmitted: async () => {
           admitted = true;
         },
       },
@@ -438,10 +686,23 @@ export async function dispatchOwnedScratchCreate(
       leaseToken: activeLeaseToken,
       fenceMode: admitted ? "create_failed" : "claimed_for_create",
       err,
-      terminal: "crashed",
+      terminal:
+        isMaisterError(err) &&
+        err.code === "CONFLICT" &&
+        err.details?.reason === "unsafe_to_retry"
+          ? "failed"
+          : "crashed",
     });
     if (!blocked && !admitted) {
       return { outcome: "skipped", reason: "lease_mismatch" };
+    }
+    if (
+      !admitted &&
+      isMaisterError(err) &&
+      err.code === "CONFLICT" &&
+      err.details?.reason === "unsafe_to_retry"
+    ) {
+      return { outcome: "blocked", reason: "pre_create_intent_invalid" };
     }
     throw err;
   }
@@ -510,7 +771,13 @@ export async function dispatchOwnedScratchCreate(
 /**
  * Reclaim expired `claimed_for_create` leases when a worker crashed after C1
  * claimed the Scratch Run (`Pending` -> `Running`) and before `session.create`
- * committed (`create_issued`). Re-dispatches cleanly under a fresh lease token.
+ * committed (`create_issued`).
+ *
+ * B3: Inspects durable `session.create` command and bound session evidence
+ * BEFORE applying any pre-create deadline or reclaiming ownership. If a create
+ * command or bound session already exists, hands off atomically to
+ * `create_issued` so owned-session-create / receipt / continuation recovery
+ * remains the sole owner.
  */
 export async function recoverExpiredScratchPreCreateClaims(
   db: Db,
@@ -547,12 +814,160 @@ export async function recoverExpiredScratchPreCreateClaims(
 
   let recovered = 0;
   for (const item of candidates) {
-    if (item.deadlineAt && item.deadlineAt.getTime() <= now.getTime()) {
+    const decision = await db.transaction(async (tx) => {
+      // Canonical `runs -> scratch_runs` lock order.
+      const [liveRun] = await tx
+        .select({
+          id: runs.id,
+          executionAssignmentId: runs.executionAssignmentId,
+        })
+        .from(runs)
+        .where(and(eq(runs.id, item.runId), eq(runs.status, "Running")))
+        .for("update");
+      if (!liveRun) return { kind: "skip" as const };
+
+      const [lockedScratch] = await tx
+        .select({
+          preCreateStage: scratchRuns.preCreateStage,
+          preCreateLeaseToken: scratchRuns.preCreateLeaseToken,
+          preCreateLeaseExpiresAt: scratchRuns.preCreateLeaseExpiresAt,
+          preCreateDeadlineAt: scratchRuns.preCreateDeadlineAt,
+          preCreateAttempts: scratchRuns.preCreateAttempts,
+        })
+        .from(scratchRuns)
+        .where(eq(scratchRuns.runId, item.runId))
+        .for("update");
+
+      if (
+        !lockedScratch ||
+        lockedScratch.preCreateStage !== "claimed_for_create" ||
+        lockedScratch.preCreateLeaseToken !== item.leaseToken ||
+        !lockedScratch.preCreateLeaseExpiresAt ||
+        lockedScratch.preCreateLeaseExpiresAt.getTime() > now.getTime()
+      ) {
+        return { kind: "skip" as const };
+      }
+
+      // B3: Inspect existing `session.create` command or bound host session
+      // BEFORE enforcing any pre-create deadline or reclaiming lease.
+      const [existingCreate] = await tx
+        .select({ id: executionCommands.id, state: executionCommands.state })
+        .from(executionCommands)
+        .where(
+          and(
+            eq(executionCommands.runId, item.runId),
+            liveRun.executionAssignmentId
+              ? eq(
+                  executionCommands.executionAssignmentId,
+                  liveRun.executionAssignmentId,
+                )
+              : undefined,
+            eq(executionCommands.kind, "session.create"),
+          ),
+        )
+        .limit(1);
+
+      const [boundSession] = await tx
+        .select({ hostSessionId: runSessions.hostSessionId })
+        .from(runSessions)
+        .where(
+          and(
+            eq(runSessions.runId, item.runId),
+            eq(runSessions.sessionName, "default"),
+          ),
+        )
+        .limit(1);
+
+      if (existingCreate || boundSession?.hostSessionId) {
+        const reconciled = await tx
+          .update(scratchRuns)
+          .set({
+            preCreateStage: "create_issued",
+            preCreateLeaseToken: null,
+            preCreateLeaseExpiresAt: null,
+            updatedAt: now,
+          })
+          .where(
+            and(
+              eq(scratchRuns.runId, item.runId),
+              eq(scratchRuns.preCreateStage, "claimed_for_create"),
+            ),
+          )
+          .returning({ runId: scratchRuns.runId });
+
+        if (reconciled.length !== 1) return { kind: "skip" as const };
+
+        log.info(
+          {
+            runId: item.runId,
+            commandId: existingCreate?.id ?? null,
+            commandState: existingCreate?.state ?? null,
+            sessionBound: Boolean(boundSession?.hostSessionId),
+          },
+          "scratch pre-create reconciled to create_issued from existing create evidence",
+        );
+
+        return { kind: "handed_off" as const };
+      }
+
+      if (
+        lockedScratch.preCreateDeadlineAt &&
+        lockedScratch.preCreateDeadlineAt.getTime() <= now.getTime()
+      ) {
+        return {
+          kind: "deadline_expired" as const,
+          assignmentId: liveRun.executionAssignmentId ?? "",
+          leaseToken: lockedScratch.preCreateLeaseToken ?? undefined,
+        };
+      }
+
+      const freshToken = randomUUID();
+      const updated = await tx
+        .update(scratchRuns)
+        .set({
+          preCreateLeaseToken: freshToken,
+          preCreateLeaseExpiresAt: nextLeaseExpiry,
+          preCreateAttempts: lockedScratch.preCreateAttempts + 1,
+          updatedAt: now,
+        })
+        .where(
+          and(
+            eq(scratchRuns.runId, item.runId),
+            eq(scratchRuns.preCreateStage, "claimed_for_create"),
+            item.leaseToken
+              ? eq(scratchRuns.preCreateLeaseToken, item.leaseToken)
+              : isNull(scratchRuns.preCreateLeaseToken),
+            lte(scratchRuns.preCreateLeaseExpiresAt, now),
+          ),
+        )
+        .returning({ runId: scratchRuns.runId });
+
+      if (updated.length !== 1) {
+        return { kind: "skip" as const };
+      }
+
+      await tx
+        .update(runs)
+        .set({ resumeStartedAt: now })
+        .where(eq(runs.id, item.runId));
+
+      return { kind: "claimed" as const, freshToken };
+    });
+
+    if (decision.kind === "skip") continue;
+
+    if (decision.kind === "handed_off") {
+      recovered += 1;
+      runEventWakeBus.wakeProjection();
+      continue;
+    }
+
+    if (decision.kind === "deadline_expired") {
       const blocked = await blockPreCreateRun({
         db,
         runId: item.runId,
-        assignmentId: item.assignmentId ?? "",
-        leaseToken: item.leaseToken ?? undefined,
+        assignmentId: decision.assignmentId,
+        leaseToken: decision.leaseToken,
         fenceMode: "claimed_for_create",
         err: new MaisterError(
           "EXECUTOR_UNAVAILABLE",
@@ -567,54 +982,11 @@ export async function recoverExpiredScratchPreCreateClaims(
       continue;
     }
 
-    const freshToken = randomUUID();
-    const claimed = await db.transaction(async (tx) => {
-      // Lock `runs` first (canonical `runs -> scratch_runs` lock order) without
-      // mutating `runs.resumeStartedAt` unless the lease CAS actually wins.
-      const [liveRun] = await tx
-        .select({ id: runs.id })
-        .from(runs)
-        .where(and(eq(runs.id, item.runId), eq(runs.status, "Running")))
-        .for("update");
-      if (!liveRun) return null;
-
-      const [updated] = await tx
-        .update(scratchRuns)
-        .set({
-          preCreateLeaseToken: freshToken,
-          preCreateLeaseExpiresAt: nextLeaseExpiry,
-          preCreateAttempts: item.attempts + 1,
-          updatedAt: now,
-        })
-        .where(
-          and(
-            eq(scratchRuns.runId, item.runId),
-            eq(scratchRuns.preCreateStage, "claimed_for_create"),
-            item.leaseToken
-              ? eq(scratchRuns.preCreateLeaseToken, item.leaseToken)
-              : isNull(scratchRuns.preCreateLeaseToken),
-            lte(scratchRuns.preCreateLeaseExpiresAt, now),
-          ),
-        )
-        .returning({ runId: scratchRuns.runId });
-      if (!updated) {
-        return null;
-      }
-
-      await tx
-        .update(runs)
-        .set({ resumeStartedAt: now })
-        .where(eq(runs.id, item.runId));
-
-      return updated;
-    });
-    if (!claimed) continue;
-
     recovered += 1;
     try {
       await dispatchOwnedScratchCreate(item.runId, {
         db,
-        leaseToken: freshToken,
+        leaseToken: decision.freshToken,
         executionHosts: opts.executionHosts,
       });
     } catch (err) {

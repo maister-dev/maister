@@ -482,7 +482,15 @@ export async function assertScratchCapacityAvailableInTransaction(
         isNull(runs.localPackageId),
         sql`(
           (${inArray(runs.status, ["Running", "NeedsInput"])} AND ${inArray(runs.runKind, POOL_RUN_KINDS.flow)})
-          OR (${eq(runs.runKind, "scratch")} AND ${eq(runs.status, "Pending")})
+          OR (
+            ${eq(runs.runKind, "scratch")}
+            AND ${eq(runs.status, "Pending")}
+            AND NOT EXISTS (
+              SELECT 1 FROM scratch_runs sr
+              WHERE sr.run_id = ${runs.id}
+                AND sr.pre_create_stage = 'blocked'
+            )
+          )
         )`,
       ),
     );

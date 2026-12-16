@@ -69,6 +69,18 @@ const OUTBOUND_RUNTIME_OBJECT_OPERATIONS = [
   "openRuntimeObjectContent",
 ] as const;
 
+/**
+ * Direct-host capability evidence freshness bound, aligned with the 60 s
+ * `system_sweep` direct-registration refresh and 30 s `HOST_MEMO_TTL_MS`.
+ */
+export const DIRECT_CAPABILITY_EVIDENCE_MAX_AGE_MS = 2 * 60_000;
+const DIRECT_CAPABILITY_EVIDENCE_FUTURE_SKEW_MS = 60_000;
+
+export type CapabilityEvaluationOptions = Readonly<{
+  nowMs?: number;
+  maxDirectAgeMs?: number;
+}>;
+
 const DOMAIN_FLAG_ENV: Readonly<
   Partial<Record<AiFileQuestionDomain, string>>
 > = {
@@ -99,6 +111,28 @@ function readDataPlaneRuntimeObjects(
   return (dataPlane as { runtimeObjects?: unknown }).runtimeObjects === true;
 }
 
+function isDirectEvidenceFresh(
+  evidence: NonNullable<ReturnType<typeof parseCapabilityEvidenceEnvelope>>,
+  host: CapabilityHostSnapshot,
+  nowMs: number,
+  maxDirectAgeMs: number,
+): boolean {
+  if (
+    evidence.sourceMode !== "direct" ||
+    (host.lastBootId !== null && evidence.bootId !== host.lastBootId)
+  ) {
+    return false;
+  }
+  const observedMs = Date.parse(evidence.observedAt);
+  if (!Number.isFinite(observedMs)) return false;
+  const ageMs = nowMs - observedMs;
+
+  return (
+    ageMs <= maxDirectAgeMs &&
+    ageMs >= -DIRECT_CAPABILITY_EVIDENCE_FUTURE_SKEW_MS
+  );
+}
+
 /**
  * Single authoritative 5-step Decision A capability evaluator:
  * 1. Current implementation & fresh evidence
@@ -111,12 +145,16 @@ export function evaluateHostCapability(
   host: CapabilityHostSnapshot | null | undefined,
   lease: ActiveDeliveryLease | null | undefined,
   request: CapabilityRequest,
+  opts?: CapabilityEvaluationOptions,
 ): CapabilityDecision {
   // Step 1 & 3: host lifecycle & fresh authority evidence.
   if (!host || host.retiredAt !== null) {
     return { allowed: false, reason: "host_unavailable" };
   }
 
+  const nowMs = opts?.nowMs ?? Date.now();
+  const maxDirectAgeMs =
+    opts?.maxDirectAgeMs ?? DIRECT_CAPABILITY_EVIDENCE_MAX_AGE_MS;
   const capabilities = host.capabilities ?? {};
   const evidence = parseCapabilityEvidenceEnvelope(
     capabilities.capabilityEvidence,
@@ -134,9 +172,9 @@ export function evaluateHostCapability(
       return { allowed: false, reason: "host_unavailable" };
     }
     if (
+      request.kind !== "steer" &&
       evidence &&
-      (evidence.sourceMode !== "direct" ||
-        (host.lastBootId !== null && evidence.bootId !== host.lastBootId))
+      !isDirectEvidenceFresh(evidence, host, nowMs, maxDirectAgeMs)
     ) {
       return { allowed: false, reason: "evidence_stale_or_missing" };
     }
@@ -170,6 +208,11 @@ export function evaluateHostCapability(
       }
     } else if (!readDataPlaneRuntimeObjects(capabilities)) {
       return { allowed: false, reason: "data_plane_unsupported" };
+    } else if (
+      (request.requireMultiWindowUpload || request.requireWorkspaceFileRef) &&
+      !evidence
+    ) {
+      return { allowed: false, reason: "evidence_stale_or_missing" };
     }
 
     if (request.requireMultiWindowUpload) {
@@ -196,7 +239,6 @@ export function evaluateHostCapability(
   }
 
   // Consumer class: `ai_file_question`.
-  // Step 5 (policy flag) can short-circuit cleanly, or evaluate after host evidence.
   // Keep strict Decision A order: Step 1 (freshness) -> Step 2 (ops) -> Step 4 (tuple + runner) -> Step 5 (domain flag).
   if (host.kind === "outbound") {
     if (
@@ -234,6 +276,10 @@ export function evaluateHostCapability(
     return { allowed: false, reason: "structured_ask_unqualified" };
   }
 
+  if (host.kind !== "outbound" && !evidence) {
+    return { allowed: false, reason: "evidence_stale_or_missing" };
+  }
+
   if (!request.runner) {
     return { allowed: false, reason: "runner_not_qualified" };
   }
@@ -259,6 +305,7 @@ export async function evaluateAssignmentCapability(
   tx: Db,
   assignmentId: string | null | undefined,
   request: CapabilityRequest,
+  opts?: CapabilityEvaluationOptions,
 ): Promise<CapabilityDecision> {
   if (!assignmentId) {
     return { allowed: false, reason: "assignment_inactive" };
@@ -295,5 +342,5 @@ export async function evaluateAssignmentCapability(
       ? await readActiveDeliveryLease(tx, host.id)
       : undefined;
 
-  return evaluateHostCapability(host, lease, request);
+  return evaluateHostCapability(host, lease, request, opts);
 }

@@ -52,6 +52,14 @@ import {
   type ScratchCheckpointBranch,
 } from "./branch-history";
 import { scratchBranchRequestDigest } from "./branch-request";
+import {
+  assembleScratchTurnPrompt,
+  resolveScratchWorkspaceSkillsPrompt,
+  toScratchWorkspaceTarget,
+  type ScratchWorkspaceTarget,
+} from "./prompt-assembly";
+import { evaluateHostCapability } from "@/lib/execution-host/capability-decision";
+import { readActiveDeliveryLease } from "@/lib/execution-host/enrollment/session-lease";
 import { assertScratchBranchAdmission } from "./branch-authorization";
 import { applyScratchCheckpointTree, resolveScratchCheckpointParent } from "./checkpoint-worktree";
 import { scratchQuestionFacade } from "./question-facade";
@@ -87,6 +95,7 @@ import { configuredSelectedExecutionEndpoint } from "@/lib/execution-host/select
 import { hostForSelection } from "@/lib/execution-host/resolver";
 import { reserveRunHostCapacity } from "@/lib/execution-host/host-capacity";
 import {
+  assertDirectHostScratchAdmission,
   assertInteractiveProjectPlacement,
   prepareInteractiveProjectPlacement,
   selectInteractiveProjectHost,
@@ -97,7 +106,7 @@ import {
   prepareHostOwnedScratchSetup,
   SCRATCH_PRE_CREATE_DEADLINE_MS,
 } from "@/lib/scratch-runs/launch-commit";
-import { resolveScratchPlacementPolicy } from "@/lib/scratch-runs/placement";
+import { resolveScratchEffectivePlacement } from "@/lib/scratch-runs/placement";
 import { transportForExecutionHost } from "@/lib/execution-host/default-transport";
 import { assertProjectExecutionHost } from "@/lib/execution-host/project-preference";
 import {
@@ -120,9 +129,11 @@ import {
   unavailableScratchRun,
 } from "@/lib/scratch-runs/visibility";
 import {
+  assertAddressedScratchBaseVisible,
   PRIVATE_SCRATCH_BRANCH_PREFIX,
   resolveVisibleProjectBase,
 } from "@/lib/scratch-runs/project-git-visibility";
+import { projectRunnerRevision } from "@/lib/acp-runners/readiness";
 import {
   defaultRunSessionValues,
   resolveRunner,
@@ -431,7 +442,7 @@ export async function assembleScratchAmbientContext(args: {
   return bundle;
 }
 
-async function persistScratchAmbientSnapshotInTx(
+export async function persistScratchAmbientSnapshotInTx(
   tx: Db,
   args: {
     runId: string;
@@ -1069,6 +1080,36 @@ export async function markScratchCrashed(args: {
 
         return { applied: false };
       }
+
+      // B3: Never terminate a Run from pre-create lease/deadline recovery once a
+      // session.create command has already been durably admitted for this assignment.
+      if (args.preCreateFence.mode === "claimed_for_create") {
+        const assignmentId =
+          args.expectedAssignmentId ?? run?.executionAssignmentId ?? null;
+        const [existingCreate] = await tx
+          .select({ id: executionCommands.id })
+          .from(executionCommands)
+          .where(
+            and(
+              eq(executionCommands.runId, args.runId),
+              assignmentId
+                ? eq(executionCommands.executionAssignmentId, assignmentId)
+                : undefined,
+              eq(executionCommands.kind, "session.create"),
+            ),
+          )
+          .limit(1);
+        if (existingCreate) {
+          log.warn(
+            {
+              runId: args.runId,
+              commandId: existingCreate.id,
+            },
+            "markScratchCrashed: session.create already admitted — refusing pre-create termination",
+          );
+          return { applied: false };
+        }
+      }
     }
     // CAS-before-write: only flip a still-live scratch run to Crashed. The
     // allow-list (never `!terminal`) lets the reconcile sweep crash a Running
@@ -1487,23 +1528,32 @@ export async function* launchScratchRunStaged(
       })
     : null;
 
+  const effectivePlacement = await resolveScratchEffectivePlacement(
+    db,
+    project,
+    args.body.placement,
+  );
   const {
     policy: placementPolicy,
     pinnedLocalHostId,
-  } = await resolveScratchPlacementPolicy(db, project, args.body.placement);
-  const directDefaultAddressed =
-    !placementPolicy &&
-    !pinnedLocalHostId &&
-    (project.defaultExecutionHostId !== null ||
-      configuredSelectedExecutionEndpoint() !== null);
+  } = effectivePlacement;
   const { executor, resolution: runnerResolution } = await resolveScratchRunner(
     db,
     args.body,
     project,
-    await (placementPolicy || directDefaultAddressed
+    await (effectivePlacement.addressed
       ? loadAddressedRunnerCatalog(db)
       : loadRunnerCatalog(db)),
   );
+  const [selectedRunnerRow] = await db
+    .select()
+    .from(platformAcpRunners)
+    .where(eq(platformAcpRunners.id, runnerResolution.runnerId))
+    .limit(1);
+  const expectedRunnerRevisions: Readonly<Record<string, string>> | undefined =
+    selectedRunnerRow
+      ? { [selectedRunnerRow.id]: projectRunnerRevision(selectedRunnerRow) }
+      : undefined;
 
   await validateLinkedTask(db, args.body.linkedTaskId, project.id);
 
@@ -1548,6 +1598,17 @@ export async function* launchScratchRunStaged(
   if (!candidate) assertProjectExecutionHost(project, placementHost);
   const hostPreparesWorkspace = usesHostWorkspacePreparation(placementHost);
 
+  if (hostPreparesWorkspace && !candidate) {
+    await assertDirectHostScratchAdmission(
+      db,
+      project,
+      placementHost.id,
+      runnerIds,
+      { readOnlyCheckout: false },
+      expectedRunnerRevisions,
+    );
+  }
+
   if (branchSource && hostPreparesWorkspace)
     throw new MaisterError("PRECONDITION", "This supervisor cannot start a checkpoint branch", {
       details: { reason: "scratch_checkpoint_unavailable" },
@@ -1569,9 +1630,21 @@ export async function* launchScratchRunStaged(
   const branch = checkpoint
     ? `${PRIVATE_SCRATCH_BRANCH_PREFIX}${runId}`
     : resolveScratchBranch({ body: args.body, project, runId, visibility: effectiveVisibility });
-  const observeBase = (host: typeof placementHost) => observeSelectedWorkspaceRevision(
-    project.id, args.body.baseBranch, transportForExecutionHost(host, hosts.transport),
-  );
+  const sourceViewerUserId =
+    effectiveVisibility === "private" ? args.userId : null;
+  const observeBase = async (host: typeof placementHost) => {
+    const authorizedBranch = await assertAddressedScratchBaseVisible({
+      db,
+      projectId: project.id,
+      baseBranch: args.body.baseBranch,
+      viewerUserId: sourceViewerUserId,
+    });
+    return observeSelectedWorkspaceRevision(
+      project.id,
+      authorizedBranch,
+      transportForExecutionHost(host, hosts.transport),
+    );
+  };
   const baseCommit = checkpoint
     ? await resolveScratchCheckpointParent(project.repoPath, checkpoint.commit)
     : hostPreparesWorkspace
@@ -1581,7 +1654,7 @@ export async function* launchScratchRunStaged(
             db,
             projectId: project.id,
             repoPath: project.repoPath,
-            viewerUserId: effectiveVisibility === "private" ? args.userId : null,
+            viewerUserId: sourceViewerUserId,
           },
           args.body.baseBranch,
         );
@@ -1669,13 +1742,20 @@ export async function* launchScratchRunStaged(
         profile,
       })
     : null;
+  const defaultSession = defaultRunSessionValues(runId, runnerResolution);
   const preCreateIntent = hostOwnedSetup
     ? buildScratchPreCreateIntent({
+        runId,
+        projectId: project.id,
+        createdByUserId: args.userId,
         hasInitialPrompt,
         messageId,
         rawPrompt,
         prompt,
         policy,
+        runnerId: runnerResolution.runnerId,
+        runnerSnapshot: defaultSession.runnerSnapshot,
+        baseCommit,
         profileDigest: profile.profileDigest,
         setup: hostOwnedSetup,
       })
@@ -1717,10 +1797,42 @@ export async function* launchScratchRunStaged(
           );
       }
       await assertScratchCapacityAvailableInTransaction(tx);
-      if (candidate && placementPolicy) {
-        if (!(await lockProjectWriteGrant(tx, project.id, args.userId, ["launchRun"])))
-          throw new MaisterError("UNAUTHORIZED", "Project launch authority changed");
-        await assertInteractiveProjectPlacement(tx, project, runnerIds, candidate, placementPolicy, { readOnlyCheckout: false });
+      if (!localMaterialization) {
+        if (
+          !(await lockProjectWriteGrant(tx, project.id, args.userId, [
+            "launchRun",
+          ]))
+        )
+          throw new MaisterError(
+            "UNAUTHORIZED",
+            "Project launch authority changed",
+          );
+        await assertAddressedScratchBaseVisible({
+          db: tx,
+          projectId: project.id,
+          baseBranch: args.body.baseBranch,
+          viewerUserId: sourceViewerUserId,
+        });
+        if (candidate && placementPolicy) {
+          await assertInteractiveProjectPlacement(
+            tx,
+            project,
+            runnerIds,
+            candidate,
+            placementPolicy,
+            { readOnlyCheckout: false },
+          );
+        } else {
+          await assertDirectHostScratchAdmission(
+            tx,
+            project,
+            placementHost.id,
+            runnerIds,
+            { readOnlyCheckout: false },
+            expectedRunnerRevisions,
+            { lockRows: true },
+          );
+        }
       }
 
       resolvedBrainContext = await resolveLaunchBrainContext(tx, {
@@ -1748,7 +1860,7 @@ export async function* launchScratchRunStaged(
       // M42 (ADR-114): a scratch run is a single-`default`-session run.
       await tx.insert(runSessions).values({
         id: randomUUID(),
-        ...defaultRunSessionValues(runId, runnerResolution),
+        ...defaultSession,
       });
       await tx.insert(scratchRuns).values({
         runId,
@@ -1830,14 +1942,16 @@ export async function* launchScratchRunStaged(
             mode: "ownWorktree",
             repositoryId: project.id,
             commit: baseCommit,
-            inputDigest: contentDigest({
-              runId,
-              baseCommit,
-              profileDigest: profile.profileDigest,
-              setupDigest: hostOwnedSetup?.setupDigest ?? null,
-              prompt: rawPrompt,
-              runnerId: runnerResolution.runnerId,
-            }),
+            inputDigest:
+              preCreateIntent?.workspaceInputDigest ??
+              contentDigest({
+                runId,
+                baseCommit,
+                profileDigest: profile.profileDigest,
+                setupDigest: hostOwnedSetup?.setupDigest ?? null,
+                prompt: rawPrompt,
+                runnerId: runnerResolution.runnerId,
+              }),
           },
           hostOwnedSetup?.bundleFiles ?? [],
         );
@@ -2169,10 +2283,20 @@ export async function* launchScratchRunStaged(
             persistSnapshot: true,
           })
         : null;
-    const policyPrompt = appendPackageSkillsPrompt(
-      normalizeScratchPrompt(prompt, executor.agent, { runId }),
-      await workspacePackageSkillsPrompt(worktreePath, runId),
-    );
+    const policyPrompt = assembleScratchTurnPrompt({
+      rawPrompt: prompt,
+      capabilityAgent: executor.agent,
+      runId,
+      skillsPrompt: await resolveScratchWorkspaceSkillsPrompt(
+        {
+          ownershipKind: "local",
+          worktreePath,
+          parentRepoPath: project.repoPath,
+          removedAt: null,
+        },
+        runId,
+      ),
+    });
     const branchNotes = checkpoint
       ? validatedAttachments
           .filter(({ kind }) => kind === "text_note" || kind === "issue_url")
@@ -3386,8 +3510,10 @@ function followUpFlowAssistantPrompt(args: {
   return `${args.context}\n\n# User request\n${args.prompt}`;
 }
 
-// Host-owned conversations have no Web paths. A local package uses its
-// working directory for both attachment confinement and package skills.
+// ADR-097 / ADR-245: discriminate Web-local workspaces (non-null local paths)
+// from host-owned supervisor workspaces (`worktreePath: null`, `parentRepoPath: null`).
+type ScratchWorkspaceLike = ScratchWorkspaceTarget;
+
 async function loadScratchRows(db: Db, runId: string) {
   const runRows = await db.select().from(runs).where(eq(runs.id, runId));
   const run = runRows[0];
@@ -3412,52 +3538,35 @@ async function loadScratchRows(db: Db, runId: string) {
     );
   }
 
-  const workspace = workspaceRows[0];
+  let workspace: ScratchWorkspaceLike;
 
-  if (!workspace) {
-    if (run.localPackageId) {
-      const pkgRows = await db
-        .select()
-        .from(localPackages)
-        .where(eq(localPackages.id, run.localPackageId));
-      const pkg = pkgRows[0];
+  if (workspaceRows[0]) {
+    workspace = toScratchWorkspaceTarget(workspaceRows[0], runId);
+  } else if (run.localPackageId) {
+    const pkgRows = await db
+      .select()
+      .from(localPackages)
+      .where(eq(localPackages.id, run.localPackageId));
+    const pkg = pkgRows[0];
 
-      if (!pkg) {
-        throw new MaisterError(
-          "PRECONDITION",
-          `local package not found for assistant run: ${runId}`,
-        );
-      }
-
-      return {
-        run,
-        scratch,
-        paths: {
-          worktreePath: pkg.workingDir,
-          projectRepoPath: pkg.workingDir,
-        },
-      };
-    } else {
-      throw new MaisterError("PRECONDITION", `workspace not found: ${runId}`);
+    if (!pkg) {
+      throw new MaisterError(
+        "PRECONDITION",
+        `local package not found for assistant run: ${runId}`,
+      );
     }
+
+    workspace = {
+      ownershipKind: "local",
+      worktreePath: pkg.workingDir,
+      parentRepoPath: pkg.workingDir,
+      removedAt: null,
+    };
+  } else {
+    throw new MaisterError("PRECONDITION", `workspace not found: ${runId}`);
   }
 
-  if (workspace.ownershipKind === "host_owned")
-    return { run, scratch, paths: null };
-  if (!workspace.worktreePath || !workspace.parentRepoPath)
-    throw new MaisterError(
-      "PRECONDITION",
-      "Scratch workspace paths are missing",
-    );
-
-  return {
-    run,
-    scratch,
-    paths: {
-      worktreePath: workspace.worktreePath,
-      projectRepoPath: workspace.parentRepoPath,
-    },
-  };
+  return { run, scratch, workspace };
 }
 
 /** ADR-182 D-D1/D-D2: the running turn a busy message can be steered into —
@@ -3500,6 +3609,12 @@ async function prepareBusyScratchSteer(
     .where(eq(runSessionIncarnations.id, incarnationId));
 
   if (incarnation?.steeringSupported !== true) return null;
+  if (input.client.host.kind === "outbound") {
+    const lease = await readActiveDeliveryLease(tx, input.client.host.id);
+    if (!evaluateHostCapability(input.client.host, lease, { kind: "steer" }).allowed) {
+      return null;
+    }
+  }
   const prepared = await input.client.prepareSteer(tx, input.hostSessionId, {
     contentBlocks: input.contentBlocks,
     parentCommandId: parent.id,
@@ -3795,7 +3910,13 @@ export async function dispatchQueuedScratchMessages(
     const [owner] = await tx
       .select({
         projectId: runs.projectId,
+        ownershipKind: workspaces.ownershipKind,
         worktreePath: workspaces.worktreePath,
+        parentRepoPath: workspaces.parentRepoPath,
+        executionHostId: workspaces.executionHostId,
+        executionWorkspaceId: workspaces.executionWorkspaceId,
+        workspaceGeneration: workspaces.workspaceGeneration,
+        removedAt: workspaces.removedAt,
       })
       .from(runs)
       .leftJoin(workspaces, eq(workspaces.runId, runs.id))
@@ -3837,14 +3958,18 @@ export async function dispatchQueuedScratchMessages(
       operationId: oldest.viaOperationId,
     })];
 
-    const basePrompt = appendPackageSkillsPrompt(
-      normalizeScratchPrompt(oldest.content, activeSession.capabilityAgent, {
-        runId,
-      }),
-      owner?.worktreePath
-        ? await workspacePackageSkillsPrompt(owner.worktreePath, runId)
-        : "",
-    );
+    const queuedSkillsPrompt =
+      owner?.ownershipKind === "host_owned" || !owner?.worktreePath
+        ? ""
+        : await resolveScratchWorkspaceSkillsPrompt(
+            {
+              ownershipKind: "local",
+              worktreePath: owner.worktreePath,
+              parentRepoPath: owner.parentRepoPath ?? owner.worktreePath,
+              removedAt: owner.removedAt ?? null,
+            },
+            runId,
+          );
     const ambientSnapshotId =
       queuedAmbient &&
       (await persistScratchAmbientSnapshotInTx(tx, {
@@ -3855,10 +3980,14 @@ export async function dispatchQueuedScratchMessages(
         scratchTurnSeq: oldest.sequence,
         bundle: queuedAmbient,
       }));
-    const prompt =
-      ambientSnapshotId && queuedAmbient
-        ? `${basePrompt}\n\n${queuedAmbient.promptBlock}`
-        : basePrompt;
+    const prompt = assembleScratchTurnPrompt({
+      rawPrompt: oldest.content,
+      capabilityAgent: activeSession.capabilityAgent,
+      runId,
+      skillsPrompt: queuedSkillsPrompt,
+      ambientPromptBlock:
+        ambientSnapshotId && queuedAmbient ? queuedAmbient.promptBlock : null,
+    });
     const intent = await freezeScratchPromptIntent(tx, {
       client: execution.client,
       hostSessionId: activeSession.hostSessionId,
@@ -4142,7 +4271,7 @@ async function appendScratchUserMessage(args: {
       const {
         run: lockedRun,
         scratch,
-        paths,
+        workspace,
       } = await loadScratchRows(tx, args.runId);
       const activeSession = await loadActiveRunSession(tx, args.runId);
 
@@ -4174,10 +4303,10 @@ async function appendScratchUserMessage(args: {
         );
       const hostSessionId = activeSession?.hostSessionId as string;
       const capabilityAgent = activeSession?.capabilityAgent ?? null;
-      const attachments = validateScratchAttachments(
-        args.body.attachments,
-        paths,
-      );
+      const attachments = validateScratchAttachments(args.body.attachments, {
+        projectRepoPath: workspace.parentRepoPath,
+        worktreePath: workspace.worktreePath,
+      });
       const metadataAttachments = attachments.map(metadataAttachmentRow);
       // D-D3 caller 3: a message sent while older ones still wait joins the
       // queue behind them, so nobody jumps it after a reload.
@@ -4294,9 +4423,10 @@ async function appendScratchUserMessage(args: {
             ambientSnapshotId && ambient?.bundle
               ? ambient.bundle.promptBlock
               : null,
-          skillsPrompt: paths
-            ? await workspacePackageSkillsPrompt(paths.worktreePath, args.runId)
-            : "",
+          skillsPrompt: await resolveScratchWorkspaceSkillsPrompt(
+            workspace,
+            args.runId,
+          ),
           attachments: [...metadataAttachments, ...uploadedAttachments],
         });
 
@@ -4432,15 +4562,13 @@ export async function sendScratchUserMessage(args: {
       attachments,
       skillsPrompt,
     }) => {
-      const basePrompt = appendPackageSkillsPrompt(
-        normalizeScratchPrompt(args.body.content, capabilityAgent, {
-          runId: args.runId,
-        }),
+      const prompt = assembleScratchTurnPrompt({
+        rawPrompt: args.body.content,
+        capabilityAgent,
+        runId: args.runId,
         skillsPrompt,
-      );
-      const prompt = ambientPromptBlock
-        ? `${basePrompt}\n\n${ambientPromptBlock}`
-        : basePrompt;
+        ambientPromptBlock,
+      });
 
       return {
         owner: { variant: "message", messageId, sequence },
@@ -4927,7 +5055,14 @@ export async function stopScratchWorkbench(
     };
   }
 
-  const workspaceActive = Boolean(workspace && !workspace.removedAt);
+  const workspaceActive = Boolean(
+    workspace &&
+      !workspace.removedAt &&
+      (workspace.ownershipKind !== "host_owned" ||
+        (workspace.executionWorkspaceId !== null &&
+          run.status !== "Pending" &&
+          scratch.preCreateStage !== "blocked")),
+  );
   const nextDialogStatus = dialogStatusAfterSupervisorStop({
     hasWorkspace: workspaceActive,
   });
@@ -4971,6 +5106,9 @@ export async function stopScratchWorkbench(
       .update(scratchRuns)
       .set({
         dialogStatus: nextDialogStatus,
+        preCreateLeaseToken: null,
+        preCreateLeaseExpiresAt: null,
+        preCreateNextAttemptAt: null,
         updatedAt: now,
       })
       .where(eq(scratchRuns.runId, runId));

@@ -16,6 +16,9 @@ import {
   declareCurrentTestDatabaseWriter,
   startBarePostgresTestDb,
 } from "@/test-support/pg-container";
+import { reconcileLegacyPendingScratchRuns } from "@/lib/scratch-runs/pending-recovery";
+import { stopScratchWorkbench } from "@/lib/scratch-runs/service";
+import { assertScratchCapacityAvailableInTransaction } from "@/lib/scheduler";
 
 function sha256Hex(input: string | Buffer): string {
   return createHash("sha256").update(input).digest("hex");
@@ -278,6 +281,210 @@ it("DB-SID-05 upgrades populated pre-0507 scratch_runs and scratch_attachments c
         [randomUUID(), ordinaryRunId],
       ),
     ).rejects.toSatisfy((err: unknown) => pgErrorOf(err)?.code === "23505");
+
+    // 6. M2 cross-Run ownership constraints (migration 0509):
+    //    PostgreSQL MUST reject cross-Run references on message_id, capture_id,
+    //    item_id, runtime_object_id, execution_assignment_id, and workspace_id.
+    const otherMsgId = randomUUID();
+    await fixture.pool.query(
+      `INSERT INTO run_messages (id, run_id, sequence, role, content)
+       VALUES ($1, $2, 1, 'user', 'other run message')`,
+      [otherMsgId, runningRunId],
+    );
+
+    // Cross-Run message_id on scratch_attachments -> FK 23503
+    await expect(
+      fixture.pool.query(
+        `INSERT INTO scratch_attachments (id, run_id, message_id, kind, value)
+         VALUES ($1, $2, $3, 'text_note', 'cross-run-msg')`,
+        [randomUUID(), ordinaryRunId, otherMsgId],
+      ),
+    ).rejects.toSatisfy((err: unknown) => pgErrorOf(err)?.code === "23503");
+
+    // Cross-Run message_id on scratch_turn_input_captures -> FK 23503
+    await expect(
+      fixture.pool.query(
+        `INSERT INTO scratch_turn_input_captures
+           (id, run_id, message_id, turn_scope_key, actor_user_id, manifest_digest, state, deadline_at)
+         VALUES ($1, $2, $3, 'cross-msg', $4, $5, 'staged', $6)`,
+        [
+          randomUUID(),
+          ordinaryRunId,
+          otherMsgId,
+          userId,
+          sha256Hex("cross-msg-manifest"),
+          new Date(now.getTime() + 600_000),
+        ],
+      ),
+    ).rejects.toSatisfy((err: unknown) => pgErrorOf(err)?.code === "23503");
+
+    // Cross-Run capture_id on scratch_turn_input_items -> FK 23503
+    await expect(
+      fixture.pool.query(
+        `INSERT INTO scratch_turn_input_items
+           (id, capture_id, run_id, ordinal, kind, value)
+         VALUES ($1, $2, $3, 1, 'text_note', 'cross-capture')`,
+        [randomUUID(), captureId, runningRunId],
+      ),
+    ).rejects.toSatisfy((err: unknown) => pgErrorOf(err)?.code === "23503");
+
+    // Cross-Run item_id on scratch_turn_input_bytes -> FK 23503 (use a fresh item on ordinaryRunId without bytes yet)
+    const itemIdNoBytes = randomUUID();
+    await fixture.pool.query(
+      `INSERT INTO scratch_turn_input_items
+         (id, capture_id, run_id, ordinal, kind, value)
+       VALUES ($1, $2, $3, 1, 'text_note', 'second-item')`,
+      [itemIdNoBytes, captureId, ordinaryRunId],
+    );
+    await expect(
+      fixture.pool.query(
+        `INSERT INTO scratch_turn_input_bytes (item_id, run_id, bytes, sha256)
+         VALUES ($1, $2, $3, $4)`,
+        [itemIdNoBytes, runningRunId, payloadBytes, payloadSha],
+      ),
+    ).rejects.toSatisfy((err: unknown) => pgErrorOf(err)?.code === "23503");
+
+    // Cross-Run runtime_object_id on scratch_turn_input_items -> trigger 23514
+    const runningCaptureId = randomUUID();
+    await fixture.pool.query(
+      `INSERT INTO scratch_turn_input_captures
+         (id, run_id, message_id, turn_scope_key, actor_user_id, manifest_digest, state, deadline_at)
+       VALUES ($1, $2, NULL, 'running-cap', $3, $4, 'staged', $5)`,
+      [
+        runningCaptureId,
+        runningRunId,
+        userId,
+        sha256Hex("running-manifest"),
+        new Date(now.getTime() + 600_000),
+      ],
+    );
+    await expect(
+      fixture.pool.query(
+        `INSERT INTO scratch_turn_input_items
+           (id, capture_id, run_id, ordinal, kind, value, runtime_object_id)
+         VALUES ($1, $2, $3, 0, 'uploaded_file', $4, $4)`,
+        [randomUUID(), runningCaptureId, runningRunId, objId],
+      ),
+    ).rejects.toSatisfy(
+      (err: unknown) =>
+        pgErrorOf(err)?.constraint ===
+        "scratch_turn_input_items_runtime_object_run_check",
+    );
+
+    // Cross-Run runtime_object_id on scratch_attachments -> trigger 23514
+    await expect(
+      fixture.pool.query(
+        `INSERT INTO scratch_attachments
+           (id, run_id, message_id, kind, value, runtime_object_id)
+         VALUES ($1, $2, NULL, 'uploaded_file', $3, $3)`,
+        [randomUUID(), runningRunId, objId],
+      ),
+    ).rejects.toSatisfy(
+      (err: unknown) =>
+        pgErrorOf(err)?.constraint ===
+        "scratch_attachments_runtime_object_run_check",
+    );
+
+    // Cross-Run execution_assignment_id & workspace_id on scratch_turn_input_captures -> trigger 23514
+    await expect(
+      fixture.pool.query(
+        `INSERT INTO scratch_turn_input_captures
+           (id, run_id, message_id, turn_scope_key, actor_user_id, execution_assignment_id, manifest_digest, state, deadline_at)
+         VALUES ($1, $2, NULL, 'cross-assign', $3, $4, $5, 'staged', $6)`,
+        [
+          randomUUID(),
+          runningRunId,
+          userId,
+          ordinaryAssignmentId,
+          sha256Hex("cross-assign"),
+          new Date(now.getTime() + 600_000),
+        ],
+      ),
+    ).rejects.toSatisfy(
+      (err: unknown) =>
+        pgErrorOf(err)?.constraint ===
+        "scratch_turn_input_captures_assignment_run_check",
+    );
+    await expect(
+      fixture.pool.query(
+        `INSERT INTO scratch_turn_input_captures
+           (id, run_id, message_id, turn_scope_key, actor_user_id, workspace_id, manifest_digest, state, deadline_at)
+         VALUES ($1, $2, NULL, 'cross-ws', $3, $4, $5, 'staged', $6)`,
+        [
+          randomUUID(),
+          runningRunId,
+          userId,
+          keyedWorkspaceId,
+          sha256Hex("cross-ws"),
+          new Date(now.getTime() + 600_000),
+        ],
+      ),
+    ).rejects.toSatisfy(
+      (err: unknown) =>
+        pgErrorOf(err)?.constraint ===
+        "scratch_turn_input_captures_workspace_run_check",
+    );
+
+    // 7. M1 legacy pre-0507 Pending host-owned Scratch Run (`keyedRunId`) reconciliation:
+    //    `keyedRunId` upgraded with `pre_create_stage = NULL`, `pre_create_intent = NULL`.
+    //    `reconcileLegacyPendingScratchRuns` classifies it as explicit `blocked`,
+    //    excludes it from active Scratch capacity, and `stopScratchWorkbench` safely
+    //    transitions it to `Abandoned` (never `Review`) and releases its assignment.
+    const classified = await reconcileLegacyPendingScratchRuns(
+      fixture.db as never,
+      { runId: keyedRunId, now },
+    );
+    expect(classified).toBe(1);
+    const legacyRow = await fixture.pool.query<{
+      status: string;
+      pre_create_stage: string | null;
+      error_message: string | null;
+    }>(
+      `SELECT r.status, sr.pre_create_stage, sr.error_message
+         FROM runs r
+         JOIN scratch_runs sr ON sr.run_id = r.id
+        WHERE r.id = $1`,
+      [keyedRunId],
+    );
+    expect(legacyRow.rows[0]).toEqual({
+      status: "Pending",
+      pre_create_stage: "blocked",
+      error_message: "legacy_pending_upgrade_blocked",
+    });
+
+    // Blocked legacy Pending Run MUST NOT hold Scratch capacity once other Runs finish.
+    await fixture.pool.query(
+      `UPDATE runs SET status = 'Done', ended_at = now() WHERE id IN ($1, $2)`,
+      [runningRunId, ordinaryRunId],
+    );
+    const priorCap = process.env.MAISTER_MAX_CONCURRENT_RUNS;
+    process.env.MAISTER_MAX_CONCURRENT_RUNS = "1";
+    try {
+      const capDecision = await fixture.db.transaction((tx) =>
+        assertScratchCapacityAvailableInTransaction(tx as never),
+      );
+      expect(capDecision.allowed).toBe(true);
+      expect(capDecision.liveCount).toBe(0);
+    } finally {
+      if (priorCap === undefined) delete process.env.MAISTER_MAX_CONCURRENT_RUNS;
+      else process.env.MAISTER_MAX_CONCURRENT_RUNS = priorCap;
+    }
+
+    const stopped = await stopScratchWorkbench(keyedRunId, {
+      db: fixture.db as never,
+    });
+    expect(stopped).toMatchObject({
+      runId: keyedRunId,
+      runStatus: "Abandoned",
+      dialogStatus: "Abandoned",
+      workspaceActive: false,
+      stopped: true,
+    });
+    const assignmentAfterStop = await fixture.pool.query<{ state: string }>(
+      `SELECT state FROM execution_assignments WHERE id = $1`,
+      [keyedAssignmentId],
+    );
+    expect(assignmentAfterStop.rows[0]?.state).toBe("released");
 
     // DELETE FROM runs MUST cascade cleanly without FK RESTRICT failure!
     await fixture.pool.query(`DELETE FROM runs WHERE id = $1`, [ordinaryRunId]);

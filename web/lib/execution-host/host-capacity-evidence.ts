@@ -28,11 +28,14 @@ export function retainedExecutionRisk(assignmentId: typeof executionAssignments.
     ) OR EXISTS (
       SELECT 1 FROM run_session_incarnations i
       WHERE i.execution_assignment_id = ${assignmentId}
-        AND (i.state IN ('created','active') OR (i.state IN ('checkpointed','lost') AND NOT EXISTS (
+        AND i.state IN ('created','active','checkpointed','lost')
+        AND NOT EXISTS (
           SELECT 1 FROM execution_events e WHERE e.execution_assignment_id=i.execution_assignment_id
             AND e.execution_host_id=i.execution_host_id AND e.host_session_id=i.host_session_id
-            AND e.source='host' AND e.event_type IN ('session.exited','session.crashed')
-        )))
+            AND e.source='host'
+            AND e.ingest_disposition IN ('accepted','stale_epoch')
+            AND e.event_type IN ('session.exited','session.crashed')
+        )
     )
   )`;
 }

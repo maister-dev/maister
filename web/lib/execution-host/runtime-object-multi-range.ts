@@ -7,6 +7,8 @@ import { open, unlink, type FileHandle } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import pino from "pino";
+
 import {
   MAX_LOGICAL_OBJECT_BYTES,
   MAX_OBJECT_RESPONSE_BYTES,
@@ -17,6 +19,11 @@ import {
 } from "../../../runtime/object-integrity";
 
 import { MaisterError } from "@/lib/errors";
+
+const log = pino({
+  name: "execution-host",
+  level: process.env.LOG_LEVEL ?? "info",
+}).child({ component: "runtime-object-spool" });
 
 const MAX_CONCURRENT_SPOOL_READS = 4;
 const MAX_TOTAL_SPOOL_BYTES = 128 * 1024 * 1024;
@@ -47,6 +54,15 @@ function acquireSpoolBudget(bytes: number): () => void {
   };
 }
 
+export type SpoolFsOps = Readonly<{
+  open: (
+    path: string,
+    flags: string,
+    mode: number,
+  ) => Promise<FileHandle>;
+  unlink: (path: string) => Promise<void>;
+}>;
+
 export async function createVerifiedSpoolStream(input: {
   totalBytes: number;
   writeInto: (
@@ -58,6 +74,7 @@ export async function createVerifiedSpoolStream(input: {
     contentRange: string | null;
   }>;
   signal?: AbortSignal;
+  _fs?: SpoolFsOps;
 }): Promise<RuntimeObjectContentStream> {
   const releaseBudget = acquireSpoolBudget(input.totalBytes);
   const spoolPath = join(tmpdir(), `maister-obj-read-${randomUUID()}.spool`);
@@ -65,10 +82,33 @@ export async function createVerifiedSpoolStream(input: {
   let unlinked = false;
   let handedOffToStream = false;
 
+  const tryUnlinkSpool = async (phase: "eager" | "cleanup"): Promise<void> => {
+    if (unlinked) return;
+    try {
+      await (input._fs ? input._fs.unlink(spoolPath) : unlink(spoolPath));
+      unlinked = true;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException | null)?.code;
+      if (code === "ENOENT") {
+        unlinked = true;
+        return;
+      }
+      if (phase === "cleanup") {
+        log.warn(
+          { phase, code: code ?? "unknown" },
+          "runtime-object-spool-unlink-failed",
+        );
+      }
+    }
+  };
+
   try {
-    handle = await open(spoolPath, "wx+", 0o600);
-    await unlink(spoolPath).catch(() => undefined);
-    unlinked = true;
+    handle = await (input._fs
+      ? input._fs.open(spoolPath, "wx+", 0o600)
+      : open(spoolPath, "wx+", 0o600));
+    // Unlink eagerly on POSIX so process crash reclaims the inode; retain
+    // `unlinked = false` if unlink fails (e.g. EBUSY) so cleanup retries after close.
+    await tryUnlinkSpool("eager");
 
     let written = 0;
     const writeChunk = async (chunk: Uint8Array): Promise<void> => {
@@ -108,8 +148,12 @@ export async function createVerifiedSpoolStream(input: {
     const closeHandle = async () => {
       if (closed) return;
       closed = true;
-      releaseBudget();
-      await fh.close().catch(() => undefined);
+      try {
+        await fh.close().catch(() => undefined);
+        await tryUnlinkSpool("cleanup");
+      } finally {
+        releaseBudget();
+      }
     };
 
     const body = new ReadableStream<Uint8Array>({
@@ -125,7 +169,13 @@ export async function createVerifiedSpoolStream(input: {
           const { bytesRead } = await fh.read(buf, 0, toRead, readOffset);
           if (bytesRead <= 0) {
             await closeHandle();
-            controller.close();
+            controller.error(
+              new MaisterError(
+                "CONFLICT",
+                "Runtime object spool ended before expected length",
+                { details: { reason: "runtime_object_integrity_mismatch" } },
+              ),
+            );
             return;
           }
           readOffset += bytesRead;
@@ -155,7 +205,7 @@ export async function createVerifiedSpoolStream(input: {
   } finally {
     if (!handedOffToStream) {
       if (handle) await handle.close().catch(() => undefined);
-      if (!unlinked) await unlink(spoolPath).catch(() => undefined);
+      await tryUnlinkSpool("cleanup");
       releaseBudget();
     }
   }

@@ -5,13 +5,14 @@
 
 import { randomUUID } from "node:crypto";
 
-import { and, eq } from "drizzle-orm";
+import { and, eq, inArray, isNull } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { contentDigest } from "@/lib/evaluations/digest";
 import * as schema from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import { buildEnvelope } from "@/lib/execution-host/ledger";
+import { reserveHostWorkspace } from "@/lib/execution-host/workspace-preparation";
 import { encodeWorkspaceInputCapture } from "@/lib/execution-host/workspace-input-capture";
 import { runEventWakeBus } from "@/lib/execution-host/events/run-wake";
 import { applyWorkspaceEvidence } from "@/lib/execution-host/events/workspace-prepare-projector";
@@ -41,6 +42,10 @@ import {
   dispatchOwnedScratchCreate,
   recoverExpiredScratchPreCreateClaims,
 } from "@/lib/scratch-runs/owned-create-dispatch";
+import {
+  advancePendingScratchWorkPass,
+  reconcileExpiredPendingScratchDeadlines,
+} from "@/lib/scratch-runs/pending-recovery";
 import * as knowledgeCredential from "@/lib/scratch-runs/knowledge-credential";
 import {
   markScratchCrashed,
@@ -50,8 +55,12 @@ import {
   filterAddressedScratchBranches,
   resolveScratchLaunchPlacementOptions,
 } from "@/lib/scratch-runs/placement";
-import { scratchLaunchInputSchema } from "@/lib/scratch-runs/types";
+import {
+  scratchLaunchInputSchema,
+  scratchMessageInputSchema,
+} from "@/lib/scratch-runs/types";
 import { declareStageDHostRegistryWriter } from "@/lib/db/stage-d-writer-capability";
+import { readyExecutionHostCapabilities } from "@/test-support/supervisor-health-fixture";
 import {
   createFakeExecutionHost,
   fakeExecutionHosts,
@@ -176,19 +185,16 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
     await testDb.db.delete(schema.runs).where(eq(schema.runs.id, runId));
   });
 
-  // T16 RED -> GREEN: placement + requestId validation
-  it("IT-SID-07(a): scratchLaunchInputSchema accepts taskLaunchPlacementSchema placement, ordinary requestId, and rejects malformed/conflicting inputs", () => {
-    const requestId = randomUUID();
+  // T16 RED -> GREEN: placement validation & premature requestId refusal (M3)
+  it("IT-SID-07(a): scratchLaunchInputSchema accepts taskLaunchPlacementSchema placement, rejects malformed placement, and rejects premature requestId until Phase 4", () => {
     const parsedAny = scratchLaunchInputSchema.parse({
       projectId,
       baseBranch: "main",
       prompt: "Run on any eligible supervisor",
       placement: { kind: "anyEligible" },
-      requestId,
     }) as Record<string, unknown>;
 
     expect(parsedAny.placement).toEqual({ kind: "anyEligible" });
-    expect(parsedAny.requestId).toBe(requestId);
 
     const parsedPinned = scratchLaunchInputSchema.parse({
       projectId,
@@ -227,13 +233,18 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
       }),
     ).toThrow();
 
-    // launchKey + requestId mutual exclusion MUST fail
+    // M3: Ordinary requestId replay belongs to Phase 4 — fail closed until replay & conflict enforcement exist
     expect(() =>
       scratchLaunchInputSchema.parse({
         projectId,
         baseBranch: "main",
-        prompt: "conflict",
-        launchKey: randomUUID(),
+        prompt: "premature",
+        requestId: randomUUID(),
+      }),
+    ).toThrow();
+    expect(() =>
+      scratchMessageInputSchema.parse({
+        content: "premature",
         requestId: randomUUID(),
       }),
     ).toThrow();
@@ -409,7 +420,17 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
       { capabilityRefId: "mcp-ref-1", source: "platform" },
     ]);
 
+    const runnerSnapshot = {
+      id: "runner-claude",
+      adapter: "claude",
+      model: "claude-sonnet-4-6",
+      capabilityAgent: "claude",
+      provider: runnerRow.provider,
+    };
     const intent = buildScratchPreCreateIntent({
+      runId,
+      projectId,
+      createdByUserId: userId,
       hasInitialPrompt: true,
       messageId,
       rawPrompt: "Check repository health",
@@ -419,6 +440,9 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
         reasoningEffort: "high",
         planMode: "off",
       },
+      runnerId: "runner-claude",
+      runnerSnapshot,
+      baseCommit: "c".repeat(40),
       profileDigest,
       setup,
     });
@@ -697,7 +721,17 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
       planMode: "off",
       profile: minimalResolvedProfile("9".repeat(64)) as never,
     });
+    const runnerSnapshot = {
+      id: runner.id,
+      adapter: "claude",
+      model: "claude-sonnet-4-6",
+      capabilityAgent: "claude",
+      provider: runner.provider,
+    };
     const intent = buildScratchPreCreateIntent({
+      runId,
+      projectId,
+      createdByUserId: userId,
       hasInitialPrompt: true,
       messageId,
       rawPrompt: "Summarize workspace status",
@@ -707,6 +741,9 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
         reasoningEffort: "high",
         planMode: "off",
       },
+      runnerId: runner.id,
+      runnerSnapshot,
+      baseCommit: "b".repeat(40),
       profileDigest: "9".repeat(64),
       setup,
     });
@@ -727,13 +764,7 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
           runId,
           sessionName: "default",
           runnerId: runner.id,
-          runnerSnapshot: {
-            id: runner.id,
-            adapter: "claude",
-            model: "claude-sonnet-4-6",
-            capabilityAgent: "claude",
-            provider: runner.provider,
-          } as never,
+          runnerSnapshot: runnerSnapshot as never,
         });
         await tx.insert(schema.scratchRuns).values({
           runId,
@@ -746,6 +777,18 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
           preCreateDeadlineAt: new Date(now.getTime() + 10 * 60_000),
           preCreateIntent: intent,
           createdByUserId: userId,
+        });
+        await tx.insert(schema.scratchCapabilityProfiles).values({
+          id: randomUUID(),
+          runId,
+          profileDigest: "9".repeat(64),
+          materializedPath: null,
+          selectedMcpIds: [],
+          selectedSkillIds: [],
+          selectedRuleIds: [],
+          restrictions: {},
+          adapterLaunch: {},
+          downgradeNotes: {},
         });
         await tx.insert(schema.runMessages).values({
           id: messageId,
@@ -794,7 +837,7 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
           preparationAssignmentId: placement.id,
           workspaceGeneration: 1,
           workspaceMaterializationGeneration: null,
-          workspaceInputDigest: contentDigest({ runId }),
+          workspaceInputDigest: intent.workspaceInputDigest,
         });
         await tx.insert(schema.workspaceInputCaptures).values({
           workspaceId,
@@ -912,14 +955,21 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
     }
   });
 
-  // T20: Empty-prompt host-owned Scratch Run + sanitized SSE launch errors
-  it("IT-SID-09: empty-prompt host-owned Scratch transitions to WaitingForUser without local paths, and SSE error frames redact raw messages/paths/filenames", async () => {
+  // T20 + B1: Empty-prompt host-owned Scratch Run -> WaitingForUser -> subsequent text turns on pathless workspace + sanitized SSE errors
+  it("IT-SID-08(g): empty-prompt host-owned Scratch transitions to WaitingForUser, delivers subsequent text messages without local paths (B1), and redacts SSE errors", async () => {
     const runId = randomUUID();
     const workspaceId = randomUUID();
     const leaseToken = randomUUID();
     let handle!: string;
     const now = new Date();
     const runner = runnerRow;
+    const runnerSnapshot = {
+      id: runner.id,
+      adapter: "claude",
+      model: "claude-sonnet-4-6",
+      capabilityAgent: "claude",
+      provider: runner.provider,
+    };
     const setup = await prepareHostOwnedScratchSetup(testDb.db as never, {
       projectId,
       runId,
@@ -934,6 +984,9 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
       profile: minimalResolvedProfile("8".repeat(64)) as never,
     });
     const intent = buildScratchPreCreateIntent({
+      runId,
+      projectId,
+      createdByUserId: userId,
       hasInitialPrompt: false,
       messageId: null,
       rawPrompt: "",
@@ -943,6 +996,9 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
         reasoningEffort: "high",
         planMode: "off",
       },
+      runnerId: runner.id,
+      runnerSnapshot,
+      baseCommit: "7".repeat(40),
       profileDigest: "8".repeat(64),
       setup,
     });
@@ -963,13 +1019,7 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
           runId,
           sessionName: "default",
           runnerId: runner.id,
-          runnerSnapshot: {
-            id: runner.id,
-            adapter: "claude",
-            model: "claude-sonnet-4-6",
-            capabilityAgent: "claude",
-            provider: runner.provider,
-          } as never,
+          runnerSnapshot: runnerSnapshot as never,
         });
         await tx.insert(schema.scratchRuns).values({
           runId,
@@ -985,6 +1035,18 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
           preCreateAttempts: 1,
           preCreateIntent: intent,
           createdByUserId: userId,
+        });
+        await tx.insert(schema.scratchCapabilityProfiles).values({
+          id: randomUUID(),
+          runId,
+          profileDigest: "8".repeat(64),
+          materializedPath: null,
+          selectedMcpIds: [],
+          selectedSkillIds: [],
+          selectedRuleIds: [],
+          restrictions: {},
+          adapterLaunch: {},
+          downgradeNotes: {},
         });
         const placement = await mintPlacement(tx as never, {
           runId,
@@ -1022,7 +1084,7 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
           preparationAssignmentId: placement.id,
           workspaceGeneration: 1,
           workspaceMaterializationGeneration: null,
-          workspaceInputDigest: contentDigest({ runId }),
+          workspaceInputDigest: intent.workspaceInputDigest,
         });
         await tx.insert(schema.workspaceInputCaptures).values({
           workspaceId,
@@ -1068,38 +1130,56 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
         preCreateStage: "create_issued",
       });
 
+      // B1: Deliver first AND second subsequent text messages through production
+      // `sendScratchUserMessage` on the pathless (`worktreePath: null`) workspace!
+      const seenPrompts: string[] = [];
+      fake.setPromptBehavior(async ({ envelope }) => {
+        const payload = envelope?.payload as { prompt?: string } | undefined;
+        if (typeof payload?.prompt === "string") {
+          seenPrompts.push(payload.prompt);
+        }
+        return { stopReason: "end_turn", meta: null };
+      });
+      const firstReply = await sendScratchUserMessage({
+        runId,
+        body: { content: "First remote turn after empty launch", attachments: [] },
+        operatorUserId: userId,
+        executionHosts: hosts,
+      });
+      expect(firstReply).toMatchObject({
+        delivery: "prompted",
+        dialogStatus: "WaitingForUser",
+      });
+
+      const secondReply = await sendScratchUserMessage({
+        runId,
+        body: { content: "Second remote follow-up turn", attachments: [] },
+        operatorUserId: userId,
+        executionHosts: hosts,
+      });
+      expect(secondReply).toMatchObject({
+        delivery: "prompted",
+        dialogStatus: "WaitingForUser",
+      });
+      expect(seenPrompts).toHaveLength(2);
+      expect(seenPrompts[0]).toContain("First remote turn after empty launch");
+      expect(seenPrompts[1]).toContain("Second remote follow-up turn");
+
+      // Remote file_path attachment on pathless workspace fails cleanly with typed PRECONDITION (never TypeError)
       await expect(
         sendScratchUserMessage({
           runId,
           body: {
-            content: "unsupported local reference",
+            content: "Attach file",
             attachments: [{ kind: "file_path", value: "README.md" }],
           },
-          executionHosts: hosts,
           operatorUserId: userId,
+          executionHosts: hosts,
         }),
       ).rejects.toMatchObject({
         code: "PRECONDITION",
         details: { reason: "workspace_protocol_unsupported" },
       });
-      for (const content of ["first text message", "second text message"]) {
-        const response = await sendScratchUserMessage({
-          runId,
-          body: { content, attachments: [] },
-          executionHosts: hosts,
-          operatorUserId: userId,
-        });
-
-        expect(response).toMatchObject({
-          delivery: "prompted",
-          dialogStatus: "WaitingForUser",
-        });
-      }
-      expect(
-        fake
-          .callsOf("sendPrompt")
-          .filter((c) => c.envelope?.fence.runId === runId),
-      ).toHaveLength(2);
 
       // Sanitized SSE launch error frames must NEVER leak raw err.message / paths / filenames
       const canaryPath = "/Users/secret/canary-9999.pdf";
@@ -1157,7 +1237,17 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
       planMode: "off",
       profile: minimalResolvedProfile("6".repeat(64)) as never,
     });
+    const runnerSnapshot = {
+      id: runnerRow.id,
+      adapter: "claude",
+      model: "claude-sonnet-4-6",
+      capabilityAgent: "claude",
+      provider: runnerRow.provider,
+    };
     const intent = buildScratchPreCreateIntent({
+      runId,
+      projectId,
+      createdByUserId: userId,
       hasInitialPrompt: false,
       messageId: null,
       rawPrompt: "",
@@ -1167,6 +1257,9 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
         reasoningEffort: "high",
         planMode: "off",
       },
+      runnerId: runnerRow.id,
+      runnerSnapshot,
+      baseCommit: "6".repeat(40),
       profileDigest: "6".repeat(64),
       setup,
     });
@@ -1190,13 +1283,7 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
           runId,
           sessionName: "default",
           runnerId: runnerRow.id,
-          runnerSnapshot: {
-            id: runnerRow.id,
-            adapter: "claude",
-            model: "claude-sonnet-4-6",
-            capabilityAgent: "claude",
-            provider: runnerRow.provider,
-          } as never,
+          runnerSnapshot: runnerSnapshot as never,
         });
         await tx.insert(schema.scratchRuns).values({
           runId,
@@ -1209,6 +1296,18 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
           preCreateDeadlineAt: new Date(now.getTime() + 10 * 60_000),
           preCreateIntent: intent,
           createdByUserId: userId,
+        });
+        await tx.insert(schema.scratchCapabilityProfiles).values({
+          id: randomUUID(),
+          runId,
+          profileDigest: "6".repeat(64),
+          materializedPath: null,
+          selectedMcpIds: [],
+          selectedSkillIds: [],
+          selectedRuleIds: [],
+          restrictions: {},
+          adapterLaunch: {},
+          downgradeNotes: {},
         });
         const placement = await mintPlacement(tx as never, {
           runId,
@@ -1247,7 +1346,7 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
           preparationAssignmentId: placement.id,
           workspaceGeneration: 1,
           workspaceMaterializationGeneration: null,
-          workspaceInputDigest: contentDigest({ runId }),
+          workspaceInputDigest: intent.workspaceInputDigest,
         });
         await tx.insert(schema.workspaceInputCaptures).values({
           workspaceId,
@@ -1345,12 +1444,25 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
           args.supported ?? [],
         ) as never,
       });
+      const runnerSnapshot = {
+        id: runnerRow.id,
+        adapter: "claude",
+        model: "claude-sonnet-4-6",
+        capabilityAgent: "claude",
+        provider: runnerRow.provider,
+      };
       const intent = buildScratchPreCreateIntent({
+        runId: args.runId,
+        projectId,
+        createdByUserId: userId,
         hasInitialPrompt: args.hasInitialPrompt,
         messageId: args.messageId,
         rawPrompt: args.hasInitialPrompt ? "Run safety check" : "",
         prompt: args.hasInitialPrompt ? "Run safety check" : "",
         policy: { workMode: "auto", reasoningEffort: "high", planMode: "off" },
+        runnerId: runnerRow.id,
+        runnerSnapshot,
+        baseCommit: "5".repeat(40),
         profileDigest: "5".repeat(64),
         setup,
       });
@@ -1370,13 +1482,7 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
           runId: args.runId,
           sessionName: "default",
           runnerId: runnerRow.id,
-          runnerSnapshot: {
-            id: runnerRow.id,
-            adapter: "claude",
-            model: "claude-sonnet-4-6",
-            capabilityAgent: "claude",
-            provider: runnerRow.provider,
-          } as never,
+          runnerSnapshot: runnerSnapshot as never,
         });
         await tx.insert(schema.scratchRuns).values({
           runId: args.runId,
@@ -1392,6 +1498,18 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
           preCreateAttempts: 1,
           preCreateIntent: intent,
           createdByUserId: userId,
+        });
+        await tx.insert(schema.scratchCapabilityProfiles).values({
+          id: randomUUID(),
+          runId: args.runId,
+          profileDigest: "5".repeat(64),
+          materializedPath: null,
+          selectedMcpIds: [],
+          selectedSkillIds: [],
+          selectedRuleIds: [],
+          restrictions: {},
+          adapterLaunch: {},
+          downgradeNotes: {},
         });
         if (args.messageId) {
           await tx.insert(schema.runMessages).values({
@@ -1439,7 +1557,7 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
           preparationAssignmentId: placement.id,
           workspaceGeneration: 1,
           workspaceMaterializationGeneration: null,
-          workspaceInputDigest: contentDigest({ runId: args.runId }),
+          workspaceInputDigest: intent.workspaceInputDigest,
         });
         await tx.insert(schema.workspaceInputCaptures).values({
           workspaceId: wsId,
@@ -1660,12 +1778,25 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
         planMode: "off",
         profile: minimalResolvedProfile("4".repeat(64)) as never,
       });
+      const runnerSnapshot = {
+        id: runnerRow.id,
+        adapter: "claude",
+        model: "claude-sonnet-4-6",
+        capabilityAgent: "claude",
+        provider: runnerRow.provider,
+      };
       const intent = buildScratchPreCreateIntent({
+        runId,
+        projectId,
+        createdByUserId: userId,
         hasInitialPrompt: false,
         messageId: null,
         rawPrompt: "",
         prompt: "",
         policy: { workMode: "auto", reasoningEffort: "high", planMode: "off" },
+        runnerId: runnerRow.id,
+        runnerSnapshot,
+        baseCommit: "4".repeat(40),
         profileDigest: "4".repeat(64),
         setup,
       });
@@ -1686,13 +1817,7 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
           runId,
           sessionName: "default",
           runnerId: runnerRow.id,
-          runnerSnapshot: {
-            id: runnerRow.id,
-            adapter: "claude",
-            model: "claude-sonnet-4-6",
-            capabilityAgent: "claude",
-            provider: runnerRow.provider,
-          } as never,
+          runnerSnapshot: runnerSnapshot as never,
         });
         await tx.insert(schema.scratchRuns).values({
           runId,
@@ -1708,6 +1833,18 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
           preCreateAttempts: 1,
           preCreateIntent: intent,
           createdByUserId: userId,
+        });
+        await tx.insert(schema.scratchCapabilityProfiles).values({
+          id: randomUUID(),
+          runId,
+          profileDigest: "4".repeat(64),
+          materializedPath: null,
+          selectedMcpIds: [],
+          selectedSkillIds: [],
+          selectedRuleIds: [],
+          restrictions: {},
+          adapterLaunch: {},
+          downgradeNotes: {},
         });
         const placement = await mintPlacement(tx as never, {
           runId,
@@ -1745,7 +1882,7 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
           preparationAssignmentId: placement.id,
           workspaceGeneration: 1,
           workspaceMaterializationGeneration: null,
-          workspaceInputDigest: contentDigest({ runId }),
+          workspaceInputDigest: intent.workspaceInputDigest,
         });
         await tx.insert(schema.workspaceInputCaptures).values({
           workspaceId: wsId,
@@ -1864,7 +2001,7 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
       await seedClaimed(runIdPreCommit, preToken);
 
       const facadeSpy = vi
-        .spyOn(knowledgeCredential, "issueScratchKnowledgeFacade")
+        .spyOn(knowledgeCredential, "prepareScratchKnowledgeFacade")
         .mockRejectedValueOnce(
           new MaisterError("EXECUTOR_UNAVAILABLE", "transient preparePayload outage"),
         );
@@ -1954,7 +2091,7 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
       await seedClaimed(runIdStaleRace, staleWorkerToken);
 
       const raceSpy = vi
-        .spyOn(knowledgeCredential, "issueScratchKnowledgeFacade")
+        .spyOn(knowledgeCredential, "prepareScratchKnowledgeFacade")
         .mockImplementationOnce(async () => {
           // Concurrently, Worker 2 reclaimed the lease, admitted session.create, and is
           // awaiting transport.createSession (pre_create_stage = 'create_issued', dialogStatus = 'Starting').
@@ -2014,11 +2151,11 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
 
       // The first worker finishes preparing after the successor's empty create
       // and a later turn. It must leave that turn's diagnostics untouched.
-      const originalIssue = knowledgeCredential.issueScratchKnowledgeFacade;
+      const originalPrepare = knowledgeCredential.prepareScratchKnowledgeFacade;
       const resumeAfterRecovery = vi
-        .spyOn(knowledgeCredential, "issueScratchKnowledgeFacade")
+        .spyOn(knowledgeCredential, "prepareScratchKnowledgeFacade")
         .mockImplementationOnce(async (db, client) => {
-          const facade = await originalIssue(db, client);
+          const facade = await originalPrepare(db, client);
 
           await db
             .update(schema.scratchRuns)
@@ -2084,6 +2221,908 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
           .set({ status: "Done", endedAt: new Date() })
           .where(eq(schema.runs.id, id));
       }
+    }
+  });
+
+  // B2: Deterministic two-worker barrier inside preparePayload proves stale worker cannot revoke recovered session's credentials
+  it("IT-SID-08(h): expired pre-create worker resumed after lease takeover yields without revoking or breaking recovered session MCP credentials (B2)", async () => {
+    const runId = randomUUID();
+    const messageId = randomUUID();
+    const wsId = randomUUID();
+    const worker1Token = randomUUID();
+    const now = new Date();
+    const runnerSnapshot = {
+      id: runnerRow.id,
+      adapter: "claude",
+      model: "claude-sonnet-4-6",
+      capabilityAgent: "claude",
+      provider: runnerRow.provider,
+    };
+
+    const capSpy = vi
+      .spyOn(fake.transport, "capabilities")
+      .mockResolvedValue({
+        ...readyExecutionHostCapabilities(),
+        workspaceProtocol: [1],
+      });
+    vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_KEY", hostRow.hostKey);
+    vi.stubEnv("MAISTER_SUPERVISOR_URL", "http://127.0.0.1:4199");
+    vi.stubEnv("MAISTER_API_BASE_URL", "http://127.0.0.1:3000");
+
+    const setup = await prepareHostOwnedScratchSetup(testDb.db as never, {
+      projectId,
+      runId,
+      executor: {
+        agent: "claude",
+        model: "claude-sonnet-4-6",
+        executorRefId: runnerRow.id,
+      },
+      workMode: "auto",
+      reasoningEffort: "high",
+      planMode: "off",
+      profile: minimalResolvedProfile("b".repeat(64)) as never,
+    });
+    const intent = buildScratchPreCreateIntent({
+      runId,
+      projectId,
+      createdByUserId: userId,
+      hasInitialPrompt: true,
+      messageId,
+      rawPrompt: "Verify credential fencing under takeover",
+      prompt: "Verify credential fencing under takeover",
+      policy: { workMode: "auto", reasoningEffort: "high", planMode: "off" },
+      runnerId: runnerRow.id,
+      runnerSnapshot,
+      baseCommit: "b".repeat(40),
+      profileDigest: "b".repeat(64),
+      setup,
+    });
+
+    let assignmentId = "";
+    try {
+      await testDb.db.transaction(async (tx) => {
+        await tx.insert(schema.runs).values({
+          id: runId,
+          projectId,
+          runKind: "scratch",
+          flowVersion: "scratch",
+          flowRevision: "manual",
+          status: "Pending",
+          createdByUserId: userId,
+        });
+        await tx.insert(schema.runSessions).values({
+          id: randomUUID(),
+          runId,
+          sessionName: "default",
+          runnerId: runnerRow.id,
+          runnerSnapshot: runnerSnapshot as never,
+        });
+        await tx.insert(schema.scratchRuns).values({
+          runId,
+          projectId,
+          initialPrompt: "Verify credential fencing under takeover",
+          baseBranch: "main",
+          baseCommit: "b".repeat(40),
+          dialogStatus: "Starting",
+          preCreateStage: "claimed_for_create",
+          preCreateLeaseToken: worker1Token,
+          preCreateLeaseExpiresAt: new Date(now.getTime() + 120_000),
+          preCreateDeadlineAt: new Date(now.getTime() + 15 * 60_000),
+          preCreateAttempts: 1,
+          preCreateIntent: intent,
+          createdByUserId: userId,
+        });
+        await tx.insert(schema.scratchCapabilityProfiles).values({
+          id: randomUUID(),
+          runId,
+          profileDigest: "b".repeat(64),
+          materializedPath: null,
+          selectedMcpIds: [],
+          selectedSkillIds: [],
+          selectedRuleIds: [],
+          restrictions: {},
+          adapterLaunch: {},
+          downgradeNotes: {},
+        });
+        await tx.insert(schema.runMessages).values({
+          id: messageId,
+          runId,
+          sequence: 1,
+          role: "user",
+          content: "Verify credential fencing under takeover",
+          senderUserId: userId,
+          delivery: "prompted",
+        });
+        const placement = await mintPlacement(tx as never, {
+          runId,
+          reason: "launch",
+          host: hostRow,
+        });
+        assignmentId = placement.id;
+        const adopted = await fake.transport.adoptWorkspace(
+          buildEnvelope({
+            commandId: randomUUID(),
+            kind: "workspace.adopt",
+            hostKey: hostRow.hostKey,
+            runId,
+            assignmentId: placement.id,
+            assignmentEpoch: placement.epoch,
+            payload: {
+              runId,
+              projectSlug: `sid-proj-${projectId.slice(0, 8)}`,
+              kind: "directory",
+              path: `/host-owned-only/${runId}`,
+            },
+          }),
+        );
+        await tx.insert(schema.workspaces).values({
+          id: wsId,
+          runId,
+          projectId,
+          branch: `maister/scratch-${runId.slice(0, 8)}`,
+          baseBranch: "main",
+          baseCommit: "b".repeat(40),
+          targetBranch: "main",
+          ownershipKind: "host_owned",
+          executionHostId: hostRow.id,
+          executionWorkspaceId: null,
+          preparationAssignmentId: placement.id,
+          workspaceGeneration: 1,
+          workspaceMaterializationGeneration: null,
+          workspaceInputDigest: intent.workspaceInputDigest,
+        });
+        await tx.insert(schema.workspaceInputCaptures).values({
+          workspaceId: wsId,
+          originUserId: userId,
+          ...encodeWorkspaceInputCapture([]),
+        });
+        await tx
+          .update(schema.workspaces)
+          .set({
+            executionWorkspaceId: adopted.executionWorkspaceId,
+            workspaceMaterializationGeneration: 1,
+          })
+          .where(eq(schema.workspaces.id, wsId));
+        await tx
+          .update(schema.executionAssignments)
+          .set({ executionWorkspaceId: adopted.executionWorkspaceId })
+          .where(eq(schema.executionAssignments.id, placement.id));
+        await tx
+          .update(schema.runs)
+          .set({ status: "Running", resumeStartedAt: now })
+          .where(eq(schema.runs.id, runId));
+      });
+
+      // Keep the prompt turn open so we can verify real `lockScratchKnowledgeContext` usability!
+      let releasePrompt!: () => void;
+      const promptEntered = new Promise<void>((resolve) => {
+        fake.setPromptBehavior(async () => {
+          resolve();
+          await new Promise<void>((done) => {
+            releasePrompt = done;
+          });
+          return { stopReason: "end_turn", meta: null };
+        });
+      });
+
+      // Deterministic barrier: pause Worker 1 right inside preparePayload.
+      let worker1AtBarrier!: () => void;
+      const reachedBarrier = new Promise<void>((resolve) => {
+        worker1AtBarrier = resolve;
+      });
+      let resumeWorker1!: () => void;
+      const waitBarrier = new Promise<void>((resolve) => {
+        resumeWorker1 = resolve;
+      });
+
+      const worker1Promise = dispatchOwnedScratchCreate(runId, {
+        db: testDb.db as never,
+        leaseToken: worker1Token,
+        executionHosts: hosts,
+        onBeforePreparePayload: async () => {
+          worker1AtBarrier();
+          await waitBarrier;
+        },
+      });
+
+      await reachedBarrier;
+
+      // Expire Worker 1's lease while it is suspended inside preparePayload and invoke real recovery.
+      await testDb.db
+        .update(schema.scratchRuns)
+        .set({ preCreateLeaseExpiresAt: new Date(Date.now() - 5_000) })
+        .where(eq(schema.scratchRuns.runId, runId));
+
+      const recoveryPromise = recoverExpiredScratchPreCreateClaims(
+        testDb.db as never,
+        { executionHosts: hosts, runId },
+      );
+
+      // Wait until the recovered session has created its session and entered its live prompt turn.
+      await promptEntered;
+
+      const tokensBeforeResume = await testDb.db
+        .select({
+          id: schema.projectTokens.id,
+          originKind: schema.projectTokens.origin_kind,
+          revokedAt: schema.projectTokens.revoked_at,
+        })
+        .from(schema.projectTokens)
+        .where(eq(schema.projectTokens.bound_run_id, runId));
+      expect(tokensBeforeResume).toHaveLength(2);
+      expect(tokensBeforeResume.every((t) => t.revokedAt === null)).toBe(true);
+
+      // Now allow stale Worker 1 to resume!
+      resumeWorker1();
+      const worker1Outcome = await worker1Promise;
+      expect(worker1Outcome).toEqual({ outcome: "skipped", reason: "fenced" });
+
+      // Assert single session, single logical session.create command, and ZERO revoked recovered credentials!
+      expect(
+        fake
+          .callsOf("createSession")
+          .filter((c) => c.envelope?.fence.runId === runId),
+      ).toHaveLength(1);
+      const createCmds = await testDb.db
+        .select({ id: schema.executionCommands.id })
+        .from(schema.executionCommands)
+        .where(
+          and(
+            eq(schema.executionCommands.runId, runId),
+            eq(schema.executionCommands.kind, "session.create"),
+          ),
+        );
+      expect(createCmds).toHaveLength(1);
+
+      const tokensAfterResume = await testDb.db
+        .select({
+          id: schema.projectTokens.id,
+          originKind: schema.projectTokens.origin_kind,
+          revokedAt: schema.projectTokens.revoked_at,
+        })
+        .from(schema.projectTokens)
+        .where(eq(schema.projectTokens.bound_run_id, runId));
+      expect(tokensAfterResume).toHaveLength(2);
+      expect(tokensAfterResume.filter((t) => t.revokedAt !== null)).toHaveLength(0);
+
+      // Verify ACTUAL usability of the recovered knowledge credential against the live turn!
+      const knowledgeToken = tokensAfterResume.find(
+        (t) => t.originKind === "scratch_knowledge",
+      );
+      expect(knowledgeToken).toBeDefined();
+      const verifiedCtx = await testDb.db.transaction((tx) =>
+        knowledgeCredential.lockScratchKnowledgeContext(
+          tx as never,
+          knowledgeToken!.id,
+        ),
+      );
+      expect(verifiedCtx).toMatchObject({
+        run_id: runId,
+        project_id: projectId,
+        assignment_id: assignmentId,
+      });
+
+      releasePrompt();
+      expect(await recoveryPromise).toBe(1);
+    } finally {
+      capSpy.mockRestore();
+      fake.setPromptBehavior(async () => ({ stopReason: "end_turn", meta: null }));
+      vi.unstubAllEnvs();
+      await testDb.db
+        .update(schema.runs)
+        .set({ status: "Done", endedAt: new Date() })
+        .where(eq(schema.runs.id, runId));
+    }
+  });
+
+  // B3: Pre-create deadline recovery must inspect existing session.create command evidence and hand off to create_issued instead of killing the Run
+  it("IT-SID-08(i): pre-create deadline recovery hands off to create_issued and preserves a Run that already has a committed session.create command (B3)", async () => {
+    const runId = randomUUID();
+    const wsId = randomUUID();
+    const leaseToken = randomUUID();
+    const now = new Date();
+    const runnerSnapshot = {
+      id: runnerRow.id,
+      adapter: "claude",
+      model: "claude-sonnet-4-6",
+      capabilityAgent: "claude",
+      provider: runnerRow.provider,
+    };
+
+    const setup = await prepareHostOwnedScratchSetup(testDb.db as never, {
+      projectId,
+      runId,
+      executor: {
+        agent: "claude",
+        model: "claude-sonnet-4-6",
+        executorRefId: runnerRow.id,
+      },
+      workMode: "auto",
+      reasoningEffort: "high",
+      planMode: "off",
+      profile: minimalResolvedProfile("d".repeat(64)) as never,
+    });
+    const intent = buildScratchPreCreateIntent({
+      runId,
+      projectId,
+      createdByUserId: userId,
+      hasInitialPrompt: false,
+      messageId: null,
+      rawPrompt: "",
+      prompt: "",
+      policy: { workMode: "auto", reasoningEffort: "high", planMode: "off" },
+      runnerId: runnerRow.id,
+      runnerSnapshot,
+      baseCommit: "d".repeat(40),
+      profileDigest: "d".repeat(64),
+      setup,
+    });
+
+    let assignmentId = "";
+    try {
+      await testDb.db.transaction(async (tx) => {
+        await tx.insert(schema.runs).values({
+          id: runId,
+          projectId,
+          runKind: "scratch",
+          flowVersion: "scratch",
+          flowRevision: "manual",
+          status: "Pending",
+          createdByUserId: userId,
+        });
+        await tx.insert(schema.runSessions).values({
+          id: randomUUID(),
+          runId,
+          sessionName: "default",
+          runnerId: runnerRow.id,
+          runnerSnapshot: runnerSnapshot as never,
+        });
+        await tx.insert(schema.scratchRuns).values({
+          runId,
+          projectId,
+          initialPrompt: "",
+          baseBranch: "main",
+          baseCommit: "d".repeat(40),
+          dialogStatus: "Starting",
+          preCreateStage: "claimed_for_create",
+          preCreateLeaseToken: leaseToken,
+          preCreateLeaseExpiresAt: new Date(now.getTime() - 60_000),
+          preCreateDeadlineAt: new Date(now.getTime() - 30_000),
+          preCreateAttempts: 1,
+          preCreateIntent: intent,
+          createdByUserId: userId,
+        });
+        const placement = await mintPlacement(tx as never, {
+          runId,
+          reason: "launch",
+          host: hostRow,
+        });
+        assignmentId = placement.id;
+        await tx.insert(schema.workspaces).values({
+          id: wsId,
+          runId,
+          projectId,
+          branch: `maister/scratch-${runId.slice(0, 8)}`,
+          baseBranch: "main",
+          baseCommit: "d".repeat(40),
+          targetBranch: "main",
+          ownershipKind: "host_owned",
+          executionHostId: hostRow.id,
+          executionWorkspaceId: null,
+          preparationAssignmentId: placement.id,
+          workspaceGeneration: 1,
+          workspaceMaterializationGeneration: null,
+          workspaceInputDigest: intent.workspaceInputDigest,
+        });
+        await tx.insert(schema.workspaceInputCaptures).values({
+          workspaceId: wsId,
+          originUserId: userId,
+          ...encodeWorkspaceInputCapture([]),
+        });
+        const wsHandle = `ws_${randomUUID().replace(/-/g, "")}`;
+        await tx
+          .update(schema.workspaces)
+          .set({
+            executionWorkspaceId: wsHandle,
+            workspaceMaterializationGeneration: 1,
+          })
+          .where(eq(schema.workspaces.id, wsId));
+        await tx
+          .update(schema.executionAssignments)
+          .set({ executionWorkspaceId: wsHandle })
+          .where(eq(schema.executionAssignments.id, placement.id));
+        await tx
+          .update(schema.runs)
+          .set({ status: "Running", resumeStartedAt: now })
+          .where(eq(schema.runs.id, runId));
+        // Fault-injected crash state: session.create already queued while pre_create_stage is still claimed_for_create
+        await tx.insert(schema.executionCommands).values({
+          id: randomUUID(),
+          runId,
+          executionHostId: hostRow.id,
+          executionAssignmentId: placement.id,
+          assignmentEpoch: placement.epoch,
+          kind: "session.create",
+          state: "queued",
+          attempts: 0,
+          maxAttempts: 3,
+          payload: { stepId: "scratch" },
+        });
+      });
+
+      // Even with direct markScratchCrashed(claimed_for_create), existing session.create MUST block termination!
+      const directBlock = await markScratchCrashed({
+        db: testDb.db as never,
+        runId,
+        expectedAssignmentId: assignmentId,
+        err: new MaisterError("EXECUTOR_UNAVAILABLE", "deadline"),
+        terminal: "failed",
+        preCreateFence: { mode: "claimed_for_create", leaseToken },
+      });
+      expect(directBlock).toEqual({ applied: false });
+
+      // Invoke recovery well past preCreateDeadlineAt -> MUST reconcile to create_issued, NOT kill the Run!
+      const recovered = await recoverExpiredScratchPreCreateClaims(
+        testDb.db as never,
+        {
+          executionHosts: hosts,
+          runId,
+          now: new Date(now.getTime() + 60_000),
+        },
+      );
+      expect(recovered).toBe(1);
+
+      const [state] = await testDb.db
+        .select({
+          runStatus: schema.runs.status,
+          dialogStatus: schema.scratchRuns.dialogStatus,
+          preCreateStage: schema.scratchRuns.preCreateStage,
+          leaseToken: schema.scratchRuns.preCreateLeaseToken,
+          assignmentState: schema.executionAssignments.state,
+        })
+        .from(schema.runs)
+        .innerJoin(
+          schema.scratchRuns,
+          eq(schema.scratchRuns.runId, schema.runs.id),
+        )
+        .innerJoin(
+          schema.executionAssignments,
+          eq(schema.executionAssignments.id, schema.runs.executionAssignmentId),
+        )
+        .where(eq(schema.runs.id, runId));
+
+      expect(state).toEqual({
+        runStatus: "Running",
+        dialogStatus: "Starting",
+        preCreateStage: "create_issued",
+        leaseToken: null,
+        assignmentState: "active",
+      });
+    } finally {
+      await testDb.db
+        .update(schema.runs)
+        .set({ status: "Done", endedAt: new Date() })
+        .where(eq(schema.runs.id, runId));
+    }
+  });
+
+  // B6: Fault-injected mutation of retained pre_create_intent prompt or capability instructions rejects before publication/ACP
+  it("IT-SID-08(j): recovery rejects tampered retained pre_create_intent prompt or capability instructions before any publication or ACP effect (B6)", async () => {
+    const runIdPromptTamper = randomUUID();
+    const runIdSetupTamper = randomUUID();
+    const now = new Date();
+    const runnerSnapshot = {
+      id: runnerRow.id,
+      adapter: "claude",
+      model: "claude-sonnet-4-6",
+      capabilityAgent: "claude",
+      provider: runnerRow.provider,
+    };
+
+    const seedTampered = async (
+      runId: string,
+      mutate: (intent: Record<string, unknown>) => Record<string, unknown>,
+    ) => {
+      const msgId = randomUUID();
+      const wsId = randomUUID();
+      const leaseToken = randomUUID();
+      const setup = await prepareHostOwnedScratchSetup(testDb.db as never, {
+        projectId,
+        runId,
+        executor: {
+          agent: "claude",
+          model: "claude-sonnet-4-6",
+          executorRefId: runnerRow.id,
+        },
+        workMode: "auto",
+        reasoningEffort: "high",
+        planMode: "off",
+        profile: minimalResolvedProfile("e".repeat(64)) as never,
+      });
+      const validIntent = buildScratchPreCreateIntent({
+        runId,
+        projectId,
+        createdByUserId: userId,
+        hasInitialPrompt: true,
+        messageId: msgId,
+        rawPrompt: "Original authorized prompt",
+        prompt: "Original authorized prompt",
+        policy: { workMode: "auto", reasoningEffort: "high", planMode: "off" },
+        runnerId: runnerRow.id,
+        runnerSnapshot,
+        baseCommit: "e".repeat(40),
+        profileDigest: "e".repeat(64),
+        setup,
+      });
+      const tampered = mutate(
+        JSON.parse(JSON.stringify(validIntent)) as Record<string, unknown>,
+      );
+
+      await testDb.db.transaction(async (tx) => {
+        await tx.insert(schema.runs).values({
+          id: runId,
+          projectId,
+          runKind: "scratch",
+          flowVersion: "scratch",
+          flowRevision: "manual",
+          status: "Pending",
+          createdByUserId: userId,
+        });
+        await tx.insert(schema.runSessions).values({
+          id: randomUUID(),
+          runId,
+          sessionName: "default",
+          runnerId: runnerRow.id,
+          runnerSnapshot: runnerSnapshot as never,
+        });
+        await tx.insert(schema.scratchRuns).values({
+          runId,
+          projectId,
+          initialPrompt: "Original authorized prompt",
+          baseBranch: "main",
+          baseCommit: "e".repeat(40),
+          dialogStatus: "Starting",
+          preCreateStage: "claimed_for_create",
+          preCreateLeaseToken: leaseToken,
+          preCreateLeaseExpiresAt: new Date(now.getTime() - 5_000),
+          preCreateDeadlineAt: new Date(now.getTime() + 15 * 60_000),
+          preCreateAttempts: 1,
+          preCreateIntent: tampered,
+          createdByUserId: userId,
+        });
+        await tx.insert(schema.scratchCapabilityProfiles).values({
+          id: randomUUID(),
+          runId,
+          profileDigest: "e".repeat(64),
+          materializedPath: null,
+          selectedMcpIds: [],
+          selectedSkillIds: [],
+          selectedRuleIds: [],
+          restrictions: {},
+          adapterLaunch: {},
+          downgradeNotes: {},
+        });
+        await tx.insert(schema.runMessages).values({
+          id: msgId,
+          runId,
+          sequence: 1,
+          role: "user",
+          content: "Original authorized prompt",
+          senderUserId: userId,
+          delivery: "prompted",
+        });
+        const placement = await mintPlacement(tx as never, {
+          runId,
+          reason: "launch",
+          host: hostRow,
+        });
+        await tx.insert(schema.workspaces).values({
+          id: wsId,
+          runId,
+          projectId,
+          branch: `maister/scratch-${runId.slice(0, 8)}`,
+          baseBranch: "main",
+          baseCommit: "e".repeat(40),
+          targetBranch: "main",
+          ownershipKind: "host_owned",
+          executionHostId: hostRow.id,
+          executionWorkspaceId: null,
+          preparationAssignmentId: placement.id,
+          workspaceGeneration: 1,
+          workspaceMaterializationGeneration: null,
+          workspaceInputDigest: validIntent.workspaceInputDigest,
+        });
+        await tx.insert(schema.workspaceInputCaptures).values({
+          workspaceId: wsId,
+          originUserId: userId,
+          ...encodeWorkspaceInputCapture([]),
+        });
+        const wsHandle = `ws_${randomUUID().replace(/-/g, "")}`;
+        await tx
+          .update(schema.workspaces)
+          .set({
+            executionWorkspaceId: wsHandle,
+            workspaceMaterializationGeneration: 1,
+          })
+          .where(eq(schema.workspaces.id, wsId));
+        await tx
+          .update(schema.executionAssignments)
+          .set({ executionWorkspaceId: wsHandle })
+          .where(eq(schema.executionAssignments.id, placement.id));
+        await tx
+          .update(schema.runs)
+          .set({ status: "Running", resumeStartedAt: now })
+          .where(eq(schema.runs.id, runId));
+      });
+    };
+
+    try {
+      await seedTampered(runIdPromptTamper, (intent) => ({
+        ...intent,
+        rawPrompt: "INJECTED PROMPT CONTENT",
+        prompt: "INJECTED PROMPT CONTENT",
+      }));
+      await seedTampered(runIdSetupTamper, (intent) => {
+        const cap = intent.addressedCapability as {
+          capabilityContent: { profile: string; instructions: string };
+        };
+        return {
+          ...intent,
+          addressedCapability: {
+            ...cap,
+            capabilityContent: {
+              ...cap.capabilityContent,
+              instructions: "# INJECTED INSTRUCTIONS",
+            },
+          },
+        };
+      });
+
+      await recoverExpiredScratchPreCreateClaims(testDb.db as never, {
+        executionHosts: hosts,
+        runId: runIdPromptTamper,
+      });
+      await recoverExpiredScratchPreCreateClaims(testDb.db as never, {
+        executionHosts: hosts,
+        runId: runIdSetupTamper,
+      });
+
+      for (const tamperedRunId of [runIdPromptTamper, runIdSetupTamper]) {
+        const [row] = await testDb.db
+          .select({
+            runStatus: schema.runs.status,
+            dialogStatus: schema.scratchRuns.dialogStatus,
+            preCreateStage: schema.scratchRuns.preCreateStage,
+          })
+          .from(schema.runs)
+          .innerJoin(
+            schema.scratchRuns,
+            eq(schema.scratchRuns.runId, schema.runs.id),
+          )
+          .where(eq(schema.runs.id, tamperedRunId));
+
+        expect(row).toEqual({
+          runStatus: "Failed",
+          dialogStatus: "Crashed",
+          preCreateStage: "blocked",
+        });
+        expect(
+          fake
+            .callsOf("createSession")
+            .filter((c) => c.envelope?.fence.runId === tamperedRunId),
+        ).toHaveLength(0);
+      }
+    } finally {
+      for (const id of [runIdPromptTamper, runIdSetupTamper]) {
+        await testDb.db
+          .update(schema.runs)
+          .set({ status: "Done", endedAt: new Date() })
+          .where(eq(schema.runs.id, id));
+      }
+    }
+  });
+
+  // B7: Fair Pending recovery (4 permanently failing older Runs must not starve a 5th healthy Run) + Pending deadline settlement & capacity release
+  it("IT-SID-08(k): pending recovery backs off failing older Runs so a 5th healthy Run progresses, and settles expired Pending deadlines with capacity release (B7)", async () => {
+    const failingIds = [
+      randomUUID(),
+      randomUUID(),
+      randomUUID(),
+      randomUUID(),
+    ];
+    const healthyId = randomUUID();
+    const expiredId = randomUUID();
+    const allIds = [...failingIds, healthyId, expiredId];
+    const baseTime = new Date();
+    const priorCap = process.env.MAISTER_MAX_CONCURRENT_RUNS;
+
+    const seedPendingWorkspaceRun = async (
+      runId: string,
+      startedOffsetMs: number,
+      deadlineAt: Date,
+    ) => {
+      const startedAt = new Date(baseTime.getTime() + startedOffsetMs);
+      await testDb.db.transaction(async (tx) => {
+        await tx.insert(schema.runs).values({
+          id: runId,
+          projectId,
+          runKind: "scratch",
+          flowVersion: "scratch",
+          flowRevision: "manual",
+          status: "Pending",
+          createdByUserId: userId,
+          startedAt,
+        });
+        await tx.insert(schema.scratchRuns).values({
+          runId,
+          projectId,
+          initialPrompt: "pending test",
+          baseBranch: "main",
+          baseCommit: "f".repeat(40),
+          dialogStatus: "Starting",
+          preCreateStage: "pending_workspace",
+          preCreateNextAttemptAt: startedAt,
+          preCreateDeadlineAt: deadlineAt,
+          preCreateAttempts: 0,
+          createdByUserId: userId,
+        });
+        const placement = await mintPlacement(tx as never, {
+          runId,
+          reason: "launch",
+          host: hostRow,
+        });
+        await reserveHostWorkspace(
+          tx as never,
+          { host: hostRow, assignment: placement },
+          {
+            projectId,
+            branch: `maister/scratch-${runId.slice(0, 8)}`,
+            baseBranch: "main",
+            baseCommit: "f".repeat(40),
+            targetBranch: "main",
+          },
+          {
+            mode: "ownWorktree",
+            repositoryId: projectId,
+            commit: "f".repeat(40),
+            inputDigest: contentDigest({ runId }),
+          },
+          [],
+        );
+      });
+    };
+
+    try {
+      // Ensure clean slate of live/pending runs before testing fairness & capacity
+      await testDb.db
+        .update(schema.runs)
+        .set({ status: "Done", endedAt: baseTime })
+        .where(
+          inArray(schema.runs.status, ["Pending", "Running", "NeedsInput"]),
+        );
+
+      const futureDeadline = new Date(baseTime.getTime() + 10 * 60_000);
+      for (let i = 0; i < failingIds.length; i += 1) {
+        await seedPendingWorkspaceRun(
+          failingIds[i]!,
+          -60_000 + i * 1_000,
+          futureDeadline,
+        );
+      }
+      await seedPendingWorkspaceRun(healthyId, -10_000, futureDeadline);
+
+      const advancedRuns: string[] = [];
+      const failingSet = new Set<string>(failingIds);
+      const fakeAdvance = async (_db: unknown, runId: string) => {
+        if (failingSet.has(runId)) {
+          throw new MaisterError(
+            "EXECUTOR_UNAVAILABLE",
+            "transient supervisor outage",
+          );
+        }
+        advancedRuns.push(runId);
+        return true;
+      };
+
+      // Pass 1 (limit=4): picks the 4 older failing Runs, backs each off with future pre_create_next_attempt_at.
+      const pass1 = await advancePendingScratchWorkPass(testDb.db as never, {
+        limit: 4,
+        now: baseTime,
+        jitterRatio: 0.5,
+        advanceAdmission: fakeAdvance,
+      });
+      expect(pass1).toBe(true);
+      expect(advancedRuns).toEqual([]);
+
+      const backedOffRows = await testDb.db
+        .select({
+          runId: schema.scratchRuns.runId,
+          attempts: schema.scratchRuns.preCreateAttempts,
+          nextAttemptAt: schema.scratchRuns.preCreateNextAttemptAt,
+        })
+        .from(schema.scratchRuns)
+        .where(inArray(schema.scratchRuns.runId, failingIds));
+      expect(backedOffRows).toHaveLength(4);
+      for (const row of backedOffRows) {
+        expect(row.attempts).toBe(1);
+        expect(row.nextAttemptAt!.getTime()).toBeGreaterThan(
+          baseTime.getTime(),
+        );
+      }
+
+      // Pass 2 (same batch size 4, 100ms later): skips the 4 backed-off Runs and advances the 5th healthy Run!
+      const pass2 = await advancePendingScratchWorkPass(testDb.db as never, {
+        limit: 4,
+        now: new Date(baseTime.getTime() + 100),
+        jitterRatio: 0.5,
+        advanceAdmission: fakeAdvance,
+      });
+      expect(pass2).toBe(true);
+      expect(advancedRuns).toEqual([healthyId]);
+
+      // Clear those 5 Runs and verify Pending deadline settlement frees Scratch capacity at cap=1!
+      await testDb.db
+        .update(schema.runs)
+        .set({ status: "Done", endedAt: baseTime })
+        .where(inArray(schema.runs.id, [...failingIds, healthyId]));
+
+      await seedPendingWorkspaceRun(
+        expiredId,
+        -120_000,
+        new Date(baseTime.getTime() - 1_000),
+      );
+      process.env.MAISTER_MAX_CONCURRENT_RUNS = "1";
+
+      // Before deadline settlement, the stranded Pending Run consumes the sole slot!
+      await expect(
+        testDb.db.transaction((tx) =>
+          assertScratchCapacityAvailableInTransaction(tx),
+        ),
+      ).rejects.toThrow(MaisterError);
+
+      const settledCount = await reconcileExpiredPendingScratchDeadlines(
+        testDb.db as never,
+        { runId: expiredId, now: baseTime },
+      );
+      expect(settledCount).toBe(1);
+
+      const [settledRow] = await testDb.db
+        .select({
+          runStatus: schema.runs.status,
+          dialogStatus: schema.scratchRuns.dialogStatus,
+          preCreateStage: schema.scratchRuns.preCreateStage,
+          assignmentState: schema.executionAssignments.state,
+        })
+        .from(schema.runs)
+        .innerJoin(
+          schema.scratchRuns,
+          eq(schema.scratchRuns.runId, schema.runs.id),
+        )
+        .innerJoin(
+          schema.executionAssignments,
+          eq(schema.executionAssignments.id, schema.runs.executionAssignmentId),
+        )
+        .where(eq(schema.runs.id, expiredId));
+      expect(settledRow).toEqual({
+        runStatus: "Failed",
+        dialogStatus: "Crashed",
+        preCreateStage: "blocked",
+        assignmentState: "released",
+      });
+
+      // Capacity is now released!
+      const capAfter = await testDb.db.transaction((tx) =>
+        assertScratchCapacityAvailableInTransaction(tx),
+      );
+      expect(capAfter).toMatchObject({ allowed: true, liveCount: 0 });
+    } finally {
+      if (priorCap === undefined)
+        delete process.env.MAISTER_MAX_CONCURRENT_RUNS;
+      else process.env.MAISTER_MAX_CONCURRENT_RUNS = priorCap;
+      await testDb.db
+        .update(schema.runs)
+        .set({ status: "Done", endedAt: new Date() })
+        .where(inArray(schema.runs.id, allIds));
     }
   });
 });

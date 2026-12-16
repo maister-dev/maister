@@ -5,6 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   listBranches: vi.fn(),
+  listAddressedWorkspaceRefs: vi.fn(),
+  transportForSelectedHostId: vi.fn(),
   loadSelectableCapabilities: vi.fn(),
   readPackageMcpScopes: vi.fn(),
   requireActiveSession: vi.fn(),
@@ -13,10 +15,19 @@ const mocks = vi.hoisted(() => ({
 type FakeDb = {
   select: (fields?: unknown) => {
     from: (table: unknown) => {
-      where: (predicate: unknown) => Promise<Record<string, unknown>[]>;
+      where: (predicate: unknown) => {
+        limit: (n: number) => Promise<Record<string, unknown>[]>;
+        orderBy: (...args: unknown[]) => {
+          for: (mode: string) => Promise<Record<string, unknown>[]>;
+          then: PromiseLike<Record<string, unknown>[]>["then"];
+        };
+        for: (mode: string) => Promise<Record<string, unknown>[]>;
+        then: PromiseLike<Record<string, unknown>[]>["then"];
+      };
       then: PromiseLike<Record<string, unknown>[]>["then"];
     };
   };
+  execute: (query: unknown) => Promise<{ rows: Record<string, unknown>[] }>;
 };
 
 const state: {
@@ -25,12 +36,16 @@ const state: {
   visibleProjects: Record<string, unknown>[];
   runners: Record<string, unknown>[];
   runtimeSettings: Record<string, unknown>[];
+  executionHosts: Record<string, unknown>[];
+  enrolledChoices: Record<string, unknown>[];
 } = {
   selectCalls: 0,
   memberships: [],
   visibleProjects: [],
   runners: [],
   runtimeSettings: [],
+  executionHosts: [],
+  enrolledChoices: [],
 };
 
 function rowsForTable(table: unknown): Record<string, unknown>[] {
@@ -40,8 +55,39 @@ function rowsForTable(table: unknown): Record<string, unknown>[] {
   if (tableName === "projects") return state.visibleProjects;
   if (tableName === "platform_acp_runners") return state.runners;
   if (tableName === "platform_runtime_settings") return state.runtimeSettings;
+  if (tableName === "execution_hosts") return state.executionHosts;
 
   return [];
+}
+
+function chainableRows(getRows: () => Promise<Record<string, unknown>[]>) {
+  const result = {
+    limit: async () => getRows(),
+    for: async () => getRows(),
+    orderBy: () => ({
+      for: async () => getRows(),
+      then: <TResult1 = Record<string, unknown>[], TResult2 = never>(
+        onfulfilled?:
+          | ((
+              value: Record<string, unknown>[],
+            ) => TResult1 | PromiseLike<TResult1>)
+          | null,
+        onrejected?:
+          ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null,
+      ) => getRows().then(onfulfilled, onrejected),
+    }),
+    then: <TResult1 = Record<string, unknown>[], TResult2 = never>(
+      onfulfilled?:
+        | ((
+            value: Record<string, unknown>[],
+          ) => TResult1 | PromiseLike<TResult1>)
+        | null,
+      onrejected?:
+        ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null,
+    ) => getRows().then(onfulfilled, onrejected),
+  };
+
+  return result;
 }
 
 const fakeDb: FakeDb = {
@@ -52,8 +98,8 @@ const fakeDb: FakeDb = {
 
         return rowsForTable(table);
       };
-      const query = {
-        where: async () => nextRows(),
+      return {
+        where: () => chainableRows(nextRows),
         then: <TResult1 = Record<string, unknown>[], TResult2 = never>(
           onfulfilled?:
             | ((
@@ -64,10 +110,9 @@ const fakeDb: FakeDb = {
             ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null,
         ) => nextRows().then(onfulfilled, onrejected),
       };
-
-      return query;
     },
   }),
+  execute: async () => ({ rows: state.enrolledChoices }),
 };
 
 vi.mock("@/lib/authz", () => ({
@@ -77,7 +122,39 @@ vi.mock("@/lib/db/client", () => ({ getDb: () => fakeDb }));
 vi.mock("@/lib/scratch-runs/project-git-visibility", () => ({
   listVisibleProjectBranches: ({ repoPath }: { repoPath: string }) =>
     mocks.listBranches(repoPath, { includeRemotes: true }),
+  filterVisibleProjectBranchNames: async ({
+    refs,
+  }: {
+    refs: readonly string[];
+  }) =>
+    refs
+      .map((ref) =>
+        ref.startsWith("refs/heads/") ? ref.slice("refs/heads/".length) : ref,
+      )
+      .filter(
+        (branch) =>
+          !branch.startsWith("maister/private-scratch/") &&
+          !branch.startsWith("maister/archive/"),
+      ),
 }));
+vi.mock("@/lib/execution-host/default-transport", async (importOriginal) => {
+  const actual = await importOriginal<
+    typeof import("@/lib/execution-host/default-transport")
+  >();
+  return {
+    ...actual,
+    transportForSelectedHostId: mocks.transportForSelectedHostId,
+  };
+});
+vi.mock("@/lib/execution-host/workspace-preparation", async (importOriginal) => {
+  const actual = await importOriginal<
+    typeof import("@/lib/execution-host/workspace-preparation")
+  >();
+  return {
+    ...actual,
+    listAddressedWorkspaceRefs: mocks.listAddressedWorkspaceRefs,
+  };
+});
 vi.mock("@/lib/capabilities/resolver", () => ({
   loadSelectableCapabilities: mocks.loadSelectableCapabilities,
 }));
@@ -98,6 +175,10 @@ const projectA = {
   mainBranch: "main",
   branchPrefix: "maister/",
   defaultRunnerId: "codex-high",
+  defaultExecutionHostId: null,
+  executionHostAutoPlacement: false,
+  executionHostPreferenceRevision: 1,
+  executionHostSourceRevision: 1n,
   archivedAt: null,
 };
 const projectB = {
@@ -108,6 +189,10 @@ const projectB = {
   mainBranch: "trunk",
   branchPrefix: "maister/",
   defaultRunnerId: null,
+  defaultExecutionHostId: null,
+  executionHostAutoPlacement: false,
+  executionHostPreferenceRevision: 1,
+  executionHostSourceRevision: 1n,
   archivedAt: null,
 };
 
@@ -115,6 +200,8 @@ beforeEach(async () => {
   state.selectCalls = 0;
   state.memberships = [{ projectId: projectA.id, role: "member" }];
   state.visibleProjects = [projectA];
+  state.executionHosts = [];
+  state.enrolledChoices = [];
   state.runners = [
     {
       id: "claude-code",
@@ -173,6 +260,7 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
+  vi.unstubAllEnvs();
   vi.resetModules();
   vi.clearAllMocks();
 });
@@ -327,6 +415,99 @@ describe("GET /api/scratch-runs/launch-options", () => {
     expect(body.capabilities.mcps).toMatchObject([
       { id: "design", selectedByDefault: false },
       { id: "building", selectedByDefault: true },
+    ]);
+  });
+
+  it("paginates supervisor Git refs beyond 100 entries and avoids local Git for implicit direct-default supervisors (B5)", async () => {
+    const directHostId = "33333333-3333-4333-8333-333333333333";
+    const directHostKey = "eh_direct00000000000000000000000001";
+    vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_KEY", directHostKey);
+    vi.stubEnv("MAISTER_SUPERVISOR_URL", "http://127.0.0.1:4199");
+
+    state.executionHosts = [
+      {
+        id: directHostId,
+        hostKey: directHostKey,
+        kind: "local_direct",
+        displayName: "Remote Direct Supervisor",
+        transport: { kind: "local_direct" },
+        readiness: "ready",
+        readinessReason: null,
+        retiredAt: null,
+        lastBootId: "boot-1",
+        capabilities: {
+          protocolVersion: 1,
+          supervisorVersion: "1.0.0",
+          adapters: [],
+          workspaceProtocol: [1],
+          workspaceFileRefV1: false,
+          dataPlane: {
+            version: "execution-host-data-plane.v1",
+            eventStream: true,
+            asyncPrompt: true,
+            runtimeObjects: true,
+            limits: {
+              maxEventBytes: 1_048_576,
+              maxObjectBytes: 26_214_400,
+              maxReplayBatch: 500,
+            },
+          },
+          capabilityEvidence: {
+            evidenceVersion: 1,
+            sourceMode: "direct",
+            bootId: "boot-1",
+            storeId: null,
+            observedAt: new Date().toISOString(),
+          },
+        },
+      },
+    ];
+    mocks.transportForSelectedHostId.mockResolvedValue({ kind: "fake" });
+    mocks.listAddressedWorkspaceRefs
+      .mockResolvedValueOnce({
+        refs: [
+          "refs/heads/main",
+          "refs/heads/maister/private-scratch/secret",
+          ...Array.from({ length: 100 }, (_, i) => `refs/heads/feature/page1-${i}`),
+        ],
+        nextCursor: "cursor-page-2",
+      })
+      .mockResolvedValueOnce({
+        refs: ["refs/heads/feature/page2-final"],
+        nextCursor: null,
+      });
+
+    const response = await GET(request(projectA.id));
+    const body = (await response.json()) as {
+      branches: string[];
+      placementOptions: {
+        candidates: Array<{
+          id: string;
+          transport: string;
+          ready: boolean;
+          supportsUploads: boolean;
+          supportsWorkspaceFileRef: boolean;
+        }>;
+      };
+    };
+
+    expect(response.status).toBe(200);
+    expect(mocks.listBranches).not.toHaveBeenCalled();
+    expect(mocks.listAddressedWorkspaceRefs).toHaveBeenCalledTimes(2);
+    expect(body.branches).toContain("main");
+    expect(body.branches).toContain("feature/page1-99");
+    expect(body.branches).toContain("feature/page2-final");
+    expect(body.branches).not.toContain("maister/private-scratch/secret");
+    // Shared capability evaluator: runtimeObjects=true -> supportsUploads=true,
+    // workspaceFileRefV1=false -> supportsWorkspaceFileRef=false (never derived solely from ready).
+    expect(body.placementOptions.candidates).toEqual([
+      expect.objectContaining({
+        id: directHostId,
+        transport: "addressed_direct",
+        ready: true,
+        supportsUploads: true,
+        supportsWorkspaceFileRef: false,
+      }),
     ]);
   });
 });

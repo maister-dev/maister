@@ -258,15 +258,27 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
             client as never,
             placementOptions.branchHostId,
           );
-          const page = await listAddressedWorkspaceRefs(
-            project.id,
-            undefined,
-            transport,
-          );
+          const MAX_REF_PAGES = 50;
+          const refs: string[] = [];
+          const seenCursors = new Set<string>();
+          let cursor: string | undefined;
+          for (let pageIndex = 0; pageIndex < MAX_REF_PAGES; pageIndex += 1) {
+            const page = await listAddressedWorkspaceRefs(
+              project.id,
+              cursor,
+              transport,
+            );
+            refs.push(...page.refs);
+            if (!page.nextCursor || seenCursors.has(page.nextCursor)) {
+              break;
+            }
+            seenCursors.add(page.nextCursor);
+            cursor = page.nextCursor;
+          }
           return await filterAddressedScratchBranches(
             client as never,
             project.id,
-            page.refs,
+            [...new Set(refs)],
             null,
           );
         } catch (error) {

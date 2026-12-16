@@ -2085,6 +2085,10 @@ describe("Addressed Scratch preparation", () => {
   });
 
   it("C-05 scratch: reserves preparation without adoption or a child", async () => {
+    await db
+      .insert(schema.projectMembers)
+      .values({ projectId, userId: USER_ID, role: "admin" })
+      .onConflictDoNothing();
     const discovery = vi.spyOn(fake.transport, "capabilities").mockResolvedValue({
       ...readyExecutionHostCapabilities(),
       workspaceProtocol: [1],
@@ -2197,6 +2201,254 @@ describe("Addressed Scratch preparation", () => {
         details: { reason: "workspace_protocol_unsupported" },
       });
     } finally {
+      discovery.mockRestore();
+      vi.unstubAllEnvs();
+      resetResolverForTests();
+      ({ hosts } = await fakeExecutionHosts(db, { fake }));
+    }
+  });
+
+  it("B4: addressed Scratch launch rejects managed private/archive and private-Run branches before probing supervisor, while allowing private owner on private Run", async () => {
+    await db
+      .insert(schema.projectMembers)
+      .values({ projectId, userId: USER_ID, role: "admin" })
+      .onConflictDoNothing();
+    const otherUserId = `other-b4-${randomUUID().slice(0, 8)}`;
+    await db.insert(schema.users).values({
+      id: otherUserId,
+      email: `${otherUserId}@maister.local`,
+      role: "member",
+      accountStatus: "active",
+    });
+    await db
+      .insert(schema.projectMembers)
+      .values({ projectId, userId: otherUserId, role: "member" })
+      .onConflictDoNothing();
+
+    const privateBranch = `maister/private-scratch/secret-${randomUUID().slice(0, 8)}`;
+    const ownedPrivateBranch = `feature/owned-priv-${randomUUID().slice(0, 8)}`;
+    const privateOwnerRunId = randomUUID();
+    const repo = join(tmpRoot, "repo");
+    const mainCommit = (await git(repo, "rev-parse", "main")).trim();
+    await git(repo, "branch", privateBranch, "main");
+    await git(repo, "branch", ownedPrivateBranch, "main");
+
+    const hostRecord = await db.query.executionHosts.findFirst({
+      where: eq(schema.executionHosts.hostKey, fake.identity.hostKey),
+    });
+    expect(hostRecord).toBeDefined();
+
+    // Seed an existing private Scratch Run owned by USER_ID on `ownedPrivateBranch`.
+    await db.transaction(async (tx) => {
+      await tx.insert(schema.runs).values({
+        id: privateOwnerRunId,
+        projectId,
+        runKind: "scratch",
+        flowVersion: "scratch",
+        flowRevision: "manual",
+        status: "Done",
+        endedAt: new Date(),
+        createdByUserId: USER_ID,
+      });
+      await tx.insert(schema.scratchRuns).values({
+        runId: privateOwnerRunId,
+        projectId,
+        initialPrompt: "private owner seed",
+        baseBranch: "main",
+        baseCommit: mainCommit,
+        dialogStatus: "Done",
+        createdByUserId: USER_ID,
+        visibility: "private",
+      });
+      const privateAssignmentId = randomUUID();
+      await tx.insert(schema.executionAssignments).values({
+        id: privateAssignmentId,
+        runId: privateOwnerRunId,
+        executionHostId: hostRecord!.id,
+        epoch: 1,
+        state: "released",
+        placementReason: "launch",
+        endedAt: new Date(),
+        releasedReason: "completed",
+      });
+      await tx.insert(schema.workspaces).values({
+        id: randomUUID(),
+        runId: privateOwnerRunId,
+        projectId,
+        branch: ownedPrivateBranch,
+        baseBranch: "main",
+        baseCommit: mainCommit,
+        ownershipKind: "host_owned",
+        executionHostId: hostRecord!.id,
+        preparationAssignmentId: privateAssignmentId,
+        workspaceGeneration: 1,
+        workspaceInputDigest: "a".repeat(64),
+      });
+    });
+
+    const discovery = vi.spyOn(fake.transport, "capabilities").mockResolvedValue({
+      ...readyExecutionHostCapabilities(),
+      workspaceProtocol: [1],
+    });
+    vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_KEY", fake.identity.hostKey);
+    vi.stubEnv("MAISTER_SUPERVISOR_URL", "http://127.0.0.1:1");
+    resetResolverForTests();
+
+    let observeCalls = 0;
+    try {
+      const selectedHosts = createExecutionHosts({
+        db,
+        transport: {
+          ...fake.transport,
+          async observeWorkspaceRevision(repositoryId, ref) {
+            observeCalls += 1;
+            expect(repositoryId).toBe(projectId);
+            return (await git(repo, "rev-parse", ref)).trim();
+          },
+        },
+      });
+
+      // 1. Managed private namespace submitted directly for a project-visible launch -> rejected BEFORE supervisor probe.
+      const managedPrivGen = launchScratchRunStaged(
+        {
+          body: {
+            ...launchBody(),
+            baseBranch: privateBranch,
+            visibility: "project",
+          },
+          userId: USER_ID,
+        },
+        { executionHosts: selectedHosts },
+      );
+      await expect(managedPrivGen.next()).rejects.toMatchObject({
+        code: "PRECONDITION",
+        details: { reason: "project_git_source_unavailable" },
+      });
+      expect(observeCalls).toBe(0);
+
+      // 2. Private-Run-owned branch submitted directly for a project-visible launch -> rejected BEFORE probe (even by owner!).
+      const pubBypassGen = launchScratchRunStaged(
+        {
+          body: {
+            ...launchBody(),
+            baseBranch: ownedPrivateBranch,
+            visibility: "project",
+          },
+          userId: USER_ID,
+        },
+        { executionHosts: selectedHosts },
+      );
+      await expect(pubBypassGen.next()).rejects.toMatchObject({
+        code: "PRECONDITION",
+        details: { reason: "project_git_source_unavailable" },
+      });
+      expect(observeCalls).toBe(0);
+
+      // 3. Another user trying to base a private Run on USER_ID's private branch -> rejected BEFORE probe.
+      const otherUserGen = launchScratchRunStaged(
+        {
+          body: {
+            ...launchBody(),
+            baseBranch: ownedPrivateBranch,
+            visibility: "private",
+          },
+          userId: otherUserId,
+        },
+        { executionHosts: selectedHosts },
+      );
+      await expect(otherUserGen.next()).rejects.toMatchObject({
+        code: "PRECONDITION",
+        details: { reason: "project_git_source_unavailable" },
+      });
+      expect(observeCalls).toBe(0);
+
+      // 4. Private owner basing a private Scratch Run on their own private branch -> authorized and admitted!
+      const ownerPrivateGen = launchScratchRunStaged(
+        {
+          body: {
+            ...launchBody(),
+            baseBranch: ownedPrivateBranch,
+            visibility: "private",
+          },
+          userId: USER_ID,
+        },
+        { executionHosts: selectedHosts },
+      );
+      let step = await ownerPrivateGen.next();
+      while (!step.done) step = await ownerPrivateGen.next();
+      expect(step.value.status.runStatus).toBe("Pending");
+      expect(observeCalls).toBe(1);
+      await db
+        .update(schema.runs)
+        .set({ status: "Abandoned", endedAt: new Date() })
+        .where(eq(schema.runs.id, step.value.runId));
+    } finally {
+      discovery.mockRestore();
+      vi.unstubAllEnvs();
+      resetResolverForTests();
+      ({ hosts } = await fakeExecutionHosts(db, { fake }));
+      await db.delete(schema.runs).where(eq(schema.runs.id, privateOwnerRunId));
+      await db
+        .delete(schema.projectMembers)
+        .where(eq(schema.projectMembers.userId, otherUserId));
+      await db.delete(schema.users).where(eq(schema.users.id, otherUserId));
+    }
+  });
+
+  it("B5: direct-default addressed admission rejects when selected runner is disabled after precondition yield", async () => {
+    await db
+      .insert(schema.projectMembers)
+      .values({ projectId, userId: USER_ID, role: "admin" })
+      .onConflictDoNothing();
+    const [defaultRuntime] = await db
+      .select()
+      .from(schema.platformRuntimeSettings)
+      .where(eq(schema.platformRuntimeSettings.id, "singleton"));
+    const runnerId = defaultRuntime!.defaultRunnerId!;
+
+    const discovery = vi.spyOn(fake.transport, "capabilities").mockResolvedValue({
+      ...readyExecutionHostCapabilities(),
+      workspaceProtocol: [1],
+    });
+    vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_KEY", fake.identity.hostKey);
+    vi.stubEnv("MAISTER_SUPERVISOR_URL", "http://127.0.0.1:1");
+    resetResolverForTests();
+
+    try {
+      const selectedHosts = createExecutionHosts({
+        db,
+        transport: {
+          ...fake.transport,
+          async observeWorkspaceRevision(repositoryId, ref) {
+            expect(repositoryId).toBe(projectId);
+            return (await git(join(tmpRoot, "repo"), "rev-parse", ref)).trim();
+          },
+        },
+      });
+      const gen = launchScratchRunStaged(
+        { body: launchBody(), userId: USER_ID },
+        { executionHosts: selectedHosts },
+      );
+
+      // Pause right after the precondition yield (before durable commit) and disable the runner.
+      const first = await gen.next();
+      expect(first.done).toBe(false);
+      expect(first.value).toMatchObject({ stage: "precondition" });
+
+      await db
+        .update(schema.platformAcpRunners)
+        .set({ enabled: false })
+        .where(eq(schema.platformAcpRunners.id, runnerId));
+
+      await expect(gen.next()).rejects.toMatchObject({
+        code: "EXECUTOR_UNAVAILABLE",
+        details: { reason: "launch_runner_readiness_required" },
+      });
+    } finally {
+      await db
+        .update(schema.platformAcpRunners)
+        .set({ enabled: true })
+        .where(eq(schema.platformAcpRunners.id, runnerId));
       discovery.mockRestore();
       vi.unstubAllEnvs();
       resetResolverForTests();
@@ -2438,7 +2690,7 @@ it("IT-KW-06 uses a project Scratch credential without letting personal context 
   });
 });
 
-it("IT-SID-09(b): post-commit AbortController.abort() after persistScratchRun commits does NOT crash the accepted Run", async () => {
+it("IT-EDGE-SID-07(a): post-commit AbortController.abort() after persistScratchRun commits does NOT crash the accepted Run", async () => {
   await db
     .update(schema.runs)
     .set({ status: "Done", endedAt: new Date() })

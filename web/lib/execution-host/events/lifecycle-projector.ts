@@ -456,7 +456,7 @@ async function applyTerminalToIncarnation(
   await bindEventToIncarnation(tx, event, incarnation.id);
 }
 
-async function projectReleasedSessionCrash(
+async function projectReleasedSessionTerminal(
   tx: Db,
   event: ExecutionEvent,
 ): Promise<void> {
@@ -487,6 +487,7 @@ async function projectReleasedSessionCrash(
           "active",
           "lost",
           "crashed",
+          "exited",
         ]),
       ),
     )
@@ -497,7 +498,7 @@ async function projectReleasedSessionCrash(
     event.runSessionIncarnationId !== null &&
     event.runSessionIncarnationId !== incarnation.id
   ) {
-    throw permanent("historical crash is bound to another incarnation");
+    throw permanent("historical terminal event is bound to another incarnation");
   }
   await applyTerminalToIncarnation(tx, event, incarnation);
 }
@@ -705,10 +706,13 @@ async function projectLifecycle(tx: Db, event: ExecutionEvent): Promise<void> {
     return;
   }
   if (!(await currentCanonicalAssignment(tx, event))) {
-    // Ingest already accepted this event. A prompt owner may have released the
-    // assignment while this independent cursor was waiting to project it.
-    if (event.eventType === "session.crashed")
-      await projectReleasedSessionCrash(tx, event);
+    // Ingest already accepted this event. A prompt owner or stop may have released
+    // the assignment while this independent cursor was waiting to project it.
+    if (
+      event.eventType === "session.crashed" ||
+      event.eventType === "session.exited"
+    )
+      await projectReleasedSessionTerminal(tx, event);
 
     return;
   }

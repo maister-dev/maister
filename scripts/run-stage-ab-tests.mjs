@@ -67,6 +67,7 @@ export const laneSuites = {
     "lib/agents/__tests__/launch-worktree-modes.integration.test.ts",
     "lib/scratch-runs/__tests__/scratch-placement.integration.test.ts",
     "lib/scratch-runs/__tests__/scratch-input-delivery.integration.test.ts",
+    "lib/scratch-runs/__tests__/scratch-phase3-lifecycle.integration.test.ts",
     "lib/db/__tests__/stage-d-multi-window-relay-upgrade.integration.test.ts",
     "lib/db/__tests__/scratch-input-delivery-upgrade.integration.test.ts",
     "lib/db/__tests__/remote-project-execution-upgrade.integration.test.ts",

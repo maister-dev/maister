@@ -8147,6 +8147,7 @@ export const runMessages = pgTable(
     )
       .on(t.runId, t.nodeAttemptId, t.sequence)
       .nullsNotDistinct(),
+    uniqIdRun: unique("run_messages_id_run_uq").on(t.id, t.runId),
     uniqViaOperation: unique("run_messages_via_operation_uq").on(
       t.viaOperationId,
     ),
@@ -8294,6 +8295,11 @@ export const scratchAttachments = pgTable(
       "scratch_attachments_ordinal_check",
       sql`${t.ordinal} IS NULL OR ${t.ordinal} >= 0`,
     ),
+    messageRunFk: foreignKey({
+      name: "scratch_attachments_message_run_fk",
+      columns: [t.messageId, t.runId],
+      foreignColumns: [runMessages.id, runMessages.runId],
+    }).onDelete("cascade"),
   }),
 );
 
@@ -8354,10 +8360,16 @@ export const scratchTurnInputCaptures = pgTable(
       .defaultNow(),
   },
   (t) => ({
+    uqIdRun: unique("scratch_turn_input_captures_id_run_uq").on(t.id, t.runId),
     uqRunTurnScope: unique("scratch_turn_input_captures_run_scope_uq").on(
       t.runId,
       t.turnScopeKey,
     ),
+    messageRunFk: foreignKey({
+      name: "scratch_turn_input_captures_message_run_fk",
+      columns: [t.messageId, t.runId],
+      foreignColumns: [runMessages.id, runMessages.runId],
+    }).onDelete("cascade"),
     uqRequestId: uniqueIndex("scratch_turn_input_captures_request_uq")
       .on(t.runId, t.actorUserId, t.requestId)
       .where(sql`${t.requestId} IS NOT NULL`),
@@ -8417,10 +8429,19 @@ export const scratchTurnInputItems = pgTable(
       .defaultNow(),
   },
   (t) => ({
+    uqIdRun: unique("scratch_turn_input_items_id_run_uq").on(t.id, t.runId),
     uqCaptureOrdinal: unique("scratch_turn_input_items_capture_ordinal_uq").on(
       t.captureId,
       t.ordinal,
     ),
+    captureRunFk: foreignKey({
+      name: "scratch_turn_input_items_capture_run_fk",
+      columns: [t.captureId, t.runId],
+      foreignColumns: [
+        scratchTurnInputCaptures.id,
+        scratchTurnInputCaptures.runId,
+      ],
+    }).onDelete("cascade"),
     idxRuntimeObject: index("scratch_turn_input_items_runtime_object_idx")
       .on(t.runtimeObjectId)
       .where(sql`${t.runtimeObjectId} IS NOT NULL`),
@@ -8456,6 +8477,11 @@ export const scratchTurnInputBytes = pgTable(
       .defaultNow(),
   },
   (t) => ({
+    itemRunFk: foreignKey({
+      name: "scratch_turn_input_bytes_item_run_fk",
+      columns: [t.itemId, t.runId],
+      foreignColumns: [scratchTurnInputItems.id, scratchTurnInputItems.runId],
+    }).onDelete("cascade"),
     bytesLimitCheck: check(
       "scratch_turn_input_bytes_limit_check",
       sql`octet_length(${t.bytes}) <= 26214400 AND ${t.sha256} ~ '^[a-f0-9]{64}$'`,

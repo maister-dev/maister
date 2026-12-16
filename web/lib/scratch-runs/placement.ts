@@ -4,22 +4,24 @@ import type { Db } from "@/lib/execution-host/db";
 import type { TaskLaunchPlacementPolicy } from "@/lib/tasks/launch-schema";
 import type { projects } from "@/lib/db/schema";
 
-import { and, eq, inArray, isNotNull, or, sql } from "drizzle-orm";
+import { eq, inArray } from "drizzle-orm";
 
-import { executionHosts, runs, scratchRuns, workspaces } from "@/lib/db/schema";
+import { executionHosts } from "@/lib/db/schema";
 import { isMaisterError } from "@/lib/errors";
+import { evaluateHostCapability } from "@/lib/execution-host/capability-decision";
 import { readActiveDeliveryLease } from "@/lib/execution-host/enrollment/session-lease";
-import { interactiveProjectPlacementPolicy } from "@/lib/execution-host/project-placement";
+import { getHostByKey } from "@/lib/execution-host/hosts";
+import {
+  configuredSelectedExecutionEndpoint,
+  selectedEndpointAllowsProject,
+} from "@/lib/execution-host/selected-endpoint";
 import { usesHostWorkspacePreparation } from "@/lib/execution-host/workspace-preparation";
-import { PRIVATE_SCRATCH_BRANCH_PREFIX } from "@/lib/scratch-runs/project-git-visibility";
-import { runIdVisibleToViewerSql } from "@/lib/scratch-runs/visibility";
+import { filterVisibleProjectBranchNames } from "@/lib/scratch-runs/project-git-visibility";
 import {
   launchSourceHostIds,
   readLaunchSourceHost,
 } from "@/lib/tasks/launch-source-authority";
 import { projectEnrolledLaunchChoices } from "@/lib/tasks/launch-v2";
-
-const ARCHIVE_BRANCH_PREFIX = "maister/archive/";
 
 export type ScratchPlacementProject = Pick<
   typeof projects.$inferSelect,
@@ -30,6 +32,26 @@ export type ScratchPlacementProject = Pick<
   | "executionHostSourceRevision"
 >;
 
+export type ScratchEffectivePlacementMode =
+  | "local_direct"
+  | "implicit_configured_direct"
+  | "project_default_direct"
+  | "project_default_outbound"
+  | "explicit_pinned_direct"
+  | "explicit_pinned_outbound"
+  | "auto_any_eligible";
+
+export type ResolvedScratchEffectivePlacement = Readonly<{
+  mode: ScratchEffectivePlacementMode;
+  policy: TaskLaunchPlacementPolicy | null;
+  inherited: boolean;
+  /** Deterministic target host ID when known (null for auto or unregistered implicit direct host). */
+  targetHostId: string | null;
+  /** True whenever effective placement uses host-owned workspace preparation & addressed catalog. */
+  addressed: boolean;
+  pinnedLocalHostId?: string;
+}>;
+
 export type ResolvedScratchPlacementPolicy = Readonly<{
   policy: TaskLaunchPlacementPolicy | null;
   inherited: boolean;
@@ -37,52 +59,184 @@ export type ResolvedScratchPlacementPolicy = Readonly<{
 }>;
 
 /**
+ * Single effective Scratch placement resolver shared by launch-options
+ * discovery and launch admission.
+ *
+ * Covers:
+ * - Implicit configured direct supervisor (`MAISTER_SELECTED_EXECUTION_HOST_KEY`)
+ * - Project default direct supervisor
+ * - Project default enrolled outbound supervisor
+ * - Explicit pinned supervisor (direct, outbound, or non-host-prepared local)
+ * - Automatic placement (`anyEligible`)
+ * - Local Web-managed worktree mode (`local_direct`)
+ */
+export async function resolveScratchEffectivePlacement(
+  db: Db,
+  project: ScratchPlacementProject,
+  requestedPlacement?: TaskLaunchPlacementPolicy,
+): Promise<ResolvedScratchEffectivePlacement> {
+  if (requestedPlacement) {
+    if (requestedPlacement.kind === "anyEligible") {
+      return {
+        mode: "auto_any_eligible",
+        policy: requestedPlacement,
+        inherited: false,
+        targetHostId: null,
+        addressed: true,
+      };
+    }
+
+    const [host] = await db
+      .select()
+      .from(executionHosts)
+      .where(eq(executionHosts.id, requestedPlacement.executionHostId))
+      .limit(1);
+
+    if (host && host.kind === "outbound") {
+      return {
+        mode: "explicit_pinned_outbound",
+        policy: requestedPlacement,
+        inherited: false,
+        targetHostId: host.id,
+        addressed: true,
+      };
+    }
+    if (host && usesHostWorkspacePreparation(host)) {
+      return {
+        mode: "explicit_pinned_direct",
+        policy: requestedPlacement,
+        inherited: false,
+        targetHostId: host.id,
+        addressed: true,
+      };
+    }
+    if (host) {
+      return {
+        mode: "local_direct",
+        policy: null,
+        inherited: false,
+        targetHostId: host.id,
+        addressed: false,
+        pinnedLocalHostId: host.id,
+      };
+    }
+
+    // Unknown or retired host ID: stay addressed so downstream source/admission checks fail closed.
+    return {
+      mode: "explicit_pinned_outbound",
+      policy: requestedPlacement,
+      inherited: false,
+      targetHostId: requestedPlacement.executionHostId,
+      addressed: true,
+    };
+  }
+
+  if (project.executionHostAutoPlacement) {
+    return {
+      mode: "auto_any_eligible",
+      policy: { kind: "anyEligible" },
+      inherited: true,
+      targetHostId: null,
+      addressed: true,
+    };
+  }
+
+  if (project.defaultExecutionHostId) {
+    const [host] = await db
+      .select()
+      .from(executionHosts)
+      .where(eq(executionHosts.id, project.defaultExecutionHostId))
+      .limit(1);
+
+    if (host?.kind === "outbound") {
+      return {
+        mode: "project_default_outbound",
+        policy: { kind: "pinned", executionHostId: host.id },
+        inherited: true,
+        targetHostId: host.id,
+        addressed: true,
+      };
+    }
+    if (host && usesHostWorkspacePreparation(host)) {
+      return {
+        mode: "project_default_direct",
+        policy: null,
+        inherited: true,
+        targetHostId: host.id,
+        addressed: true,
+      };
+    }
+    if (host) {
+      return {
+        mode: "local_direct",
+        policy: null,
+        inherited: true,
+        targetHostId: host.id,
+        addressed: false,
+      };
+    }
+
+    // Project names a missing defaultExecutionHostId: keep addressed so options do not hit local Git.
+    return {
+      mode: "project_default_direct",
+      policy: null,
+      inherited: true,
+      targetHostId: project.defaultExecutionHostId,
+      addressed: true,
+    };
+  }
+
+  const selectedEndpoint = configuredSelectedExecutionEndpoint();
+  if (
+    selectedEndpoint &&
+    selectedEndpointAllowsProject(project.id, selectedEndpoint.hostKey)
+  ) {
+    const host = await getHostByKey(db, selectedEndpoint.hostKey);
+    return {
+      mode: "implicit_configured_direct",
+      policy: null,
+      inherited: true,
+      targetHostId:
+        host && usesHostWorkspacePreparation(host) ? host.id : null,
+      addressed: true,
+    };
+  }
+
+  return {
+    mode: "local_direct",
+    policy: null,
+    inherited: true,
+    targetHostId: null,
+    addressed: false,
+  };
+}
+
+/**
  * Resolve the effective Scratch launch placement policy from an optional caller
  * override and the project's default preference.
- *
- * - Omitted `requestedPlacement`: inherits project default (including outbound
- *   pins and auto-placement).
- * - Explicit `{ kind: "anyEligible" }`: delegates to auto placement across
- *   authorized project hosts.
- * - Explicit `{ kind: "pinned", executionHostId }`: pins to the chosen host;
- *   if it is an outbound or host-prepared supervisor it flows through
- *   `selectInteractiveProjectHost`, while a local non-host-prepared pin stays
- *   on the local path.
  */
 export async function resolveScratchPlacementPolicy(
   db: Db,
   project: ScratchPlacementProject,
   requestedPlacement?: TaskLaunchPlacementPolicy,
 ): Promise<ResolvedScratchPlacementPolicy> {
-  if (!requestedPlacement) {
-    const inheritedPolicy = await interactiveProjectPlacementPolicy(db, project);
-    return { policy: inheritedPolicy, inherited: true };
-  }
-
-  if (requestedPlacement.kind === "anyEligible") {
-    return { policy: requestedPlacement, inherited: false };
-  }
-
-  const [host] = await db
-    .select()
-    .from(executionHosts)
-    .where(eq(executionHosts.id, requestedPlacement.executionHostId))
-    .limit(1);
-
-  if (host && host.kind !== "outbound" && !usesHostWorkspacePreparation(host)) {
-    return {
-      policy: null,
-      inherited: false,
-      pinnedLocalHostId: host.id,
-    };
-  }
-
-  return { policy: requestedPlacement, inherited: false };
+  const effective = await resolveScratchEffectivePlacement(
+    db,
+    project,
+    requestedPlacement,
+  );
+  return {
+    policy: effective.policy,
+    inherited: effective.inherited,
+    ...(effective.pinnedLocalHostId
+      ? { pinnedLocalHostId: effective.pinnedLocalHostId }
+      : {}),
+  };
 }
 
 /**
- * Filter addressed supervisor refs (`refs/heads/...`) using the exact same
- * managed/private Scratch branch visibility rules as local Git listings.
+ * Filter addressed supervisor refs (`refs/heads/...`) using the shared
+ * managed/private Scratch branch visibility policy.
  */
 export async function filterAddressedScratchBranches(
   db: Db,
@@ -90,48 +244,12 @@ export async function filterAddressedScratchBranches(
   refs: readonly string[],
   viewerUserId: string | null = null,
 ): Promise<string[]> {
-  const rows = await db
-    .select({
-      runKind: runs.runKind,
-      branch: workspaces.branch,
-      archivedBranch: workspaces.archivedBranch,
-      visible: sql<boolean>`${runIdVisibleToViewerSql(runs.id, viewerUserId)}`,
-    })
-    .from(runs)
-    .innerJoin(workspaces, eq(workspaces.runId, runs.id))
-    .leftJoin(scratchRuns, eq(scratchRuns.runId, runs.id))
-    .where(
-      and(
-        eq(runs.projectId, projectId),
-        or(eq(runs.runKind, "scratch"), isNotNull(workspaces.archivedBranch)),
-      ),
-    );
-
-  const access = new Map<string, boolean>();
-  for (const row of rows) {
-    const owned =
-      row.runKind === "scratch"
-        ? [row.branch, row.archivedBranch]
-        : [row.archivedBranch];
-    for (const branch of owned) {
-      if (branch !== null) {
-        access.set(branch, (access.get(branch) ?? true) && row.visible);
-      }
-    }
-  }
-
-  return refs
-    .map((ref) =>
-      ref.startsWith("refs/heads/") ? ref.slice("refs/heads/".length) : ref,
-    )
-    .filter((branch) => {
-      const explicit = access.get(branch);
-      if (explicit !== undefined) return explicit;
-      return (
-        !branch.startsWith(PRIVATE_SCRATCH_BRANCH_PREFIX) &&
-        !branch.startsWith(ARCHIVE_BRANCH_PREFIX)
-      );
-    });
+  return filterVisibleProjectBranchNames({
+    db,
+    projectId,
+    viewerUserId,
+    refs,
+  });
 }
 
 export type ScratchPlacementCandidateOption = Readonly<{
@@ -185,15 +303,14 @@ export async function resolveScratchLaunchPlacementOptions(
   requestedPlacement?: TaskLaunchPlacementPolicy,
 ): Promise<ScratchPlacementOptions> {
   const [resolved, enrolled] = await Promise.all([
-    resolveScratchPlacementPolicy(db, project, requestedPlacement),
+    resolveScratchEffectivePlacement(db, project, requestedPlacement),
     projectEnrolledLaunchChoices(db, project, actorId),
   ]);
 
   let branchHostId: string | null = null;
-  let usesAddressedCatalog = false;
+  const usesAddressedCatalog = resolved.addressed;
 
   if (resolved.policy) {
-    usesAddressedCatalog = true;
     if (resolved.policy.kind === "pinned") {
       // Never probe an unverified or revoked caller-supplied executionHostId.
       branchHostId = await authorizeScratchSourceHostId(
@@ -209,43 +326,42 @@ export async function resolveScratchLaunchPlacementOptions(
       ).catch(() => [] as string[]);
       branchHostId = candidateIds[0] ?? null;
     }
-  } else {
-    const selectedHostId =
-      resolved.pinnedLocalHostId ?? project.defaultExecutionHostId;
-    if (selectedHostId) {
-      const [host] = await db
-        .select()
-        .from(executionHosts)
-        .where(eq(executionHosts.id, selectedHostId))
-        .limit(1);
-      if (host && usesHostWorkspacePreparation(host)) {
-        usesAddressedCatalog = true;
-        branchHostId = await authorizeScratchSourceHostId(
-          db,
-          project.id,
-          host.id,
-        );
-      }
-    }
+  } else if (resolved.addressed && resolved.targetHostId) {
+    branchHostId = await authorizeScratchSourceHostId(
+      db,
+      project.id,
+      resolved.targetHostId,
+    );
   }
 
-  const choiceIds = enrolled.hosts.map((h) => h.id);
+  const candidateDescriptors: Array<{ id: string; displayName?: string }> = [
+    ...enrolled.hosts,
+  ];
+  if (
+    resolved.addressed &&
+    resolved.targetHostId &&
+    !candidateDescriptors.some((choice) => choice.id === resolved.targetHostId)
+  ) {
+    candidateDescriptors.push({ id: resolved.targetHostId });
+  }
+
+  const candidateIds = candidateDescriptors.map((choice) => choice.id);
   const hostRows =
-    choiceIds.length > 0
+    candidateIds.length > 0
       ? await db
           .select()
           .from(executionHosts)
-          .where(inArray(executionHosts.id, choiceIds))
+          .where(inArray(executionHosts.id, candidateIds))
       : [];
   const hostById = new Map(hostRows.map((h) => [h.id, h]));
 
   const candidates: ScratchPlacementCandidateOption[] = await Promise.all(
-    enrolled.hosts.map(async (choice) => {
+    candidateDescriptors.map(async (choice) => {
       const host = hostById.get(choice.id);
       if (!host) {
         return {
           id: choice.id,
-          label: choice.displayName,
+          label: choice.displayName ?? choice.id,
           transport: "addressed_direct" as const,
           ready: false,
           supportsUploads: false,
@@ -260,32 +376,40 @@ export async function resolveScratchLaunchPlacementOptions(
             ? ("outbound_https" as const)
             : ("outbound_wss" as const);
         const ready = host.retiredAt === null && lease !== null;
-        const supportsUploads =
-          ready &&
-          Boolean(
-            lease?.effectiveOperations.includes("reserveRuntimeObject") &&
-              lease?.effectiveOperations.includes("uploadRuntimeObject"),
-          );
+        const supportsUploads = evaluateHostCapability(host, lease, {
+          kind: "data_plane_media",
+        }).allowed;
+        const supportsWorkspaceFileRef = evaluateHostCapability(host, lease, {
+          kind: "data_plane_media",
+          requireWorkspaceFileRef: true,
+        }).allowed;
         return {
           id: choice.id,
-          label: choice.displayName,
+          label: choice.displayName ?? host.displayName,
           transport,
           ready,
           supportsUploads,
-          supportsWorkspaceFileRef: ready,
+          supportsWorkspaceFileRef,
         };
       }
       const ready = host.retiredAt === null && host.readiness === "ready";
       const transport = usesHostWorkspacePreparation(host)
         ? ("addressed_direct" as const)
         : ("local_direct" as const);
+      const supportsUploads = evaluateHostCapability(host, null, {
+        kind: "data_plane_media",
+      }).allowed;
+      const supportsWorkspaceFileRef = evaluateHostCapability(host, null, {
+        kind: "data_plane_media",
+        requireWorkspaceFileRef: true,
+      }).allowed;
       return {
         id: choice.id,
-        label: choice.displayName,
+        label: choice.displayName ?? host.displayName,
         transport,
         ready,
-        supportsUploads: ready,
-        supportsWorkspaceFileRef: ready,
+        supportsUploads,
+        supportsWorkspaceFileRef,
       };
     }),
   );

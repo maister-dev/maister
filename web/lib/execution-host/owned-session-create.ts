@@ -61,6 +61,8 @@ import { assertReadOnlySessionCreateEvidence } from "@/lib/agents/runner-readonl
 
 export type OwnedSessionOptions = Readonly<{
   assertCommit?: (tx: Db) => Promise<void>;
+  /** Transactional hook invoked inside the admission transaction after `issueCommand` persists a new command and before COMMIT. */
+  afterIssueCommand?: (tx: Db, command: ExecutionCommand) => Promise<void>;
   /** Release preparation ownership once the original create is durable and replayable. */
   onAdmitted?: () => Promise<void>;
   prepareContinuation?: () => Promise<OwnedCreateContinuation>;
@@ -577,6 +579,7 @@ async function createOwnedSessionFromIntent(
           });
 
           await input.options?.assertCommit?.(tx);
+          await input.options?.afterIssueCommand?.(tx, issued.row);
           admission.returnedCandidate = issued.row;
 
           return issued.row;
