@@ -50,6 +50,7 @@ async function verifyPollFaultRecovery(
   hostKey: string,
   commandId: string,
   payload: unknown,
+  held: { drop?: () => void },
 ): Promise<void> {
   const key = join(root, "loopback.key");
   const cert = join(root, "loopback.crt");
@@ -61,15 +62,17 @@ async function verifyPollFaultRecovery(
   const identity = { key: await readFile(key), cert: await readFile(cert, "utf8") };
   const stop = new AbortController();
   const scope = { sessionId: randomUUID(), generation: "3" };
-  const requests = [payload, { operation: "getWorkspaceCommandReceipt", arguments: [commandId] }];
+  const requests = [payload, { operation: "health", arguments: [] }, { operation: "getWorkspaceCommandReceipt", arguments: [commandId] }];
   const replies: ReturnType<typeof readWssReply>[] = [];
-  let pending = false;
+  let servedWhileHeld = false;
   const endpoint = createHttpsServer(identity, async (incoming, response) => {
     const chunks: Buffer[] = [];
     for await (const chunk of incoming) chunks.push(chunk);
     const body = JSON.parse(Buffer.concat(chunks).toString()) as { pollNonce: string; frames: unknown[] };
-    if (incoming.url === deliveryRequestPaths.receive && !pending && requests.length) {
-      pending = true;
+    // Do not send health until the SQLite write is durable. Only its reply can release the blocked IPC call.
+    const ready = requests.length === 3 || (requests.length === 2 && held.drop) ||
+      (requests.length === 1 && replies.length === 2);
+    if (incoming.url === deliveryRequestPaths.receive && ready) {
       response.end(JSON.stringify({
         pollNonce: body.pollNonce,
         frames: [{ ...scope, kind: "command", correlationId: randomUUID(), payload: requests.shift() }],
@@ -78,8 +81,11 @@ async function verifyPollFaultRecovery(
     }
     if (incoming.url === deliveryRequestPaths.send && body.frames.length) {
       replies.push(readWssReply(body.frames[0]));
-      pending = false;
-      if (replies.length === 2) response.once("finish", () => stop.abort());
+      if (replies.length === 1) {
+        servedWhileHeld = Boolean(held.drop) && replies[0].payload.operation === "health";
+        held.drop?.();
+      }
+      if (replies.length === 3) response.once("finish", () => stop.abort());
     }
     response.writeHead(204).end();
   });
@@ -93,14 +99,16 @@ async function verifyPollFaultRecovery(
       origin: `https://127.0.0.1:${address.port}`,
       hostKey, scope, privateKey: generateKeyPairSync("ed25519").privateKey,
       serverTime: new Date().toISOString(), heartbeatInterval: 10_000,
-      effectiveOperations: ["sendWorkspacePreparation", "getWorkspaceCommandReceipt", "delivery.command-outcome.v1"],
+      effectiveOperations: ["health", "sendWorkspacePreparation", "getWorkspaceCommandReceipt", "delivery.command-outcome.v1"],
       signal: AbortSignal.any([stop.signal, AbortSignal.timeout(8_000)]),
       admitLocalSlot: async () => assertConnectorPreparationCapacity(join(root, "connector"), 1),
     });
-    expect(replies).toHaveLength(2);
-    expect(replies[0].payload.result).toEqual({ status: 503,
-      body: { commandId, correlationId: replies[0].correlationId, outcome: "unknown", reason: "effect_unconfirmed" } });
-    expect(replies[1].payload.result).toMatchObject({ status: 200, body: { commandId } });
+    expect(servedWhileHeld).toBe(true);
+    expect(replies).toHaveLength(3);
+    expect(replies[0].payload).toMatchObject({ operation: "health", result: { status: 200 } });
+    expect(replies[1].payload.result).toEqual({ status: 503,
+      body: { commandId, correlationId: replies[1].correlationId, outcome: "unknown", reason: "effect_unconfirmed" } });
+    expect(replies[2].payload.result).toMatchObject({ status: 200, body: { commandId } });
   } finally {
     setDefaultCACertificates(trust);
     endpoint.closeAllConnections();
@@ -142,16 +150,20 @@ it("IT-RPC-03 IT-EDGE-RPC-02 recovers a discarded WSS acceptance on reconnect an
   const connectorState = join(root, "connector");
   await mkdir(connectorState, { mode: 0o700 });
   await saveConnectorState(connectorState, { version: 1, slots: 1, paused: false });
-  let discardNextReply = false;
+  type HeldReply = { drop?: () => void };
+  let nextReply: HeldReply | undefined;
+  const wssReply: HeldReply = {};
+  const pollReply: HeldReply = {};
   const ipc = createServer((socket) => {
-    if (discardNextReply) {
-      discardNextReply = false;
+    if (nextReply) {
+      const held = nextReply;
+      nextReply = undefined;
       const target = new URL(host.url);
       const upstream = createConnection({ host: target.hostname, port: Number(target.port) });
       socket.pipe(upstream);
       upstream.once("data", () => {
         upstream.destroy();
-        socket.destroy();
+        held.drop = () => socket.destroy();
       });
       return;
     }
@@ -268,7 +280,7 @@ it("IT-RPC-03 IT-EDGE-RPC-02 recovers a discarded WSS acceptance on reconnect an
     await saveConnectorState(connectorState, { version: 1, slots: 1, paused: false });
     const qualified = {
       ...lease,
-      effectiveOperations: [...lease.effectiveOperations, "delivery.command-outcome.v1"],
+      effectiveOperations: [...lease.effectiveOperations, "health", "delivery.command-outcome.v1"],
     };
     original = await connect(qualified);
     const fault = async () => {
@@ -286,8 +298,21 @@ it("IT-RPC-03 IT-EDGE-RPC-02 recovers a discarded WSS acceptance on reconnect an
     });
     expect(host.hostState.getReceipt(prepareId)).toBeNull();
     await saveConnectorState(connectorState, { version: 1, slots: 1, paused: false });
-    discardNextReply = true;
-    const lost = await fault();
+    nextReply = wssReply;
+    const correlationId = randomUUID();
+    original.send(JSON.stringify({
+      kind: "command", sessionId: qualified.sessionId, generation: qualified.generation,
+      correlationId, payload: prepare,
+    }));
+    await waitFor(() => Boolean(wssReply.drop));
+    expect(host.hostState.getReceipt(prepareId)?.commandId).toBe(prepareId);
+    const [health] = await exchange(original, qualified, { operation: "health", arguments: [] });
+    expect(readWssReply(decodeControlJson(health)).payload).toMatchObject({ operation: "health", result: { status: 200 } });
+    const pending = once(original, "message", { signal: AbortSignal.timeout(3_000) });
+    wssReply.drop?.();
+    const [frame] = await pending;
+    const lost = readWssReply(decodeControlJson(frame));
+    expect(lost.correlationId).toBe(correlationId);
     expect(lost.payload.result).toEqual({
       status: 503,
       body: { commandId: prepareId, correlationId: lost.correlationId, outcome: "unknown", reason: "effect_unconfirmed" },
@@ -299,8 +324,8 @@ it("IT-RPC-03 IT-EDGE-RPC-02 recovers a discarded WSS acceptance on reconnect an
     expect(readWssReply(decodeControlJson(lookup)).payload.result).toMatchObject({
       status: 200, body: { commandId: prepareId },
     });
-    discardNextReply = true;
-    await verifyPollFaultRecovery(root, host.hostState.hostKey, prepareId, prepare);
+    nextReply = pollReply;
+    await verifyPollFaultRecovery(root, host.hostState.hostKey, prepareId, prepare, pollReply);
     const [prepareFrame] = await exchange(original, lease, prepare);
     expect(
       readWssReply(decodeControlJson(prepareFrame)).payload.result,
@@ -815,6 +840,8 @@ it("IT-RPC-03 IT-EDGE-RPC-02 recovers a discarded WSS acceptance on reconnect an
     ).toHaveLength(1);
   } finally {
     vi.unstubAllEnvs();
+    wssReply.drop?.();
+    pollReply.drop?.();
     manager?.terminate();
     connector?.terminate();
     await new Promise<void>((resolve) => server.close(() => resolve()));
