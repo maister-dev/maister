@@ -1436,7 +1436,7 @@ describe("Phase 5 — Follow-Up Turns, Queue/Steer, Resume/Recover & Settlement 
   // guards for completed/uncertain turns & changed workspace evidence
   // -------------------------------------------------------------------------
   describe("T27 — IT-SID-12: Idle resume & Recover epoch rebinding with capability rehydration", () => {
-    it("rehydrates pinned host capability bundle when materializedPath is null and rebinds prior-epoch uploads on idle resume (C3)", async () => {
+    it.each(["failed", "succeeded"] as const)("rehydrates pinned host capability bundle and prior uploads after a checkpoint supersedes a %s prompt (C3)", async (state) => {
       const env = await seedHostOwnedActiveScratchRun({
         dialogStatus: "NeedsInput",
         workspaceFileRefV1: true,
@@ -1599,7 +1599,8 @@ describe("Phase 5 — Follow-Up Turns, Queue/Steer, Resume/Recover & Settlement 
           executionAssignmentId: env.assignmentId,
           assignmentEpoch: 1,
           kind: "session.prompt",
-          state: "failed",
+          state,
+          applicationState: "superseded",
           completedAt: new Date(),
           transportState: "acknowledged",
           maxAttempts: 1,
@@ -1622,6 +1623,11 @@ describe("Phase 5 — Follow-Up Turns, Queue/Steer, Resume/Recover & Settlement 
             promptOrdinal: 1,
           },
           payload: { prompt: "Continue interrupted turn" },
+        });
+        await tx.insert(schema.hitlRequests).values({
+          id: randomUUID(), runId: env.runId, stepId: "scratch", kind: "permission",
+          prompt: "Allow this action?", response: { optionId: "allow" },
+          schema: { supervisorSessionId: env.hostSessionId },
         });
       });
 

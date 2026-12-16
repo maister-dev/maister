@@ -18,6 +18,7 @@ import {
   hitlRequests,
   mediaPublications,
   runMessages,
+  runSessionIncarnations,
   runs,
   scratchAttachments,
   scratchRuns,
@@ -246,11 +247,44 @@ async function assertWorkspaceEvidenceUnchanged(
   };
 }
 
-/**
- * Prove that `messageId` has neither already succeeded nor entered an uncertain
- * delivery state (`delivering`/`accepted` or `unknown`/`reconciliation_required`).
- * Refuses rebind fail-closed so completed or uncertain turns are NEVER resent.
- */
+// A host may acknowledge the prompt just as the permission cap checkpoints
+// its session. Only that parked incarnation can resume its unapplied turn.
+async function hasCheckpointedPermission(db: Db, runId: string, commandId: string): Promise<boolean> {
+  const [held] = await db.select({ id: hitlRequests.id })
+    .from(executionCommands)
+    .innerJoin(executionAssignments, eq(executionAssignments.id, executionCommands.executionAssignmentId))
+    .innerJoin(runSessionIncarnations, and(
+      eq(runSessionIncarnations.executionAssignmentId, executionAssignments.id),
+      eq(runSessionIncarnations.assignmentEpoch, executionCommands.assignmentEpoch),
+      eq(runSessionIncarnations.hostSessionId, executionCommands.targetSessionId),
+      sql`${runSessionIncarnations.id} = ${executionCommands.ownerRef}->>'incarnationId'`,
+    ))
+    .innerJoin(runs, eq(runs.id, executionCommands.runId))
+    .innerJoin(scratchRuns, eq(scratchRuns.runId, runs.id))
+    .innerJoin(hitlRequests, eq(hitlRequests.runId, runs.id))
+    .where(and(
+      eq(executionCommands.id, commandId), eq(runs.id, runId),
+      eq(executionCommands.ownerKind, "scratch_message"),
+      eq(executionCommands.applicationState, "superseded"),
+      eq(executionCommands.transportState, "acknowledged"),
+      eq(executionAssignments.state, "released"), eq(executionAssignments.releasedReason, "checkpointed"),
+      eq(runSessionIncarnations.state, "checkpointed"), eq(scratchRuns.dialogStatus, "NeedsInput"),
+      eq(runs.status, "Running"), sql`${runs.checkpointAt} IS NOT NULL`,
+      eq(hitlRequests.kind, "permission"),
+      sql`${hitlRequests.schema}->>'supervisorSessionId' = ${executionCommands.targetSessionId}
+        AND ${hitlRequests.response} IS NOT NULL AND ${hitlRequests.respondedAt} IS NULL
+        AND ${hitlRequests.supersededAt} IS NULL`,
+      sql`EXISTS (SELECT 1 FROM execution_assignments successor
+        WHERE successor.id = ${runs.executionAssignmentId} AND successor.run_id = ${runs.id}
+          AND successor.state = 'active' AND successor.placement_reason = 'resume'
+          AND successor.execution_host_id = ${executionAssignments.executionHostId}
+          AND successor.epoch > ${executionAssignments.epoch} AND successor.addressed_stop_requested_at IS NULL)`,
+    )).limit(1);
+
+  return !!held;
+}
+
+/** Refuse completed and uncertain turns. A checkpoint can interrupt a prompt before application. */
 export async function assertScratchTurnProvenUnsent(
   db: Db,
   runId: string,
@@ -259,6 +293,8 @@ export async function assertScratchTurnProvenUnsent(
   const [msgRow] = await db
     .select({
       steerCommandId: runMessages.steerCommandId,
+      delivery: runMessages.delivery,
+      role: runMessages.role,
     })
     .from(runMessages)
     .where(and(eq(runMessages.id, messageId), eq(runMessages.runId, runId)))
@@ -379,6 +415,11 @@ export async function assertScratchTurnProvenUnsent(
       (cmd.kind === "session.prompt" || cmd.kind === "session.steer") &&
       cmd.state === "succeeded"
     ) {
+      if (
+        cmd.kind === "session.prompt" && msgRow?.role === "user" &&
+        (msgRow.delivery === null || msgRow.delivery === "prompted") &&
+        await hasCheckpointedPermission(db, runId, cmd.id)
+      ) continue;
       throw new MaisterError(
         "CONFLICT",
         "Scratch turn already completed; refusing epoch rebind",
