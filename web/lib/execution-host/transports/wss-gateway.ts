@@ -1,6 +1,7 @@
 import type { ProjectRunnerCheckRelay } from "../../../../runtime/execution-host-runner-check";
 import type { IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
+import type { ExecutionCommand } from "@/lib/db/schema";
 import type { Db } from "@/lib/execution-host/db";
 import type {
   ActiveDeliveryLease,
@@ -64,6 +65,8 @@ import {
   executionHostControlTimeoutMs,
   permitsExecutionHostControl,
   readWssCommand,
+  ledgerCommandId,
+  readLedgerFault,
   readWssReply,
 } from "../../../../runtime/execution-host-control";
 import {
@@ -378,6 +381,9 @@ export function createExecutionHostWssGateway(
         const authority = await readActiveDeliveryLease(db, attachment.hostId);
 
         if (pending.get(frame.correlationId) !== waiting) return;
+        if (authority)
+          readLedgerFault(frame.payload.result, authority.effectiveOperations,
+            frame.correlationId, ledgerCommandId(waiting.command.payload));
         pending.delete(frame.correlationId);
         clearTimeout(waiting.deadline);
         if (
@@ -580,6 +586,7 @@ export function createExecutionHostWssGateway(
   async function deliverLedgerCommand(
     hostId: string,
     request: ExecutionHostLedgerRelay,
+    attempt?: ExecutionCommand,
   ): Promise<ExecutionHostReadResult> {
     const lease = await readActiveDeliveryLease(db, hostId);
 
@@ -587,14 +594,14 @@ export function createExecutionHostWssGateway(
       const refusal = new MaisterError("EXECUTOR_UNAVAILABLE", "The original execution host has no active delivery lease", {
         details: { reason: "execution_host_lease_unavailable", transport: "not_sent" },
       });
-      await recordOutboundPreflightRefusal(db, request.arguments[0], refusal);
+      await recordOutboundPreflightRefusal(db, attempt, refusal);
       throw refusal;
     }
     if (!lease.effectiveOperations.includes(request.operation)) {
       const refusal = new MaisterError("EXECUTOR_UNAVAILABLE", "The original execution host is waiting for a capable transport", {
         details: { reason: "waiting_for_transport_capability", transport: "not_sent", hostId, operation: request.operation, mode: lease.mode },
       });
-      await recordOutboundPreflightRefusal(db, request.arguments[0], refusal);
+      await recordOutboundPreflightRefusal(db, attempt, refusal);
       throw refusal;
     }
     const delivery =
@@ -602,9 +609,23 @@ export function createExecutionHostWssGateway(
         ? dispatchLedgerCommandLocal(lease, request)
         : relay.request(hostId, lease, request);
 
-    return delivery.catch((cause: unknown) => {
+    const result = await delivery.catch((cause: unknown) => {
       throw unknownCommandOutcome(request.operation, "network", cause);
     });
+    // Both relay owners have already bound the disposition to their exact frame.
+    if (result.status === 503 && result.body && typeof result.body === "object" &&
+        "correlationId" in result.body && typeof result.body.correlationId === "string") {
+      const fault = readLedgerFault(result, lease.effectiveOperations, result.body.correlationId, request.arguments[0]);
+      if (fault?.outcome === "unknown") throw unknownCommandOutcome(request.operation, fault.reason);
+      if (fault?.outcome === "not_sent") {
+        const refusal = new MaisterError("EXECUTOR_UNAVAILABLE", "The connector refused local admission before dispatch", {
+          details: { reason: fault.reason, operation: request.operation, transport: "not_sent" },
+        });
+        await recordOutboundPreflightRefusal(db, attempt, refusal);
+        throw refusal;
+      }
+    }
+    return result;
   }
 
   async function sendLedgerCommand(
@@ -617,7 +638,7 @@ export function createExecutionHostWssGateway(
     const { target } = witness;
     const result =
       (await recoverLedgerReply(hostId, request, witness)) ??
-      (await deliverLedgerCommand(hostId, request));
+      (await deliverLedgerCommand(hostId, request, witness.owner.command));
 
     if (request.operation === "deleteSession" && result.status === 404)
       return { result, target };

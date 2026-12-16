@@ -659,7 +659,11 @@ export function effectiveExecutionHostOperations(
         ]
       : executionHostPollReadOperations;
 
-  return intersectOperations([...methods, poll.slots, ...workloadTokens], advertised);
+  const effective = intersectOperations([...methods, poll.slots, ...workloadTokens], advertised);
+  if (advertised.includes(poll.commandOutcome) &&
+      executionHostLedgerOperations.some((operation) => effective.includes(operation)))
+    effective.push(poll.commandOutcome);
+  return effective;
 }
 
 export function permitsExecutionHostControl(
@@ -1069,6 +1073,60 @@ export function readWssCommand(value: unknown): ExecutionHostControlCommand {
         },
       };
   }
+}
+
+export function ledgerCommandId(request: ExecutionHostControl): string | undefined {
+  switch (request.operation) {
+    case "retireCommand":
+      return request.arguments[0];
+    case "sendWorkspacePreparation":
+    case "reserveRuntimeObject":
+    case "uploadRuntimeObject":
+    case "createSession":
+      return request.arguments[0].command.id;
+    case "cancelWorkspaceWorkload":
+      return request.arguments[2].command.id;
+    case "cancelPrompt":
+    case "checkpointSession":
+    case "deleteSession":
+    case "startPrompt":
+    case "deliverInput":
+    case "deleteRuntimeObject":
+    case "sendWorkspaceMaterialization":
+    case "sendWorkspaceWorkload":
+      return request.arguments[1].command.id;
+    default:
+      return undefined;
+  }
+}
+
+export type LedgerFault = Readonly<{
+  correlationId: string;
+  commandId: string;
+} & (
+  | { outcome: "unknown"; reason: "effect_unconfirmed" }
+  | { outcome: "not_sent"; reason: "workload_admission_refused" }
+)>;
+
+/** Verify even a negative reply against the dispatched relay before accepting its disposition. */
+export function readLedgerFault(
+  result: ExecutionHostReadResult,
+  effective: readonly string[],
+  correlationId: string,
+  commandId: string | undefined,
+): LedgerFault | null {
+  if (!commandId && result.status !== 503) return null;
+  if (!result.body || typeof result.body !== "object" || !("outcome" in result.body) ||
+      (result.body.outcome !== "unknown" && result.body.outcome !== "not_sent")) return null;
+  const body = exactRecord(result.body, ["commandId", "correlationId", "outcome", "reason"]);
+  if (!body || result.status !== 503 || !commandId || body.commandId !== commandId ||
+      body.correlationId !== correlationId || !effective.includes(connectorCapabilities.commandOutcome))
+    throw new Error("Unnegotiated or mismatched ledger disposition");
+  if (body.outcome === "unknown" && body.reason === "effect_unconfirmed")
+    return { commandId, correlationId, outcome: body.outcome, reason: body.reason };
+  if (body.outcome === "not_sent" && body.reason === "workload_admission_refused")
+    return { commandId, correlationId, outcome: body.outcome, reason: body.reason };
+  throw new Error("Invalid ledger disposition");
 }
 
 export function readWssReply(value: unknown): ExecutionHostControlReply {

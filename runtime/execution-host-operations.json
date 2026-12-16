@@ -8,6 +8,7 @@
   },
   "connectorCapabilities": {
     "slots": "capacity.local-claims.v1",
+    "commandOutcome": "delivery.command-outcome.v1",
     "ledger": "delivery.https-poll.ledger.v1",
     "events": "delivery.https-poll.events.v1",
     "read": "delivery.https-poll.object-read.v1",

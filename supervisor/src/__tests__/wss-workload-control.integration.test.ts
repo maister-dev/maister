@@ -2,8 +2,10 @@ import { execFile } from "node:child_process";
 import { createHash, generateKeyPairSync, randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { createServer as createHttpServer } from "node:http";
-import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
-import { createServer } from "node:net";
+import { createServer as createHttpsServer } from "node:https";
+import { getCACertificates, setDefaultCACertificates } from "node:tls";
+import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { createConnection, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -11,6 +13,8 @@ import { promisify } from "node:util";
 import { expect, it, vi } from "vitest";
 import { WebSocket, WebSocketServer } from "ws";
 
+import { deliveryRequestPaths } from "../../../runtime/execution-host-http-proof";
+import { runHttpsControlChannel } from "../connector/poll-channel";
 import { readWssReply } from "../../../runtime/execution-host-control";
 import {
   MAX_LOGICAL_OBJECT_BYTES,
@@ -41,7 +45,70 @@ import {
 
 const exec = promisify(execFile);
 
-it("recovers a discarded WSS acceptance on reconnect and emits one completion", async () => {
+async function verifyPollFaultRecovery(
+  root: string,
+  hostKey: string,
+  commandId: string,
+  payload: unknown,
+): Promise<void> {
+  const key = join(root, "loopback.key");
+  const cert = join(root, "loopback.crt");
+  await exec("openssl", [
+    "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-keyout", key,
+    "-out", cert, "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1",
+  ]);
+  const trust = getCACertificates("default");
+  const identity = { key: await readFile(key), cert: await readFile(cert, "utf8") };
+  const stop = new AbortController();
+  const scope = { sessionId: randomUUID(), generation: "3" };
+  const requests = [payload, { operation: "getWorkspaceCommandReceipt", arguments: [commandId] }];
+  const replies: ReturnType<typeof readWssReply>[] = [];
+  let pending = false;
+  const endpoint = createHttpsServer(identity, async (incoming, response) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of incoming) chunks.push(chunk);
+    const body = JSON.parse(Buffer.concat(chunks).toString()) as { pollNonce: string; frames: unknown[] };
+    if (incoming.url === deliveryRequestPaths.receive && !pending && requests.length) {
+      pending = true;
+      response.end(JSON.stringify({
+        pollNonce: body.pollNonce,
+        frames: [{ ...scope, kind: "command", correlationId: randomUUID(), payload: requests.shift() }],
+      }));
+      return;
+    }
+    if (incoming.url === deliveryRequestPaths.send && body.frames.length) {
+      replies.push(readWssReply(body.frames[0]));
+      pending = false;
+      if (replies.length === 2) response.once("finish", () => stop.abort());
+    }
+    response.writeHead(204).end();
+  });
+  try {
+    setDefaultCACertificates([...trust, identity.cert]);
+    endpoint.listen(0, "127.0.0.1");
+    await once(endpoint, "listening");
+    const address = endpoint.address();
+    if (!address || typeof address === "string") throw new Error("Expected test poll server");
+    await runHttpsControlChannel({
+      origin: `https://127.0.0.1:${address.port}`,
+      hostKey, scope, privateKey: generateKeyPairSync("ed25519").privateKey,
+      serverTime: new Date().toISOString(), heartbeatInterval: 10_000,
+      effectiveOperations: ["sendWorkspacePreparation", "getWorkspaceCommandReceipt", "delivery.command-outcome.v1"],
+      signal: AbortSignal.any([stop.signal, AbortSignal.timeout(8_000)]),
+      admitLocalSlot: async () => assertConnectorPreparationCapacity(join(root, "connector"), 1),
+    });
+    expect(replies).toHaveLength(2);
+    expect(replies[0].payload.result).toEqual({ status: 503,
+      body: { commandId, correlationId: replies[0].correlationId, outcome: "unknown", reason: "effect_unconfirmed" } });
+    expect(replies[1].payload.result).toMatchObject({ status: 200, body: { commandId } });
+  } finally {
+    setDefaultCACertificates(trust);
+    endpoint.closeAllConnections();
+    await new Promise<void>((resolve) => endpoint.close(() => resolve()));
+  }
+}
+
+it("IT-RPC-03 IT-EDGE-RPC-02 recovers a discarded WSS acceptance on reconnect and emits one completion", async () => {
   const root = await mkdtemp(join(tmpdir(), "eh-wss-"));
   const repository = join(root, "fixture-repository");
   await exec("git", ["init", "-b", "main", repository]);
@@ -75,7 +142,19 @@ it("recovers a discarded WSS acceptance on reconnect and emits one completion", 
   const connectorState = join(root, "connector");
   await mkdir(connectorState, { mode: 0o700 });
   await saveConnectorState(connectorState, { version: 1, slots: 1, paused: false });
+  let discardNextReply = false;
   const ipc = createServer((socket) => {
+    if (discardNextReply) {
+      discardNextReply = false;
+      const target = new URL(host.url);
+      const upstream = createConnection({ host: target.hostname, port: Number(target.port) });
+      socket.pipe(upstream);
+      upstream.once("data", () => {
+        upstream.destroy();
+        socket.destroy();
+      });
+      return;
+    }
     host.app.server.emit("connection", socket);
   });
   const server = new WebSocketServer({ port: 0, host: "127.0.0.1" });
@@ -187,7 +266,41 @@ it("recovers a discarded WSS acceptance on reconnect and emits one completion", 
     await closed;
     expect(host.hostState.getReceipt(prepareId)).toBeNull();
     await saveConnectorState(connectorState, { version: 1, slots: 1, paused: false });
-    original = await connect(lease);
+    const qualified = {
+      ...lease,
+      effectiveOperations: [...lease.effectiveOperations, "delivery.command-outcome.v1"],
+    };
+    original = await connect(qualified);
+    const fault = async () => {
+      const [reply] = await Promise.race([
+        exchange(original, qualified, prepare),
+        once(original, "close").then(([code]) => { throw new Error(`Single command fault closed WSS ${code}`); }),
+      ]);
+      return readWssReply(decodeControlJson(reply));
+    };
+    await saveConnectorState(connectorState, { version: 1, slots: 1, paused: true });
+    const declined = await fault();
+    expect(declined.payload.result).toEqual({
+      status: 503, body: { commandId: prepareId, correlationId: declined.correlationId,
+        outcome: "not_sent", reason: "workload_admission_refused" },
+    });
+    expect(host.hostState.getReceipt(prepareId)).toBeNull();
+    await saveConnectorState(connectorState, { version: 1, slots: 1, paused: false });
+    discardNextReply = true;
+    const lost = await fault();
+    expect(lost.payload.result).toEqual({
+      status: 503,
+      body: { commandId: prepareId, correlationId: lost.correlationId, outcome: "unknown", reason: "effect_unconfirmed" },
+    });
+    expect(host.hostState.getReceipt(prepareId)?.commandId).toBe(prepareId);
+    const [lookup] = await exchange(original, qualified, {
+      operation: "getWorkspaceCommandReceipt", arguments: [prepareId],
+    });
+    expect(readWssReply(decodeControlJson(lookup)).payload.result).toMatchObject({
+      status: 200, body: { commandId: prepareId },
+    });
+    discardNextReply = true;
+    await verifyPollFaultRecovery(root, host.hostState.hostKey, prepareId, prepare);
     const [prepareFrame] = await exchange(original, lease, prepare);
     expect(
       readWssReply(decodeControlJson(prepareFrame)).payload.result,

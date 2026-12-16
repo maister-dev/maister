@@ -9,6 +9,7 @@ import { and, asc, eq, isNotNull, isNull, sql } from "drizzle-orm";
 
 import { WORKSPACE_FLOW_SETUP_ID, workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
 
+import { transportForExecutionHost } from "./default-transport";
 import { createExecutionHosts } from "./client";
 import { assertWorkspaceRunAuthority } from "./workspace-input-authority";
 import { queueWorkspaceInputs } from "./workspace-inputs";
@@ -18,12 +19,19 @@ import { reserveWorkspaceWorkload } from "./workspace-workloads";
 import {
   executionAssignments,
   executionCommands,
+  executionHosts,
   runs,
   workspaceInputCaptures,
   workspaceInputPublicationLeases,
   workspaces,
 } from "@/lib/db/schema";
 import { isMaisterError, MaisterError } from "@/lib/errors";
+
+const recoveryOwner = {
+  id: executionHosts.id,
+  hostKey: executionHosts.hostKey,
+  transport: executionHosts.transport,
+};
 
 type SweepPosition = Readonly<{ createdAt: string; workspaceId: string }>;
 const capturePositions = new WeakMap<Db, SweepPosition>();
@@ -112,6 +120,7 @@ export async function recoverWorkspaceInputCaptures(
       workspaceId: workspaces.id,
       createdAt: sql<string>`${workspaces.createdAt}::text`,
       assignmentId: executionAssignments.id,
+      owner: recoveryOwner,
     })
     .from(workspaces)
     .innerJoin(
@@ -123,6 +132,7 @@ export async function recoverWorkspaceInputCaptures(
       executionAssignments,
       eq(executionAssignments.id, workspaces.preparationAssignmentId),
     )
+    .innerJoin(executionHosts, eq(executionHosts.id, executionAssignments.executionHostId))
     .innerJoin(
       runs,
       and(
@@ -154,6 +164,7 @@ export async function recoverWorkspaceInputCaptures(
 
   for (const entry of ready) {
     try {
+      if (!transportForExecutionHost(entry.owner, transport).sendWorkspaceMaterialization) continue;
       await publishWorkspaceInputCapture(db, hosts, entry);
     } catch (error) {
       reportError(entry.runId, isMaisterError(error) && error.details?.reason === "command_in_progress"
@@ -168,6 +179,7 @@ export async function recoverWorkspaceInputCaptures(
 /** Queue frozen setup first, then the next probe only after its predecessors succeed. */
 export async function recoverWorkspacePreflight(
   db: Db,
+  transport: ExecutionHostTransport,
   reportError: (runId: string, error: unknown) => void,
   onlyRunId?: string,
 ): Promise<void> {
@@ -187,6 +199,7 @@ export async function recoverWorkspacePreflight(
       workspaceId: workspaces.id,
       createdAt: sql<string>`${workspaces.createdAt}::text`,
       assignmentId: executionAssignments.id,
+      owner: recoveryOwner,
       declarationId: declaration,
     })
     .from(workspaces)
@@ -198,6 +211,7 @@ export async function recoverWorkspacePreflight(
       executionAssignments,
       eq(executionAssignments.id, workspaces.preparationAssignmentId),
     )
+    .innerJoin(executionHosts, eq(executionHosts.id, executionAssignments.executionHostId))
     .innerJoin(
       runs,
       and(
@@ -228,8 +242,9 @@ export async function recoverWorkspacePreflight(
   const last = candidates.at(-1);
   if (!onlyRunId && last) preflightPositions.set(db, last);
 
-  for (const { runId, assignmentId, declarationId } of candidates) {
+  for (const { runId, assignmentId, declarationId, owner } of candidates) {
     try {
+      if (!transportForExecutionHost(owner, transport).sendWorkspaceWorkload) continue;
       await reserveWorkspaceWorkload(db, {
         runId,
         assignmentId,

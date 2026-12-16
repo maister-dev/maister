@@ -5048,6 +5048,27 @@ export type AgentContinuationEpisode =
 
 export type ExecutionCommand = typeof executionCommands.$inferSelect;
 
+// Only the original delivery owner can reconstruct these private command bodies.
+export const executionCommandRequests = pgTable(
+  "execution_command_requests",
+  {
+    commandId: text("command_id").primaryKey()
+      .references(() => executionCommands.id, { onDelete: "cascade" }),
+    kind: text("kind", { enum: ["session.steer", "mcp.prepare", "workspace.publication"] }).notNull(),
+    requestVersion: integer("request_version").notNull().default(1),
+    requestSha256: text("request_sha256").notNull(),
+    payload: jsonb("payload").$type<Record<string, unknown>>().notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
+  },
+  (t) => ({
+    kindCheck: check("execution_command_requests_kind", sql`${t.kind} IN ('session.steer','mcp.prepare','workspace.publication')`),
+    versionCheck: check("execution_command_requests_version", sql`${t.requestVersion} >= 1`),
+    digestCheck: check("execution_command_requests_digest", sql`${t.requestSha256} ~ '^[a-f0-9]{64}$'`),
+    payloadCheck: check("execution_command_requests_payload",
+      sql`jsonb_typeof(${t.payload}) = 'object' AND octet_length(${t.payload}::text) <= 1048576`),
+  }),
+);
+
 // --- Evaluation Lab (M46, ADR-142..145) ------------------------------------
 // The neutral Study/participant/recipe model that supersedes the task-bound
 // Experiment coupling (ADR-124). Foundational tables only — the platform-config

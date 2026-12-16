@@ -122,7 +122,9 @@ export async function advanceAddressedWorkspaceAdmission(
     throw error;
   };
 
-  await recoverWorkspaceInputCaptures(db, defaultTransport(), fail, runId);
-  await recoverWorkspacePreflight(db, fail, runId);
+  const transport = defaultTransport();
+
+  await recoverWorkspaceInputCaptures(db, transport, fail, runId);
+  await recoverWorkspacePreflight(db, transport, fail, runId);
   return await dispatchQueuedWorkspaceCommand(db, { runId });
 }

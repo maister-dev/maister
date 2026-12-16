@@ -21,9 +21,11 @@ supported.
 
 ## Remote project execution
 
-**Designed.** [ADR-246](decisions/adr-246.md) separates assignment commands, discovery and project operations. The SQL below specifies target shapes for the [source](system-analytics/remote-project-source.md), [channel](system-analytics/remote-project-channel-parity.md) and [workload](system-analytics/remote-project-workloads.md) owners. It is outside the migration journal. Split changes by shipping slice, expand before switching constraints and regenerate the ERD only on application. Main head `0505`, Brain `0019` and SQLite 27 are the design predecessors. Scratch `19ac6d0bc` adds `0506` and `0507_scratch_input_delivery` with writer `maister.scratch_input_delivery_writer = 'v1'`. Integrate the reviewed successor first. Allocate `0508` or later and recheck the next journal index, timestamp, snapshot and store version on that parent. Never rewrite published migrations.
+[ADR-246](decisions/adr-246.md) separates assignment commands, discovery and project operations. Migration [0508](../web/lib/db/migrations/0508_execution_command_requests.sql) implements private request storage on the reviewed Scratch lineage through `0507_scratch_input_delivery`. The Brain lineage and SQLite 27 are unchanged. The other SQL fragments describe the target shapes for the [source](system-analytics/remote-project-source.md), [channel](system-analytics/remote-project-channel-parity.md) and [workload](system-analytics/remote-project-workloads.md) owners. Allocate each subsequent migration against the current journal and regenerate the ERD on application.
 
 ### RPE-M1. Private requests and retained actions
+
+**Implemented in 0508.** The issuing transaction marks the diagnostic projection with `privateRequestVersion`. A deferred constraint requires the private body before commit. Legacy rows cannot acquire that marker through an update. The insert guard verifies the command identity, version, target, assignment and canonical digest. Only negotiated operations may use these records. Discovery of an earlier receipt remains possible without a body. A request holds its referenced objects while the command is open. The database rejects edits, early deletion and parent cascades. Compaction after terminal settlement and two-sided retirement purges the private body.
 
 ```sql
 CREATE TABLE execution_command_requests (
@@ -34,6 +36,11 @@ CREATE TABLE execution_command_requests (
   payload jsonb NOT NULL CHECK (jsonb_typeof(payload) = 'object' AND octet_length(payload::text) <= 1048576),
   created_at timestamptz NOT NULL DEFAULT now()
 );
+```
+
+**Designed.** Retained action claims and fences share the existing workspace owner.
+
+```sql
 ALTER TABLE workspaces ADD COLUMN retained_fence bigint NOT NULL DEFAULT 0 CHECK (retained_fence>=0);
 CREATE TABLE retained_workspace_captures (
   command_id uuid PRIMARY KEY, claim_id text NOT NULL UNIQUE,
@@ -52,8 +59,6 @@ CREATE TABLE retained_workspace_captures (
 CREATE UNIQUE INDEX retained_capture_active ON retained_workspace_captures(workspace_id)
   WHERE state IN ('claimed','uncertain');
 ```
-
-Insert in the issuing transaction. An insert trigger locks the command and verifies kind, target, assignment and canonical digest for its version. Reject all updates and delete/reinsert. Guard parent deletion including Run and assignment cascades until application and two-sided retirement. Purge on the parent retention schedule. Keep referenced objects held and private inputs out of diagnostic payloads. Existing redacted commands can settle against original receipts but cannot be reconstructed from summaries.
 
 At T14 store retained `captureWorkspaceAttachment` in `retained_workspace_captures` under its existing `workspace.attachment-capture` command UUID, also the sealed object ID. Keep this host receipt outside the Run command-kind registry. Reserve a Run-owned object and hold in the same transaction. Lock the original host-owned workspace row, verify the live capture authorization, matching released assignment, epoch, host/store, handle, generation and source witness. Keep the exact request in its attachment intent, freeze the digest and owner and permit same-ID replay only for identical input. A successful seal requires the matching host receipt and object digest. An uncertain outcome keeps the hold and blocks disposal. Release the claim only after seal or proven failure. Prune settled claims before deleting their object, assignment or workspace.
 

@@ -68,6 +68,7 @@ export const laneSuites = {
     "lib/scratch-runs/__tests__/scratch-input-delivery.integration.test.ts",
     "lib/db/__tests__/stage-d-multi-window-relay-upgrade.integration.test.ts",
     "lib/db/__tests__/scratch-input-delivery-upgrade.integration.test.ts",
+    "lib/db/__tests__/remote-project-execution-upgrade.integration.test.ts",
     "lib/execution-host/transports/__tests__/wss-read-relay.integration.test.ts",
     "lib/tasks/__tests__/launch-intent.integration.test.ts",
     "app/api/projects/[slug]/settings/execution-host/__tests__/route.integration.test.ts",

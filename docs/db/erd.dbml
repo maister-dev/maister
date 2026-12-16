@@ -1731,6 +1731,15 @@ table execution_assignments {
   }
 }
 
+table execution_command_requests {
+  command_id text [pk, not null]
+  kind text [not null]
+  request_version integer [not null, default: 1]
+  request_sha256 text [not null]
+  payload jsonb [not null]
+  created_at "timestamp with time zone" [not null, default: `now()`]
+}
+
 table execution_commands {
   id text [pk, not null]
   run_id text [not null]
@@ -7892,6 +7901,8 @@ ref execution_assignments_run_id_runs_id_fk: execution_assignments.run_id > runs
 ref execution_assignments_execution_host_id_execution_hosts_id_fk: execution_assignments.execution_host_id > execution_hosts.id [delete: restrict, update: no action]
 
 ref execution_assignments_superseded_by_id_execution_assignments_id_fk: execution_assignments.superseded_by_id > execution_assignments.id [delete: set null, update: no action]
+
+ref execution_command_requests_command_id_execution_commands_id_fk: execution_command_requests.command_id > execution_commands.id [delete: cascade, update: no action]
 
 ref execution_commands_run_id_runs_id_fk: execution_commands.run_id > runs.id [delete: cascade, update: no action]
 

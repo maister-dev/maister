@@ -32,7 +32,10 @@ import {
 } from "@/lib/execution-host/workspace-prepare-delivery";
 import { MaisterError } from "@/lib/errors";
 import { admitsCommandEffect } from "../command-authority";
+import { isPrivateCommandKind, readPrivateLedgerRequest } from "../private-command-request";
 import { requireAppliedProjectBinding } from "../project-binding-delivery";
+
+export { readPrivateLedgerRequest };
 
 const log = pino({ name: "execution-host-ledger-control" });
 
@@ -115,10 +118,13 @@ export async function readLedgerCommand(
       ),
     );
   const target = owner?.command.targetSessionId;
+  const payload = owner && isPrivateCommandKind(owner.command.kind)
+    ? await readPrivateLedgerRequest(db, owner.command)
+    : owner?.command.payload;
 
   if (
     !owner ||
-    !(await admitsCommandEffect(db, owner.command, owner.assignment)) ||
+    !(await admitsCommandEffect(db, owner.command, owner.assignment, payload)) ||
     (!target &&
       request.operation !== "createSession" &&
       request.operation !== "sendWorkspacePreparation")
@@ -205,7 +211,7 @@ export async function readLedgerCommand(
       );
   }
 
-  return { owner, target };
+  return { owner: { ...owner, command: { ...owner.command, payload } }, target };
 }
 
 export function renderLedgerControl(

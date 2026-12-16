@@ -20,6 +20,7 @@ import {
 import {
   permitsExecutionHostControl,
   readWssCommand,
+  readLedgerFault,
   readWssReply,
 } from "../../../../runtime/execution-host-control";
 import {
@@ -666,6 +667,12 @@ export async function acceptHttpsFrames(
         relay.request,
       );
       let result = reply.payload.result;
+      const ledger = executionHostLedgerRelaySchema.safeParse(relay.request);
+      try {
+        readLedgerFault(result, lease.effectiveOperations, reply.correlationId, ledger.data?.arguments[0]);
+      } catch {
+        throw new EnrollmentProblem(400, "invalid_delivery_reply", "The ledger disposition does not match its command");
+      }
       if (relay.request.operation === "checkProjectRunner") {
         try {
           result = readProjectRunnerCheckResult(relay.request, result);
@@ -713,7 +720,7 @@ export async function acceptHttpsFrames(
       } else if (
         relay.request.operation !== "applyProjectBinding" &&
         relay.request.operation !== "checkProjectRunner" &&
-        !executionHostLedgerRelaySchema.safeParse(relay.request).success
+        !ledger.success
       ) {
         const read = readCommand({
           kind: "command",

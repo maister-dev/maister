@@ -1,6 +1,6 @@
 # Remote project channel parity
 
-**Designed** under [ADR-246](../decisions/adr-246.md). The [matrix](remote-project-execution-traceability.md) records implementation status.
+[ADR-246](../decisions/adr-246.md) defines the target contract. Profile intersection, assignment-based recovery, receipt routing and negotiated command fault isolation are implemented locally. The [matrix](remote-project-execution-traceability.md) tracks acceptance.
 
 ## Purpose
 
@@ -8,7 +8,7 @@ An enrolled workload must be able to carry the operations its assigned graph req
 
 ## Domain entities
 
-A delivery generation identifies a live channel. An assignment epoch identifies the Run owner. A workspace handle and generation identify a physical allocation. A command ID, kind, owner and request digest identify one effect. A retained claim is an independent, short-lived authorization against that allocation. See the [current ERDs](../db/README.md) and [proposed storage contract](../database-schema.md#remote-project-execution).
+A delivery generation identifies a live channel. An assignment epoch identifies the Run owner. A workspace handle and generation identify a physical allocation. A command ID, kind, owner and request digest identify one effect. A retained claim is an independent, short-lived authorization against that allocation. See the [current ERDs](../db/README.md) and [storage contract](../database-schema.md#remote-project-execution).
 
 ## State machine
 
@@ -59,6 +59,8 @@ The [operation catalog](../../runtime/execution-host-operations.json) links each
 ### Ownership while disconnected
 
 Choose the receipt family from the validated command. Ordinary session commands, Flow publication, parked HEAD observation and unclaimed handle release use `/commands/{id}`. Stage C Git, preparation and claimed workspace operations use `/v1/commands/{id}`. The project-only owner has its own lookup. Receipt discovery never grants permission to resend. Expiry and a failed local IPC reply leave an outstanding effect unresolved until the original store proves its state.
+
+Peers that negotiate `delivery.command-outcome.v1` can report a correlated 503 on either channel. Web verifies session, operation, correlation and command identity. A local admission refusal before dispatch carries `not_sent` and `workload_admission_refused`. A lost reply after possible dispatch carries `unknown` and `effect_unconfirmed`. Web retains the original holds and checks the original receipt before another delivery. Invalid framing and lost channel authority remain fatal. Peers without the capability keep the prior disconnect semantics.
 
 Freeze mandatory operations from the pinned graph, named runners and protected inputs. Optional steering can remain unavailable. Validate a new method and its variant on both sides of each mode. The control cap includes framing. Count connector and workload offers, including Scratch’s `delivery.object-upload.multi-window.v2`, against the 128-token limit. Large Run uploads use negotiated host windows, while reads pin generation, representation digest and ETag across sequential ranges of at most 8 MiB. Recheck the reader before every disclosure. Project and registration transfers use the separate [project window contract](../api/remote-project-execution.schema.yaml) on either channel. Keep their bytes out of Run relays. Resolve recovery by the assignment host even if the default transport does not implement its methods.
 

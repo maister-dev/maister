@@ -516,25 +516,21 @@ export async function recoverExecutionCommands(
     errors: [],
   };
   const hosts = new Map<string, ExecutionHost | null>();
-  if (defaultHostTransport.sendWorkspaceMaterialization) {
-    await recoverWorkspaceInputCaptures(db, defaultHostTransport, (runId, error) => {
-      const reason = error instanceof MaisterError ? error.details?.reason : undefined;
+  await recoverWorkspaceInputCaptures(db, defaultHostTransport, (runId, error) => {
+    const reason = error instanceof MaisterError ? error.details?.reason : undefined;
 
-      logger.warn(
-        { runId, reason, code: error instanceof MaisterError ? error.code : undefined },
-        "workspace-input-recovery-failed",
-      );
-      summary.errors.push(`workspace inputs ${runId}: ${reason ?? "unexpected_error"}`);
-    });
-  }
-  if (defaultHostTransport.sendWorkspaceWorkload) {
-    await recoverWorkspacePreflight(db, (runId, error) => {
-      const reason = error instanceof MaisterError ? error.details?.reason : undefined;
+    logger.warn(
+      { runId, reason, code: error instanceof MaisterError ? error.code : undefined },
+      "workspace-input-recovery-failed",
+    );
+    summary.errors.push(`workspace inputs ${runId}: ${reason ?? "unexpected_error"}`);
+  });
+  await recoverWorkspacePreflight(db, defaultHostTransport, (runId, error) => {
+    const reason = error instanceof MaisterError ? error.details?.reason : undefined;
 
-      logger.warn({ runId, reason }, "workspace-requirement-recovery-failed");
-      summary.errors.push(`workspace requirements ${runId}: ${reason ?? "unexpected_error"}`);
-    });
-  }
+    logger.warn({ runId, reason }, "workspace-requirement-recovery-failed");
+    summary.errors.push(`workspace requirements ${runId}: ${reason ?? "unexpected_error"}`);
+  });
   const hostFor = async (id: string) => {
     if (!hosts.has(id)) hosts.set(id, await getHostById(db, id));
 

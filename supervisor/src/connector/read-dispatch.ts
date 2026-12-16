@@ -10,6 +10,8 @@ import type { ObjectDataConnector } from "./object-data";
 import type { ExecutionDeliveryScope } from "../../../runtime/execution-host-http-proof";
 import type {
   ExecutionHostControl,
+  ExecutionHostControlCommand,
+  LedgerFault,
   ExecutionHostControlReply,
   UploadRuntimeObjectControl,
 } from "../../../runtime/execution-host-control";
@@ -18,6 +20,7 @@ import type {
   ExecutionHostReadResult,
 } from "../../../runtime/execution-host-reads";
 
+import { connectorCapabilities } from "../../../runtime/execution-host-profile";
 import { createHash } from "node:crypto";
 import { request as httpRequest } from "node:http";
 
@@ -33,6 +36,7 @@ import {
   HOST_WSS_MAX_BYTES,
 } from "../../../runtime/execution-host-reads";
 import {
+  ledgerCommandId,
   executionHostControlTimeoutMs,
   executionHostLedgerOperations,
   permitsExecutionHostControl,
@@ -121,6 +125,28 @@ function workloadReadPath(
   }
 }
 
+class AdmissionRefused extends Error {}
+
+export function ledgerIpcFailure(
+  command: ExecutionHostControlCommand,
+  effective: readonly string[],
+  error: unknown,
+): ExecutionHostReadResult | undefined {
+  const commandId = ledgerCommandId(command.payload);
+  if (!commandId || !effective.includes(connectorCapabilities.commandOutcome)) return;
+  const identity = { commandId, correlationId: command.correlationId };
+  const body: LedgerFault = error instanceof AdmissionRefused
+    ? { ...identity, outcome: "not_sent", reason: "workload_admission_refused" }
+    : { ...identity, outcome: "unknown", reason: "effect_unconfirmed" };
+  log.warn({
+    ...identity,
+    operation: command.payload.operation,
+    stage: error instanceof AdmissionRefused ? "admission" : "ipc",
+    disposition: body.outcome,
+  }, "workload command requires reconciliation");
+  return { status: 503, body };
+}
+
 export async function executeWorkloadControl(
   request: JsonControl,
   connection: AbortSignal,
@@ -131,7 +157,12 @@ export async function executeWorkloadControl(
 ): Promise<ExecutionHostReadResult> {
   // A successful drain invalidates checks that passed the pause guard but have not reached the workload.
   const epoch = request.operation === "checkProjectRunner" ? await runnerCheckEpoch() : undefined;
-  await admitLocalSlot?.(request, connection);
+  try {
+    await admitLocalSlot?.(request, connection);
+  } catch (cause) {
+    if (!ledgerCommandId(request)) throw cause;
+    throw new AdmissionRefused("Local command admission refused", { cause });
+  }
   const socketPath = process.env.MAISTER_WORKLOAD_SOCKET;
   if (!socketPath)
     throw new Error("The private workload socket is not configured");
@@ -666,15 +697,19 @@ export function bindWorkloadControl(
               (operation) => operation === command.payload.operation,
             )
           ) {
-            // A lost IPC response can follow a committed SQLite receipt.
-            const code = error instanceof Error && "code" in error ? error.code : undefined;
-            log.warn({
-              operation: command.payload.operation,
-              errorType: error instanceof Error ? error.name : typeof error,
-              errorCode: typeof code === "string" && /^[A-Z][A-Z0-9_]{0,63}$/u.test(code) ? code : undefined,
-            }, "workload command reply unavailable");
-            socket.close(1011, "Workload command reply unavailable");
-            return;
+            const fault = ledgerIpcFailure(command, lease.effectiveOperations, error);
+            if (fault) result = fault;
+            else {
+              // A lost IPC response can follow a committed SQLite receipt.
+              const code = error instanceof Error && "code" in error ? error.code : undefined;
+              log.warn({
+                operation: command.payload.operation,
+                errorType: error instanceof Error ? error.name : typeof error,
+                errorCode: typeof code === "string" && /^[A-Z][A-Z0-9_]{0,63}$/u.test(code) ? code : undefined,
+              }, "workload command reply unavailable");
+              socket.close(1011, "Workload command reply unavailable");
+              return;
+            }
           } else {
             log.warn(
               {

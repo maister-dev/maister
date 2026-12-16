@@ -463,7 +463,7 @@ export async function deliverCommand<TResult>(
         });
       }
 
-      if (claimed.row && isMaisterError(err) && err.details?.reason === OUTBOUND_RECEIPT_UNPROVEN) {
+      if (claimed.row && isMaisterError(err) && (err.details?.reason === OUTBOUND_RECEIPT_UNPROVEN || err.details?.reason === "effect_unconfirmed")) {
         await holdOutboundCommandForReceipt(opts.db, claimed.row, now());
         throw err;
       }
@@ -1086,7 +1086,7 @@ export async function startAsyncPrompt(
       }
       const exhausted =
         attempts >= current.maxAttempts || failure.disposition !== "retry" ||
-        (isMaisterError(error) && error.details?.reason === OUTBOUND_RECEIPT_UNPROVEN);
+        (isMaisterError(error) && (error.details?.reason === OUTBOUND_RECEIPT_UNPROVEN || error.details?.reason === "effect_unconfirmed"));
       const delayMs = exhausted
         ? 5_000
         : backoffMs(policy.backoffBaseMs, attempts);

@@ -30,12 +30,15 @@ import {
 import { lockConsensusDraftCommandAdmission } from "./consensus-command-admission";
 import {
   insertCommand,
+  insertPrivateCommand,
   markFenced,
   rethrowCommandAdmissionError,
 } from "./commands";
 import { asAssignmentId, asCommandId } from "./types";
 import { PromptOwnerSchema } from "./prompt-owner-contract";
 import { readPromptRequest, storePromptRequest } from "./command-request";
+import { readActiveDeliveryLease } from "./enrollment/session-lease";
+import { acceptsPrivateRequest, isPrivateCommandKind } from "./private-command-request";
 import { redactPayload } from "./redact";
 
 import { currentBudgetTermination } from "@/lib/runs/budget-termination";
@@ -135,7 +138,7 @@ export async function issueCommand<TPayload>(
 ): Promise<IssuedCommand<TPayload>> {
   const logger = input.logger ?? defaultLog;
   const commandId = input.id ?? randomUUID();
-  const row = await insertCommand(db, {
+  const request = {
     id: commandId,
     runId: input.assignment.runId,
     assignmentId: input.assignment.id,
@@ -148,7 +151,12 @@ export async function issueCommand<TPayload>(
     maxAttempts: input.maxAttempts,
     driverless: input.driverless ?? false,
     now: input.now,
-  });
+  };
+  const lease = input.host.kind === "outbound" && isPrivateCommandKind(input.kind)
+    ? await readActiveDeliveryLease(db, input.host.id) : undefined;
+  const row = lease && isPrivateCommandKind(input.kind) && acceptsPrivateRequest(input.kind, lease.effectiveOperations)
+    ? await insertPrivateCommand(db, { ...request, kind: input.kind })
+    : await insertCommand(db, request);
 
   logger.debug(
     {

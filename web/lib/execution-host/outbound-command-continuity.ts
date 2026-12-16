@@ -4,7 +4,7 @@ import type { ExecutionCommand } from "@/lib/db/schema";
 import type { Db } from "./db";
 
 import type { MaisterError } from "@/lib/errors";
-import { casTransition, getCommand } from "./commands";
+import { casTransition } from "./commands";
 
 export const OUTBOUND_RECEIPT_UNPROVEN = "command_receipt_continuity_unproven";
 
@@ -22,7 +22,8 @@ export async function holdOutboundCommandForReceipt(
   command: ExecutionCommand,
   at: Date,
 ): Promise<void> {
-  if (command.nextAttemptAt && command.nextAttemptAt > at) return;
+  if (command.transportState === "reconciliation_required" &&
+      command.nextAttemptAt && command.nextAttemptAt > at) return;
 
   await casTransition(db, command.id, [command.state], command.attempts, {
     transportState: "reconciliation_required",
@@ -33,13 +34,15 @@ export async function holdOutboundCommandForReceipt(
 
 export async function recordOutboundPreflightRefusal(
   db: Db,
-  commandId: string,
+  command: ExecutionCommand | undefined,
   error: MaisterError,
 ): Promise<void> {
-  const command = await getCommand(db, commandId);
   if (!command || command.state !== "delivering" || command.acceptedAt ||
-    !["not_sent", "dispatching"].includes(command.transportState) ||
-    (command.attempts !== 1 && !wasProvenUnsent(command))) return;
+    !["not_sent", "dispatching"].includes(command.transportState)) return;
+  // Prompt dispatch also uses this state after an uncertain send. Only Stage C
+  // enters a new dispatch after all earlier attempts were proven unsent.
+  const freshRetry = command.transportState === "dispatching" && command.kind !== "session.prompt";
+  if (command.attempts !== 1 && !freshRetry && !wasProvenUnsent(command)) return;
 
   await casTransition(db, command.id, ["delivering"], command.attempts, {
     transportState: "not_sent",

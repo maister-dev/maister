@@ -550,13 +550,28 @@ export async function recoverWorkspacePreparation(
       command.id,
       [command.state],
       command.attempts,
-      { attempts: command.attempts + 1, nextAttemptAt: retryAt },
+      {
+        attempts: command.attempts + 1,
+        nextAttemptAt: retryAt,
+        // The previous refusal proves nothing about this new attempt after a worker crash.
+        ...(host.kind === "outbound" && wasProvenUnsent(command)
+          ? { transportState: "dispatching" as const, lastError: null, deliveringSince: at }
+          : {}),
+      },
       { now: at },
     );
     if (!retry.changed || !retry.row) return false;
     delivery = retry.row;
   }
-  await deliver();
+  try {
+    await deliver();
+  } catch (error) {
+    if (error instanceof MaisterError && error.details?.reason === "effect_unconfirmed") {
+      await holdOutboundCommandForReceipt(db, delivery, at);
+      return false;
+    }
+    throw error;
+  }
   if (delivery.state === "delivering")
     await markAccepted(db, command.id, delivery.attempts, { now: at });
 

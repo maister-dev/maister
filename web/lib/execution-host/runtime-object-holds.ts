@@ -9,6 +9,7 @@ import { and, asc, eq, gt, inArray, isNotNull, sql } from "drizzle-orm";
 import {
   artifactInstances,
   executionCommands,
+  executionCommandRequests,
   executionRuntimeObjects,
   hitlMediaUploads,
   hitlMediaUses,
@@ -164,6 +165,17 @@ async function referenceHold(
     .limit(1);
 
   if (continuation) return "open_command";
+  const [injection] = await tx
+    .select({ id: executionCommands.id })
+    .from(executionCommands)
+    .innerJoin(executionCommandRequests, eq(executionCommandRequests.commandId, executionCommands.id))
+    .where(and(
+      eq(executionCommands.runId, object.runId),
+      eq(executionCommands.kind, "session.steer"),
+      inArray(executionCommands.state, [...OPEN_COMMAND_STATES]),
+      sql`(${executionCommandRequests.payload}->'contentBlocks') @> ${JSON.stringify([{ type: "runtime_object", objectId: object.id }])}::jsonb`,
+    )).limit(1);
+  if (injection) return "open_command";
   const [attachment] = await tx
     .select({ id: scratchAttachments.id })
     .from(scratchAttachments)

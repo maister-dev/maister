@@ -10,6 +10,7 @@ import {
   permitsExecutionHostControl,
   readWssCommand,
   readWssReply,
+  readLedgerFault,
 } from "../../../../runtime/execution-host-control";
 import { readObjectTransferOffer } from "../../../../runtime/execution-host-object-transfer";
 
@@ -132,4 +133,22 @@ test("RPE RPW-03 T30 shared WSS and HTTPS command decoder rejects a valid answer
   expect(() => readWssCommand(frame(answered))).toThrow(
     "Invalid execution-host workspace workload",
   );
+});
+
+test("IT-RPC-03 accepts a command disposition only for the negotiated delivery and exact relay", () => {
+  const commandId = randomUUID();
+  const correlationId = randomUUID();
+  const effective = ["sendWorkspacePreparation", "delivery.command-outcome.v1"];
+  const body = { commandId, correlationId, outcome: "unknown", reason: "effect_unconfirmed" };
+  const result = { status: 503, body };
+
+  expect(readLedgerFault(result, effective, correlationId, commandId)).toEqual(body);
+  expect(() => readLedgerFault(result, [], correlationId, commandId)).toThrow();
+  expect(() => readLedgerFault(result, effective, randomUUID(), commandId)).toThrow();
+  expect(() => readLedgerFault(result, effective, correlationId, randomUUID())).toThrow();
+  expect(() => readLedgerFault({ status: 200, body }, effective, correlationId, commandId)).toThrow();
+  expect(readLedgerFault({ status: 200, body: { outcome: "unknown" } }, effective, correlationId, undefined)).toBeNull();
+  for (const patch of [{ outcome: "not_sent" }, { message: "private" }, { reason: "workload_admission_refused" }]) {
+    expect(() => readLedgerFault({ ...result, body: { ...body, ...patch } }, effective, correlationId, commandId)).toThrow();
+  }
 });

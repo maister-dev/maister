@@ -40,7 +40,7 @@ import {
   ConnectorTlsError,
   isConnectorCertificateError,
 } from "./enrollment";
-import { executeWorkloadControl } from "./read-dispatch";
+import { executeWorkloadControl, ledgerIpcFailure } from "./read-dispatch";
 import {
   receiveMultiWindowUpload,
   receiveObjectUploadOverHttps,
@@ -360,9 +360,11 @@ export async function runHttpsControlChannel(
         executionHostLedgerOperations.some(
           (operation) => operation === command.payload.operation,
         )
-      )
-        throw error;
-      else {
+      ) {
+        const fault = ledgerIpcFailure(command, input.effectiveOperations, error);
+        if (!fault) throw error;
+        result = fault;
+      } else {
         log.warn(
           {
             operation: command.payload.operation,

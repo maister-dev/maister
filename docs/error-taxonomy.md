@@ -1183,6 +1183,8 @@ Concealed sources respond with the existing generic 404. The preview outcome `in
 
 **Designed.** The [remote project profile](api/remote-project-execution.schema.yaml) enumerates the permitted combinations. The failure fragment maps HTTP status, `MaisterError.code` and `details.reason`. Authorize before returning details. Exclude paths, locator data, answers, environment values, CLI diagnostics and provider bodies. An ambiguous effect retains its original receipt owner.
 
+**Implemented internally.** With `delivery.command-outcome.v1`, a correlated 503 `workload_admission_refused` proves the connector did not dispatch the command. A 503 `effect_unconfirmed` requires reconciliation on its original owner. Both map to `EXECUTOR_UNAVAILABLE`. Private request failures use `ACP_PROTOCOL` with `private_request_invalid`, `private_request_rejected`, `private_request_missing` or `private_request_mismatch`. Preserve the command identity, withhold all body fields and refuse reconstruction until the original evidence is available.
+
 | HTTP | Code | Reason | Recovery |
 | --- | --- | --- | --- |
 | 400 | `PRECONDITION` | `invalid_project_request` | Invalid closed request or malformed cursor. |

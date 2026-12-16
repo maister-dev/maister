@@ -10,6 +10,7 @@ import pino, { type Logger } from "pino";
 
 import { RetainedWorkspaceReleaseSchema } from "./workspace-prepare-schema";
 import { lockConsensusDraftCommandHierarchy } from "./consensus-command-admission";
+import { storePrivateRequest, type PrivateCommandKind } from "./private-command-request";
 import { redactPayload } from "./redact";
 import { OPEN_COMMAND_STATES, TERMINAL_COMMAND_STATES } from "./types";
 
@@ -73,6 +74,14 @@ export async function insertCommand(
   tx: Db,
   input: InsertCommandInput,
 ): Promise<ExecutionCommand> {
+  return insertCommandRow(tx, input, redactPayload(input.kind, input.payload));
+}
+
+async function insertCommandRow(
+  tx: Db,
+  input: InsertCommandInput,
+  projection: Record<string, unknown>,
+): Promise<ExecutionCommand> {
   // A partial disposition must never redact to the unclaimed release variant.
   const payload = input.payload;
   if (
@@ -93,7 +102,7 @@ export async function insertCommand(
       assignmentEpoch: input.assignmentEpoch,
       kind: input.kind,
       targetSessionId: input.targetSessionId ?? null,
-      payload: redactPayload(input.kind, input.payload),
+      payload: projection,
       createIntent: input.createIntent ?? null,
       state: "queued",
       attempts: 0,
@@ -106,6 +115,22 @@ export async function insertCommand(
     .catch(rethrowCommandAdmissionError);
 
   return row;
+}
+
+export async function insertPrivateCommand(
+  db: Db,
+  input: InsertCommandInput & { kind: PrivateCommandKind },
+): Promise<ExecutionCommand> {
+  return db.transaction(async (tx) => {
+    const row = await insertCommandRow(tx, input, {
+      ...redactPayload(input.kind, input.payload),
+      privateRequestVersion: 1,
+    });
+
+    await storePrivateRequest(tx, row, input.payload);
+
+    return row;
+  });
 }
 
 export async function getCommand(

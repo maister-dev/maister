@@ -69,7 +69,9 @@ x-run-fragments:
   captureWorkspaceAttachment: Claim
   session.steer: Steer
   mcp.prepare: Distribution
+  # Correlated 503 dispositions require delivery.command-outcome.v1 on the active lease.
   uncertainReply: Unknown
+  admissionRefusal: Unsent
   getWorkspaceReviewFingerprint: WorkspaceBase
   getWorkspaceChangeSummary: ChangeSummary
   getWorkspaceRepositoryFiles: WorkspaceBase
@@ -820,6 +822,15 @@ definitions:
       commandId: {"$ref":"#/definitions/Id"}
       outcome: {"enum":["unknown"]}
       reason: {"enum":["effect_unconfirmed"]}
+  Unsent:
+    type: object
+    additionalProperties: false
+    required: [correlationId, commandId, outcome, reason]
+    properties:
+      correlationId: {"$ref":"#/definitions/Id"}
+      commandId: {"$ref":"#/definitions/Id"}
+      outcome: {"enum":["not_sent"]}
+      reason: {"enum":["workload_admission_refused"]}
   Terminal:
     type: object
     additionalProperties: false
@@ -972,6 +983,7 @@ x-examples:
   Text: {"type":"text","text":"fixture"}
   Steer: {"parentCommandId":"11111111-1111-4111-8111-111111111111","turnId":"fixture","incarnationId":"fixture","contentBlocks":[{"type":"text","text":"fixture"},{"type":"runtime_object","objectId":"11111111-1111-4111-8111-111111111111","name":"design.txt"},{"type":"workspace_file_ref","relativePath":"protected/brief.txt","ordinal":1}]}
   Distribution: {"registryDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","artifactDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","entry":"fixture","runtime":"fixture"}
+  Unsent: {"correlationId":"fixture","commandId":"fixture","outcome":"not_sent","reason":"workload_admission_refused"}
   Unknown: {"correlationId":"fixture","commandId":"fixture","outcome":"unknown","reason":"effect_unconfirmed"}
   Terminal: {"commandId":"fixture","generation":1,"evidenceDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
   SourceState: {"projectId":"fixture","revision":"0","binding":"pending"}
