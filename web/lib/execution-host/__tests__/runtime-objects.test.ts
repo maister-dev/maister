@@ -212,4 +212,52 @@ describe("openRuntimeObjectContent range clamping", () => {
       details: { reason: "runtime_object_range_invalid" },
     });
   });
+
+  it("IT-SID-06(a): assembles 25 MiB full read and open-ended Range: bytes=0- over sequential <=8 MiB windows with pinned digest", async () => {
+    const total = 25 * 1024 * 1024;
+    const bytes = Buffer.alloc(total);
+    // Distinct per-window pattern so any offset/reorder bug fails SHA-256 immediately
+    bytes.fill(0x11, 0, 8 * 1024 * 1024);
+    bytes.fill(0x22, 8 * 1024 * 1024, 16 * 1024 * 1024);
+    bytes.fill(0x33, 16 * 1024 * 1024, 24 * 1024 * 1024);
+    bytes.fill(0x44, 24 * 1024 * 1024, total);
+    const fullSha = createHash("sha256").update(bytes).digest("hex");
+
+    // 1. Whole 25 MiB read (range omitted)
+    const fFull = fixture(bytes);
+    const fullResult = await read(fFull);
+    expect(fFull.seen).toHaveLength(4);
+    for (const r of fFull.seen) {
+      expect(r).toBeDefined();
+      expect(r!.end! - r!.start + 1).toBeLessThanOrEqual(8 * 1024 * 1024);
+    }
+    expect(fullResult.content.bytes.byteLength).toBe(total);
+    expect(createHash("sha256").update(fullResult.content.bytes).digest("hex")).toBe(fullSha);
+    expect(fullResult.content.contentRange).toBeNull();
+    expect(fullResult.content.contentDigest).toBe(objectDigest(fullSha));
+    expect(fullResult.content.reprDigest).toBe(objectDigest(fullSha));
+
+    // 2. Open-ended Range: bytes=0- (25 MiB)
+    const fOpen = fixture(bytes);
+    const openResult = await read(fOpen, { start: 0 });
+    expect(fOpen.seen).toHaveLength(4);
+    expect(openResult.content.bytes.byteLength).toBe(total);
+    expect(createHash("sha256").update(openResult.content.bytes).digest("hex")).toBe(fullSha);
+    expect(openResult.content.contentRange).toBe(`bytes 0-${total - 1}/${total}`);
+
+    // 3. Explicit multi-window interior range (>8 MiB)
+    const fSlice = fixture(bytes);
+    const sliceStart = 1024;
+    const sliceEnd = 9 * 1024 * 1024 + 1023;
+    const expectedSliceSha = createHash("sha256")
+      .update(bytes.subarray(sliceStart, sliceEnd + 1))
+      .digest("hex");
+    const sliceResult = await read(fSlice, { start: sliceStart, end: sliceEnd });
+    expect(fSlice.seen).toHaveLength(2);
+    expect(sliceResult.content.bytes.byteLength).toBe(sliceEnd - sliceStart + 1);
+    expect(createHash("sha256").update(sliceResult.content.bytes).digest("hex")).toBe(expectedSliceSha);
+    expect(sliceResult.content.contentRange).toBe(`bytes ${sliceStart}-${sliceEnd}/${total}`);
+    expect(sliceResult.content.contentDigest).toBe(objectDigest(expectedSliceSha));
+    expect(sliceResult.content.reprDigest).toBe(objectDigest(fullSha));
+  });
 });

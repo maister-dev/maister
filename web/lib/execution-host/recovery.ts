@@ -36,13 +36,13 @@ import { buildEnvelope } from "./ledger";
 import { defaultTransport, transportForExecutionHost } from "./default-transport";
 import { isAddressedRetainedWorkspaceCommand, recoverWorkspacePreparation } from "./workspace-prepare-delivery";
 import { recoverWorkspaceInputCaptures, recoverWorkspacePreflight } from "./workspace-input-recovery";
-import { configuredSelectedExecutionEndpoint } from "./selected-endpoint";
 import { reportLegacyActiveRuns } from "./legacy";
 import {
   reportUnreconciledCommands,
   retireEligibleCommands,
 } from "./retirement";
 import { reconcileStoredPromptEvidence } from "./prompt-evidence";
+import { MULTI_WINDOW_ATTEMPT_DEADLINE_MS } from "../../../runtime/execution-host-object-transfer";
 import { DELIVERING_IN_FLIGHT_GRACE_MS, EXECUTION_HOST_PERMANENTLY_LOST } from "./types";
 import {
   reduceRuntimeObjectEvidence,
@@ -56,7 +56,7 @@ import {
 } from "./steer-settlement";
 
 import { parseRuntimeObjectWireMetadata } from "@/lib/supervisor-client";
-import { executionAssignments, executionHosts, runs } from "@/lib/db/schema";
+import { executionAssignments, executionCommands, executionHosts, runs } from "@/lib/db/schema";
 import { getDb } from "@/lib/db/client";
 import { MaisterError } from "@/lib/errors";
 
@@ -93,6 +93,22 @@ export type RecoveryOptions = {
 };
 
 function ageMs(row: ExecutionCommand, now: Date): number {
+  if (row.kind === "runtime_object.upload" && row.state === "delivering") {
+    // ADR-245 Decision B: preserve deliveringSince as attempt start for the fixed
+    // 120s attempt deadline, while reading updatedAt as the verified advancing
+    // window_ack progress timestamp so healthy >60s uploads stay delivering.
+    if (
+      row.deliveringSince &&
+      now.getTime() - row.deliveringSince.getTime() >= MULTI_WINDOW_ATTEMPT_DEADLINE_MS
+    ) {
+      return now.getTime() - row.deliveringSince.getTime();
+    }
+    const latestProgressMs = Math.max(
+      row.deliveringSince?.getTime() ?? 0,
+      row.updatedAt.getTime(),
+    );
+    return now.getTime() - latestProgressMs;
+  }
   const since = row.deliveringSince ?? row.updatedAt;
 
   return now.getTime() - since.getTime();
@@ -498,7 +514,7 @@ export async function recoverExecutionCommands(
     errors: [],
   };
   const hosts = new Map<string, ExecutionHost | null>();
-  if (configuredSelectedExecutionEndpoint() && defaultHostTransport.sendWorkspaceMaterialization) {
+  if (defaultHostTransport.sendWorkspaceMaterialization) {
     await recoverWorkspaceInputCaptures(db, defaultHostTransport, (runId, error) => {
       const reason = error instanceof MaisterError ? error.details?.reason : undefined;
 
@@ -509,7 +525,7 @@ export async function recoverExecutionCommands(
       summary.errors.push(`workspace inputs ${runId}: ${reason ?? "unexpected_error"}`);
     });
   }
-  if (configuredSelectedExecutionEndpoint() && defaultHostTransport.sendWorkspaceWorkload) {
+  if (defaultHostTransport.sendWorkspaceWorkload) {
     await recoverWorkspacePreflight(db, (runId, error) => {
       const reason = error instanceof MaisterError ? error.details?.reason : undefined;
 
@@ -781,11 +797,34 @@ export async function recoverExecutionCommands(
       }
       if (row.state === "delivering" && !receipt?.inflight &&
         (!row.nextAttemptAt || row.nextAttemptAt <= at)) {
-        await casTransition(db, row.id, ["delivering"], row.attempts, {
-          state: "queued", deliveringSince: null, nextAttemptAt: null,
-          maxAttempts: Math.max(row.maxAttempts, row.attempts + 1),
-          transportState: "reconciliation_required",
-        }, { logger, now: at });
+        // ADR-245 Decision B: recheck verified progress timestamp (updated_at)
+        // inside the recovery CAS so a racing verified window_ack cannot be
+        // clobbered by a stale recovery sweep.
+        const [requeued] = await db
+          .update(executionCommands)
+          .set({
+            state: "queued",
+            deliveringSince: null,
+            nextAttemptAt: null,
+            maxAttempts: Math.max(row.maxAttempts, row.attempts + 1),
+            transportState: "reconciliation_required",
+            updatedAt: at,
+          })
+          .where(
+            and(
+              eq(executionCommands.id, row.id),
+              eq(executionCommands.state, "delivering"),
+              eq(executionCommands.attempts, row.attempts),
+              eq(executionCommands.updatedAt, row.updatedAt),
+            ),
+          )
+          .returning({ id: executionCommands.id });
+        if (requeued) {
+          logger.info(
+            { commandId: row.id, runId: row.runId, attempts: row.attempts },
+            "runtime-object-upload-requeued-after-expiry",
+          );
+        }
       }
       summary.skippedInFlight += 1;
       return;

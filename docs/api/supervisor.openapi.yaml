@@ -726,10 +726,13 @@ paths:
       tags: [execution-host]
       summary: Read additive Stage B execution-host capabilities (Implemented — ADR-167)
       description: |
-        Read-only, host-derived capability document. The web registrar obtains
-        `hostKey` and `bootId` from `/health`, not this body; a 404 is the only
-        bounded legacy signal. Malformed or partial documents fail closed and
-        cannot select canonical runs. No request-body identifier is accepted.
+        Read-only, host-derived capability document. Optional identity fields
+        (`hostKey`, `bootId`, `storeId`, Designed — ADR-245) correlate the
+        snapshot with `/health` to eliminate restart races. A 404 is the only
+        bounded legacy signal. Malformed `MAISTER_STRUCTURED_ASK_FILE_RUNNERS`
+        degrades fail-closed (omitting AI file-runner qualification with WARN
+        logging, never HTTP 500). Malformed or partial documents fail closed
+        and cannot select canonical runs. No request-body identifier is accepted.
       operationId: getExecutionHostCapabilities
       responses:
         "200":
@@ -5731,12 +5734,14 @@ components:
             required: [type]
             additionalProperties: true
             properties:
-              type: { type: string, enum: [text, resource_link, resource, runtime_object] }
+              type: { type: string, enum: [text, resource_link, resource, runtime_object, workspace_file_ref] }
               text: { type: string }
               uri: { type: string }
               name: { type: string }
               mimeType: { type: string }
               objectId: { type: string, format: uuid }
+              relativePath: { type: string, maxLength: 1024, description: "(Designed — ADR-245) Workspace-relative file path for negotiated workspace_file_ref blocks; resolved and confined strictly on the owning supervisor." }
+              ordinal: { type: integer, minimum: 0, maximum: 29, description: "(Designed — ADR-245) Turn attachment ordinal for workspace_file_ref blocks." }
     SendPromptStopReason:
       type: string
       enum: [end_turn, max_tokens, max_turn_requests, refusal, cancelled]
@@ -6028,6 +6033,11 @@ components:
       required: [dataPlaneVersion, eventStream, asyncPrompt, runtimeObjects, limits]
       properties:
         dataPlaneVersion: { type: string, enum: ["execution-host-data-plane.v1"] }
+        hostKey: { type: string, minLength: 1, maxLength: 128, description: "(Designed — ADR-245) Optional host key correlation for direct capability freshness." }
+        bootId: { type: string, minLength: 1, maxLength: 128, description: "(Designed — ADR-245) Optional boot ID correlation for direct capability freshness." }
+        storeId: { type: string, minLength: 1, maxLength: 128, description: "(Designed — ADR-245) Optional SQLite store ID correlation." }
+        multiWindowUploadV2: { type: boolean, description: "(Designed — ADR-245) Advertises support for bounded multi-window outbound runtime-object uploads up to 25 MiB." }
+        workspaceFileRefV1: { type: boolean, description: "(Designed — ADR-245) Advertises support for negotiated host-confined workspace_file_ref prompt blocks." }
         workspaceProtocol:
           type: array
           minItems: 1
@@ -6952,12 +6962,14 @@ components:
             required: [type]
             additionalProperties: true
             properties:
-              type: { type: string, enum: [text, resource_link, resource, runtime_object] }
+              type: { type: string, enum: [text, resource_link, resource, runtime_object, workspace_file_ref] }
               text: { type: string }
               uri: { type: string }
               name: { type: string }
               mimeType: { type: string }
               objectId: { type: string, format: uuid }
+              relativePath: { type: string, maxLength: 1024, description: "(Designed — ADR-245) Workspace-relative file path for negotiated workspace_file_ref blocks; resolved and confined strictly on the owning supervisor." }
+              ordinal: { type: integer, minimum: 0, maximum: 29, description: "(Designed — ADR-245) Turn attachment ordinal for workspace_file_ref blocks." }
         parentCommandId:
           type: string
           format: uuid

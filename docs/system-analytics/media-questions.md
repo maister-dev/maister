@@ -290,3 +290,20 @@ before opening the question. Other facade origins retain their existing grammar.
 The recorded host capability is reserved for combinations qualified in the
 first release. Fixture host registrations can exercise the v2 contract before
 that release advertises it.
+
+**Authoritative capability separation (Designed — [ADR-245](../decisions/adr-245.md)):**
+All capability consumers evaluate through one shared typed evaluator
+(`web/lib/execution-host/capability-decision.ts`) backed by a single strict Zod
+schema (`runtime/structured-ask-capability.ts`) across direct (`L`/`D`) and
+enrolled outbound (`W`/`H`) transports. Host-only `data_plane_media`
+(`run_attachment:publish`, CLI/check-only Flow v2 `MAISTER_ANSWER_<alias>`
+bindings, and Scratch plain uploads) checks runtime-object, protected-input,
+and transfer-window support without requiring `MAISTER_STRUCTURED_ASK_FILE_RUNNERS`.
+AI Structured Ask v2 recipients (`ai_file_question`) require fresh direct
+readiness or a live matched outbound lease **and** a valid tuple of
+`structuredAskMediaVersion === 2` plus 1–20 unique exact `adapter:model` pairs
+containing the pinned recipient's exact `adapter:model` (version-only JSON is
+refused; malformed workload env degrades fail-closed with WARN and never
+returns HTTP 500 on `/capabilities`). Trusted `scratch-ask` v2 is admitted by
+`workspace-session-inputs` while forged origin/toolset pairs remain rejected.
+See [Scratch input delivery](scratch-input-delivery.md).

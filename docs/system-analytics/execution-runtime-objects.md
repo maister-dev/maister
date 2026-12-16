@@ -304,6 +304,27 @@ authorized object ID. Keep existing range caps, integrity checks and
 attachment policy. C-09 proves the returned-byte digest and both the
 authorized and revoked read paths against the selected host.
 
+## Multi-window uploads, streamed range reads and Scratch holds (Designed — ADR-245)
+
+Objects up to 25 MiB traverse outbound WSS and HTTPS-only channels over
+sequential ≤8 MiB windows (`multiWindowUploadV2`, migration `0506`) into one
+supervisor `PUT /runtime-objects/{id}/content` stream under one
+`runtime_object.upload` command ID. A mid-stream transport abort unlinks
+`.partial`, destroys the local socket with error, and keeps the supervisor
+command receipt in `phase = "accepted"` so restart-from-zero under the same
+`commandId` succeeds; only a complete-length SHA-256 mismatch transitions the
+receipt to terminal `rejected`. Whole-object reads (>8 MiB) and open-ended or
+multi-window `Range` requests assemble sequential verified ≤8 MiB windows
+pinned to `(generation, ETag, Repr-Digest)` without full-object double buffering
+or S3 amplification; invalid ranges unify on `runtime_object_range_invalid`
+(HTTP `416` across direct and outbound gateways); passive previews (`view=preview`)
+reject `byteSize > 8 MiB` from metadata before fetching bytes.
+`evaluateRuntimeObjectHold` additionally protects `scratch_turn_input_items`
+references, and `assertRuntimeObjectsReferenceable` sorts deduplicated IDs
+(`ORDER BY id`) before `FOR UPDATE` to prevent lock-order deadlocks. See
+[Scratch input delivery](scratch-input-delivery.md) and
+[ADR-245](../decisions/adr-245.md).
+
 ## Expectations
 
 - **OBJ-01:** Manager contracts/catalogs expose opaque object IDs and typed metadata, never a host filesystem path.

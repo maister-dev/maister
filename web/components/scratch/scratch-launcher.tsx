@@ -1146,6 +1146,9 @@ export function ScratchLauncher({
                 materializing: t("launchStage.materializing"),
                 spawning: t("launchStage.spawning"),
                 session_ready: t("launchStage.session_ready"),
+                workspace_preparing: t("launchStage.worktree_created"),
+                inputs_publishing: t("launchStage.materializing"),
+                ready_for_create: t("launchStage.spawning"),
               }[launchStage]
             }
           </span>

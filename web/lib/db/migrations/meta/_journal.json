@@ -3515,6 +3515,20 @@
       "when": 1797275260859,
       "tag": "0505_stage_d_browser_authorization_indexes",
       "breakpoints": true
+    },
+    {
+      "idx": 506,
+      "version": "7",
+      "when": 1797364309868,
+      "tag": "0506_stage_d_multi_window_relay",
+      "breakpoints": true
+    },
+    {
+      "idx": 507,
+      "version": "7",
+      "when": 1797369051878,
+      "tag": "0507_scratch_input_delivery",
+      "breakpoints": true
     }
   ]
 }

@@ -25,6 +25,7 @@ import {
   hitlMediaUses,
   mediaPublications,
   executionCommands,
+  runSessions,
   runSessionIncarnations,
 } from "@/lib/db/schema";
 import {
@@ -134,7 +135,19 @@ it("CT-MQ-01 opens one v2 question with sealed author material on a supporting F
   const { host, assignment, hosts } = await fakeExecutionHosts(db, { fake, runId });
   if (!assignment) throw new Error("Missing fixture assignment");
   await db.update(registeredHosts)
-    .set({ capabilities: { structuredAskMediaVersion: 2 } })
+    .set({
+      capabilities: {
+        ...host.capabilities,
+        structuredAskMediaVersion: 2,
+        structuredAskFileRunners: ["claude:mock"],
+        capabilityEvidence: {
+          evidenceVersion: 1,
+          sourceMode: "direct",
+          bootId: host.lastBootId ?? "fake-boot",
+          observedAt: new Date().toISOString(),
+        },
+      },
+    })
     .where(eq(registeredHosts.id, host.id));
   const client = await hosts.forAssignment(assignment);
   const hold = Promise.withResolvers<{ stopReason: "end_turn"; meta: null }>();
@@ -144,6 +157,20 @@ it("CT-MQ-01 opens one v2 question with sealed author material on a supporting F
     const session = await client.createSession({
       stepId, sessionName: stepId, executor: { agent: "claude", model: "mock" },
     });
+    await db
+      .update(runSessions)
+      .set({
+        runnerSnapshot: {
+          id: "claude-mock",
+          adapter: "claude",
+          capabilityAgent: "claude",
+          model: "mock",
+          provider: { kind: "anthropic" },
+          providerKind: "anthropic",
+          permissionPolicy: "default",
+        },
+      })
+      .where(eq(runSessions.runId, runId));
     await client.prompt(session.hostSessionId, { stepId, prompt: "Review the layout" }, {
       admitOwner: await seedNodePromptOwner(db, client, session.hostSessionId, { stepId }),
     });
@@ -1392,3 +1419,77 @@ it("IT-ASK-MIGRATE preserves live and historical legacy questions and the specia
     await prior.stop();
   }
 }, 180_000);
+
+it("IT-SID-03: version-only structuredAskMediaVersion=2 without qualified runners is refused for AI recipients", async () => {
+  const fake = createFakeExecutionHost();
+  const projectId = await seedProject(database.db);
+  const runId = await seedRun(database.db, { projectId, runKind: "flow", status: "Running" });
+  await seedWorkspace(database.db, {
+    runId,
+    projectId,
+    worktreePath: "/tmp/flow-media-neg/work",
+    parentRepoPath: "/tmp/flow-media-neg",
+  });
+  const { host, assignment, hosts } = await fakeExecutionHosts(db, { fake, runId });
+  if (!assignment) throw new Error("Missing fixture assignment");
+  // Version-only injection (NO structuredAskFileRunners) MUST be refused!
+  await db
+    .update(registeredHosts)
+    .set({ capabilities: { structuredAskMediaVersion: 2 } })
+    .where(eq(registeredHosts.id, host.id));
+  const client = await hosts.forAssignment(assignment);
+  const hold = Promise.withResolvers<{ stopReason: "end_turn"; meta: null }>();
+  fake.setPromptBehavior(() => hold.promise);
+  try {
+    const stepId = "review";
+    const session = await client.createSession({
+      stepId,
+      sessionName: stepId,
+      executor: { agent: "claude", model: "mock" },
+    });
+    await client.prompt(session.hostSessionId, { stepId, prompt: "Review the layout" }, {
+      admitOwner: await seedNodePromptOwner(db, client, session.hostSessionId, { stepId }),
+    });
+    const [attempt] = await db.select().from(nodeAttempts).where(eq(nodeAttempts.runId, runId));
+    const token = await issueFlowQuestionNodeToken({
+      projectId,
+      runId,
+      nodeAttemptId: attempt.id,
+      agentId: "reviewer",
+      assignmentId: assignment.id,
+      promptOrdinal: 0,
+      db,
+    });
+    const res = await postFlowNodeHumanAsk(
+      askRequest(
+        {
+          requestKey: "v2-version-only-neg",
+          question: "Attach screenshot",
+          schema: {
+            kind: "structured_ask",
+            version: 2,
+            sections: [
+              {
+                title: "Review",
+                questions: [
+                  {
+                    id: "q1",
+                    type: "file",
+                    label: "Screenshot",
+                    required: false,
+                  },
+                ],
+              },
+            ],
+          },
+        },
+        token.secret,
+      ),
+    );
+    expect(res.status).toBe(409);
+    const body = await res.json();
+    expect(body.details?.reason).toBe("structured_ask_version_unavailable");
+  } finally {
+    hold.resolve({ stopReason: "end_turn", meta: null });
+  }
+});

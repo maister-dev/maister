@@ -6,6 +6,7 @@ import type {
 import type { ReceiptAdmission } from "../outbox-budget";
 
 import { once } from "node:events";
+import { existsSync } from "node:fs";
 import * as filesystem from "node:fs/promises";
 import { DatabaseSync } from "node:sqlite";
 import { createHash, randomUUID } from "node:crypto";
@@ -34,6 +35,7 @@ import {
   completePrompt,
   envelope,
   postJson,
+  waitFor,
   type BootedHost,
 } from "./_fixtures/boot-host";
 
@@ -1453,5 +1455,102 @@ describe("runtime object crash-gap recovery", () => {
     );
 
     expect(Buffer.from(await content.arrayBuffer())).toEqual(payload);
+  });
+
+  it("IT-SID-05(e): mid-stream socket abort leaves upload receipt accepted so restart-from-zero under the same commandId succeeds", async () => {
+    const { host, fence, objectId } = await reservedHost();
+    const row = host.hostState.getRuntimeObject(objectId)!;
+    const partial = `${row.privatePath}.1.partial`;
+    const commandId = randomUUID();
+    const headers = uploadHeaders(fence, commandId);
+
+    // Send only the first half of the declared body, then destroy the raw TCP socket!
+    const url = new URL(`${host.url}/runtime-objects/${objectId}/content`);
+    await new Promise<void>((resolve) => {
+      const req = request({
+        hostname: url.hostname,
+        port: Number(url.port),
+        path: url.pathname,
+        method: "PUT",
+        headers,
+      });
+      req.on("error", () => resolve());
+      req.on("close", () => resolve());
+      req.write(payload.subarray(0, Math.floor(payload.byteLength / 2)));
+      setTimeout(() => req.destroy(), 30);
+    });
+
+    // Wait until server recorded the accepted receipt AND rolled back partial bytes
+    await waitFor(() => {
+      const receipt = host.hostState.getReceipt(commandId);
+      const file = host.hostState.getRuntimeFile(`object:${objectId}`);
+      return receipt !== null && file?.writtenBytes === 0 && !existsSync(partial);
+    });
+
+    expect(await exists(partial)).toBe(false);
+    const receiptAfterAbort = host.hostState.getReceipt(commandId);
+    expect(receiptAfterAbort?.phase).toBe("accepted");
+
+    // Restart from byte 0 under the EXACT SAME commandId MUST succeed!
+    const retried = await upload(host, objectId, headers);
+    expect(retried.status).toBe(200);
+    expect(await retried.json()).toMatchObject({
+      objectId,
+      state: "available",
+      sha256: checksum,
+    });
+    expect(host.hostState.getReceipt(commandId)?.phase).toBe("completed");
+  });
+
+  it("IT-SID-05(f): complete-length SHA-256 mismatch terminally rejects the receipt", async () => {
+    const { host, fence, objectId } = await reservedHost();
+    const commandId = randomUUID();
+    const headers = uploadHeaders(fence, commandId);
+    const corrupted = Buffer.from(payload);
+    corrupted[corrupted.byteLength - 1] ^= 0xff;
+
+    const first = await fetch(`${host.url}/runtime-objects/${objectId}/content`, {
+      method: "PUT",
+      headers,
+      body: corrupted,
+    });
+    expect(first.status).toBe(409);
+    expect(host.hostState.getReceipt(commandId)?.phase).toBe("rejected");
+
+    // Replay under the same commandId stays terminally rejected
+    const replay = await upload(host, objectId, headers);
+    expect(replay.status).toBe(409);
+    expect(replay.headers.get("x-maister-command-replayed")).toBe("true");
+  });
+
+  it("IT-SID-05(g): crash after atomic rename before SQLite seal reconciles to available and completes the accepted receipt on restart", async () => {
+    const { host, fence, objectId } = await reservedHost();
+    const row = host.hostState.getRuntimeObject(objectId)!;
+    const commandId = randomUUID();
+    const headers = uploadHeaders(fence, commandId);
+
+    // Simulate crash right after publishObject(temporary, privatePath) before updateRuntimeObject('available')
+    const crash = vi
+      .spyOn(host.hostState, "updateRuntimeObject")
+      .mockImplementationOnce(() => {
+        throw new Error("simulated crash between atomic rename and SQLite seal");
+      });
+    const crashed = await upload(host, objectId, headers);
+    crash.mockRestore();
+    expect(crashed.status).toBeGreaterThanOrEqual(500);
+    expect(await exists(row.privatePath)).toBe(true);
+    expect(host.hostState.getRuntimeObject(objectId)?.state).toBe("pending");
+    expect(host.hostState.getReceipt(commandId)?.phase).toBe("accepted");
+
+    const restarted = await restart(host);
+    expect(restarted.hostState.getRuntimeObject(objectId)).toMatchObject({
+      state: "available",
+      sha256: checksum,
+      sizeBytes: payload.byteLength,
+    });
+    expect(restarted.hostState.getReceipt(commandId)).toMatchObject({
+      phase: "completed",
+      httpStatus: 200,
+    });
   });
 });

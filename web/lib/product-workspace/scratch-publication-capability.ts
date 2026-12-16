@@ -13,7 +13,7 @@ import { PRODUCT_ARTIFACT_SCOPE, RUN_ATTACHMENT_PUBLISH_SCOPE } from "./artifact
 import { agentFacadeMcpServerForRun } from "@/lib/agents/launch";
 import { projectTokens, runs, scratchRuns } from "@/lib/db/schema";
 import { lockCurrentSessionAssignment } from "@/lib/execution-host/session-binding";
-import { readMediaQuestionVersion } from "@/lib/services/structured-ask-media";
+import { readDataPlaneMediaCapability } from "@/lib/services/structured-ask-media";
 import { stampRunHostGrant } from "@/lib/execution-host/project-run-credentials";
 import { generateToken } from "@/lib/tokens/secret";
 
@@ -82,7 +82,7 @@ export async function productScratchFacade(db: Db, client: BoundClient) {
       .for("update", { of: scratchRuns });
 
     if (!owner?.projectId) return null;
-    const media = await readMediaQuestionVersion(tx, assignmentId) === "2";
+    const media = await readDataPlaneMediaCapability(tx, assignmentId);
 
     await tx
       .update(projectTokens)

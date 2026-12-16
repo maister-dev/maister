@@ -87,11 +87,16 @@ const stageDGroup = COVERAGE_GROUPS["stage-d"];
 
 const onboardingGroup = COVERAGE_GROUPS["supervisor-onboarding"];
 const hostBrowserAuthorizationGroup = COVERAGE_GROUPS["host-browser-authorization"];
+const scratchInputDeliveryGroup = COVERAGE_GROUPS["scratch-input-delivery"];
 
 const ANALYTICS_GROUPS = [
   {
     ...COVERAGE_GROUPS["remote-project-execution"],
     traceabilityFile: basename(COVERAGE_GROUPS["remote-project-execution"].matrixPath),
+  },
+  {
+    ...scratchInputDeliveryGroup,
+    traceabilityFile: basename(scratchInputDeliveryGroup.matrixPath),
   },
   {
     ...hostBrowserAuthorizationGroup,

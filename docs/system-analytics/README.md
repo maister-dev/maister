@@ -120,6 +120,8 @@ One row per file — this table is the **canonical index** of the folder
 | Runs | [`runs.md`](runs.md) | Run state machine, ACP keep-alive + checkpoint. |
 | Scheduler | [`scheduler.md`](scheduler.md) | One polymorphic cron clock: job kinds, leases, dispatcher consumers, cadences. |
 | Scratch runs | [`scratch-runs.md`](scratch-runs.md) | Ad-hoc conversational ACP sessions in managed worktrees (`run_kind=scratch`) on the run/HITL/diff/promote substrate. |
+| Scratch input delivery | [`scratch-input-delivery.md`](scratch-input-delivery.md) | Designed ([ADR-245](../decisions/adr-245.md)): authoritative file capabilities across L/D/W/H, bounded multi-window runtime objects up to 25 MiB, and durable addressed Scratch input delivery. |
+| Scratch input delivery traceability | [`scratch-input-delivery-traceability.md`](scratch-input-delivery-traceability.md) | Requirement, edge-case, task, and primary-test coverage matrix for [ADR-245](../decisions/adr-245.md). |
 | Sessions | [`sessions.md`](sessions.md) | Flow runner & session model (ADR-114, Implemented): unified `flowRunnerConfigSchema`, `default`/solo/named sessions, `run_sessions` as the sole run-runner source of truth, per-project connect-time slot bindings, checkpoint→`session/resume` session switch, supervisor `sessionName` attribution. |
 | Social board | [`social-board.md`](social-board.md) | Social board substrate (ADR-083, Implemented): task comments with expanded `KEY-N` mentions, domain-written activity, auto-subscriptions, per-recipient inbox, polymorphic actor pair. |
 | Studio AI assistant | [`studio-ai-assistant.md`](studio-ai-assistant.md) | Flow Studio AI authoring assistant (ADR-097/110): read-only ACP session emitting validated in-place edit actions; Commit/Discard boundary. |

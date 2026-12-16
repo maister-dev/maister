@@ -31,7 +31,11 @@ import {
 } from "../registrar";
 import { primeResolverForTests, resetResolverForTests } from "../resolver";
 import { reduceRuntimeObjectEvidence } from "../runtime-object-evidence";
-import { readRuntimeObjectContent } from "../runtime-objects";
+import { assertRuntimeObjectsReferenceable } from "../runtime-object-holds";
+import {
+  openRuntimeObjectContent,
+  readRuntimeObjectContent,
+} from "../runtime-objects";
 
 import {
   executionAssignments,
@@ -891,5 +895,154 @@ describe("runtime object crash-gap recovery through a real host restart", () => 
 
     expect(hostRow.status).toBe(200);
     expect(await hostRow.json()).toMatchObject({ state: "deleted" });
+  });
+});
+
+describe("IT-SID-06 verified >8 MiB range reads and deadlock-free hold locking", () => {
+  it("IT-SID-06(a): uploads a 9 MiB object and streams verified full, open-ended, and >8 MiB explicit range reads from a real host", async () => {
+    const project = await seedProjectRow(database.db);
+    const runId = await seedRun(database.db, { projectId: project.id });
+    const assignment = await db.transaction((tx) =>
+      mintAssignment(tx, {
+        runId,
+        hostId: host.id,
+        reason: "launch",
+      }),
+    );
+    const client = await createExecutionHosts({ db, transport }).forAssignment(
+      assignment,
+    );
+    const size = 8 * 1024 * 1024 + 1_048_576; // 9 MiB (> 8 MiB single window)
+    const bytes = Buffer.alloc(size);
+    for (let i = 0; i < size; i += 4096) {
+      bytes[i] = (i / 4096) & 0xff;
+      bytes[i + 1] = ((i / 4096) >> 8) & 0xff;
+    }
+    const sha256 = createHash("sha256").update(bytes).digest("hex");
+    const objectId = randomUUID();
+
+    await client.reserveRuntimeObject({
+      objectId,
+      kind: "attachment",
+      logicalName: "large-9mib.bin",
+      mimeType: "application/octet-stream",
+      sizeBytes: size,
+      sha256,
+      generation: 1,
+      retentionClass: "run",
+    });
+    await client.uploadRuntimeObject({
+      objectId,
+      generation: 1,
+      sha256,
+      bytes,
+    });
+    await deliverAvailable(objectId);
+
+    const readStreamSha = async (body: ReadableStream<Uint8Array>) => {
+      const hash = createHash("sha256");
+      let total = 0;
+      const reader = body.getReader();
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        total += value.byteLength;
+        hash.update(value);
+      }
+      return { total, sha256: hash.digest("hex") };
+    };
+
+    // 1. Full read (range undefined)
+    const full = await openRuntimeObjectContent({ db, runId, objectId });
+    expect(full.content.contentLength).toBe(size);
+    expect(full.content.contentRange).toBeNull();
+    expect(full.content.etag).toBe(`"1-${sha256}"`);
+    expect(await readStreamSha(full.content.body)).toEqual({
+      total: size,
+      sha256,
+    });
+
+    // 2. Open-ended range: bytes=0-
+    const openEnded = await openRuntimeObjectContent({
+      db,
+      runId,
+      objectId,
+      range: { start: 0 },
+    });
+    expect(openEnded.content.contentLength).toBe(size);
+    expect(openEnded.content.contentRange).toBe(`bytes 0-${size - 1}/${size}`);
+    expect(await readStreamSha(openEnded.content.body)).toEqual({
+      total: size,
+      sha256,
+    });
+
+    // 3. Explicit >8 MiB range
+    const start = 1024;
+    const end = 8 * 1024 * 1024 + 2048;
+    const expectedSlice = bytes.subarray(start, end + 1);
+    const expectedSliceSha = createHash("sha256")
+      .update(expectedSlice)
+      .digest("hex");
+    const explicit = await openRuntimeObjectContent({
+      db,
+      runId,
+      objectId,
+      range: { start, end },
+    });
+    expect(explicit.content.contentLength).toBe(expectedSlice.byteLength);
+    expect(explicit.content.contentRange).toBe(`bytes ${start}-${end}/${size}`);
+    expect(await readStreamSha(explicit.content.body)).toEqual({
+      total: expectedSlice.byteLength,
+      sha256: expectedSliceSha,
+    });
+  }, 60_000);
+
+  it("IT-SID-06(d): locks runtime objects in deterministic id order under concurrent reversed assertRuntimeObjectsReferenceable calls", async () => {
+    const project = await seedProjectRow(database.db);
+    const runId = await seedRun(database.db, { projectId: project.id });
+    const assignment = await db.transaction((tx) =>
+      mintAssignment(tx, { runId, hostId: host.id, reason: "launch" }),
+    );
+    const client = await createExecutionHosts({ db, transport }).forAssignment(
+      assignment,
+    );
+    const makeObject = async (label: string) => {
+      const bytes = Buffer.from(`hold-order-${label}`);
+      const sha256 = createHash("sha256").update(bytes).digest("hex");
+      const objectId = randomUUID();
+      await client.reserveRuntimeObject({
+        objectId,
+        kind: "attachment",
+        logicalName: `${label}.txt`,
+        mimeType: "text/plain",
+        sizeBytes: bytes.byteLength,
+        sha256,
+        generation: 1,
+        retentionClass: "run",
+      });
+      await client.uploadRuntimeObject({
+        objectId,
+        generation: 1,
+        sha256,
+        bytes,
+      });
+      await deliverAvailable(objectId);
+      return objectId;
+    };
+
+    const idA = await makeObject("alpha");
+    const idB = await makeObject("beta");
+    const [lo, hi] = idA < idB ? [idA, idB] : [idB, idA];
+
+    for (let i = 0; i < 15; i += 1) {
+      await Promise.all([
+        db.transaction((tx) =>
+          assertRuntimeObjectsReferenceable(tx, [lo, hi]),
+        ),
+        db.transaction((tx) =>
+          assertRuntimeObjectsReferenceable(tx, [hi, lo]),
+        ),
+      ]);
+    }
   });
 });

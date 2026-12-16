@@ -719,8 +719,6 @@ it.each([
       if (!attempt) throw new Error("The resumed producer must own the active node attempt");
       const { issueProductPublicationNodeToken } = await import("@/lib/agents/tokens");
       const { GET: scopedSources } = await import("@/app/api/v1/ext/runs/[runId]/attachments/sources/route");
-      await db.update(executionHosts).set({ capabilities: { ...host.capabilities, structuredAskMediaVersion: 2 } })
-        .where(eq(executionHosts.id, host.id));
       const credential = await issueProductPublicationNodeToken({
         db, runId, projectId, nodeAttemptId: attempt.id, publicationAssignmentId: resumed.id,
       });
@@ -1416,7 +1414,6 @@ async function assertAddressedRequirement({
       attempt: 1, status: "Running", executionAssignmentId: assignment.id,
     });
     await db.update(runs).set({ status: "Running", currentStepId: nodeId, flowRevisionId: revisionId }).where(eq(runs.id, runId));
-    await db.update(executionHosts).set({ capabilities: { ...host.capabilities, structuredAskMediaVersion: 2 } }).where(eq(executionHosts.id, host.id));
     const { issueProductPublicationNodeToken } = await import("@/lib/agents/tokens");
     const credential = await issueProductPublicationNodeToken({ runId, projectId: project.id,
       nodeAttemptId: namedAttemptId, publicationAssignmentId: assignment.id, db,

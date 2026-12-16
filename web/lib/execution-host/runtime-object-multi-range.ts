@@ -1,0 +1,298 @@
+import "server-only";
+
+import type { RuntimeObjectContentStream } from "./contracts";
+
+import { createHash, randomUUID } from "node:crypto";
+import { open, unlink, type FileHandle } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import {
+  MAX_LOGICAL_OBJECT_BYTES,
+  MAX_OBJECT_RESPONSE_BYTES,
+  objectDigest,
+  objectEtag,
+  parseObjectContentRange,
+  parseObjectDigest,
+} from "../../../runtime/object-integrity";
+
+import { MaisterError } from "@/lib/errors";
+
+const MAX_CONCURRENT_SPOOL_READS = 4;
+const MAX_TOTAL_SPOOL_BYTES = 128 * 1024 * 1024;
+const STREAM_CHUNK_BYTES = 64 * 1024;
+
+let activeSpoolReads = 0;
+let activeSpoolBytes = 0;
+
+function acquireSpoolBudget(bytes: number): () => void {
+  if (
+    activeSpoolReads >= MAX_CONCURRENT_SPOOL_READS ||
+    activeSpoolBytes + bytes > MAX_TOTAL_SPOOL_BYTES
+  ) {
+    throw new MaisterError(
+      "EXECUTOR_UNAVAILABLE",
+      "Runtime object whole-object spool capacity is busy",
+      { details: { reason: "runtime_object_read_pressure" } },
+    );
+  }
+  activeSpoolReads += 1;
+  activeSpoolBytes += bytes;
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    activeSpoolReads = Math.max(0, activeSpoolReads - 1);
+    activeSpoolBytes = Math.max(0, activeSpoolBytes - bytes);
+  };
+}
+
+export async function createVerifiedSpoolStream(input: {
+  totalBytes: number;
+  writeInto: (
+    writeChunk: (chunk: Uint8Array) => Promise<void>,
+  ) => Promise<{
+    contentDigest: string;
+    reprDigest: string;
+    etag: string;
+    contentRange: string | null;
+  }>;
+  signal?: AbortSignal;
+}): Promise<RuntimeObjectContentStream> {
+  const releaseBudget = acquireSpoolBudget(input.totalBytes);
+  const spoolPath = join(tmpdir(), `maister-obj-read-${randomUUID()}.spool`);
+  let handle: FileHandle | undefined;
+  let unlinked = false;
+  let handedOffToStream = false;
+
+  try {
+    handle = await open(spoolPath, "wx+", 0o600);
+    await unlink(spoolPath).catch(() => undefined);
+    unlinked = true;
+
+    let written = 0;
+    const writeChunk = async (chunk: Uint8Array): Promise<void> => {
+      input.signal?.throwIfAborted();
+      let offset = 0;
+      while (offset < chunk.byteLength) {
+        const res = await handle!.write(
+          chunk,
+          offset,
+          chunk.byteLength - offset,
+          written,
+        );
+        if (res.bytesWritten <= 0) {
+          throw new MaisterError(
+            "EXECUTOR_UNAVAILABLE",
+            "Runtime object spool write made no progress",
+            { details: { reason: "runtime_object_spool_failed" } },
+          );
+        }
+        offset += res.bytesWritten;
+        written += res.bytesWritten;
+      }
+    };
+
+    const meta = await input.writeInto(writeChunk);
+    if (written !== input.totalBytes) {
+      throw new MaisterError(
+        "CONFLICT",
+        "Runtime object assembled byte count differs from expected length",
+        { details: { reason: "runtime_object_integrity_mismatch" } },
+      );
+    }
+
+    const fh = handle;
+    let readOffset = 0;
+    let closed = false;
+    const closeHandle = async () => {
+      if (closed) return;
+      closed = true;
+      releaseBudget();
+      await fh.close().catch(() => undefined);
+    };
+
+    const body = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        if (closed || readOffset >= input.totalBytes) {
+          await closeHandle();
+          controller.close();
+          return;
+        }
+        const toRead = Math.min(STREAM_CHUNK_BYTES, input.totalBytes - readOffset);
+        const buf = Buffer.allocUnsafe(toRead);
+        try {
+          const { bytesRead } = await fh.read(buf, 0, toRead, readOffset);
+          if (bytesRead <= 0) {
+            await closeHandle();
+            controller.close();
+            return;
+          }
+          readOffset += bytesRead;
+          controller.enqueue(new Uint8Array(buf.buffer, buf.byteOffset, bytesRead));
+          if (readOffset >= input.totalBytes) {
+            await closeHandle();
+            controller.close();
+          }
+        } catch (err) {
+          await closeHandle();
+          controller.error(err);
+        }
+      },
+      async cancel() {
+        await closeHandle();
+      },
+    });
+    handedOffToStream = true;
+    return {
+      body,
+      contentLength: input.totalBytes,
+      contentRange: meta.contentRange,
+      contentDigest: meta.contentDigest,
+      reprDigest: meta.reprDigest,
+      etag: meta.etag,
+    };
+  } finally {
+    if (!handedOffToStream) {
+      if (handle) await handle.close().catch(() => undefined);
+      if (!unlinked) await unlink(spoolPath).catch(() => undefined);
+      releaseBudget();
+    }
+  }
+}
+
+export async function openVerifiedMultiRangeStream(input: {
+  runId: string;
+  totalSize: number;
+  generation: number;
+  sha256: string;
+  requestedRange?: { start: number; end?: number };
+  openWindow: (range: { start: number; end: number }) => Promise<RuntimeObjectContentStream>;
+  recheckAfter?: () => Promise<void>;
+  signal?: AbortSignal;
+}): Promise<RuntimeObjectContentStream> {
+  const { runId, totalSize, generation, sha256, requestedRange, openWindow, recheckAfter, signal } =
+    input;
+  if (
+    !Number.isSafeInteger(totalSize) ||
+    totalSize < 0 ||
+    totalSize > MAX_LOGICAL_OBJECT_BYTES
+  ) {
+    throw new MaisterError(
+      "CONFLICT",
+      "Runtime object size exceeds supported multi-range bounds",
+      { details: { reason: "runtime_object_integrity_mismatch", runId } },
+    );
+  }
+  const reqStart = requestedRange?.start ?? 0;
+  const reqEnd = requestedRange?.end ?? totalSize - 1;
+  if (
+    !Number.isSafeInteger(reqStart) ||
+    !Number.isSafeInteger(reqEnd) ||
+    reqStart < 0 ||
+    reqEnd < reqStart ||
+    reqEnd >= totalSize
+  ) {
+    throw new MaisterError("PRECONDITION", "Runtime object range is invalid", {
+      details: { reason: "runtime_object_range_invalid", runId },
+    });
+  }
+  const reqLength = reqEnd - reqStart + 1;
+  const expectedEtag = objectEtag(generation, sha256);
+  const expectedReprDigest = objectDigest(sha256);
+  const isFullObject = reqStart === 0 && reqEnd === totalSize - 1;
+
+  return createVerifiedSpoolStream({
+    totalBytes: reqLength,
+    signal,
+    writeInto: async (writeChunk) => {
+      const assembledHash = createHash("sha256");
+      let cursor = reqStart;
+
+      while (cursor <= reqEnd) {
+        signal?.throwIfAborted();
+        const windowEnd = Math.min(
+          reqEnd,
+          cursor + MAX_OBJECT_RESPONSE_BYTES - 1,
+        );
+        const windowLength = windowEnd - cursor + 1;
+        const win = await openWindow({ start: cursor, end: windowEnd });
+        const reader = win.body.getReader();
+        try {
+          const parsedRange = parseObjectContentRange(win.contentRange);
+          const expectedWindowSha = parseObjectDigest(win.contentDigest);
+          if (
+            win.etag !== expectedEtag ||
+            win.reprDigest !== expectedReprDigest ||
+            win.contentLength !== windowLength ||
+            !expectedWindowSha ||
+            !parsedRange ||
+            parsedRange.start !== cursor ||
+            parsedRange.end !== windowEnd ||
+            parsedRange.total !== totalSize
+          ) {
+            throw new MaisterError(
+              "CONFLICT",
+              "Runtime object window metadata differs from pinned representation",
+              { details: { reason: "runtime_object_integrity_mismatch", runId } },
+            );
+          }
+          const windowHash = createHash("sha256");
+          let windowReceived = 0;
+          for (;;) {
+            signal?.throwIfAborted();
+            const { value, done } = await reader.read();
+            if (done) break;
+            windowReceived += value.byteLength;
+            if (windowReceived > windowLength) {
+              throw new MaisterError(
+                "CONFLICT",
+                "Runtime object window exceeded its signed length",
+                { details: { reason: "runtime_object_integrity_mismatch", runId } },
+              );
+            }
+            windowHash.update(value);
+            assembledHash.update(value);
+            await writeChunk(value);
+          }
+          if (
+            windowReceived !== windowLength ||
+            windowHash.digest("hex") !== expectedWindowSha
+          ) {
+            throw new MaisterError(
+              "CONFLICT",
+              "Runtime object window failed integrity verification",
+              { details: { reason: "runtime_object_integrity_mismatch", runId } },
+            );
+          }
+        } catch (error) {
+          await reader.cancel().catch(() => undefined);
+          throw error;
+        } finally {
+          reader.releaseLock();
+        }
+        cursor = windowEnd + 1;
+      }
+
+      const assembledSha256 = assembledHash.digest("hex");
+      if (isFullObject && assembledSha256 !== sha256) {
+        throw new MaisterError(
+          "CONFLICT",
+          "Assembled runtime object failed full SHA-256 verification",
+          { details: { reason: "runtime_object_integrity_mismatch", runId } },
+        );
+      }
+      if (recheckAfter) {
+        await recheckAfter();
+      }
+      return {
+        contentDigest: objectDigest(assembledSha256),
+        reprDigest: expectedReprDigest,
+        etag: expectedEtag,
+        contentRange: requestedRange
+          ? `bytes ${reqStart}-${reqEnd}/${totalSize}`
+          : null,
+      };
+    },
+  });
+}

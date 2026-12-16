@@ -62,7 +62,7 @@ function conflict() {
 }
 
 export function supportsProjectRunnerCheck(
-  lease: ActiveDeliveryLease,
+  lease: Pick<ActiveDeliveryLease, "effectiveOperations">,
 ): boolean {
   return supportsRunnerCheck(lease.effectiveOperations);
 }
@@ -93,7 +93,7 @@ function claimScope(
 
 export async function runnerCheckWorkloadControl(
   db: Db,
-  lease: ActiveDeliveryLease,
+  lease: Pick<ActiveDeliveryLease, "hostId" | "effectiveOperations">,
   relay: ProjectRunnerCheckRelay,
 ): Promise<ProjectRunnerCheckControl> {
   const [reference] = relay.arguments;

@@ -8,7 +8,42 @@ import {
   executionHostCommandIdPattern as uuid,
   isRuntimeEventWatermark,
 } from "./execution-host-reads";
-import { MAX_OBJECT_RESPONSE_BYTES } from "./object-integrity";
+import {
+  MAX_LOGICAL_OBJECT_BYTES,
+  MAX_OBJECT_RESPONSE_BYTES,
+} from "./object-integrity";
+export {
+  MAX_LOGICAL_OBJECT_BYTES,
+  MAX_OBJECT_RESPONSE_BYTES,
+  MAX_MULTI_WINDOW_COUNT,
+  MULTI_WINDOW_ATTEMPT_DEADLINE_MS,
+  MULTI_WINDOW_FINAL_REPLY_DEADLINE_MS,
+  MULTI_WINDOW_OBJECT_UPLOAD_CAPABILITY,
+  MULTI_WINDOW_STATES,
+  MULTI_WINDOW_TICKET_TTL_MS,
+  MULTI_WINDOW_WINDOW_DEADLINE_MS,
+  WindowProgressionTracker,
+  buildWindowDownloadHeaders,
+  computeWindowTicketExpiry,
+  isLegacySingleWindowOffer,
+  objectWindowDownloadAuthorization,
+  objectWindowWssAuthorization,
+  planObjectUploadWindows,
+  readObjectWindowAck,
+  readObjectWindowOffer,
+  readObjectWindowWssAuthorization,
+  verifyObjectWindowDownload,
+  verifyObjectWindowWssAuthorization,
+  verifyWindowDownloadHeaders,
+  type ObjectWindowAck,
+  type ObjectWindowAckPayload,
+  type ObjectWindowOffer,
+  type ObjectWindowOfferPayload,
+  type PlannedUploadWindow,
+  type RelayWindowState,
+  type WindowDownloadHeaders,
+} from "./object-transfer-windows";
+import type { ObjectWindowOfferPayload } from "./object-transfer-windows";
 
 export const OBJECT_DATA_PROTOCOL = "maister.execution-host.data.v1";
 export const OBJECT_DATA_CHUNK_BYTES = 64 * 1024;
@@ -48,6 +83,19 @@ export type HttpsObjectUploadRelay = Readonly<{
   operation: "uploadRuntimeObject";
   arguments: [commandId: string];
   transfer: ObjectTransferOffer["payload"];
+}>;
+export type HttpsMultiWindowUploadRelay = Readonly<{
+  operation: "uploadRuntimeObject";
+  arguments: [commandId: string];
+  multiWindow: Readonly<{
+    attemptId: string;
+    totalLength: number;
+    objectSha256: string;
+    generation: number;
+    assignmentId?: string;
+    commandAttempts?: number;
+    windowOffer?: ObjectWindowOfferPayload;
+  }>;
 }>;
 export type ObjectTransferHeaders = Readonly<{
   contentLength: number;

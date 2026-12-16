@@ -23,13 +23,19 @@ import { flowTraversalRequirements } from "@/lib/flows/graph/traversal-requireme
 import { parseExecutableStoredFlowManifest } from "@/lib/flows/manifest-parser";
 import { launchSourceHostIds, readLaunchSourceHost } from "@/lib/tasks/launch-source-authority";
 import { taskLaunchPlacementSchema } from "@/lib/tasks/launch-schema";
-import { readActiveDeliveryLease } from "./enrollment/session-lease";
+import { readActiveDeliveryLease, type ActiveDeliveryLease } from "./enrollment/session-lease";
+import { evaluateHostCapability } from "./capability-decision";
 import { configuredExecutionEndpointForHost } from "./selected-endpoint";
 import { reservedHostOccupancy } from "./host-capacity-evidence";
 import { executionProfileDigest, noteInteractiveRunnerDemand } from "./project-run-readiness";
 import { projectRunnerRevision } from "@/lib/acp-runners/readiness";
 import { z } from "zod";
-import { matchesProjectRunnerEvidence, runnerTransportRefusal } from "./project-readiness-predicate";
+import {
+  flowFormConsumerKinds,
+  matchesProjectRunnerEvidence,
+  placementUploadCapabilityRefusal,
+  runnerTransportRefusal,
+} from "./project-readiness-predicate";
 import { usesHostWorkspacePreparation } from "./workspace-preparation";
 
 type Intent = typeof taskLaunchIntents.$inferSelect;
@@ -43,11 +49,14 @@ type PlacementDemand = Readonly<{
   agentId?: string;
   readOnlyCheckout?: boolean;
   policyKind?: "anyEligible" | "pinned";
+  maxUploadBytes?: number;
+  requireWorkspaceFileRef?: boolean;
+  sessionRunners?: Readonly<Record<string, string>>;
 }>;
 type InteractiveWorkspace =
-  | Readonly<{ flowRevisionId: string }>
-  | Readonly<{ agentId: string; readOnlyCheckout: boolean }>
-  | Readonly<{ readOnlyCheckout: false }>;
+  | Readonly<{ flowRevisionId: string; maxUploadBytes?: number; requireWorkspaceFileRef?: boolean; sessionRunners?: Readonly<Record<string, string>> }>
+  | Readonly<{ agentId: string; readOnlyCheckout: boolean; maxUploadBytes?: number; requireWorkspaceFileRef?: boolean }>
+  | Readonly<{ readOnlyCheckout: false; maxUploadBytes?: number; requireWorkspaceFileRef?: boolean }>;
 type Candidate = Readonly<{
   hostId: string;
   occupied: number;
@@ -124,6 +133,80 @@ async function supportsWorkspaceDemand(
   return checkpoint || !flowTraversalRequirements(graph).ownedPrompts;
 }
 
+async function placementCapabilityRefusal(
+  db: Db,
+  host: ExecutionHost,
+  lease: ActiveDeliveryLease | null | undefined,
+  demand: PlacementDemand,
+): Promise<string | null> {
+  const uploadRefusal = placementUploadCapabilityRefusal(host, lease, demand);
+  if (uploadRefusal) return uploadRefusal;
+  if (!demand.flowRevisionId) return null;
+
+  const [flow] = await db
+    .select({ manifest: flowRevisions.manifest })
+    .from(flowRevisions)
+    .where(eq(flowRevisions.id, demand.flowRevisionId));
+  if (!flow) return "host_transport_operations_unavailable";
+  const manifest = parseExecutableStoredFlowManifest(flow.manifest, {
+    code: "CONFIG",
+    surface: "project-host-placement",
+    manifestLabel: "accepted Flow revision",
+  });
+  const graph = compileManifest(manifest);
+  const { hasCliCheckFormAnswers, aiFormConsumerSessions } =
+    flowFormConsumerKinds(graph.nodes.values());
+
+  if (hasCliCheckFormAnswers) {
+    const dpDecision = evaluateHostCapability(host, lease, {
+      kind: "data_plane_media",
+    });
+    if (!dpDecision.allowed) return "host_transport_operations_unavailable";
+  }
+
+  if (aiFormConsumerSessions.length > 0) {
+    const targetRunnerIds = [
+      ...new Set(
+        aiFormConsumerSessions
+          .map(
+            (sessionName) =>
+              demand.sessionRunners?.[sessionName] ?? demand.runnerIds[0],
+          )
+          .filter((id): id is string => typeof id === "string" && id.length > 0),
+      ),
+    ];
+    if (targetRunnerIds.length === 0) {
+      return "structured_ask_version_unavailable";
+    }
+    const runners = await db
+      .select({
+        id: platformAcpRunners.id,
+        adapter: platformAcpRunners.adapter,
+        model: platformAcpRunners.model,
+      })
+      .from(platformAcpRunners)
+      .where(
+        and(
+          inArray(platformAcpRunners.id, targetRunnerIds),
+          eq(platformAcpRunners.enabled, true),
+        ),
+      );
+    const runnerById = new Map(runners.map((r) => [r.id, r]));
+    for (const id of targetRunnerIds) {
+      const runner = runnerById.get(id);
+      if (!runner) return "structured_ask_version_unavailable";
+      const aiDecision = evaluateHostCapability(host, lease, {
+        kind: "ai_file_question",
+        runner: { adapter: runner.adapter, model: runner.model },
+        domain: "flow",
+      });
+      if (!aiDecision.allowed) return "structured_ask_version_unavailable";
+    }
+  }
+
+  return null;
+}
+
 async function enrolledPlacementEvidence(db: Db, host: ExecutionHost, demand: PlacementDemand) {
   const lease = await readActiveDeliveryLease(db, host.id);
   if (!lease) return { reason: "launch_execution_host_unavailable" } as const;
@@ -131,6 +214,8 @@ async function enrolledPlacementEvidence(db: Db, host: ExecutionHost, demand: Pl
   if (refusal) return { reason: refusal } as const;
   if (!await supportsWorkspaceDemand(db, demand, lease.effectiveOperations))
     return { reason: "host_transport_operations_unavailable" } as const;
+  const capabilityRefusal = await placementCapabilityRefusal(db, host, lease, demand);
+  if (capabilityRefusal) return { reason: capabilityRefusal } as const;
   const [scoped] = await db.select({ enrollment: executionHostEnrollments, observed: executionHostObservations })
     .from(executionHostEnrollments).innerJoin(executionHostObservations,
       eq(executionHostObservations.hostId, executionHostEnrollments.hostId))
@@ -178,12 +263,22 @@ async function enrolledPlacementEvidence(db: Db, host: ExecutionHost, demand: Pl
 const runnerReadiness = z.enum(PROJECT_DEFAULT_RUNNER_READINESS);
 
 export async function enrolledLaunchRunnerPreview(
-  db: Db, projectId: string, hostId: string, runnerIds: readonly string[], flowRevisionId?: string,
+  db: Db,
+  projectId: string,
+  hostId: string,
+  runnerIds: readonly string[],
+  flowRevisionId?: string,
+  sessionRunners?: Readonly<Record<string, string>>,
 ) {
   const [host] = await db.select().from(executionHosts).where(eq(executionHosts.id, hostId));
   if (!host || host.retiredAt || host.kind !== "outbound") return null;
   await noteInteractiveRunnerDemand(db, projectId, runnerIds);
-  const result = await enrolledPlacementEvidence(db, host, { projectId, runnerIds, flowRevisionId });
+  const result = await enrolledPlacementEvidence(db, host, {
+    projectId,
+    runnerIds,
+    flowRevisionId,
+    sessionRunners,
+  });
   const reason = runnerReadiness.safeParse(result.reason);
   const readiness = result.total !== undefined ? "ready" : reason.success ? reason.data
     : result.reason === "project_binding_required" ? "binding_pending"
@@ -207,9 +302,16 @@ async function directRunnersAreReady(db: Db, host: ExecutionHost, runnerIds: rea
 }
 
 function taskDemand(intent: Intent, policyKind?: PlacementDemand["policyKind"]): PlacementDemand {
+  const sessionRunners = Object.fromEntries(
+    intent.settingsSnapshot.sessions.map(({ sessionName, runnerId }) => [
+      sessionName,
+      runnerId,
+    ]),
+  );
   return {
     projectId: intent.projectId, intentId: intent.id,
     runnerIds: intent.settingsSnapshot.sessions.map(({ runnerId }) => runnerId),
+    sessionRunners,
     flowRevisionId: intent.settingsSnapshot.flowRevisionId ?? undefined,
     agentId: intent.settingsSnapshot.agentId ?? undefined,
     readOnlyCheckout: intent.settingsSnapshot.workspace === "repo_read",
@@ -240,6 +342,8 @@ async function eligibleCandidate(db: Db, demand: PlacementDemand, host: Executio
       if (!usesHostWorkspacePreparation(host)) return { reason: "host_transport_operations_unavailable" };
       if (direct.draining) return { reason: "launch_execution_host_draining" };
       if (direct.maxConcurrentRuns === undefined) return { reason: "launch_execution_host_limit_required" };
+      const capabilityRefusal = await placementCapabilityRefusal(db, host, null, demand);
+      if (capabilityRefusal) return { reason: capabilityRefusal };
       if (demand.policyKind === "anyEligible" && !await directRunnersAreReady(db, host, demand.runnerIds))
         return { reason: "launch_runner_readiness_required" };
       await readLaunchSourceHost(db, demand.projectId, hostId);

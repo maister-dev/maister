@@ -2405,3 +2405,90 @@ it("C-06 creates the declared workspace modes and refuses a stale root, missing 
     refusal: { details: { reason: "source_commit_unavailable" } },
   });
 }, 30_000);
+
+it("IT-SID-03: workspaceSessionMcpServers accepts trusted scratch-ask v2 and rejects forged combinations", async () => {
+  const prevOrigin = process.env.MAISTER_API_BASE_URL;
+  const prevCmd = process.env.MAISTER_MCP_FACADE_COMMAND;
+  process.env.MAISTER_API_BASE_URL = "https://maister.example.test";
+  process.env.MAISTER_MCP_FACADE_COMMAND = process.execPath;
+  const validToken = `mai_${"a".repeat(43)}`;
+
+  try {
+    const fakeHostState = {
+      getWorkspaceExecutionState: () => ({ inputDigest: "a".repeat(64) }),
+      listWorkspaceMcp: () => [],
+      hostKey: "eh_test",
+      bootId: "boot_test",
+    } as never;
+
+    const accepted = workspaceSessionMcpServers(
+      fakeHostState,
+      "ws-scratch-1",
+      [
+        {
+          name: "maister-ask",
+          platformOrigin: "maister_facade",
+          transport: "stdio",
+          command: process.execPath,
+          args: [],
+          env: {
+            MAISTER_API_BASE_URL: "https://maister.example.test",
+            MAISTER_PROJECT_TOKEN: validToken,
+            MAISTER_MCP_TOOLSET: "scratch-ask",
+            MAISTER_SCOPED_ASK_VERSION: "2",
+          },
+        },
+      ],
+      undefined,
+    );
+    expect(accepted).toHaveLength(1);
+    expect(accepted?.[0]?.env?.MAISTER_MCP_TOOLSET).toBe("scratch-ask");
+    expect(accepted?.[0]?.env?.MAISTER_SCOPED_ASK_VERSION).toBe("2");
+
+    const forgedEnvs: Record<string, string>[] = [
+      {
+        MAISTER_API_BASE_URL: "https://maister.example.test",
+        MAISTER_PROJECT_TOKEN: validToken,
+        MAISTER_MCP_TOOLSET: "scratch-ask",
+        MAISTER_ASK_HUMAN_ORIGIN: "flow-node",
+        MAISTER_SCOPED_ASK_VERSION: "2",
+      },
+      {
+        MAISTER_API_BASE_URL: "https://maister.example.test",
+        MAISTER_PROJECT_TOKEN: validToken,
+        MAISTER_MCP_TOOLSET: "project-run",
+        MAISTER_SCOPED_ASK_VERSION: "2",
+      },
+      {
+        MAISTER_API_BASE_URL: "https://maister.example.test",
+        MAISTER_PROJECT_TOKEN: validToken,
+        MAISTER_MCP_TOOLSET: "scratch-ask",
+        MAISTER_SCOPED_ASK_VERSION: "3",
+      },
+    ];
+    for (const forgedEnv of forgedEnvs) {
+      expect(() =>
+        workspaceSessionMcpServers(
+          fakeHostState,
+          "ws-scratch-1",
+          [
+            {
+              name: "maister-ask",
+              platformOrigin: "maister_facade",
+              transport: "stdio",
+              command: process.execPath,
+              args: [],
+              env: forgedEnv,
+            },
+          ],
+          undefined,
+        ),
+      ).toThrow(/configured Web origin|workspace/u);
+    }
+  } finally {
+    if (prevOrigin === undefined) delete process.env.MAISTER_API_BASE_URL;
+    else process.env.MAISTER_API_BASE_URL = prevOrigin;
+    if (prevCmd === undefined) delete process.env.MAISTER_MCP_FACADE_COMMAND;
+    else process.env.MAISTER_MCP_FACADE_COMMAND = prevCmd;
+  }
+});

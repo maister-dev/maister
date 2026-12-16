@@ -11,10 +11,10 @@ import { randomUUID } from "node:crypto";
 import { and, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 
+import { executionProfileDigest } from "./capability-evidence";
 import { runnerTransportRefusal } from "./project-readiness-predicate";
 import { facadeHttpsProbeCapability } from "../../../runtime/execution-host-facade-probe";
 import { runnerSmokeProfileDigest } from "../../../runtime/runner-smoke-profile";
-import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
 import { evaluateRunnerReadiness, projectRunnerRevision } from "@/lib/acp-runners/readiness";
 import { runnerSupervisorInput } from "@/lib/acp-runners/spawn-intent";
 import {
@@ -47,13 +47,7 @@ type Runner = typeof platformAcpRunners.$inferSelect;
 type Candidate = Readonly<{ project_id: string; runner_id: string }>;
 type Read = (request: ExecutionHostRead) => Promise<ExecutionHostReadResult>;
 
-export function executionProfileDigest(lease: Pick<ActiveDeliveryLease, "generation" | "mode" | "effectiveOperations">): string {
-  return workspaceEvidenceDigest({
-    generation: lease.generation.toString(),
-    mode: lease.mode,
-    operations: [...lease.effectiveOperations].sort(),
-  });
-}
+export { executionProfileDigest };
 
 /** Refresh the existing demand for an authorized project's resolved runner scope. */
 export async function noteInteractiveRunnerDemand(db: Db, projectId: string, runnerIds: readonly string[]): Promise<void> {

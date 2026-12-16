@@ -6,7 +6,11 @@ import type {
 } from "../../../runtime/execution-host-http-proof";
 import type { ExecutionHostReadResult } from "../../../runtime/execution-host-reads";
 import type { ExecutionHostControlReply } from "../../../runtime/execution-host-control";
-import type { ObjectTransferOffer } from "../../../runtime/execution-host-object-transfer";
+import type {
+  ObjectTransferOffer,
+  ObjectWindowAck,
+  ObjectWindowOffer,
+} from "../../../runtime/execution-host-object-transfer";
 import type { SlotAdmission } from "./slot-admission";
 
 import { randomUUID } from "node:crypto";
@@ -24,7 +28,11 @@ import {
   executionHostLedgerOperations,
   readWssCommand,
 } from "../../../runtime/execution-host-control";
-import { readObjectTransferOffer } from "../../../runtime/execution-host-object-transfer";
+import {
+  MULTI_WINDOW_OBJECT_UPLOAD_CAPABILITY,
+  readObjectTransferOffer,
+  readObjectWindowOffer,
+} from "../../../runtime/execution-host-object-transfer";
 
 import {
   ConnectorRequestError,
@@ -33,6 +41,7 @@ import {
 } from "./enrollment";
 import { executeWorkloadControl } from "./read-dispatch";
 import {
+  receiveMultiWindowUpload,
   receiveObjectUploadOverHttps,
   uploadObjectRangeOverHttps,
 } from "./object-data";
@@ -145,7 +154,7 @@ export async function runHttpsControlChannel(
   }
 
   async function send(
-    frames: readonly ExecutionHostControlReply[],
+    frames: readonly (ExecutionHostControlReply | ObjectWindowAck)[],
   ): Promise<void> {
     for (let attempt = 1; ; attempt++) {
       try {
@@ -180,9 +189,23 @@ export async function runHttpsControlChannel(
     }
   })().catch(streamFailure);
 
+  const activeWindowUploads = new Map<
+    string,
+    {
+      attemptId: string;
+      deliver: (offer: ObjectWindowOffer) => void;
+      queued: Map<number, ObjectWindowOffer>;
+      waiters: Map<
+        number,
+        { resolve: (offer: ObjectWindowOffer) => void; reject: (err: Error) => void }
+      >;
+    }
+  >();
+
   async function execute(
     frame: unknown,
     offer: ObjectTransferOffer | undefined,
+    windowOffer: ObjectWindowOffer | undefined,
   ): Promise<void> {
     const command = readWssCommand(frame);
     if (
@@ -198,31 +221,108 @@ export async function runHttpsControlChannel(
         command.payload.operation === "uploadRuntimeObject"
       ) {
         if (
-          !offer ||
-          offer.sessionId !== scope.sessionId ||
-          offer.generation !== scope.generation ||
-          offer.correlationId !== command.correlationId ||
-          offer.payload.operation !== command.payload.operation
-        )
-          throw new Error(
-            "HTTPS object command has no matching transfer offer",
-          );
-        const base = {
-          offer,
-          connector: { origin, privateKey },
-          hostKey: input.hostKey,
-          connection: signal,
-        };
-        result =
-          command.payload.operation === "openRuntimeObjectContent"
-            ? await uploadObjectRangeOverHttps({
-                ...base,
-                command: command.payload,
-              })
-            : await receiveObjectUploadOverHttps({
-                ...base,
-                command: command.payload,
-              });
+          command.payload.operation === "uploadRuntimeObject" &&
+          windowOffer
+        ) {
+          if (
+            !input.effectiveOperations.includes(MULTI_WINDOW_OBJECT_UPLOAD_CAPABILITY) ||
+            windowOffer.sessionId !== scope.sessionId ||
+            windowOffer.generation !== scope.generation ||
+            windowOffer.correlationId !== command.correlationId
+          )
+            throw new Error("HTTPS window offer escaped the negotiated session");
+          const queued = new Map<number, ObjectWindowOffer>();
+          const waiters = new Map<
+            number,
+            { resolve: (o: ObjectWindowOffer) => void; reject: (err: Error) => void }
+          >();
+          activeWindowUploads.set(command.correlationId, {
+            attemptId: windowOffer.payload.attemptId,
+            queued,
+            waiters,
+            deliver(nextOffer: ObjectWindowOffer) {
+              const idx = nextOffer.payload.windowIndex;
+              const waiter = waiters.get(idx);
+              if (waiter) {
+                waiters.delete(idx);
+                waiter.resolve(nextOffer);
+              } else {
+                queued.set(idx, nextOffer);
+              }
+            },
+          });
+          try {
+            result = await receiveMultiWindowUpload({
+              command: command.payload,
+              firstOffer: windowOffer,
+              connector: { origin, privateKey },
+              hostKey: input.hostKey,
+              connection: signal,
+              mode: "https",
+              nextWindowOffer: (windowIndex, waitSignal) => {
+                const existing = queued.get(windowIndex);
+                if (existing) {
+                  queued.delete(windowIndex);
+                  return Promise.resolve(existing);
+                }
+                return new Promise<ObjectWindowOffer>((resolve, reject) => {
+                  const onAbort = () => {
+                    waiters.delete(windowIndex);
+                    reject(new Error("window_wait_timeout"));
+                  };
+                  waitSignal.addEventListener("abort", onAbort, { once: true });
+                  waiters.set(windowIndex, {
+                    resolve: (next) => {
+                      waitSignal.removeEventListener("abort", onAbort);
+                      resolve(next);
+                    },
+                    reject: (err) => {
+                      waitSignal.removeEventListener("abort", onAbort);
+                      reject(err);
+                    },
+                  });
+                });
+              },
+              sendWindowAck: async (ack: ObjectWindowAck) => {
+                if (signal.aborted) throw new Error("poll_channel_aborted");
+                await send([ack]);
+              },
+            });
+          } finally {
+            for (const waiter of waiters.values()) {
+              waiter.reject(new Error("upload_terminated"));
+            }
+            waiters.clear();
+            activeWindowUploads.delete(command.correlationId);
+          }
+        } else {
+          if (
+            !offer ||
+            offer.sessionId !== scope.sessionId ||
+            offer.generation !== scope.generation ||
+            offer.correlationId !== command.correlationId ||
+            offer.payload.operation !== command.payload.operation
+          )
+            throw new Error(
+              "HTTPS object command has no matching transfer offer",
+            );
+          const base = {
+            offer,
+            connector: { origin, privateKey },
+            hostKey: input.hostKey,
+            connection: signal,
+          };
+          result =
+            command.payload.operation === "openRuntimeObjectContent"
+              ? await uploadObjectRangeOverHttps({
+                  ...base,
+                  command: command.payload,
+                })
+              : await receiveObjectUploadOverHttps({
+                  ...base,
+                  command: command.payload,
+                });
+        }
       } else
         result = await executeWorkloadControl(
           command.payload,
@@ -233,26 +333,50 @@ export async function runHttpsControlChannel(
           { scope, connector: { origin, privateKey }, serverClock: () => serverEpoch + performance.now() - started },
         );
     } catch (error) {
-      if (
+      if (command.payload.operation === "uploadRuntimeObject") {
+        // Per-transfer upload failure must never abort the HTTPS poll channel (ADR-245).
+        const reason =
+          error instanceof Error &&
+          /^[a-z][a-z0-9_]{0,63}$/u.test(error.message)
+            ? error.message
+            : "upload_transfer_failed";
+        log.warn(
+          {
+            operation: command.payload.operation,
+            reason,
+            errorType: error instanceof Error ? error.name : typeof error,
+          },
+          "HTTPS workload upload failed without aborting poll loop",
+        );
+        result = {
+          status: 502,
+          body: {
+            reason,
+            message: "The runtime object upload transfer failed",
+          },
+        };
+      } else if (
         executionHostLedgerOperations.some(
           (operation) => operation === command.payload.operation,
         )
       )
         throw error;
-      log.warn(
-        {
-          operation: command.payload.operation,
-          errorType: error instanceof Error ? error.name : "unknown",
-        },
-        "HTTPS workload read failed",
-      );
-      result = {
-        status: 502,
-        body: {
-          reason: "workload_read_failed",
-          message: "The private workload read failed",
-        },
-      };
+      else {
+        log.warn(
+          {
+            operation: command.payload.operation,
+            errorType: error instanceof Error ? error.name : "unknown",
+          },
+          "HTTPS workload read failed",
+        );
+        result = {
+          status: 502,
+          body: {
+            reason: "workload_read_failed",
+            message: "The private workload read failed",
+          },
+        };
+      }
     }
     if (signal.aborted) return;
     await send([
@@ -309,7 +433,27 @@ export async function runHttpsControlChannel(
       if (running.size + response.data.frames.length > 32)
         throw new Error("HTTPS read capacity exceeded");
       let transfer: ObjectTransferOffer | undefined;
+      let pendingWindowOffer: ObjectWindowOffer | undefined;
       for (const frame of response.data.frames) {
+        if (
+          frame &&
+          typeof frame === "object" &&
+          "kind" in frame &&
+          frame.kind === "window_offer"
+        ) {
+          const offer = readObjectWindowOffer(frame);
+          const active = activeWindowUploads.get(offer.correlationId);
+          if (active) {
+            if (active.attemptId === offer.payload.attemptId) {
+              active.deliver(offer);
+            }
+            continue;
+          }
+          if (offer.payload.windowIndex === 0) {
+            pendingWindowOffer = offer;
+          }
+          continue;
+        }
         if (
           frame &&
           typeof frame === "object" &&
@@ -321,7 +465,9 @@ export async function runHttpsControlChannel(
           transfer = readObjectTransferOffer(frame);
           continue;
         }
-        const work = execute(frame, transfer)
+        const matchedWindowOffer = pendingWindowOffer;
+        pendingWindowOffer = undefined;
+        const work = execute(frame, transfer, matchedWindowOffer)
           .catch(streamFailure)
           .finally(() => running.delete(work));
         transfer = undefined;

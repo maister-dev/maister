@@ -13,6 +13,7 @@ import {
   executionHosts,
 } from "@/lib/db/schema";
 import { declareStageDHostRegistryWriter } from "@/lib/db/stage-d-writer-capability";
+import { stripStaleCapabilityEvidenceSql } from "../capability-evidence";
 import { MaisterError } from "@/lib/errors";
 import { takeSchedulerLock } from "@/lib/scheduler";
 import { runEventWakeBus } from "@/lib/execution-host/events/run-wake";
@@ -77,6 +78,7 @@ export async function recordHostRevocation(
     .set({
       readiness: "unavailable",
       readinessReason: "credential_revoked",
+      capabilities: stripStaleCapabilityEvidenceSql(),
       updatedAt: now,
     })
     .where(eq(executionHosts.id, hostId));

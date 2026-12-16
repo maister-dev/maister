@@ -8,7 +8,7 @@ import type { ScratchExecution } from "./events";
 import type { ScratchPromptOwner } from "./prompt-owner";
 import type { ScratchPromptResult } from "./prompt-owner";
 
-import { and, eq, isNull, sql } from "drizzle-orm";
+import { and, eq, isNull, sql, type SQL } from "drizzle-orm";
 import pino from "pino";
 
 import { lockScratchRunRows } from "./turn-completion";
@@ -22,7 +22,10 @@ import { scratchPromptOperationKey } from "./prompt-owner";
 
 import { hitlRequests, runMessages, runs, scratchRuns } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
-import { assertCurrentSessionBinding } from "@/lib/execution-host/session-binding";
+import {
+  assertCurrentSessionBinding,
+  staleSessionBinding,
+} from "@/lib/execution-host/session-binding";
 import { assertRuntimeObjectsReferenceable } from "@/lib/execution-host/runtime-object-holds";
 import { readOwnedCreateContinuation } from "@/lib/execution-host/owned-session-create";
 import { projectPrivateCreateFailure } from "@/lib/execution-host/private-create-failure";
@@ -60,12 +63,19 @@ const log = pino({
   level: process.env.LOG_LEVEL ?? "info",
 });
 
+export function scratchCreateClaim(runId: string, token: string): SQL {
+  return sql`${scratchRuns.runId} = ${runId}
+    AND ${scratchRuns.preCreateStage} = 'claimed_for_create'
+    AND ${scratchRuns.preCreateLeaseToken} = ${token}`;
+}
+
 /** New create admission freezes the next action before any host executable effect. */
 export async function assertScratchCreateContinuation(
   tx: Db,
   client: BoundClient,
   owner: ScratchCreateOwner,
   continuation: ScratchCreateContinuation,
+  preCreateLeaseToken?: string,
 ): Promise<void> {
   if (owner.scratchRunId !== client.assignment.runId)
     throw new MaisterError(
@@ -103,7 +113,7 @@ export async function assertScratchCreateContinuation(
     ) ?? [];
 
   await assertRuntimeObjectsReferenceable(tx, objectIds);
-  await tx
+  const [updated] = await tx
     .update(scratchRuns)
     .set({
       dialogStatus: "Starting",
@@ -112,7 +122,15 @@ export async function assertScratchCreateContinuation(
       errorMetadata: null,
       updatedAt: new Date(),
     })
-    .where(eq(scratchRuns.runId, owner.scratchRunId));
+    .where(
+      preCreateLeaseToken === undefined
+        ? eq(scratchRuns.runId, owner.scratchRunId)
+        : scratchCreateClaim(owner.scratchRunId, preCreateLeaseToken),
+    )
+    .returning({ id: scratchRuns.runId });
+
+  if (!updated)
+    throw staleSessionBinding(owner.scratchRunId, client.assignment.id);
 }
 
 function promptOwner(
@@ -259,6 +277,13 @@ async function completeScratchCreateHandoff(
         errorMessage: null,
         errorMetadata: null,
         activePromptIntent: null,
+        ...(scratch.preCreateStage === "claimed_for_create"
+          ? {
+              preCreateStage: "create_issued" as const,
+              preCreateLeaseToken: null,
+              preCreateLeaseExpiresAt: null,
+            }
+          : {}),
         updatedAt: new Date(),
       })
       .where(eq(scratchRuns.runId, run.id));

@@ -65,6 +65,10 @@ export const laneSuites = {
       .map((name) => `lib/execution-host/__tests__/${name}.integration.test.ts`),
     "lib/agents/__tests__/launch-worktree-modes.integration.test.ts",
     "lib/scratch-runs/__tests__/scratch-placement.integration.test.ts",
+    "lib/scratch-runs/__tests__/scratch-input-delivery.integration.test.ts",
+    "lib/db/__tests__/stage-d-multi-window-relay-upgrade.integration.test.ts",
+    "lib/db/__tests__/scratch-input-delivery-upgrade.integration.test.ts",
+    "lib/execution-host/transports/__tests__/wss-read-relay.integration.test.ts",
     "lib/tasks/__tests__/launch-intent.integration.test.ts",
     "app/api/projects/[slug]/settings/execution-host/__tests__/route.integration.test.ts",
     // Remote project controls must run without the optional integration label.

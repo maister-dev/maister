@@ -21,7 +21,7 @@ BEGIN
   IF NEW.addressed_stop_requested_at IS NOT NULL AND NOT EXISTS (
     SELECT 1 FROM runs run JOIN workspaces workspace ON workspace.run_id = run.id
     JOIN execution_assignments preparation ON preparation.id=workspace.preparation_assignment_id
-    WHERE run.id = NEW.run_id AND run.project_id IS NOT NULL AND run.run_kind = 'flow'
+    WHERE run.id = NEW.run_id AND run.project_id IS NOT NULL AND run.run_kind IN ('flow', 'scratch')
       AND run.status IN ('Pending', 'Running', 'NeedsInput', 'NeedsInputIdle', 'WaitingOnChildren',
         'Waiting', 'HumanWorking', 'Review', 'Crashed') AND run.execution_assignment_id = NEW.id
       AND NEW.state = 'active' AND workspace.ownership_kind = 'host_owned' AND workspace.removed_at IS NULL
@@ -33,7 +33,7 @@ BEGIN
           AND workspace.execution_workspace_id = NEW.execution_workspace_id
           AND preparation.execution_workspace_id = NEW.execution_workspace_id))
   ) THEN
-    RAISE EXCEPTION 'Addressed Stop requires the current Flow workspace owner'
+    RAISE EXCEPTION 'Addressed Stop requires the current Flow or Scratch workspace owner'
       USING ERRCODE = '23514', CONSTRAINT = 'addressed_stop_workspace_owner_required';
   END IF;
   RETURN NEW;

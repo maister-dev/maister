@@ -212,7 +212,11 @@ import {
   readHitlFormSchemaDoc,
   validateFormSchemaVersion,
 } from "@/lib/config";
-import { assertMediaQuestionAssignment, bindFormAuthorMedia } from "@/lib/services/structured-ask-media";
+import {
+  assertDataPlaneMediaAssignment,
+  assertMediaQuestionAssignment,
+  bindFormAuthorMedia,
+} from "@/lib/services/structured-ask-media";
 import { isMediaStructuredAsk, storeHumanAskForm } from "@/lib/services/agent-question-contract";
 import { formAnswerBindingProblem } from "@/lib/flows/artifact-validate";
 import { semverGte } from "@/lib/flows/engine-version";
@@ -1619,9 +1623,55 @@ export async function runFormCollect(
 
   const persistHitlRequestAndAssignment = async (tx: Db): Promise<void> => {
     if (v2) {
-      const [run] = await tx.select({ assignmentId: runs.executionAssignmentId })
-        .from(runs).where(eq(runs.id, loaded.run.id)).for("no key update");
-      await assertMediaQuestionAssignment(tx, run?.assignmentId ?? null);
+      const [run] = await tx
+        .select({ assignmentId: runs.executionAssignmentId })
+        .from(runs)
+        .where(eq(runs.id, loaded.run.id))
+        .for("no key update");
+      const fileFields = new Set(
+        document.sections.flatMap((section) =>
+          section.questions.flatMap((question) =>
+            question.type === "file" || question.type === "image"
+              ? [question.id]
+              : [],
+          ),
+        ),
+      );
+      const aiRecipients: Array<{ adapter: string; model: string }> = [];
+
+      for (const candidateNode of loaded.manifest.nodes ?? []) {
+        if (candidateNode.type === "cli" || candidateNode.type === "check") {
+          continue;
+        }
+        const consumesFormFile = candidateNode.input?.form_answers?.some(
+          ({ form, field }) => form === node.id && fileFields.has(field),
+        );
+
+        if (!consumesFormFile) continue;
+        const declaredSession =
+          (candidateNode.settings as { session?: string } | undefined)
+            ?.session ?? "default";
+        const recipientRunner =
+          loaded.sessions.get(declaredSession)?.runner ?? loaded.runner;
+
+        aiRecipients.push({
+          adapter: recipientRunner.adapter,
+          model: recipientRunner.model,
+        });
+      }
+
+      if (aiRecipients.length > 0) {
+        for (const recipientRunner of aiRecipients) {
+          await assertMediaQuestionAssignment(
+            tx,
+            run?.assignmentId ?? null,
+            recipientRunner,
+            { domain: "flow" },
+          );
+        }
+      } else {
+        await assertDataPlaneMediaAssignment(tx, run?.assignmentId ?? null);
+      }
     }
     await createHitlRequest(
       tx,
@@ -4577,8 +4627,11 @@ export async function runGraph(
                       ? "product-flow"
                       : "project-run",
               );
-              const { readMediaQuestionVersion } = await import("@/lib/services/structured-ask-media");
-              const mediaPublisher = publicationAssignmentId && await readMediaQuestionVersion(db, publicationAssignmentId) === "2";
+              const { readDataPlaneMediaCapability } = await import("@/lib/services/structured-ask-media");
+              const mediaPublisher = Boolean(
+                publicationAssignmentId &&
+                  (await readDataPlaneMediaCapability(db, publicationAssignmentId)),
+              );
               const facadeServer = descriptor && mediaPublisher ? {
                 ...descriptor, env: { ...descriptor.env, MAISTER_RUN_ATTACHMENT_PUBLISH: "1" },
               } : descriptor;

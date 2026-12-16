@@ -16,7 +16,11 @@ import type {
   RuntimeObjectMetadata,
   RuntimeObjectReadOptions,
 } from "@/lib/execution-host/contracts";
-import type { ObjectTransferOffer } from "../../../../runtime/execution-host-object-transfer";
+import type {
+  ObjectTransferOffer,
+  ObjectWindowAck,
+  ObjectWindowOffer,
+} from "../../../../runtime/execution-host-object-transfer";
 import type {
   CreateSessionResult,
   PromptAccepted,
@@ -32,6 +36,7 @@ import {
   bindingControl,
   pendingBindings,
 } from "../project-binding-delivery";
+import { createOutboundCapabilityRefresher } from "../capability-refresh";
 import {
   pendingProjectRunnerReadiness,
   refreshProjectRunnerReadiness,
@@ -44,7 +49,7 @@ import type {
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { STATUS_CODES } from "node:http";
 
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import pino from "pino";
 import { WebSocket, WebSocketServer } from "ws";
 import { z } from "zod";
@@ -60,8 +65,18 @@ import {
   readWssCommand,
   readWssReply,
 } from "../../../../runtime/execution-host-control";
-import { OBJECT_DATA_PROTOCOL } from "../../../../runtime/execution-host-object-transfer";
 import {
+  MULTI_WINDOW_ATTEMPT_DEADLINE_MS,
+  MULTI_WINDOW_FINAL_REPLY_DEADLINE_MS,
+  MULTI_WINDOW_OBJECT_UPLOAD_CAPABILITY,
+  MULTI_WINDOW_WINDOW_DEADLINE_MS,
+  OBJECT_DATA_PROTOCOL,
+  computeWindowTicketExpiry,
+  planObjectUploadWindows,
+  readObjectWindowAck,
+} from "../../../../runtime/execution-host-object-transfer";
+import {
+  MAX_LOGICAL_OBJECT_BYTES,
   MAX_OBJECT_RESPONSE_BYTES,
   objectDigest,
   objectEtag,
@@ -77,11 +92,15 @@ import {
   validateExecutionHostReadResult,
 } from "./read-authority";
 import { readProjectRunnerCheckResult, runnerCheckWorkloadControl, supportsProjectRunnerCheck } from "../project-runner-check";
-import { createWssReadRelay } from "./wss-read-relay";
+import {
+  createWssReadRelay,
+  type MultiWindowRelayConsumerHelpers,
+  type MultiWindowUploadSource,
+} from "./wss-read-relay";
 import { createWssObjectDataGateway } from "./wss-object-data";
 
 import { queryErrorDiagnostics } from "@/lib/db/pg-error";
-import { executionHosts } from "@/lib/db/schema";
+import { executionCommands, executionHosts } from "@/lib/db/schema";
 import { enrollmentError } from "@/lib/execution-host/enrollment/http";
 import { EnrollmentProblem } from "@/lib/execution-host/enrollment/problem";
 import { readTransportCommandReceipt } from "@/lib/execution-host/command-receipt";
@@ -130,6 +149,7 @@ type PendingRead = {
   resolve: (result: ExecutionHostReadResult) => void;
   reject: (error: Error) => void;
   deadline: NodeJS.Timeout;
+  onWindowAck?: (ack: ObjectWindowAck) => void;
 };
 
 function unavailable(reason: string, message: string): MaisterError {
@@ -223,6 +243,7 @@ export function createExecutionHostWssGateway(
           const lease = await readActiveDeliveryLease(db, attachment.hostId);
 
           if (!lease || lease.attachmentId !== attachment.attachmentId) return;
+          capabilityRefresher.trigger(lease);
           reconcileBindings(lease);
           if (
             eventsBound ||
@@ -293,7 +314,36 @@ export function createExecutionHostWssGateway(
       void (async () => {
         if (binary)
           throw new Error("The execution control lane requires JSON text");
-        const frame = readWssReply(decodeControlJson(data, HOST_WSS_MAX_BYTES));
+        const decoded = decodeControlJson(data, HOST_WSS_MAX_BYTES);
+        if (
+          decoded &&
+          typeof decoded === "object" &&
+          "kind" in decoded &&
+          decoded.kind === "window_ack"
+        ) {
+          const ack = readObjectWindowAck(decoded);
+          const waiting = pending.get(ack.correlationId);
+          if (!waiting) {
+            log.debug(
+              { correlationId: ack.correlationId },
+              "ignored late execution host window ack",
+            );
+            return;
+          }
+          if (
+            ack.sessionId !== waiting.command.sessionId ||
+            ack.generation !== waiting.command.generation ||
+            waiting.command.payload.operation !== "uploadRuntimeObject"
+          ) {
+            throw new Error(
+              "Execution host window ack did not match the dispatched upload",
+            );
+          }
+          // Do NOT delete pending entry before final reply arrives!
+          waiting.onWindowAck?.(ack);
+          return;
+        }
+        const frame = readWssReply(decoded);
         const bytes = Array.isArray(data)
           ? data.reduce((total, chunk) => total + chunk.length, 0)
           : data.byteLength;
@@ -393,7 +443,9 @@ export function createExecutionHostWssGateway(
   async function dispatchLocal(
     lease: ActiveDeliveryLease,
     request: ExecutionHostControl,
-    transfer?: ObjectTransferOffer,
+    transfer?: ObjectTransferOffer | ObjectWindowOffer,
+    onWindowAck?: (ack: ObjectWindowAck) => void,
+    timeoutMsOverride?: number,
   ): Promise<ExecutionHostReadResult> {
     if (draining)
       throw unavailable(
@@ -452,9 +504,15 @@ export function createExecutionHostWssGateway(
             "Execution host read timed out",
           ),
         );
-      }, executionHostControlTimeoutMs(request.operation));
+      }, timeoutMsOverride ?? executionHostControlTimeoutMs(request.operation, { multiWindowV2: transfer?.kind === "window_offer" }));
 
-      reader.pending.set(correlationId, { command, resolve, reject, deadline });
+      reader.pending.set(correlationId, {
+        command,
+        resolve,
+        reject,
+        deadline,
+        ...(onWindowAck ? { onWindowAck } : {}),
+      });
       const sendError = (error?: Error): void => {
         if (!error || !reader.pending.delete(correlationId)) return;
         clearTimeout(deadline);
@@ -830,6 +888,7 @@ export function createExecutionHostWssGateway(
   function checkedUpload(
     witness: Awaited<ReturnType<typeof readLedgerCommand>>,
     bytes: Uint8Array,
+    opts?: { multiWindowV2?: boolean },
   ) {
     const { owner, target } = witness;
     const { command } = owner;
@@ -851,7 +910,10 @@ export function createExecutionHostWssGateway(
           details: { reason: "runtime_object_integrity_mismatch" },
         },
       );
-    if (bytes.byteLength > MAX_OBJECT_RESPONSE_BYTES)
+    const maxBytes = opts?.multiWindowV2
+      ? MAX_LOGICAL_OBJECT_BYTES
+      : MAX_OBJECT_RESPONSE_BYTES;
+    if (bytes.byteLength > maxBytes)
       throw new MaisterError(
         "PRECONDITION",
         "Runtime object upload exceeds the transfer window",
@@ -886,6 +948,380 @@ export function createExecutionHostWssGateway(
     }
   }
 
+  async function recordVerifiedUploadProgress(
+    hostId: string,
+    commandId: string,
+    assignmentId: string,
+    commandAttempts: number,
+  ): Promise<void> {
+    await db
+      .update(executionCommands)
+      .set({ updatedAt: sql`statement_timestamp()` })
+      .where(
+        and(
+          eq(executionCommands.id, commandId),
+          eq(executionCommands.executionHostId, hostId),
+          eq(executionCommands.executionAssignmentId, assignmentId),
+          eq(executionCommands.attempts, commandAttempts),
+          eq(executionCommands.kind, "runtime_object.upload"),
+          eq(executionCommands.state, "delivering"),
+        ),
+      );
+  }
+
+  async function sendWssMultiWindowUpload(
+    lease: ActiveDeliveryLease,
+    upload: ExecutionHostLedgerRelay,
+    witness: Awaited<ReturnType<typeof readLedgerCommand>>,
+    source: MultiWindowUploadSource,
+    relayConsumer?: {
+      correlationId: string;
+      attemptId: string;
+      attemptExpiresAtMs: number;
+      helpers: MultiWindowRelayConsumerHelpers;
+    },
+  ): Promise<ExecutionHostReadResult> {
+    const current = await revalidateLedgerLease(lease);
+    if (!current.effectiveOperations.includes(MULTI_WINDOW_OBJECT_UPLOAD_CAPABILITY)) {
+      throw unavailable(
+        "execution_host_operation_unavailable",
+        "The execution host did not negotiate multi-window runtime object upload",
+      );
+    }
+    const reader = current.attachmentId
+      ? readers.get(current.attachmentId)
+      : undefined;
+    if (
+      current.gatewayId !== gatewayId ||
+      !reader ||
+      reader.socket.readyState !== WebSocket.OPEN
+    ) {
+      throw unavailable(
+        "execution_host_gateway_unavailable",
+        "The host has no live WSS channel on this Web instance",
+      );
+    }
+
+    const plan = planObjectUploadWindows(source.totalLength);
+    const attemptId = relayConsumer?.attemptId ?? randomUUID();
+    const correlationId = relayConsumer?.correlationId ?? randomUUID();
+    const attemptStartMs = Date.now();
+    const attemptDeadlineMs =
+      relayConsumer?.attemptExpiresAtMs ??
+      attemptStartMs + MULTI_WINDOW_ATTEMPT_DEADLINE_MS;
+    const [commandId] = upload.arguments;
+    const assignmentId = witness.owner.command.executionAssignmentId;
+    const commandAttempts = witness.owner.command.attempts;
+
+    const ackWaiters = new Map<
+      number,
+      { resolve: (ack: ObjectWindowAck) => void; reject: (err: Error) => void }
+    >();
+    const bufferedAcks = new Map<number, ObjectWindowAck>();
+    const seenAckIndices = new Set<number>();
+    let activeWindowMeta:
+      | {
+          windowIndex: number;
+          transferId: string;
+          offset: string;
+          length: number;
+          windowSha256: string;
+        }
+      | undefined;
+
+    const onWindowAck = (ack: ObjectWindowAck): void => {
+      if (ack.payload.attemptId !== attemptId) return;
+      const idx = ack.payload.windowIndex;
+      if (seenAckIndices.has(idx)) return;
+      if (
+        !activeWindowMeta ||
+        activeWindowMeta.windowIndex !== idx ||
+        activeWindowMeta.transferId !== ack.payload.transferId ||
+        activeWindowMeta.offset !== ack.payload.offset ||
+        activeWindowMeta.length !== ack.payload.length ||
+        activeWindowMeta.windowSha256 !== ack.payload.windowSha256
+      ) {
+        return;
+      }
+      seenAckIndices.add(idx);
+      const waiter = ackWaiters.get(idx);
+      if (waiter) {
+        ackWaiters.delete(idx);
+        waiter.resolve(ack);
+      } else {
+        bufferedAcks.set(idx, ack);
+      }
+    };
+
+    const waitForAck = (
+      windowIndex: number,
+      windowDeadlineMs: number,
+    ): Promise<ObjectWindowAck> => {
+      const buffered = bufferedAcks.get(windowIndex);
+      if (buffered) {
+        bufferedAcks.delete(windowIndex);
+        return Promise.resolve(buffered);
+      }
+      const timeoutMs = Math.max(
+        1,
+        Math.min(windowDeadlineMs, attemptDeadlineMs) - Date.now(),
+      );
+      return new Promise<ObjectWindowAck>((resolve, reject) => {
+        const timer = setTimeout(() => {
+          ackWaiters.delete(windowIndex);
+          reject(
+            unavailable(
+              "execution_host_read_timeout",
+              "Execution host window ack timed out",
+            ),
+          );
+        }, timeoutMs);
+        timer.unref();
+        ackWaiters.set(windowIndex, {
+          resolve: (ack) => {
+            clearTimeout(timer);
+            resolve(ack);
+          },
+          reject: (err) => {
+            clearTimeout(timer);
+            reject(err);
+          },
+        });
+      });
+    };
+
+    const loadWindow = async (
+      idx: number,
+    ): Promise<{ offer: ObjectWindowOffer; bytes: Uint8Array; isFinal: boolean }> => {
+      if (relayConsumer) {
+        const claimed =
+          idx === 0
+            ? await relayConsumer.helpers.claimWindow(0)
+            : await relayConsumer.helpers.waitAndClaimWindow(idx);
+        const offer: ObjectWindowOffer = {
+          kind: "window_offer",
+          sessionId: current.sessionId,
+          generation: current.generation.toString(),
+          correlationId,
+          payload: claimed.windowOffer,
+        };
+        return { offer, bytes: claimed.bytes, isFinal: claimed.isFinal };
+      }
+      const planned = plan[idx]!;
+      const bytes = await source.readWindow(planned.offset, planned.length);
+      if (bytes.byteLength !== planned.length)
+        throw runtimeObjectResponseIntegrityError();
+      const windowSha256 = createHash("sha256").update(bytes).digest("hex");
+      const nowMs = Date.now();
+      const windowDeadlineMs = Math.min(
+        nowMs + MULTI_WINDOW_WINDOW_DEADLINE_MS,
+        attemptDeadlineMs,
+      );
+      const offer: ObjectWindowOffer = {
+        kind: "window_offer",
+        sessionId: current.sessionId,
+        generation: current.generation.toString(),
+        correlationId,
+        payload: {
+          attemptId,
+          transferId: randomUUID(),
+          operation: "uploadRuntimeObject",
+          direction: "toHost",
+          windowIndex: planned.windowIndex,
+          offset: String(planned.offset),
+          length: planned.length,
+          windowSha256,
+          totalLength: source.totalLength,
+          objectSha256: source.objectSha256,
+          expiresAt: new Date(
+            computeWindowTicketExpiry(nowMs, windowDeadlineMs, attemptDeadlineMs),
+          ).toISOString(),
+          nonce: randomBytes(18).toString("base64url"),
+        },
+      };
+      return { offer, bytes, isFinal: planned.isFinal };
+    };
+
+    const first = await loadWindow(0);
+    const firstWindowDeadline = Math.min(
+      Date.now() + MULTI_WINDOW_WINDOW_DEADLINE_MS,
+      attemptDeadlineMs,
+    );
+    activeWindowMeta = {
+      windowIndex: first.offer.payload.windowIndex,
+      transferId: first.offer.payload.transferId,
+      offset: first.offer.payload.offset,
+      length: first.offer.payload.length,
+      windowSha256: first.offer.payload.windowSha256,
+    };
+    let activeTicket = objectData.offerUploadWindow(
+      current,
+      first.offer,
+      first.bytes,
+      Math.max(1, Date.parse(first.offer.payload.expiresAt) - Date.now()),
+    );
+
+    const remainingAttemptMs = Math.max(1, attemptDeadlineMs - Date.now());
+    const finalReplyPromise = dispatchLocal(
+      current,
+      renderLedgerControl(upload, witness),
+      first.offer,
+      onWindowAck,
+      remainingAttemptMs,
+    );
+    void finalReplyPromise.catch(() => undefined);
+
+    type WindowStepOutcome =
+      | { kind: "window_done" }
+      | { kind: "early_reply"; reply: ExecutionHostReadResult };
+
+    const raceWithEarlyReply = (
+      step: Promise<void>,
+    ): Promise<WindowStepOutcome> =>
+      Promise.race([
+        step.then((): WindowStepOutcome => ({ kind: "window_done" })),
+        finalReplyPromise.then(
+          (reply): WindowStepOutcome => ({ kind: "early_reply", reply }),
+        ),
+      ]);
+
+    try {
+      const step0 = await raceWithEarlyReply(
+        Promise.all([
+          activeTicket.attached,
+          waitForAck(0, firstWindowDeadline).then(async (ack) => {
+            if (ack.payload.status !== "accepted") {
+              throw unavailable(
+                "object_transfer_window_failed",
+                "Execution host rejected upload window 0",
+              );
+            }
+            await recordVerifiedUploadProgress(
+              current.hostId,
+              commandId,
+              assignmentId,
+              commandAttempts,
+            );
+            if (relayConsumer) {
+              await relayConsumer.helpers.acknowledgeWindow({
+                windowIndex: 0,
+                nextOffset: first.offer.payload.length,
+                isFinal: first.isFinal,
+              });
+            }
+          }),
+        ]).then(() => undefined),
+      );
+      activeTicket.cancel();
+      if (step0.kind === "early_reply") return step0.reply;
+
+      let runningOffset = first.offer.payload.length;
+      for (let idx = 1; idx < plan.length; idx++) {
+        if (reader.socket.readyState !== WebSocket.OPEN) {
+          throw unavailable(
+            "execution_host_disconnected",
+            "Execution host disconnected during multi-window upload",
+          );
+        }
+        const next = await loadWindow(idx);
+        const windowDeadline = Math.min(
+          Date.now() + MULTI_WINDOW_WINDOW_DEADLINE_MS,
+          attemptDeadlineMs,
+        );
+        activeWindowMeta = {
+          windowIndex: next.offer.payload.windowIndex,
+          transferId: next.offer.payload.transferId,
+          offset: next.offer.payload.offset,
+          length: next.offer.payload.length,
+          windowSha256: next.offer.payload.windowSha256,
+        };
+        activeTicket = objectData.offerUploadWindow(
+          current,
+          next.offer,
+          next.bytes,
+          Math.max(1, Date.parse(next.offer.payload.expiresAt) - Date.now()),
+        );
+        await new Promise<void>((resolve, reject) =>
+          reader.socket.send(JSON.stringify(next.offer), (err) =>
+            err ? reject(err) : resolve(),
+          ),
+        );
+        const stepNext = await raceWithEarlyReply(
+          Promise.all([
+            activeTicket.attached,
+            waitForAck(idx, windowDeadline).then(async (ack) => {
+              if (ack.payload.status !== "accepted") {
+                throw unavailable(
+                  "object_transfer_window_failed",
+                  `Execution host rejected upload window ${idx}`,
+                );
+              }
+              await recordVerifiedUploadProgress(
+                current.hostId,
+                commandId,
+                assignmentId,
+                commandAttempts,
+              );
+              runningOffset += next.offer.payload.length;
+              if (relayConsumer) {
+                await relayConsumer.helpers.acknowledgeWindow({
+                  windowIndex: idx,
+                  nextOffset: runningOffset,
+                  isFinal: next.isFinal,
+                });
+              }
+            }),
+          ]).then(() => undefined),
+        );
+        activeTicket.cancel();
+        if (stepNext.kind === "early_reply") return stepNext.reply;
+      }
+
+      const finalReplyTimeoutMs = Math.max(
+        1,
+        Math.min(
+          MULTI_WINDOW_FINAL_REPLY_DEADLINE_MS,
+          attemptDeadlineMs - Date.now(),
+        ),
+      );
+      let finalReplyTimer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        return await Promise.race([
+          finalReplyPromise,
+          new Promise<never>((_, reject) => {
+            finalReplyTimer = setTimeout(() => {
+              reject(
+                unavailable(
+                  "execution_host_read_timeout",
+                  "Execution host final upload reply timed out",
+                ),
+              );
+            }, finalReplyTimeoutMs);
+            finalReplyTimer.unref();
+          }),
+        ]);
+      } finally {
+        if (finalReplyTimer) clearTimeout(finalReplyTimer);
+      }
+    } finally {
+      activeTicket.cancel();
+      const pendingEntry = reader.pending.get(correlationId);
+      if (pendingEntry) {
+        clearTimeout(pendingEntry.deadline);
+        reader.pending.delete(correlationId);
+      }
+      for (const waiter of ackWaiters.values()) {
+        waiter.reject(
+          unavailable(
+            "execution_host_relay_unavailable",
+            "Multi-window upload terminated",
+          ),
+        );
+      }
+      ackWaiters.clear();
+    }
+  }
+
   async function uploadRuntimeObject(
     hostId: string,
     commandId: string,
@@ -896,10 +1332,6 @@ export function createExecutionHostWssGateway(
       arguments: [commandId],
     } satisfies ExecutionHostLedgerRelay;
     const witness = await readLedgerCommand(db, hostId, upload);
-    const { target, generation, sizeBytes, sha256 } = checkedUpload(
-      witness,
-      bytes,
-    );
     const lease = await readActiveDeliveryLease(db, hostId);
 
     if (!lease || !lease.effectiveOperations.includes("uploadRuntimeObject"))
@@ -907,12 +1339,48 @@ export function createExecutionHostWssGateway(
         "execution_host_operation_unavailable",
         "The Web socket owner cannot upload this runtime object",
       );
+    const supportsMultiWindow = lease.effectiveOperations.includes(
+      MULTI_WINDOW_OBJECT_UPLOAD_CAPABILITY,
+    );
+    const { target, generation, sizeBytes, sha256 } = checkedUpload(
+      witness,
+      bytes,
+      { multiWindowV2: supportsMultiWindow },
+    );
+    const useMultiWindow =
+      supportsMultiWindow &&
+      (bytes.byteLength > MAX_OBJECT_RESPONSE_BYTES || bytes.byteLength === 0);
+    const source: MultiWindowUploadSource = {
+      totalLength: sizeBytes,
+      objectSha256: sha256,
+      generation,
+      assignmentId: witness.owner.command.executionAssignmentId,
+      commandAttempts: witness.owner.command.attempts,
+      readWindow: async (offset, length) =>
+        bytes.subarray(offset, offset + length),
+    };
     let result: ExecutionHostReadResult;
 
     try {
       const retained = await recoverLedgerReply(hostId, upload, witness);
       if (retained) result = retained;
-      else if (lease.mode === "httpsPoll" || lease.gatewayId !== gatewayId)
+      else if (useMultiWindow) {
+        if (lease.mode === "httpsPoll" || lease.gatewayId !== gatewayId) {
+          result = await relay.requestMultiWindowUpload(
+            hostId,
+            lease,
+            upload,
+            source,
+          );
+        } else {
+          result = await sendWssMultiWindowUpload(
+            lease,
+            upload,
+            witness,
+            source,
+          );
+        }
+      } else if (lease.mode === "httpsPoll" || lease.gatewayId !== gatewayId)
         result = await relay.requestObjectUpload(
           hostId,
           lease,
@@ -1115,7 +1583,43 @@ export function createExecutionHostWssGateway(
       const { sha256 } = checkedUpload(witness, bytes);
       return sendWssObjectUpload(lease, request, witness, sha256, bytes);
     },
+    dispatchMultiWindowUploadLocal: async (lease, row, helpers) => {
+      const upload: ExecutionHostLedgerRelay = {
+        operation: "uploadRuntimeObject",
+        arguments: row.request.arguments,
+      };
+      const witness = await readLedgerCommand(db, lease.hostId, upload);
+      const { totalLength, objectSha256, generation, attemptId } =
+        row.request.multiWindow;
+      const source: MultiWindowUploadSource = {
+        totalLength,
+        objectSha256,
+        generation,
+        readWindow: async () => {
+          throw new Error("relay consumer uses claimed windows");
+        },
+      };
+      return sendWssMultiWindowUpload(lease, upload, witness, source, {
+        correlationId: row.id,
+        attemptId,
+        attemptExpiresAtMs: row.expiresAt.getTime(),
+        helpers,
+      });
+    },
     createListener,
+  });
+
+  const capabilityRefresher = createOutboundCapabilityRefresher({
+    db,
+    readCapabilities: (lease) =>
+      lease.mode === "wss" && lease.gatewayId === gatewayId
+        ? readLocal(lease, { operation: "capabilities", arguments: [] })
+        : relay.request(lease.hostId, lease, {
+            operation: "capabilities",
+            arguments: [],
+          }),
+    isDraining: () => draining,
+    logger: log,
   });
 
   function reconcileBindings(lease: ActiveDeliveryLease): void {
@@ -1149,8 +1653,10 @@ export function createExecutionHostWssGateway(
   async function reconcileHttpsBindings(hostId: string, sessionId: string): Promise<void> {
     if (draining) return;
     const lease = await readActiveDeliveryLease(db, hostId);
-    if (lease?.mode === "httpsPoll" && lease.sessionId === sessionId)
+    if (lease?.mode === "httpsPoll" && lease.sessionId === sessionId) {
+      capabilityRefresher.trigger(lease);
       reconcileBindings(lease);
+    }
   }
 
   async function ensureHttpsEventConsumer(
@@ -1286,7 +1792,7 @@ export function createExecutionHostWssGateway(
         "PRECONDITION",
         "The runtime object range exceeds the transfer window",
         {
-          details: { reason: "invalid_runtime_object_range" },
+          details: { reason: "runtime_object_range_invalid" },
         },
       );
     const reprDigest = objectDigest(object.sha256);

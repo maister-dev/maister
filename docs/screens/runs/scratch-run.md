@@ -337,3 +337,9 @@ A project Scratch question may show sealed author media and request a file. The 
 A project-visible message or result supports Suggest a project lesson. An owner-private session supports personal suggestions for a selection or completed Run.
 
 [Workspace contract](../../system-analytics/shared-knowledge-workspace.md).
+
+## Pending preparation, busy attachments & recoverable sends (Designed — ADR-245)
+
+- **`Pending` / `Starting` stage progress:** While an addressed Scratch Run is `Pending` or `Starting`, the conversation renders explicit stage feedback derived from `scratch.preCreateStage` (`pending_workspace`, `pending_inputs`, `ready_for_create`, `claimed_for_create`, `blocked`) instead of an active-agent spinner or a no-op turn-interrupt button. Stopping a `Pending` Run uses the generalized Stop/Discard flow and settles to `Abandoned` after host quiescence.
+- **Busy `+ Attachment` parity & `requestId` retry:** When `sendsWhileBusy` is true, `ScratchComposer` keeps both uploaded files and structured metadata attachments (`+ Attachment`: `file_path`, `issue_url`, `text_note`) enabled so queued/steered turns support full input parity. `ScratchComposer` tracks a draft-scoped `requestId` UUID reused on network-drop retry until the draft changes or succeeds.
+- **Localized allowlisted feedback:** `dialog.ts` and `ScratchConversation` map allowlisted error reasons to localized EN/RU copy and clear next actions within existing `CLIENT_NAMESPACES`, never surfacing raw filenames, paths, hashes, or generic `"errorGeneric"` for recognized reasons. See [Scratch input delivery](../../system-analytics/scratch-input-delivery.md).

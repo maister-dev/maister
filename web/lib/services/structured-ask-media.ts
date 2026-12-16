@@ -26,48 +26,75 @@ import {
   nodeAttempts,
   productArtifactRevisions,
 } from "@/lib/db/schema";
+import {
+  evaluateAssignmentCapability,
+  type AiFileQuestionDomain,
+} from "@/lib/execution-host/capability-decision";
 import { MaisterError } from "@/lib/errors";
 import { STRUCTURED_ASK_VERSION_UNAVAILABLE } from "./agent-question-contract";
 
 type MediaUse = typeof hitlMediaUses.$inferInsert;
 
-/** Admission uses only the manager's recorded capability for the selected current assignment. */
+/** Admission uses the single typed Decision A evaluator for AI file questions. */
 export async function readMediaQuestionVersion(
   tx: Db,
   assignmentId: string | null,
-  runner?: { adapter: string; model: string } | null,
+  runner: { adapter: string; model: string } | null,
+  opts?: { domain?: AiFileQuestionDomain },
 ): Promise<"2" | undefined> {
-  const [host] = assignmentId
-    ? await tx
-        .select({ capabilities: executionHosts.capabilities })
-        .from(executionAssignments)
-        .innerJoin(
-          executionHosts,
-          eq(executionHosts.id, executionAssignments.executionHostId),
-        )
-        .where(
-          and(
-            eq(executionAssignments.id, assignmentId),
-            eq(executionAssignments.state, "active"),
-          ),
-        )
-        .for("share")
-    : [];
+  const decision = await evaluateAssignmentCapability(tx, assignmentId, {
+    kind: "ai_file_question",
+    runner,
+    domain: opts?.domain,
+  });
 
-  if (host?.capabilities.structuredAskMediaVersion !== 2) return undefined;
-  const qualified = host.capabilities.structuredAskFileRunners;
-  if (Array.isArray(qualified) && runner !== undefined &&
-      (!runner || !qualified.includes(`${runner.adapter}:${runner.model}`)))
-    return undefined;
-  return "2";
+  return decision.allowed ? "2" : undefined;
 }
 
 export async function assertMediaQuestionAssignment(
   tx: Db,
   assignmentId: string | null,
-  runner?: { adapter: string; model: string } | null,
+  runner: { adapter: string; model: string } | null,
+  opts?: { domain?: AiFileQuestionDomain },
 ): Promise<void> {
-  if ((await readMediaQuestionVersion(tx, assignmentId, runner)) !== "2") {
+  if ((await readMediaQuestionVersion(tx, assignmentId, runner, opts)) !== "2") {
+    throw new MaisterError(
+      "PRECONDITION",
+      "Structured Ask v2 is unavailable on this owner",
+      {
+        details: { reason: STRUCTURED_ASK_VERSION_UNAVAILABLE },
+      },
+    );
+  }
+}
+
+/** Host-only data-plane media capability (run_attachment:publish, CLI/check form bindings). */
+export async function readDataPlaneMediaCapability(
+  tx: Db,
+  assignmentId: string | null,
+  opts?: {
+    requireMultiWindowUpload?: boolean;
+    requireWorkspaceFileRef?: boolean;
+  },
+): Promise<boolean> {
+  const decision = await evaluateAssignmentCapability(tx, assignmentId, {
+    kind: "data_plane_media",
+    requireMultiWindowUpload: opts?.requireMultiWindowUpload,
+    requireWorkspaceFileRef: opts?.requireWorkspaceFileRef,
+  });
+
+  return decision.allowed;
+}
+
+export async function assertDataPlaneMediaAssignment(
+  tx: Db,
+  assignmentId: string | null,
+  opts?: {
+    requireMultiWindowUpload?: boolean;
+    requireWorkspaceFileRef?: boolean;
+  },
+): Promise<void> {
+  if (!(await readDataPlaneMediaCapability(tx, assignmentId, opts))) {
     throw new MaisterError(
       "PRECONDITION",
       "Structured Ask v2 is unavailable on this owner",

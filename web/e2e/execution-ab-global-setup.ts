@@ -21,6 +21,7 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
     // The web adopts the worktree it creates under the lane's worktrees root.
     workspaceRoots: [worktreesRoot],
     fixtureArgs: ["--lines", "1"],
+    env: { MAISTER_STRUCTURED_ASK_FILE_RUNNERS: "claude:claude-sonnet-4-6" },
   });
 
   // eslint-disable-next-line no-console

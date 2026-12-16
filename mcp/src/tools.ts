@@ -3324,9 +3324,13 @@ function questionOrigin(
   toolset?: string,
   origin?: string,
 ): "librarian" | "flow-node" | "scratch" | null {
-  if (toolset === "librarian") return "librarian";
-  if (toolset === "scratch-ask") return "scratch";
-  if (toolset === "flow-node" || origin === "flow-node") return "flow-node";
+  if (toolset === "librarian" && !origin) return "librarian";
+  if (toolset === "scratch-ask" && !origin) return "scratch";
+  if (
+    toolset === "flow-node" ||
+    (origin === "flow-node" && toolset === "vault")
+  )
+    return "flow-node";
 
   return null;
 }

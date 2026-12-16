@@ -969,8 +969,20 @@ async function finalizeLaunchOptions(
   const versionedPreview = versioned
     ? await taskLaunchV2Preview(db, versioned.selection.taskId, versioned.selection) : null;
   const selectedHostRunner = options.selectedFlowId && versionedPreview?.placement.kind === "pinned" && options.selectedProjectRunnerIds.length > 0
-    ? await enrolledLaunchRunnerPreview(db, projectId, versionedPreview.placement.executionHostId,
-      options.selectedProjectRunnerIds, options.selectedFlowRevisionId ?? undefined)
+    ? await enrolledLaunchRunnerPreview(
+        db,
+        projectId,
+        versionedPreview.placement.executionHostId,
+        options.selectedProjectRunnerIds,
+        options.selectedFlowRevisionId ?? undefined,
+        options.sessions.length > 0
+          ? Object.fromEntries(
+              options.sessions
+                .filter((s): s is typeof s & { runnerId: string } => typeof s.runnerId === "string")
+                .map((s) => [s.sessionName, s.runnerId]),
+            )
+          : undefined,
+      )
     : null;
   const verifiedSource = versionedPreview && (await launchSourceHostIds(db, projectId, versionedPreview.placement))[0];
   const branchHostId = verifiedSource || placement?.selection.effectiveExecutionHostId;

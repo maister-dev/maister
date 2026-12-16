@@ -286,6 +286,196 @@
       }
     }
   },
+  "HostWindowOffer": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "sessionId",
+      "generation",
+      "correlationId",
+      "kind",
+      "payload"
+    ],
+    "properties": {
+      "sessionId": {
+        "type": "string",
+        "format": "uuid"
+      },
+      "generation": {
+        "type": "string",
+        "pattern": "^[1-9][0-9]{0,18}$"
+      },
+      "correlationId": {
+        "type": "string",
+        "format": "uuid"
+      },
+      "kind": {
+        "type": "string",
+        "enum": [
+          "window_offer"
+        ]
+      },
+      "payload": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "attemptId",
+          "transferId",
+          "operation",
+          "direction",
+          "windowIndex",
+          "offset",
+          "length",
+          "windowSha256",
+          "totalLength",
+          "objectSha256",
+          "expiresAt",
+          "nonce"
+        ],
+        "properties": {
+          "attemptId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "transferId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "operation": {
+            "type": "string",
+            "enum": [
+              "uploadRuntimeObject"
+            ]
+          },
+          "direction": {
+            "type": "string",
+            "enum": [
+              "toHost"
+            ]
+          },
+          "windowIndex": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 3
+          },
+          "offset": {
+            "type": "string",
+            "pattern": "^(0|[1-9][0-9]{0,18})$"
+          },
+          "length": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 8388608
+          },
+          "windowSha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "totalLength": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 26214400
+          },
+          "objectSha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "expiresAt": {
+            "type": "string",
+            "format": "date-time",
+            "maxLength": 35
+          },
+          "nonce": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{16,128}$"
+          }
+        }
+      }
+    }
+  },
+  "HostWindowAck": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "sessionId",
+      "generation",
+      "correlationId",
+      "kind",
+      "payload"
+    ],
+    "properties": {
+      "sessionId": {
+        "type": "string",
+        "format": "uuid"
+      },
+      "generation": {
+        "type": "string",
+        "pattern": "^[1-9][0-9]{0,18}$"
+      },
+      "correlationId": {
+        "type": "string",
+        "format": "uuid"
+      },
+      "kind": {
+        "type": "string",
+        "enum": [
+          "window_ack"
+        ]
+      },
+      "payload": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "attemptId",
+          "transferId",
+          "windowIndex",
+          "offset",
+          "length",
+          "windowSha256",
+          "status"
+        ],
+        "properties": {
+          "attemptId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "transferId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "windowIndex": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 3
+          },
+          "offset": {
+            "type": "string",
+            "pattern": "^(0|[1-9][0-9]{0,18})$"
+          },
+          "length": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 8388608
+          },
+          "windowSha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "accepted",
+              "failed"
+            ]
+          },
+          "reason": {
+            "type": "string",
+            "maxLength": 128
+          }
+        }
+      }
+    }
+  },
   "ToHostFrame": {
     "oneOf": [
       {
@@ -293,10 +483,20 @@
       },
       {
         "$ref": "#/components/schemas/HostTransferOffer"
+      },
+      {
+        "$ref": "#/components/schemas/HostWindowOffer"
       }
     ]
   },
   "ToWebFrame": {
-    "$ref": "#/components/schemas/HostReply"
+    "oneOf": [
+      {
+        "$ref": "#/components/schemas/HostReply"
+      },
+      {
+        "$ref": "#/components/schemas/HostWindowAck"
+      }
+    ]
   }
 }

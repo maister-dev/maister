@@ -2004,6 +2004,10 @@ describe("a quarantined scratch turn fails visibly (ADR-184 amendment)", () => {
 
 describe("Addressed Scratch preparation", () => {
   it("IT-EDGE-HPL-09 admits two concurrent Auto Scratch Runs on separate one-slot supervisors", async () => {
+    await db
+      .update(schema.runs)
+      .set({ status: "Done", endedAt: new Date() })
+      .where(inArray(schema.runs.status, ["Running", "Pending", "NeedsInput"]));
     const [platform] = await db.select().from(schema.platformRuntimeSettings)
       .where(eq(schema.platformRuntimeSettings.id, "singleton"));
     if (!platform?.defaultRunnerId) throw new Error("Scratch test requires its configured runner");
@@ -2070,6 +2074,10 @@ describe("Addressed Scratch preparation", () => {
         .toEqual([{ hostId: replacement.hostId }]);
     } finally {
       transport.mockRestore();
+      await db
+        .update(schema.runs)
+        .set({ status: "Abandoned", endedAt: new Date() })
+        .where(eq(schema.runs.status, "Pending"));
       await db.update(schema.projects).set({
         executionHostAutoPlacement: false, repoUrl: null,
       }).where(eq(schema.projects.id, projectId));
@@ -2130,6 +2138,7 @@ describe("Addressed Scratch preparation", () => {
       discovery.mockRestore();
       vi.unstubAllEnvs();
       resetResolverForTests();
+      ({ hosts } = await fakeExecutionHosts(db, { fake }));
     }
   });
 
@@ -2191,6 +2200,7 @@ describe("Addressed Scratch preparation", () => {
       discovery.mockRestore();
       vi.unstubAllEnvs();
       resetResolverForTests();
+      ({ hosts } = await fakeExecutionHosts(db, { fake }));
     }
   });
 });
@@ -2425,5 +2435,44 @@ it("IT-KW-06 uses a project Scratch credential without letting personal context 
     visibility: "private",
     task: null,
     protection: expect.any(Date),
+  });
+});
+
+it("IT-SID-09(b): post-commit AbortController.abort() after persistScratchRun commits does NOT crash the accepted Run", async () => {
+  await db
+    .update(schema.runs)
+    .set({ status: "Done", endedAt: new Date() })
+    .where(inArray(schema.runs.status, ["Running", "Pending", "NeedsInput"]));
+  const controller = new AbortController();
+  const gen = launchScratchRunStaged(
+    {
+      body: { ...launchBody(), prompt: "" },
+      userId: USER_ID,
+    },
+    { signal: controller.signal, executionHosts: hosts },
+  );
+
+  let step = await gen.next();
+  while (!step.done) {
+    if (step.value.stage === "spawning") {
+      // Post-commit: persistScratchRun has already committed durable ownership.
+      controller.abort();
+    }
+    step = await gen.next();
+  }
+
+  const { runId } = step.value;
+  const [row] = await db
+    .select({
+      runStatus: schema.runs.status,
+      dialogStatus: schema.scratchRuns.dialogStatus,
+    })
+    .from(schema.runs)
+    .innerJoin(schema.scratchRuns, eq(schema.scratchRuns.runId, schema.runs.id))
+    .where(eq(schema.runs.id, runId));
+
+  expect(row).toEqual({
+    runStatus: "Running",
+    dialogStatus: "WaitingForUser",
   });
 });

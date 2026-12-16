@@ -2155,9 +2155,15 @@ async function runNewSession(
         }
         const questionVersion = nodeQuestion
           ? await (await import("@/lib/services/structured-ask-media"))
-              .readMediaQuestionVersion(ctx.db ?? getDb(), client.assignment.id, {
-                adapter: ctx.runner?.adapter ?? ctx.executor.agent, model: ctx.executor.model,
-              })
+              .readMediaQuestionVersion(
+                ctx.db ?? getDb(),
+                client.assignment.id,
+                {
+                  adapter: ctx.runner?.adapter ?? ctx.executor.agent,
+                  model: ctx.executor.model,
+                },
+                { domain: "flow" },
+              )
           : undefined;
         sessionCapabilities.mcpServers = [
           ...(sessionCapabilities.mcpServers ?? []),

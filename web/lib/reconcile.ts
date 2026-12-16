@@ -104,6 +104,7 @@ const {
   runMessages,
   runs,
   runSyncAttempts,
+  scratchRuns,
   spaceDiscussionTurns,
   tasks,
   workspaces,
@@ -169,6 +170,10 @@ export type ReconcileReason =
   | "live-session"
   | "live-session-by-step"
   | "live-scratch-session"
+  // Host-owned Scratch Run promoted by C1 holds an unexpired pre-create lease
+  // (`pre_create_stage = 'claimed_for_create'`); wait for session.create or
+  // lease expiry recovery rather than crashing at the shorter reconcile grace.
+  | "scratch-pre-create-leased"
   // A live agent session with / without an in-process observer.
   | "agent-observer-live"
   | "agent-observer-gone"
@@ -259,6 +264,9 @@ export interface ReconcileInput {
   // has taken yet (`resume_started_at` set with `current_step_id` parked).
   // Resolved by the caller from the run row; the classifier stays pure.
   crashRecoverPending?: boolean;
+  // True when a promoted host-owned Scratch Run still holds an unexpired
+  // `claimed_for_create` pre-create lease (120 s > default 90 s reconcile grace).
+  scratchPreCreateLeased?: boolean;
   resumeStartedAt: Date | null;
   latestAttemptStartedAt: Date | null;
   nowMs: number;
@@ -629,6 +637,10 @@ function classifyInner(input: ReconcileInput): ReconcileDecision {
     // dispatch may still be in flight. Reaching here means no live session.
     if (input.crashRecoverPending)
       return crashRecoverClassification(input, false);
+
+    if (input.runKind === "scratch" && input.scratchPreCreateLeased) {
+      return { action: "skip", reason: "scratch-pre-create-leased" };
+    }
 
     // ADR-177: evidence BEFORE the grace anchor. The grace window is a timer
     // standing in for evidence; where evidence exists it answers directly, and
@@ -2000,6 +2012,20 @@ export async function runReconcileSweep(
       "Flow node question recovery unavailable",
     );
   }
+  try {
+    const { recoverExpiredScratchPreCreateClaims } =
+      await import("@/lib/scratch-runs/owned-create-dispatch");
+
+    await recoverExpiredScratchPreCreateClaims(db as unknown as ExecutionDb, {
+      executionHosts: hosts,
+      now: now(),
+    });
+  } catch (error) {
+    log.warn(
+      { code: isMaisterError(error) ? error.code : "INTERNAL" },
+      "Expired scratch pre-create claim recovery unavailable",
+    );
+  }
   await closeTerminalRunAssignments(db);
 
   // ADR-121 (T15): clear stale C2 admission claims first — independent of the run
@@ -2355,6 +2381,25 @@ export async function runReconcileSweep(
     const cliDriver =
       currentNodeKind === "cli" ? await observeCliDriver(db, cand.runId) : null;
 
+    let scratchPreCreateLeased = false;
+    if (cand.runKind === "scratch" && !live && !liveRunStep) {
+      const [preCreateRow]: Array<{
+        preCreateStage: string | null;
+        preCreateLeaseExpiresAt: Date | null;
+      }> = await db
+        .select({
+          preCreateStage: scratchRuns.preCreateStage,
+          preCreateLeaseExpiresAt: scratchRuns.preCreateLeaseExpiresAt,
+        })
+        .from(scratchRuns)
+        .where(eq(scratchRuns.runId, cand.runId))
+        .limit(1);
+      scratchPreCreateLeased =
+        preCreateRow?.preCreateStage === "claimed_for_create" &&
+        preCreateRow.preCreateLeaseExpiresAt != null &&
+        preCreateRow.preCreateLeaseExpiresAt.getTime() > nowMs;
+    }
+
     const { action, reason } = classifyRunReconcile(
       {
         runStatus: cand.status,
@@ -2368,6 +2413,7 @@ export async function runReconcileSweep(
         liveRunStepSession: Boolean(liveRunStep),
         cliDriverActive: cliDriver?.active ?? false,
         addressedCliWorkloadOwned: cliDriver?.addressedWorkloadOwned ?? false,
+        scratchPreCreateLeased,
         // ADR-175 recovery predicate, named exactly: a flow run left `Running`
         // with the recover claim's marker still set and its target node parked.
         // A non-null marker means no driver has taken the re-entry — enforced by

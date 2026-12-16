@@ -48,6 +48,31 @@ servers:
 x-adr-237-designed-media: An existing HITL wake will prompt a fresh authorized projection. The transcript and decision-history readers omit protected media IDs and labels. Staging changes stay in the authorized draft route.
 
 channels:
+  /api/scratch-runs:
+    bindings:
+      http:
+        type: response
+        method: POST
+    subscribe:
+      operationId: subscribeScratchLaunchStream
+      summary: Designed (ADR-245) — staged Scratch Run launch SSE response
+      description: |
+        Emitted on `POST /api/scratch-runs` (`text/event-stream`, no SSE `id:`)
+        once request validation and pre-stream authorization pass.
+        Pre-commit failures return JSON errors with their HTTP status.
+        On an identical `requestId` or `launchKey` replay hit, emits a single
+        terminal `scratch.launch_result` frame with the authorized existing Run.
+        Once `persistScratchRun` commits durable ownership, `req.signal` is
+        detached so a browser disconnect cannot cancel or crash accepted work;
+        clients reconnect via `GET /api/runs/{runId}/stream`.
+        Error frames emit only sanitized allowlisted `reason` values (never raw
+        filenames, host paths, hashes, or raw `err.message`).
+      message:
+        oneOf:
+          - $ref: "#/components/messages/ScratchLaunchProgress"
+          - $ref: "#/components/messages/ScratchLaunchResult"
+          - $ref: "#/components/messages/ScratchLaunchError"
+
   /api/runs/{runId}/stream:
     parameters:
       runId:
@@ -239,6 +264,24 @@ components:
       contentType: application/json
       payload:
         $ref: "#/components/schemas/SessionStreamTimeoutEvent"
+    ScratchLaunchProgress:
+      name: scratch.launch_progress
+      title: Staged Scratch launch progress notification
+      contentType: application/json
+      payload:
+        $ref: "#/components/schemas/ScratchLaunchProgressEvent"
+    ScratchLaunchResult:
+      name: scratch.launch_result
+      title: Terminal Scratch launch acceptance result
+      contentType: application/json
+      payload:
+        $ref: "#/components/schemas/ScratchLaunchResultEvent"
+    ScratchLaunchError:
+      name: scratch.launch_error
+      title: Sanitized post-open Scratch launch error frame
+      contentType: application/json
+      payload:
+        $ref: "#/components/schemas/ScratchLaunchErrorEvent"
   schemas:
     ContextSnapshotEvent:
       type: object
@@ -468,6 +511,76 @@ components:
       example:
         type: session.stream_timeout
         reason: no canonical events within keepalive window
+    ScratchLaunchProgressEvent:
+      x-implementation-status: Designed
+      type: object
+      additionalProperties: false
+      required: [type, stage]
+      properties:
+        type:
+          type: string
+          const: scratch.launch_progress
+        stage:
+          type: string
+          enum:
+            - precondition
+            - worktree_created
+            - materializing
+            - spawning
+            - session_ready
+            - workspace_preparing
+            - inputs_publishing
+            - ready_for_create
+        adapter:
+          type: string
+          enum: [claude, codex, gemini, opencode, mimo, agy]
+    ScratchLaunchResultEvent:
+      x-implementation-status: Designed
+      type: object
+      additionalProperties: false
+      required: [type, result]
+      properties:
+        type:
+          type: string
+          const: scratch.launch_result
+        result:
+          type: object
+          additionalProperties: true
+          description: Authorized ScratchRunResponse DTO (no raw host paths or secret fields).
+    ScratchLaunchErrorEvent:
+      x-implementation-status: Designed
+      type: object
+      additionalProperties: false
+      required: [type, code, message]
+      properties:
+        type:
+          type: string
+          const: error
+        code:
+          type: string
+          enum: [CONFIG, PRECONDITION, CONFLICT, UNAUTHORIZED, NOT_FOUND, EXECUTOR_UNAVAILABLE, INTERNAL]
+        message:
+          type: string
+          maxLength: 512
+          description: Sanitized message free of raw filenames, host paths, hashes, or stack text.
+        reason:
+          type: string
+          enum:
+            - request_id_conflict
+            - launch_key_conflict
+            - linked_task_requires_project_visibility
+            - private_scratch_managed_branch
+            - workspace_protocol_unsupported
+            - runner_unqualified
+            - file_limit_exceeded
+            - invalid_file_reference
+            - transfer_interrupted
+            - pending_recovery
+            - unsafe_to_retry
+            - capacity_exhausted
+            - host_unavailable
+        retryable:
+          type: boolean
     RuntimeOutputReferenceV2:
       x-implementation-status: Designed
       type: object

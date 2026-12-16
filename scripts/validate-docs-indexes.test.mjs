@@ -143,7 +143,12 @@ const REMOTE_PROJECT = {
     ["remote-project-workloads.md", "RPW-01", "EDGE-RPW-01"],
   ],
 };
-const GROUPS = [REMOTE_PROJECT, STAGE_B, M51, RUN_TRACE, LIBRARIAN, OPERATIONAL, AGENT_ACTIVITY, COMPANY, SPACES, MEDIA, STAGE_D, ONBOARDING, HOST_BROWSER_AUTHORIZATION];
+const SCRATCH_INPUT_DELIVERY = {
+  label: "Scratch input delivery",
+  traceabilityFile: "scratch-input-delivery-traceability.md",
+  documents: [["scratch-input-delivery.md", "SID-01", "EDGE-SID-01"]],
+};
+const GROUPS = [REMOTE_PROJECT, STAGE_B, M51, RUN_TRACE, LIBRARIAN, OPERATIONAL, AGENT_ACTIVITY, COMPANY, SPACES, MEDIA, STAGE_D, ONBOARDING, HOST_BROWSER_AUTHORIZATION, SCRATCH_INPUT_DELIVERY];
 
 function documentBody(requirement, edge, traceability = "") {
   return `# Fixture\n\n## Purpose\n\nText.\n\n## Domain entities\n\n- Entity.\n\n## State machine\n\nText.\n\n## Process flows\n\nText.\n\n## Expectations\n\n- **${requirement}:** Contract.\n\n## Edge cases\n\n- **${edge}:** Case.\n\n## Linked artifacts\n\n- [Artifact](artifact.md)\n${traceability}`;

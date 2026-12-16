@@ -8746,6 +8746,11 @@ paths:
           in: query
           required: false
           schema: { type: string, format: uuid }
+        - name: executionHostId
+          in: query
+          required: false
+          description: "(Designed — ADR-245) Optional candidate supervisor ID to scope host-side branches and runner readiness preview."
+          schema: { type: string, minLength: 1, maxLength: 128 }
       responses:
         "200":
           description: |
@@ -10747,7 +10752,11 @@ paths:
           {
             description: Runtime-object representation or actual response bytes fail integrity verification (`runtime_object_integrity_mismatch`). Missing host bytes are 404 (`runtime_object_missing`) with the catalogue retained.,
           }
-        "416": { description: Range is malformed or unsatisfiable. }
+        "416":
+          description: 'Range is malformed or unsatisfiable (`PRECONDITION { reason: "runtime_object_range_invalid" }` across both direct and outbound execution-host gateways; no full-body fallback).'
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
         "503":
           { description: The selected execution host transport is unavailable. }
 
@@ -46360,7 +46369,27 @@ components:
           properties:
             id: { type: string }
             label: { type: string }
-            readOnly: { type: boolean, enum: [true] }
+            readOnly: { type: boolean }
+        placementOptions:
+          type: object
+          description: "(Designed — ADR-245) Project default placement and eligible supervisor candidates for Scratch launch."
+          properties:
+            projectDefault:
+              type: string
+              enum: [inherit, anyEligible, pinned]
+            defaultExecutionHostId: { type: string, nullable: true }
+            candidates:
+              type: array
+              items:
+                type: object
+                required: [id, label, transport, ready]
+                properties:
+                  id: { type: string }
+                  label: { type: string }
+                  transport: { type: string, enum: [local_direct, addressed_direct, outbound_wss, outbound_https] }
+                  ready: { type: boolean }
+                  supportsUploads: { type: boolean }
+                  supportsWorkspaceFileRef: { type: boolean }
         projects:
           type: array
           items: { $ref: "#/components/schemas/ScratchProjectOption" }
@@ -46525,6 +46554,16 @@ components:
           type: string
           nullable: true
           description: Rootless artifact reference for uploaded files. Absolute storage paths are never returned.
+        ordinal:
+          type: integer
+          minimum: 0
+          nullable: true
+          description: "(Designed — ADR-245) Zero-based turn attachment ordinal; null for pre-0507 historical rows."
+        runtimeObjectId:
+          type: string
+          format: uuid
+          nullable: true
+          description: "(Designed — ADR-245) Run-scoped attachment runtime object ID for uploaded files."
         createdAt: { type: string, format: date-time }
     PostScratchRunBody:
       type: object
@@ -46544,7 +46583,13 @@ components:
         launchKey:
           type: string
           format: uuid
-          description: Optional per-user and per-project launch intent. Repeating the same keyed input opens the original Run. Receipts from before migration 0440 replay their original input with implicit Project team visibility. Changed input under the same key returns CONFLICT.
+          description: Optional per-user and per-project product/keyed launch intent. Mutually exclusive with `requestId` (combining both returns `400 VALIDATION_ERROR`). Repeating the same keyed input opens the original Run. Receipts from before migration 0440 replay their original input with implicit Project team visibility. Changed input under the same key returns `409 CONFLICT` (`launch_key_conflict`).
+        requestId:
+          type: string
+          format: uuid
+          description: "(Designed — ADR-245) Optional client idempotency UUID for ordinary Scratch launch retries. Strictly separate from `launchKey` (never confers `product_scratch` capability) and mutually exclusive with `launchKey` (`400 VALIDATION_ERROR`). Identical canonical replay returns the authorized existing Run; changed canonical payload returns `409 CONFLICT` (`request_id_conflict`)."
+        placement:
+          $ref: "#/components/schemas/TaskLaunchPlacementV2"
         productSource:
           type: object
           additionalProperties: false
@@ -46622,9 +46667,13 @@ components:
       properties:
         content:
           type: string
-          minLength: 1
+          minLength: 0
           maxLength: 60000
           description: Non-empty message text for `application/json` requests. For `multipart/form-data` with one or more `files`, `payload.content` may be empty (`""`).
+        requestId:
+          type: string
+          format: uuid
+          description: "(Designed — ADR-245) Optional client idempotency UUID scoped to actor and Run. Identical canonical replay returns the existing accepted outcome; changed payload returns `409 CONFLICT` (`request_id_conflict`). Conflicting `requestId` + `viaOperationId` pairs are rejected."
         attachments:
           type: array
           maxItems: 20
@@ -46976,9 +47025,13 @@ components:
           description: Body-controlled editor lock token, compared with server lock state.
         content:
           type: string
-          minLength: 1
+          minLength: 0
           maxLength: 60000
           description: Non-empty message text for `application/json` requests. For `multipart/form-data` with one or more `files`, `payload.content` may be empty (`""`).
+        requestId:
+          type: string
+          format: uuid
+          description: "(Designed — ADR-245) Optional client idempotency UUID scoped to actor and Run. Identical canonical replay returns the existing accepted outcome; changed payload returns `409 CONFLICT` (`request_id_conflict`). Conflicting `requestId` + `viaOperationId` pairs are rejected."
         attachments:
           type: array
           maxItems: 0
@@ -47264,6 +47317,11 @@ components:
                 ]
             errorCode: { type: string, nullable: true }
             errorMessage: { type: string, nullable: true }
+            preCreateStage:
+              type: string
+              nullable: true
+              enum: [pending_workspace, pending_inputs, ready_for_create, claimed_for_create, create_issued, blocked]
+              description: "(Designed — ADR-245) Durable preparation and input-publication stage while a host-owned Scratch Run is Pending/Starting."
             errorMetadata:
               type: object
               nullable: true

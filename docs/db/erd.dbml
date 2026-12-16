@@ -2282,6 +2282,13 @@ table execution_host_read_relays {
   result jsonb
   transfer_bytes bytea
   transfer_claimed boolean [not null, default: false]
+  attempt_id uuid
+  window_index integer [not null, default: 0]
+  window_offset bigint [not null, default: `0`]
+  window_length integer
+  window_sha256 text
+  window_state text [not null, default: 'single']
+  window_expires_at "timestamp with time zone"
   created_at "timestamp with time zone" [not null]
   expires_at "timestamp with time zone" [not null]
 
@@ -2289,6 +2296,8 @@ table execution_host_read_relays {
     (owner_gateway_id, created_at) [name: 'execution_host_read_relays_queue_idx']
     expires_at [name: 'execution_host_read_relays_expiry_idx']
     (host_id, expires_at) [name: 'execution_host_read_relays_host_idx']
+    (host_id, expires_at) [name: 'execution_host_read_relays_active_slots_idx']
+    (owner_gateway_id, window_expires_at) [name: 'execution_host_read_relays_window_dispatch_idx']
 
 
   }
@@ -4872,12 +4881,18 @@ table scratch_attachments {
   byte_size integer
   sha256 text
   storage_path text
+  ordinal integer
+  runtime_object_id text
   source_provenance jsonb
   created_at "timestamp with time zone" [not null, default: `now()`]
 
   indexes {
     run_id [name: 'scratch_attachments_run_idx']
     message_id [name: 'scratch_attachments_message_idx']
+    runtime_object_id [name: 'scratch_attachments_runtime_object_idx']
+    (run_id, message_id, ordinal) [name: 'scratch_attachments_message_ordinal_uq', unique]
+    (run_id, ordinal) [name: 'scratch_attachments_launch_ordinal_uq', unique]
+
   }
 }
 
@@ -4939,6 +4954,15 @@ table scratch_runs {
   initial_prompt text [not null]
   launch_key text
   launch_digest text
+  launch_request_id uuid
+  launch_request_digest text
+  pre_create_stage text
+  pre_create_lease_token uuid
+  pre_create_lease_expires_at "timestamp with time zone"
+  pre_create_attempts integer [not null, default: 0]
+  pre_create_next_attempt_at "timestamp with time zone"
+  pre_create_deadline_at "timestamp with time zone"
+  pre_create_intent jsonb
   branch_source_run_id text
   branch_source_message_id text
   product_source jsonb
@@ -4970,6 +4994,12 @@ table scratch_runs {
     (local_package_id, dialog_status) [name: 'scratch_runs_local_package_idx']
     (updated_at, run_id) [name: 'scratch_runs_running_intent_sweep_idx']
     (project_id, created_by_user_id, launch_key) [name: 'scratch_runs_launch_key_unique', unique]
+    (project_id, created_by_user_id, launch_request_id) [name: 'scratch_runs_launch_request_id_uq', unique]
+    (local_package_id, created_by_user_id, launch_request_id) [name: 'scratch_runs_launch_request_local_pkg_uq', unique]
+    (pre_create_next_attempt_at, run_id) [name: 'scratch_runs_pre_create_due_idx']
+
+
+
 
 
     (branch_source_run_id, branch_source_message_id) [name: 'scratch_runs_branch_source_idx']
@@ -4992,6 +5022,76 @@ table scratch_turn_checkpoints {
   indexes {
     (run_id, source_message_id) [pk]
     (run_id, ordinal) [name: 'scratch_turn_checkpoints_run_ordinal_uq', unique]
+
+  }
+}
+
+table scratch_turn_input_bytes {
+  item_id text [pk, not null]
+  run_id text [not null]
+  bytes bytea [not null]
+  sha256 text [not null]
+  created_at "timestamp with time zone" [not null, default: `now()`]
+}
+
+table scratch_turn_input_captures {
+  id text [pk, not null]
+  run_id text [not null]
+  message_id text
+  turn_scope_key text [not null]
+  request_id uuid
+  request_digest text
+  actor_user_id text [not null]
+  capture_version integer [not null, default: 1]
+  execution_assignment_id text
+  assignment_epoch integer
+  workspace_id text
+  workspace_handle text
+  workspace_generation integer
+  manifest_digest text [not null]
+  state text [not null, default: 'staged']
+  lease_token uuid
+  lease_expires_at "timestamp with time zone"
+  attempt_count integer [not null, default: 0]
+  next_attempt_at "timestamp with time zone"
+  deadline_at "timestamp with time zone" [not null]
+  last_error_code text
+  created_at "timestamp with time zone" [not null, default: `now()`]
+  updated_at "timestamp with time zone" [not null, default: `now()`]
+
+  indexes {
+    (run_id, turn_scope_key) [name: 'scratch_turn_input_captures_run_scope_uq', unique]
+    (run_id, actor_user_id, request_id) [name: 'scratch_turn_input_captures_request_uq', unique]
+    (next_attempt_at, id) [name: 'scratch_turn_input_captures_due_idx']
+
+
+  }
+}
+
+table scratch_turn_input_items {
+  id text [pk, not null]
+  capture_id text [not null]
+  run_id text [not null]
+  ordinal integer [not null]
+  kind text [not null]
+  label text
+  value text [not null]
+  file_name text
+  mime_type text
+  byte_size integer
+  sha256 text
+  source_provenance jsonb
+  runtime_object_id text
+  runtime_object_generation integer
+  publication_state text [not null, default: 'pending']
+  created_at "timestamp with time zone" [not null, default: `now()`]
+  updated_at "timestamp with time zone" [not null, default: `now()`]
+
+  indexes {
+    (capture_id, ordinal) [name: 'scratch_turn_input_items_capture_ordinal_uq', unique]
+    runtime_object_id [name: 'scratch_turn_input_items_runtime_object_idx']
+
+
 
   }
 }
@@ -8419,6 +8519,8 @@ ref scratch_attachments_run_id_scratch_runs_run_id_fk: scratch_attachments.run_i
 
 ref scratch_attachments_message_id_run_messages_id_fk: scratch_attachments.message_id > run_messages.id [delete: cascade, update: no action]
 
+ref scratch_attachments_runtime_object_id_execution_runtime_objects_id_fk: scratch_attachments.runtime_object_id > execution_runtime_objects.id [delete: set null, update: no action]
+
 ref scratch_capability_profiles_run_id_scratch_runs_run_id_fk: scratch_capability_profiles.run_id > scratch_runs.run_id [delete: cascade, update: no action]
 
 ref scratch_checkpoint_message_versions_checkpoint_fk: scratch_checkpoint_message_versions.(run_id, ordinal) > scratch_turn_checkpoints.(run_id, ordinal) [delete: cascade, update: no action]
@@ -8442,6 +8544,26 @@ ref scratch_runs_branch_source_fk: scratch_runs.(branch_source_run_id, branch_so
 ref scratch_turn_checkpoints_run_id_runs_id_fk: scratch_turn_checkpoints.run_id > runs.id [delete: cascade, update: no action]
 
 ref scratch_turn_checkpoints_source_message_id_run_messages_id_fk: scratch_turn_checkpoints.source_message_id > run_messages.id [delete: cascade, update: no action]
+
+ref scratch_turn_input_bytes_item_id_scratch_turn_input_items_id_fk: scratch_turn_input_bytes.item_id > scratch_turn_input_items.id [delete: cascade, update: no action]
+
+ref scratch_turn_input_bytes_run_id_scratch_runs_run_id_fk: scratch_turn_input_bytes.run_id > scratch_runs.run_id [delete: cascade, update: no action]
+
+ref scratch_turn_input_captures_run_id_scratch_runs_run_id_fk: scratch_turn_input_captures.run_id > scratch_runs.run_id [delete: cascade, update: no action]
+
+ref scratch_turn_input_captures_message_id_run_messages_id_fk: scratch_turn_input_captures.message_id > run_messages.id [delete: cascade, update: no action]
+
+ref scratch_turn_input_captures_actor_user_id_users_id_fk: scratch_turn_input_captures.actor_user_id > users.id [delete: no action, update: no action]
+
+ref scratch_turn_input_captures_execution_assignment_id_execution_assignments_id_fk: scratch_turn_input_captures.execution_assignment_id > execution_assignments.id [delete: set null, update: no action]
+
+ref scratch_turn_input_captures_workspace_id_workspaces_id_fk: scratch_turn_input_captures.workspace_id > workspaces.id [delete: set null, update: no action]
+
+ref scratch_turn_input_items_capture_id_scratch_turn_input_captures_id_fk: scratch_turn_input_items.capture_id > scratch_turn_input_captures.id [delete: cascade, update: no action]
+
+ref scratch_turn_input_items_run_id_scratch_runs_run_id_fk: scratch_turn_input_items.run_id > scratch_runs.run_id [delete: cascade, update: no action]
+
+ref scratch_turn_input_items_runtime_object_id_execution_runtime_objects_id_fk: scratch_turn_input_items.runtime_object_id > execution_runtime_objects.id [delete: set null, update: no action]
 
 ref sessions_user_id_users_id_fk: sessions.user_id > users.id [delete: cascade, update: no action]
 

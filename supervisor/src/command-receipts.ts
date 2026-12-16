@@ -34,6 +34,7 @@ import {
   isSupervisorError,
   SupervisorError,
 } from "./types";
+import { classifyUploadFailure } from "./upload-failure-classification";
 
 // ADR-166 D6: a command id executes at most once per host. A duplicate with a
 // completed/rejected receipt is replayed verbatim; a duplicate while the
@@ -438,6 +439,24 @@ export class CommandReceipts {
           logger: this.logger,
         });
         throw err;
+      }
+      if (
+        envelope.command.kind === "runtime_object.upload" &&
+        classifyUploadFailure(err) === "retryable_interrupted"
+      ) {
+        // ADR-245 Decision B: mid-stream abort/truncation leaves the receipt
+        // in `accepted` so restart-from-zero under the same commandId succeeds.
+        const retryable = isSupervisorError(err)
+          ? err
+          : new SupervisorError(
+              "EXECUTOR_UNAVAILABLE",
+              "runtime object upload stream was interrupted before completion",
+              { details: { reason: "runtime_object_upload_interrupted" } },
+            );
+        return {
+          status: httpStatusForCode(retryable.code),
+          body: errorBody(retryable),
+        };
       }
       if (!isSupervisorError(err)) throw err;
 

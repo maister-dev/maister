@@ -1,7 +1,10 @@
 import "server-only";
 
 import type { ExecutionHostControlCommand } from "../../../../runtime/execution-host-control";
-import type { ObjectTransferOffer } from "../../../../runtime/execution-host-object-transfer";
+import type {
+  ObjectTransferOffer,
+  ObjectWindowOffer,
+} from "../../../../runtime/execution-host-object-transfer";
 import type { Db } from "@/lib/execution-host/db";
 
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
@@ -18,6 +21,12 @@ import {
   readWssCommand,
   readWssReply,
 } from "../../../../runtime/execution-host-control";
+import {
+  MULTI_WINDOW_FINAL_REPLY_DEADLINE_MS,
+  MULTI_WINDOW_OBJECT_UPLOAD_CAPABILITY,
+  MULTI_WINDOW_WINDOW_DEADLINE_MS,
+  readObjectWindowAck,
+} from "../../../../runtime/execution-host-object-transfer";
 
 import {
   executionHostLedgerRelaySchema,
@@ -29,14 +38,17 @@ import {
 } from "./read-authority";
 import {
   readHttpsInputOffer,
+  readHttpsMultiWindowOffer,
   readHttpsObjectTransfer,
 } from "./https-object-data";
 import { bindingControl } from "../project-binding-delivery";
 
 import {
+  executionCommands,
   executionHostDelivery,
   executionHostReadRelays,
 } from "@/lib/db/schema";
+import { databaseNow } from "@/lib/execution-host/enrollment/invitations";
 import {
   authorizeDeliveryRequest,
   lockPollLease,
@@ -74,7 +86,10 @@ export const sendInput = z.strictObject({
 });
 type Receive = z.infer<typeof receiveInput>;
 type Send = z.infer<typeof sendInput>;
-type DeliveryFrame = ExecutionHostControlCommand | ObjectTransferOffer;
+type DeliveryFrame =
+  | ExecutionHostControlCommand
+  | ObjectTransferOffer
+  | ObjectWindowOffer;
 const holdMs = 25_000;
 
 function pollConflict(): EnrollmentProblem {
@@ -179,6 +194,8 @@ export async function receiveHttpsFrames(
             .limit(16)
             .for("update", { skipLocked: true });
           const frames: DeliveryFrame[] = [];
+          const startedIds: string[] = [];
+          const offeredWindows: Array<{ relayId: string; transferId: string }> = [];
           let bytes = 1024;
 
           for (const row of queued) {
@@ -192,9 +209,15 @@ export async function receiveHttpsFrames(
             try {
               const transfer = readHttpsObjectTransfer(row);
               const inputTransfer = readHttpsInputOffer(row);
-              const offer = transfer?.offer ?? inputTransfer?.offer;
+              const multiWindowTransfer = readHttpsMultiWindowOffer(row);
+              const offer =
+                transfer?.offer ??
+                inputTransfer?.offer ??
+                multiWindowTransfer?.offer;
               const ledger = executionHostLedgerRelaySchema.safeParse(
-                inputTransfer?.relay ?? row.request,
+                inputTransfer?.relay ??
+                  multiWindowTransfer?.relay ??
+                  row.request,
               );
               const eventAck = executionHostEventAckRelaySchema.safeParse(
                 row.request,
@@ -214,7 +237,13 @@ export async function receiveHttpsFrames(
                         ? await runnerCheckWorkloadControl(tx, lease, row.request)
                         : readCommand({ ...frameContext, payload: row.request }).payload;
 
-              if (!lease.effectiveOperations.includes(control.operation))
+              if (
+                !lease.effectiveOperations.includes(control.operation) ||
+                (multiWindowTransfer &&
+                  !lease.effectiveOperations.includes(
+                    MULTI_WINDOW_OBJECT_UPLOAD_CAPABILITY,
+                  ))
+              )
                 throw new EnrollmentProblem(
                   409,
                   "delivery_operation_unavailable",
@@ -259,6 +288,13 @@ export async function receiveHttpsFrames(
               bytes += frameBytes;
               if (offer) frames.push(offer);
               frames.push(command);
+              startedIds.push(row.id);
+              if (multiWindowTransfer) {
+                offeredWindows.push({
+                  relayId: row.id,
+                  transferId: multiWindowTransfer.offer.payload.transferId,
+                });
+              }
             } catch (error) {
               if (
                 !isMaisterError(error) &&
@@ -275,23 +311,89 @@ export async function receiveHttpsFrames(
               );
               await tx
                 .update(executionHostReadRelays)
-                .set({ state: "failed", result: null, transferBytes: null })
+                .set({
+                  state: "failed",
+                  result: null,
+                  transferBytes: null,
+                  transferClaimed: false,
+                  windowLength: null,
+                  windowSha256: null,
+                })
                 .where(eq(executionHostReadRelays.id, row.id));
               await tx.execute(
                 sql`SELECT pg_notify(${EXECUTION_HOST_READ_WAKE_CHANNEL}, ${row.requesterGatewayId})`,
               );
             }
           }
-          if (frames.length > 0)
+          if (startedIds.length > 0)
             await tx
               .update(executionHostReadRelays)
               .set({ state: "running" })
+              .where(inArray(executionHostReadRelays.id, startedIds));
+          for (const offered of offeredWindows) {
+            await tx
+              .update(executionHostReadRelays)
+              .set({
+                request: sql`jsonb_set(${executionHostReadRelays.request}, '{multiWindow,offeredTransferId}', to_jsonb(${offered.transferId}::text), true)`,
+              })
+              .where(eq(executionHostReadRelays.id, offered.relayId));
+          }
+
+          // ADR-245: Emit continuation window_offer frames for running multi-window relays
+          // whose next window is ready and not yet offered (no paired command frame).
+          const continuationOffered: Array<{ relayId: string; transferId: string }> = [];
+          if (
+            lease.effectiveOperations.includes(
+              MULTI_WINDOW_OBJECT_UPLOAD_CAPABILITY,
+            )
+          ) {
+            const continuations = await tx
+              .select({
+                id: executionHostReadRelays.id,
+                request: executionHostReadRelays.request,
+                sessionId: executionHostReadRelays.sessionId,
+                generation: executionHostReadRelays.generation,
+              })
+              .from(executionHostReadRelays)
               .where(
-                inArray(
-                  executionHostReadRelays.id,
-                  frames.map((frame) => frame.correlationId),
+                and(
+                  eq(executionHostReadRelays.hostId, lease.hostId),
+                  eq(executionHostReadRelays.sessionId, lease.sessionId),
+                  eq(executionHostReadRelays.generation, lease.generation),
+                  eq(executionHostReadRelays.ownerGatewayId, lease.gatewayId),
+                  eq(executionHostReadRelays.state, "running"),
+                  eq(executionHostReadRelays.windowState, "window_ready"),
+                  sql`${executionHostReadRelays.expiresAt} > statement_timestamp()`,
+                  sql`(${executionHostReadRelays.windowExpiresAt} IS NULL OR ${executionHostReadRelays.windowExpiresAt} > statement_timestamp())`,
+                  sql`${executionHostReadRelays.request}->'multiWindow'->>'offeredTransferId' IS DISTINCT FROM ${executionHostReadRelays.request}->'multiWindow'->'windowOffer'->>'transferId'`,
                 ),
-              );
+              )
+              .orderBy(asc(executionHostReadRelays.windowExpiresAt))
+              .limit(8)
+              .for("update", { skipLocked: true });
+
+            for (const row of continuations) {
+              const mw = readHttpsMultiWindowOffer(row);
+              if (!mw) continue;
+              const frameBytes = Buffer.byteLength(JSON.stringify(mw.offer)) + 1;
+              if (bytes + frameBytes > maxReceiveBytes) break;
+              bytes += frameBytes;
+              frames.push(mw.offer);
+              continuationOffered.push({
+                relayId: row.id,
+                transferId: mw.offer.payload.transferId,
+              });
+            }
+          }
+
+          for (const offered of continuationOffered) {
+            await tx
+              .update(executionHostReadRelays)
+              .set({
+                request: sql`jsonb_set(${executionHostReadRelays.request}, '{multiWindow,offeredTransferId}', to_jsonb(${offered.transferId}::text), true)`,
+              })
+              .where(eq(executionHostReadRelays.id, offered.relayId));
+          }
 
           return frames;
         },
@@ -356,6 +458,167 @@ export async function acceptHttpsFrames(
     const { lease } = await authorizeDeliveryRequest(tx, header, "send", input);
 
     for (const frame of input.frames) {
+      if (
+        frame &&
+        typeof frame === "object" &&
+        "kind" in frame &&
+        frame.kind === "window_ack"
+      ) {
+        let ack;
+        try {
+          ack = readObjectWindowAck(frame);
+        } catch {
+          throw new EnrollmentProblem(
+            400,
+            "invalid_delivery_frame",
+            "Send a valid window acknowledgement frame",
+          );
+        }
+        if (
+          ack.sessionId !== input.sessionId ||
+          ack.generation !== input.generation ||
+          !lease.effectiveOperations.includes(
+            MULTI_WINDOW_OBJECT_UPLOAD_CAPABILITY,
+          )
+        ) {
+          throw new EnrollmentProblem(
+            409,
+            "stale_delivery_generation",
+            "The window ack is outside the active session or profile",
+          );
+        }
+        const [mwRelay] = await tx
+          .select({
+            id: executionHostReadRelays.id,
+            request: executionHostReadRelays.request,
+            windowState: executionHostReadRelays.windowState,
+            windowIndex: executionHostReadRelays.windowIndex,
+            windowOffset: executionHostReadRelays.windowOffset,
+            windowLength: executionHostReadRelays.windowLength,
+            windowSha256: executionHostReadRelays.windowSha256,
+            requesterGatewayId: executionHostReadRelays.requesterGatewayId,
+            expiresAt: executionHostReadRelays.expiresAt,
+          })
+          .from(executionHostReadRelays)
+          .where(
+            and(
+              eq(executionHostReadRelays.id, ack.correlationId),
+              eq(executionHostReadRelays.hostId, lease.hostId),
+              eq(executionHostReadRelays.sessionId, lease.sessionId),
+              eq(executionHostReadRelays.generation, lease.generation),
+              eq(executionHostReadRelays.ownerGatewayId, lease.gatewayId),
+              eq(executionHostReadRelays.attemptId, ack.payload.attemptId),
+              eq(executionHostReadRelays.state, "running"),
+              sql`${executionHostReadRelays.expiresAt} > statement_timestamp()`,
+            ),
+          )
+          .for("update");
+        if (!mwRelay) continue;
+        if (ack.payload.status === "failed") {
+          await tx
+            .update(executionHostReadRelays)
+            .set({
+              state: "failed",
+              transferBytes: null,
+              transferClaimed: false,
+              windowLength: null,
+              windowSha256: null,
+            })
+            .where(eq(executionHostReadRelays.id, mwRelay.id));
+          await tx.execute(
+            sql`SELECT pg_notify(${EXECUTION_HOST_READ_WAKE_CHANNEL}, ${mwRelay.requesterGatewayId})`,
+          );
+          continue;
+        }
+        if (
+          mwRelay.request.operation !== "uploadRuntimeObject" ||
+          !("multiWindow" in mwRelay.request) ||
+          !mwRelay.request.multiWindow.windowOffer ||
+          mwRelay.windowState !== "window_claimed" ||
+          mwRelay.windowIndex !== ack.payload.windowIndex ||
+          mwRelay.windowOffset !== BigInt(ack.payload.offset) ||
+          mwRelay.windowLength !== ack.payload.length ||
+          mwRelay.windowSha256 !== ack.payload.windowSha256 ||
+          mwRelay.request.multiWindow.windowOffer.transferId !==
+            ack.payload.transferId
+        ) {
+          // Duplicate or stale window_ack MUST NOT refresh progress or error the channel.
+          continue;
+        }
+        const now = await databaseNow(tx);
+        const totalLength = mwRelay.request.multiWindow.totalLength;
+        const offsetNum = Number(ack.payload.offset);
+        const isFinal =
+          totalLength === 0
+            ? ack.payload.windowIndex === 0 && ack.payload.length === 0
+            : offsetNum + ack.payload.length === totalLength;
+        const nextDeadlineMs = isFinal
+          ? MULTI_WINDOW_FINAL_REPLY_DEADLINE_MS
+          : MULTI_WINDOW_WINDOW_DEADLINE_MS;
+        const nextWindowExpiry = new Date(
+          Math.min(
+            now.getTime() + nextDeadlineMs,
+            mwRelay.expiresAt.getTime(),
+          ),
+        );
+        const advanced = await tx
+          .update(executionHostReadRelays)
+          .set(
+            isFinal
+              ? {
+                  windowState: "awaiting_final_reply",
+                  windowLength: null,
+                  windowSha256: null,
+                  transferBytes: null,
+                  transferClaimed: false,
+                  windowExpiresAt: nextWindowExpiry,
+                }
+              : {
+                  windowState: "awaiting_producer",
+                  windowIndex: ack.payload.windowIndex + 1,
+                  windowOffset: BigInt(offsetNum + ack.payload.length),
+                  windowLength: null,
+                  windowSha256: null,
+                  transferBytes: null,
+                  transferClaimed: false,
+                  windowExpiresAt: nextWindowExpiry,
+                },
+          )
+          .where(
+            and(
+              eq(executionHostReadRelays.id, mwRelay.id),
+              eq(executionHostReadRelays.windowState, "window_claimed"),
+              eq(executionHostReadRelays.windowIndex, ack.payload.windowIndex),
+            ),
+          )
+          .returning({ id: executionHostReadRelays.id });
+        if (advanced.length > 0) {
+          const [commandId] = mwRelay.request.arguments;
+          const { assignmentId, commandAttempts } = mwRelay.request.multiWindow;
+          await tx
+            .update(executionCommands)
+            .set({ updatedAt: now })
+            .where(
+              and(
+                eq(executionCommands.id, commandId),
+                eq(executionCommands.executionHostId, lease.hostId),
+                ...(assignmentId !== undefined
+                  ? [eq(executionCommands.executionAssignmentId, assignmentId)]
+                  : []),
+                ...(commandAttempts !== undefined
+                  ? [eq(executionCommands.attempts, commandAttempts)]
+                  : []),
+                eq(executionCommands.kind, "runtime_object.upload"),
+                eq(executionCommands.state, "delivering"),
+              ),
+            );
+          await tx.execute(
+            sql`SELECT pg_notify(${EXECUTION_HOST_READ_WAKE_CHANNEL}, ${mwRelay.requesterGatewayId})`,
+          );
+        }
+        continue;
+      }
+
       let reply;
 
       try {
@@ -390,6 +653,7 @@ export async function acceptHttpsFrames(
       const [relay] = await tx
         .select({
           request: executionHostReadRelays.request,
+          windowState: executionHostReadRelays.windowState,
           transferStored: sql<boolean>`${executionHostReadRelays.transferBytes} IS NOT NULL`,
           transferClaimed: executionHostReadRelays.transferClaimed,
         })
@@ -422,7 +686,17 @@ export async function acceptHttpsFrames(
             "Finish the signed object transfer before confirming it",
           );
       } else if (relay.request.operation === "uploadRuntimeObject") {
-        if (reply.payload.result.status < 300 && !relay.transferClaimed)
+        if (relay.windowState !== "single") {
+          if (
+            reply.payload.result.status < 300 &&
+            relay.windowState !== "awaiting_final_reply"
+          )
+            throw new EnrollmentProblem(
+              409,
+              "object_transfer_incomplete",
+              "Finish all signed upload windows before confirming the upload",
+            );
+        } else if (reply.payload.result.status < 300 && !relay.transferClaimed)
           throw new EnrollmentProblem(
             409,
             "object_transfer_incomplete",
@@ -471,7 +745,13 @@ export async function acceptHttpsFrames(
           state: "done",
           result,
           ...(relay.request.operation === "uploadRuntimeObject"
-            ? { transferBytes: null, transferClaimed: false }
+            ? {
+                transferBytes: null,
+                transferClaimed: false,
+                ...(relay.windowState !== "single"
+                  ? { windowLength: null, windowSha256: null }
+                  : {}),
+              }
             : {}),
         })
         .where(matching)

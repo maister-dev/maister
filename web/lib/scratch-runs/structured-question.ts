@@ -231,7 +231,7 @@ export async function requestScratchQuestion(
     const questionId = randomUUID();
 
     if (parsed.data.version === 2)
-      await assertMediaQuestionAssignment(tx, assignment.id, session.runnerSnapshot);
+      await assertMediaQuestionAssignment(tx, assignment.id, session.runnerSnapshot, { domain: "scratch" });
     await createHitlRequest(
       tx,
       {

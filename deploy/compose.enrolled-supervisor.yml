@@ -15,6 +15,7 @@ services:
       HOME: /var/lib/maister-workload
       MAISTER_RUNTIME_ROOT: /var/lib/maister-workload
       MAISTER_EXECUTION_SUBSTRATE: container
+      MAISTER_STRUCTURED_ASK_FILE_RUNNERS:
       PATH: /opt/maister/supervisor/node_modules/.bin:/usr/local/bin:/usr/bin:/bin
     read_only: true
     cap_drop: [ALL]

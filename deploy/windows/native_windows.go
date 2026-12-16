@@ -591,7 +591,8 @@ func childCommand(node, release, state, mode string, arguments ...string) *exec.
 	command := exec.Command(node, append(flags, arguments...)...)
 	command.Dir = state
 	search := []string{filepath.Dir(node)}
-	if mode == "--service-gate" && len(arguments) > 0 && arguments[0] == "--workload-pipe" {
+	isWorkload := mode == "--service-gate" && len(arguments) > 0 && arguments[0] == "--workload-pipe"
+	if isWorkload {
 		search = append(search, filepath.Join(release, "supervisor", "node_modules", ".bin"))
 	}
 	for _, value := range os.Environ() {
@@ -599,6 +600,11 @@ func childCommand(node, release, state, mode string, arguments ...string) *exec.
 		switch strings.ToUpper(key) {
 		case "NODE_OPTIONS", "NODE_PATH", "NODE_ENV", "HOME", "USERPROFILE":
 			continue
+		case "MAISTER_STRUCTURED_ASK_FILE_RUNNERS":
+			if !isWorkload {
+				continue
+			}
+			command.Env = append(command.Env, value)
 		case "PATH":
 			if data != "" {
 				search = append(search, data)

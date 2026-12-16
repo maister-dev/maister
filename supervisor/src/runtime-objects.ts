@@ -41,6 +41,10 @@ import {
 } from "./runtime-object-files";
 import { HostRuntimeEventError } from "./host-runtime-errors";
 import { SupervisorError } from "./types";
+import {
+  RetryableUploadInterruptedError,
+  isStreamAbortError,
+} from "./upload-failure-classification";
 import { encodeSessionContent } from "./session-content-json";
 
 export const MAX_RUNTIME_OBJECT_BYTES = 26_214_400;
@@ -159,13 +163,82 @@ export class RuntimeObjectRegistry {
     for (const object of this.objectsInState("pending")) {
       const partial = `${object.privatePath}.${object.generation}.partial`;
 
-      if (object.producerPath !== null || !entryExists(partial)) continue;
-      rmSync(partial, { force: true });
-      this.state.recordRuntimeFileBytes(`object:${object.id}`, 0);
-      partialsDiscarded += 1;
+      if (object.producerPath !== null) continue;
+      if (entryExists(partial)) {
+        rmSync(partial, { force: true });
+        this.state.recordRuntimeFileBytes(`object:${object.id}`, 0);
+        partialsDiscarded += 1;
+      }
+      // ADR-245: If the process crashed after atomic rename (`publishObject`)
+      // before SQLite marked the row `available`, verify the published file's
+      // size + SHA-256 and reconcile it cleanly so receipt recovery completes.
+      if (
+        entryExists(object.privatePath) &&
+        object.sizeBytes !== null &&
+        object.sha256 !== null
+      ) {
+        const verified = this.verifyPublishedFileSync(
+          object.privatePath,
+          object.sizeBytes,
+          object.sha256,
+        );
+        if (verified) {
+          this.state.updateRuntimeObject(object.id, {
+            ...verified,
+            state: "available",
+            sizeBytes: object.sizeBytes,
+            sha256: object.sha256,
+            sealedAt: this.now().toISOString(),
+            deletedAt: null,
+            lastError: null,
+          });
+          this.state.sealRuntimeFile(`object:${object.id}`, object.sizeBytes);
+        } else {
+          rmSync(object.privatePath, { force: true });
+          this.state.recordRuntimeFileBytes(`object:${object.id}`, 0);
+        }
+      }
     }
 
     return { deletionsFinished, partialsDiscarded };
+  }
+
+  private verifyPublishedFileSync(
+    filePath: string,
+    expectedSize: number,
+    expectedSha256: string,
+  ): ReturnType<typeof sealedFileIdentity> | null {
+    let fd: number | undefined;
+    try {
+      const link = lstatSync(filePath);
+      if (!link.isFile() || link.isSymbolicLink()) return null;
+      fd = openSync(filePath, "r");
+      const stats = fstatSync(fd, { bigint: true });
+      if (Number(stats.size) !== expectedSize) return null;
+      const hash = createHash("sha256");
+      const buf = Buffer.allocUnsafe(64 * 1024);
+      let total = 0;
+      for (;;) {
+        const n = readSync(fd, buf, 0, buf.length, null);
+        if (n === 0) break;
+        hash.update(buf.subarray(0, n));
+        total += n;
+      }
+      if (total !== expectedSize || hash.digest("hex") !== expectedSha256) {
+        return null;
+      }
+      return sealedFileIdentity(stats);
+    } catch {
+      return null;
+    } finally {
+      if (fd !== undefined) {
+        try {
+          closeSync(fd);
+        } catch {
+          // ignore close error on recovery check
+        }
+      }
+    }
   }
 
   private *objectsInState(
@@ -730,43 +803,60 @@ export class RuntimeObjectRegistry {
     this.state.claimRuntimeFileWriter(`object:${object.id}`, writerToken);
     try {
       try {
+        // Under the fenced writer lock, clear any stale partial from an aborted prior attempt.
+        await rm(temporary, { force: true });
+        this.state.recordRuntimeFileBytes(`object:${object.id}`, 0);
         const handle = await open(temporary, "wx", 0o600);
 
         try {
-          for await (const chunk of input.chunks) {
-            const bytes = Buffer.from(chunk);
+          try {
+            for await (const chunk of input.chunks) {
+              const bytes = Buffer.from(chunk);
 
-            receivedBytes += bytes.byteLength;
-            if (
-              receivedBytes > input.sizeBytes ||
-              receivedBytes > MAX_RUNTIME_OBJECT_BYTES
-            ) {
-              throw new SupervisorError(
-                "PRECONDITION",
-                "runtime object content exceeds its declared size",
-                { details: { reason: "runtime_object_integrity_mismatch" } },
-              );
-            }
-            digest.update(bytes);
-            let offset = 0;
-
-            while (offset < bytes.byteLength) {
-              const written = await handle.write(
-                bytes,
-                offset,
-                bytes.byteLength - offset,
-              );
-
-              if (written.bytesWritten === 0)
-                throw new HostRuntimeEventError(
-                  "runtime_storage_unavailable",
-                  "runtime object upload storage made no progress",
+              receivedBytes += bytes.byteLength;
+              if (
+                receivedBytes > input.sizeBytes ||
+                receivedBytes > MAX_RUNTIME_OBJECT_BYTES
+              ) {
+                throw new SupervisorError(
+                  "PRECONDITION",
+                  "runtime object content exceeds its declared size",
+                  { details: { reason: "runtime_object_integrity_mismatch" } },
                 );
-              offset += written.bytesWritten;
+              }
+              digest.update(bytes);
+              let offset = 0;
+
+              while (offset < bytes.byteLength) {
+                const written = await handle.write(
+                  bytes,
+                  offset,
+                  bytes.byteLength - offset,
+                );
+
+                if (written.bytesWritten === 0)
+                  throw new HostRuntimeEventError(
+                    "runtime_storage_unavailable",
+                    "runtime object upload storage made no progress",
+                  );
+                offset += written.bytesWritten;
+              }
+              this.state.recordRuntimeFileBytes(
+                `object:${object.id}`,
+                receivedBytes,
+              );
             }
-            this.state.recordRuntimeFileBytes(
-              `object:${object.id}`,
-              receivedBytes,
+          } catch (streamError) {
+            if (isStreamAbortError(streamError)) {
+              throw new RetryableUploadInterruptedError(
+                "runtime object upload stream aborted before completion",
+              );
+            }
+            throw streamError;
+          }
+          if (receivedBytes < input.sizeBytes) {
+            throw new RetryableUploadInterruptedError(
+              "runtime object upload stream ended before its declared length",
             );
           }
           await handle.sync();
@@ -776,13 +866,10 @@ export class RuntimeObjectRegistry {
         }
         const actualDigest = digest.digest("hex");
 
-        if (
-          receivedBytes !== input.sizeBytes ||
-          actualDigest !== input.sha256
-        ) {
+        if (actualDigest !== input.sha256) {
           throw new SupervisorError(
             "PRECONDITION",
-            "runtime object content does not match its declared size and checksum",
+            "runtime object content does not match its declared checksum",
             { details: { reason: "runtime_object_integrity_mismatch" } },
           );
         }
@@ -793,7 +880,9 @@ export class RuntimeObjectRegistry {
           throw objectIntegrityError();
         }
       } catch (error) {
-        this.state.reportRuntimeStorageFailure(error);
+        if (!(error instanceof RetryableUploadInterruptedError)) {
+          this.state.reportRuntimeStorageFailure(error);
+        }
         if (this.state.runtimeStorageAvailable()) {
           await rm(temporary, { force: true });
           this.state.recordRuntimeFileBytes(`object:${object.id}`, 0);

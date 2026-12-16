@@ -2,7 +2,10 @@ import { and, eq } from "drizzle-orm";
 import pino from "pino";
 import { z } from "zod";
 
-import { objectDigest } from "../../../../../../../../runtime/object-integrity";
+import {
+  MAX_OBJECT_RESPONSE_BYTES,
+  objectDigest,
+} from "../../../../../../../../runtime/object-integrity";
 import { safeDownloadHeaders } from "@/lib/http/safe-download";
 
 import { privateErrorResponse, privateJson } from "@/lib/api/private-json";
@@ -16,7 +19,11 @@ import {
   mediaPreviewResponse,
   validatePassiveMediaQueued,
 } from "@/lib/execution-host/media-representation";
-import { readRuntimeObjectContent } from "@/lib/execution-host/runtime-objects";
+import {
+  getRuntimeObjectForRun,
+  openRuntimeObjectContent,
+  readRuntimeObjectContent,
+} from "@/lib/execution-host/runtime-objects";
 import { assertLocalPackageAssistantActor } from "@/lib/scratch-runs/authorization";
 import {
   authorizeProjectScratchRun,
@@ -126,6 +133,98 @@ export async function GET(request: Request, { params }: Context) {
       return unavailable();
     }
 
+    // ADR-245: Check passive-preview 8 MiB ceiling from metadata BEFORE fetching
+    // any bytes from the execution host.
+    if (view === "preview") {
+      let knownByteSize: number | null = attachment.byteSize;
+      if (knownByteSize === null) {
+        const meta = await getRuntimeObjectForRun({
+          db,
+          runId,
+          objectId: attachment.value,
+        });
+        knownByteSize =
+          meta?.object.sizeBytes !== null && meta?.object.sizeBytes !== undefined
+            ? Number(meta.object.sizeBytes)
+            : null;
+      }
+      if (knownByteSize !== null && knownByteSize > MAX_OBJECT_RESPONSE_BYTES) {
+        log.warn(
+          { runId, attachmentId, reason: "preview_too_large" },
+          "scratch attachment exceeds passive preview size limit",
+        );
+
+        return privateJson(
+          {
+            code: "PRECONDITION",
+            message:
+              "Attachment exceeds inline preview size limit; use view=original",
+            details: { reason: "preview_too_large" },
+          },
+          413,
+        );
+      }
+    }
+
+    if (view === "original") {
+      // Stream verified original bytes directly without readRuntimeObjectContent + new Uint8Array double-buffering.
+      const { object, content } = await openRuntimeObjectContent({
+        db,
+        runId,
+        objectId: attachment.value,
+        signal: request.signal,
+      });
+
+      if (
+        (attachment.sha256 && object.sha256 !== attachment.sha256) ||
+        (attachment.byteSize !== null &&
+          content.contentLength !== null &&
+          content.contentLength !== attachment.byteSize)
+      ) {
+        await content.body.cancel().catch(() => undefined);
+        log.warn(
+          { runId, attachmentId, reason: "integrity_mismatch" },
+          "scratch attachment integrity mismatch",
+        );
+
+        return unavailable();
+      }
+
+      // Re-check current authorization immediately before emitting original bytes.
+      const stillAuthorized = await db.transaction((tx) => authorizeForRun(tx));
+
+      if (!stillAuthorized) {
+        await content.body.cancel().catch(() => undefined);
+        return unavailable();
+      }
+      const headers = new Headers(
+        safeDownloadHeaders({
+          fileName: attachment.fileName ?? "attachment",
+          mediaClass: "opaque",
+        }),
+      );
+
+      if (attachment.sha256) {
+        headers.set("Repr-Digest", objectDigest(attachment.sha256));
+      }
+      if (content.contentLength !== null) {
+        headers.set("Content-Length", String(content.contentLength));
+      }
+      headers.set("Vary", "Cookie, Authorization");
+      headers.set("Referrer-Policy", "no-referrer");
+      log.info(
+        {
+          runId,
+          attachmentId,
+          view,
+          byteSize: content.contentLength,
+        },
+        "served scratch attachment download",
+      );
+
+      return new Response(content.body, { headers });
+    }
+
     const { object, content } = await readRuntimeObjectContent({
       db,
       runId,
@@ -144,37 +243,6 @@ export async function GET(request: Request, { params }: Context) {
       );
 
       return unavailable();
-    }
-
-    if (view === "original") {
-      // Re-check current authorization immediately before emitting original bytes.
-      const stillAuthorized = await db.transaction((tx) => authorizeForRun(tx));
-
-      if (!stillAuthorized) return unavailable();
-      const headers = new Headers(
-        safeDownloadHeaders({
-          fileName: attachment.fileName ?? "attachment",
-          mediaClass: "opaque",
-        }),
-      );
-
-      if (attachment.sha256) {
-        headers.set("Repr-Digest", objectDigest(attachment.sha256));
-      }
-      headers.set("Content-Length", String(content.bytes.byteLength));
-      headers.set("Vary", "Cookie, Authorization");
-      headers.set("Referrer-Policy", "no-referrer");
-      log.info(
-        {
-          runId,
-          attachmentId,
-          view,
-          byteSize: content.bytes.byteLength,
-        },
-        "served scratch attachment download",
-      );
-
-      return new Response(new Uint8Array(content.bytes), { headers });
     }
 
     const rawBytes = Buffer.from(content.bytes);

@@ -28,6 +28,7 @@ import {
   users,
 } from "@/lib/db/schema";
 import { declareStageDHostRegistryWriter } from "@/lib/db/stage-d-writer-capability";
+import { stripStaleCapabilityEvidenceSql } from "../capability-evidence";
 
 import { databaseNow } from "./invitations";
 import { machineChallengeProofFields, proveMachineCredential } from "./proof";
@@ -447,6 +448,7 @@ export async function activateDeliverySession(
         updatedAt: now,
         readiness: "unknown",
         readinessReason: rewound ? "workload_store_rewound" : "reconciling",
+        capabilities: stripStaleCapabilityEvidenceSql(),
       })
       .where(eq(executionHosts.id, scope.hostId));
     if (current?.mode === "httpsPoll")
@@ -523,12 +525,18 @@ export type ActiveDeliveryLease = Pick<
   | "hostId"
   | "sessionId"
   | "generation"
+  | "credentialGeneration"
+  | "bootId"
   | "attachmentId"
   | "effectiveOperations"
   | "gatewayId"
   | "mode"
   | "successorPublicKey"
->;
+> &
+  Readonly<{
+    storeId: string;
+    observationId: string | null;
+  }>;
 
 function activeDeliveryLeases(db: Pick<Db, "select">, hostId: string | SQLWrapper, requiredOperations: readonly string[] = []) {
   return db
@@ -536,11 +544,15 @@ function activeDeliveryLeases(db: Pick<Db, "select">, hostId: string | SQLWrappe
       hostId: executionHostDelivery.hostId,
       sessionId: executionHostDelivery.sessionId,
       generation: executionHostDelivery.generation,
+      credentialGeneration: executionHostDelivery.credentialGeneration,
+      bootId: executionHostDelivery.bootId,
       attachmentId: executionHostDelivery.attachmentId,
       gatewayId: executionHostDelivery.gatewayId,
       mode: executionHostDelivery.mode,
       successorPublicKey: executionHostDelivery.successorPublicKey,
       effectiveOperations: executionHostDelivery.effectiveOperations,
+      storeId: executionHostEnrollments.storeId,
+      observationId: executionHostObservations.observationId,
     })
     .from(executionHostDelivery)
     .innerJoin(
@@ -556,6 +568,10 @@ function activeDeliveryLeases(db: Pick<Db, "select">, hostId: string | SQLWrappe
           executionHostDelivery.credentialGeneration,
         ),
       ),
+    )
+    .leftJoin(
+      executionHostObservations,
+      eq(executionHostObservations.hostId, executionHostDelivery.hostId),
     )
     .leftJoin(users, eq(users.id, executionHostEnrollments.ownerUserId))
     .where(

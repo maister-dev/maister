@@ -885,6 +885,7 @@ export const REASON_TOKENS = [
   "dangerous_permissions_incompatible",
   "context_exhausted",
   "max_output_tokens",
+  "runtime_object_upload_interrupted",
 ] as const;
 
 export type ReasonToken = (typeof REASON_TOKENS)[number];

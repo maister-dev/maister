@@ -187,3 +187,58 @@ test("IT-EDGE-HBA-07 replacement requires explicit support for protected browser
   assert.throws(() => assertConnectorStateReader({ connectorStateReader: 1 }), /cannot read browser enrollment/);
   assert.doesNotThrow(() => assertConnectorStateReader({ connectorStateReader: 2 }));
 });
+
+test("IT-SID-01 deployment launchers forward MAISTER_STRUCTURED_ASK_FILE_RUNNERS strictly to workload", () => {
+  const withRunners = darwinLaunchdDefinitions(
+    "/opt/maister-supervisor/current",
+    "/opt/node/bin/node",
+    { uid: 311, gid: 311 },
+    { uid: 312, gid: 312 },
+    { MAISTER_STRUCTURED_ASK_FILE_RUNNERS: "claude:claude-sonnet-4-6,codex:gpt-5.4" },
+  );
+  assert.match(
+    withRunners["dev.imaister.supervisor.workload"],
+    /<key>MAISTER_STRUCTURED_ASK_FILE_RUNNERS<\/key><string>claude:claude-sonnet-4-6,codex:gpt-5\.4<\/string>/u,
+  );
+  assert.doesNotMatch(
+    withRunners["dev.imaister.supervisor.connector"],
+    /MAISTER_STRUCTURED_ASK_FILE_RUNNERS/u,
+  );
+
+  // Clearing removes it from workload plist; re-setting restores it.
+  const cleared = darwinLaunchdDefinitions(
+    "/opt/maister-supervisor/current",
+    "/opt/node/bin/node",
+    { uid: 311, gid: 311 },
+    { uid: 312, gid: 312 },
+    { MAISTER_STRUCTURED_ASK_FILE_RUNNERS: "" },
+  );
+  assert.doesNotMatch(
+    cleared["dev.imaister.supervisor.workload"],
+    /MAISTER_STRUCTURED_ASK_FILE_RUNNERS/u,
+  );
+  const reset = darwinLaunchdDefinitions(
+    "/opt/maister-supervisor/current",
+    "/opt/node/bin/node",
+    { uid: 311, gid: 311 },
+    { uid: 312, gid: 312 },
+    { MAISTER_STRUCTURED_ASK_FILE_RUNNERS: "gemini:gemini-2.5-pro" },
+  );
+  assert.match(
+    reset["dev.imaister.supervisor.workload"],
+    /<key>MAISTER_STRUCTURED_ASK_FILE_RUNNERS<\/key><string>gemini:gemini-2\.5-pro<\/string>/u,
+  );
+  if (process.platform === "darwin") {
+    for (const body of Object.values(withRunners)) {
+      execFileSync("/usr/bin/plutil", ["-lint", "--", "-"], { input: body });
+    }
+  }
+
+  const read = (file) => readFileSync(new URL(`../deploy/${file}`, import.meta.url), "utf8");
+  const compose = read("compose.enrolled-supervisor.yml");
+  const [workloadSection, connectorSection] = compose.split(/\n\s*connector:/u);
+  assert.match(workloadSection, /MAISTER_STRUCTURED_ASK_FILE_RUNNERS:/u);
+  assert.doesNotMatch(connectorSection, /MAISTER_STRUCTURED_ASK_FILE_RUNNERS/u);
+  assert.match(read("maister-supervisor-workload.service"), /^EnvironmentFile=-\/etc\/maister-supervisor\/workload\.env$/mu);
+  assert.doesNotMatch(read("maister-supervisor-connector.service"), /workload\.env|MAISTER_STRUCTURED_ASK_FILE_RUNNERS/u);
+});

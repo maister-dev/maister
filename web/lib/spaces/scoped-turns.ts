@@ -1635,12 +1635,11 @@ export async function dispatchSpaceDiscussionTurn(
 }
 
 async function spaceMediaQuestionEnabled(db: SpaceDb, runId: string): Promise<boolean> {
-  if (process.env.MAISTER_R3_SPACE_FILE_QUESTIONS !== "1") return false;
   const [run] = await db.select({ assignmentId: runs.executionAssignmentId, runner: runSessions.runnerSnapshot })
     .from(runs).innerJoin(runSessions, eq(runSessions.runId, runs.id))
     .where(and(eq(runs.id, runId), eq(runs.runKind, "space_librarian"), eq(runSessions.sessionName, "default")))
     .limit(1);
-  return !!run && await readMediaQuestionVersion(db as unknown as ExecutionDb, run.assignmentId, run.runner) === "2";
+  return !!run && await readMediaQuestionVersion(db as unknown as ExecutionDb, run.assignmentId, run.runner, { domain: "space" }) === "2";
 }
 
 async function assertDiscussionContributorInTx(

@@ -29,6 +29,10 @@ import { executionHosts, platformAcpRunners } from "@/lib/db/schema";
 import { evaluateRunnerReadiness, projectRunnerRevision } from "@/lib/acp-runners/readiness";
 import { isUniqueViolation } from "@/lib/db/pg-error";
 import { MaisterError } from "@/lib/errors";
+import {
+  CAPABILITY_EVIDENCE_VERSION,
+  parseStructuredAskTuple,
+} from "../../../runtime/structured-ask-capability";
 
 const defaultLog = pino({
   name: "execution-host",
@@ -258,6 +262,25 @@ async function registerExecutionHost(
     );
   }
   if (
+    dataPlane &&
+    ((dataPlane.hostKey !== undefined && dataPlane.hostKey !== health.identity.hostKey) ||
+      (dataPlane.bootId !== undefined && dataPlane.bootId !== health.identity.bootId))
+  ) {
+    logger.warn(
+      {
+        hostKey: health.identity.hostKey,
+        hostKeyMatched: dataPlane.hostKey === undefined || dataPlane.hostKey === health.identity.hostKey,
+        bootIdMatched: dataPlane.bootId === undefined || dataPlane.bootId === health.identity.bootId,
+      },
+      "execution-host-capabilities-identity-mismatch",
+    );
+
+    return unavailable(
+      HOST_IDENTITY_MISMATCH_REASON,
+      "supervisor /capabilities identity does not match /health",
+    );
+  }
+  if (
     selected &&
     (!dataPlane?.eventStream ||
       !dataPlane.asyncPrompt ||
@@ -270,8 +293,13 @@ async function registerExecutionHost(
     );
   }
 
+  const observedAt = now();
   const directProjectRunners = selected
-    ? await observeDirectProjectRunners(db, transport, now(), opts.healthTimeoutMs) : undefined;
+    ? await observeDirectProjectRunners(db, transport, observedAt, opts.healthTimeoutMs) : undefined;
+  const structuredAsk = parseStructuredAskTuple(
+    dataPlane?.structuredAskMediaVersion,
+    dataPlane?.structuredAskFileRunners,
+  );
   const observed: ObservedHost = {
     hostKey: health.identity.hostKey,
     bootId: health.identity.bootId,
@@ -280,8 +308,26 @@ async function registerExecutionHost(
       supervisorVersion: health.version,
       adapters: [],
       ...(directProjectRunners ? { directProjectRunners } : {}),
-      ...(dataPlane?.structuredAskMediaVersion === 2 && dataPlane.structuredAskFileRunners?.length
-        ? { structuredAskMediaVersion: 2 as const, structuredAskFileRunners: dataPlane.structuredAskFileRunners }
+      ...(structuredAsk.ok &&
+      structuredAsk.structuredAskMediaVersion === 2 &&
+      structuredAsk.structuredAskFileRunners?.length
+        ? {
+            structuredAskMediaVersion: 2 as const,
+            structuredAskFileRunners: structuredAsk.structuredAskFileRunners,
+          }
+        : {}),
+      ...(dataPlane?.multiWindowUploadV2 ? { multiWindowUploadV2: true } : {}),
+      ...(dataPlane?.workspaceFileRefV1 ? { workspaceFileRefV1: true } : {}),
+      ...(dataPlane
+        ? {
+            capabilityEvidence: {
+              evidenceVersion: CAPABILITY_EVIDENCE_VERSION,
+              sourceMode: "direct",
+              bootId: health.identity.bootId,
+              storeId: dataPlane.storeId ?? null,
+              observedAt: observedAt.toISOString(),
+            },
+          }
         : {}),
       ...(selected && dataPlane?.workspaceProtocol
         ? {

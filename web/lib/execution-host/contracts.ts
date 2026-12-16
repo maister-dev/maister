@@ -1,5 +1,6 @@
 import type { ProjectRunnerCheckRelay } from "../../../runtime/execution-host-runner-check";
 import type { ExecutionHostReadResult } from "../../../runtime/execution-host-reads";
+import type { ExecutionHostCapabilitiesWire } from "../../../runtime/structured-ask-capability";
 import type {
   McpPreparationReceipt,
   McpPreparationRequest,
@@ -77,21 +78,7 @@ export type HostHealth =
     }
   | { kind: "unavailable"; reason: string; message: string };
 
-export type ExecutionHostDataPlaneCapabilities = {
-  dataPlaneVersion: "execution-host-data-plane.v1";
-  workspaceProtocol?: [1];
-  workspaceSyncResolver?: 1;
-  eventStream: boolean;
-  asyncPrompt: boolean;
-  runtimeObjects: boolean;
-  structuredAskMediaVersion?: 2;
-  structuredAskFileRunners?: string[];
-  limits: {
-    maxEventBytes: 1_048_576;
-    maxObjectBytes: 26_214_400;
-    maxReplayBatch: 500;
-  };
-};
+export type ExecutionHostDataPlaneCapabilities = ExecutionHostCapabilitiesWire;
 
 export type AdoptWorkspaceWire = {
   owner?: Readonly<{ kind: "company"; companyId: string }>;
@@ -403,6 +390,7 @@ export interface ExecutionHostTransport {
       sha256: string;
     }>;
     bytes: Uint8Array;
+    timeoutMs?: number | null;
   }): Promise<RuntimeObjectMetadata>;
   deleteRuntimeObject(
     objectId: string,

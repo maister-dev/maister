@@ -190,12 +190,28 @@ function plistValue(value) {
     `<key>${escape(key)}</key>${plistValue(item)}`).join("")}</dict>`;
 }
 
-export function darwinLaunchdDefinitions(current, node, workloadIdentity, connectorIdentity) {
+export function darwinLaunchdDefinitions(
+  current,
+  node,
+  workloadIdentity,
+  connectorIdentity,
+  workloadSettings = {},
+) {
   const { connectorState, workloadState, socket } = darwinPaths;
   const entry = current + "/supervisor/dist/main.js";
+  const structuredAskRunners =
+    typeof workloadSettings.MAISTER_STRUCTURED_ASK_FILE_RUNNERS === "string"
+      ? workloadSettings.MAISTER_STRUCTURED_ASK_FILE_RUNNERS.trim()
+      : "";
+  if (/[\r\n\0]/u.test(structuredAskRunners)) {
+    throw new Error("Invalid control character in MAISTER_STRUCTURED_ASK_FILE_RUNNERS");
+  }
   const workloadEnv = {
     NODE_ENV: "production", HOME: workloadState, MAISTER_RUNTIME_ROOT: workloadState,
     MAISTER_WORKLOAD_CREDENTIAL_ROOT: workloadState,
+    ...(structuredAskRunners
+      ? { MAISTER_STRUCTURED_ASK_FILE_RUNNERS: structuredAskRunners }
+      : {}),
     PATH: `${dirname(node)}:${current}/supervisor/node_modules/.bin:/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin`,
   };
   const connectorEnv = {
@@ -245,7 +261,7 @@ async function installConnectorTLS(current, gid, settings) {
   }
 }
 
-export async function installDarwinLaunchers(current, node, scratchPath, settings) {
+export async function installDarwinLaunchers(current, node, scratchPath, settings, workloadSettings = {}) {
   const jobs = await lstat("/Library/LaunchDaemons");
   if (!jobs.isDirectory() || jobs.uid !== 0 || (jobs.mode & 0o022))
     throw new Error("LaunchDaemons require a protected root-owned directory");
@@ -256,7 +272,7 @@ export async function installDarwinLaunchers(current, node, scratchPath, setting
   const connectorIdentity = await provisionAccount(connectorUser, darwinPaths.connectorState, current, scratchPath);
   const workloadIdentity = await provisionAccount(workloadUser, darwinPaths.workloadState, current, scratchPath);
   await installConnectorTLS(current, connectorIdentity.gid, settings);
-  for (const [job, definition] of Object.entries(darwinLaunchdDefinitions(current, node, workloadIdentity, connectorIdentity))) {
+  for (const [job, definition] of Object.entries(darwinLaunchdDefinitions(current, node, workloadIdentity, connectorIdentity, workloadSettings))) {
     const path = plistPath(job);
     let installed;
     try {

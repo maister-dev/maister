@@ -26,11 +26,12 @@ export async function GET(
   { params }: Context,
 ): Promise<Response> {
   try {
-    const { bytes, etag, digest, contentRange } = await downloadHttpsInputRange(
-      getDb(),
-      request,
-      await ticketId(params),
-    );
+    const { bytes, etag, contentDigest, reprDigest, contentRange } =
+      await downloadHttpsInputRange(
+        getDb(),
+        request,
+        await ticketId(params),
+      );
     return new Response(new Uint8Array(bytes), {
       status: contentRange ? 206 : 200,
       headers: {
@@ -38,8 +39,8 @@ export async function GET(
         "Content-Type": "application/octet-stream",
         "Content-Length": String(bytes.byteLength),
         ETag: etag,
-        "Content-Digest": digest,
-        "Repr-Digest": digest,
+        "Content-Digest": contentDigest,
+        "Repr-Digest": reprDigest,
         ...(contentRange ? { "Content-Range": contentRange } : {}),
       },
     });

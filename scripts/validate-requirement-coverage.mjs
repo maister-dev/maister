@@ -102,6 +102,15 @@ export const COVERAGE_GROUPS = {
     implementationPhases: /^T(?:0[1-9]|1\d|2[0-4])$/,
     testRoots: ["web", "supervisor", "scripts"],
   },
+  "scratch-input-delivery": {
+    label: "Scratch input delivery",
+    planPath: ".ai-factory/plans/feature-scratch-run-input-delivery.md",
+    documents: ["scratch-input-delivery.md"],
+    prefixes: ["SID"],
+    matrixPath: "docs/system-analytics/scratch-input-delivery-traceability.md",
+    implementationPhases: /^T(?:0[6-9]|[12]\d|3[0-2])$/,
+    testRoots: ["web", "supervisor", "runtime", "scripts"],
+  },
   "oidc-federation": {
     label: "OIDC and OAuth2 federation",
     planPath: ".ai-factory/plans/oidc_provider_support_plan.md",

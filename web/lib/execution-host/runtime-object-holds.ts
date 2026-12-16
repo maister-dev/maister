@@ -4,7 +4,7 @@ import type { Db } from "./db";
 import type { RuntimeObjectHoldReason } from "./types";
 import type { ExecutionRuntimeObject } from "@/lib/db/schema";
 
-import { and, eq, gt, inArray, isNotNull, sql } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, isNotNull, sql } from "drizzle-orm";
 
 import {
   artifactInstances,
@@ -90,7 +90,8 @@ export async function assertRuntimeObjectsReferenceable(
   tx: Db,
   objectIds: readonly string[],
 ): Promise<void> {
-  const ids = [...new Set(objectIds)];
+  // ADR-245: Sort deduplicated IDs before FOR UPDATE to guarantee deterministic lock order.
+  const ids = [...new Set(objectIds)].sort();
 
   if (ids.length === 0) return;
   const rows = await tx
@@ -100,6 +101,7 @@ export async function assertRuntimeObjectsReferenceable(
     })
     .from(executionRuntimeObjects)
     .where(inArray(executionRuntimeObjects.id, ids))
+    .orderBy(asc(executionRuntimeObjects.id))
     .for("update");
   const referenceable = new Set(
     rows.filter((row) => REFERENCEABLE_STATES.has(row.state)).map((r) => r.id),

@@ -14,15 +14,25 @@ import type {
   ExecutionHostRead,
   ExecutionHostReadResult,
 } from "../../../../runtime/execution-host-reads";
-import type { ObjectDataCommand } from "../../../../runtime/execution-host-object-transfer";
+import type {
+  HttpsMultiWindowUploadRelay,
+  ObjectDataCommand,
+  ObjectWindowOfferPayload,
+} from "../../../../runtime/execution-host-object-transfer";
 import type { RuntimeObjectContentStream } from "../contracts";
 
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 
-import { and, asc, eq, gt, inArray, sql } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, ne, sql } from "drizzle-orm";
 import pino from "pino";
 
 import { executionHostControlTimeoutMs } from "../../../../runtime/execution-host-control";
+import {
+  MULTI_WINDOW_FINAL_REPLY_DEADLINE_MS,
+  MULTI_WINDOW_WINDOW_DEADLINE_MS,
+  computeWindowTicketExpiry,
+  planObjectUploadWindows,
+} from "../../../../runtime/execution-host-object-transfer";
 import { readCommand } from "../../../../runtime/execution-host-reads";
 import { parseObjectDigest } from "../../../../runtime/object-integrity";
 
@@ -53,6 +63,39 @@ type UploadCommand = Readonly<{
   operation: "uploadRuntimeObject";
   arguments: [commandId: string];
 }>;
+export type MultiWindowUploadSource = Readonly<{
+  totalLength: number;
+  objectSha256: string;
+  generation: number;
+  assignmentId?: string;
+  commandAttempts?: number;
+  readWindow: (offset: number, length: number) => Promise<Uint8Array>;
+}>;
+export type ClaimedRelayWindow = Readonly<{
+  windowIndex: number;
+  offset: number;
+  bytes: Buffer;
+  windowSha256: string;
+  windowOffer: ObjectWindowOfferPayload;
+  isFinal: boolean;
+  windowExpiresAt: Date | null;
+  expiresAt: Date;
+}>;
+export type MultiWindowRelayConsumerHelpers = Readonly<{
+  claimWindow: (windowIndex: number) => Promise<ClaimedRelayWindow>;
+  waitAndClaimWindow: (
+    windowIndex: number,
+    signal?: AbortSignal,
+  ) => Promise<ClaimedRelayWindow>;
+  acknowledgeWindow: (input: {
+    windowIndex: number;
+    nextOffset: number;
+    isFinal: boolean;
+  }) => Promise<boolean>;
+}>;
+type MultiWindowUploadRelayRow = Omit<ReadRelay, "request"> & {
+  request: HttpsMultiWindowUploadRelay;
+};
 type TransferWindow = RangeWitness & Readonly<{
   bytes?: Uint8Array;
   expectedReference?: ImmutableObjectReference;
@@ -147,6 +190,11 @@ export function createWssReadRelay(
       request: UploadCommand,
       bytes: Buffer,
     ) => Promise<ExecutionHostReadResult>;
+    dispatchMultiWindowUploadLocal?: (
+      lease: ActiveDeliveryLease,
+      row: MultiWindowUploadRelayRow,
+      helpers: MultiWindowRelayConsumerHelpers,
+    ) => Promise<ExecutionHostReadResult>;
     createListener?: () => Client;
   }>,
 ) {
@@ -186,10 +234,22 @@ export function createWssReadRelay(
     result: ExecutionHostReadResult | null,
     transferBytes: Buffer | null = null,
   ): Promise<void> {
+    const isMultiWindow = row.windowState !== "single";
     await db.transaction(async (tx) => {
       const recorded = await tx
         .update(executionHostReadRelays)
-        .set({ state: result ? "done" : "failed", result, transferBytes })
+        .set({
+          state: result ? "done" : "failed",
+          result,
+          transferBytes: isMultiWindow ? null : transferBytes,
+          ...(isMultiWindow
+            ? {
+                transferClaimed: false,
+                windowLength: null,
+                windowSha256: null,
+              }
+            : {}),
+        })
         .where(
           and(
             eq(executionHostReadRelays.id, row.id),
@@ -205,6 +265,210 @@ export function createWssReadRelay(
           sql`SELECT pg_notify(${wakeChannel}, ${row.requesterGatewayId})`,
         );
     });
+  }
+
+  async function expireStaleWindowRelays(): Promise<number> {
+    const expired = await db.transaction(async (tx) => {
+      const rows = await tx
+        .update(executionHostReadRelays)
+        .set({
+          state: "failed",
+          transferBytes: null,
+          transferClaimed: false,
+          windowLength: null,
+          windowSha256: null,
+        })
+        .where(
+          and(
+            inArray(executionHostReadRelays.state, ["queued", "running"]),
+            ne(executionHostReadRelays.windowState, "single"),
+            sql`${executionHostReadRelays.windowExpiresAt} IS NOT NULL AND ${executionHostReadRelays.windowExpiresAt} <= statement_timestamp()`,
+          ),
+        )
+        .returning({
+          id: executionHostReadRelays.id,
+          ownerGatewayId: executionHostReadRelays.ownerGatewayId,
+          requesterGatewayId: executionHostReadRelays.requesterGatewayId,
+        });
+      const notifyTargets = new Set<string>();
+      for (const row of rows) {
+        notifyTargets.add(row.ownerGatewayId);
+        notifyTargets.add(row.requesterGatewayId);
+      }
+      for (const target of notifyTargets) {
+        await tx.execute(sql`SELECT pg_notify(${wakeChannel}, ${target})`);
+      }
+      return rows.length;
+    });
+    return expired;
+  }
+
+  function makeMultiWindowConsumerHelpers(
+    row: MultiWindowUploadRelayRow,
+  ): MultiWindowRelayConsumerHelpers {
+    const attemptId = row.request.multiWindow.attemptId;
+    const totalLength = row.request.multiWindow.totalLength;
+
+    async function tryClaimWindow(
+      windowIndex: number,
+    ): Promise<ClaimedRelayWindow | null> {
+      const [claimed] = await db
+        .update(executionHostReadRelays)
+        .set({
+          windowState: "window_claimed",
+          transferClaimed: true,
+        })
+        .where(
+          and(
+            eq(executionHostReadRelays.id, row.id),
+            eq(executionHostReadRelays.ownerGatewayId, gatewayId),
+            eq(executionHostReadRelays.attemptId, attemptId),
+            eq(executionHostReadRelays.state, "running"),
+            eq(executionHostReadRelays.windowState, "window_ready"),
+            eq(executionHostReadRelays.windowIndex, windowIndex),
+            sql`${executionHostReadRelays.expiresAt} > statement_timestamp()`,
+            sql`(${executionHostReadRelays.windowExpiresAt} IS NULL OR ${executionHostReadRelays.windowExpiresAt} > statement_timestamp())`,
+          ),
+        )
+        .returning();
+      if (!claimed || !claimed.transferBytes || !claimed.windowSha256)
+        return null;
+      const req = claimed.request;
+      if (
+        req.operation !== "uploadRuntimeObject" ||
+        !("multiWindow" in req) ||
+        !req.multiWindow.windowOffer
+      ) {
+        throw runtimeObjectResponseIntegrityError();
+      }
+      const offset = Number(claimed.windowOffset);
+      const isFinal =
+        totalLength === 0
+          ? windowIndex === 0 && claimed.transferBytes.byteLength === 0
+          : offset + claimed.transferBytes.byteLength === totalLength;
+      return {
+        windowIndex: claimed.windowIndex,
+        offset,
+        bytes: claimed.transferBytes,
+        windowSha256: claimed.windowSha256,
+        windowOffer: req.multiWindow.windowOffer,
+        isFinal,
+        windowExpiresAt: claimed.windowExpiresAt,
+        expiresAt: claimed.expiresAt,
+      };
+    }
+
+    async function claimWindow(windowIndex: number): Promise<ClaimedRelayWindow> {
+      const claimed = await tryClaimWindow(windowIndex);
+      if (!claimed) {
+        throw refusal(
+          "execution_host_relay_unavailable",
+          "The multi-window upload relay window is not ready to claim",
+        );
+      }
+      return claimed;
+    }
+
+    async function waitAndClaimWindow(
+      windowIndex: number,
+      signal?: AbortSignal,
+    ): Promise<ClaimedRelayWindow> {
+      while (!stopping) {
+        signal?.throwIfAborted();
+        const observedVersion = wakeVersion;
+        const claimed = await tryClaimWindow(windowIndex);
+        if (claimed) return claimed;
+
+        const [stateRow] = await db
+          .select({
+            state: executionHostReadRelays.state,
+            windowState: executionHostReadRelays.windowState,
+            windowExpiresAt: executionHostReadRelays.windowExpiresAt,
+            expiresAt: executionHostReadRelays.expiresAt,
+          })
+          .from(executionHostReadRelays)
+          .where(eq(executionHostReadRelays.id, row.id));
+        const nowMs = Date.now();
+        if (
+          !stateRow ||
+          stateRow.state !== "running" ||
+          stateRow.expiresAt.getTime() <= nowMs ||
+          (stateRow.windowExpiresAt &&
+            stateRow.windowExpiresAt.getTime() <= nowMs)
+        ) {
+          await expireStaleWindowRelays();
+          throw refusal(
+            "execution_host_relay_timeout",
+            "The multi-window upload producer expired before supplying the next window",
+          );
+        }
+        await waitForWake(observedVersion);
+      }
+      throw refusal(
+        "execution_host_gateway_draining",
+        "Execution host gateway is shutting down",
+      );
+    }
+
+    async function acknowledgeWindow(inputAck: {
+      windowIndex: number;
+      nextOffset: number;
+      isFinal: boolean;
+    }): Promise<boolean> {
+      return db.transaction(async (tx) => {
+        const now = await databaseNow(tx);
+        const deadlineMs = inputAck.isFinal
+          ? MULTI_WINDOW_FINAL_REPLY_DEADLINE_MS
+          : MULTI_WINDOW_WINDOW_DEADLINE_MS;
+        const nextWindowExpiry = new Date(
+          Math.min(now.getTime() + deadlineMs, row.expiresAt.getTime()),
+        );
+        const updated = await tx
+          .update(executionHostReadRelays)
+          .set(
+            inputAck.isFinal
+              ? {
+                  windowState: "awaiting_final_reply",
+                  windowLength: null,
+                  windowSha256: null,
+                  transferBytes: null,
+                  transferClaimed: false,
+                  windowExpiresAt: nextWindowExpiry,
+                }
+              : {
+                  windowState: "awaiting_producer",
+                  windowIndex: inputAck.windowIndex + 1,
+                  windowOffset: BigInt(inputAck.nextOffset),
+                  windowLength: null,
+                  windowSha256: null,
+                  transferBytes: null,
+                  transferClaimed: false,
+                  windowExpiresAt: nextWindowExpiry,
+                },
+          )
+          .where(
+            and(
+              eq(executionHostReadRelays.id, row.id),
+              eq(executionHostReadRelays.ownerGatewayId, gatewayId),
+              eq(executionHostReadRelays.attemptId, attemptId),
+              eq(executionHostReadRelays.state, "running"),
+              eq(executionHostReadRelays.windowState, "window_claimed"),
+              eq(executionHostReadRelays.windowIndex, inputAck.windowIndex),
+              sql`${executionHostReadRelays.expiresAt} > statement_timestamp()`,
+            ),
+          )
+          .returning({ id: executionHostReadRelays.id });
+        if (updated.length > 0) {
+          await tx.execute(
+            sql`SELECT pg_notify(${wakeChannel}, ${row.requesterGatewayId})`,
+          );
+          return true;
+        }
+        return false;
+      });
+    }
+
+    return { claimWindow, waitAndClaimWindow, acknowledgeWindow };
   }
 
   async function handle(row: ReadRelay): Promise<void> {
@@ -245,6 +509,22 @@ export function createWssReadRelay(
         return;
       }
       if (row.request.operation === "uploadRuntimeObject") {
+        if ("multiWindow" in row.request) {
+          if (!input.dispatchMultiWindowUploadLocal) {
+            await report(row, null);
+            return;
+          }
+          const multiRow = row as MultiWindowUploadRelayRow;
+          await report(
+            row,
+            await input.dispatchMultiWindowUploadLocal(
+              lease,
+              multiRow,
+              makeMultiWindowConsumerHelpers(multiRow),
+            ),
+          );
+          return;
+        }
         if (!row.transferBytes) throw runtimeObjectResponseIntegrityError();
         const request: UploadCommand = {
           operation: "uploadRuntimeObject",
@@ -309,6 +589,7 @@ export function createWssReadRelay(
   }
 
   async function claim(): Promise<void> {
+    await expireStaleWindowRelays();
     const limit = maxInFlight - pending.size;
 
     if (limit <= 0) return;
@@ -481,21 +762,34 @@ export function createWssReadRelay(
       const expiry = new Date(now.getTime() + duration);
 
       await tx.execute(sql`
+        UPDATE execution_host_read_relays
+           SET state = 'failed',
+               transfer_bytes = NULL,
+               transfer_claimed = false,
+               window_length = NULL,
+               window_sha256 = NULL
+         WHERE state IN ('queued', 'running')
+           AND window_state <> 'single'
+           AND window_expires_at IS NOT NULL
+           AND window_expires_at <= ${now}
+      `);
+      await tx.execute(sql`
         DELETE FROM execution_host_read_relays WHERE id IN (
           SELECT id FROM execution_host_read_relays WHERE expires_at <= ${now}
           ORDER BY expires_at LIMIT 64 FOR UPDATE SKIP LOCKED
         )
       `);
+      const isTransferPredicate = sql`(${executionHostReadRelays.request}->'transfer' IS NOT NULL OR ${executionHostReadRelays.windowState} <> 'single')`;
+      const notTransferPredicate = sql`(${executionHostReadRelays.request}->'transfer' IS NULL AND ${executionHostReadRelays.windowState} = 'single')`;
       const live = await tx
         .select({ id: executionHostReadRelays.id })
         .from(executionHostReadRelays)
         .where(
           and(
             eq(executionHostReadRelays.hostId, hostId),
+            inArray(executionHostReadRelays.state, ["queued", "running"]),
             gt(executionHostReadRelays.expiresAt, now),
-            range
-              ? sql`${executionHostReadRelays.request}->'transfer' IS NOT NULL`
-              : sql`${executionHostReadRelays.request}->'transfer' IS NULL`,
+            range ? isTransferPredicate : notTransferPredicate,
           ),
         )
         .limit(maxInFlight);
@@ -514,8 +808,9 @@ export function createWssReadRelay(
           .from(executionHostReadRelays)
           .where(
             and(
+              inArray(executionHostReadRelays.state, ["queued", "running"]),
               gt(executionHostReadRelays.expiresAt, now),
-              sql`${executionHostReadRelays.request}->'transfer' IS NOT NULL`,
+              isTransferPredicate,
             ),
           )
           .limit(8);
@@ -614,6 +909,12 @@ export function createWssReadRelay(
             "Execution host authority changed before returning the read",
           );
         }
+        const liveLease = await readActiveDeliveryLease(db, hostId);
+        if (!matches(liveLease, scope) || liveLease.gatewayId !== scope.gatewayId)
+          throw refusal(
+            "execution_host_lease_changed",
+            "Execution host authority changed while waiting for the relay",
+          );
         await waitForWake(observedVersion);
       }
       throw refusal(
@@ -692,6 +993,344 @@ export function createWssReadRelay(
       )
     ).reply;
   }
+  async function requestMultiWindowUpload(
+    hostId: string,
+    scope: ActiveDeliveryLease,
+    read: UploadCommand,
+    source: MultiWindowUploadSource,
+    signal?: AbortSignal,
+  ): Promise<ExecutionHostReadResult> {
+    if (stopping)
+      throw refusal(
+        "execution_host_gateway_draining",
+        "Execution host gateway is shutting down",
+      );
+    const plan = planObjectUploadWindows(source.totalLength);
+    const firstPlan = plan[0];
+    if (!firstPlan) throw new Error("Empty upload window plan");
+    const firstBytes = await source.readWindow(
+      firstPlan.offset,
+      firstPlan.length,
+    );
+    if (firstBytes.byteLength !== firstPlan.length)
+      throw runtimeObjectResponseIntegrityError();
+    const firstSha256 = createHash("sha256").update(firstBytes).digest("hex");
+
+    const id = randomUUID();
+    const attemptId = randomUUID();
+    const duration = executionHostControlTimeoutMs("uploadRuntimeObject", {
+      multiWindowV2: true,
+    });
+    const end = performance.now() + duration;
+    let attemptExpiry = new Date(Date.now() + duration);
+
+    const buildOfferPayload = (
+      windowIndex: number,
+      offset: number,
+      length: number,
+      windowSha256: string,
+      nowMs: number,
+      windowDeadlineMs: number,
+      attemptDeadlineMs: number,
+    ): ObjectWindowOfferPayload => ({
+      attemptId,
+      transferId: randomUUID(),
+      operation: "uploadRuntimeObject",
+      direction: "toHost",
+      windowIndex,
+      offset: String(offset),
+      length,
+      windowSha256,
+      totalLength: source.totalLength,
+      objectSha256: source.objectSha256,
+      expiresAt: new Date(
+        computeWindowTicketExpiry(nowMs, windowDeadlineMs, attemptDeadlineMs),
+      ).toISOString(),
+      nonce: randomBytes(18).toString("base64url"),
+    });
+
+    await db.transaction(async (tx) => {
+      await tx
+        .select({ hostId: executionHostEnrollments.hostId })
+        .from(executionHostEnrollments)
+        .where(eq(executionHostEnrollments.hostId, hostId))
+        .for("update");
+      const current = await readActiveDeliveryLease(tx, hostId);
+      if (!matches(current, scope) || current.gatewayId !== scope.gatewayId)
+        throw refusal(
+          "execution_host_lease_changed",
+          "Execution host authority changed before dispatch",
+        );
+      const now = await databaseNow(tx);
+      signal?.throwIfAborted();
+      attemptExpiry = new Date(now.getTime() + duration);
+      const windowExpiry = new Date(
+        Math.min(
+          now.getTime() + MULTI_WINDOW_WINDOW_DEADLINE_MS,
+          attemptExpiry.getTime(),
+        ),
+      );
+
+      await tx.execute(sql`
+        UPDATE execution_host_read_relays
+           SET state = 'failed',
+               transfer_bytes = NULL,
+               transfer_claimed = false,
+               window_length = NULL,
+               window_sha256 = NULL
+         WHERE state IN ('queued', 'running')
+           AND window_state <> 'single'
+           AND window_expires_at IS NOT NULL
+           AND window_expires_at <= ${now}
+      `);
+      await tx.execute(sql`
+        DELETE FROM execution_host_read_relays WHERE id IN (
+          SELECT id FROM execution_host_read_relays WHERE expires_at <= ${now}
+          ORDER BY expires_at LIMIT 64 FOR UPDATE SKIP LOCKED
+        )
+      `);
+      const isTransferPredicate = sql`(${executionHostReadRelays.request}->'transfer' IS NOT NULL OR ${executionHostReadRelays.windowState} <> 'single')`;
+      const liveHost = await tx
+        .select({ id: executionHostReadRelays.id })
+        .from(executionHostReadRelays)
+        .where(
+          and(
+            eq(executionHostReadRelays.hostId, hostId),
+            inArray(executionHostReadRelays.state, ["queued", "running"]),
+            gt(executionHostReadRelays.expiresAt, now),
+            isTransferPredicate,
+          ),
+        )
+        .limit(2);
+      if (liveHost.length >= 2)
+        throw refusal(
+          "execution_host_read_pressure",
+          "The execution host has too many pending data transfers",
+        );
+
+      await tx.execute(
+        sql`SELECT pg_advisory_xact_lock(hashtext('maister.execution-host.transfer-window'))`,
+      );
+      const liveInstall = await tx
+        .select({ id: executionHostReadRelays.id })
+        .from(executionHostReadRelays)
+        .where(
+          and(
+            inArray(executionHostReadRelays.state, ["queued", "running"]),
+            gt(executionHostReadRelays.expiresAt, now),
+            isTransferPredicate,
+          ),
+        )
+        .limit(8);
+      if (liveInstall.length >= 8)
+        throw refusal(
+          "execution_host_read_pressure",
+          "The installation has too many pending data windows",
+        );
+
+      const firstOffer = buildOfferPayload(
+        0,
+        firstPlan.offset,
+        firstPlan.length,
+        firstSha256,
+        now.getTime(),
+        windowExpiry.getTime(),
+        attemptExpiry.getTime(),
+      );
+      const request: HttpsMultiWindowUploadRelay = {
+        operation: "uploadRuntimeObject",
+        arguments: read.arguments,
+        multiWindow: {
+          attemptId,
+          totalLength: source.totalLength,
+          objectSha256: source.objectSha256,
+          generation: source.generation,
+          ...(source.assignmentId !== undefined
+            ? { assignmentId: source.assignmentId }
+            : {}),
+          ...(source.commandAttempts !== undefined
+            ? { commandAttempts: source.commandAttempts }
+            : {}),
+          windowOffer: firstOffer,
+        },
+      };
+      await tx.insert(executionHostReadRelays).values({
+        id,
+        hostId,
+        sessionId: scope.sessionId,
+        generation: scope.generation,
+        ownerGatewayId: scope.gatewayId,
+        requesterGatewayId: gatewayId,
+        request,
+        transferBytes: Buffer.from(firstBytes),
+        transferClaimed: false,
+        attemptId,
+        windowIndex: 0,
+        windowOffset: BigInt(firstPlan.offset),
+        windowLength: firstPlan.length,
+        windowSha256: firstSha256,
+        windowState: "window_ready",
+        windowExpiresAt: windowExpiry,
+        createdAt: now,
+        expiresAt: attemptExpiry,
+      });
+      await tx.execute(
+        sql`SELECT pg_notify(${wakeChannel}, ${scope.gatewayId})`,
+      );
+    });
+
+    const produceNextWindow = async (windowIndex: number): Promise<void> => {
+      const planned = plan[windowIndex];
+      if (!planned) throw runtimeObjectResponseIntegrityError();
+      const bytes = await source.readWindow(planned.offset, planned.length);
+      if (bytes.byteLength !== planned.length)
+        throw runtimeObjectResponseIntegrityError();
+      const windowSha256 = createHash("sha256").update(bytes).digest("hex");
+
+      await db.transaction(async (tx) => {
+        const now = await databaseNow(tx);
+        if (now.getTime() >= attemptExpiry.getTime()) return;
+        const windowExpiry = new Date(
+          Math.min(
+            now.getTime() + MULTI_WINDOW_WINDOW_DEADLINE_MS,
+            attemptExpiry.getTime(),
+          ),
+        );
+        const nextOffer = buildOfferPayload(
+          windowIndex,
+          planned.offset,
+          planned.length,
+          windowSha256,
+          now.getTime(),
+          windowExpiry.getTime(),
+          attemptExpiry.getTime(),
+        );
+        const request: HttpsMultiWindowUploadRelay = {
+          operation: "uploadRuntimeObject",
+          arguments: read.arguments,
+          multiWindow: {
+            attemptId,
+            totalLength: source.totalLength,
+            objectSha256: source.objectSha256,
+            generation: source.generation,
+            ...(source.assignmentId !== undefined
+              ? { assignmentId: source.assignmentId }
+              : {}),
+            ...(source.commandAttempts !== undefined
+              ? { commandAttempts: source.commandAttempts }
+              : {}),
+            windowOffer: nextOffer,
+          },
+        };
+        const updated = await tx
+          .update(executionHostReadRelays)
+          .set({
+            request,
+            transferBytes: Buffer.from(bytes),
+            transferClaimed: false,
+            windowLength: planned.length,
+            windowSha256,
+            windowState: "window_ready",
+            windowExpiresAt: windowExpiry,
+          })
+          .where(
+            and(
+              eq(executionHostReadRelays.id, id),
+              eq(executionHostReadRelays.requesterGatewayId, gatewayId),
+              eq(executionHostReadRelays.attemptId, attemptId),
+              eq(executionHostReadRelays.state, "running"),
+              eq(executionHostReadRelays.windowState, "awaiting_producer"),
+              eq(executionHostReadRelays.windowIndex, windowIndex),
+              sql`${executionHostReadRelays.expiresAt} > statement_timestamp()`,
+            ),
+          )
+          .returning({ id: executionHostReadRelays.id });
+        if (updated.length > 0) {
+          await tx.execute(
+            sql`SELECT pg_notify(${wakeChannel}, ${scope.gatewayId})`,
+          );
+        }
+      });
+    };
+
+    try {
+      while (!stopping && performance.now() < end) {
+        signal?.throwIfAborted();
+        const observedVersion = wakeVersion;
+        const [row] = await db
+          .select({
+            state: executionHostReadRelays.state,
+            result: executionHostReadRelays.result,
+            windowState: executionHostReadRelays.windowState,
+            windowIndex: executionHostReadRelays.windowIndex,
+            windowExpiresAt: executionHostReadRelays.windowExpiresAt,
+          })
+          .from(executionHostReadRelays)
+          .where(
+            and(
+              eq(executionHostReadRelays.id, id),
+              eq(executionHostReadRelays.requesterGatewayId, gatewayId),
+            ),
+          );
+
+        if (!row || row.state === "failed")
+          throw refusal(
+            "execution_host_relay_unavailable",
+            "The socket owner could not complete the multi-window upload",
+          );
+        if (row.state === "done" && row.result) {
+          const current = await readActiveDeliveryLease(db, hostId);
+          if (matches(current, scope) && current.gatewayId === scope.gatewayId)
+            return row.result;
+          throw refusal(
+            "execution_host_lease_changed",
+            "Execution host authority changed before returning the upload reply",
+          );
+        }
+        const liveLease = await readActiveDeliveryLease(db, hostId);
+        if (
+          !matches(liveLease, scope) ||
+          liveLease.gatewayId !== scope.gatewayId
+        )
+          throw refusal(
+            "execution_host_lease_changed",
+            "Execution host authority changed during multi-window upload",
+          );
+        if (
+          row.windowExpiresAt &&
+          row.windowExpiresAt.getTime() <= Date.now()
+        ) {
+          await expireStaleWindowRelays();
+          throw refusal(
+            "execution_host_relay_timeout",
+            "The multi-window upload window expired before completion",
+          );
+        }
+        if (
+          row.state === "running" &&
+          row.windowState === "awaiting_producer"
+        ) {
+          await produceNextWindow(row.windowIndex);
+          continue;
+        }
+        await waitForWake(observedVersion);
+      }
+      throw refusal(
+        "execution_host_relay_timeout",
+        "The execution host multi-window upload did not reply before its deadline",
+      );
+    } finally {
+      await db
+        .delete(executionHostReadRelays)
+        .where(
+          and(
+            eq(executionHostReadRelays.id, id),
+            eq(executionHostReadRelays.requesterGatewayId, gatewayId),
+          ),
+        );
+    }
+  }
+
   function subscribeReceive(gateway: string, notify: () => void): () => void {
     const watchers = receiveWaiters.get(gateway) ?? new Set<() => void>();
 
@@ -708,6 +1347,8 @@ export function createWssReadRelay(
     request,
     requestObjectRead,
     requestObjectUpload,
+    requestMultiWindowUpload,
+    expireStaleWindowRelays,
     shutdown,
     subscribeReceive,
   };

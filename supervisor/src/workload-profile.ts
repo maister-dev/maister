@@ -2,6 +2,7 @@ import { PROJECT_RUNNER_CHECK_CAPABILITY } from "../../runtime/execution-host-ru
 import { z } from "zod";
 
 import { PROTECTED_WORKSPACE_INPUTS } from "../../runtime/execution-host-control";
+import { MULTI_WINDOW_OBJECT_UPLOAD_CAPABILITY } from "../../runtime/execution-host-object-transfer";
 import { supportsProtectedWorkspaceInputs, workspaceShell } from "./workspace-platform";
 import { isRuntimeEventWatermark } from "../../runtime/execution-host-reads";
 import { facadeHttpsProbeCapability } from "../../runtime/execution-host-facade-probe";
@@ -57,6 +58,7 @@ export function describeHostProcessWorkload(
     operations: [
       ...artifactExecutionOperations.filter((name) => shell || name !== "sendWorkspaceWorkload"),
       facadeHttpsProbeCapability, PROJECT_RUNNER_CHECK_CAPABILITY,
+      MULTI_WINDOW_OBJECT_UPLOAD_CAPABILITY,
       ...(supportsProtectedWorkspaceInputs() ? [PROTECTED_WORKSPACE_INPUTS] : []),
     ],
     outboxContinuity,

@@ -2182,13 +2182,21 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
   });
 
   app.get("/capabilities", async (req, reply) => {
-    const capabilities = executionHostCapabilities();
+    const capabilities = executionHostCapabilities({
+      identity: {
+        hostKey: hostState.hostKey,
+        bootId: hostState.bootId,
+        storeId: hostState.storeId,
+      },
+      logger,
+    });
 
     logger.info(
       {
         eventStream: capabilities.eventStream,
         asyncPrompt: capabilities.asyncPrompt,
         runtimeObjects: capabilities.runtimeObjects,
+        structuredAskQualified: capabilities.structuredAskMediaVersion === 2,
       },
       "execution-host-capabilities-read",
     );

@@ -358,7 +358,16 @@ describe("Scoped space_librarian turns, token isolation, and /api/runs guards (T
       if (prior === undefined) delete process.env[flag];
       else process.env[flag] = prior;
     });
-    await database.db.execute(sql`UPDATE execution_hosts SET capabilities = capabilities || '{"structuredAskMediaVersion":2}'::jsonb WHERE retired_at IS NULL`);
+    await database.db.execute(sql`UPDATE execution_hosts SET capabilities = capabilities || jsonb_build_object(
+      'structuredAskMediaVersion', 2,
+      'structuredAskFileRunners', jsonb_build_array('claude:claude-sonnet-4-6'),
+      'capabilityEvidence', jsonb_build_object(
+        'evidenceVersion', 1,
+        'sourceMode', 'direct',
+        'bootId', COALESCE(last_boot_id, 'fake-boot'),
+        'observedAt', to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+      )
+    ) WHERE retired_at IS NULL`);
     const owner = await insertUser("member", "Alice");
     const otherUser = await insertUser("member", "Bob");
     const globalAdmin = await insertUser("admin", "Root Admin");

@@ -153,6 +153,10 @@ beforeAll(async () => {
   supervisor = await startRealSupervisor({
     fixtureArgs: ["--hang", "--lines", "0", "--supports-resume"],
     fixtureAdapters: ["claude", "codex"],
+    env: {
+      MAISTER_STRUCTURED_ASK_FILE_RUNNERS:
+        "claude:claude-sonnet-4-6,codex:gpt-5-codex",
+    },
   });
   restoreUrl = useRealSupervisorUrl(supervisor.url);
   resetRegistrarStateForTests();
@@ -325,12 +329,6 @@ it("IT-MQ-07 delivers the sealed form response to its declared downstream agent"
     });
   const hosts = createExecutionHosts({ db });
   const host = await localHost({ db, transport: hosts.transport });
-  await db
-    .update(executionHosts)
-    .set({
-      capabilities: { ...host.capabilities, structuredAskMediaVersion: 2 },
-    })
-    .where(eq(executionHosts.id, host.id));
   const options = {
     db,
     runtimeRoot: supervisor.runtimeRoot,
@@ -504,8 +502,6 @@ it("IT-MQ-06 resumes the exact direct Flow question with its accepted file", asy
   await db.insert(projectMembers).values({ projectId: seeded.projectId, userId: reviewer.id, role: "member" });
   const hosts = createExecutionHosts({ db });
   const host = await localHost({ db, transport: hosts.transport });
-  await db.update(executionHosts)
-    .set({ capabilities: { ...host.capabilities, structuredAskMediaVersion: 2 } }).where(eq(executionHosts.id, host.id));
   const options = { db, runtimeRoot: supervisor.runtimeRoot, executionHosts: hosts };
   const driver = runFlow(seeded.runId, options);
   let driverFailure: unknown;

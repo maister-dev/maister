@@ -1661,7 +1661,16 @@ describe("IT-ASK-02 private questions survive a suspended turn", () => {
     try {
       const [turn] = await db.select().from(librarianTurns).where(eq(librarianTurns.id, sent.turn!.id));
       vi.stubEnv("MAISTER_R3_LIBRARIAN_FILE_QUESTIONS", "1");
-      await db.execute(sql`UPDATE execution_hosts SET capabilities = capabilities || '{"structuredAskMediaVersion":2}'::jsonb WHERE retired_at IS NULL`);
+      await db.execute(sql`UPDATE execution_hosts SET capabilities = capabilities || jsonb_build_object(
+        'structuredAskMediaVersion', 2,
+        'structuredAskFileRunners', jsonb_build_array('claude:claude-sonnet-4-6'),
+        'capabilityEvidence', jsonb_build_object(
+          'evidenceVersion', 1,
+          'sourceMode', 'direct',
+          'bootId', COALESCE(last_boot_id, 'fake-boot'),
+          'observedAt', to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+        )
+      ) WHERE retired_at IS NULL`);
       const receipt = await openPrivateQuestion(turn.tokenId!, {
         requestKey: "review-record",
         question: "Can you attach the record?",

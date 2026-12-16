@@ -126,6 +126,7 @@ beforeAll(async () => {
   adapterLog = join(logDir, "adapter-invocations.ndjson");
   supervisor = await startRealSupervisor({
     fixtureArgs: fixtureArgs(["--steering", "--steer-echo"]),
+    env: { MAISTER_STRUCTURED_ASK_FILE_RUNNERS: "claude:claude-sonnet-4-6" },
   });
   proxy = await startSupervisorFaultProxy(supervisor.url);
   restoreUrl = useRealSupervisorUrl(proxy.url);
@@ -676,14 +677,6 @@ describe("scratch message while the agent is busy — steering session (ADR-182)
       await runningTurn(runId);
       const executionDb = db as unknown as Db;
       const { client } = await createExecutionHosts({ db: executionDb }).executionFor(runId);
-      const hostId = client.assignment.executionHostId;
-      const [host] = await db.select().from(schema.executionHosts).where(eq(schema.executionHosts.id, hostId));
-      onTestFinished(async () => {
-        await db.update(schema.executionHosts).set({ capabilities: host.capabilities })
-          .where(eq(schema.executionHosts.id, hostId));
-      });
-      await db.update(schema.executionHosts).set({ capabilities: { ...host.capabilities, structuredAskMediaVersion: 2 } })
-        .where(eq(schema.executionHosts.id, hostId));
       const facade = await productScratchFacade(executionDb, client);
       const token = facade?.env?.MAISTER_PROJECT_TOKEN;
       if (!token) throw new Error("The Scratch facade did not issue publication authority");
@@ -1799,10 +1792,6 @@ describe("scratch message while the agent is busy — no steering (ADR-182 S4b)"
       .toBe(2);
     const [assignment] = await db.select().from(schema.executionAssignments)
       .where(eq(schema.executionAssignments.id, firstPrompt.executionAssignmentId!));
-    const [host] = await db.select().from(schema.executionHosts)
-      .where(eq(schema.executionHosts.id, assignment.executionHostId));
-    await db.update(schema.executionHosts).set({ capabilities: { ...host.capabilities, structuredAskMediaVersion: 2 } })
-      .where(eq(schema.executionHosts.id, assignment.executionHostId));
     const next = await askRound("second", issuer.secret, true);
 
     expect(next.status, await next.clone().text()).toBe(202);

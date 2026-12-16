@@ -69,7 +69,13 @@ function resolveNativeFacade(
     (toolset && !addressedToolsets.has(toolset)) ||
     (askHumanOrigin !== undefined &&
       (askHumanOrigin !== "flow-node" || (toolset !== "flow-node" && toolset !== "vault"))) ||
-    (askHumanVersion !== undefined && (askHumanVersion !== "2" || askHumanOrigin !== "flow-node")) ||
+    (askHumanVersion !== undefined &&
+      !(
+        askHumanVersion === "2" &&
+        ((askHumanOrigin === "flow-node" &&
+          (toolset === "flow-node" || toolset === "vault")) ||
+          (askHumanOrigin === undefined && toolset === "scratch-ask"))
+      )) ||
     (nativeAskOwner !== undefined && !(
       (nativeAskOwner === "task" && toolset === "project-run") ||
       (nativeAskOwner === "specialist" && (toolset === "project-run" || toolset === "flow-node"))

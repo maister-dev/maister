@@ -16,6 +16,7 @@ import { randomUUID, createHash } from "node:crypto";
 import { and, eq, sql } from "drizzle-orm";
 
 import {
+  MAX_OBJECT_RESPONSE_BYTES,
   objectDigest,
   objectEtag,
   parseObjectContentRange,
@@ -23,6 +24,7 @@ import {
 
 import { transportForExecutionHost } from "./default-transport";
 import { retryBusyRuntimeObjectRead } from "./runtime-object-content";
+import { openVerifiedMultiRangeStream } from "./runtime-object-multi-range";
 import {
   openQueuedRuntimeObjectResponse,
   openVerifiedRuntimeObjectResponse,
@@ -369,72 +371,133 @@ async function openCatalogueObject(
       "available runtime object has no manager catalogue size",
     );
 
-  try {
-    const verifyContent = () => verify(async () => {
-      async function openHostContent(): Promise<RuntimeObjectContentStream> {
-        const options = { range, signal: input.signal };
-        if (input.transportForHost) {
-          const transport = await input.transportForHost(executionHost);
-          return transport.openRuntimeObjectContent(input.objectId, options);
-        }
-        if (executionHost.kind === "outbound") {
-          const open = applicationLifecycle()?.openExecutionHostObject;
-          if (!open)
-            throw new MaisterError("EXECUTOR_UNAVAILABLE", "The execution host object gateway is unavailable", {
-              details: { reason: "host_channel_unavailable" },
+  const total = Number(sizeBytes);
+  const reqStart = range?.start ?? 0;
+  const reqEnd = range ? (range.end ?? total - 1) : total - 1;
+  const reqLength = total === 0 && !range ? 0 : reqEnd - reqStart + 1;
+
+  const openSingleWindow = async (
+    windowRange: { start: number; end?: number } | undefined,
+  ): Promise<RuntimeObjectContentStream> => {
+    const verifyContent = () =>
+      verify(
+        async () => {
+          async function openHostContent(): Promise<RuntimeObjectContentStream> {
+            const options = { range: windowRange, signal: input.signal };
+            if (input.transportForHost) {
+              const transport = await input.transportForHost(executionHost);
+              return transport.openRuntimeObjectContent(input.objectId, options);
+            }
+            if (executionHost.kind === "outbound") {
+              const open = applicationLifecycle()?.openExecutionHostObject;
+              if (!open)
+                throw new MaisterError(
+                  "EXECUTOR_UNAVAILABLE",
+                  "The execution host object gateway is unavailable",
+                  {
+                    details: { reason: "host_channel_unavailable" },
+                  },
+                );
+              return open(executionHost.id, input.objectId, options);
+            }
+            return transportForExecutionHost(executionHost).openRuntimeObjectContent(
+              input.objectId,
+              options,
+            );
+          }
+          const content = loaded.sharedPrimary
+            ? await openSharedMediaContent(
+                input.db,
+                loaded.object,
+                windowRange,
+                input.signal,
+              )
+            : await openHostContent();
+          try {
+            if (
+              content.reprDigest !== objectDigest(sha256) ||
+              content.etag !== objectEtag(generation, sha256)
+            )
+              throw integrityError(
+                input.runId,
+                "runtime object representation differs from its manager catalogue",
+              );
+            assertRuntimeObjectContentHeaders({
+              runId: input.runId,
+              sizeBytes,
+              range: windowRange,
+              contentLength: content.contentLength,
+              contentRange: content.contentRange,
             });
-          return open(executionHost.id, input.objectId, options);
-        }
-        return transportForExecutionHost(executionHost).openRuntimeObjectContent(input.objectId, options);
-      }
-      const content = loaded.sharedPrimary
-        ? await openSharedMediaContent(input.db, loaded.object, range, input.signal)
-        : await openHostContent();
-      try {
-        if (
-          content.reprDigest !== objectDigest(sha256) ||
-          content.etag !== objectEtag(generation, sha256)
+          } catch (error) {
+            await content.body.cancel();
+            throw error;
+          }
+          return content;
+        },
+        {
+          range: windowRange,
+          signal: input.signal,
+        },
+      );
+    return outbound && !input.transportForHost && !loaded.sharedPrimary
+      ? await retryBusyRuntimeObjectRead(
+          verifyContent,
+          { objectId: input.objectId, runId: input.runId },
+          input.signal,
         )
-          throw integrityError(
-            input.runId,
-            "runtime object representation differs from its manager catalogue",
-          );
-        assertRuntimeObjectContentHeaders({
-          runId: input.runId,
-          sizeBytes,
-          range,
-          contentLength: content.contentLength,
-          contentRange: content.contentRange,
-        });
-      } catch (error) {
-        await content.body.cancel();
-        throw error;
-      }
-      return content;
-    }, {
-      range,
-      signal: input.signal,
-    });
-    const verified = outbound && !input.transportForHost && !loaded.sharedPrimary
-      ? await retryBusyRuntimeObjectRead(verifyContent, { objectId: input.objectId, runId: input.runId }, input.signal)
       : await verifyContent();
+  };
+
+  const recheckOutboundCatalogue = async (): Promise<void> => {
+    if (!outbound) return;
+    const current = await getRuntimeObjectForRun(input);
+    if (
+      !current ||
+      current.object.state !== "available" ||
+      current.object.executionHostId !== loaded.object.executionHostId ||
+      current.object.generation !== loaded.object.generation ||
+      current.object.sizeBytes !== loaded.object.sizeBytes ||
+      current.object.sha256 !== loaded.object.sha256
+    )
+      throw new MaisterError(
+        "CONFLICT",
+        "The runtime object catalogue changed during transfer",
+        { details: { reason: "runtime_object_changed", runId: input.runId } },
+      );
+  };
+
+  try {
+    if (loaded.sharedPrimary) {
+      // Single-pass verified S3 stream (no 4x25 MiB amplification).
+      const content = await openSharedMediaContent(
+        input.db,
+        loaded.object,
+        range,
+        input.signal,
+      );
+      return { object: loaded.object, content };
+    }
+    if (reqLength > MAX_OBJECT_RESPONSE_BYTES) {
+      // Assemble >8 MiB whole/range reads across sequential verified <=8 MiB windows.
+      const assembled = await openVerifiedMultiRangeStream({
+        runId: input.runId,
+        totalSize: total,
+        generation,
+        sha256,
+        requestedRange: range,
+        openWindow: (winRange) => openSingleWindow(winRange),
+        recheckAfter: recheckOutboundCatalogue,
+        signal: input.signal,
+      });
+      return { object: loaded.object, content: assembled };
+    }
+
+    const verified = await openSingleWindow(range);
 
     if (outbound) {
       try {
-        const current = await getRuntimeObjectForRun(input);
-        if (
-          !current ||
-          current.object.state !== "available" ||
-          current.object.executionHostId !== loaded.object.executionHostId ||
-          current.object.generation !== loaded.object.generation ||
-          current.object.sizeBytes !== loaded.object.sizeBytes ||
-          current.object.sha256 !== loaded.object.sha256
-        )
-          throw new MaisterError(
-            "CONFLICT",
-            "The runtime object catalogue changed during transfer",
-            { details: { reason: "runtime_object_changed", runId: input.runId } },
-          );
+        await recheckOutboundCatalogue();
       } catch (error) {
         await verified.body.cancel();
         throw error;

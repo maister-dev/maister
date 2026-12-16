@@ -20,6 +20,7 @@ import {
   WorkspaceSourceRefPageSchema,
   WorkspaceStatusSchema,
 } from "@/lib/execution-host/workspace-prepare-schema";
+import { parseExecutionHostCapabilities } from "../../../../runtime/structured-ask-capability";
 import { requireAppliedProjectBinding } from "../project-binding-delivery";
 
 const log = pino({ name: "execution-host-read-authority" });
@@ -154,6 +155,22 @@ export async function validateExecutionHostReadResult(
   request: ExecutionHostRead,
   result: ExecutionHostReadResult,
 ): Promise<void> {
+  if (request.operation === "capabilities" && result.status === 200) {
+    const parsed = parseExecutionHostCapabilities(result.body);
+
+    if (!parsed.ok) {
+      log.warn(
+        { hostId, reason: parsed.reason },
+        "outbound execution host capabilities rejected",
+      );
+      throw new MaisterError(
+        "ACP_PROTOCOL",
+        "The execution host returned invalid capability evidence",
+        { details: { reason: parsed.reason } },
+      );
+    }
+    return;
+  }
   if (request.operation === "resolveWorkspaceRevision" && result.status === 200) {
     const [id, ref, pin] = request.arguments;
     const parsed = WorkspaceRevisionObservationSchema.safeParse(result.body);

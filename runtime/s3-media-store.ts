@@ -88,7 +88,11 @@ export function s3MediaStore(profile: SharedMediaProfile, role: MediaStorageRole
     if (result.Status !== "Enabled") throw new SharedMediaError("shared_media_no_version");
   }
 
-  async function read(receipt: SharedMediaReceipt, signal?: AbortSignal): Promise<Buffer> {
+  async function readInto(
+    receipt: SharedMediaReceipt,
+    onChunk: (chunk: Uint8Array, offset: number) => Promise<void> | void,
+    signal?: AbortSignal,
+  ): Promise<void> {
     validateReceipt(receipt);
     const deadline = abortSignal(signal);
     const result = await client.send(new GetObjectCommand({
@@ -105,25 +109,31 @@ export function s3MediaStore(profile: SharedMediaProfile, role: MediaStorageRole
       deadline.throwIfAborted();
       if (result.VersionId !== receipt.versionId || result.ContentLength !== receipt.sizeBytes)
         throw new SharedMediaError("shared_media_integrity");
-      const bytes = Buffer.allocUnsafe(receipt.sizeBytes);
       for (;;) {
         const chunk = await reader.read();
         deadline.throwIfAborted();
         if (chunk.done) break;
-        const end = length + chunk.value.byteLength;
-        if (end > bytes.length) throw new SharedMediaError("shared_media_integrity");
-        bytes.set(chunk.value, length);
+        const nextLength = length + chunk.value.byteLength;
+        if (nextLength > receipt.sizeBytes) throw new SharedMediaError("shared_media_integrity");
         hash.update(chunk.value);
-        length = end;
+        await onChunk(chunk.value, length);
+        length = nextLength;
       }
       if (length !== receipt.sizeBytes || hash.digest("hex") !== receipt.sha256)
         throw new SharedMediaError("shared_media_integrity");
-      return bytes;
     } finally {
       deadline.removeEventListener("abort", stop);
       await reader.cancel();
       reader.releaseLock();
     }
+  }
+
+  async function read(receipt: SharedMediaReceipt, signal?: AbortSignal): Promise<Buffer> {
+    const bytes = Buffer.allocUnsafe(receipt.sizeBytes);
+    await readInto(receipt, (chunk, offset) => {
+      bytes.set(chunk, offset);
+    }, signal);
+    return bytes;
   }
 
   async function publish(seal: SharedMediaSeal, bytes: Buffer, signal?: AbortSignal): Promise<SharedMediaReceipt> {
@@ -240,5 +250,5 @@ export function s3MediaStore(profile: SharedMediaProfile, role: MediaStorageRole
     }), { abortSignal: abortSignal(signal) });
   }
 
-  return { check, publish, read, recover, retire, retirePartialUploads, close: () => client.destroy() };
+  return { check, publish, read, readInto, recover, retire, retirePartialUploads, close: () => client.destroy() };
 }

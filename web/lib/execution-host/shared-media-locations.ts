@@ -15,8 +15,9 @@ import { executionHosts, executionRuntimeObjects, mediaPublications, mediaShared
 import { MaisterError } from "@/lib/errors";
 import { FILESYSTEM_MEDIA_PROFILE, readSharedMediaProfiles } from "../../../runtime/media-storage-profile";
 import { MAX_SHARED_MEDIA_BYTES, SharedMediaError, s3MediaStore } from "../../../runtime/s3-media-store";
-import { MAX_ACTIVE_OBJECT_READS, MAX_OBJECT_RESPONSE_BYTES, objectDigest, objectEtag } from "../../../runtime/object-integrity";
+import { MAX_ACTIVE_OBJECT_READS, MAX_LOGICAL_OBJECT_BYTES, MAX_OBJECT_RESPONSE_BYTES, objectDigest, objectEtag } from "../../../runtime/object-integrity";
 import { transportForExecutionHost } from "./default-transport";
+import { createVerifiedSpoolStream } from "./runtime-object-multi-range";
 import { filesystemReplicaFault } from "./shared-media-catalog";
 
 const log = pino({ name: "shared-media-locations", level: process.env.LOG_LEVEL ?? "info" });
@@ -429,26 +430,69 @@ export async function openSharedMediaContent(
     const end = range?.end ?? location.sizeBytes - 1;
     const length = end - start + 1;
     if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end >= location.sizeBytes ||
-        length < 0 || (range && length < 1) || length > MAX_OBJECT_RESPONSE_BYTES)
+        length < 0 || (range && length < 1) || length > MAX_LOGICAL_OBJECT_BYTES)
       throw new MaisterError("PRECONDITION", "Runtime object range is invalid", { details: { reason: "runtime_object_range_invalid" } });
     return { location, start, end, length };
   });
   const budget = AbortSignal.timeout(READER_BUDGET_MS);
-  let bytes: Buffer;
-  try {
-    bytes = await verifySharedReceipt(receipt(location), signal ? AbortSignal.any([signal, budget]) : budget);
-  } catch (error) {
-    if (error instanceof SharedMediaError && error.reason === "shared_media_integrity")
-      throw new MaisterError("CONFLICT", "Shared publication failed integrity verification",
-        { details: { reason: "runtime_object_integrity_mismatch" } });
-    signal?.throwIfAborted();
-    throw unavailable();
+  const effectiveSignal = signal ? AbortSignal.any([signal, budget]) : budget;
+  const stored = receipt(location);
+  const contentRange = range ? `bytes ${start}-${end}/${location.sizeBytes}` : null;
+  const reprDigest = objectDigest(location.sha256);
+  const etag = objectEtag(location.generation, location.sha256);
+
+  const streamSinglePass = async (
+    emitSlice: (slice: Uint8Array) => Promise<void> | void,
+  ): Promise<string> => {
+    const selectedHash = createHash("sha256");
+    const store = s3MediaStore(selectedProfile(stored.profileId, stored.fingerprint), "managerRead", process.env);
+    try {
+      await store.readInto(stored, async (chunk, offset) => {
+        if (length === 0) return;
+        const chunkEnd = offset + chunk.byteLength - 1;
+        if (chunkEnd < start || offset > end) return;
+        const sliceStart = Math.max(start, offset) - offset;
+        const sliceEnd = Math.min(end, chunkEnd) - offset + 1;
+        const slice = chunk.subarray(sliceStart, sliceEnd);
+        selectedHash.update(slice);
+        await emitSlice(slice);
+      }, effectiveSignal);
+    } catch (error) {
+      if (error instanceof SharedMediaError && error.reason === "shared_media_integrity")
+        throw new MaisterError("CONFLICT", "Shared publication failed integrity verification",
+          { details: { reason: "runtime_object_integrity_mismatch" } });
+      if (error instanceof MaisterError) throw error;
+      signal?.throwIfAborted();
+      throw unavailable();
+    } finally {
+      store.close();
+    }
+    return objectDigest(selectedHash.digest("hex"));
+  };
+
+  if (length > MAX_OBJECT_RESPONSE_BYTES) {
+    return createVerifiedSpoolStream({
+      totalBytes: length,
+      signal: effectiveSignal,
+      writeInto: async (writeChunk) => {
+        const contentDigest = await streamSinglePass(writeChunk);
+        return { contentDigest, reprDigest, etag, contentRange };
+      },
+    });
   }
-  const selected = bytes.subarray(start, end + 1);
+
+  const selectedChunks: Buffer[] = [];
+  const contentDigest = await streamSinglePass((slice) => {
+    selectedChunks.push(Buffer.from(slice));
+  });
+  const selected = length === 0 ? Buffer.alloc(0) : Buffer.concat(selectedChunks, length);
   return {
-    body: new ReadableStream({ start(controller) { controller.enqueue(selected); controller.close(); } }),
-    contentLength: length, contentRange: range ? `bytes ${start}-${end}/${location.sizeBytes}` : null,
-    contentDigest: objectDigest(createHash("sha256").update(selected).digest("hex")),
-    reprDigest: objectDigest(location.sha256), etag: objectEtag(location.generation, location.sha256),
+    body: new ReadableStream({
+      start(controller) {
+        if (selected.byteLength > 0) controller.enqueue(selected);
+        controller.close();
+      },
+    }),
+    contentLength: length, contentRange, contentDigest, reprDigest, etag,
   };
 }

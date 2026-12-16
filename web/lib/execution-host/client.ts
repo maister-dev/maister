@@ -1391,6 +1391,7 @@ export function createExecutionHosts(
                 },
               },
               bytes: input.bytes,
+              timeoutMs: COMMAND_POLICY[kind].timeoutMs,
             }),
           readResult: readRuntimeObjectMetadata,
           pendingReason: "delivery_deferred",

@@ -10,7 +10,6 @@ import { WORKSPACE_CONTEXT_INPUT } from "../../../runtime/workspace-context-inpu
 import { WORKSPACE_FLOW_PERSONAS_FILE } from "../../../runtime/workspace-flow-persona";
 import { assertAddressedFlowPersonaAuthority, decodeAddressedFlowPersonas } from "@/lib/agents/addressed-flow-persona";
 
-import { configuredSelectedExecutionEndpoint } from "./selected-endpoint";
 import { requireAppliedProjectBinding } from "./project-binding-delivery";
 
 import {
@@ -293,7 +292,6 @@ export async function assertAddressedWorkspaceSessionAuthority(
   db: Db,
   runId: string,
 ): Promise<void> {
-  if (!configuredSelectedExecutionEndpoint()) return;
   const [workspace] = await db
     .select({ id: workspaces.id })
     .from(workspaces)

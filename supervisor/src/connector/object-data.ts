@@ -4,6 +4,8 @@ import type {
   ObjectDataCommand,
   ObjectTransferHeaders,
   ObjectTransferOffer,
+  ObjectWindowAck,
+  ObjectWindowOffer,
 } from "../../../runtime/execution-host-object-transfer";
 import type { ExecutionHostReadResult } from "../../../runtime/execution-host-reads";
 import type { UploadRuntimeObjectControl } from "../../../runtime/execution-host-control";
@@ -12,7 +14,7 @@ import { createHash } from "node:crypto";
 import { request as httpRequest } from "node:http";
 import { Agent } from "node:https";
 import { once } from "node:events";
-import { Readable, Transform } from "node:stream";
+import { PassThrough, Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 
 import pino from "pino";
@@ -20,14 +22,21 @@ import { createWebSocketStream, WebSocket } from "ws";
 
 import { EXECUTION_HOST_KEY_HEADER } from "../../../runtime/execution-host-address";
 import {
+  MULTI_WINDOW_ATTEMPT_DEADLINE_MS,
+  MULTI_WINDOW_WINDOW_DEADLINE_MS,
   OBJECT_DATA_CHUNK_BYTES,
   OBJECT_DATA_PROTOCOL,
   OBJECT_DATA_WINDOW_MS,
+  WindowProgressionTracker,
+  buildWindowDownloadHeaders,
   objectDataAuthorization,
   objectDataFrames,
   objectHttpsDownloadAuthorization,
   objectHttpsTransferPath,
   objectHttpsUploadAuthorization,
+  objectWindowDownloadAuthorization,
+  objectWindowWssAuthorization,
+  verifyWindowDownloadHeaders,
 } from "../../../runtime/execution-host-object-transfer";
 import {
   objectDigest,
@@ -48,6 +57,48 @@ export type ObjectDataConnector = Readonly<{
   origin: string;
   privateKey: KeyObject;
 }>;
+
+function isLoopbackHost(hostname: string): boolean {
+  return (
+    hostname === "127.0.0.1" ||
+    hostname === "::1" ||
+    hostname === "[::1]" ||
+    hostname === "localhost"
+  );
+}
+
+function attachWindowObjectSocket(
+  connector: ObjectDataConnector,
+  offer: ObjectWindowOffer,
+  signal: AbortSignal,
+): WebSocket {
+  const url = new URL("/api/execution-host/v1/channel", connector.origin);
+  url.protocol =
+    url.protocol === "http:" && isLoopbackHost(url.hostname) ? "ws:" : "wss:";
+  signal.throwIfAborted();
+  const useHttps = url.protocol === "wss:";
+  const agent = useHttps ? new Agent({ proxyEnv: process.env }) : undefined;
+  const socket = new WebSocket(url, OBJECT_DATA_PROTOCOL, {
+    ...(agent ? { agent } : {}),
+    maxPayload: OBJECT_DATA_CHUNK_BYTES,
+    handshakeTimeout: 4_500,
+    perMessageDeflate: false,
+    followRedirects: false,
+    headers: {
+      authorization: objectWindowWssAuthorization(offer, connector.privateKey),
+    },
+  });
+  const destroy = (): void => socket.terminate();
+  socket.on("error", (error: Error) => {
+    log.debug({ errorType: error.name }, "object window data socket failed");
+  });
+  socket.once("close", () => {
+    signal.removeEventListener("abort", destroy);
+    agent?.destroy();
+  });
+  signal.addEventListener("abort", destroy, { once: true });
+  return socket;
+}
 
 function attachObjectSocket(
   connector: ObjectDataConnector,
@@ -416,8 +467,295 @@ export async function receiveObjectUploadOverHttps(
   }
 }
 
+export type MultiWindowUploadInput = Readonly<{
+  command: UploadRuntimeObjectControl;
+  firstOffer: ObjectWindowOffer;
+  connector: ObjectDataConnector;
+  hostKey: string;
+  connection: AbortSignal;
+  mode: "wss" | "https";
+  nextWindowOffer: (
+    windowIndex: number,
+    signal: AbortSignal,
+  ) => Promise<ObjectWindowOffer>;
+  sendWindowAck: (ack: ObjectWindowAck) => Promise<void>;
+}>;
+
+async function streamWindowToFeed(input: {
+  source: AsyncIterable<Buffer>;
+  expectedLength: number;
+  expectedSha256: string;
+  feed: PassThrough;
+  signal: AbortSignal;
+}): Promise<void> {
+  const { source, expectedLength, expectedSha256, feed, signal } = input;
+  const hash = createHash("sha256");
+  let received = 0;
+
+  for await (const rawChunk of source) {
+    signal.throwIfAborted();
+    const chunk = Buffer.isBuffer(rawChunk) ? rawChunk : Buffer.from(rawChunk);
+    received += chunk.byteLength;
+    if (received > expectedLength) {
+      throw new Error("window_overflow");
+    }
+    hash.update(chunk);
+    if (chunk.byteLength > 0) {
+      if (!feed.write(chunk)) {
+        await once(feed, "drain", { signal });
+      }
+    }
+  }
+  if (received !== expectedLength || hash.digest("hex") !== expectedSha256) {
+    throw new Error("window_integrity_mismatch");
+  }
+}
+
+export async function receiveMultiWindowUpload(
+  input: MultiWindowUploadInput,
+): Promise<ExecutionHostReadResult> {
+  const {
+    command,
+    firstOffer,
+    connector,
+    hostKey,
+    connection,
+    mode,
+    nextWindowOffer,
+    sendWindowAck,
+  } = input;
+  const [envelope] = command.arguments;
+  const { generation, sha256, sizeBytes } = envelope.payload;
+  if (
+    firstOffer.payload.operation !== "uploadRuntimeObject" ||
+    firstOffer.payload.direction !== "toHost" ||
+    firstOffer.payload.totalLength !== sizeBytes ||
+    firstOffer.payload.objectSha256 !== sha256 ||
+    envelope.fence.hostKey !== hostKey
+  ) {
+    throw new Error("The multi-window runtime object upload does not match its ticket");
+  }
+
+  const tracker = new WindowProgressionTracker({
+    attemptId: firstOffer.payload.attemptId,
+    totalLength: sizeBytes,
+    objectSha256: sha256,
+  });
+  const attemptAbort = new AbortController();
+  const attemptDeadlineMs = Date.now() + MULTI_WINDOW_ATTEMPT_DEADLINE_MS;
+  const attemptSignal = AbortSignal.any([
+    connection,
+    attemptAbort.signal,
+    AbortSignal.timeout(MULTI_WINDOW_ATTEMPT_DEADLINE_MS),
+  ]);
+  const feed = new PassThrough({ highWaterMark: OBJECT_DATA_CHUNK_BYTES });
+  const putPromise = writeWorkloadUpload({ command, hostKey }, feed, attemptSignal);
+  // Prevent unhandled rejection if an earlier window fails before putPromise is awaited.
+  void putPromise.catch(() => undefined);
+
+  let currentOffer: ObjectWindowOffer = firstOffer;
+  try {
+    for (;;) {
+      attemptSignal.throwIfAborted();
+      const offsetNum = Number(currentOffer.payload.offset);
+      const { isFinal } = tracker.acceptOffer({
+        attemptId: currentOffer.payload.attemptId,
+        windowIndex: currentOffer.payload.windowIndex,
+        offset: offsetNum,
+        length: currentOffer.payload.length,
+        totalLength: currentOffer.payload.totalLength,
+        objectSha256: currentOffer.payload.objectSha256,
+        nonce: currentOffer.payload.nonce,
+      });
+
+      const nowMs = Date.now();
+      const offerRemainingMs = Date.parse(currentOffer.payload.expiresAt) - nowMs;
+      const attemptRemainingMs = attemptDeadlineMs - nowMs;
+      const ticketBudgetMs = Math.min(
+        OBJECT_DATA_WINDOW_MS,
+        offerRemainingMs,
+        attemptRemainingMs,
+      );
+      if (ticketBudgetMs <= 0) {
+        throw new Error("window_ticket_expired");
+      }
+      const ticketSignal = AbortSignal.any([
+        attemptSignal,
+        AbortSignal.timeout(ticketBudgetMs),
+      ]);
+
+      if (mode === "wss") {
+        const ws = attachWindowObjectSocket(connector, currentOffer, ticketSignal);
+        const wsSource = createWebSocketStream(ws, {
+          highWaterMark: OBJECT_DATA_CHUNK_BYTES,
+        });
+        wsSource.on("error", (err: Error) =>
+          log.debug({ errorType: err.name }, "window wss stream interrupted"),
+        );
+        ws.on("message", (_data, binary) => {
+          if (!binary) wsSource.destroy(new Error("window_non_binary_frame"));
+        });
+        try {
+          await once(ws, "open", { signal: ticketSignal });
+          await streamWindowToFeed({
+            source: wsSource,
+            expectedLength: currentOffer.payload.length,
+            expectedSha256: currentOffer.payload.windowSha256,
+            feed,
+            signal: ticketSignal,
+          });
+        } finally {
+          wsSource.destroy();
+          ws.terminate();
+        }
+      } else {
+        const expectedHeaders = buildWindowDownloadHeaders({
+          offset: offsetNum,
+          length: currentOffer.payload.length,
+          totalLength: sizeBytes,
+          generation,
+          windowSha256: currentOffer.payload.windowSha256,
+          objectSha256: sha256,
+        });
+        const response = await fetch(
+          new URL(
+            objectHttpsTransferPath(currentOffer.payload.transferId),
+            connector.origin,
+          ),
+          {
+            method: "GET",
+            redirect: "manual",
+            signal: ticketSignal,
+            headers: {
+              authorization: objectWindowDownloadAuthorization(
+                currentOffer,
+                expectedHeaders.range,
+                expectedHeaders.etag,
+                connector.privateKey,
+              ),
+              "accept-encoding": "identity",
+              "if-match": expectedHeaders.etag,
+              ...(expectedHeaders.range ? { range: expectedHeaders.range } : {}),
+            },
+          },
+        );
+        const rawContentLength = response.headers.get("content-length");
+        const parsedLength =
+          rawContentLength !== null
+            ? parseObjectContentLength(rawContentLength)
+            : currentOffer.payload.length;
+        const headersValid =
+          response.status === (sizeBytes === 0 ? 200 : 206) &&
+          response.headers.get("etag") === expectedHeaders.etag &&
+          parsedLength !== null &&
+          ![null, "identity"].includes(response.headers.get("content-encoding")) &&
+          verifyWindowDownloadHeaders(
+            {
+              contentLength: parsedLength,
+              contentRange: response.headers.get("content-range"),
+              contentDigest: response.headers.get("content-digest") ?? "",
+              reprDigest: response.headers.get("repr-digest") ?? "",
+            },
+            {
+              offset: offsetNum,
+              length: currentOffer.payload.length,
+              totalLength: sizeBytes,
+              windowSha256: currentOffer.payload.windowSha256,
+              objectSha256: sha256,
+            },
+          ) &&
+          (currentOffer.payload.length === 0 || response.body !== null);
+        if (!headersValid) {
+          await response.body?.cancel();
+          throw new Error("window_headers_invalid");
+        }
+        const httpSource = response.body
+          ? Readable.fromWeb(response.body)
+          : Readable.from([]);
+        try {
+          await streamWindowToFeed({
+            source: httpSource,
+            expectedLength: currentOffer.payload.length,
+            expectedSha256: currentOffer.payload.windowSha256,
+            feed,
+            signal: ticketSignal,
+          });
+        } finally {
+          httpSource.destroy();
+        }
+      }
+
+      await sendWindowAck({
+        sessionId: currentOffer.sessionId,
+        generation: currentOffer.generation,
+        correlationId: currentOffer.correlationId,
+        kind: "window_ack",
+        payload: {
+          attemptId: currentOffer.payload.attemptId,
+          transferId: currentOffer.payload.transferId,
+          windowIndex: currentOffer.payload.windowIndex,
+          offset: currentOffer.payload.offset,
+          length: currentOffer.payload.length,
+          windowSha256: currentOffer.payload.windowSha256,
+          status: "accepted",
+        },
+      });
+
+      if (isFinal) {
+        feed.end();
+        return await putPromise;
+      }
+
+      const nextWindowBudget = Math.min(
+        MULTI_WINDOW_WINDOW_DEADLINE_MS,
+        attemptDeadlineMs - Date.now(),
+      );
+      if (nextWindowBudget <= 0) {
+        throw new Error("window_attempt_expired");
+      }
+      const nextSignal = AbortSignal.any([
+        attemptSignal,
+        AbortSignal.timeout(nextWindowBudget),
+      ]);
+      currentOffer = await nextWindowOffer(
+        currentOffer.payload.windowIndex + 1,
+        nextSignal,
+      );
+    }
+  } catch (error) {
+    const err = error instanceof Error ? error : new Error("window_transfer_failed");
+    const safeReason =
+      err.message === "window_integrity_mismatch" ||
+      err.message === "window_overflow" ||
+      err.message === "window_headers_invalid" ||
+      err.message === "window_ticket_expired" ||
+      err.message === "window_attempt_expired"
+        ? err.message
+        : "window_transfer_failed";
+    feed.destroy(err);
+    attemptAbort.abort(err);
+    await sendWindowAck({
+      sessionId: currentOffer.sessionId,
+      generation: currentOffer.generation,
+      correlationId: currentOffer.correlationId,
+      kind: "window_ack",
+      payload: {
+        attemptId: currentOffer.payload.attemptId,
+        transferId: currentOffer.payload.transferId,
+        windowIndex: currentOffer.payload.windowIndex,
+        offset: currentOffer.payload.offset,
+        length: currentOffer.payload.length,
+        windowSha256: currentOffer.payload.windowSha256,
+        status: "failed",
+        reason: safeReason,
+      },
+    }).catch(() => undefined);
+    throw err;
+  }
+}
+
 async function writeWorkloadUpload(
-  { command, hostKey }: IncomingObjectUpload,
+  { command, hostKey }: Pick<IncomingObjectUpload, "command" | "hostKey">,
   source: Readable,
   signal: AbortSignal,
 ): Promise<ExecutionHostReadResult> {
@@ -503,6 +841,9 @@ async function writeWorkloadUpload(
     );
     request.once("error", reject);
     const delivered = pipeline(source, checked, request, { signal });
-    void delivered.catch(reject);
+    void delivered.catch((err: unknown) => {
+      request.destroy(err instanceof Error ? err : new Error("Upload stream failed"));
+      reject(err);
+    });
   });
 }

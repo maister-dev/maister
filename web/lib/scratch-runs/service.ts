@@ -88,10 +88,16 @@ import { hostForSelection } from "@/lib/execution-host/resolver";
 import { reserveRunHostCapacity } from "@/lib/execution-host/host-capacity";
 import {
   assertInteractiveProjectPlacement,
-  interactiveProjectPlacementPolicy,
   prepareInteractiveProjectPlacement,
   selectInteractiveProjectHost,
 } from "@/lib/execution-host/project-placement";
+import { runEventWakeBus } from "@/lib/execution-host/events/run-wake";
+import {
+  buildScratchPreCreateIntent,
+  prepareHostOwnedScratchSetup,
+  SCRATCH_PRE_CREATE_DEADLINE_MS,
+} from "@/lib/scratch-runs/launch-commit";
+import { resolveScratchPlacementPolicy } from "@/lib/scratch-runs/placement";
 import { transportForExecutionHost } from "@/lib/execution-host/default-transport";
 import { assertProjectExecutionHost } from "@/lib/execution-host/project-preference";
 import {
@@ -316,7 +322,7 @@ async function resolveScratchCompanyId(
     : null;
 }
 
-async function assembleScratchAmbientContext(args: {
+export async function assembleScratchAmbientContext(args: {
   db: Db;
   runId: string;
   projectId: string | null;
@@ -971,6 +977,20 @@ export async function markScratchCrashed(args: {
   // matching the flow/agent budget-terminate; the scratch dialog FSM has no
   // `Failed` state, so `dialog_status` stays `Crashed` (the scratch-UI terminal).
   terminal?: "crashed" | "failed";
+  // Pre-create lease fencing for host-owned Scratch Runs: checked atomically
+  // inside this transaction AFTER locking `runs ... FOR UPDATE` (canonical
+  // `runs -> scratch_runs` lock order) so a stale lease holder or racing
+  // deadline sweep can never kill a live/reclaimed Run or split its blocked
+  // transition across transactions.
+  preCreateFence?:
+    | {
+        mode: "claimed_for_create";
+        leaseToken?: string;
+      }
+    | {
+        mode: "create_failed";
+        leaseToken?: string;
+      };
 }): Promise<{ applied: boolean }> {
   const db = args.db ?? getDb();
   const errorCode = isMaisterError(args.err) ? args.err.code : "CRASH";
@@ -984,6 +1004,17 @@ export async function markScratchCrashed(args: {
     errorCode,
     errorMessage,
     updatedAt: endedAt,
+    ...(args.preCreateFence
+      ? {
+          preCreateStage: "blocked",
+          preCreateLeaseToken: null,
+          preCreateLeaseExpiresAt: null,
+        }
+      : {
+          preCreateStage: sql`CASE WHEN ${scratchRuns.preCreateStage} IN ('pending_workspace','pending_inputs','ready_for_create','claimed_for_create') THEN 'blocked' ELSE ${scratchRuns.preCreateStage} END`,
+          preCreateLeaseToken: null,
+          preCreateLeaseExpiresAt: null,
+        }),
   };
 
   return db.transaction(async (tx: Db) => {
@@ -1003,6 +1034,42 @@ export async function markScratchCrashed(args: {
       budgetTermination?.id !== args.budgetTerminationId
     )
       return { applied: false };
+    if (args.preCreateFence) {
+      const [scratch] = await tx
+        .select({
+          preCreateStage: scratchRuns.preCreateStage,
+          preCreateLeaseToken: scratchRuns.preCreateLeaseToken,
+          dialogStatus: scratchRuns.dialogStatus,
+        })
+        .from(scratchRuns)
+        .where(eq(scratchRuns.runId, args.runId))
+        .for("update");
+
+      if (!scratch) return { applied: false };
+      const leaseMatches =
+        args.preCreateFence.leaseToken === undefined ||
+        scratch.preCreateLeaseToken === args.preCreateFence.leaseToken;
+      const fenceMatches =
+        args.preCreateFence.mode === "claimed_for_create"
+          ? scratch.preCreateStage === "claimed_for_create" && leaseMatches
+          : (scratch.preCreateStage === "claimed_for_create" && leaseMatches) ||
+            (scratch.preCreateStage === "create_issued" &&
+              scratch.dialogStatus === "Starting");
+
+      if (!fenceMatches) {
+        log.warn(
+          {
+            runId: args.runId,
+            fenceMode: args.preCreateFence.mode,
+            actualStage: scratch.preCreateStage,
+            actualDialogStatus: scratch.dialogStatus,
+          },
+          "markScratchCrashed: pre-create lease fence mismatch — skipped",
+        );
+
+        return { applied: false };
+      }
+    }
     // CAS-before-write: only flip a still-live scratch run to Crashed. The
     // allow-list (never `!terminal`) lets the reconcile sweep crash a Running
     // scratch run, while a duplicate call on an already-terminal row is a
@@ -1420,12 +1487,22 @@ export async function* launchScratchRunStaged(
       })
     : null;
 
-  const placementPolicy = await interactiveProjectPlacementPolicy(db, project);
+  const {
+    policy: placementPolicy,
+    pinnedLocalHostId,
+  } = await resolveScratchPlacementPolicy(db, project, args.body.placement);
+  const directDefaultAddressed =
+    !placementPolicy &&
+    !pinnedLocalHostId &&
+    (project.defaultExecutionHostId !== null ||
+      configuredSelectedExecutionEndpoint() !== null);
   const { executor, resolution: runnerResolution } = await resolveScratchRunner(
     db,
     args.body,
     project,
-    await (placementPolicy ? loadAddressedRunnerCatalog(db) : loadRunnerCatalog(db)),
+    await (placementPolicy || directDefaultAddressed
+      ? loadAddressedRunnerCatalog(db)
+      : loadRunnerCatalog(db)),
   );
 
   await validateLinkedTask(db, args.body.linkedTaskId, project.id);
@@ -1459,7 +1536,8 @@ export async function* launchScratchRunStaged(
   let candidate = placementPolicy
     ? await prepareInteractiveProjectPlacement(db, project, runnerIds, placementPolicy, { readOnlyCheckout: false })
     : null;
-  const selectedHostId = candidate?.hostId ?? project.defaultExecutionHostId;
+  const selectedHostId =
+    candidate?.hostId ?? pinnedLocalHostId ?? project.defaultExecutionHostId;
   let placementHost = selectedHostId
     ? await hostForSelection(db, selectedHostId, { transport: hosts.transport })
     : await localHost({
@@ -1576,6 +1654,33 @@ export async function* launchScratchRunStaged(
   let worktreeCreated = false;
   let uploadedAttachments: ReturnType<typeof uploadedFileMetadata>[] = [];
 
+  const hostOwnedSetup = hostPreparesWorkspace
+    ? await prepareHostOwnedScratchSetup(db, {
+        projectId: project.id,
+        runId,
+        executor: {
+          agent: executor.agent,
+          model: executor.model,
+          executorRefId: executor.executorRefId,
+        },
+        workMode: policy.workMode,
+        reasoningEffort: policy.reasoningEffort,
+        planMode: policy.planMode,
+        profile,
+      })
+    : null;
+  const preCreateIntent = hostOwnedSetup
+    ? buildScratchPreCreateIntent({
+        hasInitialPrompt,
+        messageId,
+        rawPrompt,
+        prompt,
+        policy,
+        profileDigest: profile.profileDigest,
+        setup: hostOwnedSetup,
+      })
+    : null;
+
   // Every precondition has passed; the route turns this first yield into the
   // signal to start streaming (a throw above here is still a JSON error).
   yield launchProgress("precondition");
@@ -1653,6 +1758,12 @@ export async function* launchScratchRunStaged(
         initialPrompt: args.body.prompt,
         launchKey: launchKey ?? null,
         launchDigest,
+        preCreateStage: localMaterialization ? null : "pending_workspace",
+        preCreateNextAttemptAt: localMaterialization ? null : now,
+        preCreateDeadlineAt: localMaterialization
+          ? null
+          : new Date(now.getTime() + SCRATCH_PRE_CREATE_DEADLINE_MS),
+        preCreateIntent: localMaterialization ? null : preCreateIntent,
         branchSourceRunId: branchSource?.sourceRunId ?? null,
         branchSourceMessageId: branchSource?.sourceMessageId ?? null,
         productSource: productSource
@@ -1689,7 +1800,7 @@ export async function* launchScratchRunStaged(
         reason: "launch",
         host: placementHost,
       });
-      if (candidate) {
+      if (candidate || !localMaterialization) {
         const reason = await reserveRunHostCapacity(tx, runId);
         if (reason) throw new MaisterError("EXECUTOR_UNAVAILABLE", "A supervisor slot is unavailable for this scratch Run", { details: { reason } });
       }
@@ -1723,10 +1834,12 @@ export async function* launchScratchRunStaged(
               runId,
               baseCommit,
               profileDigest: profile.profileDigest,
+              setupDigest: hostOwnedSetup?.setupDigest ?? null,
               prompt: rawPrompt,
               runnerId: runnerResolution.runnerId,
             }),
           },
+          hostOwnedSetup?.bundleFiles ?? [],
         );
       }
 
@@ -1798,6 +1911,9 @@ export async function* launchScratchRunStaged(
     const reservation = await reserveAddressedScratch();
 
     if (typeof reservation !== "string") return reservation;
+    // Post-commit: durable ownership is committed; detach from client abort
+    // signal and wake the durable launch worker to drive workspace preparation.
+    runEventWakeBus.wakeProjection();
 
     return launchResponse({
       runId,
@@ -1947,9 +2063,9 @@ export async function* launchScratchRunStaged(
   }
 
   try {
-    // Cancel here (post-commit) marks the run Crashed via this catch — the
-    // worktree + run row are tracked rows, not an orphan.
-    opts.signal?.throwIfAborted();
+    // Post-commit: `persistScratchRun` has durably committed ownership of the
+    // Run and worktree, so client disconnect (`opts.signal`) is detached here
+    // and must not crash an accepted Run.
     yield launchProgress("spawning");
     const { client, admin } = await hosts.executionFor(runId, {
       assignmentId: launchAssignmentId,
@@ -3270,18 +3386,8 @@ function followUpFlowAssistantPrompt(args: {
   return `${args.context}\n\n# User request\n${args.prompt}`;
 }
 
-// ADR-097: the turn path needs the run's working dir (for attachment URI
-// confinement) and parent repo. A project scratch run reads them from its
-// `workspaces` row; a project-less local-package assistant run has NO workspace
-// row — its working dir is the local package's git-backed `working_dir`, which
-// is both the cwd and (being its own repo root) the parent repo. This returns a
-// workspace-SHAPED value either way so callers stay uniform.
-type ScratchWorkspaceLike = {
-  worktreePath: string;
-  parentRepoPath: string;
-  removedAt: Date | null;
-};
-
+// Host-owned conversations have no Web paths. A local package uses its
+// working directory for both attachment confinement and package skills.
 async function loadScratchRows(db: Db, runId: string) {
   const runRows = await db.select().from(runs).where(eq(runs.id, runId));
   const run = runRows[0];
@@ -3306,7 +3412,7 @@ async function loadScratchRows(db: Db, runId: string) {
     );
   }
 
-  let workspace: ScratchWorkspaceLike | undefined = workspaceRows[0];
+  const workspace = workspaceRows[0];
 
   if (!workspace) {
     if (run.localPackageId) {
@@ -3323,17 +3429,35 @@ async function loadScratchRows(db: Db, runId: string) {
         );
       }
 
-      workspace = {
-        worktreePath: pkg.workingDir,
-        parentRepoPath: pkg.workingDir,
-        removedAt: null,
+      return {
+        run,
+        scratch,
+        paths: {
+          worktreePath: pkg.workingDir,
+          projectRepoPath: pkg.workingDir,
+        },
       };
     } else {
       throw new MaisterError("PRECONDITION", `workspace not found: ${runId}`);
     }
   }
 
-  return { run, scratch, workspace };
+  if (workspace.ownershipKind === "host_owned")
+    return { run, scratch, paths: null };
+  if (!workspace.worktreePath || !workspace.parentRepoPath)
+    throw new MaisterError(
+      "PRECONDITION",
+      "Scratch workspace paths are missing",
+    );
+
+  return {
+    run,
+    scratch,
+    paths: {
+      worktreePath: workspace.worktreePath,
+      projectRepoPath: workspace.parentRepoPath,
+    },
+  };
 }
 
 /** ADR-182 D-D1/D-D2: the running turn a busy message can be steered into —
@@ -4018,7 +4142,7 @@ async function appendScratchUserMessage(args: {
       const {
         run: lockedRun,
         scratch,
-        workspace,
+        paths,
       } = await loadScratchRows(tx, args.runId);
       const activeSession = await loadActiveRunSession(tx, args.runId);
 
@@ -4050,10 +4174,10 @@ async function appendScratchUserMessage(args: {
         );
       const hostSessionId = activeSession?.hostSessionId as string;
       const capabilityAgent = activeSession?.capabilityAgent ?? null;
-      const attachments = validateScratchAttachments(args.body.attachments, {
-        projectRepoPath: workspace.parentRepoPath,
-        worktreePath: workspace.worktreePath,
-      });
+      const attachments = validateScratchAttachments(
+        args.body.attachments,
+        paths,
+      );
       const metadataAttachments = attachments.map(metadataAttachmentRow);
       // D-D3 caller 3: a message sent while older ones still wait joins the
       // queue behind them, so nobody jumps it after a reload.
@@ -4170,10 +4294,9 @@ async function appendScratchUserMessage(args: {
             ambientSnapshotId && ambient?.bundle
               ? ambient.bundle.promptBlock
               : null,
-          skillsPrompt: await workspacePackageSkillsPrompt(
-            workspace.worktreePath,
-            args.runId,
-          ),
+          skillsPrompt: paths
+            ? await workspacePackageSkillsPrompt(paths.worktreePath, args.runId)
+            : "",
           attachments: [...metadataAttachments, ...uploadedAttachments],
         });
 

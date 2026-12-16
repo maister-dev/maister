@@ -31,6 +31,7 @@ import {
 import {
   HTTPS_POLL_OBJECT_READ_CAPABILITY,
   HTTPS_POLL_OBJECT_UPLOAD_CAPABILITY,
+  MULTI_WINDOW_OBJECT_UPLOAD_CAPABILITY,
 } from "../../../../runtime/execution-host-object-transfer";
 
 import { proveMachineCredential } from "./proof";
@@ -40,7 +41,10 @@ import {
   executionHostDelivery,
   executionHostObservations,
   executionHostSessionOffers,
+  executionHosts,
 } from "@/lib/db/schema";
+import { declareStageDHostRegistryWriter } from "@/lib/db/stage-d-writer-capability";
+import { stripStaleCapabilityEvidenceSql } from "../capability-evidence";
 
 const identifier = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/u);
 
@@ -210,7 +214,18 @@ export async function prepareSessionOffer(
           set: observation,
         });
     }
-    if (wireVersion === undefined)
+    if (wireVersion === undefined) {
+      if (!live) {
+        await declareStageDHostRegistryWriter(tx);
+        await tx
+          .update(executionHosts)
+          .set({
+            capabilities: stripStaleCapabilityEvidenceSql(),
+            updatedAt: now,
+          })
+          .where(eq(executionHosts.id, scope.hostId));
+      }
+
       return {
         status: 426,
         body: {
@@ -220,6 +235,7 @@ export async function prepareSessionOffer(
           supportedWireVersions: SUPPORTED_EXECUTION_HOST_WIRE_VERSIONS,
         },
       };
+    }
 
     const [prior] = await tx
       .select()
@@ -273,6 +289,7 @@ export async function prepareSessionOffer(
       helloDigest,
       wireVersion,
       effectiveOperations: [...modeOperations, LOCAL_SLOT_CLAIMS_CAPABILITY, PROTECTED_WORKSPACE_INPUTS,
+        ...(modeOperations.some((operation) => operation === "uploadRuntimeObject") ? [MULTI_WINDOW_OBJECT_UPLOAD_CAPABILITY] : []),
         ...(modeOperations.some((operation) => operation === "checkProjectRunner") ? [PROJECT_RUNNER_CHECK_CAPABILITY] : []),
         ...(modeOperations.some((operation) => operation === "probeProjectFacade") ? [facadeHttpsProbeCapability] : [])]
         .filter((operation) => hello.capabilities.includes(operation) &&

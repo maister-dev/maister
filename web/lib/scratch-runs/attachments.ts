@@ -43,10 +43,16 @@ export function resolveScratchAttachmentPath(args: {
 
 export function validateScratchAttachments(
   attachments: readonly ScratchAttachmentInput[],
-  paths: { projectRepoPath: string; worktreePath: string },
+  paths: { projectRepoPath: string; worktreePath: string } | null,
 ): ScratchAttachmentInput[] {
   return attachments.map((attachment) => {
     if (attachment.kind !== "file_path") return { ...attachment };
+    if (!paths)
+      throw new MaisterError(
+        "PRECONDITION",
+        "A supervisor-owned conversation requires staged workspace attachments",
+        { details: { reason: "workspace_protocol_unsupported" } },
+      );
 
     return {
       ...attachment,

@@ -68,7 +68,11 @@ import {
   EXECUTION_HOST_KEY_PATTERN,
 } from "../../runtime/execution-host-address";
 import { GIT_OBJECT_ID } from "../../runtime/wait-head";
-import { STRUCTURED_ASK_FILE_RUNNER } from "../../runtime/structured-ask-capability";
+import {
+  parseExecutionHostCapabilities,
+  STRUCTURED_ASK_FILE_RUNNER,
+  type ExecutionHostCapabilitiesWire,
+} from "../../runtime/structured-ask-capability";
 import {
   MAX_OBJECT_RESPONSE_BYTES,
   parseObjectContentLength,
@@ -374,29 +378,23 @@ export const ExecutionHostIdentitySchema = z
 
 export type ExecutionHostIdentity = z.infer<typeof ExecutionHostIdentitySchema>;
 
-export const ExecutionHostDataPlaneCapabilitiesSchema = z
-  .object({
-    dataPlaneVersion: z.literal("execution-host-data-plane.v1"),
-    workspaceProtocol: z.tuple([z.literal(1)]).optional(),
-    workspaceSyncResolver: z.literal(1).optional(),
-    eventStream: z.boolean(),
-    asyncPrompt: z.boolean(),
-    runtimeObjects: z.boolean(),
-    structuredAskMediaVersion: z.literal(2).optional(),
-    structuredAskFileRunners: z.array(z.string().regex(STRUCTURED_ASK_FILE_RUNNER)).min(1).max(20).optional(),
-    limits: z
-      .object({
-        maxEventBytes: z.literal(1_048_576),
-        maxObjectBytes: z.literal(26_214_400),
-        maxReplayBatch: z.literal(500),
-      })
-      .strict(),
-  })
-  .strict();
+export const ExecutionHostDataPlaneCapabilitiesSchema: z.ZodType<ExecutionHostCapabilitiesWire> =
+  z.unknown().transform((raw, ctx) => {
+    const parsed = parseExecutionHostCapabilities(raw);
 
-export type ExecutionHostDataPlaneCapabilities = z.infer<
-  typeof ExecutionHostDataPlaneCapabilitiesSchema
->;
+    if (!parsed.ok) {
+      ctx.addIssue({
+        code: "custom",
+        message: `invalid execution-host capabilities: ${parsed.reason}`,
+      });
+
+      return z.NEVER;
+    }
+
+    return parsed.value;
+  });
+
+export type ExecutionHostDataPlaneCapabilities = ExecutionHostCapabilitiesWire;
 
 export const SupervisorHealthSchema = z
   .object({
@@ -2609,7 +2607,7 @@ async function runtimeObjectBinaryResponse(input: {
 
   try {
     const response = await undiciFetch(request, {
-      dispatcher: binaryDispatcher,
+      dispatcher: timeoutMs > 10_000 ? longLivedDispatcher : binaryDispatcher,
     });
 
     logger.debug(
@@ -2767,11 +2765,13 @@ async function openBoundedHostContent(
   const range = opts.range
     ? `bytes=${opts.range.start}-${opts.range.end ?? ""}`
     : undefined;
+  const timeoutMs =
+    ctx === "getRuntimeObjectContent" ? 30_000 : ADMIN_READ_TIMEOUT_MS;
   const { response, finish } = await runtimeObjectBinaryResponse({
     path,
     method: "GET",
     headers: { "accept-encoding": "identity", ...(range ? { range } : {}) },
-    timeoutMs: ADMIN_READ_TIMEOUT_MS,
+    timeoutMs,
     ctx,
     signal: opts.signal,
   });

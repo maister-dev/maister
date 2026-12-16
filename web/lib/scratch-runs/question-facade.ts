@@ -88,7 +88,7 @@ export async function scratchQuestionFacade(
     });
     await stampRunHostGrant(tx, { tokenId, runId, projectId: owner.projectId });
 
-    return { version: await readMediaQuestionVersion(tx, assignment.id, runner) };
+    return { version: await readMediaQuestionVersion(tx, assignment.id, runner, { domain: "scratch" }) };
   });
 
   return valid

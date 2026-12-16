@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, generateKeyPairSync, randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
+import { createServer as createHttpServer } from "node:http";
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -11,6 +12,19 @@ import { expect, it, vi } from "vitest";
 import { WebSocket, WebSocketServer } from "ws";
 
 import { readWssReply } from "../../../runtime/execution-host-control";
+import {
+  MAX_LOGICAL_OBJECT_BYTES,
+  MAX_OBJECT_RESPONSE_BYTES,
+  MULTI_WINDOW_OBJECT_UPLOAD_CAPABILITY,
+  OBJECT_DATA_PROTOCOL,
+  objectDataFrames,
+  planObjectUploadWindows,
+  readObjectWindowAck,
+  readObjectWindowWssAuthorization,
+  verifyObjectWindowWssAuthorization,
+  type ObjectWindowAck,
+  type ObjectWindowOffer,
+} from "../../../runtime/execution-host-object-transfer";
 import { decodeControlJson } from "../../../runtime/execution-host-reads";
 import { objectDigest } from "../../../runtime/object-integrity";
 import { WORKSPACE_WORKLOAD_FILE } from "../../../runtime/workspace-prepare";
@@ -696,3 +710,322 @@ it("recovers a discarded WSS acceptance on reconnect and emits one completion", 
     await cleanupRuntimeRoot(root);
   }
 }, 20_000);
+
+it("IT-SID-05(a): WSS multi-window uploads stream 0B, 8MiB+1, and 25MiB into one workload PUT and survive mid-transfer window failure without closing control WSS", async () => {
+  const root = await mkdtemp(join(tmpdir(), "eh-wss-mw-"));
+  const host = await bootHost({ runtimeRoot: root });
+  const privateSocket = join(root, "workload.sock");
+  const ipc = createServer((socket) => {
+    host.app.server.emit("connection", socket);
+  });
+  const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+  const httpServer = createHttpServer();
+  const controlWss = new WebSocketServer({ noServer: true });
+  const dataWss = new WebSocketServer({
+    noServer: true,
+    handleProtocols: (protocols) =>
+      protocols.has(OBJECT_DATA_PROTOCOL) ? OBJECT_DATA_PROTOCOL : false,
+  });
+
+  const activeDataTickets = new Map<
+    string,
+    { offer: ObjectWindowOffer; bytes: Uint8Array; corruptByte?: boolean }
+  >();
+  httpServer.on("upgrade", (req, socket, head) => {
+    const auth = readObjectWindowWssAuthorization(req.headers.authorization);
+    if (auth) {
+      const ticket = activeDataTickets.get(auth.id);
+      if (
+        !ticket ||
+        !verifyObjectWindowWssAuthorization(ticket.offer, auth.signature, publicKey)
+      ) {
+        socket.write("HTTP/1.1 401 Unauthorized\r\n\r\n");
+        socket.destroy();
+        return;
+      }
+      activeDataTickets.delete(auth.id);
+      dataWss.handleUpgrade(req, socket, head, (ws) => {
+        const toSend = ticket.corruptByte
+          ? Buffer.from(ticket.bytes.map((b, i) => (i === 0 ? b ^ 0xff : b)))
+          : ticket.bytes;
+        for (const chunk of objectDataFrames(toSend)) {
+          ws.send(chunk);
+        }
+        ws.close(1000);
+      });
+      return;
+    }
+    controlWss.handleUpgrade(req, socket, head, (ws) => {
+      controlWss.emit("connection", ws, req);
+    });
+  });
+
+  const lease = {
+    sessionId: randomUUID(),
+    generation: "1",
+    effectiveOperations: [
+      "health",
+      "reserveRuntimeObject",
+      "uploadRuntimeObject",
+      MULTI_WINDOW_OBJECT_UPLOAD_CAPABILITY,
+    ],
+  };
+
+  vi.stubEnv("MAISTER_WORKLOAD_SOCKET", privateSocket);
+  let manager: WebSocket | undefined;
+  let connector: WebSocket | undefined;
+  try {
+    ipc.listen(privateSocket);
+    await once(ipc, "listening");
+    httpServer.listen(0, "127.0.0.1");
+    await once(httpServer, "listening");
+    const addr = httpServer.address();
+    if (!addr || typeof addr === "string") throw new Error("Expected port");
+    const origin = `http://127.0.0.1:${addr.port}`;
+    const wsUrl = `ws://127.0.0.1:${addr.port}/api/execution-host/v1/channel`;
+
+    const peerPromise = once(controlWss, "connection");
+    connector = new WebSocket(wsUrl);
+    bindWorkloadControl(
+      connector,
+      Promise.resolve(lease),
+      host.hostState.hostKey,
+      { origin, privateKey },
+    );
+    [manager] = (await peerPromise) as [WebSocket];
+    if (connector.readyState !== WebSocket.OPEN) await once(connector, "open");
+
+    const incomingReplies = new Map<string, { resolve: (reply: ReturnType<typeof readWssReply>) => void; reject: (err: Error) => void }>();
+    const incomingAcks = new Map<string, Array<{ resolve: (ack: ObjectWindowAck) => void; reject: (err: Error) => void }>>();
+    const bufferedAcks = new Map<string, ObjectWindowAck[]>();
+    let closedError: Error | null = null;
+
+    manager.once("close", (code, reason) => {
+      closedError = new Error(`Control socket closed unexpectedly (${code}: ${reason.toString("utf8")})`);
+      for (const entry of incomingReplies.values()) entry.reject(closedError);
+      incomingReplies.clear();
+      for (const list of incomingAcks.values()) for (const w of list) w.reject(closedError);
+      incomingAcks.clear();
+    });
+
+    manager.on("message", (raw) => {
+      const parsed = decodeControlJson(raw);
+      if (parsed && typeof parsed === "object" && "kind" in parsed && parsed.kind === "window_ack") {
+        const ack = readObjectWindowAck(parsed);
+        const key = `${ack.correlationId}:${ack.payload.windowIndex}`;
+        const waiters = incomingAcks.get(key);
+        if (waiters && waiters.length > 0) {
+          waiters.shift()!.resolve(ack);
+        } else {
+          const list = bufferedAcks.get(key) ?? [];
+          list.push(ack);
+          bufferedAcks.set(key, list);
+        }
+        return;
+      }
+      const reply = readWssReply(parsed);
+      const entry = incomingReplies.get(reply.correlationId);
+      if (entry) {
+        incomingReplies.delete(reply.correlationId);
+        entry.resolve(reply);
+      }
+    });
+
+    function waitAck(correlationId: string, windowIndex: number): Promise<ObjectWindowAck> {
+      if (closedError) return Promise.reject(closedError);
+      const key = `${correlationId}:${windowIndex}`;
+      const buffered = bufferedAcks.get(key);
+      if (buffered && buffered.length > 0) return Promise.resolve(buffered.shift()!);
+      return new Promise((resolve, reject) => {
+        const list = incomingAcks.get(key) ?? [];
+        list.push({ resolve, reject });
+        incomingAcks.set(key, list);
+      });
+    }
+
+    async function sendCommand(payload: Record<string, unknown>, correlationId = randomUUID()) {
+      if (closedError) throw closedError;
+      const replyPromise = new Promise<ReturnType<typeof readWssReply>>((resolve, reject) => {
+        incomingReplies.set(correlationId, { resolve, reject });
+      });
+      manager!.send(
+        JSON.stringify({
+          kind: "command",
+          sessionId: lease.sessionId,
+          generation: lease.generation,
+          correlationId,
+          payload,
+        }),
+      );
+      return replyPromise;
+    }
+
+    async function runMultiWindowUpload(sizeBytes: number, corruptWindowIndex?: number) {
+      const bytes = Buffer.alloc(sizeBytes, (sizeBytes % 251) + 1);
+      const objectSha = createHash("sha256").update(bytes).digest("hex");
+      const objectId = randomUUID();
+      const assignmentId = randomUUID();
+      const runId = randomUUID();
+
+      // Reserve on workload first
+      const reserveReply = await sendCommand({
+        operation: "reserveRuntimeObject",
+        arguments: [
+          envelope(
+            "runtime_object.reserve",
+            {
+              hostKey: host.hostState.hostKey,
+              assignmentId,
+              assignmentEpoch: 1,
+              runId,
+            },
+            {
+              objectId,
+              generation: 1,
+              kind: "attachment",
+              logicalName: `test-${sizeBytes}.bin`,
+              mimeType: "application/octet-stream",
+              retentionClass: "run",
+              sizeBytes,
+              sha256: objectSha,
+            },
+          ),
+        ],
+      });
+      expect(reserveReply.payload.result.status).toBe(201);
+
+      const correlationId = randomUUID();
+      const attemptId = randomUUID();
+      const windows = planObjectUploadWindows(sizeBytes);
+      const replyPromise = new Promise<ReturnType<typeof readWssReply>>((resolve, reject) => {
+        incomingReplies.set(correlationId, { resolve, reject });
+      });
+
+      const makeOffer = (idx: number): { offer: ObjectWindowOffer; slice: Uint8Array } => {
+        const w = windows[idx]!;
+        const slice = bytes.subarray(w.offset, w.offset + w.length);
+        const wSha = createHash("sha256").update(slice).digest("hex");
+        const offer: ObjectWindowOffer = {
+          kind: "window_offer",
+          sessionId: lease.sessionId,
+          generation: lease.generation,
+          correlationId,
+          payload: {
+            attemptId,
+            transferId: randomUUID(),
+            operation: "uploadRuntimeObject",
+            direction: "toHost",
+            windowIndex: w.windowIndex,
+            offset: String(w.offset),
+            length: w.length,
+            windowSha256: wSha,
+            totalLength: sizeBytes,
+            objectSha256: objectSha,
+            expiresAt: new Date(Date.now() + 15_000).toISOString(),
+            nonce: randomBytes(18).toString("base64url"),
+          },
+        };
+        activeDataTickets.set(offer.payload.transferId, {
+          offer,
+          bytes: slice,
+          corruptByte: corruptWindowIndex === idx,
+        });
+        return { offer, slice };
+      };
+
+      const first = makeOffer(0);
+      manager!.send(JSON.stringify(first.offer));
+      manager!.send(
+        JSON.stringify({
+          kind: "command",
+          sessionId: lease.sessionId,
+          generation: lease.generation,
+          correlationId,
+          payload: {
+            operation: "uploadRuntimeObject",
+            arguments: [
+              envelope(
+                "runtime_object.upload",
+                {
+                  hostKey: host.hostState.hostKey,
+                  assignmentId,
+                  assignmentEpoch: 1,
+                  runId,
+                },
+                {
+                  objectId,
+                  generation: 1,
+                  sizeBytes,
+                  sha256: objectSha,
+                },
+              ),
+            ],
+          },
+        }),
+      );
+
+      for (let i = 0; i < windows.length; i++) {
+        const ack = await waitAck(correlationId, i);
+        if (corruptWindowIndex === i) {
+          expect(ack.payload.status).toBe("failed");
+          break;
+        }
+        expect(ack.payload.status).toBe("accepted");
+        if (i + 1 < windows.length) {
+          const next = makeOffer(i + 1);
+          manager!.send(JSON.stringify(next.offer));
+        }
+      }
+      const reply = await replyPromise;
+      return { reply, objectId, objectSha, sizeBytes };
+    }
+
+    // 1. 0 B upload
+    const zero = await runMultiWindowUpload(0);
+    expect(zero.reply.payload.result.status).toBe(200);
+    expect(zero.reply.payload.result.body).toMatchObject({
+      objectId: zero.objectId,
+      state: "available",
+      sizeBytes: 0,
+      sha256: zero.objectSha,
+    });
+
+    // 2. 8 MiB + 1 upload (2 windows)
+    const eightPlusOne = await runMultiWindowUpload(MAX_OBJECT_RESPONSE_BYTES + 1);
+    expect(eightPlusOne.reply.payload.result.status).toBe(200);
+    expect(eightPlusOne.reply.payload.result.body).toMatchObject({
+      objectId: eightPlusOne.objectId,
+      state: "available",
+      sizeBytes: MAX_OBJECT_RESPONSE_BYTES + 1,
+      sha256: eightPlusOne.objectSha,
+    });
+
+    // 3. 25 MiB upload (4 windows)
+    const full25 = await runMultiWindowUpload(MAX_LOGICAL_OBJECT_BYTES);
+    expect(full25.reply.payload.result.status).toBe(200);
+    expect(full25.reply.payload.result.body).toMatchObject({
+      objectId: full25.objectId,
+      state: "available",
+      sizeBytes: MAX_LOGICAL_OBJECT_BYTES,
+      sha256: full25.objectSha,
+    });
+
+    // 4. Mid-transfer window error on window 1 MUST NOT close control WSS socket (1011)!
+    const corrupted = await runMultiWindowUpload(MAX_OBJECT_RESPONSE_BYTES + 1024, 1);
+    expect(corrupted.reply.payload.result.status).toBeGreaterThanOrEqual(400);
+    expect(manager.readyState).toBe(WebSocket.OPEN);
+    expect(connector.readyState).toBe(WebSocket.OPEN);
+
+    // Control traffic immediately succeeds on the SAME WSS socket!
+    const health = await sendCommand({ operation: "health", arguments: [] });
+    expect(health.payload.result.status).toBe(200);
+  } finally {
+    vi.unstubAllEnvs();
+    manager?.terminate();
+    connector?.terminate();
+    await new Promise<void>((resolve) => httpServer.close(() => resolve()));
+    await new Promise<void>((resolve) => ipc.close(() => resolve()));
+    await host.stop();
+    await cleanupRuntimeRoot(root);
+  }
+}, 45_000);

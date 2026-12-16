@@ -10,6 +10,7 @@ import type {
   WorkspaceWorkloadRequest,
 } from "./workspace-prepare";
 import type {
+  HttpsMultiWindowUploadRelay,
   HttpsObjectReadRelay,
   HttpsObjectUploadRelay,
   ObjectDataCommand,
@@ -19,7 +20,11 @@ import type { ProjectBindingUpdate } from "./execution-host-project-binding";
 
 import { PROJECT_RUNNER_CHECK_TIMEOUT_MS, readProjectRunnerCheckWorkloadInput } from "./execution-host-runner-check";
 import { EXECUTION_HOST_KEY_PATTERN } from "./execution-host-address";
-import { readObjectDataArguments } from "./execution-host-object-transfer";
+import {
+  MAX_LOGICAL_OBJECT_BYTES,
+  MULTI_WINDOW_ATTEMPT_DEADLINE_MS,
+  readObjectDataArguments,
+} from "./execution-host-object-transfer";
 import { readProjectBindingUpdate } from "./execution-host-project-binding";
 import {
   isWorkspaceAssignmentOwner,
@@ -545,7 +550,8 @@ export type ExecutionHostRelayOperation =
   | ExecutionHostLedgerRelay
   | ExecutionHostEventAckRelay
   | HttpsObjectReadRelay
-  | HttpsObjectUploadRelay;
+  | HttpsObjectUploadRelay
+  | HttpsMultiWindowUploadRelay;
 export type ExecutionHostControlCommand = Readonly<{
   kind: "command";
   sessionId: string;
@@ -635,6 +641,7 @@ export const executionHostPollControlOperations = [
 
 export function executionHostControlTimeoutMs(
   operation: ExecutionHostControl["operation"],
+  options?: { multiWindowV2?: boolean },
 ): number {
   if (operation === "checkProjectRunner") return PROJECT_RUNNER_CHECK_TIMEOUT_MS;
   if (operation === "createSession") return 30_000;
@@ -642,7 +649,8 @@ export function executionHostControlTimeoutMs(
   if (operation === "diagnostics") return 15_000;
   if (operation === "probeProjectFacade") return 15_000;
   if (operation === "openRuntimeObjectContent") return 15_000;
-  if (operation === "uploadRuntimeObject") return 20_000;
+  if (operation === "uploadRuntimeObject")
+    return options?.multiWindowV2 ? MULTI_WINDOW_ATTEMPT_DEADLINE_MS : 20_000;
   if (operation === "getWorkspaceDiff") return 10_000;
   if (operation === "getWorkspaceLog") return 10_000;
   if (operation === "resolveWorkspaceRevision") return 75_000;
@@ -820,6 +828,7 @@ export function readWssCommand(value: unknown): ExecutionHostControlCommand {
       typeof upload.sizeBytes !== "number" ||
       !Number.isSafeInteger(upload.sizeBytes) ||
       upload.sizeBytes < 0 ||
+      upload.sizeBytes > MAX_LOGICAL_OBJECT_BYTES ||
       typeof upload.sha256 !== "string" ||
       !/^[a-f0-9]{64}$/u.test(upload.sha256)
     )

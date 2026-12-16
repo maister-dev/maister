@@ -57,6 +57,8 @@ import {
   executionEventStreams,
   runSyncAttempts,
   runs,
+  scratchRuns,
+  scratchTurnInputCaptures,
   workspaces,
 } from "@/lib/db/schema";
 
@@ -389,6 +391,64 @@ export async function applyWorkspaceEvidence(
       ...receipt.refusal,
       eventId: event.id,
     });
+    const isPendingScratchPrepFailure =
+      run.runKind === "scratch" &&
+      run.status === "Pending" &&
+      (isPreparation ||
+        (receipt.operationId === "stageCRunWorkload" &&
+          (command.payload.workload === "setup" ||
+            command.payload.workload === "requirementProbe")));
+    if (isPendingScratchPrepFailure) {
+      const occurredAt = new Date(event.occurredAt);
+      const reason = "workspace_preparation_refused";
+      await tx
+        .update(runs)
+        .set({ status: "Failed", endedAt: occurredAt })
+        .where(eq(runs.id, run.id));
+      await tx
+        .update(scratchRuns)
+        .set({
+          dialogStatus: "Crashed",
+          preCreateStage: "blocked",
+          preCreateLeaseToken: null,
+          preCreateLeaseExpiresAt: null,
+          errorCode: "PRECONDITION",
+          errorMessage: reason,
+          updatedAt: occurredAt,
+        })
+        .where(eq(scratchRuns.runId, run.id));
+      await releaseAssignmentForRun(tx, run.id, reason);
+      if (run.projectId) {
+        await emitWebhookEvent({
+          db: tx,
+          type: "run.failed",
+          projectId: run.projectId,
+          runId: run.id,
+          data: { errorCode: "PRECONDITION" },
+        });
+        await emitDomainEvent({
+          db: tx,
+          kind: "run.failed",
+          ...runDomainEventScope(run),
+          runId: run.id,
+          taskId: run.taskId,
+          actor: { type: "system", id: null },
+          parentRunId: run.parentRunId,
+          cause: {
+            code: "PRECONDITION",
+            reason,
+            source: "reconcile",
+          },
+          payload: {
+            runId: run.id,
+            taskId: run.taskId,
+            flowId: run.flowId,
+            runKind: run.runKind,
+            reason: "PRECONDITION",
+          },
+        });
+      }
+    }
     return;
   }
   if (receipt.phase === "indeterminate") {
@@ -472,6 +532,20 @@ export async function applyWorkspaceEvidence(
         .update(runs)
         .set({ status: "Failed", endedAt: new Date(event.occurredAt) })
         .where(eq(runs.id, run.id));
+      if (run.runKind === "scratch") {
+        await tx
+          .update(scratchRuns)
+          .set({
+            dialogStatus: "Crashed",
+            preCreateStage: "blocked",
+            preCreateLeaseToken: null,
+            preCreateLeaseExpiresAt: null,
+            errorCode: "PRECONDITION",
+            errorMessage: reason,
+            updatedAt: new Date(event.occurredAt),
+          })
+          .where(eq(scratchRuns.runId, run.id));
+      }
       await releaseAssignmentForRun(tx, run.id, reason);
       await emitWebhookEvent({
         db: tx,
@@ -540,6 +614,33 @@ export async function applyWorkspaceEvidence(
       outcomeSha256: receipt.outcomeSha256,
     });
     if (!transition.changed) throw inconsistent();
+    if (run.runKind === "scratch" && run.status === "Pending") {
+      const [pendingCapture] = await tx
+        .select({ id: scratchTurnInputCaptures.id })
+        .from(scratchTurnInputCaptures)
+        .where(
+          and(
+            eq(scratchTurnInputCaptures.runId, run.id),
+            eq(scratchTurnInputCaptures.turnScopeKey, "launch"),
+            inArray(scratchTurnInputCaptures.state, ["staged", "publishing"]),
+          ),
+        )
+        .limit(1);
+      const nextStage = pendingCapture ? "pending_inputs" : "ready_for_create";
+      await tx
+        .update(scratchRuns)
+        .set({
+          preCreateStage: nextStage,
+          preCreateNextAttemptAt: new Date(event.occurredAt),
+          updatedAt: new Date(event.occurredAt),
+        })
+        .where(
+          and(
+            eq(scratchRuns.runId, run.id),
+            eq(scratchRuns.preCreateStage, "pending_workspace"),
+          ),
+        );
+    }
     return;
   }
 

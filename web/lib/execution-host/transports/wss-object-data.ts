@@ -8,6 +8,7 @@ import type { ActiveDeliveryLease } from "../enrollment/session-lease";
 import type {
   ObjectTransferDirection,
   ObjectTransferOffer,
+  ObjectWindowOffer,
 } from "../../../../runtime/execution-host-object-transfer";
 
 import { randomUUID } from "node:crypto";
@@ -24,7 +25,9 @@ import {
   OBJECT_DATA_WINDOW_MS,
   objectDataFrames,
   readObjectDataAuthorization,
+  readObjectWindowWssAuthorization,
   verifyObjectDataAuthorization,
+  verifyObjectWindowWssAuthorization,
 } from "../../../../runtime/execution-host-object-transfer";
 import { EnrollmentProblem } from "../enrollment/problem";
 import { readActiveDeliveryLease } from "../enrollment/session-lease";
@@ -35,10 +38,11 @@ const log = pino({
   name: "execution-host-object-data",
   level: process.env.LOG_LEVEL ?? "info",
 });
-const maxTransfers = 2;
+const maxTransfersPerHost = 2;
+const maxTransfersPerReplica = 8;
 
 type Ticket = {
-  offer: ObjectTransferOffer;
+  offer: ObjectTransferOffer | ObjectWindowOffer;
   lease: ActiveDeliveryLease;
   claimed: boolean;
   stop: (error: Error) => void;
@@ -84,6 +88,18 @@ export function createWssObjectDataGateway(db: Db) {
     return observed;
   }
 
+  function assertTransferCapacity(hostId: string): void {
+    let hostCount = 0;
+    for (const active of tickets.values()) {
+      if (active.lease.hostId === hostId) hostCount += 1;
+    }
+    if (hostCount >= maxTransfersPerHost || tickets.size >= maxTransfersPerReplica)
+      throw transferError(
+        "command_in_progress",
+        "Execution host object transfer capacity is busy",
+      );
+  }
+
   function registerTicket<Value>(
     lease: ActiveDeliveryLease,
     payload: ObjectTransferDirection &
@@ -95,11 +111,7 @@ export function createWssObjectDataGateway(db: Db) {
     ) => void,
     signal?: AbortSignal,
   ) {
-    if (tickets.size >= maxTransfers)
-      throw transferError(
-        "command_in_progress",
-        "Execution host object transfer capacity is busy",
-      );
+    assertTransferCapacity(lease.hostId);
     signal?.throwIfAborted();
     const transferId = randomUUID();
     const offer: ObjectTransferOffer = {
@@ -218,6 +230,78 @@ export function createWssObjectDataGateway(db: Db) {
     );
   }
 
+  function offerUploadWindow(
+    lease: ActiveDeliveryLease,
+    windowOffer: ObjectWindowOffer,
+    bytes: Uint8Array,
+    ticketTimeoutMs: number,
+    signal?: AbortSignal,
+  ) {
+    assertTransferCapacity(lease.hostId);
+    signal?.throwIfAborted();
+    const effectiveTimeoutMs = Math.max(
+      1,
+      Math.min(ticketTimeoutMs, OBJECT_DATA_WINDOW_MS),
+    );
+    const transferId = windowOffer.payload.transferId;
+    const attached = Promise.withResolvers<void>();
+    void attached.promise.catch(() => undefined);
+    const controller = new AbortController();
+    const stop = (error: Error): void => {
+      controller.abort(error);
+      attached.reject(error);
+      complete();
+    };
+    const cancel = (): void =>
+      stop(transferError("aborted", "The object transfer was cancelled"));
+    const complete = (): void => {
+      clearTimeout(deadline);
+      signal?.removeEventListener("abort", cancel);
+      tickets.delete(transferId);
+    };
+    const deadline = setTimeout(
+      () =>
+        stop(
+          transferError(
+            "object_transfer_timeout",
+            "The object transfer window timed out",
+          ),
+        ),
+      effectiveTimeoutMs,
+    );
+    deadline.unref();
+    signal?.addEventListener("abort", cancel, { once: true });
+    const ticket: Ticket = {
+      offer: windowOffer,
+      lease,
+      claimed: false,
+      stop,
+      complete,
+      activate: (socket) => {
+        const stream = createWebSocketStream(socket, {
+          highWaterMark: OBJECT_DATA_CHUNK_BYTES,
+        });
+        socket.on("message", () =>
+          stream.destroy(new Error("The upload socket does not receive data")),
+        );
+        void pipeline(
+          Readable.from(objectDataFrames(bytes), { objectMode: false }),
+          stream,
+          { signal: ticket.controller.signal },
+        )
+          .then(async () => {
+            await currentLease(ticket.lease, ticket.offer.payload.operation);
+            attached.resolve();
+            ticket.complete();
+          })
+          .catch((error: Error) => ticket.stop(error));
+      },
+      controller,
+    };
+    tickets.set(transferId, ticket);
+    return { offer: windowOffer, attached: attached.promise, cancel };
+  }
+
   function receive(
     socket: WebSocket,
     ticket: Ticket,
@@ -287,7 +371,13 @@ export function createWssObjectDataGateway(db: Db) {
     socket: Duplex,
     head: Buffer,
   ): Promise<void> {
-    const proof = readObjectDataAuthorization(request.headers.authorization);
+    const v2Proof = readObjectWindowWssAuthorization(
+      request.headers.authorization,
+    );
+    const v1Proof = v2Proof
+      ? undefined
+      : readObjectDataAuthorization(request.headers.authorization);
+    const proof = v2Proof ?? v1Proof;
     if (!proof)
       throw new EnrollmentProblem(
         401,
@@ -306,10 +396,14 @@ export function createWssObjectDataGateway(db: Db) {
       ticket.offer.payload.operation,
     );
     const key = decodeMachinePublicKey(lease.successorPublicKey);
-    if (
-      !key ||
-      !verifyObjectDataAuthorization(ticket.offer, proof.signature, key.key)
-    )
+    const verified =
+      !!key &&
+      (ticket.offer.kind === "window_offer"
+        ? !!v2Proof &&
+          verifyObjectWindowWssAuthorization(ticket.offer, v2Proof.signature, key.key)
+        : !!v1Proof &&
+          verifyObjectDataAuthorization(ticket.offer, v1Proof.signature, key.key));
+    if (!verified)
       throw new EnrollmentProblem(
         401,
         "invalid_delivery_proof",
@@ -350,5 +444,12 @@ export function createWssObjectDataGateway(db: Db) {
     );
   }
 
-  return { offerRead, offerUpload, upgrade, cancelAttachment, close };
+  return {
+    offerRead,
+    offerUpload,
+    offerUploadWindow,
+    upgrade,
+    cancelAttachment,
+    close,
+  };
 }

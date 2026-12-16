@@ -73,7 +73,7 @@ export async function dispatchQueuedWorkspaceCommand(
 export async function advanceAddressedWorkspaceAdmission(
   db: Db,
   runId: string,
-): Promise<void> {
+): Promise<boolean> {
   const [refused] = await db
     .select({ id: executionCommands.id })
     .from(executionCommands)
@@ -116,7 +116,7 @@ export async function advanceAddressedWorkspaceAdmission(
       kinds: ["workspace.prepare"],
     })
   )
-    return;
+    return true;
 
   const fail = (_runId: string, error: unknown): never => {
     throw error;
@@ -124,5 +124,5 @@ export async function advanceAddressedWorkspaceAdmission(
 
   await recoverWorkspaceInputCaptures(db, defaultTransport(), fail, runId);
   await recoverWorkspacePreflight(db, fail, runId);
-  await dispatchQueuedWorkspaceCommand(db, { runId });
+  return await dispatchQueuedWorkspaceCommand(db, { runId });
 }

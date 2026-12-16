@@ -17,8 +17,19 @@ import { requireActiveSession } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
 import * as schemaModule from "@/lib/db/schema";
 import { isMaisterError, MaisterError } from "@/lib/errors";
+import { transportForSelectedHostId } from "@/lib/execution-host/default-transport";
+import { listAddressedWorkspaceRefs } from "@/lib/execution-host/workspace-preparation";
+import { loadAddressedRunnerCatalog } from "@/lib/acp-runners/catalog";
 import { deriveScratchBranchName } from "@/lib/scratch-runs/launch";
+import {
+  filterAddressedScratchBranches,
+  resolveScratchLaunchPlacementOptions,
+} from "@/lib/scratch-runs/placement";
 import { listVisibleProjectBranches } from "@/lib/scratch-runs/project-git-visibility";
+import {
+  taskLaunchPlacementSchema,
+  type TaskLaunchPlacementPolicy,
+} from "@/lib/tasks/launch-schema";
 
 const {
   platformAcpRunners,
@@ -167,6 +178,29 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
     const db = client as unknown as Db;
     const url = new URL(req.url);
     const requestedProjectId = url.searchParams.get("projectId");
+    const placementKindParam = url.searchParams.get("placementKind");
+    const executionHostIdParam = url.searchParams.get("executionHostId");
+    let requestedPlacement: TaskLaunchPlacementPolicy | undefined;
+    if (placementKindParam || executionHostIdParam) {
+      const candidatePlacement =
+        !placementKindParam && executionHostIdParam
+          ? { kind: "pinned", executionHostId: executionHostIdParam }
+          : placementKindParam === "pinned"
+            ? { kind: "pinned", executionHostId: executionHostIdParam ?? "" }
+            : placementKindParam === "anyEligible" && !executionHostIdParam
+              ? { kind: "anyEligible" }
+              : {
+                  kind: placementKindParam,
+                  executionHostId: executionHostIdParam,
+                };
+      const parsed = taskLaunchPlacementSchema.safeParse(candidatePlacement);
+      if (!parsed.success) {
+        throw new MaisterError("CONFIG", "Invalid Scratch placement selector", {
+          details: { reason: "invalid_placement" },
+        });
+      }
+      requestedPlacement = parsed.data;
+    }
     const projectRows = await visibleProjects(db, user);
     const project = selectedProject(projectRows, requestedProjectId);
 
@@ -210,15 +244,68 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
       });
     }
 
-    const [branchRows, runnerRows, runtimeRows, { catalog: capabilities }] =
+    const placementOptions = await resolveScratchLaunchPlacementOptions(
+      client as never,
+      project,
+      user.id,
+      requestedPlacement,
+    );
+
+    const loadBranches = async (): Promise<string[]> => {
+      if (placementOptions.branchHostId) {
+        try {
+          const transport = await transportForSelectedHostId(
+            client as never,
+            placementOptions.branchHostId,
+          );
+          const page = await listAddressedWorkspaceRefs(
+            project.id,
+            undefined,
+            transport,
+          );
+          return await filterAddressedScratchBranches(
+            client as never,
+            project.id,
+            page.refs,
+            null,
+          );
+        } catch (error) {
+          if (
+            !isMaisterError(error) ||
+            ![
+              "EXECUTOR_UNAVAILABLE",
+              "UNAUTHORIZED",
+              "NOT_FOUND",
+              "ACP_PROTOCOL",
+            ].includes(error.code)
+          ) {
+            throw error;
+          }
+          return [project.mainBranch];
+        }
+      }
+      if (placementOptions.usesAddressedCatalog) {
+        return [project.mainBranch];
+      }
+      return listVisibleProjectBranches({
+        db: client,
+        projectId: project.id,
+        repoPath: project.repoPath,
+        viewerUserId: null,
+      });
+    };
+
+    const [branchRows, runnerCatalog, runtimeRows, { catalog: capabilities }] =
       await Promise.all([
-        listVisibleProjectBranches({
-          db: client,
-          projectId: project.id,
-          repoPath: project.repoPath,
-          viewerUserId: null,
-        }),
-        db.select().from(platformAcpRunners),
+        loadBranches(),
+        placementOptions.usesAddressedCatalog
+          ? loadAddressedRunnerCatalog(client as never)
+          : db
+              .select()
+              .from(platformAcpRunners)
+              .then((rows: Record<string, any>[]) =>
+                rows.map(runnerCatalogEntry),
+              ),
         db
           .select()
           .from(platformRuntimeSettings)
@@ -241,7 +328,6 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
       );
     }
 
-    const runnerCatalog = runnerRows.map(runnerCatalogEntry);
     const defaultRunnerId = resolveRunner({
       launchOverrideRunnerId: null,
       step: { runnerId: null },
@@ -252,11 +338,40 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
       runners: runnerCatalog,
     }).runnerId;
 
+    const pinnedHostId =
+      placementOptions.effectivePolicy?.kind === "pinned"
+        ? placementOptions.effectivePolicy.executionHostId
+        : null;
+    const selectedHostChoice = pinnedHostId
+      ? placementOptions.choices.find((c) => c.id === pinnedHostId)
+      : undefined;
+
     return NextResponse.json({
-      machine: {
-        id: "local",
-        label: "Local machine",
-        readOnly: true,
+      machine: selectedHostChoice
+        ? {
+            id: selectedHostChoice.id,
+            label: selectedHostChoice.displayName,
+            readOnly: false,
+          }
+        : {
+            id: placementOptions.effectivePolicy?.kind === "anyEligible" ? "auto" : "local",
+            label:
+              placementOptions.effectivePolicy?.kind === "anyEligible"
+                ? "Auto"
+                : "Local machine",
+            readOnly: placementOptions.choices.length === 0 && !project.executionHostAutoPlacement,
+          },
+      placementOptions: {
+        projectDefault: placementOptions.projectDefault,
+        defaultExecutionHostId: project.defaultExecutionHostId ?? null,
+        candidates: placementOptions.candidates,
+      },
+      placement: {
+        policy: placementOptions.effectivePolicy,
+        inherited: placementOptions.inherited,
+        autoPlacementEnabled: Boolean(project.executionHostAutoPlacement),
+        defaultExecutionHostId: project.defaultExecutionHostId ?? null,
+        choices: placementOptions.choices,
       },
       projects: projectRows.map((row: any) => ({
         id: row.id,

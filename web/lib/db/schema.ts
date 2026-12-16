@@ -3760,6 +3760,15 @@ export const executionHostReadRelays = pgTable(
     result: jsonb("result").$type<ExecutionHostReadResult>(),
     transferBytes: executionTransferBytes("transfer_bytes"),
     transferClaimed: boolean("transfer_claimed").notNull().default(false),
+    attemptId: uuid("attempt_id"),
+    windowIndex: integer("window_index").notNull().default(0),
+    windowOffset: bigint("window_offset", { mode: "bigint" }).notNull().default(sql`0`),
+    windowLength: integer("window_length"),
+    windowSha256: text("window_sha256"),
+    windowState: text("window_state", {
+      enum: ["single", "awaiting_producer", "window_ready", "window_claimed", "awaiting_final_reply"],
+    }).notNull().default("single"),
+    windowExpiresAt: timestamp("window_expires_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull(),
     expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
   },
@@ -3768,18 +3777,67 @@ export const executionHostReadRelays = pgTable(
       .where(sql`${t.state} = 'queued'`),
     expiry: index("execution_host_read_relays_expiry_idx").on(t.expiresAt),
     host: index("execution_host_read_relays_host_idx").on(t.hostId, t.expiresAt),
+    activeSlots: index("execution_host_read_relays_active_slots_idx").on(t.hostId, t.expiresAt)
+      .where(sql`${t.state} IN ('queued', 'running')`),
+    windowDispatch: index("execution_host_read_relays_window_dispatch_idx").on(t.ownerGatewayId, t.windowExpiresAt)
+      .where(sql`${t.state} = 'running' AND ${t.windowState} = 'window_ready'`),
     transferShape: check("execution_host_read_relays_transfer_ck", sql`(
-      ${t.transferBytes} IS NULL OR (
-        ((${t.request}->>'operation' = 'openRuntimeObjectContent' AND ${t.state} IN ('running', 'done'))
-          OR (${t.request}->>'operation' = 'uploadRuntimeObject' AND ${t.state} IN ('queued', 'running')))
-        AND octet_length(${t.transferBytes}) <= 8388608
-        AND octet_length(${t.transferBytes})::text = ${t.request}->'transfer'->>'length'
-      ) IS TRUE
-    ) AND (NOT ${t.transferClaimed} OR (
-      ${t.state} = 'running'
-      AND ((${t.request}->>'operation' = 'openRuntimeObjectContent' AND ${t.transferBytes} IS NULL)
-        OR (${t.request}->>'operation' = 'uploadRuntimeObject' AND ${t.transferBytes} IS NOT NULL))
-    ) IS TRUE)`),
+      ${t.windowState} IN ('single', 'awaiting_producer', 'window_ready', 'window_claimed', 'awaiting_final_reply')
+      AND ${t.windowIndex} BETWEEN 0 AND 3
+      AND ${t.windowOffset} >= 0
+      AND (${t.windowLength} IS NULL OR ${t.windowLength} BETWEEN 0 AND 8388608)
+      AND (${t.windowLength} IS NULL) = (${t.windowSha256} IS NULL)
+      AND (${t.windowSha256} IS NULL OR ${t.windowSha256} ~ '^[a-f0-9]{64}$')
+      AND (${t.windowExpiresAt} IS NULL OR ${t.windowExpiresAt} <= ${t.expiresAt})
+      AND (${t.transferBytes} IS NULL OR octet_length(${t.transferBytes}) <= 8388608)
+      AND (
+        (
+          ${t.windowState} = 'single'
+          AND ${t.attemptId} IS NULL
+          AND ${t.windowIndex} = 0
+          AND ${t.windowOffset} = 0
+          AND ${t.windowLength} IS NULL
+          AND ${t.windowSha256} IS NULL
+          AND ${t.windowExpiresAt} IS NULL
+          AND (
+            ${t.transferBytes} IS NULL OR (
+              ((${t.request}->>'operation' = 'openRuntimeObjectContent' AND ${t.state} IN ('running', 'done'))
+                OR (${t.request}->>'operation' = 'uploadRuntimeObject' AND ${t.state} IN ('queued', 'running')))
+              AND octet_length(${t.transferBytes})::text = ${t.request}->'transfer'->>'length'
+            ) IS TRUE
+          )
+          AND (NOT ${t.transferClaimed} OR (
+            ${t.state} = 'running'
+            AND ((${t.request}->>'operation' = 'openRuntimeObjectContent' AND ${t.transferBytes} IS NULL)
+              OR (${t.request}->>'operation' = 'uploadRuntimeObject' AND ${t.transferBytes} IS NOT NULL))
+          ) IS TRUE)
+        )
+        OR (
+          ${t.windowState} IN ('awaiting_producer', 'window_ready', 'window_claimed', 'awaiting_final_reply')
+          AND ${t.request}->>'operation' = 'uploadRuntimeObject'
+          AND ${t.attemptId} IS NOT NULL
+          AND (
+            (
+              ${t.state} IN ('queued', 'running')
+              AND (
+                (${t.windowState} IN ('window_ready', 'window_claimed')
+                  AND ${t.transferBytes} IS NOT NULL
+                  AND ${t.windowLength} IS NOT NULL
+                  AND octet_length(${t.transferBytes}) = ${t.windowLength})
+                OR (${t.windowState} IN ('awaiting_producer', 'awaiting_final_reply')
+                  AND ${t.transferBytes} IS NULL)
+              )
+              AND ${t.transferClaimed} = (${t.windowState} = 'window_claimed')
+            )
+            OR (
+              ${t.state} IN ('done', 'failed')
+              AND ${t.transferBytes} IS NULL
+              AND NOT ${t.transferClaimed}
+            )
+          )
+        )
+      )
+    ) IS TRUE`),
     shape: check("execution_host_read_relays_shape_ck", sql`(
       ${t.generation} > 0 AND ${t.expiresAt} > ${t.createdAt}
       AND ${t.state} IN ('queued','running','done','failed')
@@ -7770,6 +7828,35 @@ export const scratchRuns = pgTable(
     initialPrompt: text("initial_prompt").notNull(),
     launchKey: text("launch_key"),
     launchDigest: text("launch_digest"),
+    // ADR-245: ordinary launch idempotency key — strictly separate from launch_key
+    // so product_scratch token origin guards can never fire on ordinary retries.
+    launchRequestId: uuid("launch_request_id"),
+    launchRequestDigest: text("launch_request_digest"),
+    preCreateStage: text("pre_create_stage", {
+      enum: [
+        "pending_workspace",
+        "pending_inputs",
+        "ready_for_create",
+        "claimed_for_create",
+        "create_issued",
+        "blocked",
+      ],
+    }),
+    preCreateLeaseToken: uuid("pre_create_lease_token"),
+    preCreateLeaseExpiresAt: timestamp("pre_create_lease_expires_at", {
+      withTimezone: true,
+      mode: "date",
+    }),
+    preCreateAttempts: integer("pre_create_attempts").notNull().default(0),
+    preCreateNextAttemptAt: timestamp("pre_create_next_attempt_at", {
+      withTimezone: true,
+      mode: "date",
+    }),
+    preCreateDeadlineAt: timestamp("pre_create_deadline_at", {
+      withTimezone: true,
+      mode: "date",
+    }),
+    preCreateIntent: jsonb("pre_create_intent").$type<Record<string, unknown>>(),
     branchSourceRunId: text("branch_source_run_id"),
     branchSourceMessageId: text("branch_source_message_id"),
     productSource: jsonb("product_source").$type<{
@@ -7869,6 +7956,39 @@ export const scratchRuns = pgTable(
     launchKeyUnique: uniqueIndex("scratch_runs_launch_key_unique")
       .on(t.projectId, t.createdByUserId, t.launchKey)
       .where(sql`${t.launchKey} IS NOT NULL`),
+    launchRequestIdUnique: uniqueIndex("scratch_runs_launch_request_id_uq")
+      .on(t.projectId, t.createdByUserId, t.launchRequestId)
+      .where(sql`${t.launchRequestId} IS NOT NULL AND ${t.projectId} IS NOT NULL`),
+    launchRequestLocalPkgUnique: uniqueIndex(
+      "scratch_runs_launch_request_local_pkg_uq",
+    )
+      .on(t.localPackageId, t.createdByUserId, t.launchRequestId)
+      .where(
+        sql`${t.launchRequestId} IS NOT NULL AND ${t.localPackageId} IS NOT NULL`,
+      ),
+    preCreateDueIdx: index("scratch_runs_pre_create_due_idx")
+      .on(t.preCreateNextAttemptAt, t.runId)
+      .where(
+        sql`${t.preCreateStage} IN ('pending_workspace', 'pending_inputs', 'ready_for_create', 'claimed_for_create')`,
+      ),
+    launchRequestIdCheck: check(
+      "scratch_runs_launch_request_id_check",
+      sql`(${t.launchRequestId} IS NULL) = (${t.launchRequestDigest} IS NULL)
+        AND (${t.launchRequestDigest} IS NULL OR ${t.launchRequestDigest} ~ '^[a-f0-9]{64}$')
+        AND NOT (${t.launchKey} IS NOT NULL AND ${t.launchRequestId} IS NOT NULL)`,
+    ),
+    preCreateStageCheck: check(
+      "scratch_runs_pre_create_stage_check",
+      sql`${t.preCreateStage} IS NULL OR ${t.preCreateStage} IN ('pending_workspace', 'pending_inputs', 'ready_for_create', 'claimed_for_create', 'create_issued', 'blocked')`,
+    ),
+    preCreateIntentCheck: check(
+      "scratch_runs_pre_create_intent_check",
+      sql`${t.preCreateIntent} IS NULL OR coalesce((
+        jsonb_typeof(${t.preCreateIntent}) = 'object'
+        AND ${t.preCreateIntent}->'version' = '1'::jsonb
+        AND octet_length(${t.preCreateIntent}::text) <= 4194304
+      ), false)`,
+    ),
     branchSource: foreignKey({
       name: "scratch_runs_branch_source_fk",
       columns: [t.branchSourceRunId, t.branchSourceMessageId],
@@ -8126,6 +8246,11 @@ export const scratchAttachments = pgTable(
     byteSize: integer("byte_size"),
     sha256: text("sha256"),
     storagePath: text("storage_path"),
+    ordinal: integer("ordinal"),
+    runtimeObjectId: text("runtime_object_id").references(
+      () => executionRuntimeObjects.id,
+      { onDelete: "set null" },
+    ),
     sourceProvenance: jsonb("source_provenance")
       .$type<import("@/lib/product-workspace/live-preview-capture").LivePreviewCapture>(),
     createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
@@ -8135,6 +8260,185 @@ export const scratchAttachments = pgTable(
   (t) => ({
     idxRun: index("scratch_attachments_run_idx").on(t.runId),
     idxMessage: index("scratch_attachments_message_idx").on(t.messageId),
+    idxRuntimeObject: index("scratch_attachments_runtime_object_idx")
+      .on(t.runtimeObjectId)
+      .where(sql`${t.runtimeObjectId} IS NOT NULL`),
+    uqMessageOrdinal: uniqueIndex("scratch_attachments_message_ordinal_uq")
+      .on(t.runId, t.messageId, t.ordinal)
+      .where(sql`${t.messageId} IS NOT NULL AND ${t.ordinal} IS NOT NULL`),
+    uqLaunchOrdinal: uniqueIndex("scratch_attachments_launch_ordinal_uq")
+      .on(t.runId, t.ordinal)
+      .where(sql`${t.messageId} IS NULL AND ${t.ordinal} IS NOT NULL`),
+    ordinalCheck: check(
+      "scratch_attachments_ordinal_check",
+      sql`${t.ordinal} IS NULL OR ${t.ordinal} >= 0`,
+    ),
+  }),
+);
+
+// ADR-245 (Migration B 0507): per-turn durable input manifest & publication lease.
+export const scratchTurnInputCaptures = pgTable(
+  "scratch_turn_input_captures",
+  {
+    id: text("id").primaryKey(),
+    runId: text("run_id")
+      .notNull()
+      .references(() => scratchRuns.runId, { onDelete: "cascade" }),
+    messageId: text("message_id").references(() => scratchMessages.id, {
+      onDelete: "cascade",
+    }),
+    turnScopeKey: text("turn_scope_key").notNull(),
+    requestId: uuid("request_id"),
+    requestDigest: text("request_digest"),
+    actorUserId: text("actor_user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "no action" }),
+    captureVersion: integer("capture_version").notNull().default(1),
+    executionAssignmentId: text("execution_assignment_id").references(
+      () => executionAssignments.id,
+      { onDelete: "set null" },
+    ),
+    assignmentEpoch: integer("assignment_epoch"),
+    workspaceId: text("workspace_id").references(() => workspaces.id, {
+      onDelete: "set null",
+    }),
+    workspaceHandle: text("workspace_handle"),
+    workspaceGeneration: integer("workspace_generation"),
+    manifestDigest: text("manifest_digest").notNull(),
+    state: text("state", {
+      enum: ["staged", "publishing", "published", "abandoned", "blocked"],
+    })
+      .notNull()
+      .default("staged"),
+    leaseToken: uuid("lease_token"),
+    leaseExpiresAt: timestamp("lease_expires_at", {
+      withTimezone: true,
+      mode: "date",
+    }),
+    attemptCount: integer("attempt_count").notNull().default(0),
+    nextAttemptAt: timestamp("next_attempt_at", {
+      withTimezone: true,
+      mode: "date",
+    }),
+    deadlineAt: timestamp("deadline_at", {
+      withTimezone: true,
+      mode: "date",
+    }).notNull(),
+    lastErrorCode: text("last_error_code"),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "date" })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => ({
+    uqRunTurnScope: unique("scratch_turn_input_captures_run_scope_uq").on(
+      t.runId,
+      t.turnScopeKey,
+    ),
+    uqRequestId: uniqueIndex("scratch_turn_input_captures_request_uq")
+      .on(t.runId, t.actorUserId, t.requestId)
+      .where(sql`${t.requestId} IS NOT NULL`),
+    idxDue: index("scratch_turn_input_captures_due_idx")
+      .on(t.nextAttemptAt, t.id)
+      .where(sql`${t.state} IN ('staged', 'publishing')`),
+    stateCheck: check(
+      "scratch_turn_input_captures_state_check",
+      sql`${t.state} IN ('staged', 'publishing', 'published', 'abandoned', 'blocked')`,
+    ),
+    digestCheck: check(
+      "scratch_turn_input_captures_digest_check",
+      sql`${t.manifestDigest} ~ '^[a-f0-9]{64}$'
+        AND (${t.requestId} IS NULL) = (${t.requestDigest} IS NULL)
+        AND (${t.requestDigest} IS NULL OR ${t.requestDigest} ~ '^[a-f0-9]{64}$')`,
+    ),
+  }),
+);
+
+// ADR-245 (Migration B 0507): ordered input descriptors + runtime-object proof.
+export const scratchTurnInputItems = pgTable(
+  "scratch_turn_input_items",
+  {
+    id: text("id").primaryKey(),
+    captureId: text("capture_id")
+      .notNull()
+      .references(() => scratchTurnInputCaptures.id, { onDelete: "cascade" }),
+    runId: text("run_id")
+      .notNull()
+      .references(() => scratchRuns.runId, { onDelete: "cascade" }),
+    ordinal: integer("ordinal").notNull(),
+    kind: text("kind", {
+      enum: ["issue_url", "file_path", "text_note", "uploaded_file"],
+    }).notNull(),
+    label: text("label"),
+    value: text("value").notNull(),
+    fileName: text("file_name"),
+    mimeType: text("mime_type"),
+    byteSize: integer("byte_size"),
+    sha256: text("sha256"),
+    sourceProvenance: jsonb("source_provenance").$type<Record<string, unknown>>(),
+    runtimeObjectId: text("runtime_object_id").references(
+      () => executionRuntimeObjects.id,
+      { onDelete: "set null" },
+    ),
+    runtimeObjectGeneration: integer("runtime_object_generation"),
+    publicationState: text("publication_state", {
+      enum: ["pending", "reserved", "uploaded", "verified", "failed"],
+    })
+      .notNull()
+      .default("pending"),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "date" })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => ({
+    uqCaptureOrdinal: unique("scratch_turn_input_items_capture_ordinal_uq").on(
+      t.captureId,
+      t.ordinal,
+    ),
+    idxRuntimeObject: index("scratch_turn_input_items_runtime_object_idx")
+      .on(t.runtimeObjectId)
+      .where(sql`${t.runtimeObjectId} IS NOT NULL`),
+    ordinalCheck: check(
+      "scratch_turn_input_items_ordinal_check",
+      sql`${t.ordinal} >= 0 AND ${t.ordinal} <= 29`,
+    ),
+    byteSizeCheck: check(
+      "scratch_turn_input_items_byte_size_check",
+      sql`${t.byteSize} IS NULL OR (${t.byteSize} >= 0 AND ${t.byteSize} <= 26214400)`,
+    ),
+    publicationStateCheck: check(
+      "scratch_turn_input_items_pub_state_check",
+      sql`${t.publicationState} IN ('pending', 'reserved', 'uploaded', 'verified', 'failed')`,
+    ),
+  }),
+);
+
+// ADR-245 (Migration B 0507): transient bytea staging deleted atomically upon verified publication.
+export const scratchTurnInputBytes = pgTable(
+  "scratch_turn_input_bytes",
+  {
+    itemId: text("item_id")
+      .primaryKey()
+      .references(() => scratchTurnInputItems.id, { onDelete: "cascade" }),
+    runId: text("run_id")
+      .notNull()
+      .references(() => scratchRuns.runId, { onDelete: "cascade" }),
+    bytes: executionTransferBytes("bytes").notNull(),
+    sha256: text("sha256").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => ({
+    bytesLimitCheck: check(
+      "scratch_turn_input_bytes_limit_check",
+      sql`octet_length(${t.bytes}) <= 26214400 AND ${t.sha256} ~ '^[a-f0-9]{64}$'`,
+    ),
   }),
 );
 

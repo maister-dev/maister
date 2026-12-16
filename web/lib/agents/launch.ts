@@ -6678,7 +6678,7 @@ async function driveAgentSession(
               .limit(1);
             if (appointment) mediaOwner = "specialist";
           }
-          if (mediaOwner && await readMediaQuestionVersion(_db, execution.client.assignment.id, snapshot))
+          if (mediaOwner && await readMediaQuestionVersion(_db, execution.client.assignment.id, snapshot, { domain: mediaOwner }))
             return [{
               ...facadeServer,
               env: { ...facadeServer.env, MAISTER_NATIVE_MEDIA_ASK_OWNER: mediaOwner },
