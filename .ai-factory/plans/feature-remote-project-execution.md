@@ -6,7 +6,7 @@ Refined: 2026-12-16 (Gate 0 audit against `2459beb67`, Scratch `19ac6d0bc` and f
 Baseline: `master` and GitHub `origin/master` at `38a310dd2a56ee7d6ab4119afa07c073b20c91e0` (personal host browser authorization, PR #75).
 Latest DB migrations on baseline: main journal `idx 505` (`0505_stage_d_browser_authorization_indexes`), brain journal `idx 18` (`0019_knowledge_persistence_guards`), supervisor SQLite `HOST_STATE_SCHEMA_VERSION = 27`. S0 integrates Scratch through `0507_scratch_input_delivery` (idx 507, timestamp `1797369051878`). P1a applies `0508_execution_command_requests` (idx 508, timestamp `1797415353243`).
 Latest ADR on baseline: `ADR-244` on master. Scratch committed `ADR-245` in `32b911bf4`. Phase 0 uses `ADR-246`. Recheck the sequence on integration.
-Status: Gate 0 design PASS at `0832dc402`. S0 integrated the reviewed Scratch parent `2e8fe6609` at `a7535598ab73922b33b09b78e5bb8756bc8e481e`. Phase 1 P1a (T05, T06, T06b) complete. T07 complete at `9f45ac74a`. T08 complete at `229966245`. T09 complete at `cfd7bc99d`. Independent Gate 1 PASS at `c8023aabc`. Phase 2 T10 complete at `558ec5dde` with C-09 fixture follow-up. T11 complete with direct and outbound media verification. T12 in progress.
+Status: Gate 0 design PASS at `0832dc402`. S0 integrated the reviewed Scratch parent `2e8fe6609` at `a7535598ab73922b33b09b78e5bb8756bc8e481e`. Phase 1 P1a (T05, T06, T06b) complete. T07 complete at `9f45ac74a`. T08 complete at `229966245`. T09 complete at `cfd7bc99d`. Independent Gate 1 PASS at `c8023aabc`. Phase 2 T10 complete at `558ec5dde` with C-09 fixture follow-up. T11 complete with direct and outbound media verification. T12 complete at `9f075d6b4`. T13 in progress.
 
 ## Settings
 
@@ -704,11 +704,20 @@ pnpm --filter maister-web test:e2e --project=authed e2e/r1-structured-ask.spec.t
 pnpm --filter maister-web exec tsx --import ./scripts/_register-shim.mjs scripts/smoke-stage-d-web-replicas.ts --release-dir <installed11b> --lose-https-acceptance --rpe-rewind
 ```
 
-- [ ] **T12. Seal declared node outputs on their actual owner** (T10, S2). `RPC-09`, `EDGE-RPC-06`. J05/07.
+- [x] **T12. Seal declared node outputs on their actual owner** (T10, S2). `RPC-09`, `EDGE-RPC-06`. J05/07.
   - **Owner and spec** Flow and Work owners use `G/{runner-graph,artifact-content,artifact-inject,default-artifacts,evidence-readiness}`, `W/flows/addressed-workload-input` and `S/workspace-output-object`.
   - **RED** `env-e2e` writes a nonvisual output (`e2e-report.tar.gz`, `e2e-compose-logs.txt`) only on B and `runner-graph:5597` stats the Web Run directory; inject a symlink escape on B (`IT-RPC-09`, `IT-EDGE-RPC-06`).
   - **GREEN** Freeze declarations and capture from the specified host attempt output root with regular-file, `O_NOFOLLOW`/symlink, race, size and SHA-256 checks; use sealed references for review, injection, shared preview, required outputs, failure and downstream collection.
   - **REFACTOR and accept** Unify with visual, diff and commit-set registration (DRY); missing or stale output blocks the correct gate and replay never credits a prior attempt. Log producer, artifact ID, byte count and validity. Validate **Graph, Evidence, Host**.
+
+**T12 qualification.** RED on `c59b874e0`. IT-RPC-09 returned Failed instead of Review. IT-EDGE-RPC-06 lost the log when the report was a symlink. A second RED against the first implementation let an older report satisfy review after the replacement failed. GREEN `9f075d6b4b2022c8e0fa7b59fdd5a4ec5231d86b` in the mandatory A/B recovery suite. A new assignment and a yielding driver replay the same workload command. Checks cover required review and merge evidence, injection and shared text reads, coexisting visual and Git artifacts, no successful link capture, preservation of the failed attempt’s log and refusal of both gates with a prior report. Graph 64, Evidence 96, Host 1 + 52, workspace platform 5, Contract, validators 37, types, targeted lint and docs passed.
+
+Installed Web `stage-d-9f075d6b4b2022c8e0fa7b59fdd5a4ec5231d86b-20979c41-23db-46c7-a0ee-8681c469860e` and signed Supervisor `9d583f77-4de8-4aab-bef9-6413c0c72122`, local Darwin arm64, Node 26.13.1, pnpm 11.3.0, TLS, two Web replicas. Both modes executed the env-e2e output convention with fixture bytes. Every CLI attempt produced a seven-byte archive fixture and a nine-byte log under the private output directory. Database assertions joined the artifact and its hash to the same Run, owning host, source event and succeeded command. This uses the actual package file names and directory convention with scripted commands. It does not qualify the external Docker or Playwright project.
+
+```sh
+pnpm --filter maister-web test:integration lib/execution-host/__tests__/workspace-prepare-recovery.integration.test.ts -t 'IT-RPC-09|IT-EDGE-RPC-06'
+pnpm --filter maister-web exec tsx --import ./scripts/_register-shim.mjs scripts/smoke-stage-d-web-replicas.ts --release-dir <installed12a> --lose-https-acceptance --rpe-rewind
+```
 
 - [ ] **T13. Carry evidence through all authorized readers** (T11, T12). `RPC-10`, `EDGE-RPC-05`. J05/07/09/12.
   - **Owner and spec** Work, Wire and UI owners extend `E/{runtime-objects,runtime-object-content,runtime-object-holds,runtime-object-retention,shared-media-locations,prompt-host-span}`, `W/review-comments/{run-diff-source,feedback-packet}`, Run and `/api/v1/ext` handlers and `mcp/src/tools.ts`.

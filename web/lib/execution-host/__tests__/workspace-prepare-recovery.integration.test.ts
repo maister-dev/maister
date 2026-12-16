@@ -187,37 +187,21 @@ it.each([
   120_000,
 );
 
-it.each([
-  {
-    outcome:
-      "IT-RPC-06 IT-EDGE-RPC-04 finishes a resumed pathless Run and seals visual evidence in its original selected checkout",
-    refusedRoot: false,
-    output: "visual",
-  },
-  {
-    outcome:
-      "holds a pathless board launch whose supervisor refuses the preparation root",
-    refusedRoot: true,
-    output: "visual",
-  },
-  {
-    outcome: "records a missing declared visual output as a failed node after the gate passes",
-    refusedRoot: false,
-    output: "absent",
-  },
-  {
-    outcome: "IT-EDGE-RPC-06 refuses a link to a file present only in the checkout",
-    refusedRoot: false,
-    output: "symlink",
-  },
-  {
-    outcome: "IT-RPC-09 seals the env-e2e report and logs from the addressed attempt",
-    refusedRoot: false,
-    output: "nonvisual",
-  },
-])(
-  "C-05/C-08 $outcome",
-  async ({ refusedRoot, output }) => {
+it("C-05/C-08 IT-RPC-06 IT-EDGE-RPC-04 finishes a resumed pathless Run and seals visual evidence in its original selected checkout",
+  () => assertAddressedGraph({ refusedRoot: false, output: "visual" }), 90_000);
+it("C-05/C-08 holds a pathless board launch whose supervisor refuses the preparation root",
+  () => assertAddressedGraph({ refusedRoot: true, output: "visual" }), 90_000);
+it("C-05/C-08 records a missing declared visual output as a failed node after the gate passes",
+  () => assertAddressedGraph({ refusedRoot: false, output: "absent" }), 90_000);
+it("C-05/C-08 IT-EDGE-RPC-06 refuses a link to a file present only in the checkout",
+  () => assertAddressedGraph({ refusedRoot: false, output: "symlink" }), 90_000);
+it("C-05/C-08 IT-RPC-09 seals the env-e2e report and logs from the addressed attempt",
+  () => assertAddressedGraph({ refusedRoot: false, output: "nonvisual" }), 90_000);
+
+async function assertAddressedGraph({ refusedRoot, output }: {
+  refusedRoot: boolean;
+  output: "visual" | "absent" | "symlink" | "nonvisual";
+}): Promise<void> {
     const missingVisual = output === "absent";
     const unsafe = output === "symlink";
     const nonvisual = output === "nonvisual" || unsafe;
@@ -1069,9 +1053,7 @@ it.each([
       stopProjecting = true;
       await projection;
     }
-  },
-  90_000,
-);
+}
 
 async function assertAddressedRequirement({
   probe,

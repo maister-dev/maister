@@ -12,7 +12,7 @@
 | RPC-06 | [Retry, Rework & Mutation Gate Consumption](remote-project-channel-parity.md#expectations) · J04 J05 | T09 | IT-RPC-06 | Implemented |
 | RPC-07 | [Unified Active & Retained Review Reads](remote-project-channel-parity.md#expectations) · J04 J05 J09 | T10 | IT-RPC-07 | Implemented |
 | RPC-08 | [Scoped Files, Media & Sealed Capture](remote-project-channel-parity.md#expectations) · J05 J09 J12 J14 J16 J17 J18 | T11, T14, T17 | IT-RPC-08 | Planned |
-| RPC-09 | [Host-Owned Nonvisual Outputs](remote-project-channel-parity.md#expectations) · J05 J07 | T12 | IT-RPC-09 | Planned |
+| RPC-09 | [Host-Owned Nonvisual Outputs](remote-project-channel-parity.md#expectations) · J05 J07 | T12 | IT-RPC-09 | Implemented |
 | RPC-10 | [Authorized Evidence Continuity](remote-project-channel-parity.md#expectations) · J05 J07 J09 J12 | T13 | IT-RPC-10 | Planned |
 | RPC-11 | [Fenced Retained Operations & Partial-Prep Stop](remote-project-channel-parity.md#expectations) · J09 J12 J16 | T14, T15 | IT-RPC-11 | Planned |
 | RPC-12 | [Retained Sync, Preservation & Positive Disposal](remote-project-channel-parity.md#expectations) · J09 J12 J16 J17 | T16, T17 | IT-RPC-12 | Planned |
@@ -21,7 +21,7 @@
 | EDGE-RPC-03 | [Edge cases](remote-project-channel-parity.md#edge-cases) · J03 J04 J11 J15 J18 | T07 | IT-EDGE-RPC-03 | Implemented |
 | EDGE-RPC-04 | [Edge cases](remote-project-channel-parity.md#edge-cases) · J04 J05 J12 J14 | T08, T09 | IT-EDGE-RPC-04 | Implemented |
 | EDGE-RPC-05 | [Edge cases](remote-project-channel-parity.md#edge-cases) · J04 J05 J07 J09 J12 J14 J18 | T10, T11, T13 | IT-EDGE-RPC-05 | Planned |
-| EDGE-RPC-06 | [Edge cases](remote-project-channel-parity.md#edge-cases) · J05 J07 | T12 | IT-EDGE-RPC-06 | Planned |
+| EDGE-RPC-06 | [Edge cases](remote-project-channel-parity.md#edge-cases) · J05 J07 | T12 | IT-EDGE-RPC-06 | Implemented |
 | EDGE-RPC-07 | [Edge cases](remote-project-channel-parity.md#edge-cases) · J09 J12 J16 | T14, T15 | IT-EDGE-RPC-07 | Planned |
 | EDGE-RPC-08 | [Edge cases](remote-project-channel-parity.md#edge-cases) · J09 J12 J16 J17 | T16, T17 | IT-EDGE-RPC-08 | Planned |
 | RPS-01 | [Discriminated Path-Optional Source](remote-project-source.md#expectations) · J01 J02 J03 J13 J17 | T18 | UT-RPS-01, IT-RPS-01 | Planned |
