@@ -131,6 +131,7 @@ export async function captureRunWorkspaceMedia(
       ? await (receipt.replayed ? requireRetainedCapture : reserveRetainedCapture)(
         tx, receipt.publication, producerScope.slice("user:".length))
       : null;
+    signal.throwIfAborted();
     return { assignment: active, retained, ...receipt };
   });
   const recheck = async (tx: ExecutionDbTransaction): Promise<void> => {

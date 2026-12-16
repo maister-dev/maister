@@ -11,6 +11,7 @@ import {
   isLiteralRepositoryPath,
   isPublicChangePath,
   WORKSPACE_CAPTURE_OBJECT_NAME,
+  workspaceCaptureIdentity,
 } from "../../runtime/workspace-change-preview";
 import { workspaceEvidenceDigest } from "../../runtime/workspace-prepare";
 
@@ -22,6 +23,7 @@ import { loadPreparedWorkspace } from "./workspace-status";
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
 const schemaTag = "maister.workspace.attachment-capture.v1";
 export const workspaceAttachmentCaptureSchema = z.strictObject({
+  receiptOnly: z.literal(true).optional(),
   retained: z.strictObject({
     claimId: z.uuid(), fence: z.int().positive(), storeId: z.uuid(), expiresAt: z.iso.datetime(),
   }).optional(),
@@ -38,7 +40,7 @@ export const workspaceAttachmentCaptureSchema = z.strictObject({
     side: z.enum(["base", "index", "worktree"]),
     declaredOutput: z.literal(true).optional(),
   }).refine(({ declaredOutput, side }) => !declaredOutput || side === "worktree"),
-}).refine(({ retained, payload }) => !retained || !payload.declaredOutput);
+}).refine(({ retained, payload, receiptOnly }) => retained ? !payload.declaredOutput : !receiptOnly);
 const receiptSchema = z.strictObject({
   objectId: z.uuid(),
   generation: z.literal(1),
@@ -93,7 +95,7 @@ export async function sealWorkspaceAttachmentCapture(
     throw new SupervisorError("FENCED", "Retained capture targets another store", {
       details: { reason: "stale_workspace_claim" },
     });
-  const requestDigest = workspaceEvidenceDigest({ handle, ...input });
+  const requestDigest = workspaceEvidenceDigest({ handle, ...workspaceCaptureIdentity(input) });
   const existing = state.getReceipt(commandId);
   if (
     existing &&
@@ -225,6 +227,12 @@ async function captureWorkspaceBytes(
     payload: { workspaceGeneration, base, witness, path, side, declaredOutput },
     commandId,
   } = input;
+  // Reconcile under the same command ID. A prior success or rejection has
+  // already replayed above. Fence an absent delivery before any file read.
+  if (input.receiptOnly)
+    throw new SupervisorError("FENCED", "The retained capture delivery window closed", {
+      details: { reason: "stale_workspace_claim" },
+    });
   const workspace = loadPreparedWorkspace(state, handle, workspaceGeneration);
   if (!workspace || workspace.workspace.runId !== input.runId)
     throw new SupervisorError(

@@ -8,7 +8,7 @@ import { randomUUID } from "node:crypto";
 
 import { and, eq, isNull, sql } from "drizzle-orm";
 
-import { WORKSPACE_CAPTURE_OBJECT_NAME } from "../../../runtime/workspace-change-preview";
+import { WORKSPACE_CAPTURE_OBJECT_NAME, workspaceCaptureIdentity } from "../../../runtime/workspace-change-preview";
 import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
 import { requireAppliedProjectBinding } from "./project-binding-authority";
 import { nextRetainedWorkspaceFence } from "./workspace-retained-operation";
@@ -66,6 +66,15 @@ async function lockSource(tx: ExecutionDbTransaction, publication: MediaPublicat
 export async function requireRetainedCapture(
   tx: ExecutionDbTransaction, publication: MediaPublication, userId: string,
 ): Promise<Capture> {
+  const claim = await loadRetainedCaptureDelivery(tx, publication, userId);
+  if (claim.state !== "claimed") stale();
+  return claim;
+}
+
+/** A worker can only replay or close the original receipt after dispatch expires. */
+export async function loadRetainedCaptureDelivery(
+  tx: ExecutionDbTransaction, publication: MediaPublication, userId: string,
+): Promise<Capture> {
   const owner = await lockSource(tx, publication, userId);
   const [claim] = await tx.select({ capture: retainedWorkspaceCaptures }).from(retainedWorkspaceCaptures)
     .innerJoin(mediaPublications, eq(mediaPublications.id, retainedWorkspaceCaptures.publicationId))
@@ -76,11 +85,12 @@ export async function requireRetainedCapture(
       eq(mediaPublications.reservedObjectId, publication.reservedObjectId),
       eq(executionRuntimeObjects.state, "pending"),
       eq(retainedWorkspaceCaptures.commandId, publication.reservedObjectId),
-      eq(retainedWorkspaceCaptures.state, "claimed"), eq(retainedWorkspaceCaptures.actorUserId, userId),
+      eq(retainedWorkspaceCaptures.actorUserId, userId),
       eq(retainedWorkspaceCaptures.hostStoreId, owner.storeId), eq(retainedWorkspaceCaptures.workspaceId, owner.id),
       eq(retainedWorkspaceCaptures.workspaceHandle, owner.handle), eq(retainedWorkspaceCaptures.fence, owner.fence),
       eq(retainedWorkspaceCaptures.requestDigest, publication.requestDigest),
-      sql`${retainedWorkspaceCaptures.expiresAt} > clock_timestamp()`,
+      sql`(${retainedWorkspaceCaptures.state} = 'uncertain' OR
+        (${retainedWorkspaceCaptures.state} = 'claimed' AND ${retainedWorkspaceCaptures.expiresAt} > clock_timestamp()))`,
     )).for("update", { of: retainedWorkspaceCaptures });
   if (!claim) stale();
   return claim.capture;
@@ -90,6 +100,8 @@ export async function requireRetainedCapture(
 export async function reserveRetainedCapture(
   tx: ExecutionDbTransaction, publication: MediaPublication, userId: string,
 ): Promise<Capture> {
+  // Serialize reservation with the same Run lock as assignment replacement.
+  await tx.select({ id: runs.id }).from(runs).where(eq(runs.id, publication.runId)).for("update");
   const owner = await lockSource(tx, publication, userId);
   const [held] = await tx.select({ id: retainedWorkspaceCaptures.commandId }).from(retainedWorkspaceCaptures)
     .where(and(eq(retainedWorkspaceCaptures.executionHostId, owner.hostId),
@@ -145,7 +157,7 @@ export async function recordCaptureRejection(
 ): Promise<void> {
   const { retained, commandId } = input;
   if (!retained || !isMaisterError(error) || error.details?.rejectedCaptureId !== commandId ||
-      error.details.rejectedCaptureDigest !== workspaceEvidenceDigest({ handle, ...input })) return;
+      error.details.rejectedCaptureDigest !== workspaceEvidenceDigest({ handle, ...workspaceCaptureIdentity(input) })) return;
   await db.transaction(async (tx) => {
     const [claim] = await tx.update(retainedWorkspaceCaptures)
       .set({ state: "failed", settledAt: sql`clock_timestamp()` })

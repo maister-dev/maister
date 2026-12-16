@@ -523,21 +523,39 @@ it("IT-RPC-11 Stop fences lost delivery before checkout and waits for outbox pro
   await expect(readLedgerControl(db, host.id, stop)).rejects.toMatchObject(unauthorized);
 }, 60_000);
 
-it("IT-EDGE-RPC-07 retains a late checkout only against its superseded preparation", async () => {
-  const { db, runId, host, initial, readWorkspace, projectEvidence } = await reserveWorkspaceFixture();
+it("IT-EDGE-RPC-07 refuses supersession until an accepted checkout has a disposal owner", async () => {
+  const { db, runId, host, initial, readWorkspace, projectEvidence, supervisor: owner } = await reserveWorkspaceFixture();
   const [prepare] = await listCommandsForRun(db, runId);
   await dispatchQueuedWorkspaceCommand(db, { runId, commandId: prepare.id });
   expect(await getCommand(db, prepare.id)).toMatchObject({ state: "accepted" });
-  const next = await db.transaction((tx) => mintAssignment(tx, { runId, hostId: host.id, reason: "launch" }));
+  const replace = () => db.transaction((tx) => mintAssignment(tx, { runId, hostId: host.id, reason: "launch" }));
+  await expect(replace()).rejects.toMatchObject({
+    code: "CONFLICT", details: { reason: "workspace_preparation_pending" },
+  });
+  await claimAddressedRunStop(db, runId, session.userId);
   await vi.waitFor(async () => {
     await projectEvidence();
     expect(await getCommand(db, prepare.id)).toMatchObject({ state: "succeeded", result: { cleanupOnly: true } });
   }, { timeout: 10_000 });
-  const [old] = await db.select().from(executionAssignments).where(eq(executionAssignments.id, initial.id));
-  expect(old).toMatchObject({ state: "superseded", executionWorkspaceId: expect.stringMatching(/^ws_/) });
-  expect(await getLatestAssignment(db, runId)).toMatchObject({ id: next.id, executionWorkspaceId: null });
-  expect((await readWorkspace()).executionWorkspaceId).toBeNull();
-  expect(await listCommandsForRun(db, runId)).toHaveLength(1);
+  const { id, executionWorkspaceId: handle } = await readWorkspace();
+  if (!handle) throw new Error("The original checkout needs a disposal owner");
+  const checkout = privateCheckoutPath(owner, handle);
+  const common = await git(checkout, "rev-parse", "--path-format=absolute", "--git-common-dir");
+  const now = new Date();
+  await db.transaction(async (tx) => {
+    await tx.update(runs).set({ status: "Done", endedAt: now }).where(eq(runs.id, runId));
+    await releaseAssignmentForRun(tx, runId, "stopped");
+    await tx.update(workspaces).set({ scheduledRemovalAt: now }).where(eq(workspaces.id, id));
+  });
+  await expect(replace()).rejects.toMatchObject({ code: "CONFLICT" });
+  startCanonicalProjectionWorker();
+  const { archiveExpiredAddressedWorkbench } = await import("@/lib/workbench-lifecycle/service");
+  expect(await archiveExpiredAddressedWorkbench(db, id, now)).toMatchObject({ workspaceRemoved: true });
+  await expect(stat(checkout)).rejects.toMatchObject({ code: "ENOENT" });
+  expect(await git(common, "worktree", "list", "--porcelain")).not.toContain(checkout);
+  expect((await listCommandsForRun(db, runId)).filter(({ kind }) => kind === "workspace.release"))
+    .toMatchObject([{ state: "succeeded", executionAssignmentId: initial.id }]);
+  expect(await getLatestAssignment(db, runId)).toMatchObject({ id: initial.id, state: "released" });
 }, 60_000);
 
 function privateCheckoutPath(
@@ -1800,6 +1818,8 @@ it("IT-RPC-08 IT-EDGE-RPC-07 retained capture has an expiring exclusive fence ev
   await expect(capture(other.id, 2, 60)).rejects.toMatchObject(denied);
   await db.execute(sql`UPDATE retained_workspace_captures SET state='uncertain' WHERE workspace_id=${id}`);
   await expect(readClaim()).rejects.toMatchObject(stale);
+  await expect(db.transaction((tx) => mintAssignment(tx, { runId, hostId: host.id, reason: "launch" })))
+    .rejects.toMatchObject({ code: "CONFLICT", details: { reason: "retained_workspace_capture_pending" } });
   const [object] = await db.select().from(executionRuntimeObjects)
     .where(eq(executionRuntimeObjects.id, publication.reservedObjectId));
   await expect(assertRuntimeObjectHasNoMediaHold(db, object)).rejects.toMatchObject({
@@ -1889,7 +1909,25 @@ it("C-10 projects a publication from the historical owner and holds removal unti
   ).rejects.toMatchObject({
     cause: { constraint: "retained_workspace_publication_owner" },
   });
-  const command = await insertCommand(db, pending);
+  const { claimLifecycleOperation } = await import("@/lib/workbench-lifecycle/service");
+  let competing: Promise<unknown> | undefined;
+  const command = await db.transaction(async (tx) => {
+    const reserved = await insertCommand(tx, pending);
+    competing = expect(claimLifecycleOperation({
+      database: db, workspaceId: id, runId, operation: "archive",
+      expectedRunStatus: "Review", actorUserId: session.userId,
+    })).rejects.toMatchObject({ code: "CONFLICT", details: { reason: "busy" } });
+    await vi.waitFor(async () => {
+      await tx.execute(sql`SELECT pg_stat_clear_snapshot()`);
+      const locks = await tx.execute(sql`SELECT 1 FROM pg_stat_activity
+        WHERE datname=current_database() AND pg_backend_pid() = ANY(pg_blocking_pids(pid))`);
+      expect(locks.rowCount).toBeGreaterThan(0);
+    }, { timeout: 5_000 });
+    return reserved;
+  });
+  await competing;
+  expect(await git(privateCheckout, "cat-file", "-t", head)).toBe("commit");
+  expect((await readWorkspace()).removedAt).toBeNull();
   await expect(
     db
       .update(workspaces)

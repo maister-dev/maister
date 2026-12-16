@@ -650,8 +650,7 @@ export async function applyWorkspaceEvidence(
     (candidate.rootWorkspaceId !== null) !== (payload.mode === "sharedWorktree")
   )
     throw inconsistent();
-  const originalOwner = run.executionAssignmentId === assignment.id && (!historical || !!assignment.addressedStopRequestedAt) &&
-    assignment.state !== "superseded";
+  const originalOwner = run.executionAssignmentId === assignment.id && assignment.state !== "superseded";
   if (cleanupOnly)
     gitLog.info({
       runId: run.id, assignmentId: assignment.id, commandId: command.id, generation: result.workspace.generation,

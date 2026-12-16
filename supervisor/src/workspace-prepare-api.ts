@@ -83,6 +83,7 @@ import {
   sealWorkspaceDiff,
 } from "./workspace-diff";
 import { sealWorkspaceLog } from "./workspace-log";
+import { workspaceCaptureIdentity } from "../../runtime/workspace-change-preview";
 import { sealWorkspaceAttachmentCapture, workspaceAttachmentCaptureSchema } from "./workspace-attachment-capture";
 import { checkpointOwnedWorkspace, restoreOwnedWorkspace, WorkspaceGitEffectUnconfirmed } from "./workspace-git-checkpoint";
 import { openRetainedWorkspacePullRequest, publishOwnedWorkspace, readOwnedPublicationTarget, readOwnedWorkspacePullRequest } from "./workspace-publish";
@@ -879,7 +880,7 @@ export function registerWorkspacePreparation(args: {
       return reply.status(400).send(refusal("PRECONDITION", "invalid_request", "Invalid workspace capture selector"));
 
     const input = parsed.data;
-    const digest = workspaceEvidenceDigest({ handle: handle.data, ...input });
+    const digest = workspaceEvidenceDigest({ handle: handle.data, ...workspaceCaptureIdentity(input) });
     const active = captures.get(input.commandId);
     const replayed = Boolean(active || state.getReceipt(input.commandId));
     if (active && active.digest !== digest)

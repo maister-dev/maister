@@ -803,7 +803,10 @@ function captureArguments(value: unknown): WorkspaceCaptureControl["arguments"] 
   if (!Array.isArray(value) || value.length !== 2 || typeof value[0] !== "string" || !/^ws_[a-f0-9]{32}$/u.test(value[0]))
     throw new Error("Invalid workspace capture handle");
   const keys = ["commandId", "runId", "assignmentId", "assignmentEpoch", "payload"];
-  const input = exactRecord(value[1], keys) ?? exactRecord(value[1], [...keys, "retained"]);
+  const input = exactRecord(value[1], keys) ?? exactRecord(value[1], [...keys, "retained"])
+    ?? exactRecord(value[1], [...keys, "retained", "receiptOnly"]);
+  if (input && "receiptOnly" in input && input.receiptOnly !== true)
+    throw new Error("Invalid capture receipt query");
   const retained = input && "retained" in input ? readRetainedCaptureClaim(input.retained) : undefined;
   const fields = ["intentKey", "workspaceGeneration", "base", "witness", "path", "side"];
   const payload = exactRecord(input?.payload, fields) ?? exactRecord(input?.payload, [...fields, "declaredOutput"]);
@@ -823,6 +826,7 @@ function captureArguments(value: unknown): WorkspaceCaptureControl["arguments"] 
     throw new Error("Invalid workspace capture request");
   return [value[0], {
     ...(retained && { retained }),
+    ...(input.receiptOnly === true && { receiptOnly: true as const }),
     commandId: input.commandId, runId: input.runId, assignmentId: input.assignmentId, assignmentEpoch: input.assignmentEpoch,
     payload: { base: payload.base, workspaceGeneration: payload.workspaceGeneration, intentKey: payload.intentKey,
       path: payload.path, witness: payload.witness, side: payload.side, ...(payload.declaredOutput ? { declaredOutput: true } : {}) },

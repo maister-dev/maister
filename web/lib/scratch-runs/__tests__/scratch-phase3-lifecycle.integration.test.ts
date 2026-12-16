@@ -28,6 +28,9 @@ import { advanceAddressedWorkspaceAdmission } from "@/lib/execution-host/workspa
 import { publishUserWorkspaceMedia, readPublishedRunMedia } from "@/lib/services/workspace-media";
 import { readRuntimeObjectContent } from "@/lib/execution-host/runtime-objects";
 import * as workspacePreparation from "@/lib/execution-host/workspace-preparation";
+import { recoverExecutionCommands } from "@/lib/execution-host/recovery";
+import * as captureOwnership from "@/lib/execution-host/workspace-retained-capture";
+import { claimAddressedRunStop } from "@/lib/execution-host/workspace-stop";
 import { recoverAddressedSyncResolvers } from "@/lib/runs/sync-addressed-resolver";
 import { syncRunTarget } from "@/lib/runs/sync-target";
 import { seedRun } from "@/test-support/execution-host-seed";
@@ -1228,10 +1231,12 @@ describe.each<TransportMode>(["L", "D", "W", "H"])(
         }, { timeout: 15_000, interval: 250 });
         const checkout = join(supervisorRuntimeRoot, ".maister", "managed-workspaces", "runs",
           workspaceEvidenceDigest([runId, prepare.id]));
+        const stopped = allocation === "ownWorktree";
+        if (stopped) await claimAddressedRunStop(db, runId, userId);
         const now = new Date();
         const id = await db.transaction(async (tx) => {
           await tx.update(schema.runs).set({ status: "Done", endedAt: now }).where(eq(schema.runs.id, runId));
-          await releaseAssignmentForRun(tx, runId, "run_terminal");
+          await releaseAssignmentForRun(tx, runId, stopped ? "stopped" : "run_terminal");
           const [workspace] = await tx.update(schema.workspaces).set({ scheduledRemovalAt: now })
             .where(eq(schema.workspaces.runId, runId)).returning({ id: schema.workspaces.id });
           return workspace.id;
@@ -1251,14 +1256,49 @@ describe.each<TransportMode>(["L", "D", "W", "H"])(
             source: { kind: "workspace_capture", workspaceId: id, path: "evidence.txt",
               witness: page.sourceWitness, side: "worktree" },
           } as const;
+          const reconcile = async () => {
+            const now = new Date(Date.now() + 6 * 60_000);
+            const result = await recoverExecutionCommands({ db, now: () => now });
+            expect(result.errors).toEqual([]);
+          };
           const staleIntent = randomUUID();
+          const lostRejection = vi.spyOn(captureOwnership, "recordCaptureRejection").mockResolvedValueOnce();
+          try {
+            await expect(publishUserWorkspaceMedia(db, {
+              runId, userId, declaration: { ...declaration, intentKey: staleIntent,
+                source: { ...declaration.source, witness: "b".repeat(64) } },
+              signal: AbortSignal.timeout(30_000),
+            })).rejects.toMatchObject({ code: "CONFLICT" });
+          } finally {
+            lostRejection.mockRestore();
+          }
+          await expect(dispose()).rejects.toMatchObject({ code: "CONFLICT" });
+          await reconcile();
+          const pendingClaims = () => db.select().from(schema.retainedWorkspaceCaptures)
+            .where(eq(schema.retainedWorkspaceCaptures.runId, runId));
+          expect(await pendingClaims()).toMatchObject([{ state: "failed", settledAt: expect.any(Date) }]);
+          const unsent = vi.spyOn(workspacePreparation, "captureAddressedWorkspaceAttachment")
+            .mockRejectedValueOnce(new Error("interrupted before dispatch"));
+          try {
+            await expect(publishUserWorkspaceMedia(db, {
+              runId, userId, declaration: { ...declaration, intentKey: randomUUID() },
+              signal: AbortSignal.timeout(30_000),
+            })).rejects.toThrow("interrupted before dispatch");
+          } finally {
+            unsent.mockRestore();
+          }
+          await reconcile();
+          const abandoned = await pendingClaims();
+          expect(abandoned).toHaveLength(2);
+          expect(abandoned.every((claim) => claim.state === "failed")).toBe(true);
+          const rejectedIntent = randomUUID();
           await expect(publishUserWorkspaceMedia(db, {
-            runId, userId, declaration: { ...declaration, intentKey: staleIntent,
+            runId, userId, declaration: { ...declaration, intentKey: rejectedIntent,
               source: { ...declaration.source, witness: "b".repeat(64) } },
             signal: AbortSignal.timeout(30_000),
           })).rejects.toMatchObject({ code: "CONFLICT" });
-          const [rejected] = await db.select().from(schema.retainedWorkspaceCaptures)
-            .where(eq(schema.retainedWorkspaceCaptures.runId, runId));
+          const rejected = (await pendingClaims()).find((entry) =>
+            !abandoned.some((other) => other.commandId === entry.commandId));
           expect(rejected).toMatchObject({ state: "failed", settledAt: expect.any(Date) });
           const publish = () => publishUserWorkspaceMedia(db, {
             runId, userId, declaration, signal: AbortSignal.timeout(30_000),
@@ -1275,9 +1315,7 @@ describe.each<TransportMode>(["L", "D", "W", "H"])(
           } finally {
             intercept.mockRestore();
           }
-          const claims = async () => (await db.select().from(schema.retainedWorkspaceCaptures)
-            .where(eq(schema.retainedWorkspaceCaptures.runId, runId)))
-            .filter((claim) => claim.commandId !== rejected.commandId);
+          const claims = async () => (await pendingClaims()).filter((claim) => claim.state !== "failed");
           const [first] = await claims();
           expect(first).toMatchObject({ workspaceId: id, actorUserId: userId, settledAt: null });
           await expect(dispose()).rejects.toMatchObject({ code: "CONFLICT" });
@@ -1288,6 +1326,8 @@ describe.each<TransportMode>(["L", "D", "W", "H"])(
               .where(eq(schema.executionRuntimeObjects.id, first.objectId));
             expect(object.state).toBe("available");
           }, { timeout: 20_000, interval: 250 });
+          await reconcile();
+          expect(await claims()).toMatchObject([{ commandId: first.commandId, state: "sealed" }]);
           const recovered = await publish();
           retainedId = recovered.publication.id;
           expect(recovered).toMatchObject({ replayed: true, publication: {

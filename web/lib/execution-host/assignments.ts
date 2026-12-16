@@ -6,11 +6,13 @@ import type {
 
 import { randomUUID } from "node:crypto";
 
-import { and, desc, eq, max, sql } from "drizzle-orm";
+import { and, desc, eq, isNull, max, sql } from "drizzle-orm";
 import pino, { type Logger } from "pino";
 
 import {
   executionAssignments,
+  executionCommands,
+  retainedWorkspaceCaptures,
   runs,
   type ExecutionAssignment,
 } from "@/lib/db/schema";
@@ -119,6 +121,37 @@ export async function mintAssignment(
   // handle is harmless: the host answers `unknown_workspace` and the client
   // re-adopts once.
   const previous = await getLatestAssignment(tx, input.runId);
+  if (previous) {
+    // A pre-slot assignment can still own a checkout. Keep its disposal
+    // authority on the Run until the original preparation has settled.
+    const [pending] = await tx.select({ id: executionCommands.id })
+      .from(executionCommands)
+      .where(and(
+        eq(executionCommands.executionAssignmentId, previous.id),
+        sql`${executionCommands.kind} IN ('workspace.prepare', 'workspace.materialize')`,
+        sql`(${executionCommands.state} NOT IN ('succeeded','failed')
+          OR ${executionCommands.transportState} IN ('unknown','reconciliation_required')
+          OR ${executionCommands.result}->>'cleanupOnly' = 'true')`,
+      ))
+      .limit(1);
+    if (pending)
+      throw new MaisterError("CONFLICT", "The original workspace preparation still owns this Run", {
+        details: { reason: "workspace_preparation_pending", assignmentId: previous.id },
+      });
+  }
+  if (previous?.state === "released" && previous.executionWorkspaceId) {
+    const [held] = await tx.select({ id: retainedWorkspaceCaptures.commandId })
+      .from(retainedWorkspaceCaptures)
+      .where(and(
+        eq(retainedWorkspaceCaptures.workspaceHandle, previous.executionWorkspaceId),
+        eq(retainedWorkspaceCaptures.executionHostId, previous.executionHostId),
+        isNull(retainedWorkspaceCaptures.settledAt),
+      )).limit(1);
+    if (held)
+      throw new MaisterError("CONFLICT", "A retained capture still owns the workspace", {
+        details: { reason: "retained_workspace_capture_pending", assignmentId: previous.id },
+      });
+  }
   if (previous && retainedPlacementReasons.has(input.reason)) {
     if (previous.executionHostId !== input.hostId)
       throw new MaisterError("CONFLICT", "The Run's retained supervisor changed before the placement claim", {

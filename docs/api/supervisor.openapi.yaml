@@ -3884,6 +3884,10 @@ paths:
                 assignmentEpoch:
                   type: integer
                   minimum: 1
+                receiptOnly:
+                  type: boolean
+                  enum: [true]
+                  description: Requires the retained claim. Replays the original outcome or durably refuses a missing delivery without reading the workspace. Excluded from the original request digest.
                 retained:
                   type: object
                   additionalProperties: false

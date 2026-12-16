@@ -49,7 +49,14 @@ export type RetainedCaptureClaim = Readonly<{
   expiresAt: string;
 }>;
 
+/** Receipt lookup cannot read workspace bytes or change the original capture identity. */
+export function workspaceCaptureIdentity(input: WorkspaceAttachmentCapture) {
+  const { receiptOnly: _receiptOnly, ...original } = input;
+  return original;
+}
+
 export type WorkspaceAttachmentCapture = Readonly<{
+  receiptOnly?: true;
   retained?: RetainedCaptureClaim;
   commandId: string;
   runId: string;

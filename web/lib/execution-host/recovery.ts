@@ -37,6 +37,7 @@ import { defaultTransport, transportForExecutionHost } from "./default-transport
 import { commandReceiptFamily } from "./command-authority";
 import { assertCommandReceipt } from "./command-receipt";
 import { recoverWorkspacePreparation } from "./workspace-prepare-delivery";
+import { recoverRetainedCaptures } from "./workspace-capture-recovery";
 import { recoverWorkspaceInputCaptures, recoverWorkspacePreflight } from "./workspace-input-recovery";
 import { reportLegacyActiveRuns } from "./legacy";
 import {
@@ -524,6 +525,12 @@ export async function recoverExecutionCommands(
       "workspace-input-recovery-failed",
     );
     summary.errors.push(`workspace inputs ${runId}: ${reason ?? "unexpected_error"}`);
+  });
+  await recoverRetainedCaptures(db, defaultHostTransport, now(), (runId, error) => {
+    const reason = error instanceof MaisterError ? error.details?.reason : undefined;
+    logger.warn({ runId, reason, code: error instanceof MaisterError ? error.code : undefined },
+      "retained-capture-reconciliation-failed");
+    summary.errors.push(`retained capture ${runId}: ${reason ?? "unexpected_error"}`);
   });
   await recoverWorkspacePreflight(db, defaultHostTransport, (runId, error) => {
     const reason = error instanceof MaisterError ? error.details?.reason : undefined;
