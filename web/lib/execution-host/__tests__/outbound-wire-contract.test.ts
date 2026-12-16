@@ -138,6 +138,42 @@ test("RPE RPW-03 T30 shared WSS and HTTPS command decoder rejects a valid answer
   );
 });
 
+test("IT-RPC-07 accepts scoped summaries and fingerprints on W and H only with a valid Git range", () => {
+  const summary = "getWorkspaceChangeSummary";
+  const fingerprint = "getWorkspaceReviewFingerprint";
+  const id = randomUUID();
+  const handle = "ws_" + randomUUID().replaceAll("-", "");
+  const base = "f".repeat(40);
+  const frame = (operation: string, query: object) => ({
+    kind: "command", sessionId: id, generation: "1", correlationId: id,
+    payload: { operation, arguments: [handle, query] },
+  });
+  const validate = addFormats(new Ajv({ strict: false })).compile({
+    $ref: "#/components/schemas/ToHostFrame", components: { schemas: schema },
+  });
+  for (const mode of ["wss", "httpsPoll"] as const) {
+    const profile = mode === "wss" ? [] : [HTTPS_POLL_LEDGER_CAPABILITY];
+    const negotiated = effectiveExecutionHostOperations(mode, [...profile, summary, fingerprint]);
+    expect(negotiated).toEqual(expect.arrayContaining([summary, fingerprint]));
+    for (const command of [
+      frame(summary, { generation: 2 }), frame(summary, { generation: 2, checkpointId: id }),
+      frame(summary, { generation: 2, base, fingerprint: "review" }), frame(fingerprint, { generation: 2, base }),
+    ]) {
+      expect(readWssCommand(command)).toEqual(command);
+      expect(validate(command)).toBe(true);
+    }
+  }
+  for (const command of [
+    frame(summary, { generation: 2, base, checkpointId: id }),
+    frame(summary, { generation: 2, checkpointId: id, fingerprint: "review" }),
+    frame(summary, { generation: 2, fingerprint: "review" }),
+    frame(summary, { generation: 2, base, head: base }),
+    frame(summary, { generation: -1, base }),
+    frame(fingerprint, { generation: 1, base: "HEAD" }),
+    frame(fingerprint, { generation: 1, base, path: "file" }),
+  ]) expect(() => readWssCommand(command)).toThrow();
+});
+
 test("IT-RPC-05 requires both Git capabilities and accepts only addressed checkpoint and restore requests on W and H", () => {
   const operation = "sendWorkspaceGitCommand";
   const token = "workspace.git.v1";

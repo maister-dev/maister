@@ -722,7 +722,8 @@ export function executionHostControlTimeoutMs(
   if (operation === "openRuntimeObjectContent") return 15_000;
   if (operation === "uploadRuntimeObject")
     return options?.multiWindowV2 ? MULTI_WINDOW_ATTEMPT_DEADLINE_MS : 20_000;
-  if (operation === "getWorkspaceDiff") return 10_000;
+  if (operation === "getWorkspaceDiff" || operation === "getWorkspaceChangeSummary" ||
+      operation === "getWorkspaceReviewFingerprint") return 10_000;
   if (operation === "getWorkspaceLog") return 10_000;
   if (operation === "resolveWorkspaceRevision") return 75_000;
   if (operation === "listWorkspaceSourceRefs") return 10_000;

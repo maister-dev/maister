@@ -4,7 +4,7 @@ import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import type { RunKind } from "@/lib/db/schema";
 import type { DiffChangeStatEntry } from "@/lib/worktree";
 
-import { and, desc, eq, inArray, isNotNull } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import pino from "pino";
 
 import { requireProjectAction } from "@/lib/authz";
@@ -20,7 +20,7 @@ import {
   type RunDiffScope,
 } from "@/lib/runs/diff-scopes";
 import { filterReviewableChangeEntries } from "@/lib/runs/reviewable-changes";
-import { readReviewSource } from "@/lib/runs/review-source";
+import { loadLastNodeCheckpointRef, loadPriorReviewTipSha, readReviewSource } from "@/lib/runs/review-source";
 import { requireRunProjectId } from "@/lib/runs/run-kind-invariants";
 import { authorizeProjectScratchRun } from "@/lib/scratch-runs/visibility";
 import {
@@ -32,7 +32,7 @@ import {
   resolveRefSha,
 } from "@/lib/worktree";
 
-const { hitlRequests, nodeAttempts, projects, runs, scratchRuns, workspaces } =
+const { projects, runs, scratchRuns, workspaces } =
   schema;
 
 const log = pino({
@@ -230,48 +230,6 @@ async function loadScratch(
   }
 
   return scratch;
-}
-
-async function loadPriorReviewTipSha(
-  client: NodePgDatabase<typeof schema>,
-  runId: string,
-): Promise<string | null> {
-  const rows = await client
-    .select({ reviewTipSha: hitlRequests.reviewTipSha })
-    .from(hitlRequests)
-    .where(
-      and(
-        eq(hitlRequests.runId, runId),
-        eq(hitlRequests.kind, "human"),
-        isNotNull(hitlRequests.respondedAt),
-        isNotNull(hitlRequests.reviewTipSha),
-      ),
-    )
-    .orderBy(desc(hitlRequests.createdAt))
-    .limit(1);
-
-  return rows[0]?.reviewTipSha ?? null;
-}
-
-async function loadLastNodeCheckpointRef(
-  client: NodePgDatabase<typeof schema>,
-  runId: string,
-): Promise<string | null> {
-  const rows = await client
-    .select({ checkpointRef: nodeAttempts.checkpointRef })
-    .from(nodeAttempts)
-    .where(
-      and(
-        eq(nodeAttempts.runId, runId),
-        inArray(nodeAttempts.nodeType, ["ai_coding", "cli"]),
-        inArray(nodeAttempts.status, ["Succeeded", "Reworked", "Failed"]),
-        isNotNull(nodeAttempts.checkpointRef),
-      ),
-    )
-    .orderBy(desc(nodeAttempts.startedAt))
-    .limit(1);
-
-  return rows[0]?.checkpointRef ?? null;
 }
 
 function scratchScopeAvailability(): RunChangeSummaryScopeAvailability {

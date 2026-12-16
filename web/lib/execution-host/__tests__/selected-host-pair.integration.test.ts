@@ -1,3 +1,4 @@
+import type { WorkspaceChangeSummaryQuery } from "../../../../runtime/workspace-prepare";
 import type { Db } from "@/lib/execution-host/db";
 import type { ExecutionHost } from "@/lib/db/schema";
 
@@ -18,6 +19,7 @@ import { closeDb } from "@/lib/db/client";
 import { declareStageDPlacementWriter } from "@/lib/db/stage-d-writer-capability";
 import { flowRevisions, runSessions, projects, executionCommands, executionHosts, executionEventStreams, runs, tasks, taskLaunchIntents, workspaces } from "@/lib/db/schema";
 import { getActiveAssignment, mintAssignment, releaseAssignmentForRun } from "@/lib/execution-host/assignments";
+import { assertExecutionHostReadOwner, validateExecutionHostReadResult } from "@/lib/execution-host/transports/read-authority";
 import { createExecutionHosts } from "@/lib/execution-host/client";
 import { testRunnerSnapshot } from "@/lib/__tests__/runner-fixtures";
 import { evaluateOperationDemand, retainedOperationDemand } from "@/lib/execution-host/operation-demand";
@@ -42,7 +44,7 @@ import { recoverExecutionCommands, releaseStaleAssignments } from "@/lib/executi
 import { retireEligibleCommands } from "@/lib/execution-host/retirement";
 import { configuredAdditionalExecutionEndpoints } from "@/lib/execution-host/selected-endpoint";
 import { advanceAddressedWorkspaceAdmission, dispatchQueuedWorkspaceCommand } from "@/lib/execution-host/workspace-dispatch";
-import { readAddressedWorkspaceStatus, reserveHostWorkspace } from "@/lib/execution-host/workspace-preparation";
+import { readAddressedWorkspaceChangeSummary, readAddressedWorkspaceReviewFingerprint, readAddressedWorkspaceStatus, reserveHostWorkspace } from "@/lib/execution-host/workspace-preparation";
 import { reserveWorkspaceWorkload } from "@/lib/execution-host/workspace-workloads";
 import { reserveRunHostCapacity } from "@/lib/execution-host/host-capacity";
 import { promoteNextPending, takeSchedulerLock, tryStartRun } from "@/lib/scheduler";
@@ -432,7 +434,7 @@ it("IT-EDGE-RPC-01 RPS-04 only B resolves the approved source and both replicas 
   }
 }, 90_000);
 
-it("IT-RPC-03 recovers B's inputs and preflight with no selected endpoint and a narrow default", async () => {
+it("IT-RPC-03 IT-RPC-07 IT-EDGE-RPC-05 recovers B's inputs and preflight with no selected endpoint and a narrow default", async () => {
   const database = await startMainPostgresTestDb({ databaseName: "rpe_owner_recovery" });
   const root = await mkdtemp(join(tmpdir(), "rpe-owner-"));
   vi.stubEnv("AUTH_URL", "https://maister.example.test");
@@ -567,6 +569,57 @@ it("IT-RPC-03 recovers B's inputs and preflight with no selected endpoint and a 
         runId, assignmentId: current.id, operationKey: "no-driver", kind: "workspace.checkpoint",
       })).rejects.toMatchObject({ code: "PRECONDITION" });
       expect((await listCommandsForRun(db, runId)).some((item) => item.kind === "workspace.checkpoint")).toBe(false);
+      // IT-RPC-07 and IT-EDGE-RPC-05. The preparation assignment survives release.
+      const [workspace] = await db.select().from(workspaces).where(eq(workspaces.runId, runId));
+      const { executionWorkspaceId: handle, workspaceGeneration: generation } = workspace;
+      if (!handle || !generation || !backend.getWorkspaceChangeSummary)
+        throw new Error("The prepared workspace must remain inspectable");
+      const review = () => readAddressedWorkspaceChangeSummary(
+        db, workspace, { base: commit, fingerprint: "review" }, AbortSignal.timeout(10_000),
+      );
+      const activeReview = await review();
+      await db.transaction((tx) => releaseAssignmentForRun(tx, runId, "run_terminal"));
+      const summary = await review();
+      expect(summary).toEqual(activeReview);
+      await expect(readAddressedWorkspaceReviewFingerprint(second, { ...workspace, projectId: randomUUID() }, commit))
+        .rejects.toMatchObject({ details: { reason: "source_access_revoked" } });
+      await expect(readAddressedWorkspaceChangeSummary(second, workspace, { checkpointId: randomUUID() }, AbortSignal.timeout(10_000)))
+        .rejects.toMatchObject({ details: { reason: "execution_host_workspace_not_owned" } });
+      expect(summary).toMatchObject({ runId, generation, handle, baseCommit: commit });
+      const fingerprint = await readAddressedWorkspaceReviewFingerprint(db, workspace, commit);
+      expect(fingerprint.sha256).toBe(summary.sha256);
+      const request = { operation: "getWorkspaceChangeSummary" as const,
+        arguments: [handle, { generation, base: commit, fingerprint: "review" as const }] as [string, WorkspaceChangeSummaryQuery] };
+      await assertExecutionHostReadOwner(db, hostId, request);
+      await expect(validateExecutionHostReadResult(second, hostId, request, {
+        status: 200, body: { ...summary, runId: randomUUID() },
+      })).rejects.toMatchObject({ code: "ACP_PROTOCOL" });
+      const changedSource = new Error("Roll back the isolated source replacement");
+      await expect(second.transaction(async (tx) => {
+        await tx.update(projects).set({ mainBranch: "changed-source" }).where(eq(projects.id, projectId));
+        await expect(validateExecutionHostReadResult(tx, hostId, request, { status: 200, body: summary }))
+          .rejects.toMatchObject({ details: { reason: "source_access_revoked" } });
+        throw changedSource;
+      })).rejects.toBe(changedSource);
+      const readSummary = backend.getWorkspaceChangeSummary;
+      registerApplicationLifecycle({
+        quiesce() {}, async drain() {},
+        outboundExecutionHostTransport(id) {
+          expect(id).toBe(hostId);
+          return {
+            ...owner,
+            async getWorkspaceChangeSummary(...args) {
+              const result = await readSummary(...args);
+              await second.update(workspaces).set({ workspaceGeneration: generation + 1 }).where(eq(workspaces.id, workspace.id));
+              return result;
+            },
+          };
+        },
+      });
+      await expect(readAddressedWorkspaceChangeSummary(db, workspace, { base: commit }, AbortSignal.timeout(10_000)))
+        .rejects.toMatchObject({ details: { reason: "source_access_revoked" } });
+      await expect(validateExecutionHostReadResult(db, hostId, request, { status: 200, body: summary }))
+        .rejects.toMatchObject({ details: { reason: "source_access_revoked" } });
     });
   } finally {
     if (previous) registerApplicationLifecycle(previous);

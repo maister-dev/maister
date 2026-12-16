@@ -16,7 +16,7 @@ description: |
   the named personal owner regardless of admin role. Other Web methods require admin authority.
   Deny other viewers as source_not_visible. Check Sec-Fetch-Site before
   mutation and return private, no-store responses. Expiry never grants a new effect.
-x-transition-from-direct-only: [getWorkspaceChangeSummary, getWorkspaceFileMedia, captureWorkspaceAttachment]
+x-transition-from-direct-only: [getWorkspaceFileMedia, captureWorkspaceAttachment]
 x-remain-direct-only: [writeSharedMedia, "*Stand*"]
 x-variants:
   - workspace.git.v1
@@ -879,7 +879,7 @@ definitions:
     properties:
       handle: {"$ref":"#/definitions/Id"}
       generation: {"$ref":"#/definitions/Positive"}
-      base: {"$ref":"#/definitions/Ref"}
+      base: {"$ref":"#/definitions/Sha"}
   ChangeSummary:
     type: object
     additionalProperties: false
@@ -887,9 +887,12 @@ definitions:
     properties:
       handle: {"$ref":"#/definitions/Id"}
       generation: {"$ref":"#/definitions/Positive"}
-      base: {"$ref":"#/definitions/Ref"}
+      base: {"$ref":"#/definitions/Sha"}
       checkpointId: {"$ref":"#/definitions/Uuid"}
       fingerprint: {"const":"review"}
+    allOf:
+      - {"not":{"required":["checkpointId","base"]}}
+      - {"if":{"required":["fingerprint"]},"then":{"required":["base"]}}
   ChangePreview:
     type: object
     additionalProperties: false
@@ -994,8 +997,8 @@ x-examples:
   McpProbe: {"operationId":"11111111-1111-4111-8111-111111111111","hostId":"fixture","storeId":"fixture","requestDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","authorityDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","deadline":"2026-12-15T18:00:00Z","projectId":"fixture","grantRevision":"1","sourceRevision":"0","runnerId":"fixture","runnerRevision":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","approvedProfile":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","bindingId":"binding","serverId":"server","transport":"stdio"}
   ProjectObject: {"objectId":"11111111-1111-4111-8111-111111111111","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","byteLength":1024}
   TransferWindow: {"ticketId":"11111111-1111-4111-8111-111111111111","objectId":"11111111-1111-4111-8111-111111111111","hostId":"fixture","storeId":"fixture","sessionId":"11111111-1111-4111-8111-111111111111","generation":"1","correlationId":"11111111-1111-4111-8111-111111111111","direction":"fromHost","offset":0,"length":1024,"sha256":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc","expiresAt":"2026-12-15T18:00:00Z"}
-  WorkspaceBase: {"handle":"fixture","generation":1,"base":"main"}
-  ChangeSummary: {"handle":"fixture","generation":1,"base":"main","fingerprint":"review"}
+  WorkspaceBase: {"handle":"fixture","generation":1,"base":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}
+  ChangeSummary: {"handle":"fixture","generation":1,"base":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","fingerprint":"review"}
   ChangePreview: {"handle":"fixture","generation":1,"base":"main","mode":"changes"}
   FileMedia: {"handle":"fixture","generation":1,"base":"main","path":"image.png","sourceWitness":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","side":"base"}
   PublicationTarget: {"handle":"fixture","generation":1,"remoteId":"origin","targetRef":"refs/heads/main"}

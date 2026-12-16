@@ -1,4 +1,5 @@
 import type {
+  WorkspaceChangeSummaryQuery,
   WorkspaceDiffQuery,
   WorkspaceLogQuery,
 } from "./workspace-prepare";
@@ -17,6 +18,8 @@ export const executionHostReadOperations = [
   "getWorkspaceCommandReceipt",
   "getWorkspaceStatus",
   "getWorkspaceDiff",
+  "getWorkspaceChangeSummary",
+  "getWorkspaceReviewFingerprint",
   "getWorkspaceLog",
   "listSessionsForRun",
   "streamRuntimeEvents",
@@ -58,6 +61,14 @@ export type ExecutionHostRead =
   | {
       operation: "getWorkspaceDiff";
       arguments: [handle: string, query: WorkspaceDiffQuery];
+    }
+  | {
+      operation: "getWorkspaceChangeSummary";
+      arguments: [handle: string, query: WorkspaceChangeSummaryQuery];
+    }
+  | {
+      operation: "getWorkspaceReviewFingerprint";
+      arguments: [handle: string, query: { generation: number; base: string }];
     }
   | {
       operation: "getWorkspaceLog";
@@ -198,6 +209,25 @@ function readWorkspaceDiffQuery(value: unknown): WorkspaceDiffQuery {
     ...(checkpointId === undefined ? {} : { checkpointId }),
     ...(format === undefined ? {} : { format }),
   };
+}
+
+function readWorkspaceSummaryQuery(value: unknown): WorkspaceChangeSummaryQuery {
+  if (!value || typeof value !== "object" || Array.isArray(value) ||
+      Object.keys(value).some((key) => !["generation", "base", "checkpointId", "fingerprint"].includes(key)))
+    throw new Error("Invalid execution-host workspace summary query");
+  const { fingerprint, ...range } = value as Record<string, unknown>;
+  const query = readWorkspaceDiffQuery(range);
+  if (fingerprint === undefined) return query;
+  if (fingerprint !== "review" || query.base === undefined)
+    throw new Error("Invalid execution-host review fingerprint range");
+  return { ...query, fingerprint };
+}
+
+function readWorkspaceFingerprintQuery(value: unknown): { generation: number; base: string } {
+  const range = exactRecord(value, ["generation", "base"]);
+  const { generation, base } = readWorkspaceDiffQuery(range);
+  if (!base) throw new Error("Missing execution-host review base");
+  return { generation, base };
 }
 
 function readWorkspaceLogQuery(value: unknown): WorkspaceLogQuery {
@@ -362,34 +392,20 @@ export function readCommand(value: unknown): ExecutionHostReadCommand {
       kind: "command",
       payload: { operation, arguments: [args[0], args[1]] },
     };
-  if (
-    operation === "getWorkspaceDiff" &&
-    args.length === 2 &&
-    typeof args[0] === "string" &&
-    /^ws_[a-f0-9]{32}$/u.test(args[0])
-  )
-    return {
-      ...context,
-      kind: "command",
-      payload: {
-        operation,
-        arguments: [args[0], readWorkspaceDiffQuery(args[1])],
-      },
-    };
-  if (
-    operation === "getWorkspaceLog" &&
-    args.length === 2 &&
-    typeof args[0] === "string" &&
-    /^ws_[a-f0-9]{32}$/u.test(args[0])
-  )
-    return {
-      ...context,
-      kind: "command",
-      payload: {
-        operation,
-        arguments: [args[0], readWorkspaceLogQuery(args[1])],
-      },
-    };
+  if (args.length === 2 && typeof args[0] === "string" && /^ws_[a-f0-9]{32}$/u.test(args[0])) {
+    const handle = args[0];
+    const frame = { ...context, kind: "command" as const };
+    switch (operation) {
+      case "getWorkspaceDiff":
+        return { ...frame, payload: { operation, arguments: [handle, readWorkspaceDiffQuery(args[1])] } };
+      case "getWorkspaceChangeSummary":
+        return { ...frame, payload: { operation, arguments: [handle, readWorkspaceSummaryQuery(args[1])] } };
+      case "getWorkspaceReviewFingerprint":
+        return { ...frame, payload: { operation, arguments: [handle, readWorkspaceFingerprintQuery(args[1])] } };
+      case "getWorkspaceLog":
+        return { ...frame, payload: { operation, arguments: [handle, readWorkspaceLogQuery(args[1])] } };
+    }
+  }
   if (operation === "streamRuntimeEvents" && args.length === 1) {
     const cursor = exactRecord(args[0], ["streamId", "afterSequence"]);
     if (

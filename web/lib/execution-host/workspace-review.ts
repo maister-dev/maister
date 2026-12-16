@@ -40,8 +40,8 @@ import {
 import {
   captureAddressedWorkspaceAttachment,
   lockWorkspaceCaptureSource,
-  readAddressedWorkspaceDiff,
-  readAddressedWorkspaceLog,
+  openAddressedWorkspaceDiff,
+  openAddressedWorkspaceLog,
   readAddressedWorkspaceStatus,
 } from "./workspace-preparation";
 
@@ -216,7 +216,7 @@ export async function readAddressedWorkspacePatch(
   sizeBytes: number;
 }> {
   input.signal.throwIfAborted();
-  const { object: reference, baseCommit } = await readAddressedWorkspaceDiff(
+  const { result: { object: reference, baseCommit }, recheck } = await openAddressedWorkspaceDiff(
     input.db,
     input.workspace,
     input.range,
@@ -229,6 +229,7 @@ export async function readAddressedWorkspacePatch(
   const { text: patch, sizeBytes } = await readWorkspaceReviewText(
     input,
     reference,
+    recheck,
     {
       logicalName: "workspace-diff.patch",
       mimeType: "text/x-diff",
@@ -245,12 +246,12 @@ export async function readAddressedWorkspaceHistory(
     Readonly<{ page: Omit<WorkspaceLogQuery, "generation"> }>,
 ): Promise<WorkspaceLogPage> {
   input.signal.throwIfAborted();
-  const { object: reference } = await readAddressedWorkspaceLog(
+  const { result: { object: reference }, recheck } = await openAddressedWorkspaceLog(
     input.db,
     input.workspace,
     input.page,
   );
-  const { text } = await readWorkspaceReviewText(input, reference, {
+  const { text } = await readWorkspaceReviewText(input, reference, recheck, {
     logicalName: WORKSPACE_LOG_OBJECT_NAME,
     mimeType: "application/json",
     maxBytes: WORKSPACE_LOG_MAX_BYTES,
@@ -275,10 +276,8 @@ export async function readAddressedWorkspaceCommitSet(
 }> {
   input.signal.throwIfAborted();
   const {
-    object: reference,
-    baseCommit,
-    headCommit,
-  } = await readAddressedWorkspaceLog(input.db, input.workspace, {
+    result: { object: reference, baseCommit, headCommit }, recheck,
+  } = await openAddressedWorkspaceLog(input.db, input.workspace, {
     base: input.base,
     head: input.head,
   });
@@ -287,7 +286,7 @@ export async function readAddressedWorkspaceCommitSet(
       "ACP_PROTOCOL",
       "The selected supervisor returned a different commit set range",
     );
-  const content = await readWorkspaceReviewText(input, reference, {
+  const content = await readWorkspaceReviewText(input, reference, recheck, {
     logicalName: WORKSPACE_COMMIT_SET_OBJECT_NAME,
     mimeType: "text/plain",
     maxBytes: WORKSPACE_LOG_MAX_BYTES,
@@ -321,7 +320,7 @@ export async function readAddressedWorkspaceReviewSnapshot(
     Readonly<{ range: { base: string } | { checkpointId: string } }>,
 ): Promise<WorkspaceGitReview & { sha256: string }> {
   input.signal.throwIfAborted();
-  const { object: reference, baseCommit } = await readAddressedWorkspaceDiff(
+  const { result: { object: reference, baseCommit }, recheck } = await openAddressedWorkspaceDiff(
     input.db,
     input.workspace,
     {
@@ -329,7 +328,7 @@ export async function readAddressedWorkspaceReviewSnapshot(
       format: "review",
     },
   );
-  const { text } = await readWorkspaceReviewText(input, reference, {
+  const { text } = await readWorkspaceReviewText(input, reference, recheck, {
     logicalName: WORKSPACE_REVIEW_OBJECT_NAME,
     mimeType: "application/json",
     maxBytes: WORKSPACE_REVIEW_MAX_BYTES,
@@ -359,6 +358,7 @@ export async function readAddressedWorkspaceReviewSnapshot(
 async function readWorkspaceReviewText(
   input: WorkspaceReview,
   reference: WorkspaceInputObject,
+  recheck: () => Promise<void>,
   expected: Readonly<{
     logicalName: string;
     mimeType: string;
@@ -397,6 +397,8 @@ async function readWorkspaceReviewText(
         signal,
       });
 
+      await recheck();
+      signal.throwIfAborted();
       return {
         text: new TextDecoder().decode(content.bytes),
         sizeBytes: Number(object.sizeBytes),

@@ -1665,6 +1665,8 @@ components:
                 - getWorkspaceCommandReceipt
                 - getWorkspaceStatus
                 - getWorkspaceDiff
+                - getWorkspaceChangeSummary
+                - getWorkspaceReviewFingerprint
                 - getWorkspaceLog
                 - listSessionsForRun
                 - streamRuntimeEvents
@@ -1734,6 +1736,8 @@ components:
                 - getWorkspaceCommandReceipt
                 - getWorkspaceStatus
                 - getWorkspaceDiff
+                - getWorkspaceChangeSummary
+                - getWorkspaceReviewFingerprint
                 - getWorkspaceLog
                 - listSessionsForRun
                 - streamRuntimeEvents

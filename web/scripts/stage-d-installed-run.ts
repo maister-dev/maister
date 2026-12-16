@@ -247,6 +247,30 @@ export async function observeMutationGates(
   return results;
 }
 
+/** IT-RPC-07. Read the retained owner through both authenticated browser routes. */
+async function verifyRetainedReview(page: Page, runId: string, expectedBase: string) {
+  const read = async (surface: "diff" | "change-summary", scope: "review" | "last-node") => {
+    const response = await page.request.get(`/api/runs/${runId}/${surface}?scope=${scope}${surface === "diff" ? "&raw=1" : ""}`);
+    assert.equal(response.status(), 200, `${surface} ${scope} returned ${response.status()} for ${runId}`);
+    return response.json() as Promise<{
+      scope: string; baseCommit: string; reviewSourceFingerprint: string | null;
+      files?: { path: string }[]; diff?: string;
+    }>;
+  };
+  const review = await read("diff", "review");
+  const summary = await read("change-summary", "review");
+  assert.match(review.reviewSourceFingerprint ?? "", /^sha256:[a-f0-9]{64}$/u);
+  assert.equal(summary.reviewSourceFingerprint, review.reviewSourceFingerprint);
+  assert.equal(summary.baseCommit, review.baseCommit);
+  const last = await read("change-summary", "last-node");
+  assert.equal(last.baseCommit, expectedBase);
+  assert(last.files?.some(({ path }) => path === proofFile));
+  const patch = await read("diff", "last-node");
+  assert.equal(patch.baseCommit, expectedBase);
+  assert.match(patch.diff ?? "", /\+Rewound on the enrolled supervisor/u);
+  return { fingerprint: summary.reviewSourceFingerprint, checkpoint: expectedBase };
+}
+
 /** IT-RPC-05. Correlate both Git commands with B's private receipt and Web's projected event. */
 export async function observeEntryCheckpoint(
   page: Page, database: StartedPostgresTestDb, host: InstalledRunFixture, hostId: string, mode: "wss" | "httpsPoll",
@@ -312,7 +336,8 @@ export async function observeEntryCheckpoint(
       assert.equal(await git(worktree.real_path, "rev-parse", "--verify", ref + "^{tree}"), rows[0].tree);
       assert.equal(await readFile(join(worktree.real_path, proofFile), "utf8"), "Before the Run\nRewound on the enrolled supervisor\n");
       assert.equal(native.prepare("SELECT count(*) AS n FROM command_receipts WHERE run_id=? AND kind='session.prompt'").get(runId)?.n, 2);
-      return { mode, checkpoint, restore, tree: rows[0].tree, attempts };
+      const review = await verifyRetainedReview(page, runId, String(rows[2].snapshot));
+      return { mode, checkpoint, restore, tree: rows[0].tree, attempts, review };
     } finally {
       native.close();
     }

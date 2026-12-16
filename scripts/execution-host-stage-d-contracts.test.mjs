@@ -131,6 +131,9 @@ test("remote project design keeps one closed profile separate from live Stage D 
     assert.equal(check("Block", { type: "workspace_file_ref", relativePath: "file", ordinal }), ordinal >= 0 && ordinal <= 29);
   }
   for (const type of ["resource", "resource_link"]) assert.equal(check("Block", { type, uri: "file:///tmp" }), false);
+  assert.equal(check("ChangeSummary", { ...examples.ChangeSummary, base: undefined }), false);
+  assert.equal(check("ChangeSummary", { ...examples.ChangeSummary, checkpointId: examples.Remote.operationId }), false);
+  assert.equal(check("WorkspaceBase", { ...examples.WorkspaceBase, base: "HEAD" }), false);
   for (const method of ["getWorkspaceReviewFingerprint", "getWorkspaceRepositoryFiles", "getWorkspaceChangeSummary",
     "getWorkspaceChangePreview", "getWorkspaceFileMedia", "getWorkspacePublicationTarget", "getWorkspacePullRequest"]) {
     assert.ok(spec["x-run-fragments"][method], method);
@@ -297,7 +300,7 @@ test("Stage D inventory covers the complete direct transport and marks operation
   const methods = [...direct.matchAll(/^  (\w+)\??\(/gm)].map((entry) => entry[1]);
   assert.deepEqual(Object.keys(operations).sort(), methods.sort());
   const directOnly = new Set([
-    "getWorkspaceChangeSummary", "getWorkspaceFileMedia", "captureWorkspaceAttachment", "writeSharedMedia",
+    "getWorkspaceFileMedia", "captureWorkspaceAttachment", "writeSharedMedia",
   ]);
   for (const [name, operation] of Object.entries(operations)) {
     assert.ok(operation.authority && operation.owner);

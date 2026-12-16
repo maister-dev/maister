@@ -4,23 +4,21 @@ import type {
   ExecutionHostReadResult,
 } from "../../../../runtime/execution-host-reads";
 
-import { and, eq, gt, isNull } from "drizzle-orm";
+import { and, eq, gt } from "drizzle-orm";
 import pino from "pino";
 
 import {
   executionAssignments,
   executionCommands,
-  workspaces,
 } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import { readScopedSessionInventory } from "@/lib/supervisor-client";
 import {
-  WorkspaceEvidenceObjectSchema,
   WorkspaceRevisionObservationSchema,
   WorkspaceSourceRefPageSchema,
-  WorkspaceStatusSchema,
 } from "@/lib/execution-host/workspace-prepare-schema";
 import { parseExecutionHostCapabilities } from "../../../../runtime/structured-ask-capability";
+import { isWorkspaceRead, requireWorkspaceReadOwner, validateWorkspaceRead } from "../workspace-read-authority";
 import { requireAppliedProjectBinding } from "../project-binding-delivery";
 
 const log = pino({ name: "execution-host-read-authority" });
@@ -84,36 +82,8 @@ export async function assertExecutionHostReadOwner(
 
     return;
   }
-  if (
-    request.operation === "getWorkspaceStatus" ||
-    request.operation === "getWorkspaceDiff" ||
-    request.operation === "getWorkspaceLog"
-  ) {
-    const handle = request.arguments[0];
-    const generation =
-      request.operation === "getWorkspaceStatus"
-        ? request.arguments[1]
-        : request.arguments[1].generation;
-    const [owner] = await db
-      .select({ id: workspaces.id })
-      .from(workspaces)
-      .where(
-        and(
-          eq(workspaces.executionHostId, hostId),
-          eq(workspaces.executionWorkspaceId, handle),
-          eq(workspaces.workspaceGeneration, generation),
-          eq(workspaces.ownershipKind, "host_owned"),
-          isNull(workspaces.removedAt),
-        ),
-      )
-      .limit(1);
-
-    if (!owner)
-      throw unavailable(
-        "execution_host_workspace_not_owned",
-        "The host does not retain this workspace generation",
-      );
-
+  if (isWorkspaceRead(request)) {
+    await requireWorkspaceReadOwner(db, hostId, request);
     return;
   }
   if (request.operation === "streamRuntimeEvents")
@@ -223,40 +193,6 @@ export async function validateExecutionHostReadResult(
     );
     await assertExecutionHostReadOwner(db, hostId, request);
   }
-  if (request.operation === "getWorkspaceStatus" && result.status === 200) {
-    const status = WorkspaceStatusSchema.safeParse(result.body);
-    const [handle, generation] = request.arguments;
-
-    if (
-      !status.success ||
-      status.data.workspace.handle !== handle ||
-      status.data.workspace.generation !== generation
-    )
-      throw new MaisterError(
-        "ACP_PROTOCOL",
-        "Workspace status identifies a different retained workspace",
-      );
-    await assertExecutionHostReadOwner(db, hostId, request);
-  }
-  if (
-    (request.operation === "getWorkspaceDiff" ||
-      request.operation === "getWorkspaceLog") &&
-    result.status === 200
-  ) {
-    const object = WorkspaceEvidenceObjectSchema.safeParse(result.body);
-
-    if (
-      !object.success ||
-      object.data.generation !== request.arguments[1].generation ||
-      (request.operation === "getWorkspaceLog" &&
-        request.arguments[1].base !== undefined &&
-        (object.data.baseCommit !== request.arguments[1].base ||
-          object.data.headCommit !== request.arguments[1].head))
-    )
-      throw new MaisterError(
-        "ACP_PROTOCOL",
-        "Workspace evidence identifies a different retained workspace generation",
-      );
-    await assertExecutionHostReadOwner(db, hostId, request);
-  }
+  if (isWorkspaceRead(request) && result.status === 200)
+    await validateWorkspaceRead(db, hostId, request, result.body);
 }

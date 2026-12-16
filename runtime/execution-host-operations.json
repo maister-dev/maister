@@ -359,6 +359,15 @@
       "deadlineMs": 10000,
       "outcome": "read"
     },
+    "getWorkspaceChangeSummary": {
+      "profile": "control",
+      "direction": "webToHost",
+      "direct": "createLocalDirectTransport.getWorkspaceChangeSummary",
+      "authority": "workspaceReader",
+      "owner": "workspace generation and recorded Run",
+      "deadlineMs": 10000,
+      "outcome": "read"
+    },
     "getWorkspaceReviewFingerprint": {
       "profile": "control",
       "direction": "webToHost",
@@ -537,15 +546,6 @@
       "authority": "standOperationGrant",
       "owner": "stand connector operation journal",
       "deadlineMs": null,
-      "outcome": "directOnly"
-    },
-    "getWorkspaceChangeSummary": {
-      "profile": "directOnly",
-      "direction": "webToHost",
-      "direct": "createLocalDirectTransport.getWorkspaceChangeSummary",
-      "authority": "workspaceReader",
-      "owner": "workspace generation and recorded Run",
-      "deadlineMs": 10000,
       "outcome": "directOnly"
     },
     "getWorkspaceFileMedia": {

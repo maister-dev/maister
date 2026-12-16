@@ -5,7 +5,9 @@ import type { createExecutionHostWssGateway } from "./wss-gateway";
 import { readTransportCommandReceipt } from "../command-receipt";
 import { verifyRuntimeObjectResponse } from "../runtime-object-response";
 import {
+  WorkspaceChangeSummarySchema,
   WorkspaceCommandReceiptSchema,
+  WorkspaceReviewFingerprintSchema,
   WorkspaceEvidenceObjectSchema,
   WorkspaceRevisionObservationSchema,
   WorkspaceSourceRefPageSchema,
@@ -216,6 +218,17 @@ export function createOutboundExecutionHostTransport(
           operation: "getWorkspaceDiff",
           arguments: [handle, query],
         }),
+      );
+    },
+    async getWorkspaceChangeSummary(handle, query, signal) {
+      signal.throwIfAborted();
+      const result = await read({ operation: "getWorkspaceChangeSummary", arguments: [handle, query] });
+      signal.throwIfAborted();
+      return WorkspaceChangeSummarySchema.parse(result);
+    },
+    async getWorkspaceReviewFingerprint(handle, query) {
+      return WorkspaceReviewFingerprintSchema.parse(
+        await read({ operation: "getWorkspaceReviewFingerprint", arguments: [handle, query] }),
       );
     },
     async getWorkspaceLog(handle, query) {

@@ -105,6 +105,19 @@ function workloadReadPath(
       if (format !== undefined) query.set("format", format);
       return `/v1/workspaces/${encodeURIComponent(handle)}/diff?${query}`;
     }
+    case "getWorkspaceChangeSummary": {
+      const [handle, { generation, base, checkpointId, fingerprint }] = request.arguments;
+      const query = new URLSearchParams({ generation: String(generation) });
+      if (base !== undefined) query.set("base", base);
+      if (checkpointId !== undefined) query.set("checkpointId", checkpointId);
+      if (fingerprint !== undefined) query.set("fingerprint", fingerprint);
+      return `/v1/workspaces/${encodeURIComponent(handle)}/change-summary?${query}`;
+    }
+    case "getWorkspaceReviewFingerprint": {
+      const [handle, { generation, base }] = request.arguments;
+      const query = new URLSearchParams({ generation: String(generation), base });
+      return `/v1/workspaces/${encodeURIComponent(handle)}/review-fingerprint?${query}`;
+    }
     case "getWorkspaceLog": {
       const [handle, { generation, base, head, cursor, limit }] =
         request.arguments;
