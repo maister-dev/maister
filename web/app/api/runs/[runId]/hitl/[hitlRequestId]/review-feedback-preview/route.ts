@@ -19,6 +19,7 @@ import {
   assertReviewFeedbackPresent,
   buildReviewFeedbackPreview,
 } from "@/lib/review-comments/feedback-packet";
+import { authorizeReviewFeedback } from "@/lib/services/human-hitl-authority";
 import { assertNoActiveGateChatTurn } from "@/lib/services/gate-chat";
 
 // FIXME(any): dual drizzle-orm peer-dep variants.
@@ -150,6 +151,11 @@ export async function POST(
       );
     }
 
+    const authorize = () => getDb().transaction((tx) =>
+      authorizeReviewFeedback(tx, runId, run.projectId, {
+        version: 1, answeredVia: "session", ownerUserId: user.id,
+      }));
+    await authorize();
     await assertNoActiveGateChatTurn(db, hitlRequestId);
 
     const preview = await buildReviewFeedbackPreview({
@@ -159,6 +165,7 @@ export async function POST(
       response: parsed.data.response,
     });
 
+    await authorize();
     assertReviewFeedbackPresent({
       packet: preview.feedback,
       schema: hitl.schema,

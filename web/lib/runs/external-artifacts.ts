@@ -2,6 +2,8 @@ import "server-only";
 
 import type { Db } from "@/lib/execution-host/db";
 
+import { isDeepStrictEqual } from "node:util";
+
 import { and, asc, eq, gt, sql } from "drizzle-orm";
 import { z } from "zod";
 
@@ -55,6 +57,8 @@ function artifactMetadata(db: Db) {
       hasFilePreview: sql<boolean>`coalesce(jsonb_typeof(${artifacts.locator}->'externalTextPreview') = 'object', false)`,
       contentType: objects.mimeType,
       objectId: objects.id,
+      generation: objects.generation,
+      sha256: objects.sha256,
       objectSize: objects.sizeBytes,
       state: objects.state,
     })
@@ -177,6 +181,7 @@ export async function readExternalArtifact(
   runId: string,
   artifactId: string,
   signal: AbortSignal,
+  authorizeWindow?: () => Promise<void>,
 ) {
   if (!selector.safeParse(artifactId).success)
     throw new MaisterError("CONFIG", "Invalid artifact selector");
@@ -252,6 +257,11 @@ export async function readExternalArtifact(
     runId,
     objectId: row.objectId,
     signal,
+    authorizeWindow: async () => {
+      await authorizeWindow?.();
+      const [current] = await artifactMetadata(db).where(filter).limit(1);
+      if (!isDeepStrictEqual(current, row)) evidenceUnavailable("resource_unavailable");
+    },
     range: { start: 0, end: TEXT_PREVIEW_LOOKAHEAD_BYTES - 1 },
   });
   const sourceTruncated =
@@ -261,7 +271,7 @@ export async function readExternalArtifact(
 
   if (
     !current ||
-    current.objectId !== row.objectId ||
+    !isDeepStrictEqual(current, row) ||
     current.state !== "available"
   )
     evidenceUnavailable("resource_unavailable");

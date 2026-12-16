@@ -57,13 +57,12 @@ export async function GET(
         },
       });
 
+    const readContent = () => readRuntimeObjectContent({
+      db, runId, objectId: publication.objectId, signal: request.signal,
+      authorizeWindow: () => db.transaction(publication.authorize),
+    });
     if (kind === "original") {
-      const { content } = await readRuntimeObjectContent({
-        db,
-        runId,
-        objectId: publication.objectId,
-        signal: request.signal,
-      });
+      const { content } = await readContent();
       await db.transaction(publication.authorize);
 
       return new Response(new Uint8Array(content.bytes), {
@@ -79,14 +78,14 @@ export async function GET(
     }
     const type = passiveType.safeParse(publication.mediaType);
     if (kind === "preview" && isRecordingMediaType(publication.mediaType)) {
-      const { object, content } = await readRuntimeObjectContent({ db, runId, objectId: publication.objectId, signal: request.signal });
+      const { object, content } = await readContent();
       await db.transaction(publication.authorize);
       return recordingRepresentation(request, content.bytes, publication.mediaType, {
         generation: object.generation, sha256: publication.sha256,
       });
     }
     if (kind === "preview" && isPdfReviewCandidate(publication.name)) {
-      const { content } = await readRuntimeObjectContent({ db, runId, objectId: publication.objectId, signal: request.signal });
+      const { content } = await readContent();
       const response = await pdfMediaPreviewResponse(Buffer.from(content.bytes), request);
       await db.transaction(publication.authorize);
 
@@ -101,12 +100,7 @@ export async function GET(
         415,
       );
 
-    const { content } = await readRuntimeObjectContent({
-      db,
-      runId,
-      objectId: publication.objectId,
-      signal: request.signal,
-    });
+    const { content } = await readContent();
     const representation = await validatePassiveMedia(
       Buffer.from(content.bytes),
       type.data,

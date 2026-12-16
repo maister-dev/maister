@@ -52,6 +52,7 @@ export async function readImageFeedbackTarget(
     db,
     runId,
     objectId: publication.objectId,
+    authorizeWindow: () => db.transaction(publication.authorize),
     signal,
   });
   if (object.sha256 !== anchor.sha256) changed();

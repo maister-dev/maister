@@ -11,10 +11,10 @@ import { safeDownloadHeaders } from "@/lib/http/safe-download";
 import { privateErrorResponse, privateJson } from "@/lib/api/private-json";
 import { sniffRasterMediaType } from "@/lib/attachments/dialogue-attachments";
 import { hasActiveGlobalRole, requireActiveSession } from "@/lib/authz";
-import { assertRunKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosure";
+import { assertRunKnowledgeDisclosure, protectRunKnowledgeStream } from "@/lib/brain/knowledge-run-disclosure";
 import { getDb } from "@/lib/db/client";
 import { runs, scratchAttachments } from "@/lib/db/schema";
-import { isMaisterError } from "@/lib/errors";
+import { isMaisterError, MaisterError } from "@/lib/errors";
 import {
   mediaPreviewResponse,
   validatePassiveMediaQueued,
@@ -107,7 +107,7 @@ export async function GET(request: Request, { params }: Context) {
       return run;
     };
 
-    const attachment = await db.transaction(async (tx) => {
+    const loadAttachment = () => db.transaction(async (tx) => {
       const run = await authorizeForRun(tx);
 
       if (!run) return null;
@@ -124,6 +124,7 @@ export async function GET(request: Request, { params }: Context) {
       return row ?? null;
     });
 
+    const attachment = await loadAttachment();
     if (!attachment || attachment.kind !== "uploaded_file") {
       log.warn(
         { runId, attachmentId, reason: "attachment_not_found" },
@@ -132,6 +133,16 @@ export async function GET(request: Request, { params }: Context) {
 
       return unavailable();
     }
+
+    const authorizeWindow = async (): Promise<void> => {
+      const current = await loadAttachment();
+      if (!current || current.kind !== attachment.kind || current.value !== attachment.value ||
+          current.sha256 !== attachment.sha256 || current.byteSize !== attachment.byteSize ||
+          current.fileName !== attachment.fileName)
+        throw new MaisterError("UNAUTHORIZED", "The attachment changed during transfer", {
+          details: { reason: "source_access_revoked" },
+        });
+    };
 
     // ADR-245: Check passive-preview 8 MiB ceiling from metadata BEFORE fetching
     // any bytes from the execution host.
@@ -168,7 +179,8 @@ export async function GET(request: Request, { params }: Context) {
 
     if (view === "original") {
       // Stream verified original bytes directly without readRuntimeObjectContent + new Uint8Array double-buffering.
-      const { object, content } = await openRuntimeObjectContent({
+      const { object, content, recheck } = await openRuntimeObjectContent({
+        authorizeWindow,
         db,
         runId,
         objectId: attachment.value,
@@ -190,13 +202,7 @@ export async function GET(request: Request, { params }: Context) {
         return unavailable();
       }
 
-      // Re-check current authorization immediately before emitting original bytes.
-      const stillAuthorized = await db.transaction((tx) => authorizeForRun(tx));
-
-      if (!stillAuthorized) {
-        await content.body.cancel().catch(() => undefined);
-        return unavailable();
-      }
+      const body = await protectRunKnowledgeStream(db, { kind: "user", userId: user.id }, runId, content.body, recheck);
       const headers = new Headers(
         safeDownloadHeaders({
           fileName: attachment.fileName ?? "attachment",
@@ -222,10 +228,11 @@ export async function GET(request: Request, { params }: Context) {
         "served scratch attachment download",
       );
 
-      return new Response(content.body, { headers });
+      return new Response(body, { headers });
     }
 
     const { object, content } = await readRuntimeObjectContent({
+      authorizeWindow,
       db,
       runId,
       objectId: attachment.value,

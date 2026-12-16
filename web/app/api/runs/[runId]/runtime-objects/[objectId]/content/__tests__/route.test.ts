@@ -125,6 +125,8 @@ describe("GET /api/runs/[runId]/runtime-objects/[objectId]/content", () => {
     );
     expect(openRuntimeObjectContent).toHaveBeenCalledWith({
       db: {},
+      expected: loadedObject(),
+      authorizeWindow: expect.any(Function),
       runId: RUN_ID,
       objectId: OBJECT_ID,
       range: { start: 1, end: 5 },

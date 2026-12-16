@@ -6,6 +6,7 @@ import { InvalidRecording, recordingMediaTypeForPath, validateRecording } from "
 import { and, eq } from "drizzle-orm";
 
 import { privateErrorResponse, privateJson } from "@/lib/api/private-json";
+import { bindArtifactSource } from "@/lib/runs/artifact-source";
 import { requireActiveSession } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
 import { artifactInstances } from "@/lib/db/schema";
@@ -32,7 +33,7 @@ export async function GET(
     const user = await requireActiveSession();
     const db = getDb();
     const [artifact] = await db
-      .select({ locator: artifactInstances.locator })
+      .select()
       .from(artifactInstances)
       .where(
         and(
@@ -45,7 +46,9 @@ export async function GET(
     const objectId = artifact.locator.objectId;
     const loaded = await getRuntimeObjectForRun({ db, runId, objectId });
     if (!loaded) return privateJson({ message: "not found" }, 404);
-    await authorizeRuntimeObjectContentActor(loaded, user.id);
+    const authorizeWindow = bindArtifactSource(db, artifact, () =>
+      authorizeRuntimeObjectContentActor(loaded, user.id));
+    await authorizeWindow();
     const mediaName = artifact.locator.mediaName ?? loaded.object.logicalName;
     const recording = recordingMediaTypeForPath(mediaName);
     if (request.headers.has("range") && !recording)
@@ -72,6 +75,8 @@ export async function GET(
       runId,
       objectId,
       signal: request.signal,
+      expected: loaded,
+      authorizeWindow,
     });
     const bytes = Buffer.from(content.bytes);
     if (recording && loaded.object.sha256) {
@@ -81,12 +86,12 @@ export async function GET(
         if (!(error instanceof InvalidRecording)) throw error;
         return privateJson({ message: error.message, details: { reason: "invalid_media" } }, 422);
       }
-      await authorizeRuntimeObjectContentActor(loaded, user.id);
+      await authorizeWindow();
       return recordingRepresentation(request, bytes, recording, { generation: loaded.object.generation, sha256: loaded.object.sha256 });
     }
     if (isPdfReviewCandidate(mediaName)) {
       const response = await pdfMediaPreviewResponse(bytes, request);
-      await authorizeRuntimeObjectContentActor(loaded, user.id);
+      await authorizeWindow();
 
       return response;
     }
@@ -100,7 +105,7 @@ export async function GET(
         415,
       );
     const representation = await validatePassiveMedia(bytes, profile);
-    await authorizeRuntimeObjectContentActor(loaded, user.id);
+    await authorizeWindow();
 
     return mediaPreviewResponse(representation);
   } catch (error) {

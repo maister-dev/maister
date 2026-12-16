@@ -42,7 +42,11 @@ import {
   executionCommands,
   executionEvents,
   executionRuntimeObjects,
+  projectMembers,
+  runs,
 } from "@/lib/db/schema";
+import { authorizeRunMediaReader } from "@/lib/services/workspace-media";
+import { seedMember } from "@/test-support/durable-workers-seed";
 import { MaisterError } from "@/lib/errors";
 import { seedProjectRow, seedRun } from "@/test-support/execution-host-seed";
 import {
@@ -94,9 +98,9 @@ afterAll(async () => {
   await database?.stop();
 });
 
-async function fixture(overrides: Partial<ExecutionHostTransport> = {}) {
+async function fixture(overrides: Partial<ExecutionHostTransport> = {}, runKind: "flow" | "scratch" = "scratch") {
   const project = await seedProjectRow(database.db);
-  const runId = await seedRun(database.db, { projectId: project.id });
+  const runId = await seedRun(database.db, { projectId: project.id, runKind });
   const assignment = await db.transaction((tx) =>
     mintAssignment(tx, {
       runId,
@@ -191,6 +195,36 @@ describe("runtime object intent and seal reconciliation through a real host", ()
         reprDigest: `sha-256=:${createHash("sha256").update(input.bytes).digest("base64")}:`,
         etag: `"1-${input.sha256}"`,
       });
+    },
+  );
+
+  it.each(["membership", "generation"] as const)(
+    "IT-RPC-10 IT-EDGE-RPC-05 discards a resumed read after %s changes during transfer",
+    async (fault) => {
+      const { client, runId, input } = await fixture({}, "flow");
+      await client.uploadRuntimeObject(input);
+      await deliverAvailable(input.objectId);
+      const [run] = await db.select({ projectId: runs.projectId }).from(runs).where(eq(runs.id, runId));
+      if (!run.projectId) throw new Error("The evidence fixture requires a project");
+      const viewer = fault === "membership" ? await seedMember(database.db) : undefined;
+      if (viewer) await db.insert(projectMembers).values({ userId: viewer, projectId: run.projectId, role: "member" });
+      const authorizeWindow = async () => {
+        if (viewer) await db.transaction(authorizeRunMediaReader(runId, viewer));
+      };
+
+      await authorizeWindow();
+      await expect(readRuntimeObjectContent({
+        db, runId, objectId: input.objectId, range: { start: 2 }, authorizeWindow,
+        transportForHost: async () => ({
+          ...transport,
+          async openRuntimeObjectContent(id, options) {
+            const result = await transport.openRuntimeObjectContent(id, options);
+            if (viewer) await db.delete(projectMembers).where(eq(projectMembers.userId, viewer));
+            else await db.update(executionRuntimeObjects).set({ generation: 2 }).where(eq(executionRuntimeObjects.id, id));
+            return result;
+          },
+        }),
+      })).rejects.toMatchObject({ details: { reason: "source_access_revoked" } });
     },
   );
 

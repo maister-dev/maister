@@ -459,6 +459,7 @@ describe("GET /api/runs/[runId]/artifacts/[artifactId]/payload", () => {
     expect(res.headers.get("etag")).toBe('"1-abc"');
     expect(await res.text()).toBe("host-owned artifact");
     expect(openRuntimeObjectContent).toHaveBeenCalledWith({
+      authorizeWindow: expect.any(Function),
       db: fakeDb,
       runId: RUN_ID,
       objectId,
@@ -621,6 +622,7 @@ describe("GET /api/runs/[runId]/artifacts/[artifactId]/payload", () => {
     expect(res.status).toBe(206);
     expect(await res.text()).toBe("owned");
     expect(openRuntimeObjectContent).toHaveBeenCalledWith({
+      authorizeWindow: expect.any(Function),
       db: fakeDb,
       runId: RUN_ID,
       objectId,

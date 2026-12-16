@@ -57,6 +57,7 @@ export async function readWorkspaceEvidence(
         db,
         runId,
         objectId: reference.objectId,
+        expected: record,
         signal,
         authorizeWindow,
       });

@@ -36,6 +36,7 @@ import {
 import {
   assertPersonalHumanAnswerAllowed,
   authorizePersonalHumanAnswerSource,
+  authorizeReviewFeedback,
   lockPersonalHumanAnswer,
   parseHumanAnswerNote,
   requiresPersonalHumanGrant,
@@ -3768,8 +3769,9 @@ async function handleFormHumanResponse(
       lockedRun.projectId,
       lockedRun.companyId,
     );
-    await authorizePersonalHumanAnswerSource(tx, answerAttribution, runId);
-
+    if (reviewPreviewFingerprints && lockedRun.projectId)
+      await authorizeReviewFeedback(tx, runId, lockedRun.projectId, answerAttribution);
+    else await authorizePersonalHumanAnswerSource(tx, answerAttribution, runId);
 
     if (args.retryStoredStructuredAnswer && args.actor.kind === "user") {
       if (

@@ -147,6 +147,7 @@ import {
   getSessionUser,
   projectRolesForActions,
 } from "@/lib/authz";
+import { lockProjectReadGrant, lockProjectRepositoryReadGrant } from "@/lib/project-action-authority";
 import { RunKnowledgeNavigation } from "@/components/brain/run-knowledge-navigation";
 import { LessonExtraction } from "@/components/brain/lesson-extraction";
 import { isSettledRunStatus } from "@/lib/runs/run-status-sets";
@@ -681,9 +682,9 @@ export default async function RunDetailLayout({
   const settings = await getRunSettings(runId);
   const capabilityProfiles = await getRunCapabilityProfiles(runId);
   const resolvedSet = await getRunResolvedCapabilitySet(runId);
-  const evidence = await readOptionalRunEvidence(runId, detail.projectId);
+  const evidence = canReadRepoFiles ? await readOptionalRunEvidence(runId, detail.projectId) : null;
   const verification =
-    detail.runKind === "flow"
+    canReadRepoFiles && detail.runKind === "flow"
       ? await getFlowRunVerification(runId, detail.projectId)
       : null;
   // M39 Stream B (ADR-107): provenance for a flow that came from a centralized
@@ -2165,6 +2166,9 @@ export default async function RunDetailLayout({
     if (isRunKnowledgeUnavailable(error)) return RunSourceUnavailable();
     throw error;
   }
+
+  const grant = canReadRepoFiles ? lockProjectRepositoryReadGrant : lockProjectReadGrant;
+  if (!(await getDb().transaction((tx) => grant(tx, detail.projectId, user.id)))) notFound();
 
   let initialMemoryContext: Awaited<
     ReturnType<typeof loadRunInjectedMemoryForViewer>

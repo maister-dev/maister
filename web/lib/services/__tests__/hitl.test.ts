@@ -295,6 +295,12 @@ vi.mock("@/lib/runs/resume-driver", () => ({
     scheduleResumedSessionDriveSpy(...(args as unknown[])),
 }));
 
+// The unit fixture has no project membership tables. The review route exercises the real grant.
+vi.mock("@/lib/services/human-hitl-authority", async (original) => ({
+  ...await original<typeof import("@/lib/services/human-hitl-authority")>(),
+  authorizeReviewFeedback: vi.fn(async () => {}),
+}));
+
 vi.mock("@/lib/authz", () => ({
   requireActiveSession: vi.fn(async () => ({
     id: "u-test",

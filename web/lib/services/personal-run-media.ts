@@ -88,6 +88,7 @@ export async function respondPersonalRunAttachment(
     return privateJson({ message: "Representation is unavailable", details: { reason: "unsupported_representation" } }, 415);
   const { content } = await readRuntimeObjectContent({
     db, runId, objectId: publication.objectId, signal: request.signal,
+    authorizeWindow: () => db.transaction(publication.authorize),
   });
   const response = representation === "original" ? new Response(new Uint8Array(content.bytes), {
     headers: { ...safeDownloadHeaders({ fileName: publication.name, mediaClass: "opaque" }),

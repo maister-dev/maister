@@ -467,6 +467,15 @@ export async function openSharedMediaContent(
     } finally {
       store.close();
     }
+    await db.transaction(async (tx) => {
+      const primary = await loadSharedPrimary(tx, object);
+      const current = await pinSharedLocation(tx, primary, object);
+      if (current.publicationId !== location.publicationId || current.profileId !== location.profileId ||
+          current.fingerprint !== location.fingerprint || current.versionId !== location.versionId)
+        throw new MaisterError("UNAUTHORIZED", "The shared media source changed during transfer", {
+          details: { reason: "source_access_revoked" },
+        });
+    });
     return objectDigest(selectedHash.digest("hex"));
   };
 

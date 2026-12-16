@@ -34,6 +34,8 @@ import { safeDownloadHeaders } from "@/lib/http/safe-download";
 import { CONSENSUS_AGENT_OUTPUT_ARTIFACT_DEFS } from "@/lib/flows/graph/consensus/artifact-defs";
 import { parseSingleByteRange } from "@/lib/http/single-byte-range";
 import { runtimeRoot } from "@/lib/instance-config";
+import { bindArtifactSource } from "@/lib/runs/artifact-source";
+import { authorizeRunMediaReader } from "@/lib/services/workspace-media";
 import { getRunDetail } from "@/lib/queries/run";
 
 // FIXME(any): dual drizzle-orm peer-dep variants.
@@ -235,10 +237,10 @@ export async function GET(
 
     const locator = artifact.locator as ArtifactLocator;
 
-    // Execution objects and inline consensus output can quote private source.
-    // Both require the repository-content grant used by direct object reads.
+    // Repository files, Git evidence and agent output may contain private source.
     const requiresRepoFiles =
-      locator.kind === "execution-object" ||
+      locator.kind === "execution-object" || locator.kind === "file" ||
+      locator.kind === "git-range" || locator.kind === "git-log" ||
       (locator.kind === "inline" &&
         artifact.artifactDefId !== null &&
         CONSENSUS_AGENT_OUTPUT_ARTIFACT_DEFS.has(artifact.artifactDefId));
@@ -246,16 +248,15 @@ export async function GET(
     if (requiresRepoFiles)
       await requireProjectAction(detail.projectId, "readRepoFiles");
 
-    const authorizeContent = scratchRun
-      ? async (): Promise<void> => {
-          await authorizeProjectScratchRun(
-            getDb(),
-            runId,
-            sessionUser.id,
-            requiresRepoFiles ? "readRepoFiles" : "readBoard",
-          );
-        }
-      : undefined;
+    const authorizeContent = bindArtifactSource(getDb(), artifact, async () => {
+      if (locator.kind === "execution-object") {
+        await getDb().transaction(authorizeRunMediaReader(runId, sessionUser.id));
+        return;
+      }
+      const action = requiresRepoFiles ? "readRepoFiles" : "readBoard";
+      if (scratchRun) await authorizeProjectScratchRun(getDb(), runId, sessionUser.id, action);
+      else await requireProjectAction(detail.projectId, action);
+    });
     const views = new URL(req.url).searchParams.getAll("view");
     const preview = views.length === 1 && views[0] === "preview";
 
@@ -271,7 +272,8 @@ export async function GET(
     }
 
     if (locator.kind === "execution-object") {
-      const { object, content } = await openRuntimeObjectContent({
+      const { object, content, recheck } = await openRuntimeObjectContent({
+        authorizeWindow: authorizeContent,
         db: db as unknown as ExecutionHostDb,
         runId,
         objectId: locator.objectId,
@@ -318,7 +320,7 @@ export async function GET(
         recipient,
         runId,
         content.body,
-        authorizeContent,
+        recheck,
       );
 
       log.debug(
@@ -345,7 +347,7 @@ export async function GET(
     });
 
     await assertRunKnowledgeDisclosure(getDb(), recipient, runId);
-    await authorizeContent?.();
+    await authorizeContent();
     switch (resolved.kind) {
       case "text":
         if (preview)

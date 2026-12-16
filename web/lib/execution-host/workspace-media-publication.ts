@@ -44,7 +44,7 @@ export async function settleWorkspaceMedia(
 
   const entry = await getRuntimeObjectForRun({ db, runId, objectId });
   const object = entry?.object;
-  if (object?.state !== "available" || !object.sourceEventId)
+  if (!entry || object?.state !== "available" || !object.sourceEventId)
     return publication;
   if (
     object.logicalName !== WORKSPACE_CAPTURE_OBJECT_NAME ||
@@ -71,6 +71,7 @@ export async function settleWorkspaceMedia(
     runId,
     objectId,
     signal,
+    expected: entry,
     authorizeWindow: () => db.transaction(authorize),
   });
   const bytes = Buffer.from(content.bytes);

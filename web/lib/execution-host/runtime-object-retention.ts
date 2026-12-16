@@ -322,6 +322,10 @@ export async function sweepExpiredRuntimeObjects(
           },
         },
       );
+      logger.debug({
+        runId: candidate.runId, objectId: candidate.id, generation: candidate.generation,
+        retentionClass: candidate.retentionClass, decision: "released",
+      }, "runtime-object-retention-released");
       summary.deleted += 1;
     } catch (error) {
       if (error instanceof RuntimeObjectHeldError) {

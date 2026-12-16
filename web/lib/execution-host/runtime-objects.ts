@@ -276,7 +276,32 @@ export async function getRuntimeObjectForRun(input: {
   return rows[0] ?? null;
 }
 
+function revoked(cause?: unknown): MaisterError {
+  return new MaisterError("UNAUTHORIZED", "The evidence source changed before disclosure", {
+    cause, details: { reason: "source_access_revoked" },
+  });
+}
+
+function assertSameSource(expected: RuntimeObjectWithRun, current: RuntimeObjectWithRun | null): void {
+  const pinned = expected.object;
+  const object = current?.object;
+  if (!current || !object || expected.projectId !== current.projectId ||
+      expected.companyId !== current.companyId || expected.localPackageId !== current.localPackageId ||
+      expected.createdByUserId !== current.createdByUserId || expected.runKind !== current.runKind ||
+      expected.sharedPrimary !== current.sharedPrimary ||
+      expected.executionHost.hostKey !== current.executionHost.hostKey ||
+      expected.executionHost.kind !== current.executionHost.kind ||
+      pinned.runId !== object.runId || pinned.id !== object.id ||
+      pinned.executionHostId !== object.executionHostId || pinned.executionAssignmentId !== object.executionAssignmentId ||
+      pinned.assignmentEpoch !== object.assignmentEpoch || pinned.runSessionIncarnationId !== object.runSessionIncarnationId ||
+      pinned.generation !== object.generation || pinned.sha256 !== object.sha256 ||
+      pinned.sizeBytes !== object.sizeBytes || pinned.kind !== object.kind || pinned.mimeType !== object.mimeType ||
+      pinned.logicalName !== object.logicalName || pinned.state !== object.state)
+    throw revoked();
+}
+
 type ObjectRead = {
+  expected?: RuntimeObjectWithRun;
   authorizeWindow?: () => Promise<void>;
   db: Db;
   runId: string;
@@ -319,22 +344,23 @@ async function readVerifiedRuntimeObject(opened: {
   };
 }
 
-export async function openRuntimeObjectContent(input: ObjectRead): Promise<{
+type CatalogueRead = {
   object: ExecutionRuntimeObject;
   content: RuntimeObjectContentStream;
-}> {
+  recheck: () => Promise<void>;
+};
+
+export async function openRuntimeObjectContent(input: ObjectRead): Promise<CatalogueRead> {
   return openCatalogueObject(input, openVerifiedRuntimeObjectResponse);
 }
 
 async function openCatalogueObject(
   input: ObjectRead,
   verify: typeof openVerifiedRuntimeObjectResponse,
-): Promise<{
-  object: ExecutionRuntimeObject;
-  content: RuntimeObjectContentStream;
-}> {
+): Promise<CatalogueRead> {
   const loaded = await getRuntimeObjectForRun(input);
 
+  if (input.expected) assertSameSource(input.expected, loaded);
   if (!loaded) {
     throw new MaisterError(
       "PRECONDITION",
@@ -377,13 +403,36 @@ async function openCatalogueObject(
   const reqEnd = range ? (range.end ?? total - 1) : total - 1;
   const reqLength = total === 0 && !range ? 0 : reqEnd - reqStart + 1;
 
+  const recheck = async (): Promise<void> => {
+    try {
+      await input.authorizeWindow?.();
+    } catch (error) {
+      if (error instanceof MaisterError && (error.code === "UNAUTHORIZED" ||
+          error.details?.reason === "resource_unavailable" || error.details?.reason === "run_unavailable" ||
+          error.details?.reason === "runtime_object_not_found"))
+        throw revoked(error);
+      throw error;
+    }
+    assertSameSource(loaded, await getRuntimeObjectForRun(input));
+  };
+
+  const release = async (content: RuntimeObjectContentStream): Promise<CatalogueRead> => {
+    try {
+      await recheck();
+      return { object: loaded.object, content, recheck };
+    } catch (error) {
+      await content.body.cancel();
+      throw error;
+    }
+  };
+
   const openSingleWindow = async (
     windowRange: { start: number; end?: number } | undefined,
   ): Promise<RuntimeObjectContentStream> => {
     const verifyContent = () =>
       verify(
         async () => {
-          await input.authorizeWindow?.();
+          await recheck();
           async function openHostContent(): Promise<RuntimeObjectContentStream> {
             const options = { range: windowRange, signal: input.signal };
             if (input.transportForHost) {
@@ -444,27 +493,9 @@ async function openCatalogueObject(
       : await verifyContent();
   };
 
-  const recheckOutboundCatalogue = async (): Promise<void> => {
-    if (!outbound) return;
-    const current = await getRuntimeObjectForRun(input);
-    if (
-      !current ||
-      current.object.state !== "available" ||
-      current.object.executionHostId !== loaded.object.executionHostId ||
-      current.object.generation !== loaded.object.generation ||
-      current.object.sizeBytes !== loaded.object.sizeBytes ||
-      current.object.sha256 !== loaded.object.sha256
-    )
-      throw new MaisterError(
-        "CONFLICT",
-        "The runtime object catalogue changed during transfer",
-        { details: { reason: "runtime_object_changed", runId: input.runId } },
-      );
-  };
-
   try {
     if (loaded.sharedPrimary) {
-      await input.authorizeWindow?.();
+      await recheck();
       // Single-pass verified S3 stream (no 4x25 MiB amplification).
       const content = await openSharedMediaContent(
         input.db,
@@ -472,7 +503,7 @@ async function openCatalogueObject(
         range,
         input.signal,
       );
-      return { object: loaded.object, content };
+      return await release(content);
     }
     if (reqLength > MAX_OBJECT_RESPONSE_BYTES) {
       // Assemble >8 MiB whole/range reads across sequential verified <=8 MiB windows.
@@ -483,23 +514,13 @@ async function openCatalogueObject(
         sha256,
         requestedRange: range,
         openWindow: (winRange) => openSingleWindow(winRange),
-        recheckAfter: recheckOutboundCatalogue,
+        recheckAfter: recheck,
         signal: input.signal,
       });
-      return { object: loaded.object, content: assembled };
+      return { object: loaded.object, content: assembled, recheck };
     }
 
-    const verified = await openSingleWindow(range);
-
-    if (outbound) {
-      try {
-        await recheckOutboundCatalogue();
-      } catch (error) {
-        await verified.body.cancel();
-        throw error;
-      }
-    }
-    return { object: loaded.object, content: verified };
+    return await release(await openSingleWindow(range));
   } catch (error) {
     if (
       error instanceof MaisterError &&

@@ -6,8 +6,6 @@ import { z } from "zod";
 
 import { runUnavailableTo404 } from "../../../workbench-lifecycle/route-utils";
 
-import { WORKSPACE_CAPTURE_OBJECT_NAME } from "../../../../../../../../runtime/workspace-change-preview";
-
 import { httpStatusForAuthz, requireActiveSession } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
 import { protectRunKnowledgeStream } from "@/lib/brain/knowledge-run-disclosure";
@@ -18,9 +16,9 @@ import {
 } from "@/lib/execution-host/runtime-objects";
 import { authorizeRuntimeObjectContentActor } from "@/lib/execution-host/runtime-object-access";
 import {
-  authorizeProjectScratchRun,
   unavailableScratchRun,
 } from "@/lib/scratch-runs/visibility";
+import { authorizeRunMediaReader } from "@/lib/services/workspace-media";
 import { safeDownloadHeaders } from "@/lib/http/safe-download";
 import { parseSingleByteRange } from "@/lib/http/single-byte-range";
 
@@ -121,7 +119,11 @@ export async function GET(
       syntax: "runtime object Range must use a single byte range",
       bounds: "runtime object Range is invalid",
     });
-    const { object, content } = await openRuntimeObjectContent({
+    const { object, content, recheck } = await openRuntimeObjectContent({
+      expected: loaded,
+      authorizeWindow: loaded.projectId
+        ? () => db.transaction(authorizeRunMediaReader(runId, sessionUser.id))
+        : () => authorizeRuntimeObjectContentActor(loaded, sessionUser.id),
       db,
       runId,
       objectId,
@@ -149,25 +151,12 @@ export async function GET(
     if (content.contentRange)
       headers.set("content-range", content.contentRange);
 
-    const recheckRepositoryAccess =
-      loaded.projectId &&
-      (loaded.runKind === "scratch" || loaded.object.logicalName === WORKSPACE_CAPTURE_OBJECT_NAME);
     const body = await protectRunKnowledgeStream(
       db,
       { kind: "user", userId: sessionUser.id },
       runId,
       content.body,
-      recheckRepositoryAccess
-        ? async () => {
-            await authorizeProjectScratchRun(
-              db,
-              runId,
-              sessionUser.id,
-              "readRepoFiles",
-              { allowMissingScratchRowForNonScratch: true },
-            );
-          }
-        : undefined,
+      recheck,
     );
 
     log.debug(

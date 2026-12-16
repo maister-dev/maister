@@ -311,7 +311,7 @@ export async function observeMutationGates(
         assert.deepEqual(rows[0].verdict.reasons, ["must_not_touch: 1 violation(s): " + proofFile]);
       }
       const artifacts = (await database.pool.query(
-        `SELECT a.artifact_def_id AS id, a.validity, a.hash, a.size_bytes AS bytes, o.id AS object_id
+        `SELECT a.id AS artifact_id, a.artifact_def_id AS id, a.validity, a.hash, a.size_bytes AS bytes, o.id AS object_id
            FROM artifact_instances a
            JOIN execution_runtime_objects o ON o.id=a.locator->>'objectId' AND o.run_id=a.run_id
            JOIN execution_events e ON e.id=o.source_event_id
@@ -325,7 +325,22 @@ export async function observeMutationGates(
         [["e2e-logs", "check log"], ["e2e-report", "archive"]].map(([id, value]) => ({
           id, validity: "current", hash: createHash("sha256").update(value).digest("hex"), bytes: value.length,
         })));
-      results.push({ rule, checkpoint, verdict: rows[0].verdict, capture: await afterRelease?.(), artifacts });
+      const disclosure = [];
+      for (const artifact of artifacts) {
+        const path = `/api/runs/${runId}/artifacts/${artifact.artifact_id}/payload`;
+        const payload = await page.request.get(path);
+        assert.equal(payload.status(), 200);
+        const bytes = await payload.body();
+        assert.equal(createHash("sha256").update(bytes).digest("hex"), artifact.hash);
+        const resumed = await page.request.get(path, { headers: { Range: "bytes=2-4" } });
+        assert.equal(resumed.status(), 206);
+        assert.equal(resumed.headers()["content-range"], `bytes 2-4/${bytes.length}`);
+        assert.deepEqual(await resumed.body(), bytes.subarray(2, 5));
+        const invalid = await page.request.get(path, { headers: { Range: `bytes=${bytes.length}-` } });
+        assert.equal(invalid.status(), 416);
+        disclosure.push({ artifactId: artifact.artifact_id, full: payload.status(), resumed: resumed.status(), invalid: invalid.status() });
+      }
+      results.push({ rule, checkpoint, verdict: rows[0].verdict, capture: await afterRelease?.(), artifacts, disclosure });
     } catch (error) {
       return reportInstalledRunFailure(database, requestId, hostId, error);
     }
