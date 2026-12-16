@@ -41,7 +41,8 @@ import {
   computeScratchSetupDigest,
   persistScratchTurnInputCaptureInTx,
 } from "@/lib/scratch-runs/launch-commit";
-import { advancePendingScratchInputPublications, publishScratchTurnInputCaptureById } from "@/lib/scratch-runs/input-publication";
+import { startTaskLaunchWorker } from "@/lib/tasks/launch-worker";
+import { publishScratchTurnInputCaptureById } from "@/lib/scratch-runs/input-publication";
 import {
   applicationLifecycle,
   registerApplicationLifecycle,
@@ -796,7 +797,16 @@ describe("Phase 5 — Follow-Up Turns, Queue/Steer, Resume/Recover & Settlement 
             mimeType: "text/plain", byteSize: bytes.byteLength, bytes, sha256, sourceProvenance: null }],
         });
       }
-      await advancePendingScratchInputPublications(db, { executionHosts: env.hosts });
+      const worker = startTaskLaunchWorker({ db });
+      try {
+        await vi.waitFor(async () => {
+          const pending = await db.select().from(schema.scratchTurnInputBytes)
+            .where(eq(schema.scratchTurnInputBytes.runId, env.runId));
+          expect(pending).toHaveLength(0);
+        }, { timeout: 4000, interval: 100 });
+      } finally {
+        await worker.stop();
+      }
       const captures = await db.select().from(schema.scratchTurnInputCaptures)
         .where(eq(schema.scratchTurnInputCaptures.runId, env.runId));
       expect(captures.map((cap) => cap.state)).toEqual(["abandoned", "abandoned", "abandoned"]);

@@ -190,6 +190,7 @@ export async function settlePendingScratchPreCreateTerminal(args: {
   db: Db;
   runId: string;
   expectedStage?: "pending_workspace" | "pending_inputs" | "ready_for_create";
+  localOwner?: Readonly<{ assignmentId: string; workspaceId: string }>;
   errorCode: MaisterErrorCode;
   reason: string;
   err?: unknown;
@@ -206,7 +207,8 @@ export async function settlePendingScratchPreCreateTerminal(args: {
       .where(and(eq(runs.id, args.runId), eq(runs.runKind, "scratch")))
       .for("update");
 
-    if (!run || run.status !== "Pending") {
+    const expectedStatus = args.localOwner ? "Running" : "Pending";
+    if (!run || run.status !== expectedStatus) {
       return { settled: false as const, reason: "not_pending" as const };
     }
 
@@ -234,7 +236,29 @@ export async function settlePendingScratchPreCreateTerminal(args: {
       return { settled: false as const, reason: "stage_mismatch" as const };
     }
 
-    // Never terminate a Pending Run if a `session.create` command already exists.
+    if (args.localOwner) {
+      const { workspaceId, assignmentId } = args.localOwner;
+      if (run.executionAssignmentId !== assignmentId ||
+          (scratch.preCreateStage !== "pending_inputs" && scratch.preCreateStage !== "ready_for_create"))
+        return { settled: false, reason: "stage_mismatch" } as const;
+      const [owner] = await tx.select({ id: workspaces.id }).from(workspaces)
+        .innerJoin(executionAssignments, eq(executionAssignments.runId, workspaces.runId))
+        .where(and(eq(workspaces.id, workspaceId), eq(workspaces.runId, run.id),
+          eq(workspaces.ownershipKind, "legacy_path"), isNull(workspaces.removedAt),
+          eq(executionAssignments.id, assignmentId), eq(executionAssignments.state, "active"),
+          isNull(executionAssignments.addressedStopRequestedAt))).for("update");
+      if (!owner) return { settled: false, reason: "stage_mismatch" } as const;
+      const [capture] = await tx.select().from(scratchTurnInputCaptures)
+        .where(and(eq(scratchTurnInputCaptures.runId, run.id), eq(scratchTurnInputCaptures.turnScopeKey, "launch")))
+        .for("update");
+      const expired = (scratch.preCreateDeadlineAt && scratch.preCreateDeadlineAt <= now) ||
+        (capture && capture.state !== "published" && capture.deadlineAt <= now);
+      if (capture && (capture.executionAssignmentId !== assignmentId ||
+          (!expired && capture.state !== "blocked" && capture.state !== "abandoned")))
+        return { settled: false, reason: "stage_mismatch" } as const;
+    }
+
+    // Never terminate a Run if a session.create command already exists.
     const [existingCreate] = await tx
       .select({ id: executionCommands.id })
       .from(executionCommands)
@@ -341,7 +365,7 @@ export async function settlePendingScratchPreCreateTerminal(args: {
         currentStepId: null,
         resumeStartedAt: null,
       })
-      .where(and(eq(runs.id, args.runId), eq(runs.status, "Pending")))
+      .where(and(eq(runs.id, args.runId), eq(runs.status, expectedStatus)))
       .returning({ id: runs.id, projectId: runs.projectId });
 
     if (updatedRun.length !== 1) {
@@ -689,6 +713,9 @@ export async function recoverLocalPendingScratchRuns(
     .select({
       runId: runs.id,
       stage: scratchRuns.preCreateStage,
+      deadline: scratchRuns.preCreateDeadlineAt,
+      assignmentId: runs.executionAssignmentId,
+      workspaceId: workspaces.id,
     })
     .from(runs)
     .innerJoin(scratchRuns, eq(scratchRuns.runId, runs.id))
@@ -728,11 +755,12 @@ export async function recoverLocalPendingScratchRuns(
 
   for (const row of candidates) {
     try {
-      if (row.stage === "pending_inputs") {
-        const [cap] = await db
+      if (!row.assignmentId || (row.stage !== "pending_inputs" && row.stage !== "ready_for_create")) continue;
+      const [cap] = await db
           .select({
             id: scratchTurnInputCaptures.id,
             state: scratchTurnInputCaptures.state,
+            deadline: scratchTurnInputCaptures.deadlineAt,
           })
           .from(scratchTurnInputCaptures)
           .where(
@@ -743,7 +771,20 @@ export async function recoverLocalPendingScratchRuns(
           )
           .limit(1);
 
-        if (cap && (cap.state === "staged" || cap.state === "publishing")) {
+      const expired = (row.deadline && row.deadline <= now) ||
+        (cap && cap.state !== "published" && cap.deadline <= now);
+      if (expired || !cap || cap.state === "blocked" || cap.state === "abandoned") {
+        const result = await settlePendingScratchPreCreateTerminal({
+          db, runId: row.runId, expectedStage: row.stage, now,
+          localOwner: { workspaceId: row.workspaceId, assignmentId: row.assignmentId },
+          errorCode: expired ? "EXECUTOR_UNAVAILABLE" : "PRECONDITION",
+          reason: expired ? "pre_create_deadline_exceeded" : "launch_inputs_unavailable",
+        });
+        if (result.settled) recovered += 1;
+        continue;
+      }
+      if (row.stage === "pending_inputs") {
+        if (cap.state === "staged" || cap.state === "publishing") {
           const pub = await publishScratchTurnInputCaptureById(db, cap.id, {
             executionHosts: opts.executionHosts,
             now,

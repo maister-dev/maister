@@ -23,6 +23,7 @@ import { CAPABILITY_EVIDENCE_VERSION } from "../../../../runtime/structured-ask-
 
 import { POST as postScratchRuns } from "@/app/api/scratch-runs/route";
 import { closeDb } from "@/lib/db/client";
+import * as publication from "@/lib/scratch-runs/input-publication";
 import * as schema from "@/lib/db/schema";
 import { declareStageDHostRegistryWriter } from "@/lib/db/stage-d-writer-capability";
 import { MaisterError } from "@/lib/errors";
@@ -1116,7 +1117,34 @@ describe("Phase 4 — Durable Scratch Launch Resources (T22–T24)", () => {
     }
   });
 
-  it("IT-SID-09(d): recovers a locally Running pre-create owner with unpublished inputs without re-running local worktree or capability setup", async () => {
+  it("hands delayed publication failure to the local recovery owner after takeover", async () => {
+    const original = publication.publishScratchTurnInputCaptureById;
+    const takeover = vi.spyOn(publication, "publishScratchTurnInputCaptureById")
+      .mockImplementationOnce(async (...args) => {
+        const successor = await original(...args);
+        expect(successor.outcome).toBe("published");
+        throw new Error("late upload failure");
+      });
+    try {
+      const launch = await launchScratchRun({
+        body: { projectId, baseBranch: "main", runnerId: runnerRow.id, reasoningEffort: "high",
+          prompt: "Inspect this attachment", attachments: [] },
+        userId,
+        uploadedFiles: [{ fileName: "turn.txt", mimeType: "text/plain", byteSize: 4, bytes: Buffer.from("turn") }],
+      }, { executionHosts: hosts });
+      await recoverLocalPendingScratchRuns(db, { executionHosts: hosts });
+      const [owner] = await db.select().from(schema.executionAssignments)
+        .where(eq(schema.executionAssignments.runId, launch.runId));
+      expect(owner.state).toBe("active");
+      expect(await db.select().from(schema.executionCommands)
+        .where(and(eq(schema.executionCommands.runId, launch.runId),
+          eq(schema.executionCommands.kind, "session.create")))).toHaveLength(1);
+    } finally {
+      takeover.mockRestore();
+    }
+  });
+
+  it.each(["staged", "blocked", "missing", "expired"] as const)("IT-SID-09(d): restores or settles a locally Running pre-create owner with %s inputs", async (mode) => {
     const uploadBytes = new TextEncoder().encode("local-crash-recovery-bytes");
     const uploadSha = createHash("sha256").update(uploadBytes).digest("hex");
 
@@ -1294,14 +1322,27 @@ describe("Phase 4 — Durable Scratch Launch Resources (T22–T24)", () => {
       });
     });
 
-    await db.update(schema.scratchTurnInputCaptures).set({ state: "blocked" })
-      .where(eq(schema.scratchTurnInputCaptures.id, captureId));
-    await recoverLocalPendingScratchRuns(db, { executionHosts: hosts });
-    expect(await db.select().from(schema.executionCommands)
-      .where(and(eq(schema.executionCommands.runId, crashedRunId),
-        eq(schema.executionCommands.kind, "session.create")))).toHaveLength(0);
-    await db.update(schema.scratchTurnInputCaptures).set({ state: "staged" })
-      .where(eq(schema.scratchTurnInputCaptures.id, captureId));
+    if (mode !== "staged") {
+      if (mode === "missing")
+        await db.delete(schema.scratchTurnInputCaptures).where(eq(schema.scratchTurnInputCaptures.id, captureId));
+      else if (mode === "blocked")
+        await abandonScratchTurnInputCapture(db, captureId, "blocked", "test_blocked", { executionHosts: hosts });
+      else
+        await db.update(schema.scratchRuns).set({ preCreateDeadlineAt: new Date(now.getTime() - 500) })
+          .where(eq(schema.scratchRuns.runId, crashedRunId));
+      await recoverLocalPendingScratchRuns(db, { executionHosts: hosts });
+      expect(await db.select().from(schema.executionCommands)
+        .where(and(eq(schema.executionCommands.runId, crashedRunId),
+          eq(schema.executionCommands.kind, "session.create")))).toHaveLength(0);
+      const [run] = await db.select().from(schema.runs).where(eq(schema.runs.id, crashedRunId));
+      expect(run.status).toBe("Failed");
+      const [owner] = await db.select().from(schema.executionAssignments)
+        .where(eq(schema.executionAssignments.runId, crashedRunId));
+      expect(owner.state).toBe("released");
+      expect(await db.select().from(schema.scratchTurnInputBytes)
+        .where(eq(schema.scratchTurnInputBytes.runId, crashedRunId))).toHaveLength(0);
+      return;
+    }
     const recovered = await recoverLocalPendingScratchRuns(db, {
       executionHosts: hosts,
     });

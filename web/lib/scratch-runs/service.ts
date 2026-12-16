@@ -2423,7 +2423,13 @@ export async function* launchScratchRunStaged(
         throw new MaisterError("CONFLICT", "Committed Scratch upload has no launch capture", {
           details: { reason: "unsafe_to_retry" },
         });
-      const pubResult = await publishScratchTurnInputCaptureById(db, launchCaptureId, { client });
+      const pubResult = await publishScratchTurnInputCaptureById(db, launchCaptureId, { client })
+        .catch((cause: unknown): never => {
+          // Only the durable publisher can distinguish an expired owner from its successor.
+          throw new MaisterError("EXECUTOR_UNAVAILABLE", "Scratch launch inputs await recovery", {
+            cause, details: { reason: "pending_recovery" },
+          });
+        });
       if (pubResult.outcome !== "published")
         throw new MaisterError("CONFLICT", "Scratch input publication is owned by recovery", {
           details: { reason: "pending_recovery" },

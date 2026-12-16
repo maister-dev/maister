@@ -15,6 +15,7 @@ import { runWorkerLoop } from "@/lib/workers/loop";
 import {
   runs,
   scratchRuns,
+  scratchTurnInputCaptures,
   taskLaunchIntents,
   workspaces,
 } from "@/lib/db/schema";
@@ -63,6 +64,13 @@ async function readPoolWork(db: Db, pool: LaunchPool): Promise<PoolWork> {
         WHERE ${runs.companyId} IS NOT NULL AND ${runs.status}='Pending'
           AND ${runs.runKind}=${pool}
         LIMIT 1
+      ), scratch_expiry AS (
+        SELECT greatest(${scratchTurnInputCaptures.deadlineAt}, ${scratchTurnInputCaptures.leaseExpiresAt}) AS deadline
+        FROM ${scratchTurnInputCaptures}
+        WHERE ${pool} = 'flow'
+          AND ${scratchTurnInputCaptures.turnScopeKey} <> 'launch'
+          AND ${scratchTurnInputCaptures.state} IN ('staged', 'publishing')
+        ORDER BY 1 LIMIT 1
       ), scratch_work AS (
         SELECT 1 FROM ${runs}
         JOIN ${scratchRuns} ON ${scratchRuns.runId} = ${runs.id}
@@ -119,6 +127,8 @@ async function readPoolWork(db: Db, pool: LaunchPool): Promise<PoolWork> {
           AND ${inArray(runs.runKind, POOL_RUN_KINDS[pool])}
         LIMIT 1
       ), future AS (
+        SELECT deadline FROM scratch_expiry WHERE deadline > clock_timestamp()
+        UNION ALL
         (SELECT ${taskLaunchIntents.dueAt} AS deadline
           FROM ${taskLaunchIntents} WHERE ${pending}
           AND ${taskLaunchIntents.state}='queued'
@@ -164,7 +174,8 @@ async function readPoolWork(db: Db, pool: LaunchPool): Promise<PoolWork> {
             AND ${scratchRuns.preCreateDeadlineAt} > clock_timestamp()
           ORDER BY ${scratchRuns.preCreateDeadlineAt}, ${scratchRuns.runId} LIMIT 1)
       )
-      SELECT (exists(SELECT 1 FROM due) OR exists(SELECT 1 FROM company_work) OR exists(SELECT 1 FROM scratch_work) OR exists(SELECT 1 FROM resumes)) AS due,
+      SELECT (exists(SELECT 1 FROM due) OR exists(SELECT 1 FROM company_work) OR exists(SELECT 1 FROM scratch_work)
+        OR exists(SELECT 1 FROM scratch_expiry WHERE deadline <= clock_timestamp()) OR exists(SELECT 1 FROM resumes)) AS due,
         coalesce(least(${MAX_RECONCILE_WAIT_MS},greatest(1,
           ceil(extract(epoch FROM (min(deadline)-clock_timestamp()))*1000)
         )),${MAX_RECONCILE_WAIT_MS})::int AS "waitMs"
