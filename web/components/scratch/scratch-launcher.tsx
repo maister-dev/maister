@@ -590,33 +590,32 @@ export function ScratchLauncher({
     if (fileInputRef.current) fileInputRef.current.value = "";
   }
 
-  const placementChoices = options?.placement?.choices ?? [];
-  const hasSelectablePlacement = Boolean(
-    options?.placement &&
-    (placementChoices.length > 0 || options.placement.autoPlacementEnabled),
-  );
+  const placement = options?.placement;
   const machineSelectOptions = useMemo(() => {
-    if (!hasSelectablePlacement) return [];
-    const defaultHost = options?.placement?.defaultExecutionHostId
-      ? placementChoices.find(
-          (choice) => choice.id === options.placement?.defaultExecutionHostId,
+    if (!placement || (!placement.choices.length && !placement.autoPlacementEnabled)) {
+      return [];
+    }
+    const defaultHost = placement.defaultExecutionHostId
+      ? placement.choices.find(
+          (choice) => choice.id === placement.defaultExecutionHostId,
         )
       : null;
     const inheritedLabel = defaultHost
       ? t("machineInherited", { label: defaultHost.displayName })
-      : options?.placement?.autoPlacementEnabled
+      : placement.autoPlacementEnabled
         ? t("machineInherited", { label: t("machineAuto") })
         : t("machineInheritedDefault");
 
     return [
       { value: "inherit", label: inheritedLabel },
       { value: "anyEligible", label: t("machineAuto") },
-      ...placementChoices.map((choice) => ({
+      ...placement.choices.map((choice) => ({
         value: `pinned:${choice.id}`,
         label: choice.displayName,
       })),
     ];
-  }, [hasSelectablePlacement, options?.placement, placementChoices, t]);
+  }, [placement, t]);
+  const hasSelectablePlacement = machineSelectOptions.length > 0;
 
   function openAcceptedRun(result: ScratchLaunchResponse): void {
     if (onLaunched) {
