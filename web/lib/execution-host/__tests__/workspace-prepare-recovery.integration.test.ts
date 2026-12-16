@@ -1335,8 +1335,21 @@ async function assertAddressedRequirement({
       owner: "fixture", maxEvents: 1, signal: AbortSignal.timeout(15_000),
     })).toMatchObject({ received: 1 });
     await projectCanonicalRuntimeObjects({ db, runId });
+    const [pendingCapture] = await db.select().from(mediaPublications).where(eq(mediaPublications.id, intentId));
+    expect(pendingCapture.state).toBe("pending");
+    const { GET: download } = await import("@/app/api/runs/[runId]/runtime-objects/[objectId]/content/route");
+    const objectId = pendingCapture.reservedObjectId;
+    const readOriginal = () => download(new Request(
+      `${web.origin}/api/runs/${runId}/runtime-objects/${objectId}/content`,
+      { headers: { range: "bytes=1-3" } },
+    ), { params: Promise.resolve({ runId, objectId }) });
+    // IT-RPC-10: a catalogued capture still awaits Web verification.
+    expect((await readOriginal()).status).toBe(404);
     const resolved = await status();
     expect(resolved.status).toBe(200);
+    const verified = await readOriginal();
+    expect(verified.status).toBe(206);
+    expect(await verified.text()).toBe("rig");
     expect(await resolved.json()).toEqual({ intentId, attachmentId: intentId, state: "sealed" });
     expect((await capture()).status).toBe(200);
     expect((await capture("Changed name")).status).toBe(409);

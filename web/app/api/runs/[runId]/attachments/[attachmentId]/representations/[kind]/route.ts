@@ -111,7 +111,8 @@ export async function GET(
   } catch (error) {
     if (
       isMaisterError(error) &&
-      error.details?.reason === "resource_unavailable"
+      (error.details?.reason === "resource_unavailable" ||
+        error.details?.reason === "source_access_revoked")
     )
       return privateJson({ message: "not found" }, 404);
     if (isMaisterError(error) && error.details?.reason === "invalid_media")

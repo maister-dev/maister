@@ -325,17 +325,17 @@ export async function readQueuedRuntimeObjectContent(input: ObjectRead): Promise
   return readVerifiedRuntimeObject(await openCatalogueObject(input, openQueuedRuntimeObjectResponse));
 }
 
-async function readVerifiedRuntimeObject(opened: {
+async function readVerifiedRuntimeObject(opened: CatalogueRead): Promise<{
   object: ExecutionRuntimeObject;
-  content: RuntimeObjectContentStream;
-}): Promise<{ object: ExecutionRuntimeObject; content: RuntimeObjectContent }> {
+  content: RuntimeObjectContent;
+}> {
+  const bytes = new Uint8Array(await new Response(opened.content.body).arrayBuffer());
+  await opened.recheck();
 
   return {
     object: opened.object,
     content: {
-      bytes: new Uint8Array(
-        await new Response(opened.content.body).arrayBuffer(),
-      ),
+      bytes,
       contentRange: opened.content.contentRange,
       contentDigest: opened.content.contentDigest,
       reprDigest: opened.content.reprDigest,

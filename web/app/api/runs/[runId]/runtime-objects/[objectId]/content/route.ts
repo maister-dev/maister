@@ -14,11 +14,10 @@ import {
   getRuntimeObjectForRun,
   openRuntimeObjectContent,
 } from "@/lib/execution-host/runtime-objects";
-import { authorizeRuntimeObjectContentActor } from "@/lib/execution-host/runtime-object-access";
+import { authorizeProjectObjectRead, authorizeRuntimeObjectContentActor } from "@/lib/execution-host/runtime-object-access";
 import {
   unavailableScratchRun,
 } from "@/lib/scratch-runs/visibility";
-import { authorizeRunMediaReader } from "@/lib/services/workspace-media";
 import { safeDownloadHeaders } from "@/lib/http/safe-download";
 import { parseSingleByteRange } from "@/lib/http/single-byte-range";
 
@@ -45,7 +44,7 @@ function errorResponse(
       "runtime object content refused",
     );
 
-    if (reason === "runtime_object_not_found") {
+    if (reason === "runtime_object_not_found" || reason === "source_access_revoked") {
       return NextResponse.json({ message: "not found" }, { status: 404 });
     }
     if (reason === "runtime_object_range_invalid") {
@@ -122,7 +121,7 @@ export async function GET(
     const { object, content, recheck } = await openRuntimeObjectContent({
       expected: loaded,
       authorizeWindow: loaded.projectId
-        ? () => db.transaction(authorizeRunMediaReader(runId, sessionUser.id))
+        ? () => db.transaction(authorizeProjectObjectRead(loaded, sessionUser.id))
         : () => authorizeRuntimeObjectContentActor(loaded, sessionUser.id),
       db,
       runId,
