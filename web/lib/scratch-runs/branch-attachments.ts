@@ -5,6 +5,8 @@ import type { ScratchAttachmentInput, ScratchUploadedFileInput } from "./types";
 
 import path from "node:path";
 
+import { isSafeWorkspaceRelativeFilePath } from "../../../runtime/repository-path";
+
 import { and, eq, inArray } from "drizzle-orm";
 
 import { scratchAttachments } from "@/lib/db/schema";
@@ -28,6 +30,7 @@ function branchAttachmentPath(
   value: string,
   roots: readonly (string | null)[],
 ): string {
+  if (isSafeWorkspaceRelativeFilePath(value)) return value;
   if (!path.isAbsolute(value)) throw unavailableAttachment();
   for (const root of roots) {
     if (!root) continue;

@@ -457,6 +457,34 @@ async function republishObjectToCurrentEpoch(args: {
     assertSameSource(pinned, await getRuntimeObjectForRun({ db: tx, runId, objectId: sourceObject.id }));
   };
 
+  async function recordTarget(
+    generation: number,
+    publicationState: "reserved" | "uploaded",
+  ): Promise<void> {
+    await db.transaction(async (tx) => {
+      await lockScratchRunRows(tx, runId);
+      await recheck(tx);
+      const updated = await tx
+        .update(scratchTurnInputItems)
+        .set({
+          runtimeObjectId: targetObjectId,
+          runtimeObjectGeneration: generation,
+          publicationState,
+          updatedAt: new Date(),
+        })
+        .where(and(
+          eq(scratchTurnInputItems.captureId, provisionalCaptureId),
+          eq(scratchTurnInputItems.ordinal, ordinal),
+          eq(scratchTurnInputItems.value, targetObjectId),
+        ))
+        .returning({ id: scratchTurnInputItems.id });
+      if (updated.length !== 1)
+        throw new MaisterError("CONFLICT", "The Scratch rebind target changed", {
+          details: { reason: "unsafe_to_retry" },
+        });
+    });
+  }
+
   try {
     await recheck(db);
     // Idempotent check: target object already available on this exact epoch
@@ -474,15 +502,7 @@ async function republishObjectToCurrentEpoch(args: {
       existingTarget.sha256 === sha256 &&
       Number(existingTarget.sizeBytes) === sizeBytes
     ) {
-      await db
-        .update(scratchTurnInputItems)
-        .set({
-          runtimeObjectId: targetObjectId,
-          runtimeObjectGeneration: existingTarget.generation,
-          publicationState: "uploaded",
-          updatedAt: new Date(),
-        })
-        .where(eq(scratchTurnInputItems.captureId, provisionalCaptureId));
+      await recordTarget(existingTarget.generation, "uploaded");
       return {
         provisionalCaptureId,
         lease, recheck,
@@ -501,16 +521,7 @@ async function republishObjectToCurrentEpoch(args: {
       retentionClass: "run",
     });
 
-    await db
-      .update(scratchTurnInputItems)
-      .set({
-        runtimeObjectId: targetObjectId,
-        runtimeObjectGeneration: reserved.generation,
-        publicationState:
-          reserved.state === "available" ? "uploaded" : "reserved",
-        updatedAt: new Date(),
-      })
-      .where(eq(scratchTurnInputItems.captureId, provisionalCaptureId));
+    await recordTarget(reserved.generation, reserved.state === "available" ? "uploaded" : "reserved");
 
     let generation = reserved.generation;
 
@@ -574,15 +585,7 @@ async function republishObjectToCurrentEpoch(args: {
       }
       generation = uploaded.generation;
 
-      await db
-        .update(scratchTurnInputItems)
-        .set({
-          runtimeObjectId: targetObjectId,
-          runtimeObjectGeneration: generation,
-          publicationState: "uploaded",
-          updatedAt: new Date(),
-        })
-        .where(eq(scratchTurnInputItems.captureId, provisionalCaptureId));
+      await recordTarget(generation, "uploaded");
     }
 
     await recheck(db);

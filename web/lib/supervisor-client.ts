@@ -203,6 +203,7 @@ export type CreateSessionInput = {
   executor: SupervisorExecutorInput;
   runner?: SupervisorRunnerInput;
   resumeSessionId?: string;
+  workspaceFileChecks?: readonly string[];
   capabilityProfileObjectId?: string;
   capabilityInstructionsObjectId?: string;
   claudePermissions?: ClaudeNativePermissions;

@@ -261,6 +261,9 @@ async function startHarness(
   await mkdir(sessionStateDir, { recursive: true });
 
   await initRepo(repoDir);
+  await writeFile(join(repoDir, "scratch-idle.txt"), "verified on the owner\n");
+  await git(repoDir, "add", "scratch-idle.txt");
+  await git(repoDir, "commit", "-m", "Add Scratch idle metadata fixture");
   const featureBranch = `feature/remote-${mode.toLowerCase()}`;
   const privateBranch = `maister/private-scratch/secret-${mode.toLowerCase()}`;
   await git(repoDir, "branch", featureBranch, "main");
@@ -1468,7 +1471,7 @@ describe.each<TransportMode>(["L", "D", "W", "H"])(
               visibility: "private",
               runnerId,
               reasoningEffort: "high",
-              attachments: [],
+              attachments: [{ kind: "file_path", value: "scratch-idle.txt" }],
             },
             userId,
           }),

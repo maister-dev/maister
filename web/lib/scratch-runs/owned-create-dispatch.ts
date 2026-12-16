@@ -42,6 +42,8 @@ import {
   prepareProductScratchFacade,
   type PreparedProductScratchFacade,
 } from "@/lib/product-workspace/scratch-publication-capability";
+import { idleWorkspaceChecks, requireScratchFileSupport } from "./workspace-files";
+
 import { scratchPromptContentBlocks } from "@/lib/scratch-runs/attachments";
 import {
   assertScratchCreateContinuation,
@@ -588,6 +590,7 @@ export async function dispatchOwnedScratchCreate(
           stepId: scratchStepId(),
           executor: runnerExecutorInput(runnerSnapshot),
           runner: runnerSupervisorInput({ snapshot: runnerSnapshot }),
+          ...(!intent.hasInitialPrompt ? idleWorkspaceChecks(storedAttachments) : {}),
           capabilityProfileObjectId: capabilityBundle.profileObjectId,
           capabilityInstructionsObjectId: capabilityBundle.instructionsObjectId,
           adapterLaunch: mergeRunnerAdapterLaunch(runnerSnapshot, {}),
@@ -616,6 +619,7 @@ export async function dispatchOwnedScratchCreate(
             },
           );
           if (!admitted) {
+            await requireScratchFileSupport(tx, client.host.id, storedAttachments);
             await assertActiveScratchPreCreateLease(tx, leaseCheck);
             await verifyCurrentScratchSetup(tx, runId, client.assignment.id);
           } else {

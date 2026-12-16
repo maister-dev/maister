@@ -11,7 +11,7 @@ import { createHash } from "node:crypto";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
-import { normalizeWorkspaceRelativeFilePath } from "../../../runtime/repository-path";
+import { scratchRelativePath } from "./workspace-files";
 
 import { MaisterError } from "@/lib/errors";
 import { sanitizeScratchUploadFileName } from "@/lib/scratch-runs/canonical-input";
@@ -80,21 +80,10 @@ export function validateScratchAttachments(
 ): ScratchAttachmentInput[] {
   return attachments.map((attachment) => {
     if (attachment.kind !== "file_path") return { ...attachment };
+    if (opts.allowWorkspaceFileRef) {
+      return { ...attachment, value: scratchRelativePath(attachment.value) };
+    }
     if (!paths.projectRepoPath || !paths.worktreePath) {
-      if (opts.allowWorkspaceFileRef) {
-        const normalized = normalizeWorkspaceRelativeFilePath(attachment.value);
-
-        if (!normalized) {
-          throw new MaisterError(
-            "PRECONDITION",
-            "Attachment file path is invalid or outside the workspace",
-            { details: { reason: "invalid_file_reference" } },
-          );
-        }
-
-        return { ...attachment, value: normalized };
-      }
-
       throw new MaisterError(
         "PRECONDITION",
         "Selected supervisor preparation requires staged workspace attachments",
@@ -167,10 +156,6 @@ export function metadataAttachmentRow(
   };
 }
 
-// Turn scratch attachments into prompt blocks. Uploaded files are opaque
-// execution-object references; their host paths are deliberately unavailable to
-// the manager. Repository file-path attachments remain a Stage C workspace
-// concern and retain their existing confined file URI contract.
 /**
  * Preserve explicit `ordinal` order when present (ADR-245); fall back to the
  * legacy ordering (metadata ahead of uploaded files) for pre-0507 rows whose
@@ -228,15 +213,7 @@ export function scratchPromptContentBlocks(
       });
     } else if (attachment.kind === "file_path") {
       if (opts.useWorkspaceFileRef || !path.isAbsolute(attachment.value)) {
-        const normalized = normalizeWorkspaceRelativeFilePath(attachment.value);
-
-        if (!normalized) {
-          throw new MaisterError(
-            "PRECONDITION",
-            "Attachment file path is invalid or outside the workspace",
-            { details: { reason: "invalid_file_reference" } },
-          );
-        }
+        const normalized = scratchRelativePath(attachment.value);
         const ordinal =
           typeof attachment.ordinal === "number" &&
           Number.isInteger(attachment.ordinal) &&

@@ -5493,6 +5493,16 @@ components:
             only; it never authorizes access to a run or filesystem path.
         executor: { $ref: "#/components/schemas/Executor" }
         runner: { $ref: "#/components/schemas/RunnerLaunch" }
+        workspaceFileChecks:
+          type: array
+          minItems: 1
+          maxItems: 30
+          items: { type: string, minLength: 1, maxLength: 1024 }
+          description: >
+            With workspaceFileRefV1, verify every workspace-relative idle Scratch
+            attachment against the adopted handle before starting the session.
+            Invalid files fail the entire request without a prompt. The owner
+            repeats confinement when a later turn actually consumes a file.
         capabilityProfileObjectId:
           type: string
           format: uuid

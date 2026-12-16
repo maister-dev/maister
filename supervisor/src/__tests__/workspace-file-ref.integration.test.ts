@@ -141,6 +141,46 @@ async function createReaderSession(input: {
 }
 
 describe("T24 — Host-confined workspace_file_ref & ordered ACP resource verification", () => {
+  it("IT-SID-10(c) checks every idle path on the owner before session creation without a prompt", async () => {
+    const root = await makeTempDir("sid10-idle-");
+    const ws = join(root, "workspace");
+    await mkdir(ws);
+    await writeFile(join(ws, "notes.txt"), "verified");
+    await symlink("notes.txt", join(ws, "alias.txt"));
+    const log = join(root, "acp-invocations.jsonl");
+    process.env.MAISTER_ACP_INVOCATION_LOG = log;
+    const host = await bootHost({
+      runtimeRoot: join(root, "runtime"),
+      workspaceRoots: [root],
+      fixture: "mock-acp-resource-reader.mjs",
+    });
+    booted.push(host);
+    const fence = {
+      hostKey: host.hostState.hostKey,
+      assignmentId: randomUUID(),
+      assignmentEpoch: 1,
+      runId: randomUUID(),
+    };
+    const executionWorkspaceId = await adoptDirectory(host, fence, { dir: ws });
+    const start = (paths: string[]) => postJson(
+      `${host.url}/sessions`,
+      envelope("session.create", fence, {
+        executionWorkspaceId,
+        stepId: "scratch-dialog",
+        executor: { agent: "claude", model: "test" },
+        workspaceFileChecks: paths,
+      }),
+    );
+    for (const path of ["missing.txt", "alias.txt", "../secret", "/tmp/private"]) {
+      const failed = await start(["notes.txt", path]);
+      expect(JSON.stringify(failed.body)).toContain("invalid_file_reference");
+      expect(JSON.stringify(failed.body)).not.toContain(path);
+    }
+    const created = await start(["notes.txt"]);
+    expect(created.status).toBe(201);
+    expect(existsSync(log)).toBe(false);
+  });
+
   it("IT-SID-10(a): real ACP child opens, hashes, and decodes ordered uploads, pasted PNG, and workspace_file_ref with full authored text included once and per-Run same-name isolation", async () => {
     const root = await makeTempDir("sid10-root-");
     const wsA = join(root, "ws-a");

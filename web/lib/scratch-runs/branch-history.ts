@@ -113,7 +113,7 @@ export async function assertScratchBranchFiles(
   const root = await realpath(worktreePath);
   for (const file of files) {
     try {
-      const target = await realpath(file.value);
+      const target = await realpath(path.resolve(root, file.value));
       const relative = path.relative(root, target);
       if (
         relative &&

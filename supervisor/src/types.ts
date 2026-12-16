@@ -544,6 +544,7 @@ export const StartSessionRequestSchema = z
       .max(128)
       .regex(SAFE_PATH_SEGMENT, safeSegmentMessage("resumeSessionId"))
       .optional(),
+    workspaceFileChecks: z.array(z.string().min(1).max(1024)).min(1).max(30).optional(),
     capabilityProfileObjectId: z.string().guid().optional(),
     capabilityInstructionsObjectId: z.string().guid().optional(),
     claudePermissions: z

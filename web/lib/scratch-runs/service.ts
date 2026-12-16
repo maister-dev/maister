@@ -69,6 +69,8 @@ import { scratchQuestionFacade } from "./question-facade";
 import { issueScratchKnowledgeFacade } from "./knowledge-credential";
 
 import { readActiveDeliveryLease } from "@/lib/execution-host/enrollment/session-lease";
+import { idleWorkspaceChecks, requireScratchFileSupport } from "./workspace-files";
+
 import { evaluateHostCapability } from "@/lib/execution-host/capability-decision";
 import {
   resolveAmbientMemoryEnabled,
@@ -1849,19 +1851,15 @@ export async function* launchScratchRunStaged(
   const initialMessage = hasInitialPrompt
     ? userScratchMessageDraft({ content: rawPrompt })
     : null;
-  const validatedAttachments = hostPreparesWorkspace
-    ? validateScratchAttachments(
-        args.body.attachments,
-        {
-          projectRepoPath: null,
-          worktreePath: null,
-        },
-        { allowWorkspaceFileRef: true },
-      )
-    : validateScratchAttachments(args.body.attachments, {
-        projectRepoPath: project.repoPath,
-        worktreePath,
-      });
+  const validatedAttachments = validateScratchAttachments(
+    args.body.attachments,
+    {
+      projectRepoPath: hostPreparesWorkspace ? null : project.repoPath,
+      worktreePath: hostPreparesWorkspace ? null : worktreePath,
+    },
+    { allowWorkspaceFileRef: true },
+  );
+  await requireScratchFileSupport(db, placementHost.id, validatedAttachments);
   const canonicalTurnItems = normalizeScratchTurnInputs({
     attachments: validatedAttachments,
     uploadedFiles,
@@ -2568,6 +2566,7 @@ export async function* launchScratchRunStaged(
 
         return {
           stepId: scratchStepId(),
+          ...(!hasInitialPrompt ? idleWorkspaceChecks(validatedAttachments) : {}),
           executor: runnerExecutorInput(runnerResolution.runnerSnapshot),
           runner: runnerSupervisorInput({
             snapshot: runnerResolution.runnerSnapshot,
@@ -2595,6 +2594,7 @@ export async function* launchScratchRunStaged(
             createOwner,
             createContinuation,
           );
+          await requireScratchFileSupport(tx, client.host.id, validatedAttachments);
           if (productSource || branchSource)
             await authorizeRunsKnowledgeDisclosure(
               tx,
@@ -4854,17 +4854,12 @@ async function appendScratchUserMessage(args: {
 
   // Pre-upload workspace, capability, and attachment validation (no disk touch on host-owned).
   const preRows = await loadScratchRows(args.db, args.runId);
-  const preIsHostOwned = preRows.workspace.ownershipKind === "host_owned";
-  const hasFilePathAttachment = args.body.attachments.some(
-    (attachment) => attachment.kind === "file_path",
-  );
+  await requireScratchFileSupport(args.db, execution.client.host.id, args.body.attachments);
   const maxUploadBytes =
     args.uploadedFiles.length > 0
       ? Math.max(...args.uploadedFiles.map((f) => f.bytes.byteLength))
       : 0;
-  let hostSupportsWorkspaceFileRef = false;
-
-  if (preIsHostOwned) {
+  if (preRows.workspace.ownershipKind === "host_owned") {
     const lease =
       execution.client.host.kind === "outbound"
         ? await readActiveDeliveryLease(args.db, execution.client.host.id)
@@ -4883,13 +4878,6 @@ async function appendScratchUserMessage(args: {
         );
       }
     }
-    if (hasFilePathAttachment) {
-      const wfrDecision = evaluateHostCapability(execution.client.host, lease, {
-        kind: "data_plane_media",
-        requireWorkspaceFileRef: true,
-      });
-      hostSupportsWorkspaceFileRef = wfrDecision.allowed;
-    }
   }
 
   const preValidatedAttachments = validateScratchAttachments(
@@ -4898,7 +4886,7 @@ async function appendScratchUserMessage(args: {
       projectRepoPath: preRows.workspace.parentRepoPath,
       worktreePath: preRows.workspace.worktreePath,
     },
-    { allowWorkspaceFileRef: preIsHostOwned && hostSupportsWorkspaceFileRef },
+    { allowWorkspaceFileRef: true },
   );
 
   const canonicalTurnItems = normalizeScratchTurnInputs({
@@ -5131,13 +5119,14 @@ async function appendScratchUserMessage(args: {
       const hostSessionId = activeSession?.hostSessionId as string;
       const capabilityAgent = activeSession?.capabilityAgent ?? null;
       const isHostOwned = workspace.ownershipKind === "host_owned";
+      await requireScratchFileSupport(tx, execution.client.host.id, args.body.attachments);
       const attachments = validateScratchAttachments(
         args.body.attachments,
         {
           projectRepoPath: workspace.parentRepoPath,
           worktreePath: workspace.worktreePath,
         },
-        { allowWorkspaceFileRef: isHostOwned && hostSupportsWorkspaceFileRef },
+        { allowWorkspaceFileRef: true },
       );
       const metadataAttachments = attachments.map((att, index) => ({
         ...metadataAttachmentRow(att),

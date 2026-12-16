@@ -141,6 +141,7 @@ import { PRODUCER_PAUSE_MAX_MS } from "./producer-pressure";
 import { pendingPermissions } from "./pending-permissions";
 import {
   contentBlockUriViolation,
+  readConfinedWorkspaceFile,
   TurnWorkspaceViewStore,
 } from "./prompt-confinement";
 import { resolvePromptRuntimeObjects } from "./prompt-runtime-objects";
@@ -3383,6 +3384,12 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
             request.executionWorkspaceId,
             { stepId: request.stepId },
           );
+          for (const relativePath of request.workspaceFileChecks ?? []) {
+            await readConfinedWorkspaceFile({
+              rootRealPath: resolvedWorkspace.cwd,
+              relativePath,
+            });
+          }
           const workspaceInputs = await verifyWorkspaceSessionInputs(
             hostState,
             request.executionWorkspaceId,

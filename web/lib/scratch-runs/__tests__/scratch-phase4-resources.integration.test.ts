@@ -1727,6 +1727,9 @@ describe("Phase 4 — Durable Scratch Launch Resources (T22–T24)", () => {
         outcome: "dispatched",
         prompted: false,
       });
+      expect(modernFake.callsOf("createSession").at(-1)).toMatchObject({
+        envelope: { payload: { workspaceFileChecks: ["remote-only/spec.md"] } },
+      });
       expect(modernFake.callsOf("sendPrompt").length).toBe(promptsBeforeIdle);
       const [idleScratch] = await db
         .select({ dialogStatus: schema.scratchRuns.dialogStatus })

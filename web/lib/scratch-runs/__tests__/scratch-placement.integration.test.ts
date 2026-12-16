@@ -39,6 +39,8 @@ import {
 } from "vitest";
 import pino from "pino";
 
+import { CAPABILITY_EVIDENCE_VERSION } from "../../../../runtime/structured-ask-capability";
+
 import { createDirectKnowledgeRecord } from "@/lib/brain/knowledge-direct";
 import * as schema from "@/lib/db/schema";
 import { declareStageDHostRegistryWriter } from "@/lib/db/stage-d-writer-capability";
@@ -297,6 +299,20 @@ it("branches the frozen pre-request workspace and conversation into one independ
 
     return step.value;
   };
+  const { host } = await fakeExecutionHosts(db, { fake });
+  await db.update(schema.executionHosts).set({
+    capabilities: {
+      ...host.capabilities,
+      workspaceFileRefV1: true,
+      capabilityEvidence: {
+        sourceMode: "direct",
+        evidenceVersion: CAPABILITY_EVIDENCE_VERSION,
+        bootId: fake.identity.bootId,
+        storeId: null,
+        observedAt: new Date().toISOString(),
+      },
+    },
+  }).where(eq(schema.executionHosts.id, host.id));
   const source = await launch({
     body: {
       ...launchBody(),
@@ -304,6 +320,11 @@ it("branches the frozen pre-request workspace and conversation into one independ
       attachments: [{ kind: "file_path", value: "base.txt" }],
     },
     userId: USER_ID,
+  });
+  expect(fake.callsOf("sendPrompt").at(-1)).toMatchObject({
+    envelope: { payload: { contentBlocks: expect.arrayContaining([
+      expect.objectContaining({ type: "workspace_file_ref", relativePath: "base.txt", ordinal: 0 }),
+    ]) } },
   });
   const cwd = join(
     process.env.MAISTER_WORKTREES_ROOT!,
