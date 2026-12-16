@@ -15,7 +15,9 @@ info:
     payload. Host payloads, prompts, content, credentials, environment values,
     and filesystem paths are never forwarded to the browser. Transcript, cost,
     lifecycle, and artifact content are read from their manager-owned projections
-    or authorized runtime-object routes.
+    or authorized runtime-object routes. A workspace.run event can signal
+    sealed declared files. Read validity from the attempt's artifact projection.
+    Replay never exposes the declaration paths or sealed object bytes.
 
     `session.stream_ready` and `session.stream_timeout` are synthetic web-tier
     messages. They have no SSE `id` and never advance a durable replay cursor.

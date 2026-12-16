@@ -126,6 +126,13 @@ test("RPE RPW-03 T30 shared WSS and HTTPS command decoder rejects a valid answer
   expect(readWssCommand(frame(payload)).payload.operation).toBe(
     "sendWorkspaceWorkload",
   );
+  const files = WorkspaceWorkloadPayloadSchema.parse({ ...payload, artifactKeys: ["1".repeat(64)] });
+  const command = readWssCommand(frame(files)).payload;
+  const method = "sendWorkspaceWorkload";
+  expect(permitsExecutionHostControl([method], command)).toBe(false);
+  expect(permitsExecutionHostControl([method, "workspace.artifacts.v1"], command)).toBe(true);
+  const duplicate = { ...payload, artifactKeys: ["2".repeat(64), "2".repeat(64)] };
+  expect(() => readWssCommand(frame(duplicate))).toThrow();
   const answered = WorkspaceWorkloadPayloadSchema.parse({
     ...payload,
     answerFiles: [

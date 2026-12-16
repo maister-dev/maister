@@ -681,6 +681,13 @@ definitions:
       declarationId: *a3
       inputGeneration: *a1
       inputDigest: *a6
+      artifactKeys:
+        description: Ordered SHA-256 digests of the canonical JSON pair [id, path] from the sealed CLI or check declaration. Requires workspace.artifacts.v1.
+        type: array
+        uniqueItems: true
+        minItems: 1
+        maxItems: 13
+        items: *a6
       templateContext:
         description: Optional assignment-bound context for a templated CLI or check. Its sealed JSON records version 1, declarationId and values without env. The host resolves the template from its retained declaration using its own permitted environment.
         allOf:
@@ -718,6 +725,18 @@ definitions:
         flowAssets:
           const: true
           description: For CLI and check actions, verify the sealed flow/ files and export the path to their command-local copy as MAISTER_FLOW_DIR.
+        artifacts:
+          description: Private attempt files relative to the directory of MAISTER_OUTPUT_FILE. Use distinct IDs, literal public paths and no links. Each file is limited to 25 MiB.
+          type: array
+          minItems: 1
+          maxItems: 13
+          items:
+            type: object
+            additionalProperties: false
+            required: [id, path]
+            properties:
+              id: { type: string, minLength: 1 }
+              path: { type: string, minLength: 1, maxLength: 4096 }
         answerAliases:
           type: array
           minItems: 1
@@ -954,6 +973,7 @@ definitions:
       outputState:
         enum: [ sealed, truncated, unavailable ]
       objects:
+        description: Receipt slots for stdout, stderr, optional structured JSON and up to thirteen sealed files. A file logical name is workload-artifact- followed by the SHA-256 digest of the canonical JSON pair [commandId, artifactKey].
         type: array
         maxItems: 16
         items: { $ref: "#/definitions/InputObject" }

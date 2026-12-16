@@ -64,6 +64,9 @@ const PAYLOAD_PROJECTION: Readonly<Record<CommandKind, Projection>> = {
     ...(payload.templateContext === undefined ? {} : {
       templateContext: pickScalars(asObject(payload.templateContext), ["objectId", "sha256"]),
     }),
+    ...(Array.isArray(payload.artifactKeys) ? {
+      artifactKeys: payload.artifactKeys.filter((key) => typeof key === "string" && /^[0-9a-f]{64}$/u.test(key)),
+    } : {}),
     ...(Array.isArray(payload.answerFiles) ? {
       answerFiles: payload.answerFiles.map((file) => pickScalars(asObject(file), ["alias", "objectId", "sha256"])),
     } : {}),

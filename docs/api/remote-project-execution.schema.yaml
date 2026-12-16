@@ -24,6 +24,7 @@ x-variants:
   - workspace.retained.v1
   - workspace.publication.v1
   - workspace.wait-head.v1
+  - workspace.artifacts.v1
   - workspace.workload.answer-files.v1
   - session.steer.v1
   - mcp.prepare.v1

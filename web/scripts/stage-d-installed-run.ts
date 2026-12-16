@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { chmod, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -252,7 +252,16 @@ export async function observeMutationGates(
     const barrier = rule === "must_touch"
       ? "; while test ! -f .capture-complete; do sleep 0.2; done; rm .capture-complete" : "";
     const edit = {
-      id: "edit", type: "cli", action: { command: `printf 'change' >> ${proofFile}${barrier}` },
+      id: "edit", type: "cli", action: { command: [
+        `printf 'change' >> ${proofFile}${barrier}`,
+        'attempt="$(dirname "$MAISTER_OUTPUT_FILE")"',
+        'printf "archive" > "$attempt/e2e-report.tar.gz"',
+        'printf "check log" > "$attempt/e2e-compose-logs.txt"',
+      ].join(" && ") },
+      output: { produces: [
+        { id: "e2e-report", kind: "test_report", path: "e2e-report.tar.gz", requiredFor: ["review", "merge"] },
+        { id: "e2e-logs", kind: "log", path: "e2e-compose-logs.txt", visibility: "shared" },
+      ] },
       transitions: { success: rule === "must_touch" ? "done" : "review" },
     };
     const gate = { id: "guard", kind: "artifact_required", mode: "blocking" };
@@ -301,7 +310,22 @@ export async function observeMutationGates(
         assert.equal(rows[0].status, "failed");
         assert.deepEqual(rows[0].verdict.reasons, ["must_not_touch: 1 violation(s): " + proofFile]);
       }
-      results.push({ rule, checkpoint, verdict: rows[0].verdict, capture: await afterRelease?.() });
+      const artifacts = (await database.pool.query(
+        `SELECT a.artifact_def_id AS id, a.validity, a.hash, a.size_bytes AS bytes, o.id AS object_id
+           FROM artifact_instances a
+           JOIN execution_runtime_objects o ON o.id=a.locator->>'objectId' AND o.run_id=a.run_id
+           JOIN execution_events e ON e.id=o.source_event_id
+           JOIN execution_commands c ON c.id=e.payload->>'workspaceWorkloadCommandId' AND c.run_id=a.run_id
+          WHERE a.run_id=$1 AND a.node_id='edit' AND a.artifact_def_id IN ('e2e-logs','e2e-report')
+            AND a.locator->>'kind'='execution-object' AND o.execution_host_id=$2 AND o.sha256=a.hash
+            AND c.kind='workspace.run' AND c.state='succeeded' AND c.execution_host_id=$2
+          ORDER BY a.artifact_def_id`, [runId, hostId],
+      )).rows;
+      assert.deepEqual(artifacts.map(({ id, validity, hash, bytes }) => ({ id, validity, hash, bytes })),
+        [["e2e-logs", "check log"], ["e2e-report", "archive"]].map(([id, value]) => ({
+          id, validity: "current", hash: createHash("sha256").update(value).digest("hex"), bytes: value.length,
+        })));
+      results.push({ rule, checkpoint, verdict: rows[0].verdict, capture: await afterRelease?.(), artifacts });
     } catch (error) {
       return reportInstalledRunFailure(database, requestId, hostId, error);
     }

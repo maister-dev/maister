@@ -57,6 +57,7 @@ import {
   WORKSPACE_WORKLOAD_KINDS,
   WORKSPACE_ANSWER_ALIAS,
   WORKSPACE_MAX_ANSWER_FILES,
+  WORKSPACE_MAX_ARTIFACTS,
   workspaceEvidenceDigest,
   workspaceCommandRequestDigest,
 } from "../../runtime/workspace-prepare";
@@ -248,6 +249,7 @@ const workloadSchema = z
         inputGeneration: generation,
         inputDigest: sha256,
         templateContext: z.object({ objectId: z.string().uuid(), sha256 }).strict().optional(),
+        artifactKeys: z.array(sha256).min(1).max(WORKSPACE_MAX_ARTIFACTS).optional(),
         answerFiles: z.array(z.strictObject({
           alias: z.string().regex(WORKSPACE_ANSWER_ALIAS),
           objectId: z.string().uuid(),

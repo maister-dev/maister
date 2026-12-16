@@ -206,7 +206,12 @@ it.each([
     output: "absent",
   },
   {
-    outcome: "RPE RPC-09 T12 misses a nonvisual file present on the owning host",
+    outcome: "IT-EDGE-RPC-06 refuses a link to a file present only in the checkout",
+    refusedRoot: false,
+    output: "symlink",
+  },
+  {
+    outcome: "IT-RPC-09 seals the env-e2e report and logs from the addressed attempt",
     refusedRoot: false,
     output: "nonvisual",
   },
@@ -214,7 +219,8 @@ it.each([
   "C-05/C-08 $outcome",
   async ({ refusedRoot, output }) => {
     const missingVisual = output === "absent";
-    const nonvisual = output === "nonvisual";
+    const unsafe = output === "symlink";
+    const nonvisual = output === "nonvisual" || unsafe;
     root = await mkdtemp(join(tmpdir(), "stage-c-pathless-graph-"));
     database = await startMainPostgresTestDb({
       databaseName: "eh_graph_workload",
@@ -243,9 +249,16 @@ it.each([
     const setupPath = join(root, "flow", "setup.sh");
     if (!refusedRoot)
       await writeFile(setupPath, "printf prepared >> setup-output.txt\n");
+    const artifacts = nonvisual ? [
+      'attempt="$(dirname "$MAISTER_OUTPUT_FILE")"',
+      'printf "check log" > "$attempt/e2e-compose-logs.txt"',
+      unsafe
+        ? 'ln -s "$PWD/test-results/summary.txt" "$attempt/e2e-report.tar.gz"'
+        : 'printf "archive" > "$attempt/e2e-report.tar.gz"',
+    ].join("\n") : "";
     await writeFile(
       installedScript,
-      "#!/bin/sh\nset -eu\ntest \"$(cat \"$MAISTER_FLOW_DIR/setup-output.txt\")\" = prepared\ntest \"$(cat acp-marker)\" = 'written by addressed ACP'\nprintf 'from owning host' > graph-marker\ngit add -- graph-marker\ngit -c user.name=Fixture -c user.email=fixture@example.test -c commit.gpgSign=false -c core.hooksPath=/dev/null commit -qm 'fixture graph marker'\nmkdir -p test-results\nprintf 'review evidence' > test-results/summary.txt\ncat graph-marker\nprintf '%s' '{\"verified\":true}' > \"$MAISTER_OUTPUT_FILE\"\n",
+      "#!/bin/sh\nset -eu\ntest \"$(cat \"$MAISTER_FLOW_DIR/setup-output.txt\")\" = prepared\ntest \"$(cat acp-marker)\" = 'written by addressed ACP'\nprintf 'from owning host' > graph-marker\ngit add -- graph-marker\ngit -c user.name=Fixture -c user.email=fixture@example.test -c commit.gpgSign=false -c core.hooksPath=/dev/null commit -qm 'fixture graph marker'\nmkdir -p test-results\nprintf 'review evidence' > test-results/summary.txt\ncat graph-marker\n" + artifacts + "\nprintf '%s' '{\"verified\":true}' > \"$MAISTER_OUTPUT_FILE\"\n",
       { mode: 0o755 },
     );
     await writeFile(
@@ -295,7 +308,11 @@ it.each([
             produces: [
               { id: "delta", kind: "diff", requiredFor: ["review"] },
               { id: "commits", kind: "commit_set", requiredFor: ["review"] },
-              { id: "summary", kind: "generic_file", path: missingVisual ? "test-results/absent.txt" : "test-results/summary.txt", ...(nonvisual ? {} : { visual_evidence: { role: "report" } }) },
+              ...(nonvisual ? [
+                { id: "e2e-report", kind: "test_report", path: "e2e-report.tar.gz", requiredFor: ["review", "merge"] },
+                { id: "e2e-logs", kind: "log", path: "e2e-compose-logs.txt", visibility: "shared" },
+              ] : []),
+              { id: "summary", kind: "generic_file", path: missingVisual ? "test-results/absent.txt" : "test-results/summary.txt", visual_evidence: { role: "report" } },
             ],
           },
           pre_finish: {
@@ -670,7 +687,7 @@ it.each([
     });
     expect(dispatchedChild.dispatchReceipt?.addressedPreparation?.handle)
       .not.toBe(rootWorkspace.executionWorkspaceId);
-    const resumed = missingVisual || nonvisual ? undefined : await db.transaction(async (tx) => {
+    const resumed = missingVisual || unsafe ? undefined : await db.transaction(async (tx) => {
       const prepared = await releaseAssignmentForRun(tx, runId, "fixture_resume");
       if (!prepared) throw new Error("The prepared Run did not release its assignment");
       expect(prepared.id).toBe(rootWorkspace.preparationAssignmentId);
@@ -680,6 +697,14 @@ it.each([
       return next;
     });
     const runtimeRoot = join(root, "web");
+    const previousReportId = randomUUID();
+    if (unsafe) {
+      await db.insert(artifactInstances).values({
+        id: previousReportId, runId, nodeId: "work", artifactDefId: "e2e-report", kind: "test_report",
+        producer: "runner", validity: "current", requiredFor: ["review", "merge"],
+        locator: { kind: "file", path: "e2e-report.tar.gz" },
+      });
+    }
     const firstDriver = new AbortController();
     const startDriver = (signal: AbortSignal) =>
       runFlow(runId, { db, runtimeRoot, signal }).then(
@@ -756,7 +781,7 @@ it.each([
               .select({ status: runs.status })
               .from(runs)
               .where(eq(runs.id, runId)),
-          ).toEqual([{ status: missingVisual || nonvisual ? "Failed" : "Review" }]);
+          ).toEqual([{ status: missingVisual || unsafe ? "Failed" : "Review" }]);
         },
         { timeout: 20_000 },
       );
@@ -764,19 +789,31 @@ it.each([
       expect(await driving).toEqual({ state: "returned" });
     }
     if (nonvisual) {
-      const state = new DatabaseSync(join(supervisor.stateDir, "state.sqlite"), { readOnly: true });
-      try {
-        const owned = state.prepare("SELECT real_path AS path FROM workspaces WHERE run_id=?").get(runId);
-        if (typeof owned?.path !== "string") throw new Error("Missing selected checkout");
-        expect(await readFile(join(owned.path, "test-results/summary.txt"), "utf8")).toBe("review evidence");
-      } finally {
-        state.close();
+      const sealed = await db.select().from(artifactInstances)
+        .where(eq(artifactInstances.runId, runId));
+      const log = sealed.find((item) => item.artifactDefId === "e2e-logs");
+      const archive = sealed.find((item) => item.artifactDefId === "e2e-report" && item.id !== previousReportId);
+      expect(log).toMatchObject({ visibility: "shared", validity: unsafe ? "failed" : "current",
+        locator: { kind: "execution-object" }, sizeBytes: 9 });
+      if (!log) throw new Error("Expected the sealed log for this attempt");
+      const { resolveArtifactContent } = await import("@/lib/flows/graph/artifact-content");
+      expect(await resolveArtifactContent(log, { db, runId, worktreePath: undefined, projectSlug: "missing", runtimeRoot: managerRepoPath }))
+        .toMatchObject({ kind: "text", text: "check log" });
+      if (unsafe) {
+        expect(archive).toBeUndefined();
+        const { assertEvidenceReady } = await import("@/lib/flows/graph/evidence-readiness");
+        for (const phase of ["review", "merge"] as const)
+          expect((await assertEvidenceReady(runId, phase, db)).reasons)
+            .toContain(`artifact def "e2e-report" required for ${phase} has no current row`);
+      } else {
+        expect(archive).toMatchObject({ validity: "current", sizeBytes: 7, requiredFor: ["review", "merge"],
+          hash: createHash("sha256").update("archive").digest("hex"), locator: { kind: "execution-object" } });
+        const { readExternalArtifact } = await import("@/lib/runs/external-artifacts");
+        expect(await readExternalArtifact(db, runId, log.id, AbortSignal.timeout(5_000)))
+          .toMatchObject({ preview: { text: "check log" } });
       }
-      expect(await db.select({ stdout: nodeAttempts.stdout }).from(nodeAttempts)
-        .where(and(eq(nodeAttempts.runId, runId), eq(nodeAttempts.nodeId, "work"))))
-        .toEqual([{ stdout: "produced output file test-results/summary.txt not found for artifact summary" }]);
     }
-    if (missingVisual || nonvisual) {
+    if (missingVisual || unsafe) {
       expect(await db.select({ status: nodeAttempts.status, errorCode: nodeAttempts.errorCode }).from(nodeAttempts)
         .where(and(eq(nodeAttempts.runId, runId), eq(nodeAttempts.nodeId, "work"))))
         .toEqual([{ status: "Failed", errorCode: "PRECONDITION" }]);

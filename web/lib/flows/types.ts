@@ -94,6 +94,12 @@ export type StepResult = {
   stderr?: string;
   vars: Record<string, unknown>;
   originalOutput?: RawNodeOutputPayload;
+  sealedArtifacts?: readonly Readonly<{
+    id: string;
+    objectId: string;
+    sha256: string;
+    sizeBytes: number;
+  }>[];
   exitCode?: number;
   errorCode?: MaisterErrorCode;
   errorReason?: import("../../../runtime/acp-context-failure").AcpContextFailureReason;

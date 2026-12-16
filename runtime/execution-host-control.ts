@@ -35,6 +35,7 @@ import {
 import { readProjectBindingUpdate } from "./execution-host-project-binding";
 import {
   isWorkspaceAssignmentOwner,
+  WORKSPACE_MAX_ARTIFACTS,
   WORKSPACE_WORKLOAD_KINDS,
 } from "./workspace-prepare";
 import {
@@ -450,6 +451,7 @@ function readWorkspaceWorkload(input: unknown): WorkspaceWorkloadRequest {
           "inputGeneration",
           "inputDigest",
           "templateContext",
+          "artifactKeys",
         ].includes(key),
     ) ||
     typeof payload.generation !== "number" ||
@@ -462,6 +464,13 @@ function readWorkspaceWorkload(input: unknown): WorkspaceWorkloadRequest {
     !/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/u.test(payload.declarationId) ||
     typeof payload.inputDigest !== "string" ||
     !/^[a-f0-9]{64}$/u.test(payload.inputDigest) ||
+    (payload.artifactKeys !== undefined && (
+      !Array.isArray(payload.artifactKeys) || payload.artifactKeys.length < 1 ||
+      payload.artifactKeys.length > WORKSPACE_MAX_ARTIFACTS ||
+      payload.artifactKeys.some((key) => typeof key !== "string" || !/^[a-f0-9]{64}$/u.test(key)) ||
+      new Set(payload.artifactKeys).size !== payload.artifactKeys.length ||
+      (workload !== "cli" && workload !== "check")
+    )) ||
     !workload
   )
     throw new Error("Invalid execution-host workspace workload");
@@ -478,6 +487,7 @@ function readWorkspaceWorkload(input: unknown): WorkspaceWorkloadRequest {
       inputDigest: payload.inputDigest,
       workload,
       ...(templateContext ? { templateContext } : {}),
+      ...(payload.artifactKeys ? { artifactKeys: payload.artifactKeys } : {}),
     },
   };
 }
@@ -716,6 +726,8 @@ export function permitsExecutionHostControl(
   request: ExecutionHostControl,
 ): boolean {
   if (!effective.includes(request.operation)) return false;
+  if (request.operation === "sendWorkspaceWorkload" && request.arguments[1].payload.artifactKeys)
+    return effective.includes(workloadVariants.sendWorkspaceWorkload.token);
   if (request.operation === "sendWorkspaceGitCommand")
     return effective.includes(workloadVariants.sendWorkspaceGitCommand.token);
   if (request.operation === "checkProjectRunner")

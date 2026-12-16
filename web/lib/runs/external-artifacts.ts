@@ -6,6 +6,7 @@ import { and, asc, eq, gt, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import {
+  retainedArtifactTextType,
   TEXT_PREVIEW_LOOKAHEAD_BYTES,
   TEXT_PREVIEW_MAX_BYTES,
 } from "../../../runtime/workspace-change-preview";
@@ -17,7 +18,6 @@ import {
 import { MaisterError } from "@/lib/errors";
 import { contentDigest } from "@/lib/evaluations/digest";
 import { readRuntimeObjectContent } from "@/lib/execution-host/runtime-objects";
-import { retainedArtifactTextType } from "@/lib/flows/graph/artifact-content";
 import {
   evidenceBody,
   evidenceUnavailable,

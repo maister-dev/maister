@@ -43,6 +43,7 @@ export async function reserveWorkspaceWorkload(
     workload: WorkspaceWorkloadKind;
     templateContext?: WorkspaceInputObject;
     answerFiles?: readonly WorkspaceAnswerFile[];
+    artifactKeys?: readonly string[];
     assertAnswerFiles?: (tx: Db) => Promise<void>;
     assertDriver?: (tx: Db) => Promise<void>;
   }>,
@@ -151,6 +152,7 @@ export async function reserveWorkspaceWorkload(
       ...(input.templateContext
         ? { templateContext: input.templateContext }
         : {}),
+      ...(input.artifactKeys?.length ? { artifactKeys: input.artifactKeys } : {}),
       ...(input.answerFiles?.length ? { answerFiles: input.answerFiles } : {}),
     };
     const commandId = workspaceWorkloadCommandId(input);

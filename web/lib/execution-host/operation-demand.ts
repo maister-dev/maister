@@ -7,6 +7,7 @@ import type { ExecutionHost } from "@/lib/db/schema";
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import pino from "pino";
 
+import { declaredWorkloadArtifacts } from "@/lib/flows/addressed-workload-input";
 import { workloadVariants } from "../../../runtime/execution-host-profile";
 import { PROTECTED_WORKSPACE_INPUTS } from "../../../runtime/execution-host-control";
 import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
@@ -84,6 +85,9 @@ export async function compileOperationDemand(db: Reader, input: PlacementDemand)
   if (!graph || traversal?.ownedPrompts) requireAll(sessionOperations);
   if (traversal?.cliActions || manifest?.setup || manifest?.requirements?.length)
     requireAll(["sendWorkspaceWorkload", "cancelWorkspaceWorkload"]);
+  if (nodes.some(({ source: { node } }) => (node.type === "cli" || node.type === "check") &&
+      declaredWorkloadArtifacts(node.output?.produces).length))
+    operations.add(workloadVariants.sendWorkspaceWorkload.token);
   if (graph && workspaceCheckpointTargets(graph).size)
     requireAll(["sendWorkspaceGitCommand", workloadVariants.sendWorkspaceGitCommand.token]);
   if (nodes.some(hasMutationGate)) operations.add("getWorkspaceDiff");

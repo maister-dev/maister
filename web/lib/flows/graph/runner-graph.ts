@@ -46,7 +46,9 @@ import { buildContext, buildCompanyContext } from "../context";
 import { hookEnvDefaults, resolveHooksConfig } from "../hooks-config";
 import { bindExecution, runAgentStep } from "../runner-agent";
 import { runCliStep } from "../runner-cli";
-import { nodeWorkloadDeclarationId } from "../addressed-workload-input";
+import type { NodeOutput } from "@/lib/config.schema";
+import { assertRuntimeObjectsReferenceable } from "@/lib/execution-host/runtime-object-holds";
+import { declaredWorkloadArtifacts, nodeWorkloadDeclarationId } from "../addressed-workload-input";
 import { retainAddressedVisualOutput } from "./visual-output";
 import {
   parsePlanReviewContract,
@@ -1916,6 +1918,7 @@ async function executeNodeAction(
                   project.run.executionAssignmentId,
                   {
                     declarationId: nodeWorkloadDeclarationId(node.id),
+                    artifacts: declaredWorkloadArtifacts(def.output?.produces),
                     operationKey: `node:${ctx.nodeAttemptId}`,
                     workload: def.type,
                   },
@@ -5084,6 +5087,44 @@ export async function runGraph(
         ? (node.output?.produces ?? []).flatMap((item) => item.path && item.visual_evidence ? [{ ...item, path: item.path }] : [])
         : [];
       type VisualArtifact = typeof addressedVisualOutputs[number];
+      type Declaration = NonNullable<NodeOutput["produces"]>[number];
+      const recordSealedArtifact = async (
+        tx: Db, produces: Declaration, seal: { objectId: string; sha256: string; sizeBytes: number; name?: string },
+        validity: "current" | "failed",
+      ): Promise<void> => {
+        const artifact = {
+          id: `run:${nodeAttemptId}:${produces.id}`,
+          runId, nodeAttemptId, nodeId: node.id, attempt: nodeAttemptNumber,
+          artifactDefId: produces.id, kind: produces.kind, producer: "runner" as const,
+          locator: { kind: "execution-object" as const, objectId: seal.objectId, ...(seal.name && { mediaName: seal.name }) },
+          hash: seal.sha256, sizeBytes: seal.sizeBytes, validity,
+          visibility: produces.visibility ?? "internal", retention: produces.retention ?? "run",
+        };
+        if (validity === "failed") await recordArtifact(artifact, tx);
+        else await recordCurrentArtifact({ ...artifact, requiredFor: produces.requiredFor }, tx);
+        log2.info({ nodeAttemptId, artifactId: produces.id, objectId: seal.objectId, byteCount: seal.sizeBytes, validity },
+          "workload-artifact-recorded");
+      };
+      const fileOutputs = artifactEnforcementActive && loaded.workspace?.ownershipKind === "host_owned"
+        ? (node.output?.produces ?? []).filter((item) => item.path !== undefined && !item.visual_evidence)
+        : [];
+      const files = new Map(result.sealedArtifacts?.map((seal) => [seal.id, seal]));
+      const recordFiles = async (validity: "current" | "failed"): Promise<void> => {
+        if (!fileOutputs.length) return;
+        await db.transaction(async (tx: Db) => {
+          if (opts.driver) await assertFlowDriverClaim(tx, opts.driver.claim);
+          await assertRuntimeObjectsReferenceable(tx, [...files.values()].map((seal) => seal.objectId));
+          for (const output of fileOutputs) {
+            if (validity === "failed") {
+              const prior = await getCurrentArtifact(runId, output.id, tx);
+              if (prior?.nodeId === node.id && prior.nodeAttemptId !== nodeAttemptId)
+                await failArtifact(prior.id, tx);
+            }
+            const seal = files.get(output.id);
+            if (seal) await recordSealedArtifact(tx, output, seal, validity);
+          }
+        });
+      };
       const recordVisualArtifact = async (produces: VisualArtifact, validity: "current" | "failed"): Promise<void> => {
         const claim = opts.driver?.claim;
         const media = await retainAddressedVisualOutput(rootDb, {
@@ -5093,19 +5134,11 @@ export async function runGraph(
         });
         await db.transaction(async (tx: Db) => {
           await media.authorize(tx);
-          const artifact = {
-            id: `run:${nodeAttemptId}:${produces.id}`,
-            runId, nodeAttemptId, nodeId: node.id, attempt: nodeAttemptNumber,
-            artifactDefId: produces.id, kind: produces.kind, producer: "runner" as const,
-            locator: { kind: "execution-object" as const, objectId: media.objectId, mediaName: media.name },
-            hash: media.sha256, sizeBytes: media.sizeBytes, validity,
-            visibility: produces.visibility ?? "internal", retention: produces.retention ?? "run",
-          };
-          if (validity === "failed") await recordArtifact(artifact, tx);
-          else await recordCurrentArtifact({ ...artifact, requiredFor: produces.requiredFor }, tx);
+          await recordSealedArtifact(tx, produces, media, validity);
         });
       };
-      const retainFailedVisualOutputs = async (): Promise<void> => {
+      const retainFailedOutputs = async (): Promise<void> => {
+        await recordFiles("failed");
         for (const produces of addressedVisualOutputs) {
           try {
             await recordVisualArtifact(produces, "failed");
@@ -5165,7 +5198,7 @@ export async function runGraph(
 
       if (!result.ok) {
         const code = (result.errorCode ?? "PRECONDITION") as MaisterErrorCode;
-        await retainFailedVisualOutputs();
+        await retainFailedOutputs();
 
         const failRetry = await recordActionFailure(
           node,
@@ -5229,6 +5262,7 @@ export async function runGraph(
       });
 
       if (!structuredOutput.ok) {
+        await recordFiles("failed");
         // M38 (ADR-103): engine-initiated rework on malformed structured output.
         // `on_mismatch: retry` re-runs THIS node (self-target); any other value
         // routes via transitions[onMismatch] to a rework target (∈
@@ -5485,7 +5519,7 @@ export async function runGraph(
           const errorReason = gateOutcome.blockingFailureReason;
           const errorCode = errorReason ? "ACP_PROTOCOL" : "PRECONDITION";
 
-          await retainFailedVisualOutputs();
+          await retainFailedOutputs();
           await markNodeFailed(nodeAttemptId, { errorCode }, db);
           failed = true;
           runErrorCode = errorCode;
@@ -5630,8 +5664,20 @@ export async function runGraph(
         const nodeRunDir = runDir(runtimeRoot, loaded.projectSlug, runId);
         const currentAttempt = nodeAttemptNumber;
 
+        const missing = fileOutputs.find((file) => !planReviewCapturedArtifactIds.has(file.id) && !files.has(file.id));
+        if (missing) {
+          await recordFiles("failed");
+          await markNodeFailed(nodeAttemptId, {
+            errorCode: "PRECONDITION", stdout: `Missing or invalid declared file for artifact ${missing.id}`,
+          }, db);
+          log2.warn({ nodeAttemptId, artifactId: missing.id }, "workload-artifact-unavailable");
+          failed = true;
+          runErrorCode = "PRECONDITION";
+          break;
+        }
+
         for (const produces of node.output.produces) {
-          if (planReviewCapturedArtifactIds.has(produces.id)) continue;
+          if (planReviewCapturedArtifactIds.has(produces.id) || files.has(produces.id)) continue;
 
           const visual = addressedVisualOutputs.find(({ id }) => id === produces.id);
           if (visual) {
@@ -5639,6 +5685,7 @@ export async function runGraph(
               await recordVisualArtifact(visual, "current");
             } catch (error) {
               if (isFlowDriverClaimLost(error) || isFencedError(error) || isProjectionTransactionUnavailable(error)) throw error;
+              await recordFiles("failed");
               const refusal = isMaisterError(error) ? error : new MaisterError("CRASH", "Visual output capture failed", { cause: error });
               runErrorCode = refusal.code;
               runErrorReason = refusalReason(refusal);
@@ -5725,26 +5772,7 @@ export async function runGraph(
               ? await readAddressedWorkspacePatch({ ...source, range: { base: workspace.baseCommit } })
               : await readAddressedHeadCommitSet({ ...source, base: workspace.baseCommit });
 
-            await recordCurrentArtifact(
-              {
-                id: `run:${nodeAttemptId}:${produces.id}`,
-                runId,
-                nodeAttemptId,
-                nodeId: node.id,
-                attempt: currentAttempt,
-                artifactDefId: produces.id,
-                kind: produces.kind,
-                producer: "runner",
-                locator: { kind: "execution-object", objectId: reference.objectId },
-                hash: reference.sha256,
-                sizeBytes,
-                validity: "current",
-                requiredFor: produces.requiredFor,
-                visibility: produces.visibility ?? "internal",
-                retention: produces.retention ?? "run",
-              },
-              db,
-            );
+            await recordSealedArtifact(db, produces, { ...reference, sizeBytes }, "current");
           } else if (produces.kind === "diff") {
             // Diff kind: always record with git-range locator. The range
             // (merge-base vs main → immutable head SHA, EMPTY_TREE /
@@ -5908,6 +5936,7 @@ export async function runGraph(
         }
 
         if (failed) break;
+        await recordFiles("current");
       }
 
       // F1 §3.6 backstop: every declared output MUST have a current artifact by

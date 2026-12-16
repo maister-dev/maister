@@ -163,6 +163,18 @@ export type WorkspaceWorkloadKind = (typeof WORKSPACE_WORKLOAD_KINDS)[number];
 export const WORKSPACE_ANSWER_ALIAS = /^[A-Z][A-Z0-9_]{0,31}$/u;
 export const WORKSPACE_MAX_ANSWER_FILES = 8;
 export type WorkspaceAnswerFile = WorkspaceInputObject & Readonly<{ alias: string }>;
+// A receipt has sixteen slots including stdout, stderr and optional structured JSON.
+export const WORKSPACE_MAX_ARTIFACTS = 13;
+export type WorkspaceArtifact = Readonly<{ id: string; path: string }>;
+
+export function workspaceArtifactKey({ id, path }: WorkspaceArtifact): string {
+  return workspaceEvidenceDigest([id, path]);
+}
+
+export function workspaceArtifactName(commandId: string, key: string): string {
+  return "workload-artifact-" + workspaceEvidenceDigest([commandId, key]);
+}
+
 export type WorkspaceWorkloadDeclaration = Readonly<{
   id: string;
   workload: WorkspaceWorkloadKind;
@@ -172,6 +184,7 @@ export type WorkspaceWorkloadDeclaration = Readonly<{
   flowAssets?: true;
   flowSetup?: string;
   answerAliases?: readonly string[];
+  artifacts?: readonly WorkspaceArtifact[];
 }>;
 export type WorkspaceWorkloadRequest = Readonly<{
   workspaceProtocol: 1;
@@ -185,6 +198,7 @@ export type WorkspaceWorkloadRequest = Readonly<{
     inputDigest: string;
     templateContext?: WorkspaceInputObject;
     answerFiles?: readonly WorkspaceAnswerFile[];
+    artifactKeys?: readonly string[];
   }>;
 }>;
 export type WorkspaceWorkloadResult = Readonly<{

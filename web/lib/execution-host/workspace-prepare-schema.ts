@@ -19,6 +19,7 @@ import {
   WORKSPACE_WORKLOAD_KINDS,
   WORKSPACE_ANSWER_ALIAS,
   WORKSPACE_MAX_ANSWER_FILES,
+  WORKSPACE_MAX_ARTIFACTS,
   type WorkspaceCancelTarget,
   type WorkspaceAssignmentOwner,
   type WorkspaceGenerationTarget,
@@ -398,6 +399,7 @@ export const WorkspaceWorkloadPayloadSchema = z
     inputGeneration: generation,
     inputDigest: digest,
     templateContext: z.object({ objectId: z.string().uuid(), sha256: digest }).strict().optional(),
+    artifactKeys: z.array(digest).min(1).max(WORKSPACE_MAX_ARTIFACTS).optional(),
     answerFiles: z.array(z.strictObject({
       alias: z.string().regex(WORKSPACE_ANSWER_ALIAS),
       objectId: z.string().uuid(),

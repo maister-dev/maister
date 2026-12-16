@@ -5,7 +5,8 @@ import type { Db } from "@/lib/execution-host/db";
 import { and, eq, inArray } from "drizzle-orm";
 import { z } from "zod";
 
-import { MAX_OBJECT_RESPONSE_BYTES, STRUCTURED_ASK_UPLOAD_OBJECT_NAME } from "../../../../runtime/object-integrity";
+import { workspaceArtifactName } from "../../../../runtime/workspace-prepare";
+import { MAX_LOGICAL_OBJECT_BYTES, MAX_OBJECT_RESPONSE_BYTES, STRUCTURED_ASK_UPLOAD_OBJECT_NAME } from "../../../../runtime/object-integrity";
 import { WORKSPACE_CAPTURE_OBJECT_NAME } from "../../../../runtime/workspace-change-preview";
 
 import {
@@ -394,27 +395,11 @@ async function applyRuntimeObjectEvent(
         .string()
         .uuid()
         .safeParse(event.payload.workspaceWorkloadCommandId);
-      const workloadMimeType =
-        event.payload.logicalName === "workload-result.json"
-          ? "application/json"
-          : "text/plain";
-      if (
-        !commandId.success ||
-        event.hostSessionId ||
-        !event.executionHostId ||
-        !event.executionAssignmentId ||
-        event.assignmentEpoch === null ||
-        event.payload.kind !== "diagnostic" ||
-        event.payload.mimeType !== workloadMimeType ||
-        ![
-          "workload-stdout.txt",
-          "workload-stderr.txt",
-          "workload-result.json",
-        ].includes(String(event.payload.logicalName))
-      )
+      if (!commandId.success || event.hostSessionId || !event.executionHostId ||
+          !event.executionAssignmentId || event.assignmentEpoch === null || event.payload.kind !== "diagnostic")
         throw permanent("Workspace workload output has invalid identity");
       const [source] = await tx
-        .select({ id: executionCommands.id })
+        .select({ payload: executionCommands.payload })
         .from(executionCommands)
         .where(
           and(
@@ -433,6 +418,17 @@ async function applyRuntimeObjectEvent(
         throw permanent(
           "Workspace workload output has no matching command and assignment",
         );
+      const seal = sealForEvent(event);
+      const keys = source.payload.artifactKeys;
+      const declared = Array.isArray(keys) && keys.some((key) =>
+        typeof key === "string" && workspaceArtifactName(commandId.data, key) === seal.logicalName);
+      const standard = seal.logicalName === "workload-result.json"
+        ? seal.mimeType === "application/json"
+        : ["workload-stdout.txt", "workload-stderr.txt"].includes(seal.logicalName) && seal.mimeType === "text/plain";
+      if (!standard && (!declared || seal.generation !== 1 || seal.retentionClass !== "run" ||
+          seal.sizeBytes === null || seal.sizeBytes > MAX_LOGICAL_OBJECT_BYTES ||
+          !["application/json", "text/plain", "application/octet-stream"].includes(seal.mimeType)))
+        throw permanent("Workspace workload output has no matching file declaration");
       await catalogueContentIntent(tx, event);
     }
     if (event.payload?.stdoutSegment !== undefined) {

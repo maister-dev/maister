@@ -128,6 +128,19 @@ export function isPublicChangePath(path: string): boolean {
   return !/^\.claude\/(?:agents\/|skills\/|settings\.local\.json(?:\.maister-owned)?$)/i.test(path);
 }
 
+export function retainedArtifactTextType(
+  filename: string | null,
+): string | null {
+  if (!filename || !isPublicChangePath(filename)) return null;
+  if (/\.json$/i.test(filename)) return "application/json";
+
+  return /\.(?:md|markdown|txt|log|csv|tsv|diff|patch|yaml|yml)$/i.test(
+    filename,
+  )
+    ? "text/plain"
+    : null;
+}
+
 export const REPOSITORY_TREE_MAX_BYTES = 2 * 1024 * 1024;
 
 export const repositoryTreeArgs = (base: string): readonly string[] =>
