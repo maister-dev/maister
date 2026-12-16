@@ -602,6 +602,14 @@ function activeDeliveryLeases(db: Pick<Db, "select">, hostId: string | SQLWrappe
     );
 }
 
+/** Activation, disconnect and revocation serialize on enrollment before touching the host row. */
+export async function lockPlacementHost(db: Pick<Db, "select">, hostId: string) {
+  await db.select({ hostId: executionHostEnrollments.hostId }).from(executionHostEnrollments)
+    .where(eq(executionHostEnrollments.hostId, hostId)).for("share");
+  const [host] = await db.select().from(executionHosts).where(eq(executionHosts.id, hostId)).for("share");
+  return host;
+}
+
 export async function readActiveDeliveryLease(
   db: Pick<Db, "select">,
   hostId: string,

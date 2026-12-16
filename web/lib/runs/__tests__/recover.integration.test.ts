@@ -60,8 +60,9 @@ import {
 import * as schemaModule from "@/lib/db/schema";
 import {
   testPlatformRunnerRow,
-  testRunnerSnapshot,
 } from "@/lib/__tests__/runner-fixtures";
+import { runnerCatalogEntry } from "@/lib/acp-runners/catalog";
+import { snapshotRunner, type RunnerSnapshot } from "@/lib/acp-runners/resolve";
 import { MaisterError } from "@/lib/errors";
 import {
   driveResume,
@@ -84,13 +85,13 @@ import {
   fakeExecutionHosts,
 } from "@/test-support/fake-execution-host";
 import { executionCommands } from "@/lib/db/schema";
-import { getLatestAssignment, mintAssignment } from "@/lib/execution-host/assignments";
+import { getLatestAssignment, mintAssignment, releaseAssignmentForRun } from "@/lib/execution-host/assignments";
 import { declareExecutionHostLoss } from "@/lib/execution-host/host-loss";
 import { reserveRunHostCapacity } from "@/lib/execution-host/host-capacity";
 import { resetResolverForTests } from "@/lib/execution-host/resolver";
 import { declareStageDHostRegistryWriter } from "@/lib/db/stage-d-writer-capability";
 import { selectInteractiveProjectHost } from "@/lib/execution-host/project-placement";
-import { seedRetainedOutboundOwner } from "@/test-support/retained-outbound-host";
+import { seedReadyProjectSupervisor } from "@/test-support/retained-outbound-host";
 
 const workerRunFlow = vi.hoisted(() =>
   vi.fn<(runId: string, options?: RunFlowResumeOpts) => Promise<void>>(),
@@ -109,6 +110,7 @@ let originalDbUrl: string | undefined;
 let projectId: string;
 let projectRepoPath: string;
 let executorId: string;
+let pinnedRunner: RunnerSnapshot;
 let flowId: string;
 let flowRevisionId: string;
 let userId: string;
@@ -197,12 +199,15 @@ beforeAll(async () => {
     slug: "recover-app",
     name: "Recover App",
     repoPath: projectRepoPath,
+    repoUrl: "https://git.example.test/recovery/fixture.git",
+    mainBranch: "main",
     maisterYamlPath: `${projectRepoPath}/maister.yaml`,
   });
 
-  await db
-    .insert(schema.platformAcpRunners)
-    .values(testPlatformRunnerRow(executorId, "claude"));
+  const [runner] = await testDatabase.db
+    .insert(schemaModule.platformAcpRunners)
+    .values(testPlatformRunnerRow(executorId, "claude")).returning();
+  pinnedRunner = snapshotRunner(runnerCatalogEntry(runner));
 
   await db.insert(flows).values({
     id: flowId,
@@ -301,7 +306,7 @@ async function seedRun(opts: SeedRunOpts = {}): Promise<string> {
     sessionName: "default",
     runnerId: executorId,
     capabilityAgent: "claude",
-    runnerSnapshot: testRunnerSnapshot(executorId),
+    runnerSnapshot: pinnedRunner,
     acpSessionId:
       opts.acpSessionId === undefined ? "acp-default" : opts.acpSessionId,
   });
@@ -316,6 +321,17 @@ async function seedRun(opts: SeedRunOpts = {}): Promise<string> {
   });
 
   return runId;
+}
+
+async function seedRetainedFlowOwner(runId: string) {
+  const host = await seedReadyProjectSupervisor(testDatabase.db, {
+    projectId, adminId: userId, runnerId: executorId, slots: 2,
+  });
+  await testDatabase.db.transaction(async (tx) => {
+    await mintAssignment(tx, { runId, hostId: host.hostId, reason: "launch" });
+    await releaseAssignmentForRun(tx, runId, "checkpointed");
+  });
+  return host;
 }
 
 async function readRun(runId: string): Promise<any> {
@@ -551,8 +567,8 @@ describe("resumeCrashedRun — redispatch (session-less retry_safe node)", () =>
     const earlier = await seedRun({ status: "NeedsInputIdle" });
     const later = await seedRun({ status: "NeedsInputIdle" });
     const busyAgent = await seedRun({ status: "Running", runKind: "agent" });
-    const ownerA = await seedRetainedOutboundOwner(testDatabase.db, earlier);
-    const ownerB = await seedRetainedOutboundOwner(testDatabase.db, later);
+    const ownerA = await seedRetainedFlowOwner(earlier);
+    const ownerB = await seedRetainedFlowOwner(later);
     await testDatabase.db.transaction(async (tx) => {
       await declareStageDHostRegistryWriter(tx);
       for (const { hostId } of [ownerA, ownerB])
@@ -573,7 +589,7 @@ describe("resumeCrashedRun — redispatch (session-less retry_safe node)", () =>
 
   it("records permanent loss only after the enrolled owner's observed lease expires", async () => {
     const runId = await seedRun({ status: "Running" });
-    const { hostId, hostKey, bootId } = await seedRetainedOutboundOwner(testDatabase.db, runId);
+    const { hostId, hostKey, bootId } = await seedRetainedFlowOwner(runId);
     const operatorId = randomUUID();
     await db.insert(users).values({ id: operatorId, email: `${operatorId}@maister.local`, role: "admin", accountStatus: "active" });
     const active = await testDatabase.db.transaction(async (tx) => {
@@ -607,7 +623,7 @@ describe("resumeCrashedRun — redispatch (session-less retry_safe node)", () =>
 
   it("IT-EDGE-HPL-05 resumes a retained Flow on its enrolled owner despite the configured direct host", async () => {
     const runId = await seedRun({ currentStepId: "verify" });
-    const { hostId } = await seedRetainedOutboundOwner(testDatabase.db, runId);
+    const { hostId } = await seedRetainedFlowOwner(runId);
     resetResolverForTests();
     const unavailable = vi.fn(async () => { throw new MaisterError("EXECUTOR_UNAVAILABLE", "Direct supervisor stopped"); });
     const enrolledOnly = { ...hosts, transport: { ...hosts.transport, health: unavailable } };

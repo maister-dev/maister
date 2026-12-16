@@ -12,11 +12,9 @@ import { and, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { executionProfileDigest } from "./capability-evidence";
-import { runnerTransportRefusal } from "./project-readiness-predicate";
+import { projectRunnerSmokeDigest, runnerTransportRefusal } from "./project-readiness-predicate";
 import { facadeHttpsProbeCapability } from "../../../runtime/execution-host-facade-probe";
-import { runnerSmokeProfileDigest } from "../../../runtime/runner-smoke-profile";
 import { evaluateRunnerReadiness, projectRunnerRevision } from "@/lib/acp-runners/readiness";
-import { runnerSupervisorInput } from "@/lib/acp-runners/spawn-intent";
 import {
   executionHostObservations,
   executionHostRunnerCheckLocks,
@@ -110,6 +108,7 @@ export async function pendingProjectRunnerReadiness(
           + make_interval(secs=>${readinessRefreshLeadMs / 1_000})
         OR readiness.observation_id <> observed.observation_id
         OR readiness.effective_profile_digest <> ${executionProfileDigest(lease)}
+        OR (readiness.reason IS NULL AND readiness.runner_smoke_profile_digest IS NULL)
         OR runner.updated_at > readiness.checked_at)
     ORDER BY readiness.checked_at NULLS FIRST, project.id, runner.id
     LIMIT 1
@@ -130,8 +129,7 @@ async function observeCandidate(
   if (!lease.effectiveOperations.includes(facadeHttpsProbeCapability))
     return "facade_https_proof_required";
   if (!runner.enabled) return "runner_disabled";
-  const profile = runnerSupervisorInput({ snapshot: { ...runner, providerKind: runner.provider.kind } });
-  const expectedDigest = runnerSmokeProfileDigest(profile);
+  const expectedDigest = projectRunnerSmokeDigest(runner);
   const checks = executionHostRunnerCheckLocks;
   const [check] = await db.select({ reason: checks.lastReason }).from(checks).where(and(
     eq(checks.hostId, lease.hostId), eq(checks.projectId, projectId),
@@ -204,7 +202,10 @@ export async function refreshProjectRunnerReadiness(
   await db.transaction(async (tx) => {
     await takeSchedulerLock(tx);
     const currentLease = await readActiveDeliveryLease(tx, hostId);
-    if (!currentLease || currentLease.sessionId !== lease.sessionId || currentLease.generation !== lease.generation)
+    if (!currentLease || currentLease.sessionId !== lease.sessionId || currentLease.generation !== lease.generation ||
+        currentLease.observationId !== observation.observationId || currentLease.credentialGeneration !== lease.credentialGeneration ||
+        currentLease.bootId !== lease.bootId || currentLease.storeId !== lease.storeId ||
+        executionProfileDigest(currentLease) !== executionProfileDigest(lease))
       return;
     const [currentRunner] = await tx.select().from(platformAcpRunners)
       .where(eq(platformAcpRunners.id, runnerId)).for("share");
@@ -227,9 +228,7 @@ export async function refreshProjectRunnerReadiness(
       runnerRevision,
       observationId: observation.observationId,
       effectiveProfileDigest: executionProfileDigest(lease),
-      runnerSmokeProfileDigest: reason === null ? runnerSmokeProfileDigest(runnerSupervisorInput({
-        snapshot: { ...runner, providerKind: runner.provider.kind },
-      })) : null,
+      runnerSmokeProfileDigest: reason === null ? projectRunnerSmokeDigest(runner) : null,
       checkedAt,
       expiresAt: new Date(
         checkedAt.getTime() +

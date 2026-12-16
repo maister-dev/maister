@@ -7,10 +7,9 @@ import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import pino from "pino";
 import { z } from "zod";
 
-import { normalizePublicationOrigin } from "../../../runtime/workspace-publication";
-import { approvedGitLocator, PROJECT_DEFAULT_RUNNER_READINESS } from "../../../runtime/execution-host-project-binding";
+import { bindingDigest, projectSource } from "./project-binding-authority";
+import { PROJECT_DEFAULT_RUNNER_READINESS } from "../../../runtime/execution-host-project-binding";
 import {
-  isWorkspaceSourceRef,
   workspaceEvidenceDigest,
 } from "../../../runtime/workspace-prepare";
 import {
@@ -27,12 +26,14 @@ import { takeSchedulerLock } from "@/lib/scheduler";
 import { assertTaskLaunchUserAuthority } from "@/lib/tasks/launch-authority";
 
 import { projectRunnerRevision } from "@/lib/acp-runners/readiness";
-import { matchesProjectRunnerEvidence, runnerTransportRefusal, supportsRunnerCheck } from "./project-readiness-predicate";
+import { projectRunnerSmokeDigest, matchesProjectRunnerEvidence, runnerTransportRefusal, supportsRunnerCheck } from "./project-readiness-predicate";
 import { executionProfileDigest, noteInteractiveRunnerDemand } from "./project-run-readiness";
 import { databaseNow } from "./enrollment/invitations";
 import { hasActiveDeliveryLease } from "./enrollment/session-lease";
 import { eligibleDirectHostIds } from "./project-preference";
 import { projectHostPageLimit, readProjectHostCursor, signProjectHostCursor } from "./project-host-cursor";
+
+export { bindingDigest, projectSource };
 
 const log = pino({ name: "project-execution-host-bindings" });
 const id = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/u);
@@ -232,35 +233,9 @@ function runnerReadiness(row: HostBinding, runner: Runner): {
     generation: BigInt(row.delivery_generation), mode: row.delivery_mode, effectiveOperations: row.operations,
   });
   const probe = row.probes[runner.id] ?? null;
-  if (!probe || !matchesProjectRunnerEvidence(probe, runnerRevision, profile)) return result("probe_pending");
+  if (!probe || !matchesProjectRunnerEvidence({ ...probe, runnerSmokeProfileDigest: probe.profileDigest }, runnerRevision, profile, projectRunnerSmokeDigest(runner))) return result("probe_pending");
   const readiness = defaultRunnerReadiness.safeParse(probe.reason ?? "ready");
   return readiness.success ? result(readiness.data, probe) : result("probe_pending");
-}
-
-export function projectSource(
-  project: Pick<Project, "id" | "repoUrl" | "mainBranch" | "executionHostSourceRevision">,
-) {
-  const locator = approvedGitLocator(project.repoUrl);
-  const branch = `refs/heads/${project.mainBranch}`;
-  return {
-    repositoryId: project.id,
-    sourceRevision: project.executionHostSourceRevision.toString(),
-    locator,
-    origin: locator === null ? null : normalizePublicationOrigin(locator),
-    branch: isWorkspaceSourceRef(branch) ? branch : null,
-  };
-}
-
-export function bindingDigest(
-  project: Parameters<typeof projectSource>[0],
-  hostId: string,
-  offerId: string | null,
-): string {
-  return workspaceEvidenceDigest({
-    hostId,
-    offerId,
-    source: projectSource(project),
-  });
 }
 
 function projectBindingSettings(

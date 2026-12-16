@@ -56,6 +56,12 @@ sequenceDiagram
 
 The [operation catalog](../../runtime/execution-host-operations.json) links each workload token to its method. The connector and workload must share a wire version. An unknown token cannot grant a method. For example, HTTPS polling needs the ledger and upload subprofiles plus `uploadRuntimeObject` before either side can use multi-window upload. An older supervisor with only single-window upload keeps that operation. Web rechecks the offer at activation because a different build can own the second request. The connector also checks the reply against its offer before handing commands to the workload.
 
+### Admission and re-entry
+
+Web derives mandatory operations from the accepted Flow revision, including retries, rework targets, mutation checks, form consumers, required MCP distribution and publication or wait nodes. Match each named session and runner-bearing consensus slot to its resolved runner. Only a single implicit default can omit the mapping. A missing review action such as log reading affects that action alone. A missing checkpoint method or version excludes the host before the first effect.
+
+Admission locks the enrollment before the host row to serialize with handover and disconnect. It rechecks the applied grant, active profile, observation, runner revision and successful smoke digest under the scheduler lock. Selection records the demand and runner digests. A replacement session must independently qualify the same demand. A retained Run uses its pinned revision and recorded sessions, including when it has no task reservation. Failure leaves the existing owner and command history intact. Already attempted deliveries follow receipt reconciliation.
+
 ### Ownership while disconnected
 
 Choose the receipt family from the validated command. Ordinary session commands, Flow publication, parked HEAD observation and unclaimed handle release use `/commands/{id}`. Stage C Git, preparation and claimed workspace operations use `/v1/commands/{id}`. The project-only owner has its own lookup. Receipt discovery never grants permission to resend. Expiry and a failed local IPC reply leave an outstanding effect unresolved until the original store proves its state.

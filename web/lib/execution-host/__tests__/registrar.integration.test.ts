@@ -45,12 +45,14 @@ import {
 } from "@/lib/execution-host/capability-refresh";
 import {
   assertInteractiveProjectPlacement,
+  assertProjectLaunchFirstEffect,
   enrolledLaunchRunnerPreview,
   selectInteractiveProjectHost,
 } from "@/lib/execution-host/project-placement";
 import { MULTI_WINDOW_OBJECT_UPLOAD_CAPABILITY } from "../../../../runtime/object-transfer-windows";
 import { bindingDigest, projectSource } from "@/lib/execution-host/project-bindings";
 import { executionProfileDigest } from "@/lib/execution-host/capability-evidence";
+import { projectRunnerSmokeDigest } from "@/lib/execution-host/project-readiness-predicate";
 import { projectRunnerRevision } from "@/lib/acp-runners/readiness";
 import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
 import { takeSchedulerLock } from "@/lib/scheduler";
@@ -1642,7 +1644,7 @@ it("IT-SID-02: outbound WSS/HTTPS-only capability refresh works without applyPro
   }
 }, 60_000);
 
-it("IT-SID-04: placement filters Flow v2 AI vs CLI/check form consumers, gates >8 MiB uploads, and rejects competing downgrade under lock", async () => {
+it("IT-RPC-04 IT-SID-04: placement filters Flow v2 AI vs CLI/check form consumers, gates >8 MiB uploads, and rejects competing downgrade under lock", async () => {
   const origin = "https://maister.example.test";
   vi.stubEnv("AUTH_URL", origin);
   vi.stubEnv("MAISTER_PUBLIC_ORIGIN", origin);
@@ -1654,12 +1656,12 @@ it("IT-SID-04: placement filters Flow v2 AI vs CLI/check form consumers, gates >
   const now = new Date();
   const expiresAt = new Date(now.getTime() + 60_000);
   const baseOps = [
-    ...executionHostWssOperations,
+    ...executionHostWssOperations.filter((operation) => operation !== "getWorkspaceLog"),
     PROJECT_RUNNER_CHECK_CAPABILITY,
     facadeHttpsProbeCapability,
     PROTECTED_WORKSPACE_INPUTS,
   ];
-  const qualOps = [...baseOps, MULTI_WINDOW_OBJECT_UPLOAD_CAPABILITY];
+  const qualOps = [...baseOps, "getWorkspaceLog", MULTI_WINDOW_OBJECT_UPLOAD_CAPABILITY];
   const baseProfileDigest = executionProfileDigest({
     generation: 1n,
     mode: "wss",
@@ -1677,6 +1679,7 @@ it("IT-SID-04: placement filters Flow v2 AI vs CLI/check form consumers, gates >
   const cliFlowRevId = randomUUID();
   const aiFlowRevId = randomUUID();
   const multiSessionFlowRevId = randomUUID();
+  const rewindFlowRevId = randomUUID();
   const sessionUnqualId = randomUUID();
   const sessionQualId = randomUUID();
 
@@ -1717,6 +1720,22 @@ it("IT-SID-04: placement filters Flow v2 AI vs CLI/check form consumers, gates >
         .onConflictDoNothing();
 
       await tx.insert(fullSchema.flowRevisions).values([
+        {
+          id: rewindFlowRevId,
+          flowRefId: "rewind-graph",
+          source: "local", versionLabel: "1.0.0", resolvedRevision: "d".repeat(40),
+          manifestDigest: "d".repeat(64), schemaVersion: 1, installedPath: "/tmp/rewind-graph",
+          packageStatus: "Installed", setupStatus: "not_required",
+          manifest: {
+          schemaVersion: 1, name: "Pinned rewind", compat: { engine_min: "3.17.0" },
+          entry: "implement",
+          nodes: [{
+            id: "implement", type: "ai_coding", action: { prompt: "implement" },
+            retry_policy: { attempts: 2, on_errors: ["SPAWN"], workspace: "rewind-to-node-checkpoint" },
+            transitions: { success: "done" },
+          }],
+        },
+        },
         {
           id: cliFlowRevId,
           flowRefId: "cli-form-v2",
@@ -1949,6 +1968,7 @@ it("IT-SID-04: placement filters Flow v2 AI vs CLI/check form consumers, gates >
             grantRevision: 1n,
             runnerId,
             runnerRevision: revision,
+            runnerSmokeProfileDigest: projectRunnerSmokeDigest(insertedRunner),
             observationId: obsId,
             effectiveProfileDigest: hostProfileDigest,
             reason: null,
@@ -1961,6 +1981,7 @@ it("IT-SID-04: placement filters Flow v2 AI vs CLI/check form consumers, gates >
             grantRevision: 1n,
             runnerId: unqualRunnerId,
             runnerRevision: unqualRevision,
+            runnerSmokeProfileDigest: projectRunnerSmokeDigest(insertedUnqualRunner),
             observationId: obsId,
             effectiveProfileDigest: hostProfileDigest,
             reason: null,
@@ -1973,6 +1994,13 @@ it("IT-SID-04: placement filters Flow v2 AI vs CLI/check form consumers, gates >
       await seedOutboundHost(hostUnqualId, sessionUnqualId, false);
       await seedOutboundHost(hostQualId, sessionQualId, true);
     });
+
+    const checkpoint = await enrolledLaunchRunnerPreview(db, projId, hostQualId, [runnerId], rewindFlowRevId);
+    expect.soft(checkpoint?.readiness).toBe("host_transport_operations_unavailable");
+    const missingRole = await enrolledLaunchRunnerPreview(
+      db, projId, hostQualId, [runnerId, unqualRunnerId], multiSessionFlowRevId, { default: runnerId },
+    );
+    expect.soft(missingRole?.readiness).not.toBe("ready");
 
     // 1. CLI/check-only Flow v2 form MUST succeed on hostUnqualId (no MAISTER_STRUCTURED_ASK_FILE_RUNNERS needed!).
     const cliCandidate = await selectInteractiveProjectHost(
@@ -2050,6 +2078,24 @@ it("IT-SID-04: placement filters Flow v2 AI vs CLI/check form consumers, gates >
       { default: unqualRunnerId, reviewer: runnerId },
     );
     expect(previewAllowed?.readiness).toBe("ready");
+
+    await db.transaction(async (tx) => {
+      await declareStageDHostRegistryWriter(tx);
+      await tx.update(fullSchema.executionHostProjectReadiness).set({ runnerSmokeProfileDigest: "f".repeat(64) })
+        .where(eq(fullSchema.executionHostProjectReadiness.hostId, hostQualId));
+    });
+    expect.soft(await enrolledLaunchRunnerPreview(db, projId, hostQualId, [runnerId], aiFlowRevId))
+      .toMatchObject({ readiness: "probe_pending" });
+
+    // A Run without a task reservation must also recheck its pinned Flow before the first delivery.
+    const runId = await seedRun(testDatabase.db, { projectId: projId, runKind: "flow", status: "Pending" });
+    await db.update(fullSchema.runs).set({ flowRevisionId: rewindFlowRevId }).where(eq(fullSchema.runs.id, runId));
+    await expect(db.transaction(async (tx) => {
+      await takeSchedulerLock(tx);
+      await assertProjectLaunchFirstEffect(tx, runId, hostQualId);
+    })).rejects.toMatchObject({
+      code: "EXECUTOR_UNAVAILABLE", details: { operation: "sendWorkspaceGitCommand" },
+    });
 
     // 4. Competing refresh downgrade before locked admission MUST refuse admission!
     const qualLease = await readActiveDeliveryLease(db, hostQualId);

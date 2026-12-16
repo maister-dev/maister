@@ -35,7 +35,7 @@ function runnerProviderKind(provider: unknown): string {
   );
 }
 
-function runnerCatalogEntry(row: Record<string, any>): RunnerCatalogEntry {
+export function runnerCatalogEntry(row: Record<string, any>): RunnerCatalogEntry {
   return {
     id: row.id,
     adapter: row.adapter,

@@ -11,6 +11,7 @@ import {
   executionHostProjectGrants, executionHostProjectReadiness, executionHosts, platformAcpRunners, projects,
 } from "@/lib/db/schema";
 import { declareStageDHostRegistryWriter } from "@/lib/db/stage-d-writer-capability";
+import { projectRunnerSmokeDigest } from "@/lib/execution-host/project-readiness-predicate";
 import { projectRunnerRevision } from "@/lib/acp-runners/readiness";
 import { mintAssignment, releaseAssignmentForRun } from "@/lib/execution-host/assignments";
 import { readActiveDeliveryLease } from "@/lib/execution-host/enrollment/session-lease";
@@ -92,7 +93,7 @@ export async function seedReadyProjectSupervisor(db: Db, input: Readonly<{
     });
     await tx.insert(executionHostProjectReadiness).values({
       hostId: host.hostId, projectId: project.id, grantRevision: 1n, runnerId: runner.id,
-      runnerRevision: projectRunnerRevision(runner), observationId: host.observationId,
+      runnerRevision: projectRunnerRevision(runner), runnerSmokeProfileDigest: projectRunnerSmokeDigest(runner), observationId: host.observationId,
       effectiveProfileDigest: executionProfileDigest(lease), reason: null, checkedAt: host.now,
       expiresAt: new Date(host.now.getTime() + 180_000),
     });

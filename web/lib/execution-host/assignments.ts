@@ -11,7 +11,6 @@ import pino, { type Logger } from "pino";
 
 import {
   executionAssignments,
-  executionHosts,
   runs,
   type ExecutionAssignment,
 } from "@/lib/db/schema";
@@ -20,7 +19,7 @@ import { isUniqueViolation } from "@/lib/db/pg-error";
 import { declareStageDHostRegistryWriter } from "@/lib/db/stage-d-writer-capability";
 
 import { assertCapacityOwnerQuiescent } from "./host-capacity";
-import { readActiveDeliveryLease } from "./enrollment/session-lease";
+import { assertRetainedProjectDemand } from "./project-admission";
 
 const defaultLog = pino({
   name: "execution-host",
@@ -125,16 +124,10 @@ export async function mintAssignment(
       throw new MaisterError("CONFLICT", "The Run's retained supervisor changed before the placement claim", {
         details: { reason: "assignment_owner_changed", assignmentId: previous.id },
       });
-    const [host] = await tx.select({ kind: executionHosts.kind, retiredAt: executionHosts.retiredAt })
-      .from(executionHosts).where(eq(executionHosts.id, input.hostId)).for("share");
-    if (host?.kind === "outbound") {
-      const lease = host.retiredAt ? undefined : await readActiveDeliveryLease(tx, input.hostId);
-      const operation = input.reason === "wait_resume" ? "sendWorkspaceWorkload" : "createSession";
-      if (!lease?.effectiveOperations.includes(operation))
-        throw new MaisterError("EXECUTOR_UNAVAILABLE", "The original supervisor lacks an active lease for the retained Run", {
-          details: { reason: "host_channel_unavailable", assignmentId: previous.id, operation },
-        });
-    }
+    await assertRetainedProjectDemand(tx, input.runId, input.hostId, {
+      assignmentId: previous.id,
+      operation: input.reason === "wait_resume" ? "sendWorkspaceWorkload" : "createSession",
+    });
   }
   if (previous) await assertCapacityOwnerQuiescent(tx, input.runId);
   const inherited =

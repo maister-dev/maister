@@ -1,7 +1,9 @@
+import type { platformAcpRunners } from "@/lib/db/schema";
 import type { ActiveDeliveryLease } from "./enrollment/session-lease";
 import type { CapabilityHostSnapshot } from "./capability-decision";
 
-import { missingProjectRunOperations } from "../../../runtime/execution-host-control";
+import { runnerSmokeProfileDigest } from "../../../runtime/runner-smoke-profile";
+import { runnerSupervisorInput } from "@/lib/acp-runners/spawn-intent";
 import { PROJECT_RUNNER_CHECK_CAPABILITY } from "../../../runtime/execution-host-runner-check";
 import { MAX_OBJECT_RESPONSE_BYTES } from "../../../runtime/object-integrity";
 import { EXECUTION_HOST_CAPABILITY_LIMITS } from "../../../runtime/structured-ask-capability";
@@ -18,15 +20,25 @@ export function supportsRunnerCheck(operations: readonly string[]): boolean {
 export function runnerTransportRefusal(operations: readonly string[]) {
   if (!supportsRunnerCheck(operations))
     return "runner_check_unsupported" as const;
-  if (missingProjectRunOperations(operations).length)
+  // A runner probe must not demand unrelated review, session or Git actions.
+  if (!["health", "capabilities", "diagnostics", "applyProjectBinding", "resolveWorkspaceRevision", "probeProjectFacade"]
+    .every((method) => operations.includes(method)))
     return "host_transport_operations_unavailable" as const;
 
   return null;
 }
 
+export function projectRunnerSmokeDigest(runner: typeof platformAcpRunners.$inferSelect): string {
+  return runnerSmokeProfileDigest(runnerSupervisorInput({
+    snapshot: { ...runner, providerKind: runner.provider.kind },
+  }));
+}
+
 type ProjectReadinessEvidence = Readonly<{
   runnerRevision: string;
   effectiveProfileDigest: string;
+  reason: string | null;
+  runnerSmokeProfileDigest: string | null;
 }>;
 
 /** Callers scope these rows to the current grant, workload observation and unexpired witness. */
@@ -34,11 +46,13 @@ export function matchesProjectRunnerEvidence(
   evidence: ProjectReadinessEvidence | null,
   runnerRevision: string,
   effectiveProfileDigest: string,
+  expectedSmoke: string,
 ): boolean {
   return (
     evidence !== null &&
     evidence.runnerRevision === runnerRevision &&
-    evidence.effectiveProfileDigest === effectiveProfileDigest
+    evidence.effectiveProfileDigest === effectiveProfileDigest &&
+    (evidence.reason !== null || evidence.runnerSmokeProfileDigest === expectedSmoke)
   );
 }
 

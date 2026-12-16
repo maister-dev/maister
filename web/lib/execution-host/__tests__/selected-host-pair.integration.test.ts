@@ -16,7 +16,7 @@ import { executionHostWssOperations } from "../../../../runtime/execution-host-c
 import { WORKSPACE_WORKLOAD_FILE } from "../../../../runtime/workspace-prepare";
 import { closeDb } from "@/lib/db/client";
 import { declareStageDPlacementWriter } from "@/lib/db/stage-d-writer-capability";
-import { projects, executionCommands, executionHosts, executionEventStreams, runs, tasks, taskLaunchIntents, workspaces } from "@/lib/db/schema";
+import { flowRevisions, projects, executionCommands, executionHosts, executionEventStreams, runs, tasks, taskLaunchIntents, workspaces } from "@/lib/db/schema";
 import { getActiveAssignment, mintAssignment, releaseAssignmentForRun } from "@/lib/execution-host/assignments";
 import { createExecutionHosts } from "@/lib/execution-host/client";
 import { getCommand, listCommandsForRun } from "@/lib/execution-host/commands";
@@ -560,6 +560,82 @@ it("IT-RPC-03 recovers B's inputs and preflight with no selected endpoint and a 
   } finally {
     if (previous) registerApplicationLifecycle(previous);
     else Reflect.deleteProperty(globalThis, Symbol.for("maister.application-lifecycle.v1"));
+    vi.unstubAllEnvs();
+    await database.stop();
+    await rm(root, { recursive: true, force: true });
+  }
+}, 90_000);
+
+it("IT-EDGE-RPC-03 refuses both retained claims when B no longer supports the pinned Git policy", async () => {
+  const database = await startMainPostgresTestDb({ databaseName: "rpe_pinned_reentry" });
+  const root = await mkdtemp(join(tmpdir(), "rpe-reentry-"));
+  vi.stubEnv("AUTH_URL", "https://maister.example.test");
+  try {
+    const fixture = await seedTaskLaunchFixture(database, root);
+    const db: Db = database.db;
+    const { projectId, flowId } = fixture;
+    const flowRevisionId = randomUUID();
+    await db.insert(flowRevisions).values({
+      id: flowRevisionId, flowRefId: flowId, source: "local", versionLabel: "v2",
+      resolvedRevision: "d".repeat(40), manifestDigest: "d".repeat(64),
+      manifest: {
+          schemaVersion: 1, name: "Pinned rewind", compat: { engine_min: "3.17.0" },
+          entry: "implement",
+          nodes: [{
+            id: "implement", type: "ai_coding", action: { prompt: "implement" },
+            retry_policy: { attempts: 2, on_errors: ["SPAWN"], workspace: "rewind-to-node-checkpoint" },
+            transitions: { success: "done" },
+          }],
+        },
+      schemaVersion: 1, installedPath: join(root, "rewind"), setupStatus: "not_required",
+      packageStatus: "Installed", execTrust: "trusted",
+    });
+    await withEnrolledSupervisors(database, fixture, async ({ target, second }) => {
+      const { hostId } = target.scope;
+      const capabilities: string[] = [...executionHostWssOperations, "workspace.git.v1"];
+      const offer = await target.offer(db, "wss", capabilities);
+      if (!("offerId" in offer.body)) throw new Error("Missing initial offer");
+      const current = await target.activate(db, "wss", offer.body.offerId);
+      const runId = await seedRun(database.db, { projectId, runKind: "flow", status: "Pending" });
+      await db.update(runs).set({ flowId, flowRevisionId }).where(eq(runs.id, runId));
+      const initial = await db.transaction((tx) => mintAssignment(tx, { runId, hostId, reason: "launch" }));
+      await db.transaction((tx) => releaseAssignmentForRun(tx, runId, "run_terminal"));
+      const next = await target.offer(second, "wss", capabilities.filter((method) => method !== "sendWorkspaceGitCommand"));
+      if (!("offerId" in next.body)) throw new Error("Missing downgrade offer");
+      const { offerId } = next.body;
+      const { claims } = await db.transaction(async (barrier) => {
+        await takeSchedulerLock(barrier);
+        const claim = (pool: Db) => {
+          const observed = Promise.withResolvers<string | undefined>();
+          const result = pool.transaction(async (tx) => {
+            observed.resolve((await readActiveDeliveryLease(tx, hostId))?.sessionId);
+            await takeSchedulerLock(tx);
+            return mintAssignment(tx, { runId, hostId, reason: "resume" });
+          });
+          void result.catch(observed.reject);
+          return { observed: observed.promise, result };
+        };
+        const racing = [claim(db), claim(second)];
+        const claims = Promise.allSettled(racing.map((entry) => entry.result));
+        const before = await Promise.all(racing.map((entry) => entry.observed));
+        expect(before).toEqual([current.active.sessionId, current.active.sessionId]);
+        await target.activate(second, "wss", offerId, current);
+        return { claims };
+      });
+      const outcomes = await claims;
+      expect(outcomes).toEqual([0, 1].map(() => expect.objectContaining({
+        status: "rejected", reason: expect.objectContaining({
+          code: "PRECONDITION", details: expect.objectContaining({ reason: "host_channel_unavailable", operation: "sendWorkspaceGitCommand" }),
+        }),
+      })));
+      expect(await getActiveAssignment(db, runId)).toBeNull();
+      expect(await listCommandsForRun(second, runId)).toEqual([]);
+      const { rows } = await second.execute(sql`
+        SELECT a.epoch, s.assignment_id FROM execution_assignments a
+        LEFT JOIN execution_host_slot_reservations s ON s.assignment_id = a.id WHERE a.run_id = ${runId}`);
+      expect(rows).toEqual([{ epoch: initial.epoch, assignment_id: null }]);
+    });
+  } finally {
     vi.unstubAllEnvs();
     await database.stop();
     await rm(root, { recursive: true, force: true });

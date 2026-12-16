@@ -3,7 +3,7 @@ import "server-only";
 import type { RunnerSlot } from "@/lib/config.schema";
 
 import { runnerSlotProfileRef } from "@/lib/config.schema";
-import { compileManifest } from "@/lib/flows/graph/compile";
+import { compileManifest, type FlowGraph } from "@/lib/flows/graph/compile";
 import { parseExecutableStoredFlowManifest } from "@/lib/flows/manifest-parser";
 
 // M42 (ADR-114): a bindable runner slot in a flow revision. `slotKey` is the
@@ -59,7 +59,10 @@ export function enumerateRunnerSlots(
     surface: "runner-slot-enumeration",
     manifestLabel: "flow manifest",
   });
-  const graph = compileManifest(manifest);
+  return compiledRunnerSlots(compileManifest(manifest));
+}
+
+export function compiledRunnerSlots(graph: FlowGraph): RunnerSlotDescriptor[] {
   const slots: RunnerSlotDescriptor[] = [];
 
   for (const session of graph.sessions.values()) {

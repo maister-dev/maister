@@ -1,4 +1,20 @@
+import type { RetryPolicy } from "@/lib/config.schema";
 import type { FlowGraph } from "./compile";
+
+/** The same pre-attempt witnesses drive admission and the actual graph traversal. */
+export function workspaceCheckpointTargets(graph: FlowGraph): ReadonlySet<string> {
+  const targets = new Set<string>();
+  for (const node of graph.nodes.values()) {
+    const retry = (node.source.node as { retry_policy?: RetryPolicy }).retry_policy;
+    if ((retry && retry.workspace !== "keep") ||
+        node.gates.some((gate) => gate.must_touch !== undefined || gate.must_not_touch !== undefined))
+      targets.add(node.id);
+    if (!node.rework?.workspacePolicies.some((policy) => policy !== "keep")) continue;
+    for (const target of node.rework.allowedTargets) targets.add(target);
+    if (node.output?.result?.on_mismatch === "retry") targets.add(node.id);
+  }
+  return targets;
+}
 
 /** Classify the actual action/gate dispatch paths before selecting traversal ownership. */
 export function flowTraversalRequirements(graph: FlowGraph): Readonly<{

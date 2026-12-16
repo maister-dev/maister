@@ -940,6 +940,10 @@ async function readLaunchOptions(
 
   return {
     options,
+    sessionRunners: Object.fromEntries([
+      ...sessionResolutions.flatMap((slot) => slot.runnerId ? [[slot.sessionName, slot.runnerId]] : []),
+      ...consensusRunnerSlots.flatMap((slot) => slot.runnerId ? [[slot.slotKey, slot.runnerId]] : []),
+    ]),
     previewFence,
     placement,
     versioned: versioned ? { selection, mainBranch: project.mainBranch as string } : null,
@@ -954,6 +958,7 @@ async function finalizeLaunchOptions(
   db: Db,
   {
     options,
+    sessionRunners,
     previewFence,
     placement,
     versioned,
@@ -975,13 +980,7 @@ async function finalizeLaunchOptions(
         versionedPreview.placement.executionHostId,
         options.selectedProjectRunnerIds,
         options.selectedFlowRevisionId ?? undefined,
-        options.sessions.length > 0
-          ? Object.fromEntries(
-              options.sessions
-                .filter((s): s is typeof s & { runnerId: string } => typeof s.runnerId === "string")
-                .map((s) => [s.sessionName, s.runnerId]),
-            )
-          : undefined,
+        sessionRunners,
       )
     : null;
   const verifiedSource = versionedPreview && (await launchSourceHostIds(db, projectId, versionedPreview.placement))[0];

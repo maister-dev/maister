@@ -6,6 +6,7 @@ import { requiredProjectRunOperations } from "../../../../../../../../../runtime
 import { facadeHttpsProbeCapability } from "../../../../../../../../../runtime/execution-host-facade-probe";
 import * as lifecycle from "@/lib/server-lifecycle";
 import { projectRunnerRevision } from "@/lib/acp-runners/readiness";
+import { projectRunnerSmokeDigest } from "@/lib/execution-host/project-readiness-predicate";
 import { readPersonalHostInventory } from "@/lib/execution-host/personal-inventory";
 import { enrolledLaunchRunnerPreview } from "@/lib/execution-host/project-placement";
 import { executionProfileDigest, noteInteractiveRunnerDemand, pendingProjectRunnerReadiness, refreshProjectRunnerReadiness } from "@/lib/execution-host/project-run-readiness";
@@ -433,7 +434,8 @@ it("IT-ONB-10 IT-EDGE-ONB-08 IT-EDGE-HBA-08 authorizes only the approved project
   await database.db.transaction(async (tx) => {
     await declareStageDHostRegistryWriter(tx);
     await tx.insert(readiness).values({ hostId, projectId: project.id, grantRevision: 1n, runnerId: otherRunner,
-      runnerRevision: projectRunnerRevision(primary), observationId, effectiveProfileDigest: executionProfileDigest(lease),
+      runnerRevision: projectRunnerRevision(primary), runnerSmokeProfileDigest: projectRunnerSmokeDigest(primary),
+      observationId, effectiveProfileDigest: executionProfileDigest(lease),
       reason: null, checkedAt: now, expiresAt: new Date(now.getTime() + 40_000) });
   });
   const multiRunnerPreview = () => enrolledLaunchRunnerPreview(database.db, project.id, hostId, [otherRunner, runnerId]);

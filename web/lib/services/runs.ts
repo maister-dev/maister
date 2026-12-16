@@ -13,7 +13,6 @@ import type { FlowDelegationSnapshotInput } from "@/lib/flows/delegatable-flow";
 import type { Db as ExecutionDb } from "@/lib/execution-host/db";
 import type { AcceptedTaskLaunchExecution } from "@/lib/tasks/launch-execution";
 import type {
-  RunnerCatalogEntry,
   RunSessionResolution,
 } from "@/lib/acp-runners/resolve";
 
@@ -81,6 +80,7 @@ import {
   loadAddressedRunnerCatalog,
   loadFlowRunnerBindings,
   loadRunnerCatalog,
+  runnerCatalogEntry,
 } from "@/lib/acp-runners/catalog";
 import { inspectFlowRunners } from "@/lib/acp-runners/flow-preflight";
 import {
@@ -581,37 +581,6 @@ async function assertPinnedBaseCommitReachable(args: {
 
     throw err;
   }
-}
-
-function runnerProviderKind(provider: unknown): string {
-  if (
-    provider &&
-    typeof provider === "object" &&
-    "kind" in provider &&
-    typeof provider.kind === "string"
-  ) {
-    return provider.kind;
-  }
-
-  throw new MaisterError(
-    "CONFIG",
-    `platform ACP runner has invalid provider payload: ${JSON.stringify(provider)}`,
-  );
-}
-
-function runnerCatalogEntry(row: Record<string, any>): RunnerCatalogEntry {
-  return {
-    id: row.id,
-    adapter: row.adapter,
-    capabilityAgent: row.capabilityAgent,
-    model: row.model,
-    env: row.env,
-    provider: row.provider,
-    providerKind: runnerProviderKind(row.provider),
-    permissionPolicy: row.permissionPolicy,
-    enabled: row.enabled,
-    ready: row.readinessStatus === "Ready",
-  };
 }
 
 export type LaunchRunContext = {
@@ -1504,9 +1473,19 @@ async function* executeFlowLaunch(
     }
 
     // Recheck the recorded owner before worktree creation.
-    const runnerIds = sessionResolutions.map(({ runnerId }) => runnerId);
+    const roles = [
+      ...sessionResolutions,
+      ...runnerInspection.consensus.flatMap((slot) => slot.status === "resolved"
+        ? [{ ...slot.resolution, sessionName: slot.slotKey }] : []),
+    ];
+    const runnerIds = roles.map(({ runnerId }) => runnerId);
+    const workspaceDemand = {
+      flowRevisionId: revision.id,
+      sessionRunners: Object.fromEntries(roles.map(({ sessionName, runnerId }) => [sessionName, runnerId])),
+      runnerConfigs: Object.fromEntries(roles.map(({ runnerId, runnerSnapshot }) => [runnerId, retryDigest(runnerSnapshot)])),
+    };
     const interactivePlacement = placementPolicy ? await prepareInteractiveProjectPlacement(
-      hostDb, project, runnerIds, placementPolicy, { flowRevisionId: revision.id },
+      hostDb, project, runnerIds, placementPolicy, workspaceDemand,
     ) : null;
     const selectedHostId = interactivePlacement?.hostId ?? placementHostId;
     const placementHost = selectedHostId ? await hostForSelection(hostDb, selectedHostId) : initialPlacementHost;
@@ -2197,7 +2176,7 @@ async function* executeFlowLaunch(
         await accepted?.beginBinding(tx);
         if (interactivePlacement && placementPolicy) {
           await takeSchedulerLock(tx);
-          await assertInteractiveProjectPlacement(tx, project, runnerIds, interactivePlacement, placementPolicy, { flowRevisionId: revision.id });
+          await assertInteractiveProjectPlacement(tx, project, runnerIds, interactivePlacement, placementPolicy, workspaceDemand);
         }
         if (input.specialistAssignment && !agentId)
           throw new MaisterError(
