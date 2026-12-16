@@ -1,3 +1,4 @@
+import type { ProjectOperationRelay } from "../../../runtime/execution-host-project-operation";
 import type { ProjectRunnerCheckRelay } from "../../../runtime/execution-host-runner-check";
 import type { ExecutionHostReadResult } from "../../../runtime/execution-host-reads";
 import type { ExecutionHostCapabilitiesWire } from "../../../runtime/structured-ask-capability";
@@ -273,6 +274,10 @@ export type RuntimeObjectReadOptions = {
 export type CommandCallOptions = { timeoutMs?: number | null };
 
 export interface ExecutionHostTransport {
+  manageProjectRemotes?(request: ProjectOperationRelay & { operation: "manageProjectRemotes" }): Promise<ExecutionHostReadResult>;
+  transferProjectWindow?(request: ProjectOperationRelay & { operation: "transferProjectWindow" }): Promise<ExecutionHostReadResult>;
+  getProjectOperationReceipt?(request: ProjectOperationRelay & { operation: "getProjectOperationReceipt" }): Promise<ExecutionHostReadResult>;
+  retireProjectOperation?(request: ProjectOperationRelay & { operation: "retireProjectOperation" }): Promise<ExecutionHostReadResult>;
   checkProjectRunner?(request: ProjectRunnerCheckRelay): Promise<ExecutionHostReadResult>;
   prepareMcp?(
     envelope: CommandEnvelope<McpPreparationRequest>,

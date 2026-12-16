@@ -1177,6 +1177,39 @@ paths:
           description: Stale delivery, duplicate proof, or missing negotiated capability
         "429":
           description: Delivery proof concurrency limit
+  /api/execution-host/v1/project-transfers/{ticketId}:
+    parameters:
+      - name: ticketId
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      operationId: stageDProjectDownload
+      summary: Download a session-bound project window
+      security: [{ ProjectTransferProof: [] }]
+      responses:
+        "200":
+          description: A single immutable window of at most 8 MiB with no caching or redirects
+          headers:
+            Content-Length: { required: true, schema: { type: integer, minimum: 1, maximum: 8388608 } }
+            Content-Digest: { required: true, schema: { type: string } }
+          content:
+            application/octet-stream: { schema: { type: string, format: binary } }
+        default: { description: "Invalid signature, changed authority, expired or consumed window" }
+    put:
+      operationId: stageDProjectUpload
+      summary: Deliver an authorized project result from an enrolled workload
+      security: [{ ProjectTransferProof: [] }]
+      parameters:
+        - { name: Content-Length, in: header, required: true, schema: { type: integer, minimum: 1, maximum: 8388608 } }
+        - { name: Content-Digest, in: header, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/octet-stream: { schema: { type: string, format: binary } }
+      responses:
+        "204": { description: Stored and verified the exact signed bytes }
+        default: { description: "Invalid signature, changed authority, expired or consumed window, or mismatched content" }
   /api/execution-host/v1/transfers/{id}:
     parameters:
       - name: id
@@ -1459,6 +1492,11 @@ components:
         generation,nonce,serverTimeMs,sha256BodyHex]. Use RFC 8785 canonical JSON
         for the body digest and a fresh UUID nonce for each attempt. Timestamp
         is a decimal Unix millisecond string within 30 seconds of Web time.
+    ProjectTransferProof:
+      type: http
+      scheme: bearer
+      bearerFormat: ept1
+      description: Ed25519 signature of the method, path and issued window as defined in remote-project-execution.schema.yaml x-project-transfer.
     TransferProof:
       type: http
       scheme: bearer
@@ -1679,6 +1717,10 @@ components:
                 - listWorkspaceSourceRefs
                 - probeProjectFacade
                 - checkProjectRunner
+                - manageProjectRemotes
+                - transferProjectWindow
+                - getProjectOperationReceipt
+                - retireProjectOperation
                 - cancelPrompt
                 - checkpointSession
                 - createSession
@@ -1757,6 +1799,10 @@ components:
                 - listWorkspaceSourceRefs
                 - probeProjectFacade
                 - checkProjectRunner
+                - manageProjectRemotes
+                - transferProjectWindow
+                - getProjectOperationReceipt
+                - retireProjectOperation
                 - cancelPrompt
                 - checkpointSession
                 - createSession

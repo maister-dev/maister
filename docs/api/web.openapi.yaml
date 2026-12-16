@@ -31422,6 +31422,35 @@ paths:
                       type: string
                       pattern: ^(0|[1-9][0-9]{0,18})$
 
+  /api/projects/{slug}/settings/execution-host/v2/operations/{operationId}:
+    parameters:
+      - { name: slug, in: path, required: true, schema: { type: string, minLength: 1, maxLength: 128 } }
+      - { name: operationId, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      operationId: readProjectHostOperation
+      summary: Check an operation initiated by the current project settings editor
+      security: [{ sessionCookie: [] }]
+      responses:
+        "200":
+          description: Private receipt progress without request data or repository content
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ProjectHostOperationStatus" }
+        "403": { description: Current project settings access is required }
+        "409": { description: The project and operation owner do not match }
+    post:
+      operationId: reconcileProjectHostOperation
+      summary: Resume reconciliation of the same request on the original enrolled store
+      description: Requires a same-origin interactive session. An ambiguous operation can only query the existing receipt. No replacement operation is created.
+      security: [{ sessionCookie: [] }]
+      responses:
+        "200":
+          description: Current private status after a bounded recovery pass
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ProjectHostOperationStatus" }
+        "403": { description: Current project settings access is required }
+        "409": { description: "The request has expired, is busy or belongs to another scope" }
   /api/projects/{slug}/settings/execution-host/v2/runner-checks:
     post:
       operationId: stageDCheckProjectRunner
@@ -35571,6 +35600,19 @@ components:
         application/json:
           schema: { $ref: "#/components/schemas/SpaceErrorBody" }
   schemas:
+    ProjectHostOperationStatus:
+      type: object
+      additionalProperties: false
+      required: [id, state, purpose, acceptedAt, completedAt, appliedAt, retiredAt, errorReason]
+      properties:
+        id: { type: string, format: uuid }
+        state: { type: string, enum: [queued, delivering, accepted, succeeded, failed, reconciliation_required, cancelled] }
+        purpose: { type: string }
+        acceptedAt: { type: string, format: date-time, nullable: true }
+        completedAt: { type: string, format: date-time, nullable: true }
+        appliedAt: { type: string, format: date-time, nullable: true }
+        retiredAt: { type: string, format: date-time, nullable: true }
+        errorReason: { type: string, nullable: true }
     HostBrowserCandidateRequest:
       type: object
       additionalProperties: false

@@ -1,3 +1,6 @@
+import { isProjectControl, isProjectRelay } from "../../../../runtime/execution-host-project-operation";
+import { currentProjectLease } from "../project-operation-authority";
+import { projectWorkloadControl, checkedProjectRelayReply } from "../project-operations";
 import "server-only";
 
 import type { ExecutionHostControlCommand } from "../../../../runtime/execution-host-control";
@@ -238,6 +241,8 @@ export async function receiveHttpsFrames(
                       }
                     : row.request.operation === "applyProjectBinding"
                       ? await bindingControl(tx, lease.hostId, row.request)
+                      : isProjectRelay(row.request)
+                        ? await projectWorkloadControl(tx, await currentProjectLease(tx, lease), row.request, row.id)
                       : row.request.operation === "checkProjectRunner"
                         ? await runnerCheckWorkloadControl(tx, lease, row.request)
                         : readCommand({ ...frameContext, payload: row.request }).payload;
@@ -266,6 +271,7 @@ export async function receiveHttpsFrames(
                 !transfer &&
                 control.operation !== "captureWorkspaceAttachment" &&
                 control.operation !== "applyProjectBinding" &&
+                !isProjectControl(control) &&
                 control.operation !== "checkProjectRunner" &&
                 control.operation !== "streamRuntimeEvents"
               ) {
@@ -687,7 +693,9 @@ export async function acceptHttpsFrames(
           result = { status: 503, body: { reason: "host_readiness_probe_unavailable" } };
         }
       }
-      if (relay.request.operation === "openRuntimeObjectContent") {
+      if (isProjectRelay(relay.request)) {
+        result = checkedProjectRelayReply(await currentProjectLease(tx, lease), relay.request, result);
+      } else if (relay.request.operation === "openRuntimeObjectContent") {
         if (
           relay.transferClaimed ||
           (reply.payload.result.status < 300 && !relay.transferStored)

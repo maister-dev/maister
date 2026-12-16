@@ -1,0 +1,576 @@
+import "server-only";
+
+import type {
+  ProjectControl,
+  ProjectLookup,
+  ProjectOperationRelay,
+  ProjectReceipt,
+} from "../../../runtime/execution-host-project-operation";
+import type { ExecutionHostReadResult } from "../../../runtime/execution-host-reads";
+import type { Db } from "./db";
+import type { ActiveDeliveryLease } from "./enrollment/session-lease";
+
+import { randomUUID } from "node:crypto";
+
+import { and, eq, isNull, lte, sql } from "drizzle-orm";
+import pino from "pino";
+import { z } from "zod";
+
+import {
+  isProjectRelay,
+  projectOperationDigest,
+  projectRemoteTargetDigest,
+  readProjectFetch,
+  readProjectReceipt,
+  projectReceiptDigest,
+  projectLookup,
+} from "../../../runtime/execution-host-project-operation";
+import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
+import { projectHostOperations as ops, projects } from "@/lib/db/schema";
+import { MaisterError } from "@/lib/errors";
+import { assertTaskLaunchUserAuthority } from "@/lib/tasks/launch-authority";
+import { databaseNow } from "./enrollment/invitations";
+import { readActiveDeliveryLease } from "./enrollment/session-lease";
+import { requireAppliedProjectBinding } from "./project-binding-authority";
+
+import {
+  activeFetch,
+  authorityDigest,
+  conflict,
+} from "./project-operation-authority";
+import {
+  issueProjectWindow,
+  readSealedProjectObject,
+} from "./project-transfers";
+
+const log = pino({ name: "project-operations" });
+type Operation = typeof ops.$inferSelect;
+type Owner = Readonly<{ actorId: string; projectId: string }>;
+type FetchRequest = Owner &
+  Readonly<{ hostId: string; decisionId: string; expectedHead: string }>;
+const ttl = 120_000;
+const deliveryMs = 75_000;
+
+function lookup(row: Operation): ProjectLookup {
+  return {
+    operationId: row.id,
+    hostId: row.executionHostId,
+    storeId: row.hostStoreId,
+    requestDigest: row.requestDigest,
+  };
+}
+
+export async function queueProjectFetch(
+  db: Db,
+  input: FetchRequest,
+): Promise<string> {
+  return db.transaction(async (tx) => {
+    const { actorId, projectId, hostId, expectedHead, decisionId } = input;
+    await assertTaskLaunchUserAuthority(tx, projectId, actorId, [
+      "editSettings",
+    ]);
+    const [project] = await tx
+      .select()
+      .from(projects)
+      .where(and(eq(projects.id, projectId), isNull(projects.archivedAt)))
+      .for("update");
+    if (!project) conflict();
+    const [prior] = await tx
+      .select()
+      .from(ops)
+      .where(
+        and(
+          eq(ops.projectId, projectId),
+          eq(ops.purpose, "remote_mutation"),
+          eq(ops.scopedKey, decisionId),
+        ),
+      );
+    if (prior) {
+      const saved = readProjectFetch(prior.requestPayload);
+      if (
+        prior.actorUserId !== actorId ||
+        saved.hostId !== hostId ||
+        saved.expectedHead !== expectedHead ||
+        saved.sourceRevision !== project.executionHostSourceRevision.toString()
+      )
+        conflict();
+      return prior.id;
+    }
+    const lease = await readActiveDeliveryLease(tx, hostId);
+    const binding = await requireAppliedProjectBinding(tx, hostId, projectId);
+    if (
+      !lease ||
+      ![
+        "manageProjectRemotes",
+        "getProjectOperationReceipt",
+        "retireProjectOperation",
+        "project.managed-git.v1",
+        "capacity.local-claims.v1",
+        "transferProjectWindow",
+        "project.remote-source.v1",
+      ].every((op) => lease.effectiveOperations.includes(op))
+    )
+      throw new MaisterError(
+        "PRECONDITION",
+        "Project operations unavailable on the selected host",
+        { details: { reason: "project_binding_required" } },
+      );
+    const [previous] = await tx
+      .select()
+      .from(ops)
+      .where(
+        and(
+          eq(ops.projectId, projectId),
+          eq(ops.checkoutGeneration, project.managedCheckoutGeneration),
+        ),
+      )
+      .orderBy(sql`(${ops.requestPayload}->>'fence')::bigint DESC NULLS LAST`)
+      .limit(1);
+    if (previous && !previous.appliedAt && previous.state !== "cancelled")
+      conflict();
+    const checkoutGeneration = project.managedCheckoutGeneration || 1;
+    if (
+      previous &&
+      (previous.executionHostId !== hostId ||
+        previous.hostStoreId !== lease.storeId ||
+        previous.sourceRevision !== project.executionHostSourceRevision)
+    )
+      conflict();
+    if (!project.managedCheckoutGeneration)
+      await tx
+        .update(projects)
+        .set({ managedCheckoutGeneration: checkoutGeneration })
+        .where(eq(projects.id, projectId));
+    const now = await databaseNow(tx);
+    const deadlineAt = new Date(now.getTime() + ttl);
+    const payload = {
+      operationId: randomUUID(),
+      hostId,
+      storeId: lease.storeId,
+      projectId,
+      decisionId,
+      expectedHead,
+      authorityDigest: authorityDigest(
+        input,
+        binding.revision,
+        binding.sourceRevision,
+        hostId,
+        lease.storeId,
+        checkoutGeneration,
+      ),
+      deadline: deadlineAt.toISOString(),
+      grantRevision: binding.revision,
+      sourceRevision: binding.sourceRevision,
+      action: "fetch",
+      remoteId: "origin",
+      branch: binding.ref,
+      targetDigest: projectRemoteTargetDigest(binding.locator, binding.ref),
+      checkoutGeneration,
+      fence: Number(previous?.requestPayload.fence ?? 0) + 1,
+    } as const;
+    const request = readProjectFetch({
+      ...payload,
+      requestDigest: projectOperationDigest(payload),
+    });
+    await tx.insert(ops).values({
+      id: request.operationId,
+      projectId,
+      scopedKey: decisionId,
+      purpose: "remote_mutation",
+      actorUserId: actorId,
+      executionHostId: hostId,
+      hostStoreId: lease.storeId,
+      grantRevision: BigInt(binding.revision),
+      sourceRevision: project.executionHostSourceRevision,
+      checkoutGeneration,
+      requestDigest: request.requestDigest,
+      requestPayload: request,
+      state: "queued",
+      maxAttempts: 3,
+      nextAttemptAt: now,
+      deadlineAt,
+    });
+    return request.operationId;
+  });
+}
+
+export async function claimProjectOperation(
+  db: Db,
+  id: string,
+): Promise<ProjectOperationRelay | null> {
+  return db.transaction(async (tx) => {
+    const now = await databaseNow(tx);
+    const [row] = await tx
+      .select()
+      .from(ops)
+      .where(
+        and(
+          eq(ops.id, id),
+          isNull(ops.retiredAt),
+          lte(ops.nextAttemptAt, sql`statement_timestamp()`),
+        ),
+      )
+      .for("update", { skipLocked: true });
+    if (!row || (row.leaseExpiresAt && row.leaseExpiresAt > now)) return null;
+    if (row.appliedAt && row.receiptDigest) {
+      return {
+        operation: "retireProjectOperation",
+        arguments: [id, row.requestDigest, row.receiptDigest],
+      };
+    }
+    const send = row.state === "queued";
+    if (send && (row.deadlineAt <= now || row.attempts >= row.maxAttempts)) {
+      await tx
+        .update(ops)
+        .set({
+          state: "cancelled",
+          nextAttemptAt: null,
+          errorReason: "project_operation_expired",
+          updatedAt: now,
+        })
+        .where(eq(ops.id, id));
+      return null;
+    }
+    const claimToken = randomUUID();
+    const leaseExpiresAt = new Date(now.getTime() + deliveryMs);
+    await tx
+      .update(ops)
+      .set({
+        claimToken,
+        leaseExpiresAt,
+        nextAttemptAt: leaseExpiresAt,
+        updatedAt: now,
+        state: send ? "delivering" : "reconciliation_required",
+        attempts: row.attempts + Number(send),
+      })
+      .where(eq(ops.id, id));
+    return {
+      operation: send
+        ? "manageProjectRemotes"
+        : row.completedAt
+          ? "transferProjectWindow"
+          : "getProjectOperationReceipt",
+      arguments: [id, row.requestDigest, claimToken],
+    };
+  });
+}
+
+/** Extend Web worker ownership only. The immutable checkout fence never changes on retry. */
+export async function renewProjectClaim(
+  db: Db,
+  request: ProjectOperationRelay,
+): Promise<boolean> {
+  if (request.operation === "retireProjectOperation") return false;
+  const [id, digest, token] = request.arguments;
+  const expires = sql`statement_timestamp() + ${deliveryMs} * interval '1 millisecond'`;
+  const renewed = await db
+    .update(ops)
+    .set({ leaseExpiresAt: expires, nextAttemptAt: expires })
+    .where(
+      and(
+        eq(ops.id, id),
+        eq(ops.requestDigest, digest),
+        eq(ops.claimToken, token),
+        sql`${ops.leaseExpiresAt}>statement_timestamp()`,
+      ),
+    )
+    .returning({ id: ops.id });
+  return renewed.length === 1;
+}
+
+function matchesClaim(
+  row: Operation,
+  relay: ProjectOperationRelay,
+  now: Date,
+): boolean {
+  if (row.requestDigest !== relay.arguments[1] || row.retiredAt) return false;
+  if (relay.operation === "retireProjectOperation")
+    return !!row.appliedAt && row.receiptDigest === relay.arguments[2];
+  return (
+    row.claimToken === relay.arguments[2] &&
+    !!row.leaseExpiresAt &&
+    row.leaseExpiresAt > now &&
+    (relay.operation === "manageProjectRemotes"
+      ? row.state === "delivering"
+      : row.state === "reconciliation_required")
+  );
+}
+
+export async function projectWorkloadControl(
+  db: Db,
+  lease: ActiveDeliveryLease,
+  relay: ProjectOperationRelay,
+  correlationId?: string,
+): Promise<ProjectControl> {
+  if (!isProjectRelay(relay)) conflict();
+  const [row] = await db
+    .select()
+    .from(ops)
+    .where(eq(ops.id, relay.arguments[0]));
+  const now = await databaseNow(db);
+  if (
+    !row ||
+    row.executionHostId !== lease.hostId ||
+    row.hostStoreId !== lease.storeId ||
+    !matchesClaim(row, relay, now)
+  )
+    conflict();
+  if (relay.operation === "transferProjectWindow")
+    return {
+      operation: relay.operation,
+      arguments: [await issueProjectWindow(db, row.id, lease, correlationId)],
+    };
+  if (relay.operation === "getProjectOperationReceipt")
+    return { operation: relay.operation, arguments: [lookup(row)] };
+  if (relay.operation === "retireProjectOperation")
+    return {
+      operation: relay.operation,
+      arguments: [{ ...lookup(row), appliedDigest: relay.arguments[2] }],
+    };
+  if (row.deadlineAt <= now) conflict();
+  return {
+    operation: relay.operation,
+    arguments: [await activeFetch(db, row)],
+  };
+}
+
+function matchingReply(
+  row: Operation,
+  relay: ProjectOperationRelay,
+  reply: ExecutionHostReadResult,
+): ProjectReceipt {
+  if (reply.status !== (relay.operation === "manageProjectRemotes" ? 202 : 200))
+    conflict();
+  const receipt = readProjectReceipt(reply.body);
+  if (
+    workspaceEvidenceDigest(projectLookup(receipt)) !==
+    workspaceEvidenceDigest(lookup(row))
+  )
+    conflict();
+  return receipt;
+}
+
+async function applyProjectResult(
+  tx: Db,
+  row: Operation,
+  now: Date,
+): Promise<void> {
+  const receipt = readProjectReceipt(row.receiptRef);
+  if (receipt.phase !== "completed") conflict();
+  const bytes = await readSealedProjectObject(tx, row.id, receipt.result);
+  const claim = await activeFetch(tx, row);
+  z.strictObject({
+    operationId: z.literal(row.id),
+    projectId: z.literal(claim.projectId),
+    checkoutGeneration: z.literal(claim.checkoutGeneration),
+    branch: z.literal(claim.branch),
+    fence: z.literal(claim.fence),
+    observed: z.literal(claim.expectedHead),
+    head: z.string().regex(/^[0-9a-f]{40}([0-9a-f]{24})?$/u),
+  }).parse(JSON.parse(bytes.toString("utf8")));
+  await tx
+    .update(ops)
+    .set({
+      state: "succeeded",
+      claimToken: null,
+      leaseExpiresAt: null,
+      appliedAt: now,
+      updatedAt: now,
+      nextAttemptAt: now,
+    })
+    .where(eq(ops.id, row.id));
+}
+
+export async function applyStoredResult(
+  db: Db,
+  relay: ProjectOperationRelay,
+): Promise<boolean> {
+  if (relay.operation !== "transferProjectWindow") return false;
+  return db.transaction(async (tx) => {
+    const [row] = await tx
+      .select()
+      .from(ops)
+      .where(eq(ops.id, relay.arguments[0]))
+      .for("update");
+    const now = await databaseNow(tx);
+    if (!row || !matchesClaim(row, relay, now)) conflict();
+    const receipt = readProjectReceipt(row.receiptRef);
+    if (receipt.phase !== "completed") conflict();
+    const sealed =
+      await tx.execute(sql`SELECT id FROM project_transfer_objects WHERE id=${receipt.result.objectId}
+        AND operation_id=${row.id} AND sealed_at IS NOT NULL`);
+    if (!sealed.rows.length && receipt.result.byteLength) {
+      // Recheck before forwarding a ticket request, even if no gateway is reachable.
+      await activeFetch(tx, row);
+      return false;
+    }
+    await applyProjectResult(tx, row, now);
+    return true;
+  });
+}
+
+export async function recordProjectReply(
+  db: Db,
+  relay: ProjectOperationRelay,
+  reply: ExecutionHostReadResult,
+): Promise<void> {
+  await db.transaction(async (tx) => {
+    const [row] = await tx
+      .select()
+      .from(ops)
+      .where(eq(ops.id, relay.arguments[0]))
+      .for("update");
+    const now = await databaseNow(tx);
+    if (!row || !matchesClaim(row, relay, now)) conflict();
+    if (relay.operation === "transferProjectWindow") {
+      if (reply.status !== 204 || reply.body !== null) conflict();
+      return applyProjectResult(tx, row, now);
+    }
+    const receipt = matchingReply(row, relay, reply);
+    if (relay.operation === "retireProjectOperation") {
+      if (receipt.phase !== "retired") conflict();
+      await tx
+        .update(ops)
+        .set({ retiredAt: now, updatedAt: now })
+        .where(eq(ops.id, row.id));
+      return;
+    }
+    if (receipt.phase === "retired") conflict();
+    const terminal =
+      receipt.phase === "completed" || receipt.phase === "rejected";
+    const receiptDigest = projectReceiptDigest(receipt);
+    if (row.receiptDigest && row.receiptDigest !== receiptDigest) conflict();
+    await tx
+      .update(ops)
+      .set({
+        state:
+          receipt.phase === "rejected"
+            ? "failed"
+            : receipt.phase === "accepted"
+              ? "accepted"
+              : "reconciliation_required",
+        claimToken: null,
+        leaseExpiresAt: null,
+        ...(receipt.phase === "rejected"
+          ? {
+              errorCode: receipt.error.code,
+              errorReason: receipt.error.reason,
+              appliedAt: now,
+            }
+          : {}),
+        acceptedAt: row.acceptedAt ?? now,
+        receiptRef: receipt,
+        ...(terminal
+          ? { completedAt: row.completedAt ?? now, receiptDigest }
+          : {}),
+        updatedAt: now,
+        nextAttemptAt: new Date(now.getTime() + (terminal ? 0 : 5000)),
+      })
+      .where(eq(ops.id, row.id));
+    log.info(
+      {
+        purpose: row.purpose,
+        operationId: row.id,
+        hostId: row.executionHostId,
+        phase: receipt.phase,
+      },
+      "project operation receipt verified",
+    );
+  });
+}
+
+export async function readProjectStatus(db: Db, owner: Owner, id: string) {
+  return db.transaction(async (tx) => {
+    await assertTaskLaunchUserAuthority(tx, owner.projectId, owner.actorId, [
+      "editSettings",
+    ]);
+    const [row] = await tx
+      .select({
+        id: ops.id,
+        state: ops.state,
+        purpose: ops.purpose,
+        acceptedAt: ops.acceptedAt,
+        completedAt: ops.completedAt,
+        appliedAt: ops.appliedAt,
+        retiredAt: ops.retiredAt,
+        errorReason: ops.errorReason,
+      })
+      .from(ops)
+      .where(
+        and(
+          eq(ops.id, id),
+          eq(ops.projectId, owner.projectId),
+          eq(ops.actorUserId, owner.actorId),
+        ),
+      );
+    if (!row) conflict();
+    return row;
+  });
+}
+
+export function checkedProjectRelayReply(
+  lease: ActiveDeliveryLease,
+  request: ProjectOperationRelay,
+  result: ExecutionHostReadResult,
+): ExecutionHostReadResult {
+  if (result.status >= 300) {
+    // Never forward raw workload error text through the shared relay.
+    return {
+      status: result.status,
+      body: {
+        reason:
+          result.status === 404 ? "source_not_visible" : "effect_unconfirmed",
+      },
+    };
+  }
+  if (request.operation === "transferProjectWindow") {
+    if (result.status !== 204 || result.body !== null) conflict();
+    return { status: 204, body: null };
+  }
+  const receipt = readProjectReceipt(result.body);
+  if (
+    receipt.hostId !== lease.hostId ||
+    receipt.storeId !== lease.storeId ||
+    receipt.requestDigest !== request.arguments[1] ||
+    receipt.operationId !== request.arguments[0] ||
+    result.status !== (request.operation === "manageProjectRemotes" ? 202 : 200)
+  )
+    conflict();
+  return { status: result.status, body: receipt };
+}
+
+export async function retryProjectOperation(db: Db, owner: Owner, id: string) {
+  await db.transaction(async (tx) => {
+    await assertTaskLaunchUserAuthority(tx, owner.projectId, owner.actorId, [
+      "editSettings",
+    ]);
+    const [row] = await tx
+      .select()
+      .from(ops)
+      .where(
+        and(
+          eq(ops.id, id),
+          eq(ops.projectId, owner.projectId),
+          eq(ops.actorUserId, owner.actorId),
+        ),
+      )
+      .for("update");
+    const now = await databaseNow(tx);
+    if (
+      !row ||
+      row.retiredAt ||
+      row.state === "cancelled" ||
+      (row.leaseExpiresAt && row.leaseExpiresAt > now)
+    )
+      conflict();
+    if (row.appliedAt) return;
+    if (row.state === "queued") {
+      if (row.deadlineAt <= now || row.attempts >= row.maxAttempts) conflict();
+      await activeFetch(tx, row);
+    }
+    await tx
+      .update(ops)
+      .set({ updatedAt: now, nextAttemptAt: now })
+      .where(eq(ops.id, id));
+  });
+}

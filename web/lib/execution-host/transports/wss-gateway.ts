@@ -1,3 +1,5 @@
+import type { ProjectOperationRelay } from "../../../../runtime/execution-host-project-operation";
+import { projectWorkloadControl, checkedProjectRelayReply } from "../project-operations";
 import type { ProjectRunnerCheckRelay } from "../../../../runtime/execution-host-runner-check";
 import type { IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
@@ -492,7 +494,9 @@ export function createExecutionHostWssGateway(
         "execution_host_read_pressure",
         "The host has too many pending reads",
       );
-    const correlationId = transfer?.correlationId ?? randomUUID();
+    const correlationId = request.operation === "transferProjectWindow"
+      ? request.arguments[0].correlationId
+      : transfer?.correlationId ?? randomUUID();
     const command = readWssCommand({
       kind: "command",
       sessionId: lease.sessionId,
@@ -1622,6 +1626,28 @@ export function createExecutionHostWssGateway(
       throw unknownCommandOutcome(operation, "invalid_workspace_acceptance");
   }
 
+  async function dispatchProjectLocal(lease: ActiveDeliveryLease, request: ProjectOperationRelay) {
+    const current = await revalidateLedgerLease(lease);
+    const control = await projectWorkloadControl(db, current, request);
+    const result = await dispatchLocal(current, control);
+    return checkedProjectRelayReply(lease, request, result);
+  }
+
+  async function projectOperation(
+    hostId: string,
+    request: ProjectOperationRelay,
+  ): Promise<ExecutionHostReadResult> {
+    const lease = await readActiveDeliveryLease(db, hostId);
+    if (!lease || !lease.effectiveOperations.includes(request.operation))
+      throw unavailable(
+        "execution_host_operation_unavailable",
+        "Project operation unavailable on this host",
+      );
+    return lease.mode === "wss" && lease.gatewayId === gatewayId
+      ? dispatchProjectLocal(lease, request)
+      : relay.request(hostId, lease, request);
+  }
+
   async function dispatchRunnerCheckLocal(lease: ActiveDeliveryLease, request: ProjectRunnerCheckRelay) {
     const control = await runnerCheckWorkloadControl(db, lease, request);
     return readProjectRunnerCheckResult(request, await dispatchLocal(lease, control));
@@ -1663,6 +1689,7 @@ export function createExecutionHostWssGateway(
     gatewayId,
     readLocal,
     dispatchLedgerCommandLocal,
+    dispatchProjectLocal,
     dispatchRunnerCheckLocal,
     dispatchBindingLocal: async (lease, request) =>
       dispatchLocal(lease, await bindingControl(db, lease.hostId, request)),
@@ -2062,6 +2089,7 @@ export function createExecutionHostWssGateway(
     upgrade,
     shutdown: () => (shutdownPromise ??= closeGateway()),
     read,
+    projectOperation,
     checkProjectRunner,
     captureWorkspaceAttachment,
     openObject,

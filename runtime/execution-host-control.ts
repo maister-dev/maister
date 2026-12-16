@@ -1,3 +1,6 @@
+import { readTransferWindow } from "./project-transfer";
+import type { ProjectControl, ProjectOperationRelay } from "./execution-host-project-operation";
+import { readProjectFetch, readProjectLookup, readProjectRetirement, readProjectReceipt, projectOperationNames } from "./execution-host-project-operation";
 import type { WorkspaceAttachmentCapture } from "./workspace-change-preview";
 import type {
   ExecutionHostRead,
@@ -579,6 +582,7 @@ export type WorkspaceCaptureRelay = Readonly<{
 }>;
 export type ExecutionHostControl =
   | WorkspaceCaptureControl
+  | ProjectControl
   | ProjectRunnerCheckControl
   | ExecutionHostRead
   | ExecutionHostBindingControl
@@ -614,6 +618,7 @@ export type ExecutionHostEventAckRelay = RuntimeEventAckControl & {
 };
 export type ExecutionHostRelayOperation =
   | WorkspaceCaptureRelay
+  | ProjectOperationRelay
   | ProjectRunnerCheckRelay
   | ExecutionHostRead
   | ExecutionHostBindingRelay
@@ -646,6 +651,7 @@ export const executionHostWssOperations = [
   "acknowledgeRuntimeEvents",
   "openRuntimeObjectContent",
   "applyProjectBinding",
+  ...projectOperationNames,
   "checkProjectRunner",
   "captureWorkspaceAttachment",
 ] as const;
@@ -707,6 +713,7 @@ export const executionHostPollControlOperations = [
     (operation) => operation !== "uploadRuntimeObject",
   ),
   "applyProjectBinding",
+  ...projectOperationNames,
   "checkProjectRunner",
   "captureWorkspaceAttachment",
 ] as const;
@@ -747,6 +754,9 @@ export function permitsExecutionHostControl(
     return effective.includes(workloadVariants.sendRetainedWorkspaceCommand.token);
   if (request.operation === "sendWorkspaceGitCommand")
     return effective.includes(workloadVariants.sendWorkspaceGitCommand.token);
+  if (request.operation === "transferProjectWindow") return effective.includes(workloadVariants.transferProjectWindow.token);
+  if (request.operation === "manageProjectRemotes")
+    return effective.includes(workloadVariants.manageProjectRemotes.token) && effective.includes(connectorCapabilities.slots);
   if (request.operation === "checkProjectRunner")
     return effective.includes(workloadVariants.checkProjectRunner.token);
   if (request.operation === "probeProjectFacade" && request.arguments[1] !== undefined)
@@ -758,6 +768,8 @@ export function executionHostControlTimeoutMs(
   operation: ExecutionHostControl["operation"],
   options?: { multiWindowV2?: boolean },
 ): number {
+  if (operation === "transferProjectWindow") return 30_000;
+  if (operation === "manageProjectRemotes") return 60_000;
   if (operation === "checkProjectRunner") return PROJECT_RUNNER_CHECK_TIMEOUT_MS;
   if (operation === "createSession") return 30_000;
   if (operation === "deleteSession" || operation === "checkpointSession") return 30_000;
@@ -849,6 +861,33 @@ export function readWssCommand(value: unknown): ExecutionHostControlCommand {
       operation: "checkProjectRunner",
       arguments: [request],
     } };
+  }
+  const projectMethod = projectOperationNames.find((method) => method === payload?.operation);
+  if (projectMethod) {
+    if (!Array.isArray(payload?.arguments) || payload.arguments.length !== 1)
+      throw new Error("Invalid project control");
+    const value = payload.arguments[0];
+    if (projectMethod === "transferProjectWindow") {
+      const window = readTransferWindow(value);
+      if (
+        window.sessionId !== context.sessionId ||
+        window.generation !== context.generation ||
+        window.correlationId !== context.correlationId
+      )
+        throw new Error("Project window outside active command scope");
+      return {
+        ...context,
+        kind: "command",
+        payload: { operation: projectMethod, arguments: [window] },
+      };
+    }
+    const request: ProjectControl =
+      projectMethod === "manageProjectRemotes"
+        ? { operation: projectMethod, arguments: [readProjectFetch(value)] }
+        : projectMethod === "getProjectOperationReceipt"
+          ? { operation: projectMethod, arguments: [readProjectLookup(value)] }
+          : { operation: projectMethod, arguments: [readProjectRetirement(value)] };
+    return { ...context, kind: "command", payload: request };
   }
   if (payload?.operation === "applyProjectBinding") {
     if (!Array.isArray(payload.arguments) || payload.arguments.length !== 1)
@@ -1300,7 +1339,7 @@ export function readWssReply(value: unknown): ExecutionHostControlReply {
     payload?.operation === "openRuntimeObjectContent" ||
     payload?.operation === "uploadRuntimeObject"
       ? payload.operation
-      : executionHostLedgerOperations.find(
+      : projectOperationNames.find((method) => method === payload?.operation) ?? executionHostLedgerOperations.find(
           (name) => name === payload?.operation,
         );
   if (!operation) return readReply(value);
@@ -1313,6 +1352,14 @@ export function readWssReply(value: unknown): ExecutionHostControlReply {
     result.status > 599
   )
     throw new Error("Invalid execution-host session control reply");
+  if (operation === "transferProjectWindow" && result.status < 300) {
+    if (result.status !== 204 || result.body !== null)
+      throw new Error("Unexpected transfer acknowledgement");
+  } else if (projectOperationNames.some((method) => method === operation) && result.status < 300) {
+    if (result.status !== (operation === "manageProjectRemotes" ? 202 : 200))
+      throw new Error("Unexpected project operation status");
+    readProjectReceipt(result.body);
+  }
   return {
     ...context,
     kind: "reply",

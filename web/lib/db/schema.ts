@@ -13927,6 +13927,61 @@ export const projectHostOperations = pgTable(
   ],
 );
 
+export const projectTransferObjects = pgTable(
+  "project_transfer_objects",
+  {
+    id: uuid("id").primaryKey(),
+    projectId: text("project_id").references(() => projects.id, { onDelete: "restrict" }),
+    registrationIntentId: text("registration_intent_id").references(() => projectRegistrationIntents.id, { onDelete: "restrict" }),
+    operationId: uuid("operation_id").references(() => projectHostOperations.id, { onDelete: "restrict" }),
+    executionHostId: text("execution_host_id").notNull().references(() => executionHosts.id, { onDelete: "restrict" }),
+    hostStoreId: text("host_store_id").notNull(),
+    direction: text("direction", { enum: ["toHost","fromHost"] }).notNull(),
+    authorityDigest: text("authority_digest").notNull(),
+    requestDigest: text("request_digest").notNull(),
+    sha256: text("sha256").notNull(),
+    byteLength: bigint("byte_length", { mode: "bigint" }).notNull(),
+    sealedAt: timestamp("sealed_at", { withTimezone: true }),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  },
+  (t) => [
+    index("project_transfer_operation").on(t.operationId).where(sql`${t.operationId} IS NOT NULL`),
+    index("project_transfer_expiry").on(t.expiresAt),
+    check("project_transfer_objects_shape", sql`(${t.direction} IN ('toHost','fromHost'))
+      AND (${t.authorityDigest} ~ '^[a-f0-9]{64}$')
+      AND (${t.requestDigest} ~ '^[a-f0-9]{64}$')
+      AND (${t.sha256} ~ '^[a-f0-9]{64}$')
+      AND (${t.byteLength} BETWEEN 0 AND 9007199254740991)
+      AND (num_nonnulls(${t.projectId},${t.registrationIntentId})=1)
+      AND (${t.registrationIntentId} IS NULL OR ${t.operationId} IS NOT NULL)`),
+  ],
+);
+
+export const projectTransferWindows = pgTable(
+  "project_transfer_windows",
+  {
+    ticketId: uuid("ticket_id").primaryKey(),
+    objectId: uuid("object_id").notNull().references(() => projectTransferObjects.id, { onDelete: "cascade" }),
+    sessionId: text("session_id").notNull(),
+    generation: bigint("generation", { mode: "bigint" }).notNull(),
+    correlationId: uuid("correlation_id").notNull(),
+    startByte: bigint("start_byte", { mode: "bigint" }).notNull(),
+    byteLength: integer("byte_length").notNull(),
+    sha256: text("sha256").notNull(),
+    body: executionTransferBytes("body"),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    consumedAt: timestamp("consumed_at", { withTimezone: true }),
+  },
+  (t) => [
+    unique().on(t.objectId, t.startByte),
+    check("project_transfer_windows_shape", sql`(${t.generation}>0)
+      AND (${t.startByte}>=0)
+      AND (${t.byteLength} BETWEEN 1 AND 8388608)
+      AND (${t.sha256} ~ '^[a-f0-9]{64}$')
+      AND (${t.body} IS NULL OR octet_length(${t.body})=${t.byteLength})`),
+  ],
+);
+
 function hostOperationColumns() {
   return {
     executionHostId: text("execution_host_id").references(() => executionHosts.id, { onDelete: "restrict" }),

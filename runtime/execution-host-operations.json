@@ -1,6 +1,8 @@
 {
   "version": 1,
   "workloadVariants": {
+    "transferProjectWindow": { "token": "project.remote-source.v1", "required": true },
+    "manageProjectRemotes": { "token": "project.managed-git.v1", "required": true },
     "checkProjectRunner": { "token": "project.runner.smoke-check.v1", "required": true },
     "probeProjectFacade": { "token": "project.facade.https-proof.v1", "required": false },
     "sendRetainedWorkspaceCommand": { "token": "workspace.retained.v1", "required": true },
@@ -18,6 +20,38 @@
     "upload": "delivery.https-poll.object-upload.v1"
   },
   "operations": {
+    "transferProjectWindow": {
+      "profile": "data",
+      "direction": "webToHost",
+      "authority": "projectSettings",
+      "owner": "project_transfer_objects and project_transfer_windows",
+      "deadlineMs": 30000,
+      "outcome": "read"
+    },
+    "manageProjectRemotes": {
+      "profile": "control",
+      "direction": "webToHost",
+      "authority": "projectSettings",
+      "owner": "project_host_operations and non_run_command_receipts",
+      "deadlineMs": 60000,
+      "outcome": "reconcileReceipt"
+    },
+    "getProjectOperationReceipt": {
+      "profile": "control",
+      "direction": "webToHost",
+      "authority": "projectSettings",
+      "owner": "project_host_operations and non_run_command_receipts",
+      "deadlineMs": 5000,
+      "outcome": "read"
+    },
+    "retireProjectOperation": {
+      "profile": "control",
+      "direction": "webToHost",
+      "authority": "projectSettings",
+      "owner": "project_host_operations and non_run_command_receipts",
+      "deadlineMs": 5000,
+      "outcome": "reconcileReceipt"
+    },
     "checkProjectRunner": {
       "profile": "control",
       "direction": "webToHost",

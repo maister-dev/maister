@@ -32,6 +32,7 @@ import { MaisterError } from "@/lib/errors";
 type OutboundGateway = Pick<
   ReturnType<typeof createExecutionHostWssGateway>,
   | "read"
+  | "projectOperation"
   | "checkProjectRunner"
   | "captureWorkspaceAttachment"
   | "openObject"
@@ -117,6 +118,10 @@ export function createOutboundExecutionHostTransport(
 
   return {
     platformStatus,
+    transferProjectWindow: (request) => gateway.projectOperation(hostId, request),
+    manageProjectRemotes: (request) => gateway.projectOperation(hostId, request),
+    getProjectOperationReceipt: (request) => gateway.projectOperation(hostId, request),
+    retireProjectOperation: (request) => gateway.projectOperation(hostId, request),
     checkProjectRunner: (request) =>
       gateway.checkProjectRunner(hostId, request),
     async health() {

@@ -59,6 +59,53 @@ it("retains the accepted assignment across connector reattachment and only reuse
       command: { id: randomUUID(), issuedAt: new Date().toISOString(), kind: "workspace.prepare" },
       payload: { mode: "emptyDirectory", inputDigest: "b".repeat(64) },
     }] });
+    const enrollment = (await readConnectorState(directory)).enrollment;
+    if (!enrollment) throw new Error("Missing test enrollment");
+    const operation = {
+      operationId: randomUUID(),
+      requestDigest: "a".repeat(64),
+      hostId,
+      storeId: enrollment.storeId,
+    };
+    const project = {
+      operation: "manageProjectRemotes",
+      arguments: [
+        {
+          ...operation,
+          authorityDigest: "e".repeat(64),
+          deadline: new Date(Date.now() + 60_000).toISOString(),
+          projectId: "a",
+          grantRevision: "1",
+          sourceRevision: "0",
+          checkoutGeneration: 1,
+          fence: 1,
+          action: "fetch",
+          remoteId: "origin",
+          branch: "refs/heads/main",
+          expectedHead: "f".repeat(40),
+          targetDigest: "c".repeat(64),
+          decisionId: randomUUID(),
+        },
+      ],
+    } satisfies ExecutionHostControl;
+    await gate("1")(project, signal);
+    await expect(gate("2")(start(first), signal)).rejects.toThrow("durable slots are occupied");
+    expect(known.size).toBe(0);
+    const settle = await gate("2")(
+      { operation: "getProjectOperationReceipt", arguments: [operation] },
+      signal,
+    );
+    if (!settle) throw new Error("Missing project settlement");
+    await settle({ status: 200, body: { ...operation, phase: "accepted" } });
+    await expect(gate("2")(start(first), signal)).rejects.toThrow("durable slots are occupied");
+    await settle({
+      status: 200,
+      body: {
+        ...operation,
+        phase: "completed",
+        result: { objectId: randomUUID(), byteLength: 1, sha256: "c".repeat(64) },
+      },
+    });
     await gate("1")(start(first), signal);
     const successor = gate("2");
     await successor(start(first), signal);
@@ -67,6 +114,17 @@ it("retains the accepted assignment across connector reattachment and only reuse
     expect(known).toEqual(new Set([first]));
 
     signalled.add(first);
+    const finish = await successor(project, signal);
+    if (!finish) throw new Error("Missing project reservation after releasing the assignment");
+    expect(await readLocalSlotClaims(directory, hostId)).toMatchObject({ held: [] });
+    await finish({
+      status: 202,
+      body: {
+        ...operation,
+        phase: "rejected",
+        error: { status: 409, code: "PRECONDITION", reason: "project_binding_required" },
+      },
+    });
     await successor(start(next), signal);
     expect(await readLocalSlotClaims(directory, hostId)).toMatchObject({ held: [next] });
     await saveConnectorState(directory, { ...await readConnectorState(directory), paused: true });

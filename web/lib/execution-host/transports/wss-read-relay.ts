@@ -1,3 +1,4 @@
+import { isProjectRelay, type ProjectOperationRelay } from "../../../../runtime/execution-host-project-operation";
 import "server-only";
 
 import type { ProjectRunnerCheckRelay } from "../../../../runtime/execution-host-runner-check";
@@ -180,6 +181,9 @@ export function createWssReadRelay(
     ) => Promise<ExecutionHostReadResult>;
     dispatchCaptureLocal?: (
       lease: ActiveDeliveryLease, request: WorkspaceCaptureRelay,
+    ) => Promise<ExecutionHostReadResult>;
+    dispatchProjectLocal?: (
+      lease: ActiveDeliveryLease, request: ProjectOperationRelay,
     ) => Promise<ExecutionHostReadResult>;
     dispatchRunnerCheckLocal?: (
       lease: ActiveDeliveryLease, request: ProjectRunnerCheckRelay,
@@ -487,6 +491,10 @@ export function createWssReadRelay(
       if (row.request.operation === "captureWorkspaceAttachment") {
         if (!input.dispatchCaptureLocal) throw refusal("execution_host_operation_unavailable", "Capture is unavailable");
         await report(row, await input.dispatchCaptureLocal(lease, row.request));
+        return;
+      }
+      if (isProjectRelay(row.request)) {
+        await report(row, input.dispatchProjectLocal ? await input.dispatchProjectLocal(lease, row.request) : null);
         return;
       }
       if (row.request.operation === "checkProjectRunner") {

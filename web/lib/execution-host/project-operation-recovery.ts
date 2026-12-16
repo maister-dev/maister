@@ -1,0 +1,210 @@
+import "server-only";
+
+import type { Db } from "./db";
+import type { ProjectOperationRelay } from "../../../runtime/execution-host-project-operation";
+
+import { and, eq, isNull, lte, sql } from "drizzle-orm";
+import pino from "pino";
+
+import { projectHostOperations as ops } from "@/lib/db/schema";
+import { isMaisterError } from "@/lib/errors";
+import { dispatchProjectOperation } from "./client";
+import { databaseNow } from "./enrollment/invitations";
+import {
+  hasActiveDeliveryLease,
+  readActiveDeliveryLease,
+} from "./enrollment/session-lease";
+import {
+  applyStoredResult,
+  claimProjectOperation,
+  projectWorkloadControl,
+  recordProjectReply,
+  renewProjectClaim,
+} from "./project-operations";
+import { purgeExpiredProjectTransfers } from "./project-transfers";
+
+const log = pino({ name: "project-operation-recovery" });
+
+async function deferDelivery(
+  db: Db,
+  request: ProjectOperationRelay,
+  stage: "before_send" | "possibly_sent",
+  error: unknown,
+) {
+  const [id, digest, claimToken] = request.arguments;
+  const reason = isMaisterError(error) ? error.code : "effect_unconfirmed";
+  log.warn(
+    { operationId: id, method: request.operation, reason, stage },
+    "project operation deferred on original host",
+  );
+  if (request.operation === "retireProjectOperation") {
+    await db
+      .update(ops)
+      .set({ updatedAt: sql`statement_timestamp()` })
+      .where(
+        and(
+          eq(ops.id, id),
+          eq(ops.receiptDigest, claimToken),
+          isNull(ops.retiredAt),
+        ),
+      );
+    return;
+  }
+  await db.transaction(async (tx) => {
+    const [row] = await tx
+      .select()
+      .from(ops)
+      .where(
+        and(
+          eq(ops.id, id),
+          eq(ops.claimToken, claimToken),
+          eq(ops.requestDigest, digest),
+        ),
+      )
+      .for("update");
+    if (!row) return;
+    const now = await databaseNow(tx);
+    const unsent =
+      stage === "before_send" && request.operation === "manageProjectRemotes";
+    const withdrawn =
+      isMaisterError(error) &&
+      (error.code === "UNAUTHORIZED" || error.code === "CONFLICT");
+    // Once an effect is known, a withdrawn grant allows settlement without reading the private result.
+    const withheld =
+      withdrawn &&
+      stage === "before_send" &&
+      request.operation === "transferProjectWindow" &&
+      row.completedAt &&
+      row.receiptDigest;
+    const state = withheld
+      ? "failed"
+      : unsent
+        ? "queued"
+        : "reconciliation_required";
+    await tx
+      .update(ops)
+      .set({
+        state,
+        leaseExpiresAt: null,
+        claimToken: null,
+        updatedAt: now,
+        ...(withheld
+          ? {
+              appliedAt: now,
+              errorCode: "UNAUTHORIZED",
+              errorReason: "source_access_revoked",
+            }
+          : {}),
+        nextAttemptAt: new Date(now.getTime() + 5000),
+      })
+      .where(eq(ops.id, id));
+  });
+}
+
+async function deliver(db: Db, hostId: string, request: ProjectOperationRelay) {
+  if (request.operation === "retireProjectOperation")
+    return dispatchProjectOperation(db, hostId, request);
+  const timer = setInterval(() => {
+    void renewProjectClaim(db, request)
+      .then((renewed) => {
+        if (!renewed) clearInterval(timer);
+      })
+      .catch((error) => {
+        clearInterval(timer);
+        log.warn(
+          {
+            operationId: request.arguments[0],
+            errorType: error instanceof Error ? error.name : "unknown",
+          },
+          "project worker renewal failed",
+        );
+      });
+  }, 25_000);
+  timer.unref();
+  try {
+    return await dispatchProjectOperation(db, hostId, request);
+  } finally {
+    clearInterval(timer);
+  }
+}
+
+export async function reconcileProjectOperation(
+  db: Db,
+  id: string,
+): Promise<void> {
+  // A single pass can apply a completed result and retire its receipt. No I/O is done under the worker claim transaction.
+  for (let step = 0; step < 3; step++) {
+    const [row] = await db
+      .select()
+      .from(ops)
+      .where(and(eq(ops.id, id), isNull(ops.retiredAt)));
+    if (!row) return;
+    const lease = await readActiveDeliveryLease(db, row.executionHostId);
+    if (!lease || lease.storeId !== row.hostStoreId) return;
+    const request = await claimProjectOperation(db, id);
+    if (!request) return;
+    let stage: "before_send" | "possibly_sent" = "before_send";
+    try {
+      if (await applyStoredResult(db, request)) continue;
+      if (request.operation === "manageProjectRemotes") {
+        // Check current permission here and again when the delivering replica constructs the command.
+        await projectWorkloadControl(db, lease, request);
+      }
+      stage = "possibly_sent";
+      const result = await deliver(db, row.executionHostId, request);
+      await recordProjectReply(db, request, result);
+      if (request.operation === "retireProjectOperation") return;
+    } catch (error) {
+      await deferDelivery(db, request, stage, error);
+      return;
+    }
+  }
+}
+
+export async function recoverProjectOperations(db: Db): Promise<void> {
+  // Expire only work with positive no-send evidence, including offline owners.
+  await db
+    .update(ops)
+    .set({
+      state: "cancelled",
+      nextAttemptAt: null,
+      errorReason: "project_operation_expired",
+      updatedAt: sql`statement_timestamp()`,
+    })
+    .where(
+      and(
+        eq(ops.state, "queued"),
+        lte(ops.deadlineAt, sql`statement_timestamp()`),
+      ),
+    );
+  const due = await db
+    .select({ id: ops.id })
+    .from(ops)
+    .where(
+      and(
+        isNull(ops.retiredAt),
+        hasActiveDeliveryLease(db, ops.executionHostId),
+        sql`EXISTS (SELECT FROM execution_host_enrollments e WHERE e.host_id=${ops.executionHostId} AND e.store_id=${ops.hostStoreId})`,
+        lte(ops.nextAttemptAt, sql`statement_timestamp()`),
+        sql`(${ops.leaseExpiresAt} IS NULL OR ${ops.leaseExpiresAt}<=statement_timestamp())`,
+      ),
+    )
+    .orderBy(sql`greatest(${ops.nextAttemptAt},${ops.updatedAt})`, ops.id)
+    .limit(8);
+  await Promise.all(
+    due.map(async (row) => {
+      try {
+        await reconcileProjectOperation(db, row.id);
+      } catch (error) {
+        log.error(
+          {
+            operationId: row.id,
+            errorType: error instanceof Error ? error.name : "unknown",
+          },
+          "project operation recovery failed",
+        );
+      }
+    }),
+  );
+  await purgeExpiredProjectTransfers(db);
+}

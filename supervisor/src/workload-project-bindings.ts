@@ -11,6 +11,7 @@ import {
 } from "../../runtime/execution-host-address";
 import { readProjectBindingUpdate } from "../../runtime/execution-host-project-binding";
 import { readFacadeProbeScope } from "../../runtime/execution-host-facade-probe";
+import { registerProjectOperations } from "./workload-project-operations";
 import { probeMcpServer } from "./mcp-probe";
 import { WorkspaceRepositoryId } from "./workspace-source";
 import {
@@ -27,6 +28,7 @@ export function registerWorkloadProjectBindings(
   app: FastifyInstance,
   state: HostState,
 ): WorkspaceSources {
+  registerProjectOperations(app, state);
   app.get<{ Params: { repositoryId: string } }>(
     "/_workload/project-facade/:repositoryId",
     async (_request, reply) => reply.send({ state: "unready", reason: "facade_https_proof_required" }),

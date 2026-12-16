@@ -4112,6 +4112,47 @@ table project_tokens {
   }
 }
 
+table project_transfer_objects {
+  id uuid [pk, not null]
+  project_id text
+  registration_intent_id text
+  operation_id uuid
+  execution_host_id text [not null]
+  host_store_id text [not null]
+  direction text [not null]
+  authority_digest text [not null]
+  request_digest text [not null]
+  sha256 text [not null]
+  byte_length bigint [not null]
+  sealed_at "timestamp with time zone"
+  expires_at "timestamp with time zone" [not null]
+
+  indexes {
+    operation_id [name: 'project_transfer_operation']
+    expires_at [name: 'project_transfer_expiry']
+
+  }
+}
+
+table project_transfer_windows {
+  ticket_id uuid [pk, not null]
+  object_id uuid [not null]
+  session_id text [not null]
+  generation bigint [not null]
+  correlation_id uuid [not null]
+  start_byte bigint [not null]
+  byte_length integer [not null]
+  sha256 text [not null]
+  body bytea
+  expires_at "timestamp with time zone" [not null]
+  consumed_at "timestamp with time zone"
+
+  indexes {
+    (object_id, start_byte) [name: 'project_transfer_windows_object_id_start_byte_unique', unique]
+
+  }
+}
+
 table projects {
   task_qualification_baseline text [not null, default: 'legacy']
   task_qualification_override text
@@ -8530,6 +8571,16 @@ ref project_tokens_created_by_users_id_fk: project_tokens.created_by > users.id 
 ref project_tokens_librarian_turn_fk: project_tokens.librarian_turn_id > librarian_turns.id [delete: cascade, update: no action]
 
 ref project_tokens_space_discussion_turn_fk: project_tokens.space_discussion_turn_id > space_discussion_turns.id [delete: cascade, update: no action]
+
+ref project_transfer_objects_project_id_projects_id_fk: project_transfer_objects.project_id > projects.id [delete: restrict, update: no action]
+
+ref project_transfer_objects_registration_intent_id_project_registration_intents_id_fk: project_transfer_objects.registration_intent_id > project_registration_intents.id [delete: restrict, update: no action]
+
+ref project_transfer_objects_operation_id_project_host_operations_id_fk: project_transfer_objects.operation_id > project_host_operations.id [delete: restrict, update: no action]
+
+ref project_transfer_objects_execution_host_id_execution_hosts_id_fk: project_transfer_objects.execution_host_id > execution_hosts.id [delete: restrict, update: no action]
+
+ref project_transfer_windows_object_id_project_transfer_objects_id_fk: project_transfer_windows.object_id > project_transfer_objects.id [delete: cascade, update: no action]
 
 ref projects_default_execution_host_id_execution_hosts_id_fk: projects.default_execution_host_id > execution_hosts.id [delete: restrict, update: no action]
 

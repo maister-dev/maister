@@ -97,6 +97,10 @@ components:
                 - listWorkspaceSourceRefs
                 - probeProjectFacade
                 - checkProjectRunner
+                - manageProjectRemotes
+                - transferProjectWindow
+                - getProjectOperationReceipt
+                - retireProjectOperation
                 - cancelPrompt
                 - checkpointSession
                 - createSession
@@ -175,6 +179,10 @@ components:
                 - listWorkspaceSourceRefs
                 - probeProjectFacade
                 - checkProjectRunner
+                - manageProjectRemotes
+                - transferProjectWindow
+                - getProjectOperationReceipt
+                - retireProjectOperation
                 - cancelPrompt
                 - checkpointSession
                 - createSession

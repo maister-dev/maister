@@ -198,6 +198,7 @@ CREATE TRIGGER project_dependency_head_before_update BEFORE UPDATE ON public.pro
 CREATE TRIGGER project_dependency_source_before_write BEFORE INSERT OR UPDATE OF desired ON public.project_dependency_declarations FOR EACH ROW EXECUTE FUNCTION project_dependency_guard_source();
 CREATE TRIGGER check_project_host_operations_writer BEFORE INSERT OR DELETE OR UPDATE ON public.project_host_operations FOR EACH ROW EXECUTE FUNCTION require_remote_project_writer('operation');
 CREATE TRIGGER project_operation_guard BEFORE INSERT OR UPDATE ON public.project_host_operations FOR EACH ROW EXECUTE FUNCTION guard_project_operation_source();
+CREATE TRIGGER project_operation_settlement BEFORE DELETE OR UPDATE ON public.project_host_operations FOR EACH ROW EXECUTE FUNCTION guard_project_operation_settlement();
 CREATE TRIGGER attention_project_members_wake AFTER INSERT OR DELETE OR UPDATE OF role, project_id, user_id ON public.project_members FOR EACH ROW EXECUTE FUNCTION notify_attention_wake('authority');
 CREATE TRIGGER librarian_membership_wake AFTER INSERT OR DELETE OR UPDATE OF role, project_id, user_id ON public.project_members FOR EACH ROW EXECUTE FUNCTION notify_librarian_owner_wake('access', 'user_id');
 CREATE TRIGGER project_members_discussion_wake AFTER INSERT OR DELETE OR UPDATE ON public.project_members FOR EACH ROW EXECUTE FUNCTION notify_space_discussion_wake();
@@ -211,6 +212,10 @@ CREATE TRIGGER project_tokens_installation_binding_guard BEFORE INSERT OR UPDATE
 CREATE TRIGGER project_tokens_knowledge_node_attempt_immutable BEFORE UPDATE OF knowledge_node_attempt_id, name, token_kind, project_id ON public.project_tokens FOR EACH ROW EXECUTE FUNCTION guard_native_knowledge_token_binding();
 CREATE TRIGGER project_tokens_run_origin_guard BEFORE INSERT OR UPDATE ON public.project_tokens FOR EACH ROW EXECUTE FUNCTION guard_project_token_run_origin();
 CREATE TRIGGER specialist_native_credential_time BEFORE INSERT OR UPDATE OF created_at ON public.project_tokens FOR EACH ROW WHEN (((new.company_run_id IS NOT NULL) OR (new.bound_run_id IS NOT NULL))) EXECUTE FUNCTION stamp_native_specialist_credential();
+CREATE TRIGGER check_project_transfer_objects_writer BEFORE INSERT OR DELETE OR UPDATE ON public.project_transfer_objects FOR EACH ROW EXECUTE FUNCTION require_remote_project_writer('operation');
+CREATE TRIGGER project_transfer_owner BEFORE INSERT OR DELETE OR UPDATE ON public.project_transfer_objects FOR EACH ROW EXECUTE FUNCTION guard_project_transfer_owner();
+CREATE TRIGGER check_project_transfer_windows_writer BEFORE INSERT OR DELETE OR UPDATE ON public.project_transfer_windows FOR EACH ROW EXECUTE FUNCTION require_remote_project_writer('operation');
+CREATE TRIGGER project_transfer_window BEFORE INSERT OR DELETE OR UPDATE ON public.project_transfer_windows FOR EACH ROW EXECUTE FUNCTION guard_project_window();
 CREATE TRIGGER attention_projects_change_wake AFTER UPDATE OF archived_at, brain_enabled ON public.projects FOR EACH ROW WHEN (((old.archived_at IS DISTINCT FROM new.archived_at) OR (old.brain_enabled IS DISTINCT FROM new.brain_enabled))) EXECUTE FUNCTION notify_attention_wake('policy');
 CREATE TRIGGER attention_projects_lifecycle_wake AFTER INSERT OR DELETE ON public.projects FOR EACH ROW EXECUTE FUNCTION notify_attention_wake('policy');
 CREATE TRIGGER check_projects_writer BEFORE INSERT OR DELETE OR UPDATE ON public.projects FOR EACH ROW EXECUTE FUNCTION require_remote_project_writer('source');

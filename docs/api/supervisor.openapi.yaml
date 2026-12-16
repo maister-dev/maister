@@ -749,6 +749,77 @@ paths:
         "400": { description: Invalid generation or pagination bounds. }
         "404": { description: No retained workspace on this host. }
         "409": { description: "Host, generation or cursor mismatch, unavailable Git history, or a page above 64 KiB." }
+  /v1/projects/{id}/remotes:
+    post:
+      tags: [execution-host]
+      operationId: manageProjectRemotes
+      summary: Acquire the approved origin under the requested checkout generation and writer fence. The current worker implements the fetch action.
+      x-remote-project-request: remote-project-execution.schema.yaml#/definitions/Remote
+      x-remote-project-response: remote-project-execution.schema.yaml#/definitions/Receipt
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: X-Maister-Execution-Host-Key, in: header, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, x-json-schema: 'remote-project-execution.schema.yaml#/definitions/Remote' }
+      responses:
+        "202":
+          description: Scoped non-Run receipt.
+          content:
+            application/json:
+              schema: { type: object, x-json-schema: 'remote-project-execution.schema.yaml#/definitions/Receipt' }
+        "400": { description: Malformed project operation. }
+        "403": { description: Incorrect workload identity. }
+        "409": { description: Operation scope or digest conflict. }
+  /non-run-commands/{operationId}:
+    get:
+      tags: [execution-host]
+      operationId: getProjectOperationReceipt
+      summary: Return the receipt for this exact enrolled host, store and request digest. No current source access is granted.
+      x-remote-project-request: remote-project-execution.schema.yaml#/definitions/Lookup
+      x-remote-project-response: remote-project-execution.schema.yaml#/definitions/Receipt
+      parameters:
+        - { name: operationId, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: X-Maister-Execution-Host-Key, in: header, required: true, schema: { type: string } }
+        - { name: X-Maister-Project-Host, in: header, required: true, schema: { type: string } }
+        - { name: X-Maister-Project-Store, in: header, required: true, schema: { type: string } }
+        - { name: X-Maister-Project-Request, in: header, required: true, schema: { type: string, pattern: '^[a-f0-9]{64}$' } }
+      responses:
+        "200":
+          description: Scoped non-Run receipt.
+          content:
+            application/json:
+              schema: { type: object, x-json-schema: 'remote-project-execution.schema.yaml#/definitions/Receipt' }
+        "400": { description: Malformed project operation. }
+        "403": { description: Incorrect workload identity. }
+        "404": { description: Missing receipt on this store. }
+        "409": { description: Operation scope or digest conflict. }
+  /non-run-commands/{operationId}/retire:
+    post:
+      tags: [execution-host]
+      operationId: retireProjectOperation
+      summary: Acknowledge the applied receipt digest and retire the host result idempotently.
+      x-remote-project-request: remote-project-execution.schema.yaml#/definitions/Retirement
+      x-remote-project-response: remote-project-execution.schema.yaml#/definitions/Receipt
+      parameters:
+        - { name: operationId, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: X-Maister-Execution-Host-Key, in: header, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, x-json-schema: 'remote-project-execution.schema.yaml#/definitions/Retirement' }
+      responses:
+        "200":
+          description: Scoped non-Run receipt.
+          content:
+            application/json:
+              schema: { type: object, x-json-schema: 'remote-project-execution.schema.yaml#/definitions/Receipt' }
+        "400": { description: Malformed project operation. }
+        "403": { description: Incorrect workload identity. }
+        "409": { description: Operation scope or digest conflict. }
   /v1/commands/{commandId}:
     parameters:
       - { name: commandId, in: path, required: true, schema: { type: string, format: uuid } }

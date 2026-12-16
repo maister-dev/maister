@@ -18,7 +18,7 @@ export const laneSuites = {
     "runtime-storage", "runtime-file-budget", "runtime-event-pressure",
     "runtime-objects", "command-receipts", "lifecycle", "output-memory",
     "wss-workload-control", "workspace-preparation",
-    "workspace-file-ref",
+    "workspace-file-ref", "non-run-receipts", "local-slot-admission", "host-state-stage-d",
   ].map((name) => `src/__tests__/${name}.integration.test.ts`),
   web: [
     "lib/__tests__/supervisor-client-binary.integration.test.ts",
@@ -86,6 +86,9 @@ export const laneSuites = {
     "lib/brain/__tests__/indexer.integration.test.ts",
     "app/api/__tests__/projects-register.integration.test.ts",
     "app/api/__tests__/projects-remotes.integration.test.ts",
+    "lib/execution-host/__tests__/remote-project-source.integration.test.ts",
+    "lib/agents/__tests__/launch-config-snapshot.integration.test.ts",
+    "lib/execution-host/__tests__/project-operations.integration.test.ts",
   ],
   // AT-16: one real production web (fresh `next build`, `server.ts`) under a
   // kernel isolation driver against a real supervisor — runs alone because

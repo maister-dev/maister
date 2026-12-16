@@ -50,6 +50,7 @@ import {
 import { deliveryAuthorization } from "../../../runtime/execution-host-http-proof";
 
 import { RUNNER_EPOCH_HEADER } from "../workload-profile";
+import { transferProjectWindow } from "./project-transfer";
 import { runnerCheckEpoch } from "./enrollment";
 import {
   prepareObjectSend,
@@ -189,11 +190,16 @@ export async function executeWorkloadControl(
 ): Promise<ExecutionHostReadResult> {
   // A successful drain invalidates checks that passed the pause guard but have not reached the workload.
   const epoch = request.operation === "checkProjectRunner" ? await runnerCheckEpoch() : undefined;
+  let settle: Awaited<ReturnType<SlotAdmission>>;
   try {
-    await admitLocalSlot?.(request, connection);
+    settle = await admitLocalSlot?.(request, connection);
   } catch (cause) {
     if (!ledgerCommandId(request)) throw cause;
     throw new AdmissionRefused("Local command admission refused", { cause });
+  }
+  if (request.operation === "transferProjectWindow") {
+    if (!delivery || !hostKey) throw new Error("Signed project transfer requires an active delivery channel");
+    return transferProjectWindow(request.arguments[0], connection, hostKey, delivery);
   }
   const socketPath = process.env.MAISTER_WORKLOAD_SOCKET;
   if (!socketPath)
@@ -223,7 +229,7 @@ export async function executeWorkloadControl(
       executionHostControlTimeoutMs(request.operation) - 1_000,
     ),
   ]);
-  return new Promise((resolve, reject) => {
+  const result = await new Promise<ExecutionHostReadResult>((resolve, reject) => {
     const query = httpRequest(
       {
         socketPath,
@@ -232,6 +238,11 @@ export async function executeWorkloadControl(
         signal,
         method,
         headers: {
+          ...(request.operation === "getProjectOperationReceipt" ? {
+            "x-maister-project-host": request.arguments[0].hostId,
+            "x-maister-project-store": request.arguments[0].storeId,
+            "x-maister-project-request": request.arguments[0].requestDigest,
+          } : {}),
           ...(epoch ? { [RUNNER_EPOCH_HEADER]: epoch } : {}),
           ...(hostKey === undefined
             ? {}
@@ -319,9 +330,11 @@ export async function executeWorkloadControl(
     query.once("error", reject);
     query.end(body);
   });
+  if (settle) await settle(result);
+  return result;
 }
 
-function workloadRequest(request: JsonControl): {
+function workloadRequest(request: Exclude<JsonControl, { operation: "transferProjectWindow" }>): {
   path: string;
   body?: string;
   method?: "DELETE";
@@ -342,6 +355,18 @@ function workloadRequest(request: JsonControl): {
       };
     case "checkProjectRunner":
       return { path: "/_workload/runner-checks", body: JSON.stringify(request.arguments[0]) };
+    case "manageProjectRemotes":
+      return {
+        path: "/v1/projects/" + encodeURIComponent(request.arguments[0].projectId) + "/remotes",
+        body: JSON.stringify(request.arguments[0]),
+      };
+    case "getProjectOperationReceipt":
+      return { path: "/non-run-commands/" + encodeURIComponent(request.arguments[0].operationId) };
+    case "retireProjectOperation":
+      return {
+        path: "/non-run-commands/" + encodeURIComponent(request.arguments[0].operationId) + "/retire",
+        body: JSON.stringify(request.arguments[0]),
+      };
     case "applyProjectBinding":
       return {
         path: "/_workload/project-bindings",

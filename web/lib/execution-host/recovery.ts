@@ -1,3 +1,4 @@
+import { recoverProjectOperations } from "./project-operation-recovery";
 import type { Db } from "./db";
 import type { ExecutionCommand, ExecutionHost } from "@/lib/db/schema";
 import type { CommandReceipt, ExecutionHostTransport } from "./contracts";
@@ -1044,6 +1045,7 @@ export async function executionCommandReconcilePass(
   opts: RecoveryOptions = {},
 ): Promise<ExecutionHostSweepSummary> {
   const commands = await recoverExecutionCommands(opts);
+  await recoverProjectOperations(opts.db ?? getDb());
   const legacy = await reportLegacyActiveRuns({
     db: opts.db,
     logger: opts.logger,

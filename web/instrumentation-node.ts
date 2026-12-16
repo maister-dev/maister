@@ -334,6 +334,17 @@ export async function registerNodeRuntime(): Promise<void> {
     },
   });
 
+  // Delivery recovery needs the outbound transport installed above.
+  try {
+    const { recoverProjectOperations } = await import("@/lib/execution-host/project-operation-recovery");
+    await recoverProjectOperations(getGatewayDb());
+  } catch (error) {
+    configurationRecoveryLog.error(
+      { errorType: error instanceof Error ? error.name : typeof error },
+      "project operation startup recovery requires attention",
+    );
+  }
+
   // ADR-088: fire-and-forget package bootstrap — first ensure the env-driven
   // default package source row(s) exist (insert-only, idempotent, honors admin
   // disable; MAISTER_DEFAULT_PACKAGE_SOURCES), then refresh enabled sources

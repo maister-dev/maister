@@ -26,6 +26,7 @@ import { requireInvitationRedemption } from "./retained-outbound-host";
 import { git } from "./git-fixture";
 
 import * as schema from "@/lib/db/schema";
+import { declareWriterCapability } from "@/lib/db/writer-capability";
 import { issueInvitation } from "@/lib/execution-host/enrollment/invitations";
 import {
   issueEnrollmentChallenge,
@@ -234,7 +235,7 @@ export async function withEnrolledSupervisors(
   }) => Promise<void>,
 ): Promise<void> {
   const hosts: RealSupervisor[] = [];
-  const pool = createTestPool({ connectionString: database.databaseUrl });
+  const pool = createTestPool({ connectionString: database.databaseUrl, onConnect: declareWriterCapability });
   const second = drizzle(pool, { schema });
   const start = async (
     sources: Record<string, string>,

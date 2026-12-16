@@ -197,7 +197,7 @@ function readHeaders(request: Request): ObjectTransferHeaders {
   return { contentLength, contentRange, contentDigest, reprDigest, etag };
 }
 
-async function readRange(
+export async function readRange(
   request: Request,
   length: number,
   deadline: number,

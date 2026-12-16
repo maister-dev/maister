@@ -1,3 +1,5 @@
+import type { ProjectOperationRelay } from "../../../runtime/execution-host-project-operation";
+import type { ExecutionHostReadResult } from "../../../runtime/execution-host-reads";
 import type { Db } from "./db";
 import type { ExecutionCommand, ExecutionRuntimeObject } from "@/lib/db/schema";
 import type { ExecutionAssignment, ExecutionHost } from "@/lib/db/schema";
@@ -114,6 +116,7 @@ import { runEventWakeBus } from "./events/run-wake";
 import {
   defaultTransport,
   transportForExecutionHost,
+  transportForSelectedHostId,
 } from "./default-transport";
 import { streamCanonicalSessionEvents } from "./events/session-stream";
 import { asExecutionWorkspaceId, asHostSessionId } from "./types";
@@ -1828,3 +1831,26 @@ export const executionHosts: ExecutionHosts =
 globalThis.__maisterExecutionHosts = executionHosts;
 
 export { asExecutionWorkspaceId };
+
+/** Send a durable reference. The delivering replica loads and authorizes the private payload. */
+export async function dispatchProjectOperation(
+  db: Db,
+  hostId: string,
+  request: ProjectOperationRelay,
+): Promise<ExecutionHostReadResult> {
+  const transport = await transportForSelectedHostId(db, hostId);
+  const method = request.operation;
+  if (method === "manageProjectRemotes" && transport.manageProjectRemotes)
+    return transport.manageProjectRemotes({ ...request, operation: method });
+  if (method === "getProjectOperationReceipt" && transport.getProjectOperationReceipt)
+    return transport.getProjectOperationReceipt({ ...request, operation: method });
+  if (method === "retireProjectOperation" && transport.retireProjectOperation)
+    return transport.retireProjectOperation({ ...request, operation: method });
+  if (method === "transferProjectWindow" && transport.transferProjectWindow)
+    return transport.transferProjectWindow({ ...request, operation: method });
+  throw new MaisterError(
+    "EXECUTOR_UNAVAILABLE",
+    "Project delivery is unavailable on the original host",
+    { details: { reason: "project_binding_required" } },
+  );
+}

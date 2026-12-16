@@ -89,7 +89,7 @@ export async function lockInvitationPrincipals(
     );
 }
 
-export async function databaseNow(tx: Transaction): Promise<Date> {
+export async function databaseNow(tx: Pick<Db, "execute">): Promise<Date> {
   const {
     rows: [clock],
   } = await tx.execute<{ milliseconds: string }>(

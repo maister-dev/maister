@@ -209,18 +209,38 @@ export function projectReceiptStore(ctx: ReceiptContext) {
       const receipt = lookup(claim);
       if (receipt) return { kind: "replay", receipt };
       const stamp = now().toISOString();
-      if (stamp >= claim.deadline)
-        throw new SupervisorError(
-          "PRECONDITION",
-          "Project operation expired before acceptance",
-        );
-      const checkout = checkoutForClaim(ctx, claim);
       ctx.assertPhysicalAdmission();
-      reserveCheckout(ctx, claim, checkout, stamp);
+      let checkout: Checkout | undefined;
+      let rejection: ProjectFailure | null = null;
+      try {
+        if (stamp >= claim.deadline)
+          throw new SupervisorError(
+            "PRECONDITION",
+            "Project operation expired before acceptance",
+          );
+        checkout = checkoutForClaim(ctx, claim);
+        reserveCheckout(ctx, claim, checkout, stamp);
+      } catch (error) {
+        if (!(error instanceof SupervisorError)) throw error;
+        if (error.code === "PRECONDITION")
+          rejection = {
+            status: 409,
+            code: "PRECONDITION",
+            reason: "project_binding_required",
+          };
+        else if (error.code === "CONFLICT")
+          rejection = {
+            status: 409,
+            code: "CONFLICT",
+            reason: "non_run_operation_conflict",
+          };
+        else throw error;
+      }
+      // A durable refusal lets a reconnect release this exact slot without re-running admission.
       db.prepare(
         `INSERT INTO non_run_command_receipts
-        (operation_id,purpose,host_key,host_id,store_id,project_id,authority_digest,request_sha256,phase,created_at,updated_at,expires_at)
-        VALUES (?,'remote_mutation',?,?,?,?,?,?,'accepted',?,?,?)`,
+        (operation_id,purpose,host_key,host_id,store_id,project_id,authority_digest,request_sha256,phase,error_json,created_at,updated_at,expires_at)
+        VALUES (?,'remote_mutation',?,?,?,?,?,?,?,?,?,?,?)`,
       ).run(
         claim.operationId,
         ctx.hostKey,
@@ -229,10 +249,22 @@ export function projectReceiptStore(ctx: ReceiptContext) {
         claim.projectId,
         claim.authorityDigest,
         claim.requestDigest,
+        rejection ? "rejected" : "accepted",
+        rejection ? JSON.stringify(rejection) : null,
         stamp,
         stamp,
         claim.deadline,
       );
+      if (rejection)
+        return {
+          kind: "replay",
+          receipt: {
+            ...projectLookup(claim),
+            phase: "rejected",
+            error: rejection,
+          },
+        };
+      if (!checkout) conflict();
       return { kind: "execute", checkout };
     });
   }
@@ -308,7 +340,30 @@ export function projectReceiptStore(ctx: ReceiptContext) {
       return receipt;
     });
   }
+  function resultHeld(object: ProjectObject, hostId: string): boolean {
+    return !!db
+      .prepare(
+        `SELECT 1 FROM non_run_command_receipts WHERE phase='completed' AND retired_at IS NULL
+      AND host_id=? AND store_id=? AND json_extract(result_json,'$.objectId')=?
+      AND json_extract(result_json,'$.sha256')=? AND json_extract(result_json,'$.byteLength')=?`,
+      )
+      .get(
+        hostId,
+        ctx.storeId,
+        object.objectId,
+        object.sha256,
+        object.byteLength,
+      );
+  }
+  function retiredObject(key: ProjectLookup): ProjectObject | null {
+    const row = load(key);
+    if (!row?.retired_at) return null;
+    const original = receiptOf(row, key);
+    return original.phase === "completed" ? original.result : null;
+  }
   return {
+    resultHeld,
+    retiredObject,
     acceptFetch,
     lookup,
     retire,

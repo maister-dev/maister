@@ -1,0 +1,133 @@
+import "server-only";
+import type { ProjectFetch } from "../../../runtime/execution-host-project-operation";
+import type { Db } from "./db";
+import type { ActiveDeliveryLease } from "./enrollment/session-lease";
+import { and, eq, isNull } from "drizzle-orm";
+
+import {
+  projectRemoteTargetDigest,
+  readProjectFetch,
+} from "../../../runtime/execution-host-project-operation";
+import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
+import {
+  projectHostOperations as ops,
+  projects,
+  executionHostProjectGrants as grants,
+} from "@/lib/db/schema";
+import { MaisterError } from "@/lib/errors";
+import { assertTaskLaunchUserAuthority } from "@/lib/tasks/launch-authority";
+import { readActiveDeliveryLease } from "./enrollment/session-lease";
+import { requireAppliedProjectBinding } from "./project-binding-authority";
+
+type Operation = typeof ops.$inferSelect;
+type Owner = Readonly<{ actorId: string; projectId: string }>;
+export function conflict(): never {
+  throw new MaisterError(
+    "CONFLICT",
+    "The project operation no longer matches the requested scope",
+    { details: { reason: "non_run_operation_conflict" } },
+  );
+}
+
+export function authorityDigest(
+  owner: Owner,
+  grantRevision: string,
+  sourceRevision: string,
+  hostId: string,
+  storeId: string,
+  checkoutGeneration: number,
+): string {
+  return workspaceEvidenceDigest([
+    "project-authority.v1",
+    owner.actorId,
+    "remote_mutation",
+    owner.projectId,
+    grantRevision,
+    sourceRevision,
+    hostId,
+    storeId,
+    checkoutGeneration,
+  ]);
+}
+
+export async function activeFetch(
+  db: Db,
+  row: Operation,
+): Promise<ProjectFetch> {
+  const {
+    projectId,
+    actorUserId: actorId,
+    executionHostId: hostId,
+    hostStoreId: storeId,
+  } = row;
+  if (!projectId || !actorId || row.purpose !== "remote_mutation") conflict();
+  const request = readProjectFetch(row.requestPayload);
+  await assertTaskLaunchUserAuthority(db, projectId, actorId, ["editSettings"]);
+  const [grant] = await db
+    .select({ generation: grants.bindingAckGeneration })
+    .from(grants)
+    .where(
+      and(
+        eq(grants.hostId, hostId),
+        eq(grants.projectId, projectId),
+        eq(grants.revision, BigInt(request.grantRevision)),
+        isNull(grants.revokedAt),
+      ),
+    )
+    .for("share");
+  if (!grant) conflict();
+  const lease = await readActiveDeliveryLease(db, hostId);
+  if (!lease || lease.generation !== grant.generation)
+    throw new MaisterError(
+      "PRECONDITION",
+      "Waiting for binding acknowledgement in the current session",
+      { details: { reason: "project_binding_required" } },
+    );
+  const binding = await requireAppliedProjectBinding(db, hostId, projectId);
+  const [project] = await db
+    .select({ generation: projects.managedCheckoutGeneration })
+    .from(projects)
+    .where(eq(projects.id, projectId));
+  if (
+    !project ||
+    project.generation !== row.checkoutGeneration ||
+    request.projectId !== projectId ||
+    request.operationId !== row.id ||
+    request.requestDigest !== row.requestDigest ||
+    request.hostId !== hostId ||
+    request.storeId !== storeId ||
+    request.grantRevision !== binding.revision ||
+    request.sourceRevision !== binding.sourceRevision ||
+    request.deadline !== row.deadlineAt.toISOString() ||
+    request.checkoutGeneration !== row.checkoutGeneration ||
+    request.decisionId !== row.scopedKey ||
+    request.branch !== binding.ref ||
+    request.targetDigest !==
+      projectRemoteTargetDigest(binding.locator, binding.ref) ||
+    request.authorityDigest !==
+      authorityDigest(
+        { actorId, projectId },
+        binding.revision,
+        binding.sourceRevision,
+        hostId,
+        storeId,
+        project.generation,
+      )
+  )
+    conflict();
+  return request;
+}
+
+export async function currentProjectLease(
+  db: Db,
+  delivery: Pick<ActiveDeliveryLease, "hostId" | "generation" | "sessionId">,
+): Promise<ActiveDeliveryLease> {
+  const lease = await readActiveDeliveryLease(db, delivery.hostId);
+  if (
+    !lease ||
+    delivery.sessionId !== lease.sessionId ||
+    delivery.generation !== lease.generation
+  )
+    conflict();
+  return lease;
+}

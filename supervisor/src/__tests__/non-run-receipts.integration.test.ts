@@ -1,20 +1,48 @@
 import { execFileSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { generateKeyPairSync, randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:https";
+import { createServer as createIpc } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
+import { getCACertificates, setDefaultCACertificates } from "node:tls";
+import { WebSocket, WebSocketServer } from "ws";
 import { expect, it, vi } from "vitest";
 
 import {
   projectOperationDigest,
+  projectLookup,
+  readProjectReceipt,
+  type ProjectControl,
   projectReceiptDigest,
   projectRemoteTargetDigest,
   type ProjectFetch,
 } from "../../../runtime/execution-host-project-operation";
+import { objectDigest } from "../../../runtime/object-integrity";
+import { deliveryRequestPaths } from "../../../runtime/execution-host-http-proof";
+import type { ExecutionHostReadResult } from "../../../runtime/execution-host-reads";
+import {
+  projectTransferPath,
+  validProjectTransferAuthorization,
+  type TransferWindow,
+} from "../../../runtime/project-transfer";
+import { createLocalSlotAdmission } from "../connector/slot-admission";
+import { saveConnectorState } from "../connector/state";
+import { runHttpsControlChannel } from "../connector/poll-channel";
+import {
+  readWssReply,
+  type ExecutionHostControlCommand,
+  readWssCommand,
+  permitsExecutionHostControl,
+} from "../../../runtime/execution-host-control";
+import {
+  executeWorkloadControl,
+  bindWorkloadControl,
+} from "../connector/read-dispatch";
+import { bootHost, cleanupRuntimeRoot } from "./_fixtures/boot-host";
 import { HOST_STATE_FILE, openHostState } from "../host-state";
 import { acquireManagedCheckout } from "../managed-project-checkout";
 
@@ -103,28 +131,45 @@ it("IT-EDGE-RPS-07 retains a single acceptance across workload restart, grant wi
       requestDigest: claim.requestDigest,
     };
     try {
-      expect(() => host.projectOperations.acceptFetch(claim)).toThrow(
-        /binding/,
+      const unbound = { ...claim, operationId: randomUUID() };
+      const rejected = {
+        receipt: {
+          phase: "rejected",
+          error: { reason: "project_binding_required" },
+        },
+      };
+      const refused = {
+        ...unbound,
+        requestDigest: projectOperationDigest(unbound),
+      };
+      expect(host.projectOperations.acceptFetch(refused)).toMatchObject(
+        rejected,
       );
       host.applyProjectBinding(binding);
+      expect(host.projectOperations.acceptFetch(refused)).toMatchObject(
+        rejected,
+      );
       const expired = {
         ...claim,
+        operationId: randomUUID(),
         deadline: new Date(Date.now() - 10_000).toISOString(),
       };
-      expect(() =>
+      expect(
         host.projectOperations.acceptFetch({
           ...expired,
           requestDigest: projectOperationDigest(expired),
         }),
-      ).toThrow(/expired/);
+      ).toMatchObject(rejected);
       expect(host.projectOperations.acceptFetch(claim).kind).toBe("execute");
       const newer = { ...claim, operationId: randomUUID(), fence: 2 };
-      expect(() =>
+      expect(
         host.projectOperations.acceptFetch({
           ...newer,
           requestDigest: projectOperationDigest(newer),
         }),
-      ).toThrow(/conflict/);
+      ).toMatchObject({
+        receipt: { phase: "rejected", error: { code: "CONFLICT" } },
+      });
       expect(host.projectOperations.requireWriter(claim).locator).toBe(
         binding.locator,
       );
@@ -178,9 +223,14 @@ it("IT-EDGE-RPS-07 retains a single acceptance across workload restart, grant wi
         revision: "2",
         digest: "b".repeat(64),
       });
-      expect(() =>
+      expect(
         resumed.projectOperations.acceptFetch(fetchClaim(resumed.storeId)),
-      ).toThrow(/binding/);
+      ).toMatchObject({
+        receipt: {
+          phase: "rejected",
+          error: { reason: "project_binding_required" },
+        },
+      });
       expect(resumed.projectOperations.lookup(lookup)).toEqual(receipt);
       expect(() =>
         resumed.projectOperations.retire({
@@ -217,134 +267,449 @@ it("IT-EDGE-RPS-07 retains a single acceptance across workload restart, grant wi
   }
 });
 
-it("IT-RPS-07 acquires a pinned checkout exactly once from a TLS Git server and refuses changed destinations", async () => {
-  const root = await mkdtemp(join(tmpdir(), "maister-acquire-"));
-  const key = join(root, "tls.key");
-  const cert = join(root, "tls.crt");
-  const git = (...args: string[]): string =>
-    execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
-  const host = openHostState({ stateDir: join(root, "host") });
-  const repo = join(root, "source.git");
-  git("init", "-q", "-b", "main", repo);
-  await writeFile(join(repo, "manifest"), "verified");
-  git("-C", repo, "add", "manifest");
-  git(
-    "-C",
-    repo,
-    "-c",
-    "user.name=Fixture",
-    "-c",
-    "user.email=test@example.test",
-    "commit",
-    "-qm",
-    "fixture",
-  );
-  const expectedHead = git("-C", repo, "rev-parse", "HEAD");
-  execFileSync(
-    "openssl",
-    [
-      "req",
-      "-x509",
-      "-newkey",
-      "rsa:2048",
-      "-nodes",
-      "-days",
-      "1",
-      "-keyout",
-      key,
-      "-out",
-      cert,
-      "-subj",
-      "/CN=127.0.0.1",
-      "-addext",
-      "subjectAltName=IP:127.0.0.1",
-    ],
-    { stdio: "ignore" },
-  );
-  let posts = 0;
-  let fetches = 0;
-  const server = createServer(
-    { key: await readFile(key), cert: await readFile(cert) },
-    async (req, res) => {
-      const url = new URL(req.url ?? "/", "https://127.0.0.1");
-      if (req.method === "POST") posts++;
-      if (url.pathname.endsWith("/info/refs")) fetches++;
-      const chunks: Buffer[] = [];
-      for await (const chunk of req) chunks.push(chunk);
-      const response = execFileSync("git", ["http-backend"], {
-        input: Buffer.concat(chunks),
-        env: {
-          ...process.env,
-          GIT_HTTP_EXPORT_ALL: "1",
-          GIT_PROJECT_ROOT: root,
-          PATH_INFO: url.pathname,
-          REQUEST_METHOD: req.method,
-          QUERY_STRING: url.search.slice(1),
-          CONTENT_TYPE: req.headers["content-type"],
-          CONTENT_LENGTH: req.headers["content-length"],
+it.each(["wss", "httpsPoll"] as const)(
+  "IT-RPS-07 %s acquires a pinned checkout once, recovers the result after restart and refuses changed destinations",
+  async (mode) => {
+    const root = await mkdtemp(join(tmpdir(), "maister-acquire-"));
+    const key = join(root, "tls.key");
+    const cert = join(root, "tls.crt");
+    const git = (...args: string[]): string =>
+      execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
+    const scope = { sessionId: randomUUID(), generation: "1" };
+    const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+    const stop = new AbortController();
+    const trust = getCACertificates("default");
+    const stateDir = join(root, "host");
+    const boot = () =>
+      bootHost({ stateDir, runtimeRoot: root, enrolledWorkload: true });
+    let workload = await boot();
+    const hostKey = workload.hostState.hostKey;
+    const socketPath = join(root, "ipc.sock");
+    const ipc = createIpc((socket) =>
+      workload.app.server.emit("connection", socket),
+    );
+    const directory = join(root, "connector");
+    const effectiveOperations = [
+      "manageProjectRemotes",
+      "transferProjectWindow",
+      "getProjectOperationReceipt",
+      "retireProjectOperation",
+      "project.managed-git.v1",
+      "project.remote-source.v1",
+      "capacity.local-claims.v1",
+      "delivery.https-poll.ledger.v1",
+    ];
+    const serverTime = new Date().toISOString();
+    const queued: ExecutionHostControlCommand[] = [];
+    const replies = new Map<
+      string,
+      (result: ExecutionHostReadResult) => void
+    >();
+    let window: TransferWindow | undefined;
+    let body: Buffer | undefined;
+    let poll: Promise<void> | undefined;
+    let connector: WebSocket | undefined;
+    let manager: WebSocket | undefined;
+    let ws: WebSocketServer | undefined;
+    function accept(value: unknown) {
+      const reply = readWssReply(value);
+      replies.get(reply.correlationId)?.(reply.payload.result);
+      replies.delete(reply.correlationId);
+    }
+    async function exchange(
+      payload: ProjectControl,
+    ): Promise<ExecutionHostReadResult> {
+      const correlationId =
+        payload.operation === "transferProjectWindow"
+          ? payload.arguments[0].correlationId
+          : randomUUID();
+      const frame = {
+        ...scope,
+        correlationId,
+        kind: "command" as const,
+        payload,
+      };
+      return new Promise<ExecutionHostReadResult>((resolve, reject) => {
+        const timeout = setTimeout(() => {
+          replies.delete(correlationId);
+          reject(new Error("Missing " + payload.operation + " reply"));
+        }, 5500);
+        replies.set(correlationId, (response) => {
+          clearTimeout(timeout);
+          resolve(response);
+        });
+        if (manager) manager.send(JSON.stringify(frame));
+        else queued.push(frame);
+      });
+    }
+
+    const repo = join(root, "source.git");
+    git("init", "-q", "-b", "main", repo);
+    await writeFile(join(repo, "manifest"), "verified");
+    git("-C", repo, "add", "manifest");
+    git(
+      "-C",
+      repo,
+      "-c",
+      "user.name=Fixture",
+      "-c",
+      "user.email=test@example.test",
+      "commit",
+      "-qm",
+      "fixture",
+    );
+    const expectedHead = git("-C", repo, "rev-parse", "HEAD");
+    execFileSync(
+      "openssl",
+      [
+        "req",
+        "-x509",
+        "-newkey",
+        "rsa:2048",
+        "-nodes",
+        "-days",
+        "1",
+        "-keyout",
+        key,
+        "-out",
+        cert,
+        "-subj",
+        "/CN=127.0.0.1",
+        "-addext",
+        "subjectAltName=IP:127.0.0.1",
+      ],
+      { stdio: "ignore" },
+    );
+    let posts = 0;
+    let fetches = 0;
+    const server = createServer(
+      { key: await readFile(key), cert: await readFile(cert) },
+      async (req, res) => {
+        const url = new URL(req.url ?? "/", "https://127.0.0.1");
+
+        if (url.pathname.endsWith("/info/refs")) fetches++;
+        const chunks: Buffer[] = [];
+        for await (const chunk of req) chunks.push(chunk);
+        if (url.pathname === deliveryRequestPaths.receive) {
+          const { pollNonce } = JSON.parse(Buffer.concat(chunks).toString());
+          if (queued.length)
+            res.end(JSON.stringify({ pollNonce, frames: queued.splice(0) }));
+          else setTimeout(() => res.writeHead(204).end(), 20);
+          return;
+        }
+        if (url.pathname === deliveryRequestPaths.send) {
+          const { frames } = JSON.parse(Buffer.concat(chunks).toString());
+          for (const frame of frames) accept(frame);
+          res.writeHead(204).end();
+          return;
+        }
+        if (window && url.pathname === projectTransferPath(window.ticketId)) {
+          if (
+            !validProjectTransferAuthorization(
+              window,
+              publicKey,
+              req.headers.authorization ?? null,
+            ) ||
+            req.headers["content-digest"] !== objectDigest(window.sha256) ||
+            req.method !== "PUT"
+          ) {
+            res.writeHead(403).end();
+            return;
+          }
+          body = Buffer.concat(chunks);
+          res.writeHead(204).end();
+          return;
+        }
+        if (req.method === "POST") posts++;
+        const response = execFileSync("git", ["http-backend"], {
+          input: Buffer.concat(chunks),
+          env: {
+            ...process.env,
+            GIT_HTTP_EXPORT_ALL: "1",
+            GIT_PROJECT_ROOT: root,
+            PATH_INFO: url.pathname,
+            REQUEST_METHOD: req.method,
+            QUERY_STRING: url.search.slice(1),
+            CONTENT_TYPE: req.headers["content-type"],
+            CONTENT_LENGTH: req.headers["content-length"],
+          },
+        });
+        const end = response.indexOf("\r\n\r\n");
+        for (const line of response.subarray(0, end).toString().split("\r\n")) {
+          const i = line.indexOf(":");
+          res.setHeader(line.slice(0, i), line.slice(i + 1).trim());
+        }
+        res.end(response.subarray(end + 4));
+      },
+    );
+    try {
+      server.listen(0, "127.0.0.1");
+      await once(server, "listening");
+      const address = server.address();
+      if (!address || typeof address === "string")
+        throw new Error("Expected local TLS listener");
+      const origin = "https://127.0.0.1:" + address.port;
+      const locator = origin + "/source.git";
+      const hostId = "machine-b";
+      const instanceId = randomUUID();
+      const storeId = workload.hostState.storeId;
+      await mkdir(directory, { mode: 0o700 });
+      await saveConnectorState(directory, {
+        version: 1,
+        slots: 1,
+        paused: false,
+        enrollment: {
+          origin,
+          instanceId,
+          attemptId: randomUUID(),
+          invitationDigest: "a".repeat(64),
+          hostKey,
+          storeId,
+          publicKey: "a".repeat(59),
+          privateKey: "a".repeat(64),
+          credential: {
+            instanceId,
+            hostId,
+            credentialId: randomUUID(),
+            credentialGeneration: "1",
+          },
         },
       });
-      const end = response.indexOf("\r\n\r\n");
-      for (const line of response.subarray(0, end).toString().split("\r\n")) {
-        const i = line.indexOf(":");
-        res.setHeader(line.slice(0, i), line.slice(i + 1).trim());
+      ipc.listen(socketPath);
+      await once(ipc, "listening");
+      vi.stubEnv("MAISTER_WORKLOAD_SOCKET", socketPath);
+      const ca = await readFile(cert, "utf8");
+      setDefaultCACertificates([...trust, ca]);
+      const active = { ...scope, effectiveOperations, serverTime };
+      const admitLocalSlot = createLocalSlotAdmission({
+        directory,
+        hostId,
+        origin,
+        active,
+        advertisedSlots: 1,
+        privateKey,
+      });
+      if (mode === "wss") {
+        ws = new WebSocketServer({ server });
+        const connected = once(ws, "connection");
+        connector = new WebSocket(origin.replace("https:", "wss:"), { ca });
+        bindWorkloadControl(
+          connector,
+          Promise.resolve(active),
+          hostKey,
+          { origin, privateKey },
+          admitLocalSlot,
+        );
+        [manager] = (await connected) as [WebSocket];
+        manager.on("message", (value) => accept(JSON.parse(value.toString())));
+      } else {
+        poll = runHttpsControlChannel({
+          origin,
+          hostKey,
+          scope,
+          privateKey,
+          serverTime,
+          heartbeatInterval: 10000,
+          effectiveOperations,
+          signal: stop.signal,
+          admitLocalSlot,
+        });
+        void poll.catch((error) => {
+          stop.abort(error);
+        });
       }
-      res.end(response.subarray(end + 4));
-    },
-  );
+
+      vi.stubEnv("HOME", root);
+      git("config", "--file", join(root, ".gitconfig"), "http.sslCAInfo", cert);
+      workload.hostState.applyProjectBinding({ ...binding, locator });
+      const input = {
+        ...fetchClaim(storeId),
+        expectedHead,
+        targetDigest: projectRemoteTargetDigest(locator, binding.ref),
+      };
+      const claim = { ...input, requestDigest: projectOperationDigest(input) };
+      const command = {
+        operation: "manageProjectRemotes",
+        arguments: [claim],
+      } satisfies ProjectControl;
+      const stale = {
+        ...input,
+        operationId: randomUUID(),
+        grantRevision: "999",
+      };
+      const refused = {
+        operation: "manageProjectRemotes",
+        arguments: [{ ...stale, requestDigest: projectOperationDigest(stale) }],
+      } satisfies ProjectControl;
+      const rejected = await exchange(refused);
+      expect(rejected).toMatchObject({
+        status: 202,
+        body: {
+          phase: "rejected",
+          error: { reason: "project_binding_required" },
+        },
+      });
+      expect(await exchange(refused)).toEqual(rejected);
+      expect(fetches).toBe(0);
+      const first = await exchange(command);
+      expect(first).toMatchObject({
+        status: 202,
+        body: { phase: "completed" },
+      });
+      const reply = readProjectReceipt(first.body);
+      if (reply.phase !== "completed")
+        throw new Error("Missing completed result");
+      expect(fetches).toBe(1);
+      expect(posts).toBeGreaterThan(0);
+      const roundTrips = posts;
+      await workload.stop();
+      workload = await boot();
+      const key = projectLookup(claim);
+      expect(
+        await exchange({
+          operation: "getProjectOperationReceipt",
+          arguments: [key],
+        }),
+      ).toEqual({ status: 200, body: reply });
+      expect(await exchange(command)).toEqual(first);
+      window = {
+        ...scope,
+        ticketId: randomUUID(),
+        objectId: reply.result.objectId,
+        hostId,
+        storeId,
+        correlationId: randomUUID(),
+        direction: "fromHost",
+        offset: 0,
+        length: reply.result.byteLength,
+        sha256: reply.result.sha256,
+        expiresAt: new Date(Date.now() + 25000).toISOString(),
+      };
+      expect(
+        await exchange({
+          operation: "transferProjectWindow",
+          arguments: [window],
+        }),
+      ).toEqual({ status: 204, body: null });
+      expect(JSON.parse(Buffer.from(body ?? []).toString())).toMatchObject({
+        head: expectedHead,
+        observed: expectedHead,
+      });
+      expect(
+        await exchange({
+          operation: "retireProjectOperation",
+          arguments: [{ ...key, appliedDigest: projectReceiptDigest(reply) }],
+        }),
+      ).toMatchObject({ status: 200, body: { phase: "retired" } });
+      await expect(
+        readFile(join(stateDir, "project-results", reply.result.objectId)),
+      ).rejects.toMatchObject({ code: "ENOENT" });
+      expect(fetches).toBe(1);
+      expect(posts).toBe(roundTrips);
+      using db = new DatabaseSync(join(root, "host", HOST_STATE_FILE));
+      const path = db
+        .prepare("SELECT real_path FROM managed_project_checkouts")
+        .get()?.real_path;
+      if (typeof path !== "string") throw new Error("Missing checkout");
+      expect(await readFile(join(path, "manifest"), "utf8")).toBe("verified");
+      expect(git("-C", path, "rev-parse", "HEAD")).toBe(expectedHead);
+      git(
+        "config",
+        "--file",
+        join(root, ".gitconfig"),
+        "url.file:///unapproved/.insteadOf",
+        locator,
+      );
+      const next = { ...claim, operationId: randomUUID(), fence: 2 };
+      const changed = await acquireManagedCheckout(workload.hostState, {
+        ...next,
+        requestDigest: projectOperationDigest(next),
+      });
+      expect(changed).toMatchObject({
+        phase: "rejected",
+        error: { reason: "source_locator_unapproved" },
+      });
+      expect(fetches).toBe(1);
+      expect(posts).toBe(roundTrips);
+    } finally {
+      stop.abort();
+      connector?.terminate();
+      manager?.terminate();
+      ws?.close();
+      server.closeAllConnections();
+      server.close();
+      ipc.close();
+      await workload.stop();
+      vi.unstubAllEnvs();
+      setDefaultCACertificates(trust);
+      await rm(root, { recursive: true, force: true });
+      await poll;
+    }
+  },
+  20000,
+);
+
+it("IT-EDGE-RPS-04 refuses unapproved discovery and limits a private receipt lookup to the accepted digest and host", async () => {
+  const root = await mkdtemp(join(tmpdir(), "maister-ipc-"));
+  const host = await bootHost({ runtimeRoot: root, enrolledWorkload: true });
+  const ipc = createIpc((socket) => host.app.server.emit("connection", socket));
+  const path = join(root, "ipc.sock");
+  ipc.listen(path);
+  await once(ipc, "listening");
+  vi.stubEnv("MAISTER_WORKLOAD_SOCKET", path);
   try {
-    server.listen(0, "127.0.0.1");
-    await once(server, "listening");
-    const address = server.address();
-    if (!address || typeof address === "string")
-      throw new Error("Expected local TLS listener");
-    const locator = "https://127.0.0.1:" + address.port + "/source.git";
-    vi.stubEnv("HOME", root);
-    git("config", "--file", join(root, ".gitconfig"), "http.sslCAInfo", cert);
-    host.applyProjectBinding({ ...binding, locator });
-    const input = {
-      ...fetchClaim(host.storeId),
-      expectedHead,
-      targetDigest: projectRemoteTargetDigest(locator, binding.ref),
+    const state = host.hostState;
+    const claim = fetchClaim(state.storeId);
+    const frame = (operation: string, input: unknown) =>
+      readWssCommand({
+        kind: "command",
+        sessionId: randomUUID(),
+        generation: "1",
+        correlationId: randomUUID(),
+        payload: { operation, arguments: [input] },
+      });
+    expect(() =>
+      frame("manageProjectRemotes", { ...claim, intentId: "unapproved" }),
+    ).toThrow();
+    expect(() =>
+      frame("inspectRegistrationSource", { ...claim, locator: "/private" }),
+    ).toThrow();
+    const command = frame("manageProjectRemotes", claim);
+    expect(
+      permitsExecutionHostControl(["manageProjectRemotes"], command.payload),
+    ).toBe(false);
+    state.applyProjectBinding(binding);
+    state.projectOperations.acceptFetch(claim);
+    const lookup = {
+      operationId: claim.operationId,
+      requestDigest: claim.requestDigest,
+      hostId: claim.hostId,
+      storeId: claim.storeId,
     };
-    const claim = { ...input, requestDigest: projectOperationDigest(input) };
-    const reply = await acquireManagedCheckout(host, claim);
-    expect(reply.phase).toBe("completed");
-    expect(fetches).toBe(1);
-    expect(posts).toBeGreaterThan(0);
-    const roundTrips = posts;
-    expect(await acquireManagedCheckout(host, claim)).toEqual(reply);
-    expect(fetches).toBe(1);
-    expect(posts).toBe(roundTrips);
-    using db = new DatabaseSync(join(root, "host", HOST_STATE_FILE));
-    const path = db
-      .prepare("SELECT real_path FROM managed_project_checkouts")
-      .get()?.real_path;
-    if (typeof path !== "string") throw new Error("Missing checkout");
-    expect(await readFile(join(path, "manifest"), "utf8")).toBe("verified");
-    expect(git("-C", path, "rev-parse", "HEAD")).toBe(expectedHead);
-    git(
-      "config",
-      "--file",
-      join(root, ".gitconfig"),
-      "url.file:///unapproved/.insteadOf",
-      locator,
-    );
-    const next = { ...claim, operationId: randomUUID(), fence: 2 };
-    const changed = await acquireManagedCheckout(host, {
-      ...next,
-      requestDigest: projectOperationDigest(next),
+    const read = async (body: unknown, key: string) => {
+      const request = frame("getProjectOperationReceipt", body).payload;
+      if (request.operation !== "getProjectOperationReceipt")
+        throw new Error("Missing project control");
+      return executeWorkloadControl(request, AbortSignal.timeout(3000), key);
+    };
+    expect(await read(lookup, state.hostKey)).toEqual({
+      status: 200,
+      body: { ...lookup, phase: "accepted" },
     });
-    expect(changed).toMatchObject({
-      phase: "rejected",
-      error: { reason: "source_locator_unapproved" },
+    expect(await read(lookup, "other-host")).toMatchObject({
+      status: 409,
+      body: { details: { reason: "host_identity_mismatch" } },
     });
-    expect(fetches).toBe(1);
-    expect(posts).toBe(roundTrips);
+    expect(
+      (await read({ ...lookup, requestDigest: "e".repeat(64) }, state.hostKey))
+        .status,
+    ).toBe(409);
   } finally {
+    const closed = once(ipc, "close");
+    ipc.close();
+    await closed;
+    await host.stop();
     vi.unstubAllEnvs();
-    server.close();
-    host.close();
-    await rm(root, { recursive: true, force: true });
+    await cleanupRuntimeRoot(root);
   }
 });

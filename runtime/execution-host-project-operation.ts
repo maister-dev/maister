@@ -1,3 +1,4 @@
+import type { TransferWindow } from "./project-transfer";
 import { exactRecord, isRuntimeEventWatermark } from "./execution-host-reads";
 import {
   isWorkspaceSourceRef,
@@ -262,4 +263,43 @@ export function readProjectReceipt(value: unknown): ProjectReceipt {
       };
   }
   throw new Error("Invalid project receipt");
+}
+
+export const projectOperationNames = [
+  "transferProjectWindow",
+  "manageProjectRemotes",
+  "getProjectOperationReceipt",
+  "retireProjectOperation",
+] as const;
+export type ProjectControl =
+  | { operation: "transferProjectWindow"; arguments: [TransferWindow] }
+  | { operation: "manageProjectRemotes"; arguments: [ProjectFetch] }
+  | { operation: "getProjectOperationReceipt"; arguments: [ProjectLookup] }
+  | { operation: "retireProjectOperation"; arguments: [ProjectRetirement] };
+export type ProjectOperationRelay = Readonly<{
+  operation: ProjectControl["operation"];
+  arguments: [operationId: string, requestDigest: string, claimToken: string];
+}>;
+
+export function isProjectControl(value: {
+  operation: string;
+}): value is ProjectControl {
+  return projectOperationNames.some((method) => method === value.operation);
+}
+
+export function isProjectRelay(value: unknown): value is ProjectOperationRelay {
+  const row = exactRecord(value, ["operation", "arguments"]);
+  if (
+    !row ||
+    !projectOperationNames.some((method) => method === row.operation) ||
+    !Array.isArray(row.arguments) ||
+    row.arguments.length !== 3
+  )
+    return false;
+  const [operationId, requestDigest, proof] = row.arguments;
+  return (
+    matches(operationId, uuid) &&
+    matches(requestDigest, digest) &&
+    matches(proof, row.operation === "retireProjectOperation" ? digest : uuid)
+  );
 }
