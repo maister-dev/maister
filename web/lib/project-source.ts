@@ -1,9 +1,10 @@
 import "server-only";
 
-import type { projects } from "@/lib/db/schema";
+import type { projects, workspaces } from "@/lib/db/schema";
 
 import { createHash } from "node:crypto";
 
+import { sql, type SQL } from "drizzle-orm";
 import pino from "pino";
 
 import { approvedGitLocator } from "../../runtime/execution-host-project-binding";
@@ -58,6 +59,15 @@ export function requireLocalProjectPath(
       details: { reason: "project_binding_required" },
     },
   );
+}
+
+/** A retained path cannot turn a remote project into a Web checkout. */
+export function localWorkspaceSource(workspace: typeof workspaces): SQL<boolean> {
+  return sql<boolean>`${workspace.ownershipKind} = 'legacy_path' AND EXISTS (
+    SELECT 1 FROM projects p JOIN runs r ON r.project_id = p.id
+    WHERE p.id = ${workspace.projectId} AND r.id = ${workspace.runId}
+      AND p.source_kind = 'local' AND p.repo_path IS NOT NULL
+  )`;
 }
 
 export function sourceLocatorDigest(locator: string): string {

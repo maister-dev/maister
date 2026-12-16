@@ -185,6 +185,7 @@ import {
 } from "@/lib/execution-host/workspace-input-capture";
 import { captureAddressedFlowPersonas } from "@/lib/agents/addressed-flow-persona";
 import { usesStructuredKnowledgeContext } from "@/lib/run-results/contract";
+import { assertLocalContextSources } from "@/lib/context-mounts/service";
 import { captureAddressedFlowContexts } from "@/lib/context-mounts/addressed-capture";
 import {
   addressedFlowUsesPackageAssets,
@@ -1233,6 +1234,16 @@ async function* executeFlowLaunch(
       await checkFlowRequirements(manifest.requirements, localRepoPath());
 
     const compiled = compileManifest(manifest);
+    const contextDeclarations = Array.from(compiled.nodes.values(), (node) => ({
+      stepId: node.id,
+      repositories: capabilityBearingSettings(node.nodeType, node.settings)?.context_repos,
+    }));
+    if (!hostPreparesWorkspace) {
+      await assertLocalContextSources(
+        _db,
+        contextDeclarations.flatMap(({ repositories }) => repositories ?? []),
+      );
+    }
     const unsupportedNode = hostPreparesWorkspace
       ? manifest.nodes.find((node) => node.type === "consensus")
       : undefined;
@@ -2154,13 +2165,7 @@ async function* executeFlowLaunch(
             )),
             ...(await captureAddressedFlowContexts(
               _db as ExecutionDb,
-              Array.from(compiled.nodes.values(), (node) => ({
-                stepId: node.id,
-                repositories: capabilityBearingSettings(
-                  node.nodeType,
-                  node.settings,
-                )?.context_repos,
-              })),
+              contextDeclarations,
               agentId ? null : ctx.actorUserId,
               placementTransport,
             )),

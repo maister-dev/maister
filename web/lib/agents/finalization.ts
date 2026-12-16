@@ -715,7 +715,10 @@ async function prepareAgentFinalization(
   const wsCtx = original.workspaceContext;
   // Host-owned checkouts, including stopped agents, can only be inspected
   // and disposed of by their retained supervisor.
-  const project = workspaceRows.some((row) => row.ownershipKind === "host_owned") ? null : original.project;
+  const project =
+    original.project?.repoPath && !workspaceRows.some((row) => row.ownershipKind === "host_owned")
+      ? original.project
+      : null;
   // Persisted agent_workspace is authoritative. The live agent definition is
   // only a compatibility fallback for historical rows that predate the run
   // snapshot and still have an agent row.

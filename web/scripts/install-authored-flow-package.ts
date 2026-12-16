@@ -20,7 +20,7 @@ const log = pino({
 type ProjectRow = {
   id: string;
   slug: string;
-  repoPath: string;
+  repoPath: string | null;
 };
 
 export type InstallAuthoredFlowPackageArgs = {
@@ -89,13 +89,14 @@ async function main(): Promise<void> {
     );
   }
 
+  const repoPath = requireLocalProjectPath(project.repoPath, "web/scripts/install-authored-flow-package");
   const result = await installAuthoredFlowPackageBridge({
     source: args.sourceDir,
     version: args.version,
     projectId: project.id,
     projectSlug: project.slug,
     flowId: args.flowId,
-    workspaceRoot: args.workspaceRoot ?? requireLocalProjectPath(project.repoPath, "web/scripts/install-authored-flow-package"),
+    workspaceRoot: args.workspaceRoot ?? repoPath,
     db,
   });
 

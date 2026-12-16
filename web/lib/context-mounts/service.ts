@@ -9,9 +9,11 @@ import type {
 import path from "node:path";
 import { lstat } from "node:fs/promises";
 
-import { and, eq, isNull } from "drizzle-orm";
+import { and, eq, inArray, isNull } from "drizzle-orm";
 import pino from "pino";
 
+import type { Db as ExecutionDb } from "@/lib/execution-host/db";
+import { contextMountEnabled } from "@/lib/instance-config";
 import { getDb } from "@/lib/db/client";
 import * as schemaModule from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
@@ -56,6 +58,22 @@ export function contextMountPath(
     "context",
     siblingSlug,
   );
+}
+
+export async function assertLocalContextSources(
+  db: Pick<ExecutionDb, "select">,
+  declarations: readonly ContextRepoDecl[] | null | undefined,
+): Promise<void> {
+  if (!declarations?.length || !contextMountEnabled()) return;
+  const slugs = [...new Set(declarations.map(({ project }) => project))];
+  const siblings = await db
+    .select({ repoPath: schemaModule.projects.repoPath })
+    .from(schemaModule.projects)
+    .where(and(inArray(schemaModule.projects.slug, slugs), isNull(schemaModule.projects.archivedAt)));
+
+  for (const sibling of siblings) {
+    requireLocalProjectPath(sibling.repoPath, "context-mounts/admission");
+  }
 }
 
 // Resolve each declared slug to a live project + a concrete committish. Refuses

@@ -25,6 +25,7 @@ import {
 import { alias } from "drizzle-orm/pg-core";
 import pino from "pino";
 
+import { localWorkspaceSource } from "@/lib/project-source";
 import { getDb } from "@/lib/db/client";
 import { projectPublicationPolicy } from "@/lib/brain/knowledge-project-publication";
 import * as schemaModule from "@/lib/db/schema";
@@ -291,6 +292,7 @@ async function loadCandidates(db: Db, now: Date): Promise<CandidateRow[]> {
       and(
         sql`coalesce(${runs.agentKind}, 'code_delivery') <> 'operational'`,
         isNull(workspaces.removedAt),
+        or(eq(workspaces.ownershipKind, "host_owned"), localWorkspaceSource(workspaces)),
         sql`NOT EXISTS (SELECT 1 FROM ${schemaModule.executionHosts} h
           WHERE h.id=${workspaces.executionHostId}
             AND h.readiness_reason=${EXECUTION_HOST_PERMANENTLY_LOST})`,

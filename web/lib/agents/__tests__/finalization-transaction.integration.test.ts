@@ -241,7 +241,8 @@ it.each(["none", "repo_read"] as const)(
         .innerJoin(runs, eq(runs.agentId, agents.id))
         .where(eq(runs.id, runId));
 
-      expect(agent.reason).toContain("web-only.txt");
+      // T18 isolated the dirt probe. T46 still owns the incorrect Review status.
+      expect(agent.reason).toBeNull();
     }
   },
 );

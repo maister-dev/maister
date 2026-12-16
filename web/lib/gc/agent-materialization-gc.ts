@@ -5,11 +5,12 @@ import type { Db as ExecutionDb } from "@/lib/execution-host/db";
 import { readdir } from "node:fs/promises";
 import path from "node:path";
 
-import { inArray } from "drizzle-orm";
+import { and, inArray, sql } from "drizzle-orm";
 import pino from "pino";
 
 import { restoreAgentMaterialization } from "@/lib/agents/dirty-watchdog";
 import { listAgentMaterializationRunIds } from "@/lib/agents/materialization-manifest";
+import { localWorkspaceSource } from "@/lib/project-source";
 import { getDb } from "@/lib/db/client";
 import * as schemaModule from "@/lib/db/schema";
 import { worktreesRoot } from "@/lib/instance-config";
@@ -63,7 +64,9 @@ export async function discoverAgentMaterializationCandidateRoots(
     db
       .select({ slug: projects.slug, repoPath: projects.repoPath })
       .from(projects),
-    db.select({ worktreePath: workspaces.worktreePath }).from(workspaces),
+    db.select({ worktreePath: workspaces.worktreePath })
+      .from(workspaces)
+      .where(localWorkspaceSource(workspaces)),
     db.select({ workingDir: localPackages.workingDir }).from(localPackages),
   ])) as unknown as [
     Array<{ readonly slug: string; readonly repoPath: string | null }>,
@@ -121,7 +124,12 @@ async function loadRunStatuses(
       taskLaunchIntentId: runs.taskLaunchIntentId,
     })
     .from(runs)
-    .where(inArray(runs.id, [...runIds]))) as Array<{
+    .where(and(
+      inArray(runs.id, [...runIds]),
+      sql`(${runs.projectId} IS NULL OR EXISTS (
+        SELECT 1 FROM projects p WHERE p.id = ${runs.projectId} AND p.source_kind = 'local'
+      ))`,
+    ))) as Array<{
     readonly id: string;
     readonly status: string;
     readonly agentWorkspace: string | null;

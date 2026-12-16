@@ -31,6 +31,7 @@ import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
 import { parseOperationalResult } from "@/lib/run-results/operational-schema";
 import { fakeExecutionHosts } from "@/test-support/fake-execution-host";
 import {
+  declareCurrentTestDatabaseWriter,
   startMainPostgresTestDb,
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
@@ -422,6 +423,39 @@ describe("ADR-111 launch-time config snapshot", () => {
     expect(await readFile(path.join(worktreesTmp, projectSlug), "utf8")).toBe(
       "Blocking file retained for diagnosis",
     );
+  });
+
+  it("IT-RPS-03 rejects a remote sibling before reserving a local agent run", async () => {
+    const locator = "https://example.org/remote/sibling.git";
+    await declareCurrentTestDatabaseWriter(testDatabase);
+    await pool.query(
+      `INSERT INTO projects (id,slug,name,task_key,source_kind,repo_url,source_locator_digest)
+       VALUES ($1,'remote-sibling','Remote','RMT','remote',$2,$3)`,
+      [randomUUID(), locator, createHash("sha256").update(locator).digest("hex")],
+    );
+    const agentId = await seedTriager(null);
+    await pool.query("UPDATE agent_project_links SET context_repos=$1 WHERE agent_id=$2",
+      [JSON.stringify([{ project: "remote-sibling" }]), agentId]);
+    await expect(launchAgentRun({
+      agentId, projectId, trigger: { source: "manual" }, db,
+    })).rejects.toMatchObject({ code: "PRECONDITION", details: { reason: "project_binding_required" } });
+    expect((await pool.query("SELECT id FROM runs WHERE project_id=$1", [projectId])).rows).toEqual([]);
+  });
+
+  it("IT-EDGE-RPS-03 refuses remote operational launches before reservation", async () => {
+    const locator = "https://example.org/remote/triager.git";
+    await declareCurrentTestDatabaseWriter(testDatabase);
+    await pool.query("DELETE FROM projects WHERE id=$1", [projectId]);
+    await pool.query(
+      `INSERT INTO projects (id,slug,name,task_key,source_kind,repo_url,source_locator_digest)
+       VALUES ($1,$2,'Remote','RMT','remote',$3,$4)`,
+      [projectId, projectSlug, locator, createHash("sha256").update(locator).digest("hex")],
+    );
+    const agentId = await seedOperationalQuestionTriager();
+    await expect(launchAgentRun({
+      agentId, projectId, trigger: { source: "manual" }, db,
+    })).rejects.toMatchObject({ code: "PRECONDITION", details: { reason: "project_binding_required" } });
+    expect((await pool.query("SELECT id FROM runs WHERE project_id=$1", [projectId])).rows).toEqual([]);
   });
 
   it("IT-UX-01 UX-IT01 IT-OPA-03 IT-OPA-04 IT-EDGE-OPA-01 freezes operational kind, definition and completion before Pending dispatch and package detachment", async () => {

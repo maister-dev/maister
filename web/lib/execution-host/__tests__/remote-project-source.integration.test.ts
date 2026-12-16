@@ -1,6 +1,11 @@
 import type { Db } from "@/lib/execution-host/db";
 
+import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
+import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { promisify } from "node:util";
 
 import { eq, sql } from "drizzle-orm";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
@@ -19,7 +24,29 @@ import { mintAssignment } from "@/lib/execution-host/assignments";
 import { reserveHostWorkspace } from "@/lib/execution-host/workspace-preparation";
 import { getProjectDirectory } from "@/lib/queries/project-directory";
 import { getRunDetail } from "@/lib/queries/run";
-import { seedRun } from "@/test-support/execution-host-seed";
+import { recordAutonomousReversal } from "@/lib/auto-promotion/reversals";
+import { operationalWorkspace } from "@/lib/agents/operational-context";
+import { loadWorkspaceSpecInput } from "@/lib/execution-host/adoption";
+import { runWorkspaceGcSweep } from "@/lib/gc/workspace-gc";
+import { resolveContextMounts } from "@/lib/context-mounts/service";
+import { defaultCaptureGitSource } from "@/lib/evaluations/evidence/capture";
+import { AGENT_MATERIALIZATION_ROOT_RELATIVE } from "@/lib/agents/materialization-manifest";
+import { runContextMountGcSweep } from "@/lib/gc/context-mount-gc";
+import { runEphemeralAgentGcSweep } from "@/lib/gc/ephemeral-agent-gc";
+import {
+  discoverAgentMaterializationCandidateRoots,
+  runAgentMaterializationCleanupSweep,
+} from "@/lib/gc/agent-materialization-gc";
+import { runPlainAgentDirectoryGcSweep } from "@/lib/gc/plain-agent-directory-gc";
+import { getProjectObservatory } from "@/lib/queries/observatory";
+import { recoverOrphanSharedTrees } from "@/lib/reconcile";
+import { runPrStateScanJob } from "@/lib/scheduler/handlers/pr-state-scan";
+import { runRepoDeliveryScanJob } from "@/lib/scheduler/handlers/repo-delivery-scan";
+import {
+  seedProjectRow,
+  seedRun,
+  seedWorkspace,
+} from "@/test-support/execution-host-seed";
 import {
   closeTestPool,
   createTestPool,
@@ -28,6 +55,7 @@ import {
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
 
+const execFileAsync = promisify(execFile);
 let database: StartedPostgresTestDb;
 
 vi.mock("@/lib/db/client", () => ({ getDb: () => database.db }));
@@ -60,6 +88,258 @@ function remoteProject() {
     repoPath: null,
   } satisfies typeof projects.$inferInsert;
 }
+
+it("IT-RPS-03 mixed project scans and dashboards never substitute a Web directory", async () => {
+  const { db } = database;
+  const project = remoteProject();
+  await db.insert(projects).values(project);
+  const projectId = project.id;
+  const runId = await seedRun(db, {
+    projectId,
+    runKind: "agent",
+    agentWorkspace: "none",
+    status: "Done",
+  });
+  const local = await seedProjectRow(db);
+  const localRun = await seedRun(db, {
+    projectId: local.id,
+    runKind: "agent",
+    agentWorkspace: "none",
+    status: "Done",
+  });
+  const refusal = {
+    code: "PRECONDITION",
+    details: { reason: "project_binding_required" },
+  };
+  await expect(loadWorkspaceSpecInput(db, runId)).rejects.toMatchObject({
+    code: "PRECONDITION",
+  });
+  await expect(runPrStateScanJob({ projectId })).rejects.toMatchObject(refusal);
+  await expect(runRepoDeliveryScanJob({ projectId })).rejects.toMatchObject(
+    refusal,
+  );
+  await expect(
+    resolveContextMounts({
+      consumingProjectSlug: local.slug,
+      runId: localRun,
+      decls: [{ project: project.slug }],
+    }),
+  ).rejects.toMatchObject(refusal);
+  await expect(
+    operationalWorkspace(db, {
+      id: runId,
+      projectId,
+      agentWorkspace: "repo_read",
+      resultContract: null,
+    }),
+  ).rejects.toMatchObject(refusal);
+  expect(await getProjectObservatory(projectId)).toMatchObject({ projectId });
+  const listWorktrees = vi.fn(async () => []);
+  await recoverOrphanSharedTrees({ listWorktrees });
+  expect(listWorktrees).not.toHaveBeenCalled();
+
+  const restored: string[] = [];
+  const removed: string[] = [];
+  await runPlainAgentDirectoryGcSweep({
+    restoreMaterialization: async (_dir, id) => {
+      restored.push(id);
+    },
+    removeDirectory: async ({ directoryPath }) => {
+      removed.push(directoryPath);
+      return true;
+    },
+  });
+  expect(restored).toContain(localRun);
+  expect(restored).not.toContain(runId);
+  expect(removed.some((path) => path.endsWith(runId))).toBe(false);
+});
+
+it("IT-EDGE-RPS-03 an unrelated checkout on a historical workspace is not a source", async () => {
+  const { db } = database;
+  const project = remoteProject();
+  await db.insert(projects).values(project);
+  const projectId = project.id;
+  const runId = await seedRun(db, {
+    projectId,
+    runKind: "agent",
+    agentWorkspace: "worktree",
+    status: "Done",
+  });
+  const parent = await mkdtemp(join(tmpdir(), "rps-03-"));
+  try {
+    await execFileAsync("git", ["-C", parent, "init", "-b", "main"]);
+    await execFileAsync("git", [
+      "-C",
+      parent,
+      "-c",
+      "user.name=Fixture",
+      "-c",
+      "user.email=fixture@example.org",
+      "commit",
+      "--allow-empty",
+      "-m",
+      "unrelated",
+    ]);
+    const { stdout } = await execFileAsync("git", [
+      "-C",
+      parent,
+      "rev-parse",
+      "HEAD",
+    ]);
+    const worktreePath = join(parent, "unrelated");
+    await seedWorkspace(db, {
+      projectId,
+      runId,
+      worktreePath,
+      parentRepoPath: parent,
+      branch: "main",
+      baseCommit: stdout.trim(),
+    });
+    const probe = await defaultCaptureGitSource().resolveWatermark({
+      participantId: randomUUID(),
+      runId,
+    });
+    expect.soft(probe).toBeNull();
+    await db
+      .update(workspaces)
+      .set({ scheduledRemovalAt: new Date(0) })
+      .where(eq(workspaces.runId, runId));
+    const worktreeExists = vi.fn(async () => false);
+    const deleteRunCheckpointRefs = vi.fn(async () => 0);
+    await runWorkspaceGcSweep({ worktreeExists, deleteRunCheckpointRefs });
+    expect.soft(worktreeExists).not.toHaveBeenCalled();
+    expect.soft(deleteRunCheckpointRefs).not.toHaveBeenCalled();
+    expect
+      .soft(await discoverAgentMaterializationCandidateRoots(db))
+      .not.toContain(worktreePath);
+    await expect(
+      operationalWorkspace(db, {
+        id: runId,
+        projectId,
+        agentWorkspace: "worktree",
+        resultContract: null,
+      }),
+    ).rejects.toMatchObject({ code: "PRECONDITION" });
+  } finally {
+    await rm(parent, { recursive: true, force: true });
+  }
+});
+
+it("IT-EDGE-RPS-03 remote reversal never consults Web provider credentials", async () => {
+  const { db } = database;
+  const project = remoteProject();
+  const projectId = project.id;
+  const repoUrl = "https://github.com/org/reversal.git";
+  await db
+    .insert(projects)
+    .values({ ...project, repoUrl, sourceLocatorDigest: digest(repoUrl) });
+  const runId = await seedRun(db, {
+    projectId,
+    runKind: "flow",
+    status: "Done",
+  });
+  const decisionId = randomUUID();
+  const grant = {
+    repoIdentity: "github.com/org/reversal",
+    targetBranch: "main",
+    flowRevisionId: randomUUID(),
+    branchTemplate: "feature/{task_key}-{slug}",
+  };
+  await db.execute(
+    sql`UPDATE runs SET flow_publication_grant=${JSON.stringify(grant)}::jsonb WHERE id=${runId}`,
+  );
+  await db.execute(sql`
+    INSERT INTO run_autonomous_decisions
+      (id, run_id, project_id, action, phase, reason, project_revision, platform_revision, witness)
+    VALUES (${decisionId}, ${runId}, ${projectId}, 'promote', 'observed', 'verified', 1, 1,
+      ${JSON.stringify({ deliveredCommit: "a".repeat(40) })}::jsonb)
+  `);
+  const request = vi.fn(async () => Response.json([]));
+  vi.stubEnv("GH_TOKEN", "unrelated-web-credential");
+  try {
+    await expect(
+      recordAutonomousReversal(
+        db,
+        {
+          runId,
+          projectId,
+          decisionId,
+          reporterId: randomUUID(),
+          revertSha: "b".repeat(40),
+        },
+        request,
+      ),
+    ).rejects.toMatchObject({ code: "PRECONDITION" });
+    expect(request).not.toHaveBeenCalled();
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
+it("IT-EDGE-RPS-03 foreign cleanup markers cannot authorize work in a local checkout", async () => {
+  const { db } = database;
+  const remote = remoteProject();
+  await db.insert(projects).values(remote);
+  const runId = await seedRun(db, {
+    projectId: remote.id,
+    runKind: "agent",
+    agentWorkspace: "repo_read",
+    status: "Done",
+  });
+  const root = await mkdtemp(join(tmpdir(), "rps-03-gc-"));
+  vi.stubEnv("MAISTER_WORKTREES_ROOT", root);
+  try {
+    const local = await seedProjectRow(db, {
+      repoPath: join(root, "unrelated"),
+    });
+    const localRun = await seedRun(db, {
+      projectId: local.id,
+      runKind: "agent",
+      agentWorkspace: "none",
+      status: "Done",
+    });
+    const context = join(
+      root,
+      ".maister",
+      local.slug,
+      "runs",
+      localRun,
+      "context",
+    );
+    await mkdir(join(context, remote.slug), { recursive: true });
+    const records = join(
+      local.repoPath,
+      AGENT_MATERIALIZATION_ROOT_RELATIVE,
+      "runs",
+    );
+    await mkdir(records, { recursive: true });
+    await writeFile(
+      join(records, runId + ".json"),
+      JSON.stringify({ version: 1, runId, state: "active", paths: [] }),
+    );
+    await mkdir(join(root, local.slug, runId + "-ro"), { recursive: true });
+    const restore = vi.fn(async () => {});
+    const remove = vi.fn(async () => {});
+    await runEphemeralAgentGcSweep({
+      removeOwnedWorktree: remove,
+      restoreMaterialization: restore,
+    });
+    await runAgentMaterializationCleanupSweep({ restore });
+    await runContextMountGcSweep({ root });
+    expect.soft(await readdir(context)).toEqual([remote.slug]);
+    await db
+      .update(projects)
+      .set({ archivedAt: new Date() })
+      .where(eq(projects.id, remote.id));
+    await runContextMountGcSweep({ root });
+    expect.soft(await readdir(context)).toEqual([remote.slug]);
+    expect.soft(restore).not.toHaveBeenCalled();
+    expect(remove).not.toHaveBeenCalled();
+  } finally {
+    vi.unstubAllEnvs();
+    await rm(root, { recursive: true, force: true });
+  }
+});
 
 it("IT-RPS-01 reads the directory and historical Run without a Web path", async () => {
   const { db } = database;

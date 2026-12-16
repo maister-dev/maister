@@ -1637,6 +1637,13 @@ async function loadCandidates(
       // Exclude the takeover-return sweep's candidate set (disjoint sweeps).
       if (await isTakeoverReturnCandidate(db, row.runId)) continue;
 
+      if (project.repoPath === null && row.workspaceOwnership === "legacy_path") {
+        log.warn(
+          { projectId: project.id, runId: row.runId, reason: "project_binding_required" },
+          "reconcile refused a local workspace for a remote project",
+        );
+        continue;
+      }
       all.push({
         ...row,
         acpSessionId: activeByRun.get(row.runId)?.acpSessionId ?? null,

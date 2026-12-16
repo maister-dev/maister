@@ -422,6 +422,7 @@ import {
 } from "@/lib/execution-host/selected-endpoint";
 import { captureAddressedAgentPackages } from "@/lib/execution-host/workspace-input-capture";
 import { taskAgentPackageContentDigest } from "@/lib/tasks/launch-agent-resolution";
+import { assertLocalContextSources } from "@/lib/context-mounts/service";
 import { captureAddressedAgentContexts } from "@/lib/context-mounts/addressed-capture";
 import {
   observeSelectedWorkspaceRevision,
@@ -1723,6 +1724,10 @@ async function launchAgentRunWithAdmission(
       scratchAutomationTriggerRunId(input.trigger.payload),
     );
 
+  if (ctx.effective.parsed.kind === "operational") {
+    requireLocalProjectPath(ctx.project.repoPath, "agents/launch:operational");
+  }
+
   // M39 (ADR-106): branch on the flow_ref discriminant BEFORE the standalone
   // routing — an agent that declares a same-package flow drives that flow
   // (run_kind='flow', persona on every ai_coding node), not a standalone session.
@@ -1971,6 +1976,10 @@ async function launchAgentRunWithAdmission(
   const hostPreparesWorkspace =
     selectedHost !== null && usesHostWorkspacePreparation(selectedHost);
 
+  if (!hostPreparesWorkspace) {
+    localRepoPath();
+    await assertLocalContextSources(hostDb, ctx.link.contextRepos);
+  }
   if (hostPreparesWorkspace && ctx.effective.parsed.kind === "operational")
     throw new MaisterError(
       "PRECONDITION",
@@ -5731,6 +5740,9 @@ async function driveAgentSession(
         )
     : [];
 
+  if (run.projectId && !addressedWorkspace) {
+    requireLocalProjectPath(project.repoPath, "agents/launch:dispatch");
+  }
   if (addressedWorkspace && run.agentKind === "operational")
     throw new MaisterError(
       "PRECONDITION",

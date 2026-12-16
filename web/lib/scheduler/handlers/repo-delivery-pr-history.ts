@@ -5,6 +5,7 @@ import type { Provider } from "@/lib/repo-source";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 
+import { requireLocalProjectPath } from "@/lib/project-source";
 import { parseGiteaRemote } from "@/lib/runs/pr-adapter";
 
 const execFileAsync = promisify(execFile);
@@ -101,6 +102,7 @@ export async function resolvePullRequestTarget(
   },
   dependencies: PullRequestTargetDependencies = {},
 ): Promise<PullRequestTargetResolution> {
+  requireLocalProjectPath(input.repoPath, "scheduler/handlers/repo-delivery-pr-history");
   if (!Number.isSafeInteger(input.prNumber) || input.prNumber <= 0) {
     return { state: "unavailable" };
   }

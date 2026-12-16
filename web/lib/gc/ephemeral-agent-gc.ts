@@ -5,7 +5,7 @@ import type { RemoveOwnedWorktreeArgs } from "@/lib/worktree";
 import { readdir } from "node:fs/promises";
 import path from "node:path";
 
-import { and, inArray } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import pino from "pino";
 
 import { getDb } from "@/lib/db/client";
@@ -67,8 +67,8 @@ export async function runEphemeralAgentGcSweep(
   const restore = opts.restoreMaterialization ?? restoreAgentMaterialization;
   const root = worktreesRoot();
 
-  const projectRows: Array<{ slug: string; repoPath: string | null }> = await db
-    .select({ slug: projects.slug, repoPath: projects.repoPath })
+  const projectRows: Array<{ id: string; slug: string; repoPath: string | null }> = await db
+    .select({ id: projects.id, slug: projects.slug, repoPath: projects.repoPath })
     .from(projects);
 
   let scanned = 0;
@@ -107,7 +107,7 @@ export async function runEphemeralAgentGcSweep(
         taskLaunchIntentId: runs.taskLaunchIntentId,
       })
       .from(runs)
-      .where(and(inArray(runs.id, runIds)));
+      .where(and(eq(runs.projectId, project.id), inArray(runs.id, runIds)));
     const liveIds = new Set(
       ownerRows
         .filter(

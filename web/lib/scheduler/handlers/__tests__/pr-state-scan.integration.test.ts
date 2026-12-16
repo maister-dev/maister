@@ -1,6 +1,9 @@
 import type { PrStateReadResult } from "@/lib/runs/pr-adapter";
 
 import { randomUUID } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import { and, eq, inArray, isNull, ne } from "drizzle-orm";
 import { type NodePgDatabase } from "drizzle-orm/node-postgres";
@@ -14,6 +17,7 @@ import {
   vi,
 } from "vitest";
 
+import { initRepo } from "@/test-support/git-fixture";
 import * as schema from "@/lib/db/schema";
 import { getPrState } from "@/lib/runs/pr-adapter";
 import { runPrStateScanJob } from "@/lib/scheduler/handlers/pr-state-scan";
@@ -710,12 +714,20 @@ describe("runPrStateScanJob", () => {
     expect(await webhooks(projectId)).toHaveLength(0);
   });
 
-  it("throws PRECONDITION when the project remote cannot be resolved", async () => {
+  it("distinguishes an unavailable checkout from a verified missing origin", async () => {
     const projectId = await seedProject({ repoUrl: null });
-
-    await expect(
-      runPrStateScanJob({ projectId, db, getPrState: scriptedOpen() }),
-    ).rejects.toMatchObject({ code: "PRECONDITION" });
+    const scan = () => runPrStateScanJob({ projectId, db, getPrState: scriptedOpen() });
+    await expect(scan()).rejects.toMatchObject({
+      code: "EXECUTOR_UNAVAILABLE", details: { reason: "source_unavailable" },
+    });
+    const root = await mkdtemp(join(tmpdir(), "pr-scan-"));
+    try {
+      const repoPath = await initRepo(join(root, "checkout"));
+      await db.update(schema.projects).set({ repoPath }).where(eq(schema.projects.id, projectId));
+      await expect(scan()).rejects.toMatchObject({ code: "PRECONDITION" });
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 
   it("drains 30 due repositories within fresh lease, attempt and elapsed-time limits", async () => {
