@@ -202,8 +202,9 @@ async function referenceHold(
 
   if (attachment) return "referenced_attachment";
 
-  // ADR-245 (T23): Hold provisional/rebound Scratch turn input objects against
-  // retention GC while their capture is staged or actively publishing.
+  // ADR-245 (T23/T27): Hold provisional Scratch turn input objects against
+  // retention GC while staged/publishing, and hold published cross-epoch
+  // Structured Ask rebind deliveries (`rebind-ask:%`) as referenced attachments.
   const [provisionalTurnInput] = await tx
     .select({ id: scratchTurnInputItems.id })
     .from(scratchTurnInputItems)
@@ -215,7 +216,13 @@ async function referenceHold(
       and(
         eq(scratchTurnInputItems.runId, object.runId),
         eq(scratchTurnInputItems.runtimeObjectId, object.id),
-        inArray(scratchTurnInputCaptures.state, ["staged", "publishing"]),
+        or(
+          inArray(scratchTurnInputCaptures.state, ["staged", "publishing"]),
+          and(
+            eq(scratchTurnInputCaptures.state, "published"),
+            sql`${scratchTurnInputCaptures.turnScopeKey} LIKE 'rebind-ask:%'`,
+          ),
+        ),
       ),
     )
     .limit(1);

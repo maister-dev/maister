@@ -333,6 +333,7 @@ describe("Scratch prompt owners through the production service", () => {
 
         expect(commands).toHaveLength(1);
         const [command] = commands;
+
         expect(command?.applicationState).toBe("applied");
         if ("contextFailure" in fixture)
           expect(command?.lastError).toMatchObject({

@@ -51,9 +51,12 @@ vi.mock("@/lib/authz", () => ({
   requireProjectAction: vi.fn(async (projectId: string) => {
     if (!projectId) throw new Error("project authorization requires a project");
   }),
-  requireProjectActionForUser: vi.fn(async (_userId: string, projectId: string) => {
-    if (!projectId) throw new Error("project authorization requires a project");
-  }),
+  requireProjectActionForUser: vi.fn(
+    async (_userId: string, projectId: string) => {
+      if (!projectId)
+        throw new Error("project authorization requires a project");
+    },
+  ),
 }));
 
 beforeAll(async () => {
@@ -342,7 +345,8 @@ describe("S2 terminal scratch permission ownership", () => {
   it.each([
     {
       writer: "a live permission",
-      prepare: async (runId: string) => (await permissionConsumer(runId)).consume,
+      prepare: async (runId: string) =>
+        (await permissionConsumer(runId)).consume,
       expectedStatus: "NeedsInput",
       expectedOpen: 1,
       expectedRole: "system",

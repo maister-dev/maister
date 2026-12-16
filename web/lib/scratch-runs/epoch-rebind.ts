@@ -42,6 +42,7 @@ import {
   parseScratchPreCreateIntent,
   SCRATCH_PRE_CREATE_DEADLINE_MS,
 } from "@/lib/scratch-runs/launch-commit";
+import { scratchAskRebindObjectId } from "@/lib/scratch-runs/question-media-delivery";
 import { lockScratchRunRows } from "@/lib/scratch-runs/turn-completion";
 
 const log = pino({
@@ -183,22 +184,58 @@ async function assertWorkspaceEvidenceUnchanged(
       );
     }
 
+    if (workspace.workspaceInputDigest === null) {
+      throw new MaisterError(
+        "CONFLICT",
+        "Workspace input evidence missing; refusing automatic epoch rebind",
+        { details: { reason: "workspace_input_changed" } },
+      );
+    }
+
     const parsedIntent = scratch.preCreateIntent
       ? parseScratchPreCreateIntent(scratch.preCreateIntent)
       : null;
-    const expectedDigest =
-      args.expectedWorkspaceInputDigest ??
-      parsedIntent?.workspaceInputDigest ??
-      null;
+
+    if (scratch.preCreateIntent !== null && !parsedIntent) {
+      throw new MaisterError(
+        "CONFLICT",
+        "Scratch pre-create intent is malformed; refusing automatic epoch rebind",
+        { details: { reason: "unsafe_to_retry" } },
+      );
+    }
 
     if (
-      !expectedDigest || workspace.workspaceInputDigest !== expectedDigest ||
-      (scratch.preCreateIntent && parsedIntent?.workspaceInputDigest !== expectedDigest)
+      parsedIntent &&
+      workspace.workspaceInputDigest !== parsedIntent.workspaceInputDigest
     ) {
       throw new MaisterError(
         "CONFLICT",
         "Workspace input evidence changed; refusing automatic epoch rebind",
         { details: { reason: "workspace_input_changed" } },
+      );
+    }
+
+    if (
+      args.expectedWorkspaceInputDigest !== undefined &&
+      args.expectedWorkspaceInputDigest !== null &&
+      workspace.workspaceInputDigest !== args.expectedWorkspaceInputDigest
+    ) {
+      throw new MaisterError(
+        "CONFLICT",
+        "Workspace input evidence changed; refusing automatic epoch rebind",
+        { details: { reason: "workspace_input_changed" } },
+      );
+    }
+
+    if (
+      !parsedIntent &&
+      (args.expectedWorkspaceInputDigest === undefined ||
+        args.expectedWorkspaceInputDigest === null)
+    ) {
+      throw new MaisterError(
+        "CONFLICT",
+        "Scratch workspace input evidence cannot be verified; refusing automatic epoch rebind",
+        { details: { reason: "unsafe_to_retry" } },
       );
     }
   }
@@ -989,9 +1026,12 @@ export async function rebindScratchQuestionMediaForEpoch(args: {
       );
     }
 
-    const targetObjectId = deterministicRuntimeObjectId({
+    const targetObjectId = scratchAskRebindObjectId({
       runId,
-      sourceKey: `scratch-ask-rebind:${client.assignment.id}:${client.assignment.epoch}:${hitlRequestId}:${publication.id}`,
+      assignmentId: client.assignment.id,
+      assignmentEpoch: client.assignment.epoch,
+      hitlRequestId,
+      publicationId: publication.id,
       sha256: object.sha256,
     });
     const turnScopeKey = `rebind-ask:${client.assignment.id}:${hitlRequestId}:${publication.id}`;

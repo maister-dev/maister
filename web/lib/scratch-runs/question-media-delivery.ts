@@ -17,7 +17,23 @@ import {
   scratchRuns,
 } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
+import { deterministicRuntimeObjectId } from "@/lib/execution-host/runtime-objects";
 import { lockProjectWriteGrant } from "@/lib/project-action-authority";
+
+export function scratchAskRebindObjectId(args: {
+  runId: string;
+  assignmentId: string;
+  assignmentEpoch: number;
+  hitlRequestId: string;
+  publicationId: string;
+  sha256: string;
+}): string {
+  return deterministicRuntimeObjectId({
+    runId: args.runId,
+    sourceKey: `scratch-ask-rebind:${args.assignmentId}:${args.assignmentEpoch}:${args.hitlRequestId}:${args.publicationId}`,
+    sha256: args.sha256,
+  });
+}
 
 function unavailable(): never {
   throw new MaisterError(
@@ -37,7 +53,6 @@ export async function readScratchQuestionMediaForPrompt(
     assignmentId: string;
     assignmentEpoch: number;
     operationId: string | null;
-    reboundObjectIds?: ReadonlyMap<string, string>;
   }>,
 ): Promise<StoredScratchAttachment[]> {
   const {
@@ -45,7 +60,6 @@ export async function readScratchQuestionMediaForPrompt(
     assignmentId,
     assignmentEpoch,
     operationId,
-    reboundObjectIds,
   } = input;
 
   if (!operationId?.startsWith("scratch-ask:")) return [];
@@ -112,8 +126,20 @@ export async function readScratchQuestionMediaForPrompt(
     const name = publication?.sourceWitness.name;
     let object = originalObject;
 
-    if (object && reboundObjectIds && reboundObjectIds.has(object.id)) {
-      const reboundId = reboundObjectIds.get(object.id)!;
+    if (
+      originalObject &&
+      (originalObject.executionAssignmentId !== assignmentId ||
+        originalObject.assignmentEpoch !== assignmentEpoch)
+    ) {
+      if (!publication?.sha256) unavailable();
+      const reboundId = scratchAskRebindObjectId({
+        runId,
+        assignmentId,
+        assignmentEpoch,
+        hitlRequestId: requestId,
+        publicationId: publication.id,
+        sha256: publication.sha256,
+      });
       const [rebound] = await tx
         .select()
         .from(executionRuntimeObjects)

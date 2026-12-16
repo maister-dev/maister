@@ -364,7 +364,6 @@ export async function driveScratchIdleResume(args: {
           runId,
           messageId: turn.message.id,
           client,
-          expectedWorkspaceInputDigest: rows.workspaceInputDigest,
           executionHosts: hosts,
         });
         const orderedRebound = promptAttachmentOrder(rebound.attachments);

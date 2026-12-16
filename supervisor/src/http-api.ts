@@ -962,7 +962,7 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
         ),
   });
   const turnWorkspaceViews = new TurnWorkspaceViewStore(runtimeRoot);
-  const turnViewsReady = turnWorkspaceViews.sweepAllTurnViews();
+  void turnWorkspaceViews.sweepAllTurnViews();
   const fenceLog = logger.child({ component: "execution-fence" });
 
   // ADR-166 D4/D10 (strict): every host-bound command is a `CommandEnvelope`
@@ -1535,7 +1535,6 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
           hasWorkspaceFileRef && workspaceRootRealPath
             ? {
                 resolveWorkspaceFileRef: async (ref) => {
-                  await turnViewsReady;
                   const pinned = await turnWorkspaceViews.pinWorkspaceFileRef({
                     runId: entry.record.runId,
                     commandId: input.commandId,

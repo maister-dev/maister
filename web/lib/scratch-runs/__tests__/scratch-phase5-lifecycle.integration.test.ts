@@ -46,6 +46,10 @@ import {
 } from "@/lib/scratch-runs/launch-commit";
 import { startTaskLaunchWorker } from "@/lib/tasks/launch-worker";
 import { publishScratchTurnInputCaptureById } from "@/lib/scratch-runs/input-publication";
+import {
+  readScratchQuestionMediaForPrompt,
+  scratchAskRebindObjectId,
+} from "@/lib/scratch-runs/question-media-delivery";
 import { admitScratchPrompt } from "@/lib/scratch-runs/prompt-owner";
 import {
   loadScratchRecoveryRows,
@@ -211,6 +215,9 @@ describe("Phase 5 — Follow-Up Turns, Queue/Steer, Resume/Recover & Settlement 
 
   afterEach(async () => {
     authState.userId = userId;
+    // Leave capacity for the next scenario without changing other projects.
+    await db.update(schema.runs).set({ status: "Done", endedAt: new Date() })
+      .where(and(eq(schema.runs.projectId, projectId), eq(schema.runs.status, "Running")));
     await db
       .insert(schema.projectMembers)
       .values({ projectId, userId, role: "owner" })
@@ -237,6 +244,7 @@ describe("Phase 5 — Follow-Up Turns, Queue/Steer, Resume/Recover & Settlement 
       workspaceFileRefV1?: boolean;
       multiWindowUploadV2?: boolean;
       ownerUserId?: string;
+      omitPreCreateIntent?: boolean;
     } = {},
   ) {
     const ownerId = opts.ownerUserId ?? userId;
@@ -344,6 +352,49 @@ describe("Phase 5 — Follow-Up Turns, Queue/Steer, Resume/Recover & Settlement 
     });
 
     const runId = randomUUID();
+    const seededCapability = {
+      profile: JSON.stringify({ version: 1, seeded: true }),
+      instructions: "# Seeded Host Capability",
+    };
+    const seededProfileDigest = "a".repeat(64);
+    const seededBundleDigest = encodeWorkspaceInputCapture([]).contentDigest;
+    const seededPreCreateIntent = opts.omitPreCreateIntent
+      ? null
+      : buildScratchPreCreateIntent({
+          runId,
+          projectId,
+          createdByUserId: ownerId,
+          hasInitialPrompt: false,
+          messageId: null,
+          rawPrompt: "",
+          prompt: "",
+          policy: {
+            workMode: "auto",
+            reasoningEffort: "high",
+            planMode: "off",
+          },
+          runnerId: runnerRow.id,
+          runnerSnapshot,
+          baseCommit,
+          profileDigest: seededProfileDigest,
+          setup: {
+            bundleFiles: [],
+            bundleContentDigest: seededBundleDigest,
+            setupDigest: computeScratchSetupDigest({
+              profileDigest: seededProfileDigest,
+              bundleContentDigest: seededBundleDigest,
+              capabilityContent: seededCapability,
+              mcpServers: [],
+              supportedMcps: [],
+            }),
+            capabilityContent: seededCapability,
+            mcpServers: [],
+            supportedMcps: [],
+          },
+        });
+    const seededWorkspaceDigest =
+      seededPreCreateIntent?.workspaceInputDigest ?? "a".repeat(64);
+
     const assignmentId = randomUUID();
     const workspaceId = randomUUID();
     const sessionId = randomUUID();
@@ -392,7 +443,7 @@ describe("Phase 5 — Follow-Up Turns, Queue/Steer, Resume/Recover & Settlement 
         preparationAssignmentId: assignmentId,
         workspaceGeneration: 1,
         workspaceMaterializationGeneration: null,
-        workspaceInputDigest: "a".repeat(64),
+        workspaceInputDigest: seededWorkspaceDigest,
         worktreePath: null,
         parentRepoPath: null,
         branch: `maister/scratch/p5-${runId.slice(0, 8)}`,
@@ -420,7 +471,8 @@ describe("Phase 5 — Follow-Up Turns, Queue/Steer, Resume/Recover & Settlement 
         createdByUserId: ownerId,
         dialogStatus,
         preCreateStage: "create_issued",
-        initialPrompt: "Initial launch prompt",
+        preCreateIntent: seededPreCreateIntent,
+        initialPrompt: "",
         baseBranch: "main",
         baseCommit,
         workMode: "auto",
@@ -486,6 +538,7 @@ describe("Phase 5 — Follow-Up Turns, Queue/Steer, Resume/Recover & Settlement 
       hostId,
       assignmentId,
       workspaceId,
+      workspaceInputDigest: seededWorkspaceDigest,
       sessionId,
       hostSessionId,
       acpSessionId,
@@ -1681,6 +1734,7 @@ describe("Phase 5 — Follow-Up Turns, Queue/Steer, Resume/Recover & Settlement 
       const env = await seedHostOwnedActiveScratchRun({
         dialogStatus: "WaitingForUser",
         workspaceFileRefV1: true,
+        omitPreCreateIntent: true,
       });
 
       const clientEpoch1 = await env.hosts.forRun(env.runId);
@@ -1921,7 +1975,7 @@ describe("Phase 5 — Follow-Up Turns, Queue/Steer, Resume/Recover & Settlement 
 
       await expect(rebindScratchTurnUploadsForEpoch({
         db, runId: env.runId, messageId: queuedMsgId, client: clientEpoch2, executionHosts: env.hosts,
-      })).rejects.toMatchObject({ details: { reason: "workspace_input_changed" } });
+      })).rejects.toMatchObject({ details: { reason: "unsafe_to_retry" } });
       expect(env.fake.callsOf("uploadRuntimeObject")).toHaveLength(uploadsBefore);
 
       // 4. Eligible queued turn rebinds cleanly onto epoch 2 with temporary GC hold verified mid-rebind
@@ -1931,7 +1985,7 @@ describe("Phase 5 — Follow-Up Turns, Queue/Steer, Resume/Recover & Settlement 
         runId: env.runId,
         messageId: queuedMsgId,
         client: clientEpoch2,
-        expectedWorkspaceInputDigest: "a".repeat(64),
+        expectedWorkspaceInputDigest: env.workspaceInputDigest,
         executionHosts: env.hosts,
         onBeforeRebindCommit: async (targetObjectId) => {
           const [obj] = await db
@@ -1956,7 +2010,7 @@ describe("Phase 5 — Follow-Up Turns, Queue/Steer, Resume/Recover & Settlement 
         runId: env.runId,
         messageId: queuedMsgId,
         client: clientEpoch2,
-        expectedWorkspaceInputDigest: "a".repeat(64),
+        expectedWorkspaceInputDigest: env.workspaceInputDigest,
         executionHosts: env.hosts,
       });
 
@@ -3247,7 +3301,7 @@ describe("Phase 5 — Follow-Up Turns, Queue/Steer, Resume/Recover & Settlement 
         runId: env.runId,
         messageId: msgId,
         client: clientEpoch2,
-        expectedWorkspaceInputDigest: "a".repeat(64),
+        expectedWorkspaceInputDigest: env.workspaceInputDigest,
         executionHosts: env.hosts,
       });
 
@@ -3392,6 +3446,477 @@ describe("Phase 5 — Follow-Up Turns, Queue/Steer, Resume/Recover & Settlement 
       });
       expect(env2.fake.callsOf("createSession").length).toBe(
         createCallsBefore2,
+      );
+    });
+
+    it("N-B1: cross-epoch queued Structured Ask file answer rebinds, passes freezeScratchPromptIntent/admitFrozenScratchPrompt, and retains its GC hold", async () => {
+      const env = await seedHostOwnedActiveScratchRun({
+        dialogStatus: "WaitingForUser",
+        workspaceFileRefV1: true,
+      });
+
+      const clientEpoch1 = await env.hosts.forRun(env.runId);
+      const answerBytes = Buffer.from(
+        "structured-ask-answer-file-bytes",
+        "utf8",
+      );
+      const answerSha = createHash("sha256").update(answerBytes).digest("hex");
+      const epoch1ObjId = randomUUID();
+
+      await clientEpoch1.reserveRuntimeObject({
+        objectId: epoch1ObjId,
+        kind: "attachment",
+        logicalName: STRUCTURED_ASK_UPLOAD_OBJECT_NAME,
+        mimeType: "text/plain",
+        sizeBytes: answerBytes.byteLength,
+        sha256: answerSha,
+        generation: 1,
+        retentionClass: "run",
+      });
+      await clientEpoch1.uploadRuntimeObject({
+        objectId: epoch1ObjId,
+        generation: 1,
+        sha256: answerSha,
+        sizeBytes: answerBytes.byteLength,
+        bytes: answerBytes,
+      });
+
+      const hitlRequestId = randomUUID();
+      const publicationId = randomUUID();
+      const queuedMsgId = randomUUID();
+      const now = new Date();
+
+      await db.transaction(async (tx) => {
+        await tx.insert(schema.hitlRequests).values({
+          id: hitlRequestId,
+          runId: env.runId,
+          stepId: "scratch",
+          kind: "form",
+          prompt: "Upload the verification fixture",
+          schema: {
+            version: 2,
+            fields: [
+              { id: "report", label: "Report", kind: "file", required: true },
+            ],
+          },
+          response: { report: { upload: true } },
+          respondedAt: now,
+          answerAttribution: {
+            version: 1,
+            answeredVia: "session",
+            ownerUserId: userId,
+          },
+          createdAt: now,
+        });
+        await tx.insert(schema.mediaQuestionSubjects).values({
+          id: hitlRequestId,
+          runId: env.runId,
+          hitlRequestId,
+        });
+        await tx.insert(schema.mediaPublications).values({
+          id: publicationId,
+          runId: env.runId,
+          producerScope: "responder_upload",
+          intentKey: `ask-${hitlRequestId}`,
+          requestDigest: answerSha,
+          objectId: epoch1ObjId,
+          reservedObjectId: epoch1ObjId,
+          generation: 1,
+          sourceKind: "responder_upload",
+          sourceWitness: {
+            name: "answer-report.txt",
+            requestId: hitlRequestId,
+            fieldId: "report",
+            responderId: userId,
+          },
+          verifiedMediaType: "text/plain",
+          sizeBytes: BigInt(answerBytes.byteLength),
+          sha256: answerSha,
+          state: "available",
+          createdAt: now,
+        });
+        await tx.insert(schema.hitlMediaUses).values({
+          requestId: hitlRequestId,
+          fieldId: "report",
+          role: "answer",
+          ordinal: 0,
+          sourceKind: "publication",
+          sourceId: publicationId,
+          publicationId,
+        });
+        await tx.insert(schema.runMessages).values({
+          id: queuedMsgId,
+          runId: env.runId,
+          sequence: 1,
+          role: "user",
+          content: "Structured Ask answer submitted",
+          delivery: "queued",
+          viaOperationId: `scratch-ask:${hitlRequestId}`,
+          senderUserId: userId,
+        });
+      });
+
+      // Advance run to assignment epoch 2 with a live epoch-2 session
+      const assignment2Id = randomUUID();
+      const hostSession2Id = `hs-ask-e2-${randomUUID().slice(0, 8)}`;
+      const acpSession2Id = `acp-ask-e2-${randomUUID().slice(0, 8)}`;
+
+      await db.transaction(async (tx) => {
+        await declareStageDHostRegistryWriter(tx as never);
+        await tx
+          .update(schema.executionAssignments)
+          .set({ state: "superseded", endedAt: now })
+          .where(eq(schema.executionAssignments.id, env.assignmentId));
+        await tx.insert(schema.executionAssignments).values({
+          id: assignment2Id,
+          runId: env.runId,
+          executionHostId: env.hostId,
+          epoch: 2,
+          state: "active",
+          placementReason: "scratch_recover",
+          executionWorkspaceId: env.execWorkspaceId,
+          createdAt: now,
+        });
+        await tx
+          .update(schema.runs)
+          .set({ executionAssignmentId: assignment2Id })
+          .where(eq(schema.runs.id, env.runId));
+        await tx
+          .update(schema.runSessionIncarnations)
+          .set({ state: "exited", endedAt: now })
+          .where(eq(schema.runSessionIncarnations.id, env.incarnationId));
+        await tx
+          .update(schema.runSessions)
+          .set({
+            executionAssignmentId: assignment2Id,
+            hostSessionId: hostSession2Id,
+            acpSessionId: acpSession2Id,
+            updatedAt: now,
+          })
+          .where(eq(schema.runSessions.id, env.sessionId));
+        await tx.insert(schema.runSessionIncarnations).values({
+          id: randomUUID(),
+          runSessionId: env.sessionId,
+          runId: env.runId,
+          executionHostId: env.hostId,
+          executionAssignmentId: assignment2Id,
+          assignmentEpoch: 2,
+          hostSessionId: hostSession2Id,
+          acpSessionId: acpSession2Id,
+          state: "active",
+          origin: "native",
+          steeringSupported: false,
+          createdAt: now,
+        });
+      });
+
+      env.fake.sessions.set(hostSession2Id, {
+        sessionId: hostSession2Id,
+        runId: env.runId,
+        stepId: "scratch",
+        acpSessionId: acpSession2Id,
+        executionWorkspaceId: env.execWorkspaceId,
+        assignmentId: assignment2Id,
+        assignmentEpoch: 2,
+        createdByCommandId: randomUUID(),
+        status: "live",
+        steeringSupported: false,
+      });
+
+      const dispatched = await dispatchQueuedScratchMessages(
+        db,
+        env.runId,
+        env.hosts,
+      );
+
+      expect(dispatched).toEqual({ dispatched: true });
+
+      const expectedReboundId = scratchAskRebindObjectId({
+        runId: env.runId,
+        assignmentId: assignment2Id,
+        assignmentEpoch: 2,
+        hitlRequestId,
+        publicationId,
+        sha256: answerSha,
+      });
+
+      expect(expectedReboundId).not.toBe(epoch1ObjId);
+
+      // Prompt sent to epoch-2 supervisor MUST reference the epoch-2 rebound object
+      expect(env.capturedPrompts).toHaveLength(1);
+      expect(env.capturedPrompts[0]?.contentBlocks).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            type: "runtime_object",
+            objectId: expectedReboundId,
+            mimeType: "text/plain",
+          }),
+        ]),
+      );
+
+      // Recovery path without in-memory reboundObjectIds map MUST durably resolve the same object
+      const resolvedForRecovery = await db.transaction((tx) =>
+        readScratchQuestionMediaForPrompt(tx, {
+          runId: env.runId,
+          assignmentId: assignment2Id,
+          assignmentEpoch: 2,
+          operationId: `scratch-ask:${hitlRequestId}`,
+        }),
+      );
+
+      expect(resolvedForRecovery).toHaveLength(1);
+      expect(resolvedForRecovery[0]).toMatchObject({
+        kind: "uploaded_file",
+        value: expectedReboundId,
+        sha256: answerSha,
+        byteSize: answerBytes.byteLength,
+      });
+
+      // GC hold MUST remain "referenced_attachment" even after capture is published and session closed
+      await db
+        .update(schema.runSessionIncarnations)
+        .set({ state: "exited", endedAt: new Date() })
+        .where(eq(schema.runSessionIncarnations.runId, env.runId));
+
+      const [reboundObj] = await db
+        .select()
+        .from(schema.executionRuntimeObjects)
+        .where(eq(schema.executionRuntimeObjects.id, expectedReboundId));
+
+      expect(reboundObj).toBeDefined();
+      expect(await evaluateRuntimeObjectHold(db, reboundObj!)).toBe(
+        "referenced_attachment",
+      );
+    });
+
+    it("N-B2: driveScratchIdleResume refuses changed workspace_input_digest BEFORE epoch rebind uploads or scratch_attachments mutation, and assertWorkspaceEvidenceUnchanged fails closed without preCreateIntent", async () => {
+      const env = await seedHostOwnedActiveScratchRun({
+        dialogStatus: "NeedsInput",
+        workspaceFileRefV1: true,
+      });
+
+      const clientEpoch1 = await env.hosts.forRun(env.runId);
+      const fileBytes = Buffer.from("idle-resume-evidence-check", "utf8");
+      const fileSha = createHash("sha256").update(fileBytes).digest("hex");
+      const epoch1ObjId = randomUUID();
+
+      await clientEpoch1.reserveRuntimeObject({
+        objectId: epoch1ObjId,
+        kind: "attachment",
+        logicalName: "spec.txt",
+        mimeType: "text/plain",
+        sizeBytes: fileBytes.byteLength,
+        sha256: fileSha,
+        generation: 1,
+        retentionClass: "run",
+      });
+      await clientEpoch1.uploadRuntimeObject({
+        objectId: epoch1ObjId,
+        generation: 1,
+        sha256: fileSha,
+        sizeBytes: fileBytes.byteLength,
+        bytes: fileBytes,
+      });
+
+      const interruptedMsgId = randomUUID();
+      const hitlId = randomUUID();
+      const now = new Date();
+
+      await db.transaction(async (tx) => {
+        await tx
+          .update(schema.runs)
+          .set({ status: "NeedsInputIdle" })
+          .where(eq(schema.runs.id, env.runId));
+        await tx
+          .update(schema.runSessionIncarnations)
+          .set({ state: "checkpointed", endedAt: now })
+          .where(eq(schema.runSessionIncarnations.id, env.incarnationId));
+        await tx.insert(schema.runMessages).values({
+          id: interruptedMsgId,
+          runId: env.runId,
+          sequence: 1,
+          role: "user",
+          content: "Inspect the attached spec",
+          delivery: "prompted",
+          senderUserId: userId,
+        });
+        await tx.insert(schema.scratchAttachments).values({
+          id: randomUUID(),
+          runId: env.runId,
+          messageId: interruptedMsgId,
+          ordinal: 0,
+          runtimeObjectId: epoch1ObjId,
+          kind: "uploaded_file",
+          label: "spec.txt",
+          value: epoch1ObjId,
+          fileName: "spec.txt",
+          mimeType: "text/plain",
+          byteSize: fileBytes.byteLength,
+          sha256: fileSha,
+          storagePath: null,
+        });
+        await tx.insert(schema.hitlRequests).values({
+          id: hitlId,
+          runId: env.runId,
+          stepId: "scratch",
+          kind: "permission",
+          prompt: "Allow read?",
+          schema: {},
+          response: { optionId: "allow_once" },
+          respondedAt: now,
+          createdAt: now,
+        });
+        // Mutate workspaces.workspace_input_digest away from immutable pre_create_intent.workspaceInputDigest
+        await tx
+          .update(schema.workspaces)
+          .set({ workspaceInputDigest: "f".repeat(64) })
+          .where(eq(schema.workspaces.id, env.workspaceId));
+      });
+
+      const [hostRow] = await db
+        .select()
+        .from(schema.executionHosts)
+        .where(eq(schema.executionHosts.id, env.hostId));
+
+      const claimed = await db.transaction(async (tx) => {
+        await declareStageDHostRegistryWriter(tx as never);
+
+        return claimScratchIdleResume(tx, env.runId, { host: hostRow! });
+      });
+
+      expect(claimed.outcome).toBe("claimed");
+      if (claimed.outcome !== "claimed")
+        throw new Error("expected claim to succeed");
+
+      const uploadsBefore = env.fake.callsOf("uploadRuntimeObject").length;
+      const createsBefore = env.fake.callsOf("createSession").length;
+
+      await expect(
+        driveScratchIdleResume({
+          db,
+          hosts: env.hosts,
+          runId: env.runId,
+          assignmentId: claimed.assignmentId,
+          observed: claimed.observed,
+        }),
+      ).rejects.toMatchObject({
+        code: "CONFLICT",
+        details: { reason: "workspace_input_changed" },
+      });
+
+      // ZERO host uploads, ZERO session creates, AND scratch_attachments untouched!
+      expect(env.fake.callsOf("uploadRuntimeObject")).toHaveLength(
+        uploadsBefore,
+      );
+      expect(env.fake.callsOf("createSession")).toHaveLength(createsBefore);
+
+      const [attAfter] = await db
+        .select({
+          value: schema.scratchAttachments.value,
+          runtimeObjectId: schema.scratchAttachments.runtimeObjectId,
+        })
+        .from(schema.scratchAttachments)
+        .where(eq(schema.scratchAttachments.messageId, interruptedMsgId));
+
+      expect(attAfter?.value).toBe(epoch1ObjId);
+      expect(attAfter?.runtimeObjectId).toBe(epoch1ObjId);
+
+      // Missing preCreateIntent on host_owned without caller expectedWorkspaceInputDigest -> fail closed
+      const envNoIntent = await seedHostOwnedActiveScratchRun({
+        dialogStatus: "WaitingForUser",
+        workspaceFileRefV1: true,
+        omitPreCreateIntent: true,
+      });
+      const noIntentObjId = randomUUID();
+      const c1 = await envNoIntent.hosts.forRun(envNoIntent.runId);
+
+      await c1.reserveRuntimeObject({
+        objectId: noIntentObjId,
+        kind: "attachment",
+        logicalName: "no-intent.txt",
+        mimeType: "text/plain",
+        sizeBytes: fileBytes.byteLength,
+        sha256: fileSha,
+        generation: 1,
+        retentionClass: "run",
+      });
+      await c1.uploadRuntimeObject({
+        objectId: noIntentObjId,
+        generation: 1,
+        sha256: fileSha,
+        sizeBytes: fileBytes.byteLength,
+        bytes: fileBytes,
+      });
+      const noIntentMsgId = randomUUID();
+
+      await db.transaction(async (tx) => {
+        await tx.insert(schema.runMessages).values({
+          id: noIntentMsgId,
+          runId: envNoIntent.runId,
+          sequence: 1,
+          role: "user",
+          content: "Needs epoch rebind",
+          delivery: "queued",
+          senderUserId: userId,
+        });
+        await tx.insert(schema.scratchAttachments).values({
+          id: randomUUID(),
+          runId: envNoIntent.runId,
+          messageId: noIntentMsgId,
+          ordinal: 0,
+          runtimeObjectId: noIntentObjId,
+          kind: "uploaded_file",
+          label: "no-intent.txt",
+          value: noIntentObjId,
+          fileName: "no-intent.txt",
+          mimeType: "text/plain",
+          byteSize: fileBytes.byteLength,
+          sha256: fileSha,
+          storagePath: null,
+        });
+      });
+      const asgn2 = randomUUID();
+
+      await db.transaction(async (tx) => {
+        await declareStageDHostRegistryWriter(tx as never);
+        await tx
+          .update(schema.executionAssignments)
+          .set({ state: "superseded", endedAt: new Date() })
+          .where(eq(schema.executionAssignments.id, envNoIntent.assignmentId));
+        await tx.insert(schema.executionAssignments).values({
+          id: asgn2,
+          runId: envNoIntent.runId,
+          executionHostId: envNoIntent.hostId,
+          epoch: 2,
+          state: "active",
+          placementReason: "scratch_recover",
+          executionWorkspaceId: envNoIntent.execWorkspaceId,
+          createdAt: new Date(),
+        });
+        await tx
+          .update(schema.runs)
+          .set({ executionAssignmentId: asgn2 })
+          .where(eq(schema.runs.id, envNoIntent.runId));
+      });
+      const c2 = await envNoIntent.hosts.forRun(envNoIntent.runId);
+      const uploadsBeforeNoIntent = envNoIntent.fake.callsOf(
+        "uploadRuntimeObject",
+      ).length;
+
+      await expect(
+        rebindScratchTurnUploadsForEpoch({
+          db,
+          runId: envNoIntent.runId,
+          messageId: noIntentMsgId,
+          client: c2,
+          executionHosts: envNoIntent.hosts,
+        }),
+      ).rejects.toMatchObject({
+        code: "CONFLICT",
+        details: { reason: "unsafe_to_retry" },
+      });
+      expect(envNoIntent.fake.callsOf("uploadRuntimeObject")).toHaveLength(
+        uploadsBeforeNoIntent,
       );
     });
   });

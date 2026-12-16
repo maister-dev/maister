@@ -445,6 +445,7 @@ function safeDirSegment(raw: string): string {
 export class TurnWorkspaceViewStore {
   private readonly viewsRoot: string;
   private readonly pinned = new Map<string, PinnedViewMeta>();
+  private startupSweep: Promise<void> | null = null;
 
   constructor(runtimeRoot: string) {
     this.viewsRoot = path.resolve(runtimeRoot, ".maister", "turn-views");
@@ -515,6 +516,9 @@ export class TurnWorkspaceViewStore {
     sha256: string;
     byteSize: number;
   }> {
+    if (this.startupSweep) {
+      await this.startupSweep;
+    }
     const canonicalRoot = await realpath(input.rootRealPath).catch(() => {
       throw invalidFileRefError();
     });
@@ -653,11 +657,27 @@ export class TurnWorkspaceViewStore {
   }
 
   async sweepAllTurnViews(): Promise<void> {
-    this.pinned.clear();
-    await rm(this.viewsRoot, { recursive: true, force: true }).catch(() => {});
+    const sweep = (async () => {
+      this.pinned.clear();
+      await rm(this.viewsRoot, { recursive: true, force: true }).catch(
+        () => {},
+      );
+    })();
+
+    this.startupSweep = sweep;
+    try {
+      await sweep;
+    } finally {
+      if (this.startupSweep === sweep) {
+        this.startupSweep = null;
+      }
+    }
   }
 
   async releaseTurnViews(runId: string, commandId?: string): Promise<void> {
+    if (this.startupSweep) {
+      await this.startupSweep;
+    }
     const prefix = commandId ? `${runId}:${commandId}:` : `${runId}:`;
 
     for (const key of this.pinned.keys()) {

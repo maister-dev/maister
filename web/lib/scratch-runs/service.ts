@@ -4694,10 +4694,14 @@ export async function dispatchQueuedScratchMessages(
           assignmentId: execution.client.assignment.id,
           assignmentEpoch: execution.client.assignment.epoch,
           operationId: oldest.viaOperationId,
-          reboundObjectIds: reboundQuestionObjects,
         })),
       ];
 
+      if (reboundQuestionObjects.size > 0) {
+        await assertRuntimeObjectsReferenceable(tx, [
+          ...reboundQuestionObjects.values(),
+        ]);
+      }
       if (reboundQuestionCaptureIds.length > 0) {
         if (!questionRebind) throw new MaisterError("CONFLICT", "Missing Scratch answer ownership");
         for (const check of questionRebind.rechecks) await check(tx);
