@@ -10,7 +10,7 @@ import { MaisterError } from "@/lib/errors";
 import { workspaceCaptureControl } from "./workspace-capture-control";
 import { settleWorkspaceMedia } from "./workspace-media-publication";
 import { captureAddressedWorkspaceAttachment } from "./workspace-preparation";
-import { confirmRetainedCaptureOwner } from "./workspace-retained-capture";
+import { confirmCaptureReceiptIdentity, confirmRetainedCaptureOwner, retireUndisclosableCapture } from "./workspace-retained-capture";
 
 const claims = retainedWorkspaceCaptures;
 
@@ -44,10 +44,12 @@ export async function recoverRetainedCaptures(
         });
         if (!request.receiptOnly)
           throw new MaisterError("CONFLICT", "Retained capture reconciliation requires a receipt query");
-        await captureAddressedWorkspaceAttachment(db, workspace, request, authorize, transport);
+        await captureAddressedWorkspaceAttachment(db, workspace, request,
+          (tx) => confirmCaptureReceiptIdentity(tx, publication, claim), transport);
       }
       // The canonical event can arrive after a successful receipt. In that
       // case the object remains pending until the next recovery pass.
+      if (await db.transaction((tx) => retireUndisclosableCapture(tx, publication, claim))) continue;
       await settleWorkspaceMedia({
         db, publication, authorize, signal: AbortSignal.timeout(30_000),
       });

@@ -819,6 +819,8 @@ Local Darwin arm64. The WSS and HTTPS-poll receipt tests both passed for archive
 
 WSS and HTTPS-poll both left the reservation claimed on stopped owners and on a lost refusal. The corrected tests exercise a stopped released owner, lost rejection, interruption before delivery, lost success, worker reconciliation after the deadline and verified reads after removal. A receipt query never creates a new capture. The host records a durable refusal for an absent delivery and Web checks the original request digest before releasing the hold.
 
+**Publisher revocation.** Review of `6064ad8ec` passed 13 Web, eight Scratch and seven Supervisor cases and requested a fix for publisher loss during receipt recovery. The integrated WSS and HTTPS-poll tests reproduced the blocked claim with a removed project member. Recovery now uses the immutable owner for receipt-only queries. A sealed object under revoked publication authority requires the original canonical event, assignment, object and publication identity before retiring the claim as failed. The tests remove membership after interruption, lost rejection and lost success. Both pass with no attachment disclosed and positive physical removal. An authorized publisher still recovers a separate lost success and reads the original bytes after removal.
+
 **Gate 3 (Phase 3 — Retained Operations & Positive Disposal).** Retained capture after T11, sync, publish-fencing, partial-prep cancellation, and positive archival/clean/empty disposal pass across W and H with two-worker race proofs and zero orphaned host checkouts. **Mandatory independent Phase 3 review `PASS` required (reproducing Stop racing accepted prepare and archive racing publish/child hold).**
 
 ---

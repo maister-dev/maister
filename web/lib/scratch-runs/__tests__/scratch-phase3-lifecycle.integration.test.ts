@@ -1261,11 +1261,18 @@ describe.each<TransportMode>(["L", "D", "W", "H"])(
             const result = await recoverExecutionCommands({ db, now: () => now });
             expect(result.errors).toEqual([]);
           };
+          const publisher = randomUUID();
+          await db.insert(schema.users).values({
+            id: publisher, email: publisher + "@maister.local", role: "member", accountStatus: "active",
+          });
+          const grant = () => db.insert(schema.projectMembers).values({ projectId, userId: publisher, role: "admin" });
+          const revoke = () => db.delete(schema.projectMembers).where(eq(schema.projectMembers.userId, publisher));
+          await grant();
           const staleIntent = randomUUID();
           const lostRejection = vi.spyOn(captureOwnership, "recordCaptureRejection").mockResolvedValueOnce();
           try {
             await expect(publishUserWorkspaceMedia(db, {
-              runId, userId, declaration: { ...declaration, intentKey: staleIntent,
+              runId, userId: publisher, declaration: { ...declaration, intentKey: staleIntent,
                 source: { ...declaration.source, witness: "b".repeat(64) } },
               signal: AbortSignal.timeout(30_000),
             })).rejects.toMatchObject({ code: "CONFLICT" });
@@ -1273,20 +1280,23 @@ describe.each<TransportMode>(["L", "D", "W", "H"])(
             lostRejection.mockRestore();
           }
           await expect(dispose()).rejects.toMatchObject({ code: "CONFLICT" });
+          await revoke();
           await reconcile();
           const pendingClaims = () => db.select().from(schema.retainedWorkspaceCaptures)
             .where(eq(schema.retainedWorkspaceCaptures.runId, runId));
           expect(await pendingClaims()).toMatchObject([{ state: "failed", settledAt: expect.any(Date) }]);
+          await grant();
           const unsent = vi.spyOn(workspacePreparation, "captureAddressedWorkspaceAttachment")
             .mockRejectedValueOnce(new Error("interrupted before dispatch"));
           try {
             await expect(publishUserWorkspaceMedia(db, {
-              runId, userId, declaration: { ...declaration, intentKey: randomUUID() },
+              runId, userId: publisher, declaration: { ...declaration, intentKey: randomUUID() },
               signal: AbortSignal.timeout(30_000),
             })).rejects.toThrow("interrupted before dispatch");
           } finally {
             unsent.mockRestore();
           }
+          await revoke();
           await reconcile();
           const abandoned = await pendingClaims();
           expect(abandoned).toHaveLength(2);
@@ -1305,6 +1315,37 @@ describe.each<TransportMode>(["L", "D", "W", "H"])(
           });
           const seal = workspacePreparation.captureAddressedWorkspaceAttachment;
           const lost = new Error("lost original capture acknowledgement");
+          await grant();
+          const revokedIntent = { ...declaration, intentKey: randomUUID() };
+          const memberPublish = () => publishUserWorkspaceMedia(db, {
+            runId, userId: publisher, declaration: revokedIntent, signal: AbortSignal.timeout(30_000),
+          });
+          const missing = vi.spyOn(workspacePreparation, "captureAddressedWorkspaceAttachment")
+            .mockImplementationOnce(async (...args) => {
+              await seal(...args);
+              throw lost;
+            });
+          try {
+            await expect(memberPublish()).rejects.toBe(lost);
+          } finally {
+            missing.mockRestore();
+          }
+          await revoke();
+          const unpublished = (await pendingClaims()).find((claim) => !claim.settledAt)!;
+          await vi.waitFor(async () => {
+            const [object] = await db.select().from(schema.executionRuntimeObjects)
+              .where(eq(schema.executionRuntimeObjects.id, unpublished.objectId));
+            expect(object.state).toBe("available");
+          }, { timeout: 20_000, interval: 250 });
+          await reconcile();
+          expect((await pendingClaims()).find((claim) => claim.commandId === unpublished.commandId))
+            .toMatchObject({ state: "failed", settledAt: expect.any(Date) });
+          const [unshared] = await db.select().from(schema.mediaPublications)
+            .where(eq(schema.mediaPublications.id, unpublished.publicationId));
+          expect(unshared).toMatchObject({ state: "pending", objectId: null });
+          await expect(memberPublish()).rejects.toMatchObject({ code: "PRECONDITION" });
+          await expect(readPublishedRunMedia(db, { runId, userId, attachmentId: unpublished.publicationId }))
+            .rejects.toMatchObject({ code: "PRECONDITION" });
           const intercept = vi.spyOn(workspacePreparation, "captureAddressedWorkspaceAttachment")
             .mockImplementationOnce(async (...args) => {
               await seal(...args);
