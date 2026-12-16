@@ -637,11 +637,17 @@ async function assertAddressedGraph({ refusedRoot, output }: {
       }, { timeout: 8_000 });
     }
     expect(await tryStartRun(childRunId, { db })).toMatchObject({ started: true });
-    const childDriver = startAgentSession(childRunId, { db, signal: AbortSignal.timeout(12_000) });
-    await expect(childDriver).resolves.toBeUndefined();
+    // The child driver waits for canonical prompt completion, just like the parent.
+    startCanonicalProjectionWorker();
+    try {
+      await expect(startAgentSession(childRunId, { db, signal: AbortSignal.timeout(12_000) })).resolves.toBeUndefined();
+    } finally {
+      await stopCanonicalProjectionWorker();
+    }
     const childCommands = await listCommandsForRun(db, childRunId);
     expect(childCommands.filter(({ kind }) => kind === "session.create")).toHaveLength(1);
     expect(childCommands.filter(({ kind }) => kind === "session.prompt")).toHaveLength(1);
+    expect(childCommands.find(({ kind }) => kind === "session.prompt")).toMatchObject({ state: "succeeded" });
     const preparedWorkspace = childCommands.find(({ kind }) => kind === "workspace.prepare");
     const materializedWorkspace = childCommands.find(({ kind }) => kind === "workspace.materialize");
     const manifestDigest = materializedWorkspace?.payload.manifestDigest;
