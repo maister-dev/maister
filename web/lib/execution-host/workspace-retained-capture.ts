@@ -1,6 +1,7 @@
 import "server-only";
 
-import type { ExecutionDbTransaction } from "./db";
+import type { Db, ExecutionDbTransaction } from "./db";
+import type { RetainedCaptureClaim, WorkspaceAttachmentCapture } from "../../../runtime/workspace-change-preview";
 import type { MediaPublication } from "./media-publication-evidence";
 
 import { randomUUID } from "node:crypto";
@@ -16,7 +17,7 @@ import {
   executionAssignments, executionHostEnrollments, executionHosts, executionRuntimeObjects,
   mediaPublications, retainedWorkspaceCaptures, runs, workspaces,
 } from "@/lib/db/schema";
-import { MaisterError } from "@/lib/errors";
+import { isMaisterError, MaisterError } from "@/lib/errors";
 import { authorizeRunMediaPublisher } from "@/lib/services/workspace-media";
 
 type Capture = typeof retainedWorkspaceCaptures.$inferSelect;
@@ -28,7 +29,7 @@ function stale(): never {
 }
 
 async function lockSource(tx: ExecutionDbTransaction, publication: MediaPublication, userId: string) {
-  const { sourceWitness: source, runId } = publication;
+  const { sourceWitness: { visualEvidence: _visualEvidence, ...source }, runId } = publication;
   if (publication.sourceKind !== "workspace_capture" || publication.state !== "pending" ||
       publication.producerScope !== "user:" + userId || workspaceEvidenceDigest(source) !== publication.requestDigest ||
       typeof source.workspaceId !== "string") stale();
@@ -51,7 +52,7 @@ async function lockSource(tx: ExecutionDbTransaction, publication: MediaPublicat
     .where(and(
       eq(runs.id, runId), eq(workspaces.id, source.workspaceId),
       eq(workspaces.ownershipKind, "host_owned"), eq(executionAssignments.state, "released"),
-      isNull(workspaces.removedAt), isNull(executionHosts.retiredAt),
+      isNull(workspaces.removedAt), isNull(executionHosts.retiredAt), isNull(runs.companyCancellationIntent),
       sql`${workspaces.promotionState} <> 'claiming' and ${workspaces.lifecycleOperationState} <> 'claiming'`,
     )).for("update", { of: workspaces });
   if (!row?.storeId || !row.handle || !row.generation || row.generation !== source.workspaceGeneration ||
@@ -90,6 +91,10 @@ export async function reserveRetainedCapture(
   tx: ExecutionDbTransaction, publication: MediaPublication, userId: string,
 ): Promise<Capture> {
   const owner = await lockSource(tx, publication, userId);
+  const [held] = await tx.select({ id: retainedWorkspaceCaptures.commandId }).from(retainedWorkspaceCaptures)
+    .where(and(eq(retainedWorkspaceCaptures.executionHostId, owner.hostId),
+      eq(retainedWorkspaceCaptures.workspaceHandle, owner.handle), isNull(retainedWorkspaceCaptures.settledAt)));
+  if (held) stale();
   const fence = await nextRetainedWorkspaceFence(tx, owner.hostId, owner.handle);
   const { reservedObjectId: objectId, runId } = publication;
   await tx.insert(executionRuntimeObjects).values({
@@ -106,4 +111,56 @@ export async function reserveRetainedCapture(
     expiresAt: sql`now() + interval '5 minutes'`,
   }).returning();
   return claim;
+}
+
+export function captureClaimWire(claim: Capture): RetainedCaptureClaim {
+  return { claimId: claim.claimId, fence: claim.fence, storeId: claim.hostStoreId,
+    expiresAt: claim.expiresAt.toISOString() };
+}
+
+/** A canonical seal may arrive before the command response or after its delivery deadline. */
+export async function confirmRetainedCaptureOwner(
+  tx: ExecutionDbTransaction, publication: MediaPublication, claim: Capture,
+): Promise<void> {
+  const owner = await lockSource(tx, publication, claim.actorUserId);
+  if (owner.id !== claim.workspaceId || owner.fence !== claim.fence ||
+      owner.handle !== claim.workspaceHandle || owner.storeId !== claim.hostStoreId ||
+      claim.commandId !== publication.reservedObjectId || claim.requestDigest !== publication.requestDigest)
+    stale();
+}
+
+export async function sealRetainedCapture(tx: ExecutionDbTransaction, publication: MediaPublication): Promise<void> {
+  const [claim] = await tx.select().from(retainedWorkspaceCaptures)
+    .where(eq(retainedWorkspaceCaptures.publicationId, publication.id)).for("update");
+  if (!claim || claim.state === "sealed") return;
+  if (claim.state === "failed") stale();
+  await confirmRetainedCaptureOwner(tx, publication, claim);
+  await tx.update(retainedWorkspaceCaptures).set({ state: "sealed", settledAt: sql`clock_timestamp()` })
+    .where(eq(retainedWorkspaceCaptures.commandId, claim.commandId));
+}
+
+/** Release the hold only for the owner's durable rejection of this exact request. */
+export async function recordCaptureRejection(
+  db: Db, handle: string, input: WorkspaceAttachmentCapture, error: unknown,
+): Promise<void> {
+  const { retained, commandId } = input;
+  if (!retained || !isMaisterError(error) || error.details?.rejectedCaptureId !== commandId ||
+      error.details.rejectedCaptureDigest !== workspaceEvidenceDigest({ handle, ...input })) return;
+  await db.transaction(async (tx) => {
+    const [claim] = await tx.update(retainedWorkspaceCaptures)
+      .set({ state: "failed", settledAt: sql`clock_timestamp()` })
+      .where(and(eq(retainedWorkspaceCaptures.commandId, commandId),
+        eq(retainedWorkspaceCaptures.claimId, retained.claimId),
+        eq(retainedWorkspaceCaptures.workspaceHandle, handle),
+        eq(retainedWorkspaceCaptures.hostStoreId, retained.storeId),
+        eq(retainedWorkspaceCaptures.fence, retained.fence),
+        isNull(retainedWorkspaceCaptures.settledAt)))
+      .returning({ objectId: retainedWorkspaceCaptures.objectId });
+    if (!claim) return;
+    const updated = await tx.update(executionRuntimeObjects)
+      .set({ lastError: { reason: "capture_rejected" } })
+      .where(and(eq(executionRuntimeObjects.id, claim.objectId), eq(executionRuntimeObjects.state, "pending")))
+      .returning({ id: executionRuntimeObjects.id });
+    if (!updated.length) stale();
+  });
 }

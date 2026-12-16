@@ -2,6 +2,8 @@ import type { CommandReceiptRow, HostState } from "./host-state";
 import type { RuntimeEventPublisher } from "./runtime-event-publisher";
 import type { RuntimeObjectRegistry } from "./runtime-objects";
 
+import { createHash } from "node:crypto";
+
 import { z } from "zod";
 
 import { GIT_OBJECT_ID } from "../../runtime/wait-head";
@@ -20,6 +22,9 @@ import { loadPreparedWorkspace } from "./workspace-status";
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
 const schemaTag = "maister.workspace.attachment-capture.v1";
 export const workspaceAttachmentCaptureSchema = z.strictObject({
+  retained: z.strictObject({
+    claimId: z.uuid(), fence: z.int().positive(), storeId: z.uuid(), expiresAt: z.iso.datetime(),
+  }).optional(),
   commandId: z.uuid(),
   runId: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/),
   assignmentId: z.uuid(),
@@ -33,7 +38,7 @@ export const workspaceAttachmentCaptureSchema = z.strictObject({
     side: z.enum(["base", "index", "worktree"]),
     declaredOutput: z.literal(true).optional(),
   }).refine(({ declaredOutput, side }) => !declaredOutput || side === "worktree"),
-});
+}).refine(({ retained, payload }) => !retained || !payload.declaredOutput);
 const receiptSchema = z.strictObject({
   objectId: z.uuid(),
   generation: z.literal(1),
@@ -46,6 +51,8 @@ const selectionRefusals = [
   "resource_unavailable",
   "unsupported_representation",
   "stale_assignment_epoch",
+  "workspace_writer_active",
+  "stale_workspace_claim",
 ] as const;
 const refusedReceipt = z.strictObject({
   reason: z.enum(selectionRefusals),
@@ -82,6 +89,10 @@ export async function sealWorkspaceAttachmentCapture(
   const { commandId, runId, assignmentId, assignmentEpoch, payload } = input;
   const owner = { runId, assignmentId, assignmentEpoch };
   assertAssignment(state, input);
+  if (input.retained && input.retained.storeId !== state.storeId)
+    throw new SupervisorError("FENCED", "Retained capture targets another store", {
+      details: { reason: "stale_workspace_claim" },
+    });
   const requestDigest = workspaceEvidenceDigest({ handle, ...input });
   const existing = state.getReceipt(commandId);
   if (
@@ -224,6 +235,22 @@ async function captureWorkspaceBytes(
       },
     );
 
+  if (input.retained) {
+    const expiresAt = Date.parse(input.retained.expiresAt);
+    if (expiresAt <= Date.now() || expiresAt > Date.now() + 300_000)
+      throw new SupervisorError("FENCED", "Retained capture claim is outside its delivery window", {
+        details: { reason: "stale_workspace_claim" },
+      });
+    if (!state.claimWorkspaceGitOperation({
+      commandId, handle, generation: workspaceGeneration, runId: input.runId,
+      assignmentId: input.assignmentId, assignmentEpoch: input.assignmentEpoch,
+      retainedFence: input.retained.fence, requireExclusiveHandle: true,
+      physicalKey: createHash("sha256").update(workspace.workspace.realPath).digest("hex"),
+    }))
+      throw new SupervisorError("CONFLICT", "The retained capture requires a quiescent workspace", {
+        details: { reason: "workspace_writer_active" },
+      });
+  }
   try {
     const bytes = await readOwnedWorkspaceFileBytes(state, handle, {
       generation: workspaceGeneration,

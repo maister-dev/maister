@@ -1,5 +1,7 @@
 import "server-only";
 
+import { recordCaptureRejection } from "./workspace-retained-capture";
+
 import type {
   WorkspacePrepareInput,
   WorkspaceStatus,
@@ -424,19 +426,16 @@ export async function captureAddressedWorkspaceAttachment(
   if (input.runId !== workspace.runId || generation !== input.payload.workspaceGeneration) staleCapture();
   if (!transport.captureWorkspaceAttachment)
     throw new MaisterError("EXECUTOR_UNAVAILABLE", "Transport cannot capture workspace attachments");
-  await db.transaction(async (tx) => {
-    await authorize(tx);
-    await lockWorkspaceCaptureSource(tx, workspace, input);
-  });
+  await db.transaction(authorize);
   if (workspace.preparationAssignmentId !== input.assignmentId)
     log.debug({ runId: input.runId, workspaceId: workspace.id, assignmentEpoch: input.assignmentEpoch },
       "workspace-capture-reuses-prepared-handle");
 
-  const seal = await transport.captureWorkspaceAttachment(handle, input);
-  await db.transaction(async (tx) => {
-    await authorize(tx);
-    await lockWorkspaceCaptureSource(tx, workspace, input);
+  const seal = await transport.captureWorkspaceAttachment(handle, input).catch(async (error: unknown) => {
+    await recordCaptureRejection(db, handle, input, error);
+    throw error;
   });
+  await db.transaction(authorize);
   return seal;
 }
 

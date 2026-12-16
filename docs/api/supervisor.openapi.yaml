@@ -3884,6 +3884,16 @@ paths:
                 assignmentEpoch:
                   type: integer
                   minimum: 1
+                retained:
+                  type: object
+                  additionalProperties: false
+                  description: Original user capture claim for a released assignment under workspace.retained.v1. The handle and workspaceGeneration bind the claim to this allocation.
+                  required: [claimId, fence, storeId, expiresAt]
+                  properties:
+                    claimId: { type: string, format: uuid }
+                    fence: { type: integer, minimum: 1, maximum: 9007199254740991 }
+                    storeId: { type: string, format: uuid }
+                    expiresAt: { type: string, format: date-time }
                 payload:
                   type: object
                   additionalProperties: false

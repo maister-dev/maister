@@ -1228,6 +1228,14 @@ async function disposeAddressedWorkbench(
         "CONFLICT",
         "The workspace's original execution has not retired",
       );
+    const [capture] = await tx.select({ id: schema.retainedWorkspaceCaptures.commandId })
+      .from(schema.retainedWorkspaceCaptures)
+      .where(and(eq(schema.retainedWorkspaceCaptures.executionHostId, hostId),
+        eq(schema.retainedWorkspaceCaptures.workspaceHandle, handle),
+        isNull(schema.retainedWorkspaceCaptures.settledAt))).limit(1);
+    if (capture) throw new MaisterError("CONFLICT", "Workspace capture is awaiting settlement", {
+      details: { reason: "retained_workspace_capture_pending" },
+    });
     const rows = await tx
       .select()
       .from(schema.executionCommands)

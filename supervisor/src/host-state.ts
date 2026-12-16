@@ -4063,6 +4063,10 @@ function writeReceiptRow(db: DatabaseSync, row: CommandReceiptRow): void {
     row.receivedAt,
     row.completedAt,
   );
+  if (row.kind === "workspace.attachment-capture" && (row.phase === "completed" || row.phase === "rejected"))
+    db.prepare(`UPDATE workspace_execution_state SET operation_claim_id=NULL
+      WHERE operation_claim_id=? AND workspace_id IN (SELECT id FROM workspaces WHERE run_id=?)`)
+      .run(row.commandId, row.runId);
 }
 
 function auditRuntimeEventState(db: DatabaseSync): void {

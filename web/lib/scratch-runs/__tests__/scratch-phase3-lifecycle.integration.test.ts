@@ -25,6 +25,8 @@ import { installLocalPullRequestProvider } from "../../../../supervisor/test/fix
 import { workspaceEvidenceDigest } from "../../../../runtime/workspace-prepare";
 import { mintAssignment, releaseAssignmentForRun } from "@/lib/execution-host/assignments";
 import { advanceAddressedWorkspaceAdmission } from "@/lib/execution-host/workspace-dispatch";
+import { publishUserWorkspaceMedia, readPublishedRunMedia } from "@/lib/services/workspace-media";
+import { readRuntimeObjectContent } from "@/lib/execution-host/runtime-objects";
 import * as workspacePreparation from "@/lib/execution-host/workspace-preparation";
 import { recoverAddressedSyncResolvers } from "@/lib/runs/sync-addressed-resolver";
 import { syncRunTarget } from "@/lib/runs/sync-target";
@@ -1235,10 +1237,77 @@ describe.each<TransportMode>(["L", "D", "W", "H"])(
           return workspace.id;
         });
         const dispose = () => archiveExpiredAddressedWorkbench(db, id, now);
+        let retainedId: string | undefined;
+        const bytes = Buffer.from("the original retained evidence\n");
+        if (allocation === "ownWorktree") {
+          // IT-RPC-08. Lose the acknowledgement after a real seal, before publication.
+          await writeFile(join(checkout, "evidence.txt"), bytes);
+          const [source] = await db.select().from(schema.workspaces).where(eq(schema.workspaces.id, id));
+          const page = await workspacePreparation.readAddressedWorkspaceChangePreview(db, source, {
+            mode: "changes", base: commit,
+          });
+          const declaration = {
+            name: "evidence.txt", intentKey: randomUUID(),
+            source: { kind: "workspace_capture", workspaceId: id, path: "evidence.txt",
+              witness: page.sourceWitness, side: "worktree" },
+          } as const;
+          const staleIntent = randomUUID();
+          await expect(publishUserWorkspaceMedia(db, {
+            runId, userId, declaration: { ...declaration, intentKey: staleIntent,
+              source: { ...declaration.source, witness: "b".repeat(64) } },
+            signal: AbortSignal.timeout(30_000),
+          })).rejects.toMatchObject({ code: "CONFLICT" });
+          const [rejected] = await db.select().from(schema.retainedWorkspaceCaptures)
+            .where(eq(schema.retainedWorkspaceCaptures.runId, runId));
+          expect(rejected).toMatchObject({ state: "failed", settledAt: expect.any(Date) });
+          const publish = () => publishUserWorkspaceMedia(db, {
+            runId, userId, declaration, signal: AbortSignal.timeout(30_000),
+          });
+          const seal = workspacePreparation.captureAddressedWorkspaceAttachment;
+          const lost = new Error("lost original capture acknowledgement");
+          const intercept = vi.spyOn(workspacePreparation, "captureAddressedWorkspaceAttachment")
+            .mockImplementationOnce(async (...args) => {
+              await seal(...args);
+              throw lost;
+            });
+          try {
+            await expect(publish()).rejects.toBe(lost);
+          } finally {
+            intercept.mockRestore();
+          }
+          const claims = async () => (await db.select().from(schema.retainedWorkspaceCaptures)
+            .where(eq(schema.retainedWorkspaceCaptures.runId, runId)))
+            .filter((claim) => claim.commandId !== rejected.commandId);
+          const [first] = await claims();
+          expect(first).toMatchObject({ workspaceId: id, actorUserId: userId, settledAt: null });
+          await expect(dispose()).rejects.toMatchObject({ code: "CONFLICT" });
+          expect(await readFile(join(checkout, "evidence.txt"))).toEqual(bytes);
+          await writeFile(join(checkout, "evidence.txt"), "different after seal\n");
+          await vi.waitFor(async () => {
+            const [object] = await db.select().from(schema.executionRuntimeObjects)
+              .where(eq(schema.executionRuntimeObjects.id, first.objectId));
+            expect(object.state).toBe("available");
+          }, { timeout: 20_000, interval: 250 });
+          const recovered = await publish();
+          retainedId = recovered.publication.id;
+          expect(recovered).toMatchObject({ replayed: true, publication: {
+            id: first.publicationId, objectId: first.objectId, state: "available",
+          } });
+          expect((await publish()).publication.id).toBe(retainedId);
+          expect(await claims()).toMatchObject([{ commandId: first.commandId, state: "sealed" }]);
+        }
         const outcome = allocation === "ownWorktree" ? "snapshot_created" : "not_needed";
         expect(await dispose()).toMatchObject({ workspaceRemoved: true, preservationOutcome: outcome, idempotent: false });
         await expect(stat(checkout)).rejects.toMatchObject({ code: "ENOENT" });
         expect(await dispose()).toMatchObject({ idempotent: true, preservationOutcome: outcome });
+        if (retainedId) {
+          const attachment = await readPublishedRunMedia(db, { runId, userId, attachmentId: retainedId });
+          const result = await readRuntimeObjectContent({
+            db, runId, objectId: attachment.objectId,
+            authorizeWindow: () => db.transaction(attachment.authorize),
+          });
+          expect(Buffer.from(result.content.bytes)).toEqual(bytes);
+        }
         const [workspace] = await db.select().from(schema.workspaces).where(eq(schema.workspaces.id, id));
         const disposition = allocation === "ownWorktree" ? "archive" :
           allocation === "readOnlyCheckout" ? "clean_verified" : "empty_verified";

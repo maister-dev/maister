@@ -742,7 +742,8 @@ export function permitsExecutionHostControl(
   if (!effective.includes(request.operation)) return false;
   if (request.operation === "sendWorkspaceWorkload" && request.arguments[1].payload.artifactKeys)
     return effective.includes(workloadVariants.sendWorkspaceWorkload.token);
-  if (request.operation === "sendRetainedWorkspaceCommand")
+  if (request.operation === "sendRetainedWorkspaceCommand" ||
+      (request.operation === "captureWorkspaceAttachment" && request.arguments[1].retained))
     return effective.includes(workloadVariants.sendRetainedWorkspaceCommand.token);
   if (request.operation === "sendWorkspaceGitCommand")
     return effective.includes(workloadVariants.sendWorkspaceGitCommand.token);
@@ -787,13 +788,26 @@ export function executionHostControlTimeoutMs(
   return 5_000;
 }
 
+function readRetainedCaptureClaim(value: unknown): NonNullable<WorkspaceAttachmentCapture["retained"]> {
+  const claim = exactRecord(value, ["claimId", "fence", "storeId", "expiresAt"]);
+  if (!claim || typeof claim.claimId !== "string" || !executionHostCommandIdPattern.test(claim.claimId) ||
+      typeof claim.fence !== "number" || !Number.isSafeInteger(claim.fence) || claim.fence < 1 ||
+      typeof claim.storeId !== "string" || !executionHostCommandIdPattern.test(claim.storeId) ||
+      typeof claim.expiresAt !== "string" || !Number.isFinite(Date.parse(claim.expiresAt)) ||
+      new Date(claim.expiresAt).toISOString() !== claim.expiresAt)
+    throw new Error("Invalid retained workspace capture claim");
+  return { claimId: claim.claimId, fence: claim.fence, storeId: claim.storeId, expiresAt: claim.expiresAt };
+}
+
 function captureArguments(value: unknown): WorkspaceCaptureControl["arguments"] {
   if (!Array.isArray(value) || value.length !== 2 || typeof value[0] !== "string" || !/^ws_[a-f0-9]{32}$/u.test(value[0]))
     throw new Error("Invalid workspace capture handle");
-  const input = exactRecord(value[1], ["commandId", "runId", "assignmentId", "assignmentEpoch", "payload"]);
+  const keys = ["commandId", "runId", "assignmentId", "assignmentEpoch", "payload"];
+  const input = exactRecord(value[1], keys) ?? exactRecord(value[1], [...keys, "retained"]);
+  const retained = input && "retained" in input ? readRetainedCaptureClaim(input.retained) : undefined;
   const fields = ["intentKey", "workspaceGeneration", "base", "witness", "path", "side"];
   const payload = exactRecord(input?.payload, fields) ?? exactRecord(input?.payload, [...fields, "declaredOutput"]);
-  if (!input || !payload ||
+  if (!input || !payload || (retained && "declaredOutput" in payload) ||
       typeof input.commandId !== "string" || !executionHostCommandIdPattern.test(input.commandId) ||
       typeof input.runId !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/u.test(input.runId) ||
       typeof input.assignmentId !== "string" || !executionHostCommandIdPattern.test(input.assignmentId) ||
@@ -808,6 +822,7 @@ function captureArguments(value: unknown): WorkspaceCaptureControl["arguments"] 
       ("declaredOutput" in payload && (payload.declaredOutput !== true || payload.side !== "worktree")))
     throw new Error("Invalid workspace capture request");
   return [value[0], {
+    ...(retained && { retained }),
     commandId: input.commandId, runId: input.runId, assignmentId: input.assignmentId, assignmentEpoch: input.assignmentEpoch,
     payload: { base: payload.base, workspaceGeneration: payload.workspaceGeneration, intentKey: payload.intentKey,
       path: payload.path, witness: payload.witness, side: payload.side, ...(payload.declaredOutput ? { declaredOutput: true } : {}) },

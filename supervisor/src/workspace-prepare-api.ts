@@ -898,7 +898,14 @@ export function registerWorkspacePreparation(args: {
       const reason = String(error.details?.reason ?? "capture_unavailable");
       const status = reason === "resource_unavailable" ? 404 : reason === "workspace_released" ? 410 : 409;
       logger.warn({ commandId: input.commandId, side: input.payload.side, reason }, "workspace-attachment-capture-refused");
-      return reply.status(status).send(refusal(error.code, reason, error.message));
+      const receipt = state.getReceipt(input.commandId);
+      const problem = refusal(error.code, reason, error.message);
+      if (input.retained && receipt?.kind === "workspace.attachment-capture" &&
+          receipt.phase === "rejected" && receipt.requestDigest === digest)
+        return reply.status(status).send({ ...problem, details: {
+          reason, rejectedCaptureId: input.commandId, rejectedCaptureDigest: digest,
+        } });
+      return reply.status(status).send(problem);
     }
   });
 

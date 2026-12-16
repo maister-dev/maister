@@ -42,7 +42,15 @@ export type WorkspaceFileMediaQuery = Readonly<{
   side: "base" | "worktree";
 }>;
 
+export type RetainedCaptureClaim = Readonly<{
+  claimId: string;
+  fence: number;
+  storeId: string;
+  expiresAt: string;
+}>;
+
 export type WorkspaceAttachmentCapture = Readonly<{
+  retained?: RetainedCaptureClaim;
   commandId: string;
   runId: string;
   assignmentId: string;

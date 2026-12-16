@@ -7,6 +7,7 @@ import type { MediaPublication } from "./media-publication-evidence";
 import { WORKSPACE_CAPTURE_OBJECT_NAME } from "../../../runtime/workspace-change-preview";
 import { InvalidRecording, recordingMediaTypeForPath, validateRecording } from "../../../runtime/recording-media";
 
+import { sealRetainedCapture } from "./workspace-retained-capture";
 import { bindMediaPublicationSeal } from "./media-publication-evidence";
 import {
   retainedPassiveMediaType,
@@ -44,6 +45,10 @@ export async function settleWorkspaceMedia(
 
   const entry = await getRuntimeObjectForRun({ db, runId, objectId });
   const object = entry?.object;
+  if (object?.state === "pending" && object.lastError?.reason === "capture_rejected")
+    throw new MaisterError("CONFLICT", "The owner rejected this workspace capture", {
+      details: { reason: "stale_witness" },
+    });
   if (!entry || object?.state !== "available" || !object.sourceEventId)
     return publication;
   if (
@@ -100,11 +105,14 @@ export async function settleWorkspaceMedia(
   return db.transaction(async (tx) => {
     await authorize(tx);
 
-    return bindMediaPublicationSeal(tx, publication, {
+    const result = await bindMediaPublicationSeal(tx, publication, {
       generation,
       sha256,
       sizeBytes,
       verifiedMediaType,
     });
+    if (result.state === "available" && publication.sourceKind === "workspace_capture")
+      await sealRetainedCapture(tx, publication);
+    return result;
   });
 }

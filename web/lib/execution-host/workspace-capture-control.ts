@@ -1,6 +1,6 @@
 import "server-only";
 
-import type { Db } from "./db";
+import type { Db, ExecutionDbTransaction } from "./db";
 import type { WorkspaceCaptureControl, WorkspaceCaptureRelay } from "../../../runtime/execution-host-control";
 
 import { and, eq, isNull } from "drizzle-orm";
@@ -14,6 +14,7 @@ import { assertWorkspaceRunAuthority } from "./workspace-input-authority";
 import { executionAssignments, mediaPublications, nodeAttempts, runs, workspaces } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import { authorizeRunMediaPublisher } from "@/lib/services/workspace-media";
+import { captureClaimWire, requireRetainedCapture } from "./workspace-retained-capture";
 import { requireAppliedProjectBinding } from "./project-binding-authority";
 
 const witnessSchema = z.object({
@@ -55,11 +56,11 @@ export async function workspaceCaptureControl(
 }
 
 async function rehydrateCapture(
-  db: Db, hostId: string, request: WorkspaceCaptureRelay,
+  db: ExecutionDbTransaction, hostId: string, request: WorkspaceCaptureRelay,
 ): Promise<WorkspaceCaptureControl> {
   const [commandId] = request.arguments;
   const [owner] = await db.select({
-    publication: mediaPublications, assignmentId: executionAssignments.id, epoch: executionAssignments.epoch,
+    state: executionAssignments.state, publication: mediaPublications, assignmentId: executionAssignments.id, epoch: executionAssignments.epoch,
     id: workspaces.id, handle: workspaces.executionWorkspaceId, generation: workspaces.workspaceGeneration,
     projectId: workspaces.projectId, base: workspaces.baseCommit, driverToken: runs.flowDriverToken,
   }).from(mediaPublications)
@@ -70,7 +71,7 @@ async function rehydrateCapture(
       eq(executionAssignments.executionWorkspaceId, workspaces.executionWorkspaceId)))
     .where(and(
       eq(mediaPublications.reservedObjectId, commandId), eq(mediaPublications.state, "pending"),
-      eq(executionAssignments.state, "active"), isNull(executionAssignments.addressedStopRequestedAt),
+      isNull(executionAssignments.addressedStopRequestedAt),
       isNull(runs.companyCancellationIntent), eq(workspaces.executionHostId, hostId),
       eq(workspaces.ownershipKind, "host_owned"), isNull(workspaces.removedAt),
     )).limit(1);
@@ -87,7 +88,12 @@ async function rehydrateCapture(
         selected.side !== "worktree"))) staleCapture();
   const { producerScope, runId } = publication;
   const authority = selected.producerAuthority;
-  if (producerScope.startsWith("user:") && !authority && selected.kind === "workspace_capture") {
+  let retained;
+  if (owner.state === "released" && selected.kind === "workspace_capture" && !authority &&
+      producerScope.startsWith("user:")) {
+    retained = captureClaimWire(await requireRetainedCapture(db, publication, producerScope.slice("user:".length)));
+  } else if (owner.state !== "active") staleCapture();
+  else if (producerScope.startsWith("user:") && !authority && selected.kind === "workspace_capture") {
     await authorizeRunMediaPublisher(db, runId, producerScope.slice("user:".length));
   } else if (producerScope.startsWith("turn:") && authority?.kind === "token") {
     const turnId = producerScope.slice("turn:".length);
@@ -109,7 +115,7 @@ async function rehydrateCapture(
   } else staleCapture();
   await requireAppliedProjectBinding(db, hostId, owner.projectId);
   return { operation: request.operation, arguments: [owner.handle, {
-    commandId, runId: publication.runId, assignmentId, assignmentEpoch,
+    ...(retained && { retained }), commandId, runId: publication.runId, assignmentId, assignmentEpoch,
     payload: { intentKey: publication.intentKey, workspaceGeneration: owner.generation, base: selected.base,
       witness: selected.witness, path: selected.path, side: selected.side,
       ...(selected.declaredOutput ? { declaredOutput: true } : {}) },
