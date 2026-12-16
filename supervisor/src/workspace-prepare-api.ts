@@ -46,6 +46,7 @@ import {
   WORKSPACE_LOG_MAX_PAGE_SIZE,
   WORKSPACE_MATERIALIZE_OPERATION,
   WORKSPACE_PREPARE_OPERATION,
+  WORKSPACE_COMMAND_SCHEMA,
   WORKSPACE_PREPARE_TARGET,
   WORKSPACE_RUN_OPERATION,
   WORKSPACE_RESTORE_OPERATION,
@@ -90,7 +91,6 @@ import {
   runWorkspaceWorkload,
 } from "./workspace-workload";
 
-const requestSchemaTag = "maister.workspace.command.request.v1";
 const opaqueId = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/);
 const sha256 = z.string().regex(/^[a-f0-9]{64}$/);
 const generation = z.number().int().min(1).max(Number.MAX_SAFE_INTEGER);
@@ -701,7 +701,7 @@ export function registerWorkspacePreparation(args: {
       retainsReconciliationOwner(existing, effect);
     if (
       existing &&
-      (existing.requestSchema !== requestSchemaTag ||
+      (existing.requestSchema !== WORKSPACE_COMMAND_SCHEMA ||
         existing.requestDigest !== requestDigest)
     )
       return reply
@@ -759,7 +759,7 @@ export function registerWorkspacePreparation(args: {
       hostSessionId: null,
       hostKey: owner.hostKey,
       requestVersion: 1,
-      requestSchema: requestSchemaTag,
+      requestSchema: WORKSPACE_COMMAND_SCHEMA,
       requestDigest,
       eventId: null,
       phase: "accepted",
@@ -1461,7 +1461,7 @@ export function registerWorkspacePreparation(args: {
       if (
         !row ||
         (row.body as { retired?: unknown }).retired === true ||
-        row.requestSchema !== requestSchemaTag ||
+        row.requestSchema !== WORKSPACE_COMMAND_SCHEMA ||
         row.hostKey !== state.hostKey
       )
         return reply

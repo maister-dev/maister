@@ -14,8 +14,6 @@ import type {
 import type { PromptOwner } from "./prompt-owner-contract";
 import type { SendPromptInput } from "@/lib/supervisor-client";
 import type { SessionCreateIntent } from "./create-intent";
-import type { WaitHeadObservationRequest } from "../../../runtime/wait-head";
-import type { WorkspacePublicationRequest } from "../../../runtime/workspace-publication";
 
 import { randomUUID } from "node:crypto";
 
@@ -23,10 +21,12 @@ import { and, eq, inArray, sql } from "drizzle-orm";
 import pino, { type Logger } from "pino";
 
 import { canonicalCommandJson } from "../../../runtime/command-json";
-import { MAX_OBJECT_RESPONSE_BYTES, STRUCTURED_ASK_UPLOAD_OBJECT_NAME } from "../../../runtime/object-integrity";
 
 import { ADMISSIBLE_PROMPT_INCARNATION_STATES } from "./session-binding";
-import { isAdmissible } from "./assignments";
+import {
+  admitsCommandEffect,
+  readCommandAssignment,
+} from "./command-authority";
 import { lockConsensusDraftCommandAdmission } from "./consensus-command-admission";
 import {
   insertCommand,
@@ -44,177 +44,20 @@ import {
   childLaunchPromptContext,
 } from "@/lib/orchestrator/child-launch-context";
 import { MaisterError } from "@/lib/errors";
-import { isCompanyFlowResource } from "@/lib/agents/operational-context";
 import { assertUpgradeMaintenanceAllows } from "@/lib/maintenance/upgrade-fence";
 import {
   nodeAttempts,
   executionAssignments,
   executionCommands,
-  executionRuntimeObjects,
   runs,
-  runWaits,
-  runPublications,
   runSessions,
   runSessionIncarnations,
-  workspaces,
 } from "@/lib/db/schema";
 
 const defaultLog = pino({
   name: "execution-host",
   level: process.env.LOG_LEVEL ?? "info",
 }).child({ component: "ledger" });
-
-async function admitsWaitHeadObservation(
-  db: Db,
-  input: IssueCommandInput<unknown>,
-  live:
-    | {
-        state: ExecutionAssignment["state"];
-        releasedReason: string | null;
-        workspaceId: string | null;
-      }
-    | undefined,
-): Promise<boolean> {
-  const payload = input.payload as Partial<WaitHeadObservationRequest> | null;
-  const assignment = input.assignment;
-
-  if (
-    !payload ||
-    typeof payload.waitId !== "string" ||
-    payload.workspaceGeneration !== assignment.epoch ||
-    !live?.workspaceId ||
-    live.workspaceId !== input.targetSessionId ||
-    live.state !== assignment.state
-  )
-    return false;
-  const registering = payload.register === true;
-
-  if (
-    registering
-      ? live.state !== "active"
-      : live.state !== "released" || live.releasedReason !== "waiting_condition"
-  )
-    return false;
-
-  const [wait] = await db
-    .select({ id: runWaits.id })
-    .from(runWaits)
-    .innerJoin(
-      runs,
-      and(eq(runs.id, runWaits.runId), eq(runs.projectId, runWaits.projectId)),
-    )
-    .innerJoin(
-      nodeAttempts,
-      and(
-        eq(nodeAttempts.id, runWaits.nodeAttemptId),
-        eq(nodeAttempts.runId, runs.id),
-      ),
-    )
-    .where(
-      and(
-        eq(runWaits.id, payload.waitId),
-        eq(runs.id, assignment.runId),
-        eq(runs.executionAssignmentId, assignment.id),
-        eq(nodeAttempts.executionAssignmentId, assignment.id),
-        eq(runs.status, registering ? "Running" : "Waiting"),
-        eq(runWaits.state, registering ? "parking" : "open"),
-        sql`${runWaits.condition}->'parameters'->>'bind' = 'head_sha'`,
-      ),
-    );
-
-  return wait !== undefined;
-}
-
-async function admitsWorkspacePublication(
-  db: Db,
-  input: IssueCommandInput<unknown>,
-  live:
-    | { state: ExecutionAssignment["state"]; workspaceId: string | null }
-    | undefined,
-): Promise<boolean> {
-  const command = input.payload as WorkspacePublicationRequest | null;
-
-  if (
-    !command ||
-    !live?.workspaceId ||
-    live.workspaceId !== input.targetSessionId ||
-    command.remote !== "origin"
-  )
-    return false;
-  if (command.action === "evidence") {
-    const [owner] = await db
-      .select({ id: runs.id })
-      .from(runs)
-      .innerJoin(workspaces, eq(workspaces.runId, runs.id))
-      .where(
-        and(
-          eq(runs.id, input.assignment.runId),
-          eq(runs.executionAssignmentId, input.assignment.id),
-          sql`${runs.autonomousCompletionGrant} IS NOT NULL`,
-          sql`'refs/heads/' || ${workspaces.targetBranch} = ${command.headRef}`,
-          input.assignment.state === "active" && live.state === "active"
-            ? eq(runs.status, "Running")
-            : input.assignment.state === "released" &&
-                live.state === "released" &&
-                input.assignment.releasedReason === "run_terminal"
-              ? eq(runs.status, "Review")
-              : sql`false`,
-        ),
-      );
-
-    return owner !== undefined;
-  }
-
-  if (input.assignment.state !== "active" || live.state !== "active")
-    return false;
-  const [owner] = await db
-    .select({ attemptId: nodeAttempts.id })
-    .from(runs)
-    .innerJoin(
-      nodeAttempts,
-      and(
-        eq(nodeAttempts.runId, runs.id),
-        eq(nodeAttempts.nodeId, runs.currentStepId),
-      ),
-    )
-    .where(
-      and(
-        eq(runs.id, input.assignment.runId),
-        eq(runs.status, "Running"),
-        eq(runs.executionAssignmentId, input.assignment.id),
-        eq(nodeAttempts.executionAssignmentId, input.assignment.id),
-        eq(nodeAttempts.nodeType, "publish"),
-        eq(nodeAttempts.status, "Running"),
-      ),
-    );
-
-  if (!owner || command.action === "inspect") return owner !== undefined;
-  if (command.action !== "push" && command.action !== "open_pr") return false;
-
-  const [claim] = await db
-    .select({ id: runPublications.id })
-    .from(runPublications)
-    .where(
-      and(
-        eq(runPublications.runId, input.assignment.runId),
-        eq(runPublications.nodeAttemptId, owner.attemptId),
-        eq(runPublications.assignmentId, input.assignment.id),
-        eq(runPublications.phase, "claimed"),
-        eq(runPublications.sourceHead, command.expectedHead),
-        eq(runPublications.headRef, command.headRef),
-        eq(runPublications.remoteName, command.remote),
-        eq(runPublications.repoIdentity, command.repoIdentity),
-        command.action === "push"
-          ? sql`${runPublications.expectedRemoteHead} IS NOT DISTINCT FROM ${command.expectedRemoteHead}`
-          : and(
-              eq(runPublications.baseRef, command.baseRef),
-              eq(runPublications.prMode, command.draft ? "draft" : "ready"),
-            ),
-      ),
-    );
-
-  return claim !== undefined;
-}
 
 export type IssueCommandInput<TPayload> = {
   assignment: ExecutionAssignment;
@@ -261,12 +104,6 @@ export function buildEnvelope<TPayload>(args: {
     },
     payload: args.payload,
   };
-}
-
-function inputAction(payload: unknown): "select" | "cancel" | undefined {
-  const action = (payload as { action?: unknown } | null)?.action;
-
-  return action === "select" || action === "cancel" ? action : undefined;
 }
 
 export function fencedLocallyError(args: {
@@ -326,27 +163,7 @@ export async function issueCommand<TPayload>(
     "command-queued",
   );
 
-  // `input.assignment` is a SNAPSHOT captured when the client was bound, and a
-  // detached `runFlow` traversal holds that closure for its whole lifetime — so
-  // this decision can be made from a state that is hours old, and only a process
-  // restart clears it. It is still the snapshot that DECIDES: an assignment goes
-  // `superseded` the moment a successor is minted, yet its original owner may
-  // legitimately still delete its own immutable runtime objects (test D3), so
-  // deciding on live state would break object-scoped cleanup. The host remains
-  // the authority — it rejects a stale epoch on the wire.
-  //
-  // What was missing is that the divergence was invisible: a driver issuing
-  // against a long-released assignment looked identical to a healthy one, and
-  // the stale id in `command-fenced-locally` read as a database inconsistency.
-  const [live] = await db
-    .select({
-      state: executionAssignments.state,
-      releasedReason: executionAssignments.releasedReason,
-      workspaceId: executionAssignments.executionWorkspaceId,
-    })
-    .from(executionAssignments)
-    .where(eq(executionAssignments.id, input.assignment.id))
-    .limit(1);
+  const live = await readCommandAssignment(db, row);
 
   if (live && live.state !== input.assignment.state)
     logger.warn(
@@ -362,156 +179,14 @@ export async function issueCommand<TPayload>(
       "command-issued-on-stale-assignment-snapshot",
     );
 
-  // A terminal resource cleanup can seal bounded diagnosis under its
-  // original released generation. This exception grants no execution tools.
-  const payload = input.payload as {
-    kind?: unknown;
-    logicalName?: unknown;
-    retentionClass?: unknown;
-    sizeBytes?: unknown;
-    objectId?: unknown;
-    generation?: unknown;
-    sha256?: unknown;
-  };
-  let operationalEvidence = false;
-  let retainedUpload = false;
-
-  if (
-    (input.kind === "runtime_object.reserve" ||
-      input.kind === "runtime_object.upload") &&
-    input.assignment.state === "released" &&
-    live?.state === "released" &&
-    typeof payload.sizeBytes === "number" &&
-    payload.sizeBytes >= 0 &&
-    payload.sizeBytes <= 25 * 1024 * 1024
-  ) {
-    if (["checkpointed", "run_terminal", "parked", "completed"].includes(live.releasedReason ?? "") &&
-        typeof payload.objectId === "string" &&
-        payload.generation === 1 && payload.sizeBytes <= MAX_OBJECT_RESPONSE_BYTES && typeof payload.sha256 === "string") {
-      const proof = await db.execute(sql`
-        SELECT s.id FROM hitl_media_uploads s
-        JOIN media_publications p ON p.id=s.publication_id AND p.run_id=s.run_id
-        JOIN hitl_media_drafts d ON d.upload_id=s.id AND d.request_id=s.request_id AND d.responder_id=s.responder_id
-        JOIN media_question_subjects subject ON subject.id=s.request_id AND subject.run_id=s.run_id
-        LEFT JOIN hitl_requests q ON q.id=subject.hitl_request_id AND q.run_id=s.run_id
-        JOIN execution_runtime_objects o ON o.id=p.reserved_object_id AND o.run_id=s.run_id
-        JOIN runs r ON r.id=s.run_id AND r.execution_assignment_id=o.execution_assignment_id
-        WHERE s.run_id=${input.assignment.runId} AND s.state='uploading' AND s.expires_at>now()
-          AND (
-            (q.id IS NOT NULL AND q.response IS NULL AND q.superseded_at IS NULL AND (
-            (r.run_kind='flow' AND r.status IN ('NeedsInput','NeedsInputIdle') AND ${live.releasedReason}='checkpointed') OR
-            (r.run_kind='agent' AND r.agent_kind='operational' AND r.status='NeedsInputIdle' AND ${live.releasedReason}='checkpointed'
-              AND q.kind='agent_question' AND q.activation_state='active'
-              AND q.schema->'agentPrompt'->>'assignmentId'=o.execution_assignment_id
-              AND (q.task_id=r.task_id OR EXISTS (
-                SELECT 1 FROM specialist_assignments subject
-                JOIN specialist_input_revisions witness
-                  ON witness.assignment_id=subject.id AND witness.revision=subject.input_revision
-                WHERE subject.id=q.specialist_assignment_id AND subject.project_id=r.project_id
-                  AND subject.status='waiting_input' AND q.specialist_input_revision=witness.revision
-                  AND q.schema->'assignmentQuestion'->>'inputSha256'=witness.digest
-                  AND specialist_run_has_input(r.id, subject.id, witness.revision, witness.digest)))) OR
-            (r.run_kind='agent' AND r.agent_kind IS DISTINCT FROM 'operational' AND r.status='Done'
-              AND ${live.releasedReason}='run_terminal' AND q.kind='agent_question'
-              AND q.activation_state='active' AND q.task_id=r.task_id
-              AND q.schema->>'taskQuestionMediaAssignmentId'=o.execution_assignment_id))) OR
-            (r.run_kind='librarian' AND r.status='NeedsInputIdle' AND ${live.releasedReason}='parked' AND EXISTS (
-              SELECT 1 FROM librarian_cards card
-              JOIN librarian_conversations c ON c.id=card.conversation_id AND c.run_id=r.id
-              JOIN librarian_turns t ON t.id=card.question_turn_id AND t.conversation_id=c.id
-              WHERE card.id=subject.librarian_card_id AND card.kind='question'
-                AND c.user_id=s.responder_id AND c.reset_state='none' AND c.current_segment_id=card.segment_id
-                AND t.segment_id=card.segment_id AND t.status='awaiting_answer'
-                AND card.status='pending' AND card.question_checkpoint_at IS NOT NULL AND card.question_answer IS NULL)) OR
-            (r.run_kind='space_librarian' AND r.status='Done' AND ${live.releasedReason}='completed' AND EXISTS (
-              SELECT 1 FROM space_discussion_messages message
-              JOIN space_discussions discussion ON discussion.id=message.discussion_id
-              JOIN space_discussion_turns t ON t.id=message.turn_id AND t.discussion_id=discussion.id
-              WHERE message.id=subject.space_message_id AND t.run_id=r.id AND t.status='completed'
-                AND t.response_message_id=message.id AND message.structured_ask_recipient_id=s.responder_id
-                AND NOT message.restricted_on_bind AND message.structured_ask_answer IS NULL
-                AND discussion.status='open' AND discussion.scope_generation=message.scope_generation
-                AND discussion.context_epoch=message.context_epoch))
-          )
-          AND p.source_kind='responder_upload'
-          AND o.id=${payload.objectId} AND o.generation=1 AND o.kind='attachment'
-          AND o.logical_name=${STRUCTURED_ASK_UPLOAD_OBJECT_NAME} AND o.retention_class='run'
-          AND o.execution_assignment_id=${input.assignment.id} AND o.assignment_epoch=${input.assignment.epoch}
-          AND o.declared_sha256=s.sha256 AND s.sha256=${payload.sha256}
-          AND o.declared_size_bytes=s.size_bytes AND s.size_bytes=${payload.sizeBytes}
-          AND NOT EXISTS (SELECT 1 FROM execution_assignments newer WHERE newer.run_id=r.id AND newer.epoch>o.assignment_epoch)
-        LIMIT 1
-      `);
-      retainedUpload = proof.rows.length === 1;
-    }
-    const [owner] = await db
-      .select()
-      .from(runs)
-      .where(
-        and(
-          eq(runs.id, input.assignment.runId),
-          eq(runs.executionAssignmentId, input.assignment.id),
-          inArray(runs.status, ["Done", "Failed", "Crashed", "Abandoned"]),
-          sql`${runs.operationalCleanup}->>'state' = 'preserving'`,
-        ),
-      );
-    const eligibleOwner =
-      owner &&
-      (owner.agentKind === "operational" || isCompanyFlowResource(owner));
-
-    if (eligibleOwner && input.kind === "runtime_object.reserve")
-      operationalEvidence =
-        payload.kind === "diagnostic" &&
-        payload.retentionClass === "run" &&
-        typeof payload.logicalName === "string" &&
-        payload.logicalName.startsWith("operational-diagnosis-");
-    if (
-      eligibleOwner &&
-      input.kind === "runtime_object.upload" &&
-      typeof payload.objectId === "string"
-    ) {
-      const [object] = await db
-        .select()
-        .from(executionRuntimeObjects)
-        .where(
-          and(
-            eq(executionRuntimeObjects.id, payload.objectId),
-            eq(executionRuntimeObjects.runId, input.assignment.runId),
-            eq(
-              executionRuntimeObjects.executionAssignmentId,
-              input.assignment.id,
-            ),
-            eq(executionRuntimeObjects.assignmentEpoch, input.assignment.epoch),
-          ),
-        );
-
-      operationalEvidence = Boolean(
-        object &&
-        object.kind === "diagnostic" &&
-        object.retentionClass === "run" &&
-        object.logicalName.startsWith("operational-diagnosis-") &&
-        object.generation === payload.generation &&
-        object.declaredSha256 === payload.sha256 &&
-        object.declaredSizeBytes === BigInt(payload.sizeBytes),
-      );
-    }
-  }
-  const admissible =
-    input.kind === "workspace.observe_head"
-      ? await admitsWaitHeadObservation(db, input, live)
-      : input.kind === "workspace.publication"
-        ? await admitsWorkspacePublication(db, input, live)
-        : retainedUpload || operationalEvidence ||
-          isAdmissible(input.kind, input.assignment.state, {
-            inputAction: inputAction(input.payload),
-          });
+  const admissible = await admitsCommandEffect(db, row, live, input.payload);
 
   if (!admissible) {
     const err = fencedLocallyError({
       runId: input.assignment.runId,
       assignmentId: input.assignment.id,
       assignmentEpoch: input.assignment.epoch,
-      state: input.assignment.state,
+      state: live?.state ?? input.assignment.state,
     });
 
     await markFenced(

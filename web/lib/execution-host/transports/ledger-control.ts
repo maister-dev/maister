@@ -21,7 +21,6 @@ import {
   runs,
   executionRuntimeObjects,
 } from "@/lib/db/schema";
-import { isAdmissible } from "@/lib/execution-host/assignments";
 import { readPromptRequest } from "@/lib/execution-host/command-request";
 import { readCreateIntent } from "@/lib/execution-host/create-intent";
 import { readCommandRetirementProof } from "@/lib/execution-host/retirement";
@@ -32,6 +31,7 @@ import {
   retainedWorkspaceWorkloadRequest,
 } from "@/lib/execution-host/workspace-prepare-delivery";
 import { MaisterError } from "@/lib/errors";
+import { admitsCommandEffect } from "../command-authority";
 import { requireAppliedProjectBinding } from "../project-binding-delivery";
 
 const log = pino({ name: "execution-host-ledger-control" });
@@ -79,8 +79,7 @@ export async function readLedgerCommand(
     .select({
       command: executionCommands,
       hostKey: executionHosts.hostKey,
-      assignmentState: executionAssignments.state,
-      workspaceId: executionAssignments.executionWorkspaceId,
+      assignment: executionAssignments,
       projectId: runs.projectId,
     })
     .from(executionCommands)
@@ -119,20 +118,10 @@ export async function readLedgerCommand(
 
   if (
     !owner ||
-    !isAdmissible(
-      kind,
-      owner.assignmentState,
-      request.operation === "deliverInput"
-        ? { inputAction: parsePermissionInput(owner.command.payload).action }
-        : {},
-    ) ||
+    !(await admitsCommandEffect(db, owner.command, owner.assignment)) ||
     (!target &&
       request.operation !== "createSession" &&
-      request.operation !== "sendWorkspacePreparation") ||
-    ((request.operation === "sendWorkspaceMaterialization" ||
-      request.operation === "sendWorkspaceWorkload" ||
-      request.operation === "cancelWorkspaceWorkload") &&
-      target !== owner.workspaceId)
+      request.operation !== "sendWorkspacePreparation")
   ) {
     log.debug(
       { hostId, commandId, kind },

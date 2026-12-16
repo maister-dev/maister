@@ -3,17 +3,13 @@ import "server-only";
 import type { Db } from "../db";
 import type { ExecutionCommand, ExecutionEvent } from "@/lib/db/schema";
 
-import { and, eq, inArray, isNull, lte, or } from "drizzle-orm";
+import { and, eq, inArray, isNull, lte } from "drizzle-orm";
 
 import {
   isWorkspaceTerminalPayload,
   WORKSPACE_TERMINAL_EVENT,
   workspaceEvidenceDigest,
-  workspaceCommandRequestDigest,
-  workspacePrepareRequestDigest,
   workspaceTerminalOutcome,
-  type WorkspaceCommandBinding,
-  type WorkspaceRetainedBinding,
   type WorkspacePublishReceipt,
   type WorkspaceSyncReceipt,
   type WorkspacePreserveReceipt,
@@ -30,14 +26,14 @@ import {
   markFailed,
   markSucceeded,
 } from "../commands";
+import { retainedClaimPredicate } from "../command-authority";
 import { defaultTransport } from "../default-transport";
 import {
+  assertWorkspaceReceipt,
+  matchingCommandKind,
   resolveWorkspaceReceiptPeer,
   retainedWorkspacePrepareRequest,
   retainedWorkspaceMaterializeRequest,
-  retainedWorkspaceWorkloadRequest,
-  retainedWorkspaceCancellation,
-  retainedWorkspaceGitRequest,
   retainedWorkspaceOperationRequest,
 } from "../workspace-prepare-delivery";
 import { WorkspaceCommandReceiptSchema } from "../workspace-prepare-schema";
@@ -77,19 +73,6 @@ function matchesWorkspaceEvent(event: ExecutionEvent): boolean {
   );
 }
 
-const matchingCommandKind = {
-  stageCPrepare: "workspace.prepare",
-  stageCMaterialize: "workspace.materialize",
-  stageCRunWorkload: "workspace.run",
-  stageCCancelWorkload: "workspace.cancel",
-  stageCCheckpoint: "workspace.checkpoint",
-  stageCRestore: "workspace.restore",
-  stageCPublish: "workspace.publish",
-  stageCSync: "workspace.sync",
-  stageCPreserve: "workspace.preserve",
-  stageCRelease: "workspace.release",
-} as const satisfies Record<(WorkspaceCommandBinding | WorkspaceRetainedBinding)["operationId"], string>;
-
 /** Read the receipt outside the projection transaction. Event commit and ACK
  * can finish while the supervisor is unavailable or this application retries. */
 export async function prepareWorkspaceEvidence(
@@ -114,51 +97,6 @@ export async function prepareWorkspaceEvidence(
     command,
     defaultTransport(),
   );
-  let expectedDigest: string;
-  if (payload.operationId === "stageCPrepare") {
-    expectedDigest = workspacePrepareRequestDigest(
-      retainedWorkspacePrepareRequest(command, host.hostKey),
-    );
-  } else if (payload.operationId === "stageCPublish" || payload.operationId === "stageCSync" || payload.operationId === "stageCPreserve" || payload.operationId === "stageCRelease") {
-    const request = retainedWorkspaceOperationRequest(command, host.hostKey);
-    expectedDigest = workspaceCommandRequestDigest(request, {
-      operationId: payload.operationId,
-      target: { kind: "workspace", handle: request.owner.workspaceHandle, generation: request.owner.workspaceGeneration },
-    });
-    if (workspaceEvidenceDigest(request.owner) !== workspaceEvidenceDigest(payload.owner)) throw inconsistent();
-  } else {
-    if (!command.targetSessionId) throw inconsistent();
-    if (payload.operationId === "stageCCancelWorkload") {
-      const { request, targetCommandId } = retainedWorkspaceCancellation(
-        command,
-        host.hostKey,
-      );
-      expectedDigest = workspaceCommandRequestDigest(request, {
-        operationId: payload.operationId,
-        target: {
-          kind: "cancelWorkload",
-          handle: command.targetSessionId,
-          generation: request.payload.generation,
-          commandId: targetCommandId,
-        },
-      });
-    } else {
-      const request =
-        payload.operationId === "stageCMaterialize"
-          ? retainedWorkspaceMaterializeRequest(command, host.hostKey)
-          : payload.operationId === "stageCRunWorkload"
-            ? retainedWorkspaceWorkloadRequest(command, host.hostKey)
-            : retainedWorkspaceGitRequest(command, host.hostKey);
-      expectedDigest = workspaceCommandRequestDigest(request, {
-        operationId: payload.operationId,
-        target: {
-          kind: "workspace",
-          handle: command.targetSessionId,
-          generation: request.payload.generation,
-        },
-      });
-    }
-  }
   signal.throwIfAborted();
   const receipt = await transport.getWorkspaceCommandReceipt?.(command.id, event.id);
   if (!receipt || receipt.phase === "accepted")
@@ -166,6 +104,7 @@ export async function prepareWorkspaceEvidence(
       "Workspace terminal receipt is temporarily unavailable",
       false,
     );
+  assertWorkspaceReceipt(command, host.hostKey, receipt);
   const [stream] =
     event.eventStreamId === null
       ? []
@@ -181,7 +120,6 @@ export async function prepareWorkspaceEvidence(
     workspaceEvidenceDigest(receipt.target) !==
       workspaceEvidenceDigest(payload.target) ||
     receipt.requestSha256 !== payload.requestSha256 ||
-    receipt.requestSha256 !== expectedDigest ||
     receipt.outcomeSha256 !== payload.outcomeSha256 ||
     receipt.outcomeSha256 !==
       workspaceEvidenceDigest(workspaceTerminalOutcome(receipt)) ||
@@ -208,15 +146,10 @@ async function applyRetainedWorkspaceReceipt(
 ): Promise<void> {
   const { owner, target } = receipt;
   const request = retainedWorkspaceOperationRequest(command, owner.hostKey);
-  const [workspace] = await tx.select({ id: workspaces.id }).from(workspaces).where(and(
-    eq(workspaces.runId, event.runId), eq(workspaces.ownershipKind, "host_owned"),
-    eq(workspaces.executionHostId, command.executionHostId), eq(workspaces.executionWorkspaceId, target.handle),
-    eq(workspaces.workspaceGeneration, target.generation), isNull(workspaces.removedAt),
-    or(
-      and(eq(workspaces.promotionState, "claiming"), eq(workspaces.promotionAttemptId, owner.claimId)),
-      and(eq(workspaces.lifecycleOperationState, "claiming"), eq(workspaces.lifecycleOperationAttemptId, owner.claimId)),
-    ),
-  ));
+  const [workspace] = await tx
+    .select({ id: workspaces.id })
+    .from(workspaces)
+    .where(retainedClaimPredicate(command));
   if (!workspace || command.executionHostId !== event.executionHostId ||
     workspaceEvidenceDigest(request.owner) !== workspaceEvidenceDigest(owner))
     throw inconsistent();

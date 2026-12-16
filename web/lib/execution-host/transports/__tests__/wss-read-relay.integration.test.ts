@@ -1,3 +1,4 @@
+import type { CommandReceipt } from "@/lib/execution-host/contracts";
 import { createServer } from "node:http";
 import { createHash, generateKeyPairSync, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
@@ -1054,7 +1055,28 @@ it("IT-SID-05(b): HTTPS-poll multi-window transfer delivers 0B, 8MiB+1, and 25Mi
   }
 }, 60_000);
 
-it("IT-SID-05(c): recovery preserves healthy >60s multi-window uploads via fenced verified progress while expiring dead/120s-elapsed attempts", async () => {
+function uploadAcceptance(
+  commandId: string,
+  runId: string,
+  assignmentEpoch: number,
+  receivedAt: Date,
+): CommandReceipt {
+  return {
+    commandId,
+    runId,
+    assignmentEpoch,
+    kind: "runtime_object.upload",
+    phase: "accepted",
+    inflight: false,
+    httpStatus: 202,
+    body: {},
+    receivedAt: receivedAt.toISOString(),
+    completedAt: null,
+    eventId: null,
+  };
+}
+
+it("IT-EDGE-RPC-02 IT-SID-05(c): recovery preserves healthy >60s multi-window uploads via fenced verified progress while expiring dead/120s-elapsed attempts", async () => {
   const database = await startMainPostgresTestDb({
     databaseName: "recovery_mw_progress",
   });
@@ -1074,6 +1096,7 @@ it("IT-SID-05(c): recovery preserves healthy >60s multi-window uploads via fence
     const healthyCmdId = randomUUID();
     const expired120CmdId = randomUUID();
     const racingCmdId = randomUUID();
+    const wrongOwnerId = randomUUID();
     const makeObjectAndCmd = async (
       cmdId: string,
       deliveringSince: Date,
@@ -1141,6 +1164,7 @@ it("IT-SID-05(c): recovery preserves healthy >60s multi-window uploads via fence
       new Date(now.getTime() - 65_000),
     );
 
+    await makeObjectAndCmd(wrongOwnerId, new Date(now.getTime() - 125_000), now);
     const stubTransport = {
       getCommandReceipt: async (cmdId: string) => {
         if (cmdId === racingCmdId) {
@@ -1150,15 +1174,7 @@ it("IT-SID-05(c): recovery preserves healthy >60s multi-window uploads via fence
             .set({ updatedAt: new Date(now.getTime() - 1_000) })
             .where(eq(executionCommands.id, racingCmdId));
         }
-        return {
-          commandId: cmdId,
-          kind: "runtime_object.upload",
-          phase: "accepted" as const,
-          inflight: false,
-          status: 202,
-          body: null,
-          recordedAt: now.toISOString(),
-        };
+        return uploadAcceptance(cmdId, runId, cmdId === wrongOwnerId ? assignment.epoch + 1 : assignment.epoch, now);
       },
     };
 
@@ -1168,11 +1184,12 @@ it("IT-SID-05(c): recovery preserves healthy >60s multi-window uploads via fence
       outboundExecutionHostTransport: () => stubTransport as never,
     });
     try {
-      await recoverExecutionCommands({
-        db: db as never,
+      const summary = await recoverExecutionCommands({
+        db,
         transport: stubTransport as never,
         now: () => now,
       });
+      expect(summary.errors).toEqual([expect.stringContaining(wrongOwnerId)]);
     } finally {
       delete (globalThis as Record<symbol, unknown>)[
         Symbol.for("maister.application-lifecycle.v1")
@@ -1186,6 +1203,7 @@ it("IT-SID-05(c): recovery preserves healthy >60s multi-window uploads via fence
     expect(byId.get(healthyCmdId)).toBe("delivering");
     expect(byId.get(expired120CmdId)).toBe("queued");
     expect(byId.get(racingCmdId)).toBe("delivering");
+    expect(byId.get(wrongOwnerId)).toBe("delivering");
   } finally {
     await database.stop();
   }
@@ -1408,15 +1426,7 @@ it("IT-SID-05(d): real >60s throttled 25 MiB HTTPS-poll upload survives active r
             drain: async () => undefined,
             outboundExecutionHostTransport: () =>
               ({
-                getCommandReceipt: async () => ({
-                  commandId,
-                  kind: "runtime_object.upload",
-                  phase: "accepted" as const,
-                  inflight: false,
-                  status: 202,
-                  body: null,
-                  recordedAt: new Date().toISOString(),
-                }),
+                getCommandReceipt: async () => uploadAcceptance(commandId, runId, assignment.epoch, new Date()),
               }) as never,
           });
           try {

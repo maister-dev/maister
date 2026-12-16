@@ -4,6 +4,8 @@ import { canonicalCommandJson } from "./command-json";
 import { EXECUTION_HOST_KEY_PATTERN } from "./execution-host-address";
 import { branchNameViolation } from "./git-branch";
 
+export const WORKSPACE_COMMAND_SCHEMA = "maister.workspace.command.request.v1";
+
 export type WorkspacePrepareInput =
   | Readonly<{
       mode: "ownWorktree" | "readOnlyCheckout";

@@ -21,6 +21,8 @@ import {
   CommandJsonError,
 } from "../../runtime/command-json";
 
+import { WORKSPACE_COMMAND_SCHEMA } from "../../runtime/workspace-prepare";
+
 import { HostRuntimeEventError } from "./host-runtime-errors";
 import {
   isUnsettledSessionCreateReceipt,
@@ -89,7 +91,9 @@ export class CommandReceipts {
   }
 
   lookup(commandId: string): CommandReceiptRow | null {
-    return this.state.getReceipt(commandId);
+    const row = this.state.getReceipt(commandId);
+
+    return row?.requestSchema === WORKSPACE_COMMAND_SCHEMA ? null : row;
   }
 
   hasInflight(commandId: string): boolean {
@@ -118,6 +122,8 @@ export class CommandReceipts {
     commandId: string,
     proof: CommandRetirementProof,
   ): ReceiptRetirementOutcome {
+    if (this.state.getReceipt(commandId)?.requestSchema === WORKSPACE_COMMAND_SCHEMA)
+      return { outcome: "identity_mismatch" };
     const outcome = this.state.retireReceipt(commandId, proof);
 
     this.logger.info(
@@ -697,6 +703,7 @@ function assertReceiptInvariant(
           payload: envelope.payload,
         });
   const mismatch =
+    existing.requestSchema === WORKSPACE_COMMAND_SCHEMA ||
     (existing.requestVersion ?? 1) !== (envelope.requestVersion ?? 1) ||
     existing.runId !== envelope.fence.runId ||
     existing.kind !== envelope.command.kind ||

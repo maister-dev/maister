@@ -9,6 +9,7 @@ import type { CommandEnvelope, CommandKind } from "./types";
 import pino, { type Logger } from "pino";
 import { eq } from "drizzle-orm";
 
+import { admitsCommandEffect, readCommandAssignment, requiresOrdinaryReceipt } from "./command-authority";
 import {
   claimDelivering,
   casTransition,
@@ -373,6 +374,37 @@ function summarize<T>(
   return null;
 }
 
+async function assertDeliveryAuthority(
+  db: Db,
+  command: ExecutionCommand,
+  envelope: CommandEnvelope<unknown>,
+): Promise<void> {
+  if (
+    command.id !== envelope.command.id ||
+    command.kind !== envelope.command.kind ||
+    command.executionAssignmentId !== envelope.fence.assignmentId ||
+    command.runId !== envelope.fence.runId ||
+    command.assignmentEpoch !== envelope.fence.assignmentEpoch ||
+    !(await admitsCommandEffect(
+      db,
+      command,
+      await readCommandAssignment(db, command),
+      envelope.payload,
+    ))
+  )
+    throw new MaisterError(
+      "CONFLICT",
+      "The delivery no longer has its assignment authority",
+      {
+        details: {
+          reason: "assignment_fenced",
+          commandId: command.id,
+          transport: "not_sent",
+        },
+      },
+    );
+}
+
 // ADR-166 D4/D5 for IMMEDIATE kinds: claim → wire → ack. Unknown-outcome
 // failures retry the same id up to the kind's budget with exponential
 // backoff; FENCED is terminal (`fenced`); everything else is a definitive
@@ -412,9 +444,24 @@ export async function deliverCommand<TResult>(
     let result: TResult;
 
     try {
+      await assertDeliveryAuthority(
+        opts.db,
+        claimed.row ?? opts.command,
+        opts.envelope,
+      );
       result = await opts.send(opts.envelope);
     } catch (err) {
       const latencyMs = Date.now() - startedAt;
+
+      // Losing authority blocks a resend, but cannot disprove earlier acceptance.
+      if (claimed.row && isMaisterError(err) && isFencedError(err) && err.details?.transport === "not_sent" &&
+          requiresOrdinaryReceipt(claimed.row)) {
+        await holdOutboundCommandForReceipt(opts.db, claimed.row, now());
+        throw new MaisterError("EXECUTOR_UNAVAILABLE", "The previous command still needs its original receipt", {
+          cause: err,
+          details: { reason: "effect_unconfirmed", commandId: claimed.row.id, transport: UNKNOWN_OUTCOME_DETAIL },
+        });
+      }
 
       if (claimed.row && isMaisterError(err) && err.details?.reason === OUTBOUND_RECEIPT_UNPROVEN) {
         await holdOutboundCommandForReceipt(opts.db, claimed.row, now());
@@ -896,6 +943,7 @@ export async function startAsyncPrompt(
     let failure: ReturnType<typeof classifyPromptTransportFailure>;
 
     try {
+      await assertDeliveryAuthority(opts.db, claimed.row, envelope);
       if (claimed.row.ownerKind === "scratch_message") {
         try {
           await assertProductScratchSourceAccess(opts.db, claimed.row.runId);

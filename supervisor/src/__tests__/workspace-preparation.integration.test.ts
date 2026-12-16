@@ -102,7 +102,7 @@ async function sealInput(
   return { objectId, sha256 };
 }
 
-it("C-07/C-08 materializes sealed inputs and executes bounded addressed workloads", async () => {
+it("IT-EDGE-RPC-02 C-07/C-08 materializes sealed inputs and executes bounded addressed workloads", async () => {
   const verifyNativeWrites =
     process.platform === "darwin" ||
     process.env.MAISTER_TEST_ADDRESSED_READ_ONLY === "1";
@@ -357,6 +357,16 @@ it("C-07/C-08 materializes sealed inputs and executes bounded addressed workload
     });
     return body;
   }, { timeout: 10_000 });
+  // IT-EDGE-RPC-02. A Stage C receipt cannot be read or retired via the ordinary ledger.
+  const ordinary = await addressedRequest(host, `/commands/${commandId}`);
+  expect(ordinary.status).toBe(404);
+  const retirement = await addressedRequest(host, `/commands/${commandId}/retirement`, {
+    expectedPhase: "completed",
+    expectedRequestSha256: null,
+    assignmentEpoch: request.owner.assignmentEpoch,
+  });
+  expect(retirement.status).toBe(409);
+  expect(await retirement.json()).toMatchObject({ details: { reason: "identity_mismatch" } });
   const workspace = host.hostState.getWorkspace(handle);
   if (!workspace) throw new Error("prepared workspace does not exist");
   const file = join(workspace.runDir, "inputs", manifest.sha256, skillPath);

@@ -34,7 +34,9 @@ import { reconcilePromptCommand } from "./prompt-reconciliation";
 import { getHostById, STALE_ASSIGNMENT_RUN_STATUSES } from "./hosts";
 import { buildEnvelope } from "./ledger";
 import { defaultTransport, transportForExecutionHost } from "./default-transport";
-import { isAddressedRetainedWorkspaceCommand, recoverWorkspacePreparation } from "./workspace-prepare-delivery";
+import { commandReceiptFamily } from "./command-authority";
+import { assertCommandReceipt } from "./command-receipt";
+import { recoverWorkspacePreparation } from "./workspace-prepare-delivery";
 import { recoverWorkspaceInputCaptures, recoverWorkspacePreflight } from "./workspace-input-recovery";
 import { reportLegacyActiveRuns } from "./legacy";
 import {
@@ -556,11 +558,18 @@ export async function recoverExecutionCommands(
 
       return;
     }
-    const addressedWorkspaceCommand =
-      row.kind === "workspace.prepare" || row.kind === "workspace.materialize" ||
-      row.kind === "workspace.run" || row.kind === "workspace.cancel" ||
-      row.kind === "workspace.checkpoint" || row.kind === "workspace.restore" ||
-      isAddressedRetainedWorkspaceCommand(row);
+    const receiptFamily = commandReceiptFamily(row);
+    const addressedWorkspaceCommand = receiptFamily === "workspace";
+
+    logger.debug(
+      {
+        commandId: row.id,
+        ownerKind: row.ownerKind ?? "assignment",
+        receiptFamily,
+        disposition: wasProvenUnsent(row) ? "unsent" : "lookup",
+      },
+      "command-recovery-authority",
+    );
     const unattempted = row.state === "queued" && row.attempts === 0;
     if (ageMs(row, at) < graceMs && !(addressedWorkspaceCommand && unattempted)) {
       summary.skippedInFlight += 1;
@@ -771,6 +780,8 @@ export async function recoverExecutionCommands(
       // or reconstruct its payload from the diagnostic projection.
       const receipt = await transport.getCommandReceipt(row.id);
 
+      if (receipt) assertCommandReceipt(row, host.hostKey, receipt);
+
       if (receipt)
         summary[await foldReceipt(db, row, receipt, at, logger)] += 1;
       else summary.skippedInFlight += 1;
@@ -782,6 +793,8 @@ export async function recoverExecutionCommands(
       // The manager ledger does not carry the immutable bytes. Only the
       // original publisher can resume the upload; the sweep can fold a receipt.
       const receipt = await transport.getCommandReceipt(row.id);
+
+      if (receipt) assertCommandReceipt(row, host.hostKey, receipt);
       if (receipt && receipt.phase !== "accepted") {
         if (row.state !== "queued") {
           summary[await foldReceipt(db, row, receipt, at, logger)] += 1;
@@ -864,6 +877,8 @@ export async function recoverExecutionCommands(
     }
 
     const receipt = await transport.getCommandReceipt(open.id);
+
+    if (receipt) assertCommandReceipt(open, host.hostKey, receipt);
 
     if (!receipt) {
       if (host.kind === "outbound" && !wasProvenUnsent(open)) {

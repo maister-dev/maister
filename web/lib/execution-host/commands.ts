@@ -8,6 +8,7 @@ import { randomUUID } from "node:crypto";
 import { and, asc, eq, gt, inArray, or, sql } from "drizzle-orm";
 import pino, { type Logger } from "pino";
 
+import { RetainedWorkspaceReleaseSchema } from "./workspace-prepare-schema";
 import { lockConsensusDraftCommandHierarchy } from "./consensus-command-admission";
 import { redactPayload } from "./redact";
 import { OPEN_COMMAND_STATES, TERMINAL_COMMAND_STATES } from "./types";
@@ -72,6 +73,15 @@ export async function insertCommand(
   tx: Db,
   input: InsertCommandInput,
 ): Promise<ExecutionCommand> {
+  // A partial disposition must never redact to the unclaimed release variant.
+  const payload = input.payload;
+  if (
+    input.kind === "workspace.release" &&
+    payload && typeof payload === "object" &&
+    Object.keys(RetainedWorkspaceReleaseSchema.shape).some((key) => Object.hasOwn(payload, key)) &&
+    !RetainedWorkspaceReleaseSchema.safeParse(payload).success
+  )
+    throw new MaisterError("ACP_PROTOCOL", "Invalid retained workspace.release command");
   const now = input.now ?? new Date();
   const [row] = await tx
     .insert(executionCommands)

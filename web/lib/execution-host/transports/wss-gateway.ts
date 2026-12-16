@@ -104,7 +104,11 @@ import { queryErrorDiagnostics } from "@/lib/db/pg-error";
 import { executionCommands, executionHosts } from "@/lib/db/schema";
 import { enrollmentError } from "@/lib/execution-host/enrollment/http";
 import { EnrollmentProblem } from "@/lib/execution-host/enrollment/problem";
-import { readTransportCommandReceipt } from "@/lib/execution-host/command-receipt";
+import { requiresOrdinaryReceipt } from "@/lib/execution-host/command-authority";
+import {
+  assertCommandReceipt,
+  readTransportCommandReceipt,
+} from "@/lib/execution-host/command-receipt";
 import { startRuntimeEventConsumer } from "@/lib/execution-host/events/consumer";
 import { createOutboundEventTransport } from "@/lib/execution-host/events/outbound-delivery";
 import { runtimeObjectResponseIntegrityError } from "@/lib/execution-host/runtime-object-response";
@@ -116,7 +120,6 @@ import { readCommandRetirementProof } from "@/lib/execution-host/retirement";
 import {
   OUTBOUND_RECEIPT_UNPROVEN,
   recordOutboundPreflightRefusal,
-  wasProvenUnsent,
 } from "@/lib/execution-host/outbound-command-continuity";
 import { WorkspacePrepareAcceptanceSchema } from "@/lib/execution-host/workspace-prepare-schema";
 import {
@@ -650,16 +653,8 @@ export function createExecutionHostWssGateway(
     witness: Awaited<ReturnType<typeof readLedgerCommand>>,
   ): Promise<ExecutionHostReadResult | undefined> {
     const { command, hostKey } = witness.owner;
-    // Addressed workspace commands use their separate Stage C receipt and
-    // reconciler before entering this transport with an existing command.
-    if (
-      command.kind.startsWith("workspace.") ||
-      wasProvenUnsent(command) ||
-      (command.attempts < 2 &&
-        command.transportState !== "unknown" &&
-        command.transportState !== "reconciliation_required")
-    )
-      return;
+
+    if (!requiresOrdinaryReceipt(command)) return;
     let result: ExecutionHostReadResult;
     try {
       result = await read(hostId, {
@@ -687,24 +682,8 @@ export function createExecutionHostWssGateway(
 
     try {
       const receipt = readTransportCommandReceipt(result.body);
-      const evidence = receipt.evidenceV2;
-      const expectedDigest =
-        command.requestSha256 ?? command.createIntent?.requestSha256;
-      if (
-        receipt.commandId !== command.id ||
-        receipt.runId !== command.runId ||
-        receipt.kind !== command.kind ||
-        receipt.assignmentEpoch !== command.assignmentEpoch ||
-        (expectedDigest && evidence?.requestSha256 !== expectedDigest) ||
-        (evidence &&
-          (evidence.hostKey !== hostKey ||
-            evidence.assignmentId !== command.executionAssignmentId)) ||
-        (command.kind === "session.prompt" &&
-          evidence?.hostSessionId !== witness.target)
-      )
-        throw new Error(
-          "The retained command receipt identifies a different request or owner",
-        );
+
+      assertCommandReceipt(command, hostKey, receipt);
       if (request.operation === "startPrompt" && receipt.phase !== "rejected")
         return {
           status: 202,

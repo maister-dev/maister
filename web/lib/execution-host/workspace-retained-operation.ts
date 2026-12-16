@@ -8,10 +8,8 @@ import { and, eq, inArray, sql } from "drizzle-orm";
 import { getCommand } from "./commands";
 import { defaultTransport } from "./default-transport";
 import { runEventWakeBus } from "./events/run-wake";
-import {
-  isAddressedRetainedWorkspaceCommand,
-  recoverWorkspacePreparation,
-} from "./workspace-prepare-delivery";
+import { isAddressedRetainedWorkspaceCommand } from "./command-authority";
+import { recoverWorkspacePreparation } from "./workspace-prepare-delivery";
 
 import { MaisterError } from "@/lib/errors";
 import { executionCommands } from "@/lib/db/schema";

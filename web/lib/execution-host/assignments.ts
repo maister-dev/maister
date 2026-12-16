@@ -1,8 +1,6 @@
 import type { Db } from "./db";
 import type {
   AssignmentId,
-  AssignmentState,
-  CommandKind,
   PlacementReason,
 } from "./types";
 
@@ -34,33 +32,7 @@ const retainedPlacementReasons = new Set<PlacementReason>([
   "scratch_recover", "node_interrupt", "node_restart",
 ]);
 
-// Kinds admissible under a `released` assignment: an incarnation that has
-// ended may still tear its own sessions down (the orchestrator park checkpoint
-// would otherwise be fenced locally — X-EH-20).
-export const TEARDOWN_COMMAND_KINDS = [
-  "session.checkpoint",
-  "session.delete",
-  "session.cancel",
-  "runtime_object.delete",
-  "workspace.release",
-] as const satisfies readonly CommandKind[];
-
-export function isAdmissible(
-  kind: CommandKind,
-  state: AssignmentState,
-  opts: { inputAction?: "select" | "cancel" } = {},
-): boolean {
-  switch (state) {
-    case "active":
-      return true;
-    case "released":
-      if (kind === "session.input") return opts.inputAction === "cancel";
-
-      return (TEARDOWN_COMMAND_KINDS as readonly string[]).includes(kind);
-    case "superseded":
-      return false;
-  }
-}
+export { isAdmissible, TEARDOWN_COMMAND_KINDS } from "./command-authority";
 
 export async function getActiveAssignment(
   db: Pick<Db, "select">,
