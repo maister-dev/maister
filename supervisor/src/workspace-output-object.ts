@@ -8,6 +8,11 @@ import type { RuntimeObjectPublicMetadata, RuntimeObjectRegistry } from "./runti
 
 import { createHash, randomUUID } from "node:crypto";
 
+import { WORKSPACE_MEDIA_OBJECT_NAME } from "../../runtime/workspace-change-preview";
+
+// A preview is never a publication. Allow projection and transfer, then let the catalogue reclaim it.
+const PREVIEW_TTL_MS = 5 * 60_000;
+
 /** Seal bounded bytes under their workspace assignment and announce catalogue evidence. */
 export async function sealWorkspaceOutput(
   services: Readonly<{
@@ -74,7 +79,9 @@ export async function sealWorkspaceOutputBytes(
       kind: "diagnostic",
       logicalName,
       mimeType,
-      retentionClass: "run",
+      ...(logicalName === WORKSPACE_MEDIA_OBJECT_NAME
+        ? { retentionClass: "ephemeral" as const, expiresAt: new Date(Date.now() + PREVIEW_TTL_MS).toISOString() }
+        : { retentionClass: "run" as const }),
       generation,
       sizeBytes: bytes.byteLength,
       sha256,

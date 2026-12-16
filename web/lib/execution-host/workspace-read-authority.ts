@@ -8,6 +8,7 @@ import { isDeepStrictEqual } from "node:util";
 import { and, eq, isNull, sql } from "drizzle-orm";
 import pino from "pino";
 
+import { MAX_OBJECT_RESPONSE_BYTES } from "../../../runtime/object-integrity";
 import { executionCommands, executionHostEnrollments, executionHosts, projects, runs, workspaces } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import { requireAppliedProjectBinding } from "./project-binding-authority";
@@ -150,6 +151,8 @@ export async function validateWorkspaceRead(
       break;
     }
     case "getWorkspaceFileMedia": {
+      if (body instanceof Uint8Array && owner.kind !== "outbound" && body.byteLength <= MAX_OBJECT_RESPONSE_BYTES)
+        return;
       const range = request.arguments[1];
       const parsed = WorkspaceMediaEvidenceSchema.safeParse(body);
       if (parsed.success && parsed.data.generation === range.generation &&

@@ -377,14 +377,22 @@ async function openCatalogueObject(
   const reqEnd = range ? (range.end ?? total - 1) : total - 1;
   const reqLength = total === 0 && !range ? 0 : reqEnd - reqStart + 1;
 
+  async function authorizeTransfer(): Promise<void> {
+    await input.authorizeWindow?.();
+    if (loaded?.object.expiresAt && loaded.object.expiresAt.getTime() <= Date.now())
+      throw new MaisterError("PRECONDITION", "The runtime object has expired", {
+        details: { reason: "runtime_object_expired", runId: input.runId },
+      });
+  }
+
   const openSingleWindow = async (
     windowRange: { start: number; end?: number } | undefined,
   ): Promise<RuntimeObjectContentStream> => {
     const verifyContent = () =>
       verify(
         async () => {
+          await authorizeTransfer();
           async function openHostContent(): Promise<RuntimeObjectContentStream> {
-            await input.authorizeWindow?.();
             const options = { range: windowRange, signal: input.signal };
             if (input.transportForHost) {
               const transport = await input.transportForHost(executionHost);
@@ -407,14 +415,7 @@ async function openCatalogueObject(
               options,
             );
           }
-          const content = loaded.sharedPrimary
-            ? await openSharedMediaContent(
-                input.db,
-                loaded.object,
-                windowRange,
-                input.signal,
-              )
-            : await openHostContent();
+          const content = await openHostContent();
           try {
             if (
               content.reprDigest !== objectDigest(sha256) ||
@@ -471,6 +472,7 @@ async function openCatalogueObject(
 
   try {
     if (loaded.sharedPrimary) {
+      await authorizeTransfer();
       // Single-pass verified S3 stream (no 4x25 MiB amplification).
       const content = await openSharedMediaContent(
         input.db,

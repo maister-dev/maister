@@ -3573,6 +3573,45 @@ paths:
         "400": { description: Invalid workspace selector. }
         "404": { description: Workspace generation is unavailable. }
         "409": { description: The retained source changed or exceeded the inventory limit. }
+  /v1/workspaces/{id}/media-object:
+    get:
+      operationId: stageCGetWorkspaceMediaObject
+      summary: Seal a witnessed workspace view for bounded transfer
+      description: Seal one regular Git file up to 25 MiB for five minutes. The Web reader verifies the reference and downloads sequential windows of up to 8 MiB under the current source grant. This internal object cannot serve as a published attachment.
+      x-stage-c-schema: stage-c-workspace.schema.yaml#/definitions/WorkspaceMediaQuery
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+        - { in: header, name: X-Maister-Execution-Host-Key, required: true, schema: { type: string } }
+        - { in: query, name: generation, required: true, schema: { type: integer, minimum: 1 } }
+        - { in: query, name: base, required: true, schema: { type: string } }
+        - { in: query, name: sourceWitness, required: true, schema: { type: string, pattern: '^[a-f0-9]{64}$' } }
+        - { in: query, name: path, required: true, schema: { type: string, minLength: 1, maxLength: 4096 } }
+        - { in: query, name: side, required: true, schema: { type: string, enum: [base, worktree] } }
+      responses:
+        "200":
+          description: Sealed object bound to the requested generation, base and witness.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [generation, baseCommit, sourceWitness, object]
+                properties:
+                  generation: { type: integer, minimum: 1 }
+                  baseCommit: { type: string, pattern: '^(?:[0-9a-f]{40}|[0-9a-f]{64})$' }
+                  sourceWitness: { type: string, pattern: '^[a-f0-9]{64}$' }
+                  object:
+                    type: object
+                    additionalProperties: false
+                    required: [objectId, sha256]
+                    properties:
+                      objectId: { type: string, format: uuid }
+                      sha256: { type: string, pattern: '^[a-f0-9]{64}$' }
+        "400": { description: Invalid selector. }
+        "404": { description: The selected file side is unavailable. }
+        "409": { description: The workspace generation or the witness is stale. }
+        "410": { description: The workspace is no longer retained. }
+        "415": { description: The file exceeds the bounded transport profile. }
   /v1/workspaces/{id}/file-content:
     get:
       operationId: stageCGetWorkspaceFileMedia

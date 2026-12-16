@@ -455,6 +455,12 @@ export async function readAddressedWorkspaceFileMedia(
   const send = transport.getWorkspaceFileMedia;
   const { result, recheck } = await readScopedWorkspace(db, workspace,
     { operation: "getWorkspaceFileMedia", arguments: [handle, query] }, () => send(handle, query, signal));
+  if (result instanceof Uint8Array) {
+    // Direct peers return a single digest-verified response without an outbox round trip.
+    await authorize?.();
+    signal.throwIfAborted();
+    return result;
+  }
   const bytes = await readWorkspaceEvidence({ db, workspace, signal }, result.object, async () => {
     await recheck();
     await authorize?.();

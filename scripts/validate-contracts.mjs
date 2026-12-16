@@ -882,7 +882,7 @@ function validateKnowledgeWorkspaceExamples() {
 const STAGE_C_REQUIRED_OPERATIONS = [
   "stageCHostCapabilities", "stageCRepositoryRefs", "stageCResolveRevision",
   "stageCPrepare", "stageCMaterialize", "stageCRunWorkload", "stageCCancelWorkload",
-  "stageCGetWorkspace", "stageCGetWorkspaceStatus", "stageCGetWorkspaceDiff", "stageCGetWorkspaceChangeSummary", "stageCGetReviewFingerprint", "stageCGetWorkspaceRepositoryFiles", "stageCGetWorkspaceChangePreview",
+  "stageCGetWorkspace", "stageCGetWorkspaceStatus", "stageCGetWorkspaceDiff", "stageCGetWorkspaceChangeSummary", "stageCGetReviewFingerprint", "stageCGetWorkspaceRepositoryFiles", "stageCGetWorkspaceChangePreview", "stageCGetWorkspaceMediaObject",
   "stageCGetWorkspaceLog", "stageCCheckpoint", "stageCRestore", "stageCSync",
   "stageCPublish", "stageCGetPublicationTarget", "stageCGetWorkspacePullRequest", "stageCPreserve", "stageCRelease", "stageCGetCommandReceipt",
   "stageCGetRuntimeObjectContent", "stageCTaskHostOptions", "stageCFlowHostOptions",

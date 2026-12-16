@@ -280,6 +280,28 @@ operationCases:
     invalidRequest:
       generation: 1
       hostUrl: http://localhost:9999
+  stageCGetWorkspaceMediaObject:
+    request:
+      generation: 1
+      base: "0123456789abcdef0123456789abcdef01234567"
+      sourceWitness: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      path: image.png
+      side: worktree
+    invalidRequest: { generation: 1, path: image.png, side: worktree }
+    response:
+      generation: 1
+      baseCommit: "0123456789abcdef0123456789abcdef01234567"
+      sourceWitness: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      object:
+        objectId: "44444444-4444-4444-8444-444444444444"
+        sha256: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    refusal:
+      status: 400
+      body:
+        code: PRECONDITION
+        message: Invalid workspace media selector.
+        details: { reason: invalid_request }
+      newEffects: 0
   stageCGetWorkspaceChangeSummary:
     request: { generation: 1, base: "0123456789abcdef0123456789abcdef01234567", fingerprint: review }
     invalidRequest: { generation: 1, fingerprint: review }

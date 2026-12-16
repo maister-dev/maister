@@ -410,6 +410,13 @@ function acceptance(commandId: string): {
   return { commandId, state: "accepted" };
 }
 
+function refuseWorkspaceMedia(reply: FastifyReply, error: unknown): FastifyReply {
+  if (!isSupervisorError(error)) throw error;
+  const reason = String(error.details?.reason ?? "resource_unavailable");
+  const status = reason === "unsupported_representation" ? 415 : reason.startsWith("stale_") ? 409 : 404;
+  return reply.status(status).send(refusal(error.code, reason, "Workspace representation is unavailable"));
+}
+
 function refusal(code: string, reason: string, message: string) {
   return { code, message, details: { reason } };
 }
@@ -946,10 +953,7 @@ export function registerWorkspacePreparation(args: {
       const sealed = await sealWorkspaceFilePreview({ state, objects, events }, handle.data, parsed.data);
       return sealed ?? reply.status(410).send(refusal("PRECONDITION", "workspace_released", "Workspace is no longer retained"));
     } catch (error) {
-      if (!isSupervisorError(error)) throw error;
-      const reason = String(error.details?.reason ?? "resource_unavailable");
-      const status = reason === "unsupported_representation" ? 415 : reason.startsWith("stale_") ? 409 : 404;
-      return reply.status(status).send(refusal(error.code, reason, "Workspace representation is unavailable"));
+      return refuseWorkspaceMedia(reply, error);
     }
   });
   app.get<StatusRequest>(
@@ -971,10 +975,7 @@ export function registerWorkspacePreparation(args: {
           .header("ETag", objectEtag(1, digest))
           .send(bytes);
       } catch (error) {
-        if (!isSupervisorError(error)) throw error;
-        const reason = String(error.details?.reason ?? "resource_unavailable");
-        const status = reason === "unsupported_representation" ? 415 : reason.startsWith("stale_") ? 409 : 404;
-        return reply.status(status).send(refusal(error.code, reason, "Workspace representation is unavailable"));
+        return refuseWorkspaceMedia(reply, error);
       }
     },
   );

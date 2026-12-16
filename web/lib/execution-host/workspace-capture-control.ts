@@ -10,6 +10,7 @@ import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
 import { isPublicChangePath } from "../../../runtime/workspace-change-preview";
 import { executionAssignments, mediaPublications, runs, workspaces } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
+import { authorizeRunMediaPublisher } from "@/lib/services/workspace-media";
 import { requireAppliedProjectBinding } from "./project-binding-authority";
 
 const witnessSchema = z.object({
@@ -64,6 +65,8 @@ export async function workspaceCaptureControl(
       selected.assignmentId !== assignmentId || selected.assignmentEpoch !== assignmentEpoch ||
       selected.base !== owner.base || (selected.declaredOutput && (selected.kind !== "named_output" ||
         selected.side !== "worktree"))) staleCapture();
+  if (publication.producerScope.startsWith("user:"))
+    await authorizeRunMediaPublisher(db, publication.runId, publication.producerScope.slice("user:".length));
   await requireAppliedProjectBinding(db, hostId, owner.projectId);
   return { operation: request.operation, arguments: [owner.handle, {
     commandId, runId: publication.runId, assignmentId, assignmentEpoch,

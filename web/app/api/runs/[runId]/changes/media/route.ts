@@ -109,6 +109,16 @@ export async function GET(
         selectAuthorizedWorkspace(tx, { runId, userId: user.id, workspaceId }),
       );
     const { workspace, base, source } = await read();
+    const recheck = async () => {
+      try {
+        return await read();
+      } catch (error) {
+        if (!isMaisterError(error) || error.details?.reason !== "resource_unavailable") throw error;
+        throw new MaisterError("UNAUTHORIZED", "Workspace access was revoked during transfer", {
+          cause: error, details: { reason: "source_access_revoked" },
+        });
+      }
+    };
     const body = await (async () => {
       if (!side || !witness) {
         const selection = { mode: "changes", path } as const;
@@ -138,7 +148,7 @@ export async function GET(
         ? await readWorkspaceBranchComparison(workspace, base, request.signal,
             (branch) => readWitnessedGitSide(branch, selection))
         : await readWorkspaceFileMedia(db, workspace, { base, ...selection }, request.signal, async () => {
-            const current = await read();
+            const current = await recheck();
             if (current.source !== source || workspaceWitness(current.workspace) !== workspaceWitness(workspace))
               throw new MaisterError("UNAUTHORIZED", "Workspace access changed during transfer", {
                 details: { reason: "source_access_revoked" },
@@ -170,7 +180,7 @@ export async function GET(
 
       return mediaPreviewResponse(await validatePassiveMedia(bytes, profile));
     })();
-    const current = await read();
+    const current = await recheck();
     if (current.source !== source || workspaceWitness(current.workspace) !== workspaceWitness(workspace))
       return privateJson(
         {

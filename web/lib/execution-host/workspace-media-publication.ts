@@ -23,7 +23,7 @@ export async function settleWorkspaceMedia(
   input: Readonly<{
     db: Db;
     publication: MediaPublication;
-  authorize: (tx: ExecutionDbTransaction) => Promise<void>;
+    authorize: (tx: ExecutionDbTransaction) => Promise<void>;
     signal: AbortSignal;
     hostSeal?: WorkspaceAttachmentSeal;
   }>,
@@ -70,6 +70,7 @@ export async function settleWorkspaceMedia(
     runId,
     objectId,
     signal,
+    authorizeWindow: () => db.transaction(authorize),
   });
   const bytes = Buffer.from(content.bytes);
   let verifiedMediaType: string = await retainedPassiveMediaType(path, bytes);

@@ -14,6 +14,7 @@ import { eq, sql } from "drizzle-orm";
 import { expect, it, vi } from "vitest";
 
 import { executionHostWssOperations } from "../../../../runtime/execution-host-control";
+import { MAX_OBJECT_RESPONSE_BYTES } from "../../../../runtime/object-integrity";
 import { WORKSPACE_WORKLOAD_FILE } from "../../../../runtime/workspace-prepare";
 import { closeDb } from "@/lib/db/client";
 import { declareStageDPlacementWriter } from "@/lib/db/stage-d-writer-capability";
@@ -24,6 +25,7 @@ import { createExecutionHosts } from "@/lib/execution-host/client";
 import { testRunnerSnapshot } from "@/lib/__tests__/runner-fixtures";
 import { evaluateOperationDemand, retainedOperationDemand } from "@/lib/execution-host/operation-demand";
 import { reserveWorkspaceGitOperation } from "@/lib/execution-host/workspace-checkpoint";
+import { projectCanonicalRuntimeObjects } from "@/lib/execution-host/events/runtime-object-projector";
 import { getCommand, listCommandsForRun } from "@/lib/execution-host/commands";
 import { defaultTransport, pinnedExecutionHostTransport, transportForExecutionHost } from "@/lib/execution-host/default-transport";
 import { ensureAdditionalExecutionDataPlane, ensureLocalExecutionDataPlane } from "@/lib/execution-host/event-plane";
@@ -44,7 +46,8 @@ import { recoverExecutionCommands, releaseStaleAssignments } from "@/lib/executi
 import { retireEligibleCommands } from "@/lib/execution-host/retirement";
 import { configuredAdditionalExecutionEndpoints } from "@/lib/execution-host/selected-endpoint";
 import { advanceAddressedWorkspaceAdmission, dispatchQueuedWorkspaceCommand } from "@/lib/execution-host/workspace-dispatch";
-import { readAddressedWorkspaceChangeSummary, readAddressedWorkspaceReviewFingerprint, readAddressedWorkspaceStatus, reserveHostWorkspace } from "@/lib/execution-host/workspace-preparation";
+import { WorkspaceMediaEvidenceSchema } from "@/lib/execution-host/workspace-prepare-schema";
+import { readAddressedWorkspaceChangePreview, readAddressedWorkspaceFileMedia, readAddressedWorkspaceRepositoryFiles, readAddressedWorkspaceChangeSummary, readAddressedWorkspaceReviewFingerprint, readAddressedWorkspaceStatus, reserveHostWorkspace } from "@/lib/execution-host/workspace-preparation";
 import { reserveWorkspaceWorkload } from "@/lib/execution-host/workspace-workloads";
 import { reserveRunHostCapacity } from "@/lib/execution-host/host-capacity";
 import { promoteNextPending, takeSchedulerLock, tryStartRun } from "@/lib/scheduler";
@@ -434,7 +437,7 @@ it("IT-EDGE-RPC-01 RPS-04 only B resolves the approved source and both replicas 
   }
 }, 90_000);
 
-it("IT-RPC-03 IT-RPC-07 IT-EDGE-RPC-05 recovers B's inputs and preflight with no selected endpoint and a narrow default", async () => {
+it("IT-RPC-03 IT-RPC-07 IT-RPC-08 IT-EDGE-RPC-05 recovers B's inputs and preflight with no selected endpoint and a narrow default", async () => {
   const database = await startMainPostgresTestDb({ databaseName: "rpe_owner_recovery" });
   const root = await mkdtemp(join(tmpdir(), "rpe-owner-"));
   vi.stubEnv("AUTH_URL", "https://maister.example.test");
@@ -444,6 +447,10 @@ it("IT-RPC-03 IT-RPC-07 IT-EDGE-RPC-05 recovers B's inputs and preflight with no
     const fixture = await seedTaskLaunchFixture(database, root);
     const { projectId, userId, repo } = fixture;
     const db: Db = database.db;
+    const windowBytes = Buffer.alloc(MAX_OBJECT_RESPONSE_BYTES + 1, 37);
+    await writeFile(join(repo, "window.bin"), windowBytes);
+    await git(repo, "add", "--", "window.bin");
+    await git(repo, "commit", "-m", "Pin a two-window workspace file");
 
     await withEnrolledSupervisors(database, fixture, async ({ target, second }) => {
       const { hostId } = target.scope;
@@ -601,6 +608,52 @@ it("IT-RPC-03 IT-RPC-07 IT-EDGE-RPC-05 recovers B's inputs and preflight with no
           .rejects.toMatchObject({ details: { reason: "source_access_revoked" } });
         throw changedSource;
       })).rejects.toBe(changedSource);
+      // IT-RPC-08. A reader may outlive the assignment, but each verified window needs live authority.
+      const preview = await readAddressedWorkspaceChangePreview(db, workspace, { mode: "changes", base: commit });
+      const paths = await readAddressedWorkspaceRepositoryFiles(db, workspace, commit);
+      expect(paths).toContain("window.bin");
+      const ranges: Array<{ start: number; end?: number } | undefined> = [];
+      registerApplicationLifecycle({
+        quiesce() {}, async drain() {},
+        outboundExecutionHostTransport(id) {
+          expect(id).toBe(hostId);
+          return {
+            ...owner,
+            async getWorkspaceFileMedia(handle, query, signal) {
+              const selector = new URLSearchParams({ ...query, generation: String(query.generation) });
+              const url = new URL(`/v1/workspaces/${encodeURIComponent(handle)}/media-object?${selector}`, target.host.url);
+              const response = await fetch(url, {
+                signal, headers: { "X-Maister-Execution-Host-Key": target.hostKey },
+              });
+              expect(response.status, await response.clone().text()).toBe(200);
+              const reference = WorkspaceMediaEvidenceSchema.parse(await response.json());
+              await projectEvents(1);
+              await projectCanonicalRuntimeObjects({ db: second, runId });
+              return reference;
+            },
+          };
+        },
+        async openExecutionHostObject(id, objectId, options) {
+          expect(id).toBe(hostId);
+          const content = await backend.openRuntimeObjectContent(objectId, options);
+          ranges.push(options.range);
+          return content;
+        },
+      });
+      const readMedia = (authorize: () => Promise<void>) => readAddressedWorkspaceFileMedia(db, workspace, {
+        base: commit, sourceWitness: preview.sourceWitness, path: "window.bin", side: "worktree",
+      }, AbortSignal.timeout(30_000), authorize);
+      const first = { start: 0, end: MAX_OBJECT_RESPONSE_BYTES - 1 };
+      const secondRange = { start: MAX_OBJECT_RESPONSE_BYTES, end: MAX_OBJECT_RESPONSE_BYTES };
+      expect(Buffer.from(await readMedia(async () => {})).equals(windowBytes)).toBe(true);
+      expect(ranges).toEqual([first, secondRange]);
+      // The first verified range is still private. Withdrawing access must prevent a second request.
+      await expect(readMedia(async () => {
+        if (ranges.length > 2) throw new MaisterError("UNAUTHORIZED", "Access withdrawn between windows", {
+          details: { reason: "source_access_revoked" },
+        });
+      })).rejects.toMatchObject({ details: { reason: "source_access_revoked" } });
+      expect(ranges).toEqual([first, secondRange, first]);
       const readSummary = backend.getWorkspaceChangeSummary;
       registerApplicationLifecycle({
         quiesce() {}, async drain() {},

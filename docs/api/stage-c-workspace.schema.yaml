@@ -69,6 +69,7 @@ x-operations:
       status: 200
     }
   stageCGetWorkspaceRepositoryFiles: { method: GET, path: "/v1/workspaces/{id}/repository-files", request: ReviewFingerprintQuery, response: WorkspaceRepositoryFiles, status: 200 }
+  stageCGetWorkspaceMediaObject: { method: GET, path: "/v1/workspaces/{id}/media-object", request: WorkspaceMediaQuery, response: WorkspaceMediaEvidence, status: 200 }
   stageCGetWorkspaceChangePreview: { method: GET, path: "/v1/workspaces/{id}/change-preview", request: ChangePreviewQuery, response: ChangePreview, status: 200 }
   stageCGetWorkspaceDiff: { method: GET, path: "/v1/workspaces/{id}/diff", request: DiffQuery, response: ObjectReference, status: 200 }
   stageCGetWorkspaceChangeSummary: { method: GET, path: "/v1/workspaces/{id}/change-summary", request: WorkspaceChangeSummaryQuery, response: WorkspaceChangeSummary, status: 200 }
@@ -407,6 +408,25 @@ definitions:
         type: array
         maxItems: 100000
         items: { type: string, minLength: 1, maxLength: 4096 }
+  WorkspaceMediaQuery:
+    type: object
+    additionalProperties: false
+    required: [generation, base, sourceWitness, path, side]
+    properties:
+      generation: { $ref: "#/definitions/Positive" }
+      base: { $ref: "#/definitions/GitObjectId" }
+      sourceWitness: { $ref: "#/definitions/Digest" }
+      path: { type: string, minLength: 1, maxLength: 4096 }
+      side: { enum: [base, worktree] }
+  WorkspaceMediaEvidence:
+    type: object
+    additionalProperties: false
+    required: [generation, baseCommit, sourceWitness, object]
+    properties:
+      generation: { $ref: "#/definitions/Positive" }
+      baseCommit: { $ref: "#/definitions/GitObjectId" }
+      sourceWitness: { $ref: "#/definitions/Digest" }
+      object: { $ref: "#/definitions/InputObject" }
   ChangePreviewQuery:
     type: object
     additionalProperties: false
@@ -414,13 +434,17 @@ definitions:
     properties:
       generation: { $ref: "#/definitions/Positive" }
       base: { $ref: "#/definitions/GitObjectId" }
-      mode: { enum: [changes, diff, file] }
+      mode: { enum: [changes, diff, file, literal] }
+      includeIndexWitness: { type: boolean }
       path: { type: string, minLength: 1, maxLength: 4096 }
       sourceWitness: { $ref: "#/definitions/Digest" }
       cursor: { type: string, minLength: 1, maxLength: 2048 }
       limit: { type: integer, minimum: 1, maximum: 50 }
-    if: { properties: { mode: { const: file } } }
-    then: { required: [path, sourceWitness] }
+    allOf:
+      - if: { properties: { mode: { enum: [file, literal] } } }
+        then: { required: [path, sourceWitness] }
+      - if: { anyOf: [{ properties: { mode: { enum: [diff, file, literal] } } }, { required: [path] }] }
+        then: { properties: { cursor: false, limit: false, includeIndexWitness: { const: false } } }
   ChangePreview:
     type: object
     additionalProperties: false
@@ -428,6 +452,7 @@ definitions:
     properties:
       workspaceId: { type: string, pattern: "^ws_[a-f0-9]{32}$" }
       sourceWitness: { $ref: "#/definitions/Digest" }
+      indexWitness: { $ref: "#/definitions/Digest" }
       nextCursor: { type: [string, "null"] }
       items: { type: array, maxItems: 50, items: { $ref: "#/definitions/ExternalChangeEntry" } }
       entry: { $ref: "#/definitions/ExternalChangeEntry" }
@@ -444,7 +469,7 @@ definitions:
       - required: [items, nextCursor]
         not: { anyOf: [{ required: [preview] }, { required: [entry] }] }
       - required: [preview]
-        not: { anyOf: [{ required: [items] }, { required: [nextCursor] }] }
+        not: { anyOf: [{ required: [items] }, { required: [nextCursor] }, { required: [indexWitness] }] }
   ExternalChangeEntry:
     type: object
     additionalProperties: false

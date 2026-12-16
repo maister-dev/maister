@@ -55,6 +55,10 @@ export async function readWorkspaceEvidence(
       });
 
       await recheck();
+      if (object.expiresAt && object.expiresAt.getTime() <= Date.now())
+        throw new MaisterError("PRECONDITION", "The workspace representation expired during transfer", {
+          details: { reason: "runtime_object_expired" },
+        });
       signal.throwIfAborted();
       return content.bytes;
     }
