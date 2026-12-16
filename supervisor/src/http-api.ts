@@ -962,6 +962,7 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
         ),
   });
   const turnWorkspaceViews = new TurnWorkspaceViewStore(runtimeRoot);
+  const turnViewsReady = turnWorkspaceViews.sweepAllTurnViews();
   const fenceLog = logger.child({ component: "execution-fence" });
 
   // ADR-166 D4/D10 (strict): every host-bound command is a `CommandEnvelope`
@@ -1534,6 +1535,7 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
           hasWorkspaceFileRef && workspaceRootRealPath
             ? {
                 resolveWorkspaceFileRef: async (ref) => {
+                  await turnViewsReady;
                   const pinned = await turnWorkspaceViews.pinWorkspaceFileRef({
                     runId: entry.record.runId,
                     commandId: input.commandId,
@@ -2294,6 +2296,7 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
   registerWorkspacePreparation({
     app, state: hostState, registry: workspaces, objects: runtimeObjects, events: runtimeEvents, runtimeRoot,
     sources: workspaceSources, logger,
+    onWorkspaceReleased: (runId) => turnWorkspaceViews.releaseTurnViews(runId),
   });
   app.get<{ Params: { repositoryId: string } }>("/v1/repositories/:repositoryId/refs", async (req, reply) => {
     const repository = WorkspaceRepositoryId.safeParse(req.params.repositoryId);
@@ -3880,6 +3883,7 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
             new Date().toISOString(),
           );
 
+        await turnWorkspaceViews.releaseTurnViews(entry.record.runId);
         logger.info(
           { sessionId: req.params.id, status: 204 },
           "http DELETE /sessions/:id",

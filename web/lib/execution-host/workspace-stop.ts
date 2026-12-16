@@ -260,9 +260,10 @@ export async function settleAddressedWorkloadStops(
       .from(executionCommands)
       .where(eq(executionCommands.executionAssignmentId, claim.assignmentId));
     const pendingExecution = commands.some(
-      ({ kind, state }) =>
+      ({ kind, state, transportState }) =>
         preparationEffects.has(kind) &&
-        (state === "accepted" || state === "delivering" || state === "queued"),
+        (state === "accepted" || state === "delivering" || state === "queued" ||
+          transportState === "unknown" || transportState === "reconciliation_required"),
     );
     const [inputLease] = await db.select({ id: workspaceInputPublicationLeases.workspaceId })
       .from(workspaceInputPublicationLeases)

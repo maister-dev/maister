@@ -120,7 +120,8 @@ export async function abandonActiveScratchCapturesInTx(
     const capItems = items.filter((item) => item.captureId === cap.id);
 
     for (const item of capItems) {
-      if (!item.runtimeObjectId || linkedSet.has(item.runtimeObjectId)) continue;
+      if (!item.runtimeObjectId || linkedSet.has(item.runtimeObjectId))
+        continue;
       const key = cap.executionAssignmentId ?? null;
       const bucket = byAssignment.get(key) ?? new Map();
 
@@ -154,7 +155,10 @@ export async function abandonActiveScratchCapturesInTx(
 export async function cleanupAbandonedProvisionalObjects(
   db: Db,
   batches: readonly AbandonedProvisionalObjectBatch[],
-  opts: Readonly<{ executionHosts?: ExecutionHosts; client?: BoundClient }> = {},
+  opts: Readonly<{
+    executionHosts?: ExecutionHosts;
+    client?: BoundClient;
+  }> = {},
 ): Promise<void> {
   for (const batch of batches) {
     if (batch.objects.length === 0) continue;
@@ -168,21 +172,49 @@ export async function cleanupAbandonedProvisionalObjects(
 
       for (const obj of batch.objects) {
         await client.deleteRuntimeObject(obj).catch((err) => {
+          const code =
+            err && typeof err === "object" && "code" in err
+              ? String((err as { code?: unknown }).code ?? "INTERNAL")
+              : "INTERNAL";
+          const reason =
+            err &&
+            typeof err === "object" &&
+            "details" in err &&
+            typeof (err as { details?: { reason?: unknown } }).details
+              ?.reason === "string"
+              ? (err as { details: { reason: string } }).details.reason
+              : "delete_failed";
+
           log.warn(
             {
               runId: batch.runId,
               objectId: obj.objectId,
-              err: err instanceof Error ? err.message : String(err),
+              code,
+              reason,
             },
             "failed best-effort deletion of abandoned Scratch provisional runtime object",
           );
         });
       }
     } catch (err) {
+      const code =
+        err && typeof err === "object" && "code" in err
+          ? String((err as { code?: unknown }).code ?? "INTERNAL")
+          : "INTERNAL";
+      const reason =
+        err &&
+        typeof err === "object" &&
+        "details" in err &&
+        typeof (err as { details?: { reason?: unknown } }).details?.reason ===
+          "string"
+          ? (err as { details: { reason: string } }).details.reason
+          : "client_unavailable";
+
       log.warn(
         {
           runId: batch.runId,
-          err: err instanceof Error ? err.message : String(err),
+          code,
+          reason,
         },
         "skipped provisional runtime object cleanup because execution client was unavailable",
       );
@@ -213,6 +245,7 @@ export async function settleScratchTerminalInTx(
     args.captureReason,
     args.now,
   );
+
   await releaseAssignmentForRun(tx, args.runId, args.releaseReason);
 
   return abandonedBatches;

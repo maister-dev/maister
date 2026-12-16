@@ -13,11 +13,11 @@ import pino from "pino";
 import {
   executionAssignments,
   executionCommands,
-  runMessages,
   executionRuntimeObjects,
   hitlMediaUses,
   hitlRequests,
   mediaPublications,
+  runMessages,
   runs,
   scratchAttachments,
   scratchRuns,
@@ -79,6 +79,7 @@ function commandTargetsMessage(
 ): boolean {
   if (cmd.kind === "session.prompt" && cmd.ownerKind === "scratch_message") {
     const ref = cmd.ownerRef as Record<string, unknown> | null;
+
     if (
       ref?.messageId === messageId ||
       ref?.sourceMessageId === messageId ||
@@ -98,10 +99,12 @@ function commandTargetsMessage(
     const intent = cmd.createIntent as {
       continuation?: { sourceMessageId?: unknown };
     } | null;
+
     if (intent?.continuation?.sourceMessageId === messageId) {
       return true;
     }
   }
+
   return false;
 }
 
@@ -216,12 +219,34 @@ export async function assertScratchTurnProvenUnsent(
   runId: string,
   messageId: string,
 ): Promise<void> {
+  const [msgRow] = await db
+    .select({
+      steerCommandId: runMessages.steerCommandId,
+    })
+    .from(runMessages)
+    .where(and(eq(runMessages.id, messageId), eq(runMessages.runId, runId)))
+    .limit(1);
+
+  const [scratchRow] = await db
+    .select({
+      preCreateIntent: scratchRuns.preCreateIntent,
+    })
+    .from(scratchRuns)
+    .where(eq(scratchRuns.runId, runId))
+    .limit(1);
+
+  const parsedPreCreate = scratchRow?.preCreateIntent
+    ? parseScratchPreCreateIntent(scratchRow.preCreateIntent)
+    : null;
+  const isInitialLaunchMessage = parsedPreCreate?.messageId === messageId;
+
   const commands = await db
     .select({
       id: executionCommands.id,
       kind: executionCommands.kind,
       state: executionCommands.state,
       transportState: executionCommands.transportState,
+      executionAssignmentId: executionCommands.executionAssignmentId,
       ownerKind: executionCommands.ownerKind,
       ownerRef: executionCommands.ownerRef,
       logicalOperationKey: executionCommands.logicalOperationKey,
@@ -231,14 +256,92 @@ export async function assertScratchTurnProvenUnsent(
     .where(
       and(
         eq(executionCommands.runId, runId),
-        inArray(executionCommands.kind, ["session.prompt", "session.create"]),
+        inArray(executionCommands.kind, [
+          "session.prompt",
+          "session.create",
+          "session.steer",
+        ]),
       ),
     );
 
-  for (const cmd of commands) {
-    if (!commandTargetsMessage(cmd, messageId)) continue;
+  // Resolve `session.create` continuations whose `sourceMessageId` equals
+  // `messageId`. Real `initial` / `recovery` / `package_initial` / `package_recovery`
+  // prompt commands key `ownerRef.turnId` by `assignmentId` rather than `messageId`.
+  const linkedCreateAssignments = new Map<string, Set<string>>();
 
-    if (cmd.kind === "session.prompt" && cmd.state === "succeeded") {
+  for (const cmd of commands) {
+    if (cmd.kind !== "session.create") continue;
+    const intent = cmd.createIntent as {
+      continuation?: { sourceMessageId?: unknown; kind?: unknown };
+    } | null;
+
+    if (intent?.continuation?.sourceMessageId !== messageId) continue;
+    const kinds =
+      linkedCreateAssignments.get(cmd.executionAssignmentId) ??
+      new Set<string>();
+
+    if (typeof intent.continuation.kind === "string") {
+      kinds.add(intent.continuation.kind);
+    } else {
+      kinds.add("initial");
+      kinds.add("recovery");
+      kinds.add("package_initial");
+      kinds.add("package_recovery");
+    }
+    linkedCreateAssignments.set(cmd.executionAssignmentId, kinds);
+  }
+
+  for (const cmd of commands) {
+    let targeted = commandTargetsMessage(cmd, messageId);
+
+    if (
+      !targeted &&
+      cmd.kind === "session.steer" &&
+      msgRow?.steerCommandId &&
+      cmd.id === msgRow.steerCommandId
+    ) {
+      targeted = true;
+    }
+
+    if (
+      !targeted &&
+      cmd.kind === "session.prompt" &&
+      cmd.ownerKind === "scratch_message"
+    ) {
+      const ref = cmd.ownerRef as {
+        variant?: unknown;
+        turnId?: unknown;
+        assignmentId?: unknown;
+      } | null;
+      const variant = typeof ref?.variant === "string" ? ref.variant : null;
+
+      if (
+        variant === "initial" ||
+        variant === "recovery" ||
+        variant === "package_initial" ||
+        variant === "package_recovery"
+      ) {
+        const assignmentKinds = linkedCreateAssignments.get(
+          cmd.executionAssignmentId,
+        );
+
+        if (assignmentKinds?.has(variant)) {
+          targeted = true;
+        } else if (
+          isInitialLaunchMessage &&
+          (variant === "initial" || variant === "package_initial")
+        ) {
+          targeted = true;
+        }
+      }
+    }
+
+    if (!targeted) continue;
+
+    if (
+      (cmd.kind === "session.prompt" || cmd.kind === "session.steer") &&
+      cmd.state === "succeeded"
+    ) {
       throw new MaisterError(
         "CONFLICT",
         "Scratch turn already completed; refusing epoch rebind",
@@ -388,6 +491,7 @@ async function republishObjectToCurrentEpoch(args: {
         .from(scratchTurnInputItems)
         .where(eq(scratchTurnInputItems.captureId, existingCap.id))
         .limit(1);
+
       if (existingItem) {
         await tx
           .update(scratchTurnInputItems)
@@ -551,6 +655,7 @@ async function republishObjectToCurrentEpoch(args: {
         readWindow: async (offset, length) => {
           args.signal?.throwIfAborted();
           await recheck(db);
+          if (length === 0) return new Uint8Array(0);
           const read = await readRuntimeObjectContent({
             expected: pinned,
             authorizeWindow: () => recheck(db),
@@ -561,6 +666,7 @@ async function republishObjectToCurrentEpoch(args: {
             signal: args.signal,
             transportForHost,
           });
+
           if (read.object.sha256 !== sha256) {
             throw new MaisterError(
               "PRECONDITION",
@@ -568,6 +674,7 @@ async function republishObjectToCurrentEpoch(args: {
               { details: { reason: "runtime_object_integrity_mismatch" } },
             );
           }
+
           return read.content.bytes;
         },
       });
@@ -627,7 +734,9 @@ export async function rebindScratchTurnUploadsForEpoch(
 
   const objectIds = [
     ...new Set(
-      uploadedRows.map((row) => row.runtimeObjectId ?? row.value).filter(Boolean),
+      uploadedRows
+        .map((row) => row.runtimeObjectId ?? row.value)
+        .filter(Boolean),
     ),
   ];
   const objectRows = await db
@@ -639,6 +748,7 @@ export async function rebindScratchTurnUploadsForEpoch(
   const needsRebind = uploadedRows.filter((row) => {
     const objId = row.runtimeObjectId ?? row.value;
     const obj = objectById.get(objId);
+
     return !(
       obj &&
       obj.state === "available" &&
@@ -742,6 +852,7 @@ export async function rebindScratchTurnUploadsForEpoch(
         if (!updatedAttachment) throw new MaisterError("CONFLICT", "Scratch attachment changed during rebind");
 
         const doneAt = new Date();
+
         await tx
           .update(scratchTurnInputItems)
           .set({ publicationState: "verified", updatedAt: doneAt })
@@ -808,15 +919,17 @@ export async function rebindScratchQuestionMediaForEpoch(args: {
     overrides: ReadonlyMap<string, string>;
     captureIds: readonly string[];
     rechecks: readonly ((tx: Db) => Promise<void>)[];
+    leases: ReadonlyMap<string, ScratchPublicationLease>;
   }>
 > {
   const { db, runId, messageId, operationId, client } = args;
   const overrides = new Map<string, string>();
   const captureIds: string[] = [];
   const rechecks: ((tx: Db) => Promise<void>)[] = [];
+  const leases = new Map<string, ScratchPublicationLease>();
 
   if (!operationId?.startsWith("scratch-ask:")) {
-    return { overrides, captureIds, rechecks };
+    return { overrides, captureIds, rechecks, leases };
   }
   const hitlRequestId = operationId.slice("scratch-ask:".length);
 
@@ -858,7 +971,7 @@ export async function rebindScratchQuestionMediaForEpoch(args: {
       object.assignmentEpoch !== client.assignment.epoch,
   );
 
-  if (stale.length === 0) return { overrides, captureIds, rechecks };
+  if (stale.length === 0) return { overrides, captureIds, rechecks, leases };
 
   await assertScratchTurnProvenUnsent(db, runId, messageId);
   const { workspaceId, actorUserId } = await assertWorkspaceEvidenceUnchanged(db, args);
@@ -887,7 +1000,7 @@ export async function rebindScratchQuestionMediaForEpoch(args: {
         ? publication.sourceWitness.name
         : object.logicalName;
 
-    const { provisionalCaptureId, recheck } = await republishObjectToCurrentEpoch({
+    const { provisionalCaptureId, recheck, lease } = await republishObjectToCurrentEpoch({
       db,
       runId,
       messageId,
@@ -907,9 +1020,10 @@ export async function rebindScratchQuestionMediaForEpoch(args: {
     });
 
     captureIds.push(provisionalCaptureId);
+    leases.set(provisionalCaptureId, lease);
     rechecks.push(recheck);
     overrides.set(object.id, targetObjectId);
   }
 
-  return { overrides, captureIds, rechecks };
+  return { overrides, captureIds, rechecks, leases };
 }

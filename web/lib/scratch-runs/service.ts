@@ -71,6 +71,7 @@ import { issueScratchKnowledgeFacade } from "./knowledge-credential";
 import { readActiveDeliveryLease } from "@/lib/execution-host/enrollment/session-lease";
 import { idleWorkspaceChecks, requireScratchFileSupport } from "./workspace-files";
 
+import { pgErrorOf } from "@/lib/db/pg-error";
 import { evaluateHostCapability } from "@/lib/execution-host/capability-decision";
 import {
   resolveAmbientMemoryEnabled,
@@ -4282,6 +4283,131 @@ export async function dispatchQueuedScratchMessages(
   ) {
     return { dispatched: false, skipped: "not_waiting" };
   }
+  const [queuedRunMeta] = await db
+    .select({
+      projectId: runs.projectId,
+      localPackageId: runs.localPackageId,
+      createdByUserId: runs.createdByUserId,
+      brainContext: runs.brainContext,
+    })
+    .from(runs)
+    .where(eq(runs.id, runId));
+
+  // B6: Verify original sender & knowledge disclosure grants BEFORE performing
+  // any host-side epoch rebinding or ambient retrieval so revoked members never
+  // read/reupload bytes or mutate `scratch_attachments`.
+  if (queued.senderUserId) {
+    try {
+      if (queuedRunMeta?.projectId) {
+        await authorizeProjectScratchRun(
+          db,
+          runId,
+          queued.senderUserId,
+          "operateScratchRun",
+        );
+        let preDisclosureContended = false;
+
+        try {
+          await authorizeRunsKnowledgeDisclosure(
+            db,
+            { kind: "user", userId: queued.senderUserId },
+            [runId],
+            { noWait: true },
+          );
+        } catch (discErr) {
+          if (pgErrorOf(discErr)?.code === "55P03") {
+            preDisclosureContended = true;
+          } else {
+            throw discErr;
+          }
+        }
+        if (preDisclosureContended) {
+          const stillWaiting = await db.transaction(async (tx: Db) => {
+            await lockScratchRunRows(tx, runId);
+            const [s] = await tx
+              .select({
+                dialogStatus: scratchRuns.dialogStatus,
+                errorMetadata: scratchRuns.errorMetadata,
+              })
+              .from(scratchRuns)
+              .where(eq(scratchRuns.runId, runId));
+
+            if (
+              s?.dialogStatus !== "WaitingForUser" ||
+              s.errorMetadata?.reason === "context_exhausted"
+            ) {
+              return false;
+            }
+            await authorizeRunsKnowledgeDisclosure(
+              tx,
+              { kind: "user", userId: queued.senderUserId! },
+              [runId],
+            );
+
+            return true;
+          });
+
+          if (!stillWaiting) {
+            log.info(
+              { runId, reason: "not_waiting" },
+              "scratch-queued-dispatch-skipped",
+            );
+
+            return { dispatched: false, skipped: "not_waiting" };
+          }
+        }
+      } else if (queuedRunMeta?.localPackageId) {
+        await assertLocalPackageAssistantActor(
+          {
+            createdByUserId: queuedRunMeta.createdByUserId,
+            localPackageId: queuedRunMeta.localPackageId,
+          },
+          queued.senderUserId,
+          { requireLock: true },
+          db,
+        );
+      }
+    } catch (grantErr) {
+      const reason =
+        isMaisterError(grantErr) && typeof grantErr.details?.reason === "string"
+          ? grantErr.details.reason
+          : "sender_grant_revoked";
+      const code = isMaisterError(grantErr) ? grantErr.code : "UNAUTHORIZED";
+
+      await db.transaction(async (tx: Db) => {
+        await lockScratchRunRows(tx, runId);
+        const [waiting] = await tx
+          .select({ dialogStatus: scratchRuns.dialogStatus })
+          .from(scratchRuns)
+          .where(eq(scratchRuns.runId, runId));
+
+        if (waiting?.dialogStatus !== "WaitingForUser") return;
+        await tx
+          .update(scratchRuns)
+          .set({
+            errorCode: code,
+            errorMessage:
+              "Queued turn blocked because sender authorization changed",
+            errorMetadata: {
+              reason,
+              blockedMessageId: queued.id,
+            },
+            updatedAt: new Date(),
+          })
+          .where(eq(scratchRuns.runId, runId));
+      });
+      if (opts.source === "redrive") {
+        log.warn(
+          { runId, reason },
+          "scratch-queued-redrive-blocked-unauthorized-sender",
+        );
+
+        return { dispatched: false, skipped: "not_waiting" };
+      }
+      throw grantErr;
+    }
+  }
+
   let branchLaunchPayload: Awaited<
     ReturnType<typeof readQueuedBranchLaunchPayload>
   >;
@@ -4291,7 +4417,21 @@ export async function dispatchQueuedScratchMessages(
   let execution: ScratchExecution;
   let reboundQuestionObjects: ReadonlyMap<string, string> = new Map();
   let reboundQuestionCaptureIds: readonly string[] = [];
-  let questionRechecks: Awaited<ReturnType<typeof rebindScratchQuestionMediaForEpoch>>["rechecks"] = [];
+  let questionRebind: Awaited<ReturnType<typeof rebindScratchQuestionMediaForEpoch>> | undefined;
+
+  const cleanupUncommittedQuestionRebinds = async (reasonCode: string) => {
+    if (reboundQuestionCaptureIds.length === 0) return;
+    const ids = [...reboundQuestionCaptureIds];
+
+    reboundQuestionCaptureIds = [];
+    for (const capId of ids) {
+      const lease = questionRebind?.leases.get(capId);
+      if (!lease) throw new MaisterError("CONFLICT", "Missing Scratch answer rebind lease");
+      await abandonScratchTurnInputCapture(db, capId, "abandoned", reasonCode, {
+        client: execution.client, executionHosts, lease,
+      });
+    }
+  };
 
   try {
     execution = await scratchExecution(db, runId, executionHosts);
@@ -4312,9 +4452,10 @@ export async function dispatchQueuedScratchMessages(
       executionHosts,
       signal: opts.signal,
     });
+
+    questionRebind = reboundQuestion;
     reboundQuestionObjects = reboundQuestion.overrides;
     reboundQuestionCaptureIds = reboundQuestion.captureIds;
-    questionRechecks = reboundQuestion.rechecks;
     initialSource = candidate.branchSourceRunId
       ? null
       : await readProductScratchInitialSource(db, runId, queued.id);
@@ -4322,8 +4463,14 @@ export async function dispatchQueuedScratchMessages(
       ? await readQueuedBranchLaunchPayload(db, runId, queued.id)
       : null;
   } catch (err) {
+    await cleanupUncommittedQuestionRebinds("queued_bind_refused");
     // Binding precedes the claim: a refusal cannot strand a prompted row.
-    // Preserve the visible retry diagnostic only while this queue still waits.
+    // Preserve a sanitized retry diagnostic only while this queue still waits.
+    const safeReason =
+      isMaisterError(err) && typeof err.details?.reason === "string"
+        ? err.details.reason
+        : "queued_bind_refused";
+
     await db.transaction(async (tx: Db) => {
       await lockScratchRunRows(tx, runId);
       const [waiting] = await tx
@@ -4336,24 +4483,22 @@ export async function dispatchQueuedScratchMessages(
         .update(scratchRuns)
         .set({
           errorCode: isMaisterError(err) ? err.code : "CRASH",
-          errorMessage: err instanceof Error ? err.message : String(err),
+          errorMessage: "Queued turn could not be prepared for dispatch",
+          errorMetadata: { reason: safeReason },
           updatedAt: new Date(),
         })
         .where(eq(scratchRuns.runId, runId));
       log.warn(
-        { runId, code: isMaisterError(err) ? err.code : "CRASH" },
+        {
+          runId,
+          code: isMaisterError(err) ? err.code : "CRASH",
+          reason: safeReason,
+        },
         "scratch-queued-bind-refused",
       );
     });
     throw err;
   }
-  const [queuedRunMeta] = await db
-    .select({
-      projectId: runs.projectId,
-      brainContext: runs.brainContext,
-    })
-    .from(runs)
-    .where(eq(runs.id, runId));
   const queuedProjectSlug = queuedRunMeta?.projectId
     ? ((
         await db
@@ -4362,267 +4507,295 @@ export async function dispatchQueuedScratchMessages(
           .where(eq(projects.id, queuedRunMeta.projectId))
       )[0]?.slug ?? null)
     : null;
-  const queuedAmbient = await assembleScratchAmbientContext({
-    db,
-    runId,
-    projectId: queuedRunMeta?.projectId ?? null,
-    projectSlug: queuedProjectSlug,
-    brainContext: queuedRunMeta?.brainContext ?? null,
-    userId: queued.senderUserId,
-    queryText: queued.content,
-    scratchMessageId: queued.id,
-    scratchTurnSeq: queued.sequence,
-    persistSnapshot: false,
-  });
+  let queuedAmbient: Awaited<ReturnType<typeof assembleScratchAmbientContext>>;
 
-  await prepareScratchPromptAuthoring(db, runId);
-  const claim = await db.transaction(async (tx: Db) => {
-    await lockScratchRunRows(tx, runId);
-    const [scratch] = await tx
-      .select({
-        dialogStatus: scratchRuns.dialogStatus,
-        errorMetadata: scratchRuns.errorMetadata,
-      })
-      .from(scratchRuns)
-      .where(eq(scratchRuns.runId, runId));
-
-    if (
-      scratch?.dialogStatus !== "WaitingForUser" ||
-      scratch.errorMetadata?.reason === "context_exhausted"
-    )
-      return { skipped: "not_waiting" as const };
-    const [oldest] = await tx
-      .select()
-      .from(runMessages)
-      .where(
-        and(eq(runMessages.runId, runId), eq(runMessages.delivery, "queued")),
-      )
-      .orderBy(
-        sql`CASE WHEN ${runMessages.viaOperationId} LIKE 'scratch-ask:%' THEN 0 ELSE 1 END`,
-        asc(runMessages.sequence),
-      )
-      .limit(1);
-
-    if (!oldest) return { skipped: "nothing_queued" as const };
-    if (oldest.id !== queued.id)
-      return { skipped: "candidate_changed" as const };
-    const [owner] = await tx
-      .select({
-        runStatus: runs.status,
-        runKind: runs.runKind,
-        localPackageId: runs.localPackageId,
-        createdByUserId: runs.createdByUserId,
-        projectId: runs.projectId,
-        ownershipKind: workspaces.ownershipKind,
-        worktreePath: workspaces.worktreePath,
-        parentRepoPath: workspaces.parentRepoPath,
-        executionHostId: workspaces.executionHostId,
-        executionWorkspaceId: workspaces.executionWorkspaceId,
-        workspaceGeneration: workspaces.workspaceGeneration,
-        removedAt: workspaces.removedAt,
-      })
-      .from(runs)
-      .leftJoin(workspaces, eq(workspaces.runId, runs.id))
-      .where(eq(runs.id, runId));
-
-    // ADR-245 T26: recheck original sender and source grants on dequeue before
-    // claiming `queued -> prompted` or touching ACP.
-    if (oldest.senderUserId) {
-      try {
-        if (owner?.projectId) {
-          await authorizeProjectScratchRun(
-            tx,
-            runId,
-            oldest.senderUserId,
-            "operateScratchRun",
-          );
-          await authorizeRunsKnowledgeDisclosure(
-            tx,
-            { kind: "user", userId: oldest.senderUserId },
-            [runId],
-          );
-        } else if (owner?.localPackageId) {
-          await assertLocalPackageAssistantActor(
-            {
-              createdByUserId: owner.createdByUserId,
-              localPackageId: owner.localPackageId,
-            },
-            oldest.senderUserId,
-            { requireLock: true },
-            tx,
-          );
-        }
-      } catch (grantErr) {
-        const reason =
-          isMaisterError(grantErr) && typeof grantErr.details?.reason === "string"
-            ? grantErr.details.reason
-            : "sender_grant_revoked";
-        const code = isMaisterError(grantErr) ? grantErr.code : "UNAUTHORIZED";
-        await tx
-          .update(scratchRuns)
-          .set({
-            errorCode: code,
-            errorMessage: "Queued turn blocked because sender authorization changed",
-            errorMetadata: {
-              reason,
-              blockedMessageId: oldest.id,
-            },
-            updatedAt: new Date(),
-          })
-          .where(eq(scratchRuns.runId, runId));
-        return { skipped: "sender_unauthorized" as const, error: grantErr };
-      }
-    }
-
-    const [moved] = await tx
-      .update(runMessages)
-      .set({ delivery: "prompted" })
-      .where(
-        and(eq(runMessages.id, oldest.id), eq(runMessages.delivery, "queued")),
-      )
-      .returning({ id: runMessages.id });
-
-    if (!moved) return { skipped: "cas_lost" as const };
-    const activeSession = await loadActiveRunSession(tx, runId);
-
-    if (!activeSession?.hostSessionId)
-      throw new MaisterError(
-        "PRECONDITION",
-        `scratch run ${runId} has no live supervisor session`,
-      );
-    const now = new Date();
-
-    await tx
-      .update(scratchRuns)
-      .set({
-        dialogStatus: "Running",
-        updatedAt: now,
-        errorCode: null,
-        errorMessage: null,
-        errorMetadata: null,
-      })
-      .where(eq(scratchRuns.runId, runId));
-    await tx
-      .update(runs)
-      .set({
-        status: "Running",
-        currentStepId: scratchStepId(),
-        resumeStartedAt: now,
-      })
-      .where(eq(runs.id, runId));
-    const [remaining] = await tx
-      .select({ count: sql<number>`count(*)::int` })
-      .from(runMessages)
-      .where(
-        and(eq(runMessages.runId, runId), eq(runMessages.delivery, "queued")),
-      );
-    const stored = await tx
-      .select()
-      .from(scratchAttachments)
-      .where(eq(scratchAttachments.messageId, oldest.id))
-      .orderBy(
-        sql`${scratchAttachments.ordinal} ASC NULLS LAST`,
-        asc(scratchAttachments.createdAt),
-        asc(scratchAttachments.id),
-      );
-    const attachments = [
-      ...stored,
-      ...(await readScratchQuestionMediaForPrompt(tx, {
-        runId,
-        assignmentId: execution.client.assignment.id,
-        assignmentEpoch: execution.client.assignment.epoch,
-        operationId: oldest.viaOperationId,
-        reboundObjectIds: reboundQuestionObjects,
-      })),
-    ];
-
-    if (reboundQuestionCaptureIds.length > 0) {
-      for (const check of questionRechecks) await check(tx);
-      await tx
-        .update(scratchTurnInputItems)
-        .set({ publicationState: "verified", updatedAt: now })
-        .where(
-          inArray(scratchTurnInputItems.captureId, [...reboundQuestionCaptureIds]),
-        );
-      await tx
-        .update(scratchTurnInputCaptures)
-        .set({ state: "published", updatedAt: now, leaseToken: null, leaseExpiresAt: null })
-        .where(
-          inArray(scratchTurnInputCaptures.id, [...reboundQuestionCaptureIds]),
-        );
-    }
-
-    const queuedSkillsPrompt =
-      owner?.ownershipKind === "host_owned" || !owner?.worktreePath
-        ? ""
-        : await resolveScratchWorkspaceSkillsPrompt(
-            {
-              ownershipKind: "local",
-              worktreePath: owner.worktreePath,
-              parentRepoPath: owner.parentRepoPath ?? owner.worktreePath,
-              removedAt: owner.removedAt ?? null,
-            },
-            runId,
-          );
-    const ambientSnapshotId =
-      queuedAmbient &&
-      (await persistScratchAmbientSnapshotInTx(tx, {
-        runId,
-        projectId: owner?.projectId ?? null,
-        userId: queued.senderUserId,
-        scratchMessageId: oldest.id,
-        scratchTurnSeq: oldest.sequence,
-        bundle: queuedAmbient,
-      }));
-    const prompt = assembleScratchTurnPrompt({
-      rawPrompt: oldest.content,
-      capabilityAgent: activeSession.capabilityAgent,
+  try {
+    queuedAmbient = await assembleScratchAmbientContext({
+      db,
       runId,
-      skillsPrompt: queuedSkillsPrompt,
-      ambientPromptBlock:
-        ambientSnapshotId && queuedAmbient ? queuedAmbient.promptBlock : null,
-    });
-    const intent = await freezeScratchPromptIntent(tx, {
-      client: execution.client,
-      hostSessionId: activeSession.hostSessionId,
-      owner: {
-        variant: "message",
-        messageId: oldest.id,
-        sequence: oldest.sequence,
-      },
-      sourceMessageId: oldest.id,
-      payload: branchLaunchPayload ?? {
-        stepId: scratchStepId(),
-        ...productScratchPrompt(
-          prompt,
-          scratchPromptContentBlocks(
-            prompt,
-            promptAttachmentOrder(attachments),
-            { useWorkspaceFileRef: owner?.ownershipKind === "host_owned" },
-          ),
-          initialSource && initialSource.messageId === oldest.id
-            ? initialSource.preview
-            : null,
-        ),
-      },
+      projectId: queuedRunMeta?.projectId ?? null,
+      projectSlug: queuedProjectSlug,
+      brainContext: queuedRunMeta?.brainContext ?? null,
+      userId: queued.senderUserId,
+      queryText: queued.content,
+      scratchMessageId: queued.id,
+      scratchTurnSeq: queued.sequence,
+      persistSnapshot: false,
     });
 
-    return {
-      intent,
-      message: oldest as {
-        id: string;
-        sequence: number;
-        content: string;
-        createdAt: Date;
-      },
-      isLocalPackageAssistant: !owner?.projectId,
-      hostSessionId: activeSession.hostSessionId as string,
-      capabilityAgent: activeSession.capabilityAgent ?? null,
-      remaining: remaining?.count ?? 0,
-      attachments: promptAttachmentOrder(attachments),
-    };
+    await prepareScratchPromptAuthoring(db, runId);
+  } catch (err) {
+    await cleanupUncommittedQuestionRebinds("queued_authoring_failed");
+    throw err;
+  }
+
+  const claim = await db.transaction(async (tx: Db) => {
+      await lockScratchRunRows(tx, runId);
+      const [scratch] = await tx
+        .select({
+          dialogStatus: scratchRuns.dialogStatus,
+          errorMetadata: scratchRuns.errorMetadata,
+        })
+        .from(scratchRuns)
+        .where(eq(scratchRuns.runId, runId));
+
+      if (
+        scratch?.dialogStatus !== "WaitingForUser" ||
+        scratch.errorMetadata?.reason === "context_exhausted"
+      )
+        return { skipped: "not_waiting" as const };
+      const [oldest] = await tx
+        .select()
+        .from(runMessages)
+        .where(
+          and(eq(runMessages.runId, runId), eq(runMessages.delivery, "queued")),
+        )
+        .orderBy(
+          sql`CASE WHEN ${runMessages.viaOperationId} LIKE 'scratch-ask:%' THEN 0 ELSE 1 END`,
+          asc(runMessages.sequence),
+        )
+        .limit(1);
+
+      if (!oldest) return { skipped: "nothing_queued" as const };
+      if (oldest.id !== queued.id)
+        return { skipped: "candidate_changed" as const };
+      const [owner] = await tx
+        .select({
+          runStatus: runs.status,
+          runKind: runs.runKind,
+          localPackageId: runs.localPackageId,
+          createdByUserId: runs.createdByUserId,
+          projectId: runs.projectId,
+          ownershipKind: workspaces.ownershipKind,
+          worktreePath: workspaces.worktreePath,
+          parentRepoPath: workspaces.parentRepoPath,
+          executionHostId: workspaces.executionHostId,
+          executionWorkspaceId: workspaces.executionWorkspaceId,
+          workspaceGeneration: workspaces.workspaceGeneration,
+          removedAt: workspaces.removedAt,
+        })
+        .from(runs)
+        .leftJoin(workspaces, eq(workspaces.runId, runs.id))
+        .where(eq(runs.id, runId));
+
+      // ADR-245 T26: recheck original sender and source grants on dequeue before
+      // claiming `queued -> prompted` or touching ACP.
+      if (oldest.senderUserId) {
+        try {
+          if (owner?.projectId) {
+            await authorizeProjectScratchRun(
+              tx,
+              runId,
+              oldest.senderUserId,
+              "operateScratchRun",
+            );
+            await authorizeRunsKnowledgeDisclosure(
+              tx,
+              { kind: "user", userId: oldest.senderUserId },
+              [runId],
+            );
+          } else if (owner?.localPackageId) {
+            await assertLocalPackageAssistantActor(
+              {
+                createdByUserId: owner.createdByUserId,
+                localPackageId: owner.localPackageId,
+              },
+              oldest.senderUserId,
+              { requireLock: true },
+              tx,
+            );
+          }
+        } catch (grantErr) {
+          const reason =
+            isMaisterError(grantErr) &&
+            typeof grantErr.details?.reason === "string"
+              ? grantErr.details.reason
+              : "sender_grant_revoked";
+          const code = isMaisterError(grantErr)
+            ? grantErr.code
+            : "UNAUTHORIZED";
+
+          await tx
+            .update(scratchRuns)
+            .set({
+              errorCode: code,
+              errorMessage:
+                "Queued turn blocked because sender authorization changed",
+              errorMetadata: {
+                reason,
+                blockedMessageId: oldest.id,
+              },
+              updatedAt: new Date(),
+            })
+            .where(eq(scratchRuns.runId, runId));
+
+          return { skipped: "sender_unauthorized" as const, error: grantErr };
+        }
+      }
+
+      const [moved] = await tx
+        .update(runMessages)
+        .set({ delivery: "prompted" })
+        .where(
+          and(
+            eq(runMessages.id, oldest.id),
+            eq(runMessages.delivery, "queued"),
+          ),
+        )
+        .returning({ id: runMessages.id });
+
+      if (!moved) return { skipped: "cas_lost" as const };
+      const activeSession = await loadActiveRunSession(tx, runId);
+
+      if (!activeSession?.hostSessionId)
+        throw new MaisterError(
+          "PRECONDITION",
+          `scratch run ${runId} has no live supervisor session`,
+        );
+      const now = new Date();
+
+      await tx
+        .update(scratchRuns)
+        .set({
+          dialogStatus: "Running",
+          updatedAt: now,
+          errorCode: null,
+          errorMessage: null,
+          errorMetadata: null,
+        })
+        .where(eq(scratchRuns.runId, runId));
+      await tx
+        .update(runs)
+        .set({
+          status: "Running",
+          currentStepId: scratchStepId(),
+          resumeStartedAt: now,
+        })
+        .where(eq(runs.id, runId));
+      const [remaining] = await tx
+        .select({ count: sql<number>`count(*)::int` })
+        .from(runMessages)
+        .where(
+          and(eq(runMessages.runId, runId), eq(runMessages.delivery, "queued")),
+        );
+      const stored = await tx
+        .select()
+        .from(scratchAttachments)
+        .where(eq(scratchAttachments.messageId, oldest.id))
+        .orderBy(
+          sql`${scratchAttachments.ordinal} ASC NULLS LAST`,
+          asc(scratchAttachments.createdAt),
+          asc(scratchAttachments.id),
+        );
+      const attachments = [
+        ...stored,
+        ...(await readScratchQuestionMediaForPrompt(tx, {
+          runId,
+          assignmentId: execution.client.assignment.id,
+          assignmentEpoch: execution.client.assignment.epoch,
+          operationId: oldest.viaOperationId,
+          reboundObjectIds: reboundQuestionObjects,
+        })),
+      ];
+
+      if (reboundQuestionCaptureIds.length > 0) {
+        if (!questionRebind) throw new MaisterError("CONFLICT", "Missing Scratch answer ownership");
+        for (const check of questionRebind.rechecks) await check(tx);
+        await tx
+          .update(scratchTurnInputItems)
+          .set({ publicationState: "verified", updatedAt: now })
+          .where(
+            inArray(scratchTurnInputItems.captureId, [
+              ...reboundQuestionCaptureIds,
+            ]),
+          );
+        await tx
+          .update(scratchTurnInputCaptures)
+          .set({ state: "published", updatedAt: now, leaseToken: null, leaseExpiresAt: null })
+          .where(
+            inArray(scratchTurnInputCaptures.id, [
+              ...reboundQuestionCaptureIds,
+            ]),
+          );
+      }
+
+      const queuedSkillsPrompt =
+        owner?.ownershipKind === "host_owned" || !owner?.worktreePath
+          ? ""
+          : await resolveScratchWorkspaceSkillsPrompt(
+              {
+                ownershipKind: "local",
+                worktreePath: owner.worktreePath,
+                parentRepoPath: owner.parentRepoPath ?? owner.worktreePath,
+                removedAt: owner.removedAt ?? null,
+              },
+              runId,
+            );
+      const ambientSnapshotId =
+        queuedAmbient &&
+        (await persistScratchAmbientSnapshotInTx(tx, {
+          runId,
+          projectId: owner?.projectId ?? null,
+          userId: queued.senderUserId,
+          scratchMessageId: oldest.id,
+          scratchTurnSeq: oldest.sequence,
+          bundle: queuedAmbient,
+        }));
+      const prompt = assembleScratchTurnPrompt({
+        rawPrompt: oldest.content,
+        capabilityAgent: activeSession.capabilityAgent,
+        runId,
+        skillsPrompt: queuedSkillsPrompt,
+        ambientPromptBlock:
+          ambientSnapshotId && queuedAmbient ? queuedAmbient.promptBlock : null,
+      });
+      const intent = await freezeScratchPromptIntent(tx, {
+        client: execution.client,
+        hostSessionId: activeSession.hostSessionId,
+        owner: {
+          variant: "message",
+          messageId: oldest.id,
+          sequence: oldest.sequence,
+        },
+        sourceMessageId: oldest.id,
+        payload: branchLaunchPayload ?? {
+          stepId: scratchStepId(),
+          ...productScratchPrompt(
+            prompt,
+            scratchPromptContentBlocks(
+              prompt,
+              promptAttachmentOrder(attachments),
+              { useWorkspaceFileRef: owner?.ownershipKind === "host_owned" },
+            ),
+            initialSource && initialSource.messageId === oldest.id
+              ? initialSource.preview
+              : null,
+          ),
+        },
+      });
+
+      return {
+        intent,
+        message: oldest as {
+          id: string;
+          sequence: number;
+          content: string;
+          createdAt: Date;
+        },
+        isLocalPackageAssistant: !owner?.projectId,
+        hostSessionId: activeSession.hostSessionId as string,
+        capabilityAgent: activeSession.capabilityAgent ?? null,
+        remaining: remaining?.count ?? 0,
+        attachments: promptAttachmentOrder(attachments),
+      };
+  }).catch(async (err: unknown): Promise<never> => {
+    await cleanupUncommittedQuestionRebinds("queued_claim_failed");
+    throw err;
   });
 
+  if ("skipped" in claim) {
+    await cleanupUncommittedQuestionRebinds(`queued_claim_${claim.skipped}`);
+  }
   if (claim.skipped === "candidate_changed") {
     return dispatchQueuedScratchMessages(db, runId, executionHosts, opts);
   }
@@ -5973,11 +6146,12 @@ export async function stopScratchWorkbench(
     };
   }
 
+  let addressedStopClaim: Awaited<ReturnType<typeof claimAddressedRunStop>> | undefined;
   if (workspace?.ownershipKind === "host_owned" && !workspace.removedAt) {
     if (!opts.requestedBy) throw new MaisterError("UNAUTHORIZED", "Scratch Stop requires its requesting operator");
-    const claim = await claimAddressedRunStop(db, runId, opts.requestedBy);
-    if (!claim.alreadyStopped)
-      await settleAddressedWorkloadStops(db, claim, { timeoutMs: opts.settleTimeoutMs });
+    addressedStopClaim = await claimAddressedRunStop(db, runId, opts.requestedBy);
+    if (!addressedStopClaim.alreadyStopped)
+      await settleAddressedWorkloadStops(db, addressedStopClaim, { timeoutMs: opts.settleTimeoutMs });
   }
   const now = new Date();
   let supervisorStopped = false;
@@ -6000,6 +6174,48 @@ export async function stopScratchWorkbench(
     // stop, discard or crash that ended the dialog first wins, and this one
     // writes — and emits — nothing.
     await lockScratchRunRows(tx, runId);
+    if (addressedStopClaim && !addressedStopClaim.alreadyStopped) {
+      const [stillActiveWorkload] = await tx
+        .select({ id: executionCommands.id })
+        .from(executionCommands)
+        .where(
+          and(
+            eq(
+              executionCommands.executionAssignmentId,
+              addressedStopClaim.assignmentId,
+            ),
+            inArray(executionCommands.kind, [
+              "session.create",
+              "workspace.prepare",
+              "workspace.materialize",
+              "workspace.checkpoint",
+              "workspace.restore",
+              "runtime_object.reserve",
+              "runtime_object.upload",
+            ]),
+            or(
+              inArray(executionCommands.state, [
+                "queued",
+                "delivering",
+                "accepted",
+              ]),
+              inArray(executionCommands.transportState, [
+                "unknown",
+                "reconciliation_required",
+              ]),
+            ),
+          ),
+        )
+        .limit(1);
+
+      if (stillActiveWorkload) {
+        throw new MaisterError(
+          "EXECUTOR_UNAVAILABLE",
+          "Stop is waiting for the selected supervisor to prove workload retirement",
+          { details: { reason: "addressed_stop_pending" } },
+        );
+      }
+    }
     const [lockedRun] = await tx
       .select({ status: runs.status, projectId: runs.projectId })
       .from(runs)

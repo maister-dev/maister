@@ -2,14 +2,20 @@ import "server-only";
 
 import { sql, type SQLWrapper } from "drizzle-orm";
 
-import { executionAssignments, executionHostSlotReservations, taskLaunchHostReservations } from "@/lib/db/schema";
+import {
+  executionAssignments,
+  executionHostSlotReservations,
+  taskLaunchHostReservations,
+} from "@/lib/db/schema";
 
 // A manager transition alone cannot prove that an accepted child has stopped.
-export function retainedExecutionRisk(assignmentId: typeof executionAssignments.id) {
+export function retainedExecutionRisk(
+  assignmentId: typeof executionAssignments.id,
+) {
   return sql`(
     EXISTS (SELECT 1 FROM execution_commands c
       WHERE c.execution_assignment_id = ${assignmentId} AND c.attempts > 0
-      AND c.kind IN ('workspace.prepare','workspace.materialize','workspace.run','session.create','session.prompt')
+      AND c.kind IN ('workspace.prepare','workspace.materialize','workspace.run','session.create','session.prompt','runtime_object.reserve','runtime_object.upload')
       AND NOT (c.kind='workspace.run' AND (
         (c.state='succeeded' AND coalesce(c.result->>'quiescence' = 'proved' AND c.result ? 'eventId', false)) OR
         (c.state='failed' AND coalesce(c.last_error ? 'eventId', false)) OR
@@ -45,10 +51,13 @@ export function occupiesExecutionHostSlot() {
 }
 
 /** Pending predecessor assignments have no debit until they enter admission. */
-export function reservedHostOccupancy(hostId: string | SQLWrapper, filter?: Readonly<{
-  assignment: SQLWrapper;
-  provisional: SQLWrapper;
-}>) {
+export function reservedHostOccupancy(
+  hostId: string | SQLWrapper,
+  filter?: Readonly<{
+    assignment: SQLWrapper;
+    provisional: SQLWrapper;
+  }>,
+) {
   return sql`(
     (SELECT count(*) FROM ${executionHostSlotReservations}
      JOIN ${executionAssignments} ON ${executionAssignments.id} = ${executionHostSlotReservations.assignmentId}

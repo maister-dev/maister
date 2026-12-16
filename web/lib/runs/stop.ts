@@ -253,7 +253,7 @@ async function stopAddressedFlowForUser(
 }
 
 /** Resume one durable operator Stop after the normal command worker has obtained proof. */
-export async function recoverAddressedFlowStop(db: Db): Promise<void> {
+async function nextAddressedStop(db: Db, kinds: Array<"flow" | "agent" | "scratch">) {
   const [ready] = await db
     .select({
       runId: runs.id,
@@ -272,6 +272,7 @@ export async function recoverAddressedFlowStop(db: Db): Promise<void> {
       and(
         eq(executionAssignments.state, "active"),
         isNotNull(executionAssignments.addressedStopRequestedAt),
+        inArray(runs.runKind, kinds),
         inArray(runs.status, addressedRunStopStates),
         sql`NOT EXISTS (
           WITH RECURSIVE ancestors AS (
@@ -287,8 +288,10 @@ export async function recoverAddressedFlowStop(db: Db): Promise<void> {
         sql`NOT EXISTS (SELECT 1 FROM ${executionCommands} command
       WHERE command.execution_assignment_id = ${executionAssignments.id}
       AND ((command.kind = 'workspace.cancel' AND command.state <> 'succeeded')
-        OR (command.kind IN ('session.create', 'workspace.prepare', 'workspace.materialize', 'workspace.checkpoint', 'workspace.restore')
-          AND command.state IN ('queued', 'delivering', 'accepted'))))`,
+        OR (command.kind IN ('session.create', 'workspace.prepare', 'workspace.materialize', 'workspace.checkpoint', 'workspace.restore',
+            'runtime_object.reserve', 'runtime_object.upload')
+          AND (command.state IN ('queued', 'delivering', 'accepted')
+            OR command.transport_state IN ('unknown', 'reconciliation_required')))))`,
       ),
     )
     .orderBy(
@@ -297,15 +300,20 @@ export async function recoverAddressedFlowStop(db: Db): Promise<void> {
     )
     .limit(1);
 
+  return ready;
+}
+
+export async function recoverAddressedFlowStop(db: Db): Promise<void> {
+  const ready = await nextAddressedStop(db, ["flow", "agent"]);
+  if (ready?.userId) await stopProjectRunForUser(db, ready.userId, ready.runId);
+}
+
+/** Resume only a committed Scratch Stop, including an administrator's private slot Stop. */
+export async function recoverAddressedScratchStop(db: Db): Promise<void> {
+  const ready = await nextAddressedStop(db, ["scratch"]);
   if (!ready?.userId) return;
-  if (ready.runKind === "scratch") {
-    // Resume only the committed operational Stop, including a private slot
-    // stopped by an administrator. This worker never returns dialog data.
-    const { stopScratchWorkbench } = await import("@/lib/scratch-runs/service");
-    await stopScratchWorkbench(ready.runId, { db, requestedBy: ready.userId });
-    return;
-  }
-  await stopProjectRunForUser(db, ready.userId, ready.runId);
+  const { stopScratchWorkbench } = await import("@/lib/scratch-runs/service");
+  await stopScratchWorkbench(ready.runId, { db, requestedBy: ready.userId });
 }
 
 async function authorizeCompanyStop(

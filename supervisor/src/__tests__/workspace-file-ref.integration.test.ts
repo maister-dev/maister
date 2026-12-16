@@ -8,7 +8,6 @@ import {
   readFile,
   realpath,
   rename,
-  rm,
   symlink,
   writeFile,
 } from "node:fs/promises";
@@ -50,7 +49,9 @@ afterEach(async () => {
 
 async function makeTempDir(prefix: string): Promise<string> {
   const dir = await realpath(await mkdtemp(join(tmpdir(), prefix)));
+
   tempDirs.push(dir);
+
   return dir;
 }
 
@@ -82,6 +83,7 @@ async function uploadAttachmentObject(input: {
       retentionClass: "run",
     }),
   );
+
   expect(reserved.status).toBe(201);
 
   const uploaded = await fetch(
@@ -104,7 +106,9 @@ async function uploadAttachmentObject(input: {
       body: input.bytes,
     },
   );
+
   expect(uploaded.status).toBe(200);
+
   return { objectId, sha256 };
 }
 
@@ -132,7 +136,9 @@ async function createReaderSession(input: {
       executor: { agent: "claude", model: "test" },
     }),
   );
+
   expect(created.status).toBe(201);
+
   return {
     fence,
     executionWorkspaceId,
@@ -185,15 +191,24 @@ describe("T24 — Host-confined workspace_file_ref & ordered ACP resource verifi
     const root = await makeTempDir("sid10-root-");
     const wsA = join(root, "ws-a");
     const wsB = join(root, "ws-b");
+
     await mkdir(join(wsA, "docs"), { recursive: true });
     await mkdir(join(wsB, "docs"), { recursive: true });
 
-    const remoteFileABytes = Buffer.from("run-A-workspace-spec-contents\n", "utf8");
-    const remoteFileBBytes = Buffer.from("run-B-DIFFERENT-spec-contents\n", "utf8");
+    const remoteFileABytes = Buffer.from(
+      "run-A-workspace-spec-contents\n",
+      "utf8",
+    );
+    const remoteFileBBytes = Buffer.from(
+      "run-B-DIFFERENT-spec-contents\n",
+      "utf8",
+    );
+
     await writeFile(join(wsA, "docs", "notes.txt"), remoteFileABytes);
     await writeFile(join(wsB, "docs", "notes.txt"), remoteFileBBytes);
 
     const logFile = join(root, "acp-invocations.jsonl");
+
     process.env.MAISTER_ACP_INVOCATION_LOG = logFile;
 
     const host = await bootHost({
@@ -201,12 +216,15 @@ describe("T24 — Host-confined workspace_file_ref & ordered ACP resource verifi
       workspaceRoots: [root],
       fixture: "mock-acp-resource-reader.mjs",
     });
+
     booted.push(host);
 
     // Capabilities must advertise workspaceFileRefV1: true
     const capsRes = await fetch(`${host.url}/capabilities`);
+
     expect(capsRes.status).toBe(200);
     const caps = (await capsRes.json()) as Record<string, unknown>;
+
     expect(caps.workspaceFileRefV1).toBe(true);
 
     // Run A: mixed turn with authored text (NOT duplicated in contentBlocks),
@@ -261,6 +279,7 @@ describe("T24 — Host-confined workspace_file_ref & ordered ACP resource verifi
         ],
       }),
     );
+
     expect(promptA.status).toBe(200);
     expect(promptA.body.stopReason).toBe("end_turn");
 
@@ -288,6 +307,7 @@ describe("T24 — Host-confined workspace_file_ref & ordered ACP resource verifi
         ],
       }),
     );
+
     expect(promptB.status).toBe(200);
     expect(promptB.body.stopReason).toBe("end_turn");
 
@@ -295,9 +315,11 @@ describe("T24 — Host-confined workspace_file_ref & ordered ACP resource verifi
       .trim()
       .split("\n")
       .map((l) => JSON.parse(l) as { blocks: Array<Record<string, unknown>> });
+
     expect(lines).toHaveLength(2);
 
     const reportA = lines[0]!;
+
     // Block 0 = full authored text prepended ONCE; then exact ordinal order: brief.txt, notes.txt, pasted.png
     expect(reportA.blocks).toHaveLength(4);
     expect(reportA.blocks[0]).toEqual({
@@ -327,6 +349,7 @@ describe("T24 — Host-confined workspace_file_ref & ordered ACP resource verifi
 
     // Run B saw its OWN text ONCE (not duplicated) and its OWN distinct private view + SHA-256
     const reportB = lines[1]!;
+
     expect(reportB.blocks).toHaveLength(2);
     expect(reportB.blocks[0]).toEqual({
       type: "text",
@@ -346,12 +369,16 @@ describe("T24 — Host-confined workspace_file_ref & ordered ACP resource verifi
     const root = await makeTempDir("sid10-edge-");
     const ws = join(root, "ws");
     const outsideDir = join(root, "outside");
+
     await mkdir(join(ws, "sub"), { recursive: true });
     await mkdir(join(ws, ".git"), { recursive: true });
     await mkdir(outsideDir, { recursive: true });
 
     await writeFile(join(ws, "good.txt"), "good-content");
-    await writeFile(join(ws, ".git", "config"), "[core]\n\trepositoryformatversion = 0\n");
+    await writeFile(
+      join(ws, ".git", "config"),
+      "[core]\n\trepositoryformatversion = 0\n",
+    );
     await writeFile(join(outsideDir, "secret.txt"), "top-secret-outside");
     await symlink(join(outsideDir, "secret.txt"), join(ws, "sym-file.txt"));
     await symlink(outsideDir, join(ws, "sym-dir"));
@@ -360,6 +387,7 @@ describe("T24 — Host-confined workspace_file_ref & ordered ACP resource verifi
     await chmod(join(ws, "unreadable.txt"), 0o000);
 
     const logFile = join(root, "acp-edge-invocations.jsonl");
+
     process.env.MAISTER_ACP_INVOCATION_LOG = logFile;
 
     const host = await bootHost({
@@ -367,6 +395,7 @@ describe("T24 — Host-confined workspace_file_ref & ordered ACP resource verifi
       workspaceRoots: [root],
       fixture: "mock-acp-resource-reader.mjs",
     });
+
     booted.push(host);
 
     const sess = await createReaderSession({
@@ -433,6 +462,7 @@ describe("T24 — Host-confined workspace_file_ref & ordered ACP resource verifi
           ],
         }),
       );
+
       expect(
         res.status,
         `expected 409/400 rejection for bad path: ${badPath}`,
@@ -440,6 +470,7 @@ describe("T24 — Host-confined workspace_file_ref & ordered ACP resource verifi
       expect(res.status).toBeLessThan(500);
       // Error body must NEVER echo raw bad path
       const bodyStr = JSON.stringify(res.body);
+
       expect(bodyStr).not.toContain("secret.txt");
       expect(bodyStr).not.toContain("win.ini");
       expect(bodyStr).not.toContain("/etc/passwd");
@@ -447,6 +478,7 @@ describe("T24 — Host-confined workspace_file_ref & ordered ACP resource verifi
 
     // Corrupt sealed runtime_object on disk -> fresh byte verification must reject with ZERO ACP invocations
     const objRow = host.hostState.getRuntimeObject(validUpload.objectId);
+
     expect(objRow).toBeDefined();
     await chmod(objRow!.privatePath, 0o600);
     await writeFile(objRow!.privatePath, "CORRUPTED-BYTES!!");
@@ -467,6 +499,7 @@ describe("T24 — Host-confined workspace_file_ref & ordered ACP resource verifi
         ],
       }),
     );
+
     expect(corruptRes.status).toBe(409);
 
     // Zero ACP invocations across ALL negative attempts!
@@ -476,6 +509,7 @@ describe("T24 — Host-confined workspace_file_ref & ordered ACP resource verifi
     const { TurnWorkspaceViewStore } = await import("../prompt-confinement");
     const store = new TurnWorkspaceViewStore(join(root, "runtime"));
     const swapDir = join(ws, "swap-dir");
+
     await mkdir(swapDir, { recursive: true });
     await writeFile(join(swapDir, "target.txt"), "original-v1");
 
@@ -501,6 +535,7 @@ describe("T24 — Host-confined workspace_file_ref & ordered ACP resource verifi
       ordinal: 0,
       name: "target.txt",
     });
+
     expect(pinned2.viewPath).toBe(pinned1.viewPath);
     expect(pinned2.sha256).toBe(pinned1.sha256);
 

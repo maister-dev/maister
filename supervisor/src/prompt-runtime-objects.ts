@@ -105,17 +105,18 @@ export async function resolvePromptRuntimeObjects(input: {
           "workspace_file_ref block requires a host workspace file resolver",
         );
       }
-      const resolved = await input.workspaceFileResolver.resolveWorkspaceFileRef({
-        relativePath: block.relativePath,
-        ordinal: block.ordinal,
-        name: block.name,
-      });
+      const resolved =
+        await input.workspaceFileResolver.resolveWorkspaceFileRef({
+          relativePath: block.relativePath,
+          ordinal: block.ordinal,
+          name: block.name,
+        });
 
       resolvedBlocks.push({
         type: "resource_link",
         uri: pathToFileURL(resolved.path).href,
         name: block.name ?? resolved.name,
-        ...(block.mimeType ?? resolved.mimeType
+        ...((block.mimeType ?? resolved.mimeType)
           ? { mimeType: block.mimeType ?? resolved.mimeType }
           : {}),
         ...(block.description ? { description: block.description } : {}),

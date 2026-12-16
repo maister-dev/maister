@@ -423,6 +423,7 @@ export function registerWorkspacePreparation(args: {
   events: RuntimeEventPublisher;
   runtimeRoot: string;
   sources: Pick<ReadonlyMap<string, string>, "get">;
+  onWorkspaceReleased?: (runId: string) => Promise<void>;
   logger: Logger;
 }): void {
   const {
@@ -1456,7 +1457,12 @@ export function registerWorkspacePreparation(args: {
     return admit(reply, {
       request, sourceDigest: null,
       binding: { operationId: WORKSPACE_RELEASE_OPERATION, target: { kind: "workspace", handle, generation } },
-      run: (assertOwner) => releaseArchivedWorkspace({ state, runtimeRoot, assertOwner }, request),
+      run: async (assertOwner) => {
+        const runId = state.getWorkspace(request.owner.workspaceHandle)?.runId;
+        const result = await releaseArchivedWorkspace({ state, runtimeRoot, assertOwner }, request);
+        if (runId) await args.onWorkspaceReleased?.(runId);
+        return result;
+      },
     });
   });
 

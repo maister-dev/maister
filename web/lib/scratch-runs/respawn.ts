@@ -40,6 +40,7 @@ import { loadScratchCapabilityCatalog } from "@/lib/capabilities/scratch-catalog
 import { gateAndOverlayMcpServers } from "@/lib/mcp/materialization-gate";
 import {
   computeScratchRunnerSnapshotDigest,
+  parseScratchPreCreateIntent,
   verifyCurrentScratchSetup,
 } from "@/lib/scratch-runs/launch-commit";
 import { productScratchFacade } from "@/lib/product-workspace/scratch-publication-capability";
@@ -405,7 +406,7 @@ export async function respawnScratchSession(args: {
   acpSessionId: string;
   rows: Pick<
     ScratchRespawnRows,
-    "executor" | "runnerSnapshot" | "profile" | "run" | "scratch" | "workspaceOwnershipKind"
+    "executor" | "runnerSnapshot" | "profile" | "run" | "scratch" | "workspaceOwnershipKind" | "workspaceInputDigest"
   >;
   continuation: ScratchRecoveryCreateContinuation;
   recordSuccessAudit?: (tx: ExecutionDb) => Promise<void>;
@@ -453,6 +454,17 @@ export async function respawnScratchSession(args: {
         "Reopen the local package and acquire its edit lock before recovering the assistant",
         { details: { reason: "assistant_edit_lock_required", runId } },
       );
+    if (rows.workspaceOwnershipKind === "host_owned") {
+      const retained = parseScratchPreCreateIntent(rows.scratch.preCreateIntent);
+      if (!retained)
+        throw new MaisterError("CONFLICT", "Missing or invalid Scratch recovery intent", {
+          details: { reason: "unsafe_to_retry" },
+        });
+      if (rows.workspaceInputDigest !== retained.workspaceInputDigest)
+        throw new MaisterError("CONFLICT", "The Scratch workspace inputs changed before recovery", {
+          details: { reason: "workspace_input_changed" },
+        });
+    }
     const setup = rows.workspaceOwnershipKind === "host_owned"
       ? await verifyCurrentScratchSetup(db as unknown as ExecutionDb, runId, args.assignmentId)
       : null;

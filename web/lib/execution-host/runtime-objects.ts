@@ -127,6 +127,7 @@ function clampRangeToCatalogue(
 
   if (!range || range.end === undefined || !Number.isSafeInteger(total))
     return range;
+  if (range.end < range.start) return range;
   if (range.end < total) return range;
   if (range.start === 0) return undefined;
 

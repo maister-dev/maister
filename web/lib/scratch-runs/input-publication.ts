@@ -316,18 +316,49 @@ export async function publishScratchTurnInputCaptureById(
     return { outcome: "skipped", reason: "not_claimable" };
   }
 
-  try {
-    return await publishClaimedScratchCapture(db, claimed, opts);
-  } catch (error) {
-    if (opts.finalize === "uploads_only")
-      await abandonScratchTurnInputCapture(db, captureId, "abandoned", "transfer_interrupted", {
-        lease: claimed, client: opts.client, executionHosts: opts.executionHosts,
-      });
-    throw error;
-  }
+  return publishClaimedScratchCapture(db, claimed, opts);
+}
+
+// Once this publisher has returned from I/O, Stop can own cleanup. It still
+// waits for durable reserve/upload receipts, including uncertain deliveries.
+async function retireStoppedPublisher(db: Db, claimed: ScratchCaptureClaim): Promise<void> {
+  await db.update(scratchTurnInputCaptures)
+    .set({ leaseExpiresAt: sql`clock_timestamp()` })
+    .where(and(
+      publicationOwner(claimed.capture.id, claimed),
+      sql`exists (
+        select 1 from ${executionAssignments}
+        where ${executionAssignments.id} = ${claimed.assignmentId}
+          and ${executionAssignments.epoch} = ${claimed.assignmentEpoch}
+          and ${executionAssignments.addressedStopRequestedAt} is not null
+      )`,
+    ));
 }
 
 async function publishClaimedScratchCapture(
+  db: Db,
+  claimed: ScratchCaptureClaim,
+  opts: ScratchInputPublicationHooks,
+): Promise<PublishScratchCaptureResult> {
+  let result: PublishScratchCaptureResult;
+  try {
+    result = await transferScratchCapture(db, claimed, opts);
+  } catch (error) {
+    if (opts.finalize === "uploads_only") {
+      await abandonScratchTurnInputCapture(db, claimed.capture.id, "abandoned", "transfer_interrupted", {
+        lease: claimed, client: opts.client, executionHosts: opts.executionHosts,
+      });
+    } else {
+      await retireStoppedPublisher(db, claimed);
+    }
+    throw error;
+  }
+  if (result.outcome === "skipped" && result.reason === "lease_lost")
+    await retireStoppedPublisher(db, claimed);
+  return result;
+}
+
+async function transferScratchCapture(
   db: Db,
   claimed: ScratchCaptureClaim,
   opts: ScratchInputPublicationHooks,
@@ -376,7 +407,7 @@ async function publishClaimedScratchCapture(
       item.runtimeObjectId ??
       deterministicRuntimeObjectId({
         runId: capture.runId,
-        sourceKey: `scratch-upload:${capture.turnScopeKey}:${item.ordinal}:${safeName}`,
+        sourceKey: `scratch-upload:${assignmentId}:e${assignmentEpoch}:${capture.turnScopeKey}:${item.ordinal}:${safeName}`,
         sha256,
       });
 
@@ -389,6 +420,8 @@ async function publishClaimedScratchCapture(
         and(
           eq(executionRuntimeObjects.id, objectId),
           eq(executionRuntimeObjects.runId, capture.runId),
+          eq(executionRuntimeObjects.executionAssignmentId, assignmentId),
+          eq(executionRuntimeObjects.assignmentEpoch, assignmentEpoch),
         ),
       )
       .limit(1);
@@ -470,6 +503,7 @@ async function publishClaimedScratchCapture(
           );
         }
       } else {
+        await withClaim(async () => undefined);
         const uploadedMeta = await client.uploadRuntimeObject({
           objectId,
           generation,

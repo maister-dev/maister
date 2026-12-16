@@ -183,6 +183,7 @@ export class RuntimeObjectRegistry {
           object.sizeBytes,
           object.sha256,
         );
+
         if (verified) {
           this.state.updateRuntimeObject(object.id, {
             ...verified,
@@ -210,17 +211,22 @@ export class RuntimeObjectRegistry {
     expectedSha256: string,
   ): ReturnType<typeof sealedFileIdentity> | null {
     let fd: number | undefined;
+
     try {
       const link = lstatSync(filePath);
+
       if (!link.isFile() || link.isSymbolicLink()) return null;
       fd = openSync(filePath, "r");
       const stats = fstatSync(fd, { bigint: true });
+
       if (Number(stats.size) !== expectedSize) return null;
       const hash = createHash("sha256");
       const buf = Buffer.allocUnsafe(64 * 1024);
       let total = 0;
+
       for (;;) {
         const n = readSync(fd, buf, 0, buf.length, null);
+
         if (n === 0) break;
         hash.update(buf.subarray(0, n));
         total += n;
@@ -228,6 +234,7 @@ export class RuntimeObjectRegistry {
       if (total !== expectedSize || hash.digest("hex") !== expectedSha256) {
         return null;
       }
+
       return sealedFileIdentity(stats);
     } catch {
       return null;
@@ -1162,6 +1169,7 @@ export class RuntimeObjectRegistry {
 
     const expectedSizeBytes = object.sizeBytes;
     const expectedSha256 = object.sha256;
+
     if (expectedSizeBytes === null || expectedSha256 === null) {
       throw objectIntegrityError();
     }
@@ -1174,8 +1182,10 @@ export class RuntimeObjectRegistry {
         ? 0
         : constants.O_NOFOLLOW | constants.O_NONBLOCK);
     let fh;
+
     try {
       const linkStat = await lstat(resolvedObject, { bigint: true });
+
       if (linkStat.isSymbolicLink() || !linkStat.isFile()) {
         throw new SupervisorError(
           "PRECONDITION",
@@ -1185,6 +1195,7 @@ export class RuntimeObjectRegistry {
       }
       fh = await open(resolvedObject, openFlags);
       const before = await fh.stat({ bigint: true });
+
       if (!before.isFile() || before.size !== BigInt(expectedSizeBytes)) {
         throw objectIntegrityError();
       }
@@ -1199,6 +1210,7 @@ export class RuntimeObjectRegistry {
       const hash = createHash("sha256");
       const chunkBuf = Buffer.allocUnsafe(64 * 1024);
       let total = 0;
+
       for (;;) {
         const { bytesRead } = await fh.read(
           chunkBuf,
@@ -1206,6 +1218,7 @@ export class RuntimeObjectRegistry {
           chunkBuf.length,
           total,
         );
+
         if (bytesRead === 0) break;
         hash.update(chunkBuf.subarray(0, bytesRead));
         total += bytesRead;
@@ -1214,6 +1227,7 @@ export class RuntimeObjectRegistry {
         }
       }
       const after = await fh.stat({ bigint: true });
+
       if (
         total !== expectedSizeBytes ||
         hash.digest("hex") !== expectedSha256 ||
@@ -1228,6 +1242,7 @@ export class RuntimeObjectRegistry {
     } catch (error) {
       if (error instanceof SupervisorError) throw error;
       const code = (error as NodeJS.ErrnoException)?.code;
+
       if (code === "ENOENT") {
         throw new SupervisorError(
           "PRECONDITION",

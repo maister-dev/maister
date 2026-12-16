@@ -471,7 +471,7 @@ it("IT-RPC-11 Scratch Stop owns pending settlement across worker restart", async
   const { db, runId, base, projectId, initial } = await reserveWorkspaceFixture();
   const { settlePendingScratchPreCreateTerminal, reconcileExpiredPendingScratchDeadlines } =
     await import("@/lib/scratch-runs/pending-recovery");
-  const { recoverAddressedFlowStop } = await import("@/lib/runs/stop");
+  const { recoverAddressedFlowStop, recoverAddressedScratchStop } = await import("@/lib/runs/stop");
   await db.update(runs).set({ runKind: "scratch", flowId: null, taskId: null }).where(eq(runs.id, runId));
   await db.insert(scratchRuns).values({
     runId, projectId, name: "Pending Stop", initialPrompt: "stop before preparation",
@@ -486,9 +486,12 @@ it("IT-RPC-11 Scratch Stop owns pending settlement across worker restart", async
   })).toEqual({ settled: false, reason: "uncertain_external_effect" });
   expect(await getLatestAssignment(db, runId)).toMatchObject({ id: initial.id, state: "active" });
   await recoverAddressedFlowStop(db);
+  expect(await getLatestAssignment(db, runId)).toMatchObject({ id: initial.id, state: "active" });
+  await recoverAddressedScratchStop(db);
   expect(await getLatestAssignment(db, runId)).toMatchObject({ id: initial.id, state: "released", releasedReason: "stopped" });
   expect(await db.select().from(scratchRuns).where(eq(scratchRuns.runId, runId))).toMatchObject([{
-    dialogStatus: "Abandoned", preCreateStage: "pending_workspace",
+    dialogStatus: "Abandoned", preCreateStage: "blocked",
+    preCreateLeaseToken: null, preCreateLeaseExpiresAt: null, preCreateNextAttemptAt: null,
   }]);
   expect(await listCommandsForRun(db, runId)).toMatchObject([{ kind: "workspace.prepare", state: "failed" }]);
 }, 60_000);

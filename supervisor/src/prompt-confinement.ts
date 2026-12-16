@@ -9,7 +9,6 @@ import {
   realpath,
   rename,
   rm,
-  stat,
 } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -117,8 +116,8 @@ export function contentBlockUriViolation(
       continue;
     }
 
-    if (isLink && roots.forbidCallerFileLinks) {
-      return "host-owned workspaces prohibit caller-supplied file: resource_link URIs";
+    if (roots.forbidCallerFileLinks) {
+      return "host-owned workspaces prohibit caller-supplied file: resource URIs";
     }
 
     const resolved = path.resolve(fsPath);
@@ -143,9 +142,7 @@ export type StableRegularFileResult = Readonly<{
 }>;
 
 export type StableRegularFileErrorReason =
-  | "resource_unavailable"
-  | "unsupported_representation"
-  | "stale_source";
+  "resource_unavailable" | "unsupported_representation" | "stale_source";
 
 /**
  * Shared race-safe regular-file reader used by both workspace previews
@@ -170,8 +167,10 @@ export async function readStableRegularFile(input: {
       : constants.O_NOFOLLOW | constants.O_NONBLOCK);
 
   let descriptor;
+
   try {
     const linkInfo = await lstat(input.filePath, { bigint: true });
+
     if (linkInfo.isSymbolicLink() || !linkInfo.isFile()) {
       return input.onFailure("resource_unavailable");
     }
@@ -184,6 +183,7 @@ export async function readStableRegularFile(input: {
     descriptor = await open(input.filePath, openFlags);
   } catch (error) {
     const code = (error as NodeJS.ErrnoException)?.code;
+
     if (
       code === "ENOENT" ||
       code === "ENOTDIR" ||
@@ -200,6 +200,7 @@ export async function readStableRegularFile(input: {
 
   try {
     const before = await descriptor.stat({ bigint: true });
+
     if (!before.isFile()) {
       return input.onFailure("resource_unavailable");
     }
@@ -213,6 +214,7 @@ export async function readStableRegularFile(input: {
     const expectedLength = Number(before.size);
     const bytes = Buffer.alloc(expectedLength);
     let offset = 0;
+
     while (offset < expectedLength) {
       const { bytesRead } = await descriptor.read(
         bytes,
@@ -220,6 +222,7 @@ export async function readStableRegularFile(input: {
         expectedLength - offset,
         offset,
       );
+
       if (bytesRead === 0) return input.onFailure("stale_source");
       offset += bytesRead;
     }
@@ -227,15 +230,18 @@ export async function readStableRegularFile(input: {
     // Confirm EOF (detect concurrent growth while descriptor was open).
     const probe = Buffer.allocUnsafe(1);
     const extra = await descriptor.read(probe, 0, 1, expectedLength);
+
     if (extra.bytesRead > 0) return input.onFailure("stale_source");
 
     const after = await descriptor.stat({ bigint: true });
     const current = await lstat(input.filePath, { bigint: true });
     const currentReal = await realpath(input.filePath);
+
     if (
       current.isSymbolicLink() ||
       !current.isFile() ||
-      (input.requireSingleLink && (after.nlink !== 1n || current.nlink !== 1n)) ||
+      (input.requireSingleLink &&
+        (after.nlink !== 1n || current.nlink !== 1n)) ||
       before.dev !== after.dev ||
       before.ino !== after.ino ||
       before.ctimeNs !== after.ctimeNs ||
@@ -252,6 +258,7 @@ export async function readStableRegularFile(input: {
     }
 
     const sha256 = createHash("sha256").update(bytes).digest("hex");
+
     return {
       bytes,
       sha256,
@@ -264,6 +271,7 @@ export async function readStableRegularFile(input: {
     };
   } catch (error) {
     const code = (error as NodeJS.ErrnoException)?.code;
+
     if (
       code === "ENOENT" ||
       code === "EACCES" ||
@@ -298,13 +306,16 @@ export async function readConfinedWorkspaceFile(input: {
   maxBytes?: number;
 }): Promise<StableRegularFileResult> {
   const normalized = normalizeWorkspaceRelativeFilePath(input.relativePath);
+
   if (!normalized) {
     throw invalidFileRefError();
   }
 
   let canonicalRoot: string;
+
   try {
     const rootStat = await lstat(input.rootRealPath, { bigint: true });
+
     if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
       throw invalidFileRefError();
     }
@@ -320,10 +331,12 @@ export async function readConfinedWorkspaceFile(input: {
   const segments = normalized.split("/");
   const parentChain: Array<{ dirPath: string; dev: bigint; ino: bigint }> = [];
   let cursor = canonicalRoot;
+
   for (const segment of segments.slice(0, -1)) {
     cursor = path.join(cursor, segment);
     try {
       const dirStat = await lstat(cursor, { bigint: true });
+
       if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
         throw invalidFileRefError();
       }
@@ -335,6 +348,7 @@ export async function readConfinedWorkspaceFile(input: {
   }
 
   const targetPath = path.join(canonicalRoot, ...segments);
+
   if (!isUnderRoot(canonicalRoot, targetPath)) {
     throw invalidFileRefError();
   }
@@ -353,6 +367,7 @@ export async function readConfinedWorkspaceFile(input: {
   for (const parent of parentChain) {
     try {
       const dirAfter = await lstat(parent.dirPath, { bigint: true });
+
       if (
         dirAfter.isSymbolicLink() ||
         !dirAfter.isDirectory() ||
@@ -370,6 +385,7 @@ export async function readConfinedWorkspaceFile(input: {
   // Re-verify root still points to canonicalRoot.
   try {
     const rootAfter = await realpath(input.rootRealPath);
+
     if (rootAfter !== canonicalRoot) {
       throw invalidFileRefError();
     }
@@ -402,6 +418,7 @@ type PinnedViewMeta = Readonly<{
 function sanitizeViewBasename(rawName: string): string {
   const base = path.posix.basename(rawName).replace(/[^A-Za-z0-9._-]/g, "_");
   const trimmed = base.replace(/^\.+/, "").slice(0, 80);
+
   return trimmed.length > 0 ? trimmed : "file";
 }
 
@@ -456,11 +473,16 @@ export class TurnWorkspaceViewStore {
   ): Promise<PinnedViewMeta | null> {
     const key = this.keyFor(runId, commandId, ordinal);
     const cached = this.pinned.get(key);
+
     if (cached) return cached;
 
     try {
-      const raw = await readFile(this.metaPath(runId, commandId, ordinal), "utf8");
+      const raw = await readFile(
+        this.metaPath(runId, commandId, ordinal),
+        "utf8",
+      );
       const parsed = JSON.parse(raw) as PinnedViewMeta;
+
       if (
         parsed &&
         typeof parsed.viewPath === "string" &&
@@ -468,11 +490,13 @@ export class TurnWorkspaceViewStore {
         typeof parsed.relativePath === "string"
       ) {
         this.pinned.set(key, parsed);
+
         return parsed;
       }
     } catch {
       // No prior pinned meta on disk.
     }
+
     return null;
   }
 
@@ -485,7 +509,12 @@ export class TurnWorkspaceViewStore {
     relativePath: string;
     ordinal: number;
     name?: string;
-  }): Promise<{ viewPath: string; name: string; sha256: string; byteSize: number }> {
+  }): Promise<{
+    viewPath: string;
+    name: string;
+    sha256: string;
+    byteSize: number;
+  }> {
     const canonicalRoot = await realpath(input.rootRealPath).catch(() => {
       throw invalidFileRefError();
     });
@@ -503,6 +532,7 @@ export class TurnWorkspaceViewStore {
       input.commandId,
       input.ordinal,
     );
+
     if (existing) {
       const identityMatches =
         existing.workspaceId === input.workspaceId &&
@@ -528,6 +558,7 @@ export class TurnWorkspaceViewStore {
           throw invalidFileRefError();
         },
       });
+
       if (viewCheck.sha256 !== existing.sha256) {
         throw invalidFileRefError();
       }
@@ -541,6 +572,7 @@ export class TurnWorkspaceViewStore {
     }
 
     const dir = this.turnDir(input.runId, input.commandId);
+
     await mkdir(dir, { recursive: true, mode: 0o700 });
     const dirReal = await realpath(dir);
 
@@ -551,14 +583,17 @@ export class TurnWorkspaceViewStore {
     const tmpPath = path.join(dirReal, `.${safeFileName}.${randomUUID()}.tmp`);
 
     const fh = await open(tmpPath, "wx", 0o600);
+
     try {
       let written = 0;
+
       while (written < live.bytes.byteLength) {
         const res = await fh.write(
           live.bytes,
           written,
           live.bytes.byteLength - written,
         );
+
         if (res.bytesWritten === 0) throw invalidFileRefError();
         written += res.bytesWritten;
       }
@@ -595,6 +630,7 @@ export class TurnWorkspaceViewStore {
     const metaFile = this.metaPath(input.runId, input.commandId, input.ordinal);
     const metaTmp = `${metaFile}.${randomUUID()}.tmp`;
     const mfh = await open(metaTmp, "wx", 0o600);
+
     try {
       await mfh.writeFile(JSON.stringify(meta), "utf8");
       await mfh.sync();
@@ -616,8 +652,14 @@ export class TurnWorkspaceViewStore {
     };
   }
 
+  async sweepAllTurnViews(): Promise<void> {
+    this.pinned.clear();
+    await rm(this.viewsRoot, { recursive: true, force: true }).catch(() => {});
+  }
+
   async releaseTurnViews(runId: string, commandId?: string): Promise<void> {
     const prefix = commandId ? `${runId}:${commandId}:` : `${runId}:`;
+
     for (const key of this.pinned.keys()) {
       if (key.startsWith(prefix)) {
         this.pinned.delete(key);
@@ -627,6 +669,7 @@ export class TurnWorkspaceViewStore {
     const targetDir = commandId
       ? this.turnDir(runId, commandId)
       : path.join(this.viewsRoot, safeDirSegment(runId));
+
     await rm(targetDir, { recursive: true, force: true }).catch(() => {});
   }
 }

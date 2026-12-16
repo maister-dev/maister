@@ -40,8 +40,14 @@ export async function readScratchQuestionMediaForPrompt(
     reboundObjectIds?: ReadonlyMap<string, string>;
   }>,
 ): Promise<StoredScratchAttachment[]> {
-  const { runId, assignmentId, assignmentEpoch, operationId, reboundObjectIds } =
-    input;
+  const {
+    runId,
+    assignmentId,
+    assignmentEpoch,
+    operationId,
+    reboundObjectIds,
+  } = input;
+
   if (!operationId?.startsWith("scratch-ask:")) return [];
   const requestId = operationId.slice("scratch-ask:".length);
   const rows = await tx
@@ -81,8 +87,10 @@ export async function readScratchQuestionMediaForPrompt(
       ),
     )
     .orderBy(asc(hitlMediaUses.fieldId));
+
   if (!rows.length) return [];
   const { owner, projectId, attribution, activeAssignmentId } = rows[0];
+
   if (
     !owner ||
     !projectId ||
@@ -104,11 +112,7 @@ export async function readScratchQuestionMediaForPrompt(
     const name = publication?.sourceWitness.name;
     let object = originalObject;
 
-    if (
-      object &&
-      reboundObjectIds &&
-      reboundObjectIds.has(object.id)
-    ) {
+    if (object && reboundObjectIds && reboundObjectIds.has(object.id)) {
       const reboundId = reboundObjectIds.get(object.id)!;
       const [rebound] = await tx
         .select()

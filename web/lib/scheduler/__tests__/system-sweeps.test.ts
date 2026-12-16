@@ -54,6 +54,9 @@ const executionCommandReconcilePassMock = vi.hoisted(() => vi.fn());
 const recoverAddressedFlowStopMock = vi.hoisted(() =>
   vi.fn<typeof import("@/lib/runs/stop").recoverAddressedFlowStop>(),
 );
+const recoverAddressedScratchStopMock = vi.hoisted(() =>
+  vi.fn<typeof import("@/lib/runs/stop").recoverAddressedScratchStop>(),
+);
 const recordHostPressureSampleMock = vi.hoisted(() => vi.fn());
 const resumeHostPausedInterruptsMock = vi.hoisted(() => vi.fn());
 const promoteNextPendingMock = vi.hoisted(() => vi.fn());
@@ -168,6 +171,7 @@ vi.mock("@/lib/execution-host", () => ({
 vi.mock(import("@/lib/runs/stop"), async (importOriginal) => ({
   ...(await importOriginal()),
   recoverAddressedFlowStop: recoverAddressedFlowStopMock,
+  recoverAddressedScratchStop: recoverAddressedScratchStopMock,
 }));
 vi.mock("@/lib/db/client", () => ({ getDb: () => ({}) }));
 vi.mock("@/lib/scheduler/handlers/wait-deadline", () => ({
@@ -410,6 +414,7 @@ describe("scheduler system sweeps", () => {
       legacy: { candidates: 0, runIds: [] },
     });
     recoverAddressedFlowStopMock.mockReset().mockResolvedValue(undefined);
+    recoverAddressedScratchStopMock.mockReset().mockResolvedValue(undefined);
   });
 
   describe("ADR-183 amendment 2026-09-28 — the pressure step (R-M5)", () => {
@@ -650,6 +655,7 @@ describe("scheduler system sweeps", () => {
     expect(runReconcileSweepMock).toHaveBeenCalledTimes(1);
     expect(executionCommandReconcilePassMock).toHaveBeenCalledOnce();
     expect(recoverAddressedFlowStopMock).toHaveBeenCalledOnce();
+    expect(recoverAddressedScratchStopMock).toHaveBeenCalledOnce();
     expect(reconcileTerminalCostRollupsMock).toHaveBeenCalledTimes(1);
     expect(runWorkspaceGcSweepMock).toHaveBeenCalledTimes(1);
     expect(runWorkspaceReconciliationSweepMock).toHaveBeenCalledTimes(1);
@@ -731,6 +737,16 @@ describe("scheduler system sweeps", () => {
     });
   });
 
+  it("recovers Scratch Stop even when a Flow still lacks retirement proof", async () => {
+    recoverAddressedFlowStopMock.mockRejectedValueOnce(new Error("pending retirement"));
+    const { runSystemSweep } = await import("../system-sweeps");
+
+    const summary = await runSystemSweep({});
+
+    expect(recoverAddressedScratchStopMock).toHaveBeenCalledOnce();
+    expect(summary.errors).toContain("Flow Stop recovery failed: pending retirement");
+  });
+
   it("records an unknown impasse when command reconciliation fails", async () => {
     executionCommandReconcilePassMock.mockRejectedValueOnce(
       new Error("command query failed"),
@@ -749,6 +765,7 @@ describe("scheduler system sweeps", () => {
       "execution-host reconcile pass failed: command query failed",
     );
     expect(recoverAddressedFlowStopMock).not.toHaveBeenCalled();
+    expect(recoverAddressedScratchStopMock).not.toHaveBeenCalled();
     // The collector itself SUCCEEDED here, so the summary must not have
     // degraded through the collector-failure path: only the impasse count is
     // unknown. Without this the case passed on a TypeError from an undefined

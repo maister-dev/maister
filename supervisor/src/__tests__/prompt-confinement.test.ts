@@ -168,4 +168,39 @@ describe("contentBlockUriViolation — confineRoot (local-package session)", () 
       ),
     ).toMatch(/escapes the run sandbox/);
   });
+
+  it("forbids caller-supplied file: URIs on both resource_link and embedded resource blocks when forbidCallerFileLinks is set", () => {
+    const hostOwnedRoots = {
+      ...lpRoots,
+      forbidCallerFileLinks: true,
+    };
+
+    expect(
+      contentBlockUriViolation(
+        [
+          {
+            type: "resource_link",
+            uri: "file:///srv/local/pkg-local/flows/f.yaml",
+            name: "f.yaml",
+          },
+        ],
+        hostOwnedRoots,
+      ),
+    ).toMatch(/prohibit caller-supplied file:/);
+
+    expect(
+      contentBlockUriViolation(
+        [
+          {
+            type: "resource",
+            resource: {
+              uri: "file:///srv/local/pkg-local/flows/f.yaml",
+              text: "inline",
+            },
+          },
+        ],
+        hostOwnedRoots,
+      ),
+    ).toMatch(/prohibit caller-supplied file:/);
+  });
 });

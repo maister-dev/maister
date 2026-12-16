@@ -50,10 +50,7 @@ import {
   wakeQueuedScratchDispatch,
 } from "@/lib/scratch-runs/service";
 import { readScratchDialogStatus } from "@/lib/scratch-runs/turn-completion";
-import {
-  createExecutionHosts,
-  mintPlacement,
-} from "@/lib/execution-host";
+import { createExecutionHosts, mintPlacement } from "@/lib/execution-host";
 import { reserveRunHostCapacity } from "@/lib/execution-host/host-capacity";
 import { resolveRunPlacementHost } from "@/lib/execution-host/resolver";
 
@@ -127,11 +124,10 @@ export async function POST(
 
     try {
       body = recoverBodySchema.parse(await req.json());
-    } catch (err) {
-      throw new MaisterError(
-        "CONFIG",
-        `invalid POST body: ${(err as Error).message}`,
-      );
+    } catch {
+      throw new MaisterError("CONFIG", "Invalid recovery request body", {
+        details: { reason: "invalid_request_body" },
+      });
     }
 
     const db = getDb() as unknown as Db;
@@ -183,9 +179,13 @@ export async function POST(
       rows;
 
     const hosts = createExecutionHosts({ db: db as unknown as ExecutionDb });
-    const placementHost = await resolveRunPlacementHost(db as unknown as ExecutionDb, runId, {
-      transport: hosts.transport,
-    });
+    const placementHost = await resolveRunPlacementHost(
+      db as unknown as ExecutionDb,
+      runId,
+      {
+        transport: hosts.transport,
+      },
+    );
 
     // The logical run session is the association authority. A targeted host
     // listing only diagnoses whether that already-associated host session is
@@ -330,6 +330,7 @@ export async function POST(
       if (rows.workspaceOwnershipKind === "host_owned")
         await verifyCurrentScratchSetup(tx, runId, assignment.id);
       const capacityWaitReason = await reserveRunHostCapacity(tx, runId);
+
       if (capacityWaitReason) {
         throw new MaisterError(
           "EXECUTOR_UNAVAILABLE",

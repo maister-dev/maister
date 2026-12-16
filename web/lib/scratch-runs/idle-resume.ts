@@ -13,7 +13,10 @@ import {
   ScratchCreateHandoffPending,
   dispatchOwnedScratchCreatePrompt,
 } from "./create-continuation";
-import { rebindScratchTurnUploadsForEpoch } from "./epoch-rebind";
+import {
+  assertScratchTurnProvenUnsent,
+  rebindScratchTurnUploadsForEpoch,
+} from "./epoch-rebind";
 import { lockScratchRunRows } from "./turn-completion";
 
 import * as schemaModule from "@/lib/db/schema";
@@ -182,6 +185,7 @@ export async function claimScratchIdleResume(
     host: opts.host,
   });
   const reserveWait = await reserveRunHostCapacity(tx as ExecutionDb, runId);
+
   if (reserveWait) {
     throw new MaisterError(
       "EXECUTOR_UNAVAILABLE",
@@ -343,6 +347,11 @@ export async function driveScratchIdleResume(args: {
     })
     .then(async (turn) => {
       if (!turn.message) return turn;
+      await assertScratchTurnProvenUnsent(
+        db as ExecutionDb,
+        runId,
+        turn.message.id,
+      );
       const hasUploads = turn.attachments.some(
         (att) => att.kind === "uploaded_file",
       );

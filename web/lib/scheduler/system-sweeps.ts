@@ -386,13 +386,21 @@ export async function runSystemSweep(
 
   try {
     const authorization = await sweepHostBrowserAuthorization(getDb());
+
     if (Object.values(authorization).some((count) => count > 0))
-      log.info(authorization, "system sweep retired browser authorization state");
+      log.info(
+        authorization,
+        "system sweep retired browser authorization state",
+      );
   } catch (error: unknown) {
     const message = "browser authorization cleanup failed";
+
     errors.push(message);
     bundleErrors.push(message);
-    log.error({ errorType: error instanceof Error ? error.name : typeof error }, message);
+    log.error(
+      { errorType: error instanceof Error ? error.name : typeof error },
+      message,
+    );
   }
 
   try {
@@ -646,9 +654,23 @@ export async function runSystemSweep(
   try {
     executionHost = await executionCommandReconcilePass();
     errors.push(...executionHost.commands.errors);
-    const { recoverAddressedFlowStop } = await import("@/lib/runs/stop");
+    const { recoverAddressedFlowStop, recoverAddressedScratchStop } =
+      await import("@/lib/runs/stop");
 
-    await recoverAddressedFlowStop(getDb());
+    for (const [kind, recover] of [
+      ["Flow", recoverAddressedFlowStop],
+      ["Scratch", recoverAddressedScratchStop],
+    ] as const) {
+      try {
+        await recover(getDb());
+      } catch (error) {
+        const message = `${kind} Stop recovery failed: ${errorMessage(error)}`;
+
+        errors.push(message);
+        bundleErrors.push(message);
+        log.error({ kind, err: errorMessage(error) }, "system_sweep Stop recovery failed");
+      }
+    }
   } catch (err) {
     const message = errorMessage(err);
 
