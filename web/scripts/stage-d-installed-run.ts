@@ -175,6 +175,78 @@ export async function seedBusyHostTasks(database: StartedPostgresTestDb, fixture
   return titles;
 }
 
+/** IT-RPC-06. Exercise node-relative and cumulative restrictions through the enrolled reader. */
+export async function observeMutationGates(
+  page: Page, database: StartedPostgresTestDb, host: InstalledRunFixture, hostId: string, mode: "wss" | "httpsPoll",
+) {
+  const { fixture } = host;
+  const restriction = "guard-proof-" + mode.toLowerCase();
+  await database.pool.query(
+    `INSERT INTO capability_records
+      (id,project_id,capability_ref_id,kind,label,source,agents,enforceability,selected_by_default,material)
+     VALUES ($1,$2,$3,'restriction','Guard the proof file','project','["opencode"]','instructed',false,$4)`,
+    [randomUUID(), fixture.projectId, restriction, { path: null, hasContent: true, paths: [proofFile] }],
+  );
+  const results = [];
+  for (const rule of ["must_touch", "must_not_touch"] as const) {
+    const title = `RPE RPC-06 ${rule} ${mode}`;
+    const edit = {
+      id: "edit", type: "cli", action: { command: `printf 'change' >> ${proofFile}` },
+      transitions: { success: rule === "must_touch" ? "done" : "review" },
+    };
+    const gate = { id: "guard", kind: "artifact_required", mode: "blocking" };
+    const nodes = rule === "must_touch"
+      ? [{ ...edit, pre_finish: { gates: [{ ...gate, must_touch: [proofFile] }] } }]
+      : [edit, {
+        id: "review", type: "ai_coding", settings: { restrictions: [restriction] },
+        action: { prompt: "Inspect the previous change without editing" },
+        pre_finish: { gates: [{ ...gate, must_not_touch: "restrictions" }] }, transitions: { success: "done" },
+      }];
+    const flowId = await seedInstalledFixtureFlow(database, fixture, {
+      schemaVersion: 1, name: title, compat: { engine_min: "3.17.0" }, nodes,
+    });
+    await database.pool.query(
+      "INSERT INTO tasks (id,project_id,number,title,prompt,flow_id) VALUES ($1,$2,$3,$4,$4,$5)",
+      [randomUUID(), fixture.projectId, (mode === "wss" ? 94 : 96) + results.length, title, flowId],
+    );
+    const { requestId } = await submitInstalledRun(page, fixture.projectId, title);
+    try {
+      const observed = async () => (await database.pool.query<{ id: string; status: string }>(
+        "SELECT id,status FROM runs WHERE task_launch_intent_id=$1", [requestId],
+      )).rows[0];
+      await expect.poll(observed, { timeout: 90_000 }).toMatchObject({
+        status: expect.stringMatching(/^(Review|Failed|Crashed|Abandoned)$/u),
+      });
+      const { id: runId, status } = await observed();
+      const { rows } = await database.pool.query(
+        `SELECT gate.status,gate.verdict,attempt.node_id,attempt.checkpoint_ref
+           FROM gate_results gate JOIN node_attempts attempt ON gate.node_attempt_id=attempt.id
+          WHERE gate.run_id=$1 AND gate.gate_id='guard'`, [runId],
+      );
+      assert.equal(rows.length, 1, JSON.stringify(rows));
+      const checkpoint = await observeInstalledRun(database, host, runId, "workspace.checkpoint");
+      assert.equal(checkpoint.hostId, hostId);
+      const { rows: commands } = await database.pool.query(
+        "SELECT id FROM execution_commands WHERE run_id=$1 AND kind IN ('workspace.checkpoint','workspace.restore')", [runId],
+      );
+      assert.deepEqual(commands, [{ id: checkpoint.commandId }]);
+      assert.equal(rows[0].checkpoint_ref, "host-checkpoint:" + checkpoint.commandId);
+      if (rule === "must_touch") {
+        assert.equal(status, "Review", JSON.stringify(rows));
+        assert.equal(rows[0].status, "passed");
+      } else {
+        assert.equal(status, "Failed", JSON.stringify(rows));
+        assert.equal(rows[0].status, "failed");
+        assert.deepEqual(rows[0].verdict.reasons, ["must_not_touch: 1 violation(s): " + proofFile]);
+      }
+      results.push({ rule, checkpoint, verdict: rows[0].verdict });
+    } catch (error) {
+      return reportInstalledRunFailure(database, requestId, hostId, error);
+    }
+  }
+  return results;
+}
+
 /** IT-RPC-05. Correlate both Git commands with B's private receipt and Web's projected event. */
 export async function observeEntryCheckpoint(
   page: Page, database: StartedPostgresTestDb, host: InstalledRunFixture, hostId: string, mode: "wss" | "httpsPoll",
@@ -210,6 +282,8 @@ export async function observeEntryCheckpoint(
     assert.equal(checkpoint.assignmentId, restore.assignmentId);
     assert.equal(checkpoint.epoch, restore.epoch);
     assert.equal(attempts.length, 2);
+    assert.equal(attempts[0].status, "Failed");
+    assert.equal(attempts[0].error_code, "ACP_PROTOCOL");
     assert.equal(attempts[0].checkpoint_ref, "host-checkpoint:" + checkpoint.commandId);
     assert.equal(attempts[1].status, "Succeeded");
     const native = new DatabaseSync(join(host.env.MAISTER_RUNTIME_ROOT!, ".maister", "execution-host", "state.sqlite"), { readOnly: true });

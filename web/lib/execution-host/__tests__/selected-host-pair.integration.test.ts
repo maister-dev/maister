@@ -16,9 +16,11 @@ import { executionHostWssOperations } from "../../../../runtime/execution-host-c
 import { WORKSPACE_WORKLOAD_FILE } from "../../../../runtime/workspace-prepare";
 import { closeDb } from "@/lib/db/client";
 import { declareStageDPlacementWriter } from "@/lib/db/stage-d-writer-capability";
-import { flowRevisions, projects, executionCommands, executionHosts, executionEventStreams, runs, tasks, taskLaunchIntents, workspaces } from "@/lib/db/schema";
+import { flowRevisions, runSessions, projects, executionCommands, executionHosts, executionEventStreams, runs, tasks, taskLaunchIntents, workspaces } from "@/lib/db/schema";
 import { getActiveAssignment, mintAssignment, releaseAssignmentForRun } from "@/lib/execution-host/assignments";
 import { createExecutionHosts } from "@/lib/execution-host/client";
+import { testRunnerSnapshot } from "@/lib/__tests__/runner-fixtures";
+import { evaluateOperationDemand, retainedOperationDemand } from "@/lib/execution-host/operation-demand";
 import { reserveWorkspaceGitOperation } from "@/lib/execution-host/workspace-checkpoint";
 import { getCommand, listCommandsForRun } from "@/lib/execution-host/commands";
 import { defaultTransport, pinnedExecutionHostTransport, transportForExecutionHost } from "@/lib/execution-host/default-transport";
@@ -575,7 +577,10 @@ it("IT-RPC-03 recovers B's inputs and preflight with no selected endpoint and a 
   }
 }, 90_000);
 
-it("IT-EDGE-RPC-03 refuses both retained claims when B no longer supports the pinned Git policy", async () => {
+it.each([
+  { id: "IT-EDGE-RPC-03", operation: "sendWorkspaceGitCommand" },
+  { id: "IT-RPC-06", operation: "getWorkspaceDiff" },
+])("$id refuses both retained claims when B loses $operation during admission", async ({ operation }) => {
   const database = await startMainPostgresTestDb({ databaseName: "rpe_pinned_reentry" });
   const root = await mkdtemp(join(tmpdir(), "rpe-reentry-"));
   vi.stubEnv("AUTH_URL", "https://maister.example.test");
@@ -588,11 +593,13 @@ it("IT-EDGE-RPC-03 refuses both retained claims when B no longer supports the pi
       id: flowRevisionId, flowRefId: flowId, source: "local", versionLabel: "v2",
       resolvedRevision: "d".repeat(40), manifestDigest: "d".repeat(64),
       manifest: {
-          schemaVersion: 1, name: "Pinned rewind", compat: { engine_min: "3.17.0" },
+          schemaVersion: 1, name: "Pinned workspace policy", compat: { engine_min: "3.17.0" },
           entry: "implement",
           nodes: [{
             id: "implement", type: "ai_coding", action: { prompt: "implement" },
-            retry_policy: { attempts: 2, on_errors: ["SPAWN"], workspace: "rewind-to-node-checkpoint" },
+            ...(operation === "sendWorkspaceGitCommand"
+              ? { retry_policy: { attempts: 2, on_errors: ["SPAWN"], workspace: "rewind-to-node-checkpoint" } }
+              : { pre_finish: { gates: [{ id: "guard", kind: "artifact_required", mode: "blocking", must_touch: ["src/**"] }] } }),
             transitions: { success: "done" },
           }],
         },
@@ -607,9 +614,19 @@ it("IT-EDGE-RPC-03 refuses both retained claims when B no longer supports the pi
       const current = await target.activate(db, "wss", offer.body.offerId);
       const runId = await seedRun(database.db, { projectId, runKind: "flow", status: "Pending" });
       await db.update(runs).set({ flowId, flowRevisionId }).where(eq(runs.id, runId));
+      await db.insert(runSessions).values({
+        id: randomUUID(), runId, sessionName: "default", runnerId: fixture.runnerId,
+        runnerSnapshot: testRunnerSnapshot(fixture.runnerId, "codex"), capabilityAgent: "codex",
+      });
+      const demand = await retainedOperationDemand(db, runId);
+      const [host] = await db.select().from(executionHosts).where(eq(executionHosts.id, hostId));
+      const active = await readActiveDeliveryLease(db, hostId);
+      if (!demand || !active) throw new Error("Missing retained demand or active lease");
+      expect(await evaluateOperationDemand(db, host, active, demand)).toMatchObject({ reason: null });
+      expect(active.effectiveOperations).toContain(operation);
       const initial = await db.transaction((tx) => mintAssignment(tx, { runId, hostId, reason: "launch" }));
       await db.transaction((tx) => releaseAssignmentForRun(tx, runId, "run_terminal"));
-      const next = await target.offer(second, "wss", capabilities.filter((method) => method !== "sendWorkspaceGitCommand"));
+      const next = await target.offer(second, "wss", capabilities.filter((method) => method !== operation));
       if (!("offerId" in next.body)) throw new Error("Missing downgrade offer");
       const { offerId } = next.body;
       const { claims } = await db.transaction(async (barrier) => {
@@ -634,7 +651,7 @@ it("IT-EDGE-RPC-03 refuses both retained claims when B no longer supports the pi
       const outcomes = await claims;
       expect(outcomes).toEqual([0, 1].map(() => expect.objectContaining({
         status: "rejected", reason: expect.objectContaining({
-          code: "PRECONDITION", details: expect.objectContaining({ reason: "host_channel_unavailable", operation: "sendWorkspaceGitCommand" }),
+          code: "PRECONDITION", details: expect.objectContaining({ reason: "host_channel_unavailable", operation }),
         }),
       })));
       expect(await getActiveAssignment(db, runId)).toBeNull();

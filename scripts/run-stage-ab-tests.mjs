@@ -17,6 +17,7 @@ export const laneSuites = {
     "host-identity", "runtime-event-outbox", "runtime-event-ack",
     "runtime-storage", "runtime-file-budget", "runtime-event-pressure",
     "runtime-objects", "command-receipts", "lifecycle", "output-memory",
+    "wss-workload-control", "workspace-preparation",
   ].map((name) => `src/__tests__/${name}.integration.test.ts`),
   web: [
     "lib/__tests__/supervisor-client-binary.integration.test.ts",
@@ -74,6 +75,8 @@ export const laneSuites = {
     "app/api/projects/[slug]/settings/execution-host/__tests__/route.integration.test.ts",
     // Remote project controls must run without the optional integration label.
     "lib/flows/graph/__tests__/workspace-policy.integration.test.ts",
+    "lib/flows/graph/__tests__/retry-policy.integration.test.ts",
+    "lib/flows/graph/__tests__/gates-exec.integration.test.ts",
     "lib/brain/__tests__/indexer.integration.test.ts",
     "app/api/__tests__/projects-register.integration.test.ts",
     "app/api/__tests__/projects-remotes.integration.test.ts",

@@ -275,10 +275,22 @@ export async function setCheckpointRef(
 ): Promise<void> {
   const d = db ?? getDb();
 
-  await d
+  const [recorded] = await d
     .update(nodeAttempts)
     .set({ checkpointRef })
-    .where(eq(nodeAttempts.id, nodeAttemptId));
+    .where(and(
+      eq(nodeAttempts.id, nodeAttemptId),
+      isNull(nodeAttempts.endedAt),
+      isNull(nodeAttempts.ownerUserId),
+      isNull(nodeAttempts.checkpointRef),
+      sql`(${nodeAttempts.status} = 'Pending' OR
+        (${nodeAttempts.status} = 'Running' AND ${nodeAttempts.actionCompletion}->>'source' = 'human_rework'))`,
+    ))
+    .returning({ id: nodeAttempts.id });
+  if (!recorded)
+    throw new MaisterError("PRECONDITION", "The attempt no longer accepts a workspace checkpoint", {
+      details: { reason: "workspace_checkpoint_unknown", nodeAttemptId },
+    });
 
   log.debug(
     { nodeAttemptId, checkpointRef },

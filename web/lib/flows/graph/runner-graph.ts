@@ -87,7 +87,7 @@ import {
   runAddressedGitOperation,
 } from "../addressed-workload";
 import { ConsensusGenerationPending } from "./consensus/prompt-owner";
-import { assertFlowDriverClaim, FlowDriverClaimLost, isFlowDriverClaimLost } from "./driver-claim";
+import { assertFlowDriverClaim, assertFlowDriverCommit, FlowDriverClaimLost, isFlowDriverClaimLost } from "./driver-claim";
 import { persistLocalActionCompletion } from "./action-completion";
 import {
   persistFinishContinuation,
@@ -123,6 +123,7 @@ import {
   captureCheckpoint,
   deleteRunCheckpointRefs,
 } from "./workspace-checkpoint";
+import { workspaceCheckpointTargets } from "./traversal-requirements";
 import { resolveSessionPolicy } from "./session-policy";
 import {
   captureExternalArtifactText,
@@ -356,6 +357,7 @@ import {
 } from "@/lib/agents/company-flow-workspace";
 import { finalizeCompanyFlowRun } from "@/lib/run-results/company-flow-terminal";
 import { assertTaskAdmissionForDispatch } from "@/lib/tasks/qualification-admission";
+import { attemptCheckpointKey, verifiedAttemptCheckpoint } from "@/lib/execution-host/workspace-checkpoint";
 import { requireFlowWorktree } from "@/lib/execution-host/legacy-workspace";
 import { readAddressedHeadCommitSet, readAddressedWorkspacePatch } from "@/lib/execution-host/workspace-review";
 
@@ -3398,43 +3400,37 @@ export async function runGraph(
   // the same budget. An apply failure abandons the retry (fails), never corrupts.
   type AutoRetryDecision = "retry" | "escalate" | "fail";
   const addressedProject = !isCompanyFlowRun(loaded) && loaded.workspace.ownershipKind === "host_owned";
-  const addressedReworkCheckpointTargets = new Set(
-    addressedProject
-      ? [...graph.nodes.values()].flatMap((node) =>
-          node.rework?.workspacePolicies.some((policy) => policy !== "keep")
-            ? [
-                ...node.rework.allowedTargets,
-                ...(node.output?.result?.on_mismatch === "retry" ? [node.id] : []),
-              ]
-            : [],
-        )
-      : [],
-  );
+  const checkpointTargets = workspaceCheckpointTargets(graph);
   const addressedGitOwner = () => {
     const driver = opts.driver;
     if (driver?.claim.scope !== "assignment" || driver.claim.assignmentId !== loaded.run.executionAssignmentId)
       throw new MaisterError("CHECKPOINT", "An assigned Flow driver is required for the workspace Git operation");
 
     return { runId, assignmentId: driver.claim.assignmentId, signal: driver.signal,
-      assertDriver: (tx: Db) => assertFlowDriverClaim(tx, driver.claim) };
+      assertDriver: (tx: Db) => assertFlowDriverClaim(tx, driver.claim),
+      assertCommit: (tx: Db) => assertFlowDriverCommit(tx, driver.claim) };
   };
   const applyGraphWorkspacePolicy = async (
     policy: Exclude<WorkspacePolicy, "keep">,
     checkpointRef: string | null,
     operationKey: string,
+    targetNodeId: string | null | undefined,
   ): Promise<void> => {
     if (addressedProject) {
-      if (!checkpointRef?.startsWith(WORKSPACE_GIT_CHECKPOINT_PREFIX))
-        throw new MaisterError("CHECKPOINT", "The selected workspace requires a retained checkpoint for this policy",
+      const verified = targetNodeId ? await verifiedAttemptCheckpoint(db, runId, targetNodeId) : null;
+      if (!verified || verified.ref !== checkpointRef)
+        throw new MaisterError("PRECONDITION", "The selected workspace requires a retained checkpoint for this policy",
           { details: { reason: "workspace_checkpoint_unknown" } });
       const owner = addressedGitOwner();
       await runAddressedGitOperation(rootDb, {
         ...owner,
         kind: "workspace.restore",
         operationKey,
-        checkpointId: checkpointRef.slice(WORKSPACE_GIT_CHECKPOINT_PREFIX.length),
+        checkpointId: verified.id,
         ...(policy === "fresh-attempt" ? { policy } : {}),
       }, owner.signal);
+      log2.debug({ runId, targetNodeId, workspacePolicy: policy, checkpointId: verified.id },
+        "verified workspace restore for graph re-entry");
 
       return;
     }
@@ -3515,7 +3511,7 @@ export async function runGraph(
         try {
           await applyGraphWorkspacePolicy(
             retryPolicy.workspace, state.attemptCheckpointRef,
-            `rewind:${state.attemptCheckpointRef}`,
+            `rewind:${state.attemptCheckpointRef}`, node.id,
           );
         } catch (err) {
           if (err instanceof FlowWorkloadContinuationPending || isFencedError(err) || isFlowDriverClaimLost(err)) throw err;
@@ -3549,7 +3545,8 @@ export async function runGraph(
       {
         nodeId: node.id,
         code,
-        attempt: `${state.nodeAttemptNumber}/${retryPolicy.attempts}`,
+        attempt: state.nodeAttemptNumber, maxAttempts: retryPolicy.attempts,
+        workspacePolicy: retryPolicy.workspace,
       },
       "[retry] scheduling auto-retry",
     );
@@ -4101,7 +4098,7 @@ export async function runGraph(
       // the prior non-human attempt's pre-node checkpoint (if any) instead of
       // capturing a new checkpoint or start-head at the post-human-commit HEAD
       // (which would make `must_touch` see an empty node diff).
-      if (isHumanReworkGatesResume && !attemptCheckpointRef) {
+      if (!addressedProject && isHumanReworkGatesResume && !attemptCheckpointRef) {
         const priorWithCheckpoint = [...attempts]
           .reverse()
           .find(
@@ -4117,26 +4114,33 @@ export async function runGraph(
         }
       }
 
-      const retryWorkspace = (node.source.node as { retry_policy?: RetryPolicy }).retry_policy?.workspace;
-      const needsMutationCheckpoint = node.gates.some((gate) => gate.must_touch !== undefined || gate.must_not_touch !== undefined);
-      if (
-        !isHumanReworkGatesResume &&
-        addressedProject &&
-        (retryWorkspace === "rewind-to-node-checkpoint" ||
-          needsMutationCheckpoint ||
-          addressedReworkCheckpointTargets.has(node.id)) &&
-        !attemptCheckpointRef
-      ) {
+      if (addressedProject && checkpointTargets.has(node.id)) {
         const owner = addressedGitOwner();
-        const checkpoint = await runAddressedGitOperation(rootDb, { ...owner, kind: "workspace.checkpoint",
-          operationKey: `attempt-checkpoint:${nodeAttemptId}`,
-        }, owner.signal);
-        const checkpointRef = `${WORKSPACE_GIT_CHECKPOINT_PREFIX}${checkpoint.checkpointId}`;
-        await db.transaction(async (tx: Db) => {
-          await owner.assertDriver(tx);
-          await setCheckpointRef(nodeAttemptId, checkpointRef, tx);
-        });
-        attemptCheckpointRef = checkpointRef;
+        // An action that already ran cannot establish its own pre-action baseline.
+        const capture = !isHumanReworkGatesResume && !attemptCheckpointRef &&
+          (!resumingThisNode || lastForNode?.status === "Pending");
+        const verified = capture
+          ? await runAddressedGitOperation(rootDb, {
+              ...owner, kind: "workspace.checkpoint", operationKey: attemptCheckpointKey(nodeAttemptId),
+            }, owner.signal).then(({ checkpointId }) => WORKSPACE_GIT_CHECKPOINT_PREFIX + checkpointId)
+          : (await verifiedAttemptCheckpoint(db, runId, node.id)).ref;
+        if (attemptCheckpointRef && attemptCheckpointRef !== verified)
+          throw new MaisterError("PRECONDITION", "Workspace checkpoint does not match this attempt", {
+            details: { reason: "workspace_checkpoint_unknown", nodeAttemptId },
+          });
+        if (!attemptCheckpointRef) {
+          await db.transaction(async (tx: Db) => {
+            await owner.assertDriver(tx);
+            await setCheckpointRef(nodeAttemptId, verified, tx);
+            await owner.assertCommit(tx);
+          });
+          attemptCheckpointRef = verified;
+        }
+        log2.debug({
+          nodeId: node.id, nodeAttemptId, attempt: nodeAttemptNumber,
+          source: capture ? "capture" : isHumanReworkGatesResume ? "human_rework" : "resume",
+          verified: true,
+        }, "verified pre-attempt workspace checkpoint");
       }
 
       // M29 (ADR-074, D-C3): capture HEAD at this node's FIRST attempt start
@@ -5294,7 +5298,7 @@ export async function runGraph(
                 break;
               }
               try {
-                await applyGraphWorkspacePolicy(onMismatchPolicy, checkpointRef, `mismatch:${nodeAttemptId}:${reworkTarget}`);
+                await applyGraphWorkspacePolicy(onMismatchPolicy, checkpointRef, `mismatch:${nodeAttemptId}:${reworkTarget}`, reworkTarget);
                 log2.info(
                   {
                     nodeId: node.id,
@@ -6458,7 +6462,7 @@ export async function runGraph(
             // the review attempt still open — re-deciding the review re-runs
             // an idempotent apply against the same checkpoint.
             try {
-              await applyGraphWorkspacePolicy(chosenPolicy, checkpointRef, `review:${nodeAttemptId}:${target}`);
+              await applyGraphWorkspacePolicy(chosenPolicy, checkpointRef, `review:${nodeAttemptId}:${target}`, target);
               log2.info(
                 {
                   nodeId: node.id,

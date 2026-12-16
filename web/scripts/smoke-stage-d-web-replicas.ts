@@ -29,7 +29,7 @@ import { startMockOidcIdp, type StartedMockOidcIdp } from "../e2e/_fixtures/mock
 import { seedAdmin, seedMember, WORKER_ADMIN, WORKER_MEMBER } from "../test-support/durable-workers-seed";
 import { startMainAndBrainPostgresTestDb } from "../test-support/pg-container";
 import {
-  activateWorkload, approveInstalledHost, observeEntryCheckpoint, bulkAssetTaskTitle, checkpointGateTaskTitle, pollingTaskTitle, prepareInstalledHost, prepareInstalledRun, questionTaskTitle, readInstalledHostArtifact, refuseInstalledRunnerAccess, restoreInstalledRunnerAccess, seedBusyHostTasks, seedCheckpointGateTask, seedControlQualificationTasks, seedQuestionTask, seedUngrantedProjectTask,
+  activateWorkload, approveInstalledHost, observeEntryCheckpoint, observeMutationGates, bulkAssetTaskTitle, checkpointGateTaskTitle, pollingTaskTitle, prepareInstalledHost, prepareInstalledRun, questionTaskTitle, readInstalledHostArtifact, refuseInstalledRunnerAccess, restoreInstalledRunnerAccess, seedBusyHostTasks, seedCheckpointGateTask, seedControlQualificationTasks, seedQuestionTask, seedUngrantedProjectTask,
   startQueuedInstalledRun, submitInstalledRun, taskTitle, verifyInstalledRun, verifyInstalledRunDiff, waitForOccupiedSlot, waitingPinnedTitle,
   type InstalledRunFixture,
 } from "./stage-d-installed-run";
@@ -1652,6 +1652,7 @@ async function qualifyBetweenReplicas(): Promise<string> {
 
   const wssEntry = values["rpe-rewind"] && installed
     ? await observeEntryCheckpoint(page, database, installed, lease.host_id, "wss") : undefined;
+  const wssGates = wssEntry && installed ? await observeMutationGates(page, database, installed, lease.host_id, "wss") : undefined;
   if (wssEntry) assert.deepEqual(lostGitReplies.map(({ id }) => id), [wssEntry.checkpoint.commandId]);
   upgradePort = secondPort;
   await stop(first);
@@ -2021,6 +2022,7 @@ async function qualifyBetweenReplicas(): Promise<string> {
   }
   const polledEntry = values["rpe-rewind"] && installed
     ? await observeEntryCheckpoint(page, database, installed, lease.host_id, "httpsPoll") : undefined;
+  const polledGates = polledEntry && installed ? await observeMutationGates(page, database, installed, lease.host_id, "httpsPoll") : undefined;
   if (polledEntry) {
     const dropped = lostGitReplies.filter(({ mode }) => mode === "httpsPoll");
     assert.deepEqual(dropped.map(({ id }) => id), [polledEntry.checkpoint.commandId, polledEntry.checkpoint.commandId]);
@@ -2227,7 +2229,7 @@ async function qualifyBetweenReplicas(): Promise<string> {
   }
   return JSON.stringify({
     evidence: "stage-d-production-web-two-replicas", webPids: [first.pid, second.pid, replacement.pid],
-    ...(wssEntry && polledEntry ? { wssEntry, polledEntry, lostGitReplies } : {}),
+    ...(wssEntry && polledEntry ? { wssEntry, polledEntry, wssGates, polledGates, lostGitReplies } : {}),
     webBuildId: (await readFile(join(process.cwd(), ".next/BUILD_ID"), "utf8")).trim(),
     hostId: lease.host_id, previousGeneration: lease.generation, recoveredGeneration: successor?.generation,
     polledGeneration, capacityGeneration,

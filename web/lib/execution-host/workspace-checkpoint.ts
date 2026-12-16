@@ -4,9 +4,9 @@ import type { Db } from "./db";
 import type { ExecutionCommand } from "@/lib/db/schema";
 
 import pino from "pino";
-import { and, eq, inArray, isNull, lte, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, lte, sql } from "drizzle-orm";
 
-import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
+import { WORKSPACE_GIT_CHECKPOINT_PREFIX, workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
 
 import { workloadVariants } from "../../../runtime/execution-host-profile";
 import { readActiveDeliveryLease } from "./enrollment/session-lease";
@@ -19,6 +19,7 @@ import {
   executionAssignments,
   executionCommands,
   executionHosts,
+  nodeAttempts,
   runs,
   workspaces,
 } from "@/lib/db/schema";
@@ -76,6 +77,52 @@ function staleCheckpoint(): MaisterError {
       details: { reason: "workspace_checkpoint_unknown" },
     },
   );
+}
+
+function gitOperationId(runId: string, assignmentId: string, operationKey: string): string {
+  return deterministicRuntimeObjectId({
+    runId,
+    sourceKey: `workspace-git:${assignmentId}:${operationKey}`,
+    sha256: workspaceEvidenceDigest("workspace-git-v1"),
+  });
+}
+
+export function attemptCheckpointKey(attemptId: string): string {
+  return `attempt-checkpoint:${attemptId}`;
+}
+
+/** A gates-only return has no action of its own. Never search past a visit with missing evidence. */
+export async function verifiedAttemptCheckpoint(
+  db: Db, runId: string, nodeId: string,
+): Promise<{ id: string; ref: string }> {
+  const [attempt] = await db.select({
+    id: nodeAttempts.id, ref: nodeAttempts.checkpointRef, assignmentId: nodeAttempts.executionAssignmentId,
+  }).from(nodeAttempts).where(and(
+    eq(nodeAttempts.runId, runId), eq(nodeAttempts.nodeId, nodeId),
+    isNull(nodeAttempts.ownerUserId), sql`${nodeAttempts.actionCompletion}->>'source' IS DISTINCT FROM 'human_rework'`,
+  )).orderBy(desc(nodeAttempts.attempt)).limit(1);
+  if (attempt?.assignmentId) {
+    const id = gitOperationId(runId, attempt.assignmentId, attemptCheckpointKey(attempt.id));
+    if (attempt.ref === WORKSPACE_GIT_CHECKPOINT_PREFIX + id) {
+      const [command] = await db.select({ id: executionCommands.id })
+        .from(executionCommands)
+        .innerJoin(workspaces, eq(workspaces.runId, executionCommands.runId))
+        .where(and(
+          eq(executionCommands.id, id), eq(executionCommands.runId, runId),
+          eq(executionCommands.kind, "workspace.checkpoint"), eq(executionCommands.state, "succeeded"),
+          eq(executionCommands.executionAssignmentId, attempt.assignmentId),
+          eq(executionCommands.executionHostId, workspaces.executionHostId),
+          eq(executionCommands.targetSessionId, workspaces.executionWorkspaceId),
+          eq(workspaces.ownershipKind, "host_owned"), isNull(workspaces.removedAt),
+          sql`${executionCommands.result}->>'checkpointId' = ${id}`,
+          sql`${executionCommands.result}->'generation' = to_jsonb(${workspaces.workspaceGeneration})`,
+        ));
+      if (command) return { id, ref: attempt.ref };
+    }
+  }
+  throw new MaisterError("PRECONDITION", "The last executable attempt has no verified checkpoint", {
+    details: { reason: "workspace_checkpoint_unknown", runId, nodeId },
+  });
 }
 
 /** Journal the exact checkpoint or restore before sending it to the execution host. */
@@ -153,15 +200,15 @@ export async function reserveWorkspaceGitOperation(
         );
       if (
         checkpoint?.result?.generation !== generation ||
-        typeof checkpoint.result.tree !== "string"
+        checkpoint.result.checkpointId !== input.checkpointId ||
+        typeof checkpoint.result.tree !== "string" ||
+        (input.policy === "fresh-attempt" && typeof checkpoint.result.baseTree !== "string")
       )
-        throw staleCheckpoint();
+        throw new MaisterError("PRECONDITION", "The retained checkpoint cannot verify the requested workspace policy", {
+          details: { reason: "workspace_checkpoint_unknown", runId: input.runId, checkpointId: input.checkpointId },
+        });
     }
-    const id = deterministicRuntimeObjectId({
-      runId: input.runId,
-      sourceKey: `workspace-git:${assignment.id}:${input.operationKey}`,
-      sha256: workspaceEvidenceDigest("workspace-git-v1"),
-    });
+    const id = gitOperationId(input.runId, assignment.id, input.operationKey);
     const [existing] = await tx
       .select()
       .from(executionCommands)

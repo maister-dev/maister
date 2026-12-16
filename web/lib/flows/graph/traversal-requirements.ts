@@ -1,13 +1,16 @@
 import type { RetryPolicy } from "@/lib/config.schema";
-import type { FlowGraph } from "./compile";
+import type { CompiledNode, FlowGraph } from "./compile";
+
+export function hasMutationGate(node: CompiledNode): boolean {
+  return node.gates.some((gate) => gate.must_touch !== undefined || gate.must_not_touch !== undefined);
+}
 
 /** The same pre-attempt witnesses drive admission and the actual graph traversal. */
 export function workspaceCheckpointTargets(graph: FlowGraph): ReadonlySet<string> {
   const targets = new Set<string>();
   for (const node of graph.nodes.values()) {
     const retry = (node.source.node as { retry_policy?: RetryPolicy }).retry_policy;
-    if ((retry && retry.workspace !== "keep") ||
-        node.gates.some((gate) => gate.must_touch !== undefined || gate.must_not_touch !== undefined))
+    if ((retry && retry.workspace !== "keep") || hasMutationGate(node))
       targets.add(node.id);
     if (!node.rework?.workspacePolicies.some((policy) => policy !== "keep")) continue;
     for (const target of node.rework.allowedTargets) targets.add(target);

@@ -52,7 +52,7 @@ import { readRuntimeObjectContent } from "../runtime-objects";
 import { WorkspaceMaterializationPayloadSchema } from "../workspace-prepare-schema";
 import { asExecutionWorkspaceId } from "../types";
 import { reserveWorkspaceWorkload } from "../workspace-workloads";
-import { reserveWorkspaceGitOperation } from "../workspace-checkpoint";
+import { reserveWorkspaceGitOperation, verifiedAttemptCheckpoint } from "../workspace-checkpoint";
 
 import { captureAddressedFlowContexts } from "@/lib/context-mounts/addressed-capture";
 import { stageProjectFlowMemory } from "@/lib/agent-memory-vault/injection";
@@ -61,6 +61,7 @@ import { issueProjectVaultNodeToken } from "@/lib/agents/tokens";
 import { closeDb } from "@/lib/db/client";
 import { cliOutputFilePath } from "@/lib/flows/graph/node-output";
 import { runFlow } from "@/lib/flows/runner";
+import { appendHumanReworkGatesAttempt, appendNodeAttempt, setCheckpointRef } from "@/lib/flows/graph/ledger";
 import { dispatchBoundTaskLaunchIntent } from "@/lib/tasks/launch-dispatch";
 import { runCliStep } from "@/lib/flows/runner-cli";
 import { readExternalWorktree } from "@/lib/runs/external-worktree";
@@ -181,7 +182,7 @@ it.each([
   { probe: "node --version", probeExit: 0 },
   { probe: "exit 42", probeExit: 42 },
 ])(
-  "IT-MP-02 IT-MP-03 IT-MRV-02 QL-MRV-07 RPE RPC-05 C-06/C-08 applies one checkout and the owning host's requirement result ($probeExit)",
+  "IT-MP-02 IT-MP-03 IT-MRV-02 QL-MRV-07 RPE RPC-05 IT-EDGE-RPC-04 C-06/C-08 applies one checkout and the owning host's requirement result ($probeExit)",
   assertAddressedRequirement,
   120_000,
 );
@@ -189,7 +190,7 @@ it.each([
 it.each([
   {
     outcome:
-      "finishes a resumed pathless Run and seals visual evidence in its original selected checkout",
+      "IT-RPC-06 IT-EDGE-RPC-04 finishes a resumed pathless Run and seals visual evidence in its original selected checkout",
     refusedRoot: false,
     output: "visual",
   },
@@ -274,7 +275,7 @@ it.each([
               hooks: { pathGuard: { allowedPaths: ["src/**"] } },
             },
           } : {}),
-          retry_policy: bugfixEntryRetry,
+          retry_policy: { ...bugfixEntryRetry, workspace: "fresh-attempt" },
           action: {
             prompt: `fixture-output:${JSON.stringify({
               bytes: 0,
@@ -807,6 +808,7 @@ it.each([
     ]);
     const [editAttempt] = await db
       .select({
+        id: nodeAttempts.id,
         status: nodeAttempts.status,
         acpSessionId: nodeAttempts.acpSessionId,
         checkpointRef: nodeAttempts.checkpointRef,
@@ -815,11 +817,16 @@ it.each([
       .where(
         and(eq(nodeAttempts.runId, runId), eq(nodeAttempts.nodeId, "edit")),
       );
-    expect(editAttempt).toMatchObject({
+    expect.soft(editAttempt).toMatchObject({
       status: "Succeeded",
       acpSessionId: expect.stringMatching(/^mock-/),
       checkpointRef: expect.stringMatching(/^host-checkpoint:[0-9a-f-]{36}$/),
     });
+    const checkpoints = (await listCommandsForRun(db, runId)).filter(({ kind }) => kind === "workspace.checkpoint");
+    expect.soft(checkpoints).toHaveLength(2);
+    expect.soft(editAttempt.checkpointRef).toBe("host-checkpoint:" + checkpoints[0]?.id);
+    await expect(setCheckpointRef(editAttempt.id, "host-checkpoint:" + randomUUID(), db))
+      .rejects.toMatchObject({ code: "PRECONDITION" });
     expect(
       await db
         .select({ gateId: gateResults.gateId, status: gateResults.status, verdict: gateResults.verdict })
@@ -875,6 +882,23 @@ it.each([
       assignmentEpoch: resumed.epoch,
     });
     expect(Buffer.from(retainedSummary.content.bytes).toString()).toBe("review evidence");
+    // Re-enter the same node in a transaction that leaves the review fixture untouched.
+    const rollback = new Error("Rollback checkpoint probes");
+    await expect(db.transaction(async (tx) => {
+      const target = { runId, nodeId: "edit", nodeType: "ai_coding" as const, executionAssignmentId: resumed.id, db: tx };
+      const gatesOnly = await appendHumanReworkGatesAttempt(target);
+      const inherited = await verifiedAttemptCheckpoint(tx, runId, target.nodeId);
+      expect(inherited.ref).toBe(editAttempt.checkpointRef);
+      await setCheckpointRef(gatesOnly.id, inherited.ref, tx);
+      const latest = await appendNodeAttempt(target);
+      await expect(verifiedAttemptCheckpoint(tx, runId, target.nodeId))
+        .rejects.toMatchObject({ code: "PRECONDITION" });
+      // A genuine checkpoint for another node in the same workspace is still the wrong baseline.
+      await setCheckpointRef(latest.id, "host-checkpoint:" + checkpoints[1].id, tx);
+      await expect(verifiedAttemptCheckpoint(tx, runId, target.nodeId))
+        .rejects.toMatchObject({ code: "PRECONDITION" });
+      throw rollback;
+    })).rejects.toBe(rollback);
     const { readRunEvidence } = await import("@/lib/queries/evidence-graph");
     expect((await readRunEvidence(runId, db)).graph).toMatchObject({
       nodes: expect.arrayContaining([expect.objectContaining({ id: `art:${summary.id}`, meta: expect.objectContaining({ visualEvidence: { role: "report" } }) })]),
@@ -1946,6 +1970,15 @@ async function assertAddressedRequirement({
   };
   const checkpointResult = await projectGit(90, checkpoint.id);
   expect(checkpointResult).toMatchObject({ checkpointId: checkpoint.id, generation: 1, tree: expect.any(String) });
+  const legacy = new Error("Discard the unverified legacy result");
+  await expect(db.transaction(async (tx) => {
+    await tx.execute(sql`UPDATE execution_commands SET result = result - 'baseTree' WHERE id = ${checkpoint.id}`);
+    await expect(reserveWorkspaceGitOperation(tx, {
+      runId, assignmentId: assignment.id, kind: "workspace.restore", operationKey: "fixture:legacy",
+      checkpointId: checkpoint.id, policy: "fresh-attempt",
+    })).rejects.toMatchObject({ code: "PRECONDITION", details: { reason: "workspace_checkpoint_unknown" } });
+    throw legacy;
+  })).rejects.toBe(legacy);
   await writeFile(file, "changed after snapshot\n");
   const restored = await reserveWorkspaceGitOperation(db, {
     runId, assignmentId: assignment.id, kind: "workspace.restore", operationKey: "fixture:restore", checkpointId: checkpoint.id,

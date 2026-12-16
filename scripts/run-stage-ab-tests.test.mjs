@@ -124,6 +124,10 @@ test("every lane still declares its owning suites and package", () => {
     "lib/scratch-runs/__tests__/permission-terminal.integration.test.ts",
     "lib/scheduler/__tests__/system-sweep-admission.integration.test.ts",
   ]) assert.ok(laneSuites.web.includes(file), `R9 owning suite is mandatory: ${file}`);
+  for (const name of ["wss-workload-control", "workspace-preparation"])
+    assert.ok(laneSuites.supervisor.includes(`src/__tests__/${name}.integration.test.ts`), name);
+  for (const name of ["workspace-policy", "retry-policy", "gates-exec"])
+    assert.ok(laneSuites.web.includes(`lib/flows/graph/__tests__/${name}.integration.test.ts`), name);
   const restartControl = "lib/scratch-runs/__tests__/dispatch-window.integration.test.ts";
   assert.ok(laneSuites.isolation.includes(restartControl));
   assert.ok(!laneSuites.web.includes(restartControl), "production restarts own the serial host");

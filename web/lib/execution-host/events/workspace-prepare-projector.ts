@@ -418,7 +418,7 @@ export async function applyWorkspaceEvidence(
       if (original?.result?.tree !== result.tree || original.result.generation !== target.generation ||
           original.result.baseTree !== result.baseTree ||
           (fresh !== (result.resultingTree !== undefined)) ||
-          (fresh && result.baseTree !== undefined && result.resultingTree !== result.baseTree))
+          (fresh && result.resultingTree !== result.baseTree))
         throw inconsistent();
     }
     const transition = await markSucceeded(tx, command.id, null, { ...result, eventId: event.id, outcomeSha256: receipt.outcomeSha256 });

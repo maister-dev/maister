@@ -18,7 +18,7 @@ import { normalizeNodeMcps } from "@/lib/config.schema";
 import { agentProjectLinks, capabilityRecords, flowRevisions, platformAcpRunners, projectMcpBindings, runs, runSessions } from "@/lib/db/schema";
 import { capabilityBearingSettings } from "@/lib/flows/enforcement";
 import { compileManifest } from "@/lib/flows/graph/compile";
-import { flowTraversalRequirements, workspaceCheckpointTargets } from "@/lib/flows/graph/traversal-requirements";
+import { flowTraversalRequirements, hasMutationGate, workspaceCheckpointTargets } from "@/lib/flows/graph/traversal-requirements";
 import { parseExecutableStoredFlowManifest } from "@/lib/flows/manifest-parser";
 import { contextMountEnabled } from "@/lib/instance-config";
 
@@ -86,6 +86,7 @@ export async function compileOperationDemand(db: Reader, input: PlacementDemand)
     requireAll(["sendWorkspaceWorkload", "cancelWorkspaceWorkload"]);
   if (graph && workspaceCheckpointTargets(graph).size)
     requireAll(["sendWorkspaceGitCommand", workloadVariants.sendWorkspaceGitCommand.token]);
+  if (nodes.some(hasMutationGate)) operations.add("getWorkspaceDiff");
   if (nodes.some((node) => node.nodeType === "publish"))
     requireAll(["workspacePublication", "workspace.publication.v1"]);
   if (nodes.some((node) => node.nodeType === "wait"))
