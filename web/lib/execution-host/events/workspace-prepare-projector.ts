@@ -209,13 +209,16 @@ async function applyRetainedWorkspaceReceipt(
         publication.priorTarget !== publish.priorTarget ||
         publication.observedTarget !== head)))
       throw inconsistent();
-  } else if (receipt.operationId === "stageCPreserve") {
-    if (receipt.result.generation !== target.generation || receipt.result.dispositionId !== command.id)
+  } else {
+    if (!("quiescenceId" in request.payload) || receipt.result.generation !== target.generation ||
+        receipt.result.handle !== target.handle || receipt.result.fence !== owner.fence || receipt.result.claimId !== owner.claimId ||
+        receipt.result.disposition !== request.payload.disposition || receipt.result.quiescenceId !== request.payload.quiescenceId)
       throw inconsistent();
-  } else if (!("dispositionId" in request.payload) ||
-    receipt.result.generation !== target.generation || receipt.result.handle !== target.handle ||
-    receipt.result.dispositionId !== request.payload.dispositionId)
-    throw inconsistent();
+    if (receipt.operationId === "stageCPreserve") {
+      if (receipt.result.dispositionId !== command.id) throw inconsistent();
+    } else if (!("dispositionId" in request.payload) || receipt.result.dispositionId !== request.payload.dispositionId ||
+        receipt.result.proof !== request.payload.proof) throw inconsistent();
+  }
   const transition = await markSucceeded(tx, command.id, null, {
     ...result, eventId: event.id, outcomeSha256: receipt.outcomeSha256,
   });

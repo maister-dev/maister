@@ -121,7 +121,7 @@ const PAYLOAD_PROJECTION: Readonly<Record<CommandKind, Projection>> = {
     contextMountCount: countOf(p.contextMounts),
   }),
   "workspace.release": (payload) => typeof payload.claimId === "string"
-    ? pickScalars(payload, ["generation", "claimId", "fence", "dispositionId", "quiescenceId"])
+    ? pickScalars(payload, ["generation", "claimId", "fence", "dispositionId", "quiescenceId", "disposition", "proof"])
     : {},
   "workspace.publication": (payload) =>
     pickScalars(payload, [

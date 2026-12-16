@@ -357,28 +357,45 @@ export type WorkspacePullRequestStatus = WorkspacePullRequestQuery & Readonly<{
   prHead: string;
   workspaceHead: string;
 }>;
+export type WorkspaceDisposition = "archive" | "clean_verified" | "empty_verified";
 export type WorkspacePreserveRequest = Readonly<{
   workspaceProtocol: 1;
   command: Readonly<{ id: string; kind: "workspace.preserve"; issuedAt: string }>;
   owner: WorkspaceOperationOwner;
-  payload: Readonly<{ generation: number; disposition: "archive"; quiescenceId: string }>;
+  payload: Readonly<{ generation: number; disposition: WorkspaceDisposition; quiescenceId: string }>;
 }>;
 export type WorkspaceReleaseRequest = Readonly<{
   workspaceProtocol: 1;
   command: Readonly<{ id: string; kind: "workspace.release"; issuedAt: string }>;
   owner: WorkspaceOperationOwner;
-  payload: Readonly<{ generation: number; dispositionId: string; quiescenceId: string }>;
+  payload: Readonly<{
+    generation: number; dispositionId: string; quiescenceId: string;
+    disposition: WorkspaceDisposition; proof: string;
+  }>;
 }>;
-export type WorkspacePreserveResult = Readonly<{
-  generation: number;
-  dispositionId: string;
-  retainedCommit: string;
-}>;
-export type WorkspaceReleaseResult = Readonly<{
+export type DispositionWitness = Readonly<{
   handle: string;
   generation: number;
+  claimId: string;
+  fence: number;
+  quiescenceId: string;
   dispositionId: string;
 }>;
+export type PreservationEvidence =
+  | Readonly<{ disposition: "archive"; retainedCommit: string; retainedRef: string }>
+  | Readonly<{ disposition: "clean_verified"; baseline: string }>
+  | Readonly<{ disposition: "empty_verified"; empty: true }>;
+export type WorkspacePreserveResult = DispositionWitness & PreservationEvidence & Readonly<{ proof: string }>;
+export type WorkspaceReleaseResult = DispositionWitness & Readonly<{
+  disposition: WorkspaceDisposition;
+  proof: string;
+  removed: true;
+  gitRegistration: "removed" | "never_registered";
+}>;
+
+export function isWorkspaceDisposition(value: unknown): value is WorkspaceDisposition {
+  return value === "archive" || value === "clean_verified" || value === "empty_verified";
+}
 
 export type WorkspaceRecord = Readonly<{
   handle: string;
@@ -662,9 +679,10 @@ export function isWorkspaceRetainedRequest(input: unknown): input is WorkspaceRe
   const { kind } = input.command;
   if (kind === "workspace.preserve")
     return exactRecord(payload, ["generation", "disposition", "quiescenceId"]) &&
-      payload.disposition === "archive" && matches(payload.quiescenceId, RUN_ID);
+      isWorkspaceDisposition(payload.disposition) && matches(payload.quiescenceId, RUN_ID);
   if (kind === "workspace.release")
-    return exactRecord(payload, ["generation", "dispositionId", "quiescenceId"]) &&
+    return exactRecord(payload, ["generation", "dispositionId", "quiescenceId", "disposition", "proof"]) &&
+      isWorkspaceDisposition(payload.disposition) && matches(payload.proof, DIGEST) &&
       matches(payload.dispositionId, UUID) && matches(payload.quiescenceId, RUN_ID);
   const { expected } = payload;
   if (!exactRecord(expected, ["head", "remoteId", "targetRef", "priorTarget"]) ||

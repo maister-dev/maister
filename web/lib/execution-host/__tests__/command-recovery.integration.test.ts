@@ -309,6 +309,8 @@ describe("execution-command recovery (real supervisor)", () => {
       ...retry,
       payload: {
         dispositionId: randomUUID(),
+        disposition: "archive",
+        proof: "3".repeat(64),
         quiescenceId: randomUUID(),
         generation: 1,
         claimId: randomUUID(),

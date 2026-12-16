@@ -538,6 +538,8 @@ export type HostState = {
   activeWorkspacePathOwner(realPath: string): { runId: string } | null;
   getWorkspace(id: string): WorkspaceRow | null;
   getWorkspaceExecutionState(id: string): WorkspaceExecutionState | null;
+  workspacePreparationBaseline(handle: string, generation: number): string | null;
+  journalWorkspaceRemoval(commandId: string, dispositionId: string, proof: string): void;
   recordWorkspaceInput(id: string, generation: number, digest: string, mode: WorkspacePrepareInput["mode"]): void;
   recordWorkspaceMaterialization(id: string, generation: number, digest: string): void;
   recordWorkspaceWorkloadProcess(commandId: string, group: number, physicalKey: string, ownerToken?: string): boolean;
@@ -553,6 +555,7 @@ export type HostState = {
     generation: number;
     physicalKey: string;
     retainedFence?: number;
+    disposition?: "archive" | "clean_verified" | "empty_verified";
     requireExclusiveHandle?: true;
   }>): boolean;
   isWorkspaceWorkloadCancelled(input: Readonly<{
@@ -2772,6 +2775,35 @@ export function openHostState(opts: OpenHostStateOptions = {}): HostState {
 
       return row ?? null;
     },
+    workspacePreparationBaseline(handle, generation) {
+      const row = db.prepare(`
+        SELECT min(json_extract(r.body_json,'$.result.workspace.observedCommit')) AS baseline
+        FROM command_receipts r JOIN workspaces w ON w.run_id=r.run_id
+        JOIN workspace_execution_state x ON x.workspace_id=w.id
+        WHERE w.id=? AND x.generation=? AND r.kind='workspace.prepare' AND r.phase='completed'
+          AND json_extract(r.body_json,'$.result.workspace.handle')=w.id
+          AND json_extract(r.body_json,'$.result.workspace.generation')=x.generation
+          AND json_extract(r.body_json,'$.result.workspace.mode')=x.preparation_mode
+          AND json_extract(r.body_json,'$.result.inputDigest')=x.input_digest
+        HAVING count(*)=1`).get(handle, generation);
+      return typeof row?.baseline === "string" ? row.baseline : null;
+    },
+    journalWorkspaceRemoval(commandId, dispositionId, proof) {
+      storage.write(() => {
+        const recorded = db.prepare(`
+          UPDATE command_receipts SET body_json=json_set(body_json, '$.removalProof', ?)
+          WHERE command_id=? AND kind='workspace.release' AND phase='accepted'
+            AND json_extract(body_json, '$.archiveDispositionId')=?
+            AND (json_extract(body_json, '$.removalProof') IS NULL OR json_extract(body_json, '$.removalProof')=?)
+            AND EXISTS (SELECT 1 FROM workspace_execution_state x
+              WHERE x.workspace_id=json_extract(command_receipts.body_json,'$.workspaceTarget.handle')
+                AND x.generation=json_extract(command_receipts.body_json,'$.workspaceTarget.generation')
+                AND x.operation_claim_id=?)
+        `).run(proof, commandId, dispositionId, proof, dispositionId);
+        if (recorded.changes !== 1)
+          throw new SupervisorError("FENCED", "Workspace removal has no accepted release and matching preservation");
+      });
+    },
     recordWorkspaceInput(id, generation, digest, mode) {
       storage.write(() => {
         const changed = db.prepare(
@@ -2861,11 +2893,17 @@ export function openHostState(opts: OpenHostStateOptions = {}): HostState {
       `).run(snapshot, commandId).changes === 1);
     },
     claimWorkspaceGitOperation(input) {
+      const mode = input.disposition === "clean_verified" ? "readOnlyCheckout"
+        : input.disposition === "empty_verified" ? "emptyDirectory" : "ownWorktree";
       return storage.write(() => db.prepare(`
         UPDATE workspace_execution_state
         SET operation_fence=operation_fence + (operation_claim_id IS NULL), operation_claim_id=?,
             publication_fence=COALESCE(?, publication_fence)
-        WHERE workspace_id=? AND generation=? AND preparation_mode='ownWorktree'
+        WHERE workspace_id=? AND generation=? AND preparation_mode=?
+          AND (?='ownWorktree' OR EXISTS (
+            SELECT 1 FROM command_receipts r WHERE r.command_id=? AND r.kind='workspace.preserve'
+              AND r.phase IN ('accepted','completed') AND json_extract(r.body_json,'$.workspaceTarget.handle')=workspace_id
+          ))
           AND (operation_claim_id IS NULL OR operation_claim_id=?)
           AND (? IS NULL OR publication_fence<? OR (publication_fence=? AND operation_claim_id=?))
           AND (?=0 OR NOT EXISTS (
@@ -2894,7 +2932,7 @@ export function openHostState(opts: OpenHostStateOptions = {}): HostState {
               AND json_extract(workload.body_json, '$.workspaceProcessRetired') IS NOT 1
               AND json_extract(workload.body_json, '$.result.quiescence') IS NOT 'proved'
           )
-      `).run(input.commandId, input.retainedFence ?? null, input.handle, input.generation, input.commandId,
+      `).run(input.commandId, input.retainedFence ?? null, input.handle, input.generation, mode, mode, input.commandId, input.commandId,
         input.retainedFence ?? null, input.retainedFence ?? null, input.retainedFence ?? null, input.commandId,
         input.requireExclusiveHandle ? 1 : 0,
         input.runId, input.assignmentId, input.assignmentEpoch, input.commandId, input.physicalKey).changes === 1);
@@ -2980,7 +3018,11 @@ export function openHostState(opts: OpenHostStateOptions = {}): HostState {
         const result = db
           .prepare(
             `UPDATE workspaces SET released_at = ? WHERE id = ? AND released_at IS NULL
-               AND NOT EXISTS (SELECT 1 FROM workspace_execution_state WHERE workspace_id=workspaces.id AND operation_claim_id IS NOT NULL)`,
+               AND NOT EXISTS (SELECT 1 FROM workspace_execution_state WHERE workspace_id=workspaces.id
+                 AND (operation_claim_id IS NOT NULL OR preparation_mode IN ('ownWorktree','readOnlyCheckout','emptyDirectory')))
+               AND NOT EXISTS (SELECT 1 FROM session_process_obligations p
+                 JOIN workspace_execution_state x ON x.workspace_id=workspaces.id AND x.preparation_mode='sharedWorktree'
+                 WHERE p.run_id=workspaces.run_id AND p.phase<>'released')`,
           )
           .run(releasedAt, id);
 
@@ -3219,7 +3261,8 @@ export function openHostState(opts: OpenHostStateOptions = {}): HostState {
             db.prepare(`UPDATE command_receipts SET terminal_stream_id=?, terminal_sequence=?
               WHERE command_id=? AND event_id=?`).run(event.streamId, event.sequence, receipt.commandId, event.eventId);
           settleReceiptBudget(db, receipt);
-          if (receipt.kind === "workspace.checkpoint" || receipt.kind === "workspace.restore" || receipt.kind === "workspace.publish" || receipt.kind === "workspace.sync") {
+          if (receipt.kind === "workspace.checkpoint" || receipt.kind === "workspace.restore" || receipt.kind === "workspace.publish" || receipt.kind === "workspace.sync" ||
+              (receipt.kind === "workspace.preserve" && receipt.phase === "rejected")) {
             const body = receipt.body as { workspacePhase?: unknown; workspaceTarget?: unknown };
             if ((body.workspacePhase === "completed" || body.workspacePhase === "rejected") && isWorkspaceGenerationTarget(body.workspaceTarget))
               db.prepare(`UPDATE workspace_execution_state SET operation_claim_id=NULL

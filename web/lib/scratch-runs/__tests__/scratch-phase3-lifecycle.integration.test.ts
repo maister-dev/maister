@@ -7,7 +7,7 @@ import type { RealSupervisor } from "@/test-support/real-supervisor";
 import { execFile, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { createServer as httpServer } from "node:http";
 import { createServer as httpsServer } from "node:https";
 import { createRequire } from "node:module";
@@ -70,6 +70,7 @@ import { projectRunnerSmokeDigest } from "@/lib/execution-host/project-readiness
 import { executionProfileDigest } from "@/lib/execution-host/project-run-readiness";
 import { createOutboundExecutionHostTransport } from "@/lib/execution-host/transports/outbound";
 import { createExecutionHostWssGateway } from "@/lib/execution-host/transports/wss-gateway";
+import { archiveExpiredAddressedWorkbench } from "@/lib/workbench-lifecycle/service";
 import { runReconcileSweep } from "@/lib/reconcile";
 import { promoteNextPending } from "@/lib/scheduler";
 import {
@@ -1198,6 +1199,58 @@ describe.each<TransportMode>(["L", "D", "W", "H"])(
         scratch: { dialogStatus: "Abandoned" }, workspace: { executionWorkspaceId: null },
       });
     }, 60_000);
+
+    it.runIf(mode === "W" || mode === "H")("IT-RPC-12 IT-EDGE-RPC-08 applies only the original physical disposal receipt", async () => {
+      const { db, hostId, projectId, userId, repoDir, supervisorRuntimeRoot } = harness;
+      const [host] = await db.select().from(schema.executionHosts).where(eq(schema.executionHosts.id, hostId));
+      for (const allocation of ["readOnlyCheckout", "emptyDirectory", "ownWorktree"] as const) {
+        const runId = await seedRun(db, { projectId, runKind: "flow", status: "Pending", createdByUserId: userId });
+        const commit = await git(repoDir, "rev-parse", "HEAD");
+        const inputDigest = "a".repeat(64);
+        await db.transaction(async (tx) => {
+          const assignment = await mintAssignment(tx, { runId, hostId, reason: "launch" });
+          await workspacePreparation.reserveHostWorkspace(tx, { host, assignment }, {
+            projectId, branch: "retained-" + allocation, baseBranch: "main",
+            baseCommit: allocation === "emptyDirectory" ? null : commit,
+          }, allocation === "emptyDirectory" ? { mode: allocation, inputDigest }
+            : { mode: allocation, repositoryId: projectId, commit, inputDigest });
+        });
+        await advanceAddressedWorkspaceAdmission(db, runId);
+        const prepare = await vi.waitFor(async () => {
+          const [step] = await listCommandsForRun(db, runId);
+          expect(step).toMatchObject({ kind: "workspace.prepare", state: "succeeded" });
+          return step;
+        }, { timeout: 15_000, interval: 250 });
+        const checkout = join(supervisorRuntimeRoot, ".maister", "managed-workspaces", "runs",
+          workspaceEvidenceDigest([runId, prepare.id]));
+        const now = new Date();
+        const id = await db.transaction(async (tx) => {
+          await tx.update(schema.runs).set({ status: "Done", endedAt: now }).where(eq(schema.runs.id, runId));
+          await releaseAssignmentForRun(tx, runId, "run_terminal");
+          const [workspace] = await tx.update(schema.workspaces).set({ scheduledRemovalAt: now })
+            .where(eq(schema.workspaces.runId, runId)).returning({ id: schema.workspaces.id });
+          return workspace.id;
+        });
+        const dispose = () => archiveExpiredAddressedWorkbench(db, id, now);
+        const outcome = allocation === "ownWorktree" ? "snapshot_created" : "not_needed";
+        expect(await dispose()).toMatchObject({ workspaceRemoved: true, preservationOutcome: outcome, idempotent: false });
+        await expect(stat(checkout)).rejects.toMatchObject({ code: "ENOENT" });
+        expect(await dispose()).toMatchObject({ idempotent: true, preservationOutcome: outcome });
+        const [workspace] = await db.select().from(schema.workspaces).where(eq(schema.workspaces.id, id));
+        const disposition = allocation === "ownWorktree" ? "archive" :
+          allocation === "readOnlyCheckout" ? "clean_verified" : "empty_verified";
+        const commands = await listCommandsForRun(db, runId);
+        const preserved = commands.filter((item) => item.kind === "workspace.preserve");
+        expect(preserved).toHaveLength(1);
+        expect(workspace.archivedCommit).toEqual(disposition === "archive" ? expect.stringMatching(/^[a-f0-9]{40}$/) : null);
+        expect(commands.filter((item) => item.kind === "workspace.release")).toMatchObject([{
+          executionHostId: hostId, state: "succeeded", result: {
+            disposition, dispositionId: preserved[0].id, proof: preserved[0].result?.proof, removed: true,
+            gitRegistration: allocation === "emptyDirectory" ? "never_registered" : "removed",
+          },
+        }]);
+      }
+    }, 150_000);
 
     it.runIf(mode === "W" || mode === "H")("IT-RPC-12 IT-EDGE-RPC-08 syncs a retained Flow on its original host after reconnect", async () => {
       const { db, hostId, projectId, userId, repoDir, supervisorRuntimeRoot } = harness;

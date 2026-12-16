@@ -480,7 +480,7 @@ export async function runWorkspaceGcSweep(
           now(),
         );
         if (!result.idempotent) {
-          preserved += 1;
+          if (result.snapshotted) preserved += 1;
           pruned += 1;
         }
         return;

@@ -44,7 +44,7 @@ The migration backfills `workspaces.retained_fence` from all previously issued s
 
 **Implemented in [0511](../web/lib/db/migrations/0511_addressed_preparation_stop.sql).** The two Stop guards below preserve Scratch input protection and bind a pending checkout to the original project assignment. A late checkout stays on its original assignment. Only an unsuperseded owner can populate the retained workspace handle. A terminal receipt clears transport uncertainty in the same transaction.
 
-The remaining disposal proofs are designed for T17.
+**Implemented in [0512](../web/lib/db/migrations/0512_positive_workspace_disposal.sql).** The original successful preparation determines the permitted disposition. The matching preservation and release receipts must prove removal of the same physical allocation. Earlier settled archive records retain their original format.
 
 | Canonical guard | Required predicate under the locked physical owner |
 | --- | --- |

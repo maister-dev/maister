@@ -232,7 +232,7 @@ test("IT-RPC-11 IT-EDGE-RPC-07 W and H require an exact retained claim and negot
     workspaceHandle: "ws_" + randomUUID().replaceAll("-", ""), workspaceGeneration: 2,
   };
   const expected = { head: "a".repeat(40), remoteId: randomUUID(), targetRef: "refs/heads/main", priorTarget: null };
-  const release = { generation: 2, dispositionId: randomUUID(), quiescenceId: randomUUID() };
+  const release = { generation: 2, dispositionId: randomUUID(), quiescenceId: randomUUID(), disposition: "archive", proof: "c".repeat(64) };
   const frame = (kind: string, payload: object, claim: object = owner) => ({
     sessionId: randomUUID(), generation: "1", correlationId: randomUUID(), kind: "command",
     payload: { operation, arguments: [{
@@ -262,6 +262,8 @@ test("IT-RPC-11 IT-EDGE-RPC-07 W and H require an exact retained claim and negot
   }
   for (const invalid of [
     frame("workspace.release", { generation: 2 }),
+    frame("workspace.release", { ...release, proof: undefined }),
+    frame("workspace.release", { ...release, disposition: "unknown" }),
     frame("workspace.release", release, { ...owner, kind: "assignment" }),
     frame("workspace.release", release, { ...owner, fence: 0 }),
     frame("workspace.release", release, { ...owner, workspaceGeneration: 3 }),

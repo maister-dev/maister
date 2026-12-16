@@ -2323,7 +2323,103 @@ it("C-10 prepares one retained resolver conflict across an interrupted host rece
   expect(git(repo, "reflog", "show", "--format=%H", "refs/heads/resolution")).toBe(`${resolution}\n${base}`);
 }, 30_000);
 
-it("C-10 preserves dirty tracked and untracked files before releasing a retained address", async () => {
+it.each(["ownWorktree", "readOnlyCheckout", "emptyDirectory"] as const)(
+  "IT-RPC-12 IT-EDGE-RPC-08 requires positive disposition and verified removal for %s", async (mode) => {
+    const root = await mkdtemp(join(tmpdir(), "retained-removal-"));
+    roots.push(root);
+    const repository = join(root, "source");
+    git(root, "init", "-b", "main", repository);
+    await writeFile(join(repository, "tracked.txt"), "base\n");
+    git(repository, "add", "--", "tracked.txt");
+    git(repository, "commit", "-m", "base");
+    const commit = git(repository, "rev-parse", "HEAD");
+    vi.stubEnv("MAISTER_WORKSPACE_REPOSITORIES", JSON.stringify({ fixture: repository }));
+    const host = await bootHost({ runtimeRoot: root });
+    hosts.push(host);
+    const inputDigest = "a".repeat(64);
+    const prepared = await prepareAndRead(host, mode === "emptyDirectory"
+      ? { mode, inputDigest }
+      : { mode, repositoryId: "fixture", commit, inputDigest });
+    if (prepared.phase !== "completed") throw new Error("Expected an owned allocation");
+    const { handle, generation } = prepared.result.workspace;
+    const checkout = host.hostState.getWorkspace(handle);
+    if (!checkout) throw new Error("Missing physical checkout");
+    const issuedAt = new Date().toISOString();
+    const owner = {
+      kind: "workspaceOperation", hostKey: host.hostState.hostKey, workspaceHandle: handle,
+      workspaceGeneration: generation, claimId: randomUUID(), fence: 1,
+    };
+    const dispositionId = randomUUID();
+    const quiescenceId = randomUUID();
+    const disposition = mode === "emptyDirectory" ? "empty_verified"
+      : mode === "readOnlyCheckout" ? "clean_verified" : "archive";
+    const preserve = {
+      workspaceProtocol: 1, owner, command: { id: dispositionId, kind: "workspace.preserve", issuedAt },
+      payload: { generation, disposition, quiescenceId },
+    };
+    if (mode === "ownWorktree") {
+      const shared = await prepareAndRead(host, {
+        mode: "sharedWorktree", parentHandle: handle, parentGeneration: generation, inputDigest,
+      });
+      if (shared.phase !== "completed") throw new Error("Missing child reference");
+      const blockedId = randomUUID();
+      const blocked = await addressedRequest(host, `/v1/workspaces/${handle}/preserve`, {
+        ...preserve, owner: { ...owner, claimId: randomUUID() },
+        command: { ...preserve.command, id: blockedId },
+      });
+      expect(blocked.status).toBe(202);
+      await blocked.body?.cancel();
+      expect(await waitForWorkspaceReceipt(host, blockedId)).toMatchObject({
+        phase: "rejected", refusal: { details: { reason: "workspace_writer_active" } },
+      });
+      expect(host.hostState.releaseWorkspace(shared.result.workspace.handle, issuedAt)).toBe(true);
+      expect(git(checkout.repoPath!, "worktree", "list", "--porcelain")).toContain(checkout.realPath);
+      expect(await readFile(join(checkout.realPath, "tracked.txt"), "utf8")).toBe("base\n");
+    }
+    expect(host.hostState.releaseWorkspace(handle, issuedAt)).toBe(false);
+    expect((await addressedRequest(host, `/v1/workspaces/${handle}/preserve`, preserve)).status).toBe(202);
+    const evidence = await waitForWorkspaceReceipt(host, dispositionId) as { result: { proof: string } };
+    expect(evidence).toMatchObject({ phase: "completed", result: {
+      dispositionId, disposition, generation, proof: expect.stringMatching(/^[0-9a-f]{64}$/),
+      ...(mode === "emptyDirectory" ? { empty: true } : mode === "readOnlyCheckout" ? { baseline: commit }
+        : { retainedCommit: expect.any(String), retainedRef: expect.any(String) }),
+    } });
+    const release = async (proof: string) => {
+      const id = randomUUID();
+      const response = await fetch(`${host.url}/v1/workspaces/${handle}`, {
+        method: "DELETE",
+        headers: { [EXECUTION_HOST_KEY_HEADER]: owner.hostKey, "content-type": "application/json" },
+        body: JSON.stringify({
+          workspaceProtocol: 1, owner, command: { id, kind: "workspace.release", issuedAt },
+          payload: { generation, dispositionId, quiescenceId, disposition, proof },
+        }),
+      });
+      expect(response.status).toBe(202);
+      await response.body?.cancel();
+      return waitForWorkspaceReceipt(host, id);
+    };
+    if (mode === "ownWorktree") {
+      await rm(checkout.realPath, { recursive: true });
+      expect(git(checkout.repoPath!, "worktree", "list", "--porcelain")).toContain(checkout.realPath);
+      expect(await release(evidence.result.proof)).toMatchObject({ phase: "indeterminate", condition: "effect_unconfirmed" });
+      expect(host.hostState.getWorkspace(handle)?.releasedAt).toBeNull();
+      return;
+    }
+    expect(await release("0".repeat(64))).toMatchObject({ phase: "rejected" });
+    const unexpected = join(checkout.realPath, "new-work");
+    await writeFile(unexpected, "not preserved");
+    expect(await release(evidence.result.proof)).toMatchObject({ phase: "rejected" });
+    expect(await readFile(unexpected, "utf8")).toBe("not preserved");
+    await rm(unexpected);
+    expect(await release(evidence.result.proof)).toMatchObject({ phase: "completed", result: {
+      handle, generation, dispositionId, disposition, removed: true, proof: evidence.result.proof,
+      gitRegistration: mode === "emptyDirectory" ? "never_registered" : "removed",
+    } });
+    await expect(stat(checkout.realPath)).rejects.toMatchObject({ code: "ENOENT" });
+    if (checkout.repoPath) expect(git(checkout.repoPath, "worktree", "list", "--porcelain")).not.toContain(checkout.realPath);
+  }, 30_000);
+
+it.each(["restart", "missing"] as const)("C-10 preserves dirty tracked and untracked files before releasing a retained address (%s)", async (boundary) => {
   const root = await mkdtemp(join(tmpdir(), "stage-c-retained-archive-"));
   roots.push(root);
   const repository = join(root, "source");
@@ -2358,7 +2454,7 @@ it("C-10 preserves dirty tracked and untracked files before releasing a retained
   expect((await addressedRequest(host, `/v1/workspaces/${handle}/preserve`, preserve)).status).toBe(202);
   const archived = await vi.waitFor(async () => {
     const body = await (await addressedRequest(host, `/v1/commands/${preserveId}`)).json() as {
-      result: { dispositionId: string; retainedCommit: string };
+      result: { dispositionId: string; retainedCommit: string; proof: string };
     };
     expect(body).toMatchObject({ phase: "completed", result: {
       dispositionId: preserveId, retainedCommit: expect.stringMatching(/^[0-9a-f]{40}$/),
@@ -2368,7 +2464,7 @@ it("C-10 preserves dirty tracked and untracked files before releasing a retained
   const releaseId = randomUUID();
   const remove = {
     workspaceProtocol: 1, owner, command: { id: releaseId, kind: "workspace.release", issuedAt },
-    payload: { generation, dispositionId: archived.dispositionId, quiescenceId },
+    payload: { generation, dispositionId: archived.dispositionId, quiescenceId, disposition: "archive", proof: archived.proof },
   };
   const release = (target: BootedHost, request: typeof remove = remove) => fetch(`${target.url}/v1/workspaces/${handle}`, {
     method: "DELETE",
@@ -2387,6 +2483,16 @@ it("C-10 preserves dirty tracked and untracked files before releasing a retained
   });
   expect(await readFile(changed, "utf8")).toBe("new work after archive\n");
   await writeFile(changed, "dirty before archive\n");
+  if (boundary === "missing") {
+    git(checkout.repoPath, "worktree", "remove", "--force", checkout.realPath);
+    expect((await release(host)).status).toBe(202);
+    expect(await waitForWorkspaceReceipt(host, releaseId)).toMatchObject({
+      phase: "indeterminate", condition: "effect_unconfirmed",
+    });
+    expect(git(checkout.repoPath, "worktree", "list", "--porcelain")).not.toContain(checkout.realPath);
+    expect(host.hostState.getWorkspace(handle)?.releasedAt).toBeNull();
+    return;
+  }
   vi.spyOn(host.hostState, "putReceiptWithRuntimeEvent").mockImplementationOnce(() => {
     throw new Error("fixture interrupted after physical removal and before the release receipt");
   });

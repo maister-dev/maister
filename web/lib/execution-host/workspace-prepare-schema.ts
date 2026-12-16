@@ -7,6 +7,7 @@ import {
   TEXT_PREVIEW_MAX_BYTES,
 } from "../../../runtime/workspace-change-preview";
 import {
+  workspaceEvidenceDigest,
   isWorkspaceAssignmentOwner,
   isWorkspaceGenerationTarget,
   isWorkspaceCancelTarget,
@@ -159,15 +160,25 @@ export const WorkspaceSyncResultSchema = z.object({
   resolverSettlement: z.enum(["verified", "aborted"]).optional(),
   publication: WorkspaceSyncPublicationSchema.optional(),
 }).strict();
-export const WorkspacePreservePayloadSchema = z.object({
-  generation, disposition: z.literal("archive"), quiescenceId: opaqueId,
-}).strict();
-export const WorkspaceReleasePayloadSchema = z.object({
-  generation, dispositionId: z.string().uuid(), quiescenceId: opaqueId,
-}).strict();
+const disposition = z.enum(["archive", "clean_verified", "empty_verified"]);
+export const WorkspacePreservePayloadSchema = z.strictObject({ generation, disposition, quiescenceId: opaqueId });
+export const WorkspaceReleasePayloadSchema = WorkspacePreservePayloadSchema.extend({
+  dispositionId: z.string().uuid(), proof: digest,
+});
 const RetainedDispositionIdentity = { claimId: z.string().uuid(), fence: generation };
 export const RetainedWorkspacePreserveSchema = WorkspacePreservePayloadSchema.extend(RetainedDispositionIdentity);
 export const RetainedWorkspaceReleaseSchema = WorkspaceReleasePayloadSchema.extend(RetainedDispositionIdentity);
+const dispositionResult = RetainedWorkspaceReleaseSchema.extend({ handle });
+export const WorkspacePreservationSchema = z.discriminatedUnion("disposition", [
+  dispositionResult.extend({ disposition: z.literal("archive"), retainedCommit: gitObject, retainedRef: z.string() }),
+  dispositionResult.extend({ disposition: z.literal("clean_verified"), baseline: gitObject }),
+  dispositionResult.extend({ disposition: z.literal("empty_verified"), empty: z.literal(true) }),
+]).refine(({ proof, ...result }) => proof === workspaceEvidenceDigest(result) &&
+  (result.disposition !== "archive" ||
+    result.retainedRef === `refs/maister/retained-archives/${result.handle}/${result.generation}/${result.dispositionId}`));
+export const WorkspaceRemovalSchema = dispositionResult.extend({
+  removed: z.literal(true), gitRegistration: z.enum(["removed", "never_registered"]),
+}).refine((result) => (result.disposition === "empty_verified") === (result.gitRegistration === "never_registered"));
 export const WorkspaceEvidenceObjectSchema = z
   .object({
     generation,
@@ -541,13 +552,13 @@ export const WorkspaceCommandReceiptSchema = z.union([
   commandResultReceipt(
     "stageCPreserve",
     workspaceTarget,
-    z.object({ generation, dispositionId: z.string().uuid(), retainedCommit: gitObject }).strict(),
+    WorkspacePreservationSchema,
     workspaceOperationOwner,
   ),
   commandResultReceipt(
     "stageCRelease",
     workspaceTarget,
-    z.object({ handle, generation, dispositionId: z.string().uuid() }).strict(),
+    WorkspaceRemovalSchema,
     workspaceOperationOwner,
   ),
 ]);

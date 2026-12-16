@@ -87,7 +87,7 @@ import { sealWorkspaceAttachmentCapture, workspaceAttachmentCaptureSchema } from
 import { checkpointOwnedWorkspace, restoreOwnedWorkspace, WorkspaceGitEffectUnconfirmed } from "./workspace-git-checkpoint";
 import { openRetainedWorkspacePullRequest, publishOwnedWorkspace, readOwnedPublicationTarget, readOwnedWorkspacePullRequest } from "./workspace-publish";
 import { syncOwnedWorkspace } from "./workspace-sync";
-import { preserveOwnedWorkspace, releaseArchivedWorkspace } from "./workspace-archive";
+import { preserveOwnedWorkspace, releaseArchivedWorkspace, UnprovenWorkspaceRemoval } from "./workspace-archive";
 import {
   recoverWorkspaceWorkload,
   runWorkspaceWorkload,
@@ -554,7 +554,8 @@ export function registerWorkspacePreparation(args: {
         error.details?.reason === "publication_refused";
       const unconfirmed = error instanceof WorkspaceGitEffectUnconfirmed || !isSupervisorError(error);
       if (!confirmedRefusal && (reconciling ||
-        (unconfirmed && request.command.kind !== "workspace.run" && retainsReconciliationOwner(row, effect)))) {
+        (unconfirmed && !(error instanceof UnprovenWorkspaceRemoval) &&
+          request.command.kind !== "workspace.run" && retainsReconciliationOwner(row, effect)))) {
         logger.warn(
           { commandId: row.commandId, runId: row.runId },
           "workspace operation awaiting same-command reconciliation",

@@ -219,6 +219,12 @@ export class WorkspaceRegistry {
       throw new SupervisorError("PRECONDITION", "unknown execution workspace", {
         details: { reason: "unknown_workspace" },
       });
+    const mode = this.opts.state.getWorkspaceExecutionState(id)?.preparationMode;
+
+    if (!handle.releasedAt && (mode === "ownWorktree" || mode === "readOnlyCheckout" || mode === "emptyDirectory"))
+      throw new SupervisorError("PRECONDITION", "Workspace release requires verified preservation", {
+        details: { reason: "retained_disposition_required" },
+      });
     const librarianRoot =
       handle.kind === "directory" && handle.projectSlug === "_librarian"
         ? await realpath(

@@ -1687,17 +1687,32 @@ it("IT-RPC-11 IT-EDGE-RPC-07 a retained preserve owns the physical fence across 
     VALUES (${randomUUID()}, ${runId}, ${initial.id}, ${host.id}, ${initial.epoch}, 'workspace.publish',
       ${handle}, ${JSON.stringify({ generation, claimId, fence, publication: "promote",
         expected: { head: base, remoteId: projectId, targetRef: "refs/heads/main", priorTarget: base } })}::jsonb, 3)`);
+  const witness = {
+    ...evidence, handle, disposition: "archive", dispositionId: preserve.id, retainedCommit: base,
+    retainedRef: `refs/maister/retained-archives/${handle}/${generation}/${preserve.id}`,
+  };
+  const proof = workspaceEvidenceDigest(witness);
   await db.execute(sql`UPDATE execution_commands SET state='succeeded', completed_at=now(),
-    result=${JSON.stringify({ dispositionId: preserve.id, retainedCommit: base })}::jsonb WHERE id=${preserve.id}`);
+    result=${JSON.stringify({ ...witness, proof })}::jsonb WHERE id=${preserve.id}`);
   await expect(publish(evidence.fence)).rejects.toMatchObject({
     cause: { constraint: "retained_workspace_publication_owner" },
   });
   await expect(publish(evidence.fence + 1)).rejects.toMatchObject({
     cause: { constraint: "retained_workspace_publication_owner" },
   });
-  const release = await insertCommand(db, {
-    ...owner, kind: "workspace.release", payload: { ...evidence, dispositionId: preserve.id },
-  });
+  const payload = { ...evidence, dispositionId: preserve.id, disposition: "archive", proof };
+  const refusedRelease = (body: object) => db.execute(sql`
+    INSERT INTO execution_commands(id, run_id, execution_assignment_id, execution_host_id,
+      assignment_epoch, kind, target_session_id, payload, max_attempts)
+    VALUES (${randomUUID()}, ${runId}, ${initial.id}, ${host.id}, ${initial.epoch}, 'workspace.release',
+      ${handle}, ${JSON.stringify(body)}::jsonb, 3)`);
+  for (const wrong of [{ ...payload, proof: "0".repeat(64) }, { ...payload, disposition: "clean_verified" },
+      { ...evidence, dispositionId: preserve.id }, { ...payload, dispositionId: randomUUID() }]) {
+    await expect(refusedRelease(wrong)).rejects.toMatchObject({
+      cause: { constraint: "retained_workspace_preservation_required" },
+    });
+  }
+  const release = await insertCommand(db, { ...owner, kind: "workspace.release", payload });
   await claimDelivering(db, release.id, 0);
   const relay = executionHostLedgerRelaySchema.parse({
     operation: "sendRetainedWorkspaceCommand", arguments: [release.id],
