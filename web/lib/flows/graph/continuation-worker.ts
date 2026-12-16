@@ -211,6 +211,26 @@ export function startFlowContinuationWorker(input: {
                                         "node_restart",
                                       ),
                                     ),
+                                    // The entry checkpoint precedes both Running and the first
+                                    // session. A delayed receipt can arrive after the driver yields.
+                                    // This only wakes the driver. It resolves the exact attempt key.
+                                    and(
+                                      eq(runs.status, "Running"),
+                                      eq(nodeAttempts.status, "Pending"),
+                                      isNull(nodeAttempts.endedAt),
+                                      isNull(nodeAttempts.ownerUserId),
+                                      exists(
+                                        tx.select({ id: executionCommands.id })
+                                          .from(executionCommands)
+                                          .where(and(
+                                            eq(executionCommands.runId, runs.id),
+                                            eq(executionCommands.executionAssignmentId, executionAssignments.id),
+                                            eq(executionCommands.targetSessionId, executionAssignments.executionWorkspaceId),
+                                            eq(executionCommands.kind, "workspace.checkpoint"),
+                                            inArray(executionCommands.state, ["succeeded", "failed"]),
+                                          )),
+                                      ),
+                                    ),
                                     and(
                                       eq(nodeAttempts.status, "Running"),
                                       isNull(nodeAttempts.endedAt),
