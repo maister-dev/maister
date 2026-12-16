@@ -636,6 +636,8 @@ export function registerWorkspacePreparation(args: {
     } else {
       throw new SupervisorError("ACP_PROTOCOL", "Workspace command owner and target disagree");
     }
+    const checkpoint = request.command.kind === "workspace.checkpoint"
+      ? state.getReceipt(row.commandId)?.body as { checkpointCommit?: string } | undefined : undefined;
     const processEvidence = request.command.kind === "workspace.run"
       ? state.getReceipt(row.commandId)?.body as
           { workspaceProcess?: unknown; workspaceProcessRetired?: unknown } | undefined
@@ -647,6 +649,7 @@ export function registerWorkspacePreparation(args: {
         body: {
           ...outcome,
           sourceDigest: effect.sourceDigest,
+          ...(checkpoint?.checkpointCommit ? { checkpointCommit: checkpoint.checkpointCommit } : {}),
           ...(reconciling ? { priorWorkspaceReceipt: row } : {}),
           workspacePhase: phase,
           outcomeSha256,
@@ -1496,6 +1499,7 @@ export function registerWorkspacePreparation(args: {
 
       const {
         workspacePhase,
+        checkpointCommit: _checkpointCommit,
         workspaceTarget: _workspaceTarget,
         workspaceProcess: _workspaceProcess,
         workspaceProcessRetired: _workspaceProcessRetired,

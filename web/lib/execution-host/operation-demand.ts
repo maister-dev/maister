@@ -7,6 +7,7 @@ import type { ExecutionHost } from "@/lib/db/schema";
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import pino from "pino";
 
+import { workloadVariants } from "../../../runtime/execution-host-profile";
 import { PROTECTED_WORKSPACE_INPUTS } from "../../../runtime/execution-host-control";
 import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
 import { evaluateHostCapability } from "./capability-decision";
@@ -84,7 +85,7 @@ export async function compileOperationDemand(db: Reader, input: PlacementDemand)
   if (traversal?.cliActions || manifest?.setup || manifest?.requirements?.length)
     requireAll(["sendWorkspaceWorkload", "cancelWorkspaceWorkload"]);
   if (graph && workspaceCheckpointTargets(graph).size)
-    requireAll(["sendWorkspaceGitCommand", "workspace.git.v1"]);
+    requireAll(["sendWorkspaceGitCommand", workloadVariants.sendWorkspaceGitCommand.token]);
   if (nodes.some((node) => node.nodeType === "publish"))
     requireAll(["workspacePublication", "workspace.publication.v1"]);
   if (nodes.some((node) => node.nodeType === "wait"))

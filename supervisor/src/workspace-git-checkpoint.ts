@@ -132,15 +132,23 @@ async function readCheckpointCommit(
   const resolved = await executeWorkspaceGit([
     ...git,
     "for-each-ref",
-    "--format=%(refname)%00%(objectname)",
+    "--format=%(refname)%00%(objectname)%00%(symref)",
     ref,
   ]);
   if (resolved === "") return null;
-  const [name, commit, extra] = resolved.split("\0");
-  if (name !== ref || extra !== undefined || !GIT_OBJECT_ID.test(commit))
+  const [name, commit, symbolic, extra] = resolved.split("\0");
+  if (name !== ref || symbolic !== "" || extra !== undefined || !GIT_OBJECT_ID.test(commit))
     throw invalidCheckpoint();
 
   return commit;
+}
+
+async function publishCheckpoint(
+  input: OwnedGitOperation, git: readonly string[], ref: string, snapshot: string,
+): Promise<void> {
+  input.assertOwner();
+  await executeWorkspaceGit([...git, "update-ref", "--no-deref", ref, snapshot, "0".repeat(snapshot.length)]);
+  if (await readCheckpointCommit(git, ref) !== snapshot) throw invalidCheckpoint();
 }
 
 export async function checkpointOwnedWorkspace(
@@ -153,24 +161,21 @@ export async function checkpointOwnedWorkspace(
   const checkpointId = request.command.id;
   const ref = checkpointRef(input.handle, generation, checkpointId);
   const existing = await readCheckpointCommit(git, ref);
-  if (existing) {
-    if (!owned.replayingClaim) throw invalidCheckpoint();
-    const tree = await executeWorkspaceGit([
-      ...git,
-      "rev-parse",
-      "--verify",
-      `${existing}^{tree}`,
-    ]);
-    if (!GIT_OBJECT_ID.test(tree)) throw invalidCheckpoint();
-
-    const baseTree = await executeWorkspaceGit([
-      ...git,
-      "rev-parse",
-      "--verify",
-      existing + "^1^{tree}",
-    ]);
-    if (!GIT_OBJECT_ID.test(baseTree)) throw invalidCheckpoint();
-
+  const receipt = input.state.getReceipt(checkpointId)?.body as { checkpointCommit?: string } | undefined;
+  const pinned = receipt?.checkpointCommit;
+  if (existing && existing !== pinned) throw invalidCheckpoint();
+  if (pinned) {
+    if (!owned.replayingClaim || !GIT_OBJECT_ID.test(pinned)) throw invalidCheckpoint();
+    const [tree, baseTree, parent] = await Promise.all(
+      ["^{tree}", "^1^{tree}", "^1"].map((suffix) =>
+        executeWorkspaceGit([...git, "rev-parse", "--verify", pinned + suffix])),
+    );
+    if (!GIT_OBJECT_ID.test(tree) || !GIT_OBJECT_ID.test(baseTree)) throw invalidCheckpoint();
+    if (!existing) {
+      if ((await observePreparedGitHead(workspace)).commit !== parent || await captureOwnedTree(owned) !== tree)
+        throw invalidCheckpoint();
+      await publishCheckpoint(input, git, ref, pinned);
+    }
     return { generation, checkpointId, tree, baseTree };
   }
   const head = await observePreparedGitHead(workspace);
@@ -205,14 +210,8 @@ export async function checkpointOwnedWorkspace(
   )
     throw invalidCheckpoint();
   input.assertOwner();
-  await executeWorkspaceGit([
-    ...git,
-    "update-ref",
-    "--no-deref",
-    ref,
-    snapshot,
-    "0".repeat(snapshot.length),
-  ]);
+  if (!input.state.pinCheckpointCommit(checkpointId, snapshot)) throw invalidCheckpoint();
+  await publishCheckpoint(input, git, ref, snapshot);
 
   return { generation, checkpointId, tree, baseTree };
 }
@@ -272,6 +271,7 @@ export async function resolveOwnedCheckpoint(
   const evidence = checkpoint?.body as
     | {
         workspaceTarget?: unknown;
+        checkpointCommit?: string;
         result?: WorkspaceGitCheckpointResult;
       }
     | undefined;
@@ -296,7 +296,7 @@ export async function resolveOwnedCheckpoint(
     git,
     checkpointRef(handle, generation, checkpointId),
   );
-  if (!snapshot) throw invalidCheckpoint();
+  if (!snapshot || snapshot !== evidence?.checkpointCommit) throw invalidCheckpoint();
   const tree = await executeWorkspaceGit([
     ...git,
     "rev-parse",

@@ -7,6 +7,9 @@ import { expect, test } from "vitest";
 import schema from "../../../../runtime/execution-host-channel.schema.json";
 import {
   executionHostWssOperations,
+  effectiveExecutionHostOperations,
+  ledgerCommandId,
+  HTTPS_POLL_LEDGER_CAPABILITY,
   permitsExecutionHostControl,
   readWssCommand,
   readWssReply,
@@ -133,6 +136,52 @@ test("RPE RPW-03 T30 shared WSS and HTTPS command decoder rejects a valid answer
   expect(() => readWssCommand(frame(answered))).toThrow(
     "Invalid execution-host workspace workload",
   );
+});
+
+test("IT-RPC-05 requires both Git capabilities and accepts only addressed checkpoint and restore requests on W and H", () => {
+  const operation = "sendWorkspaceGitCommand";
+  const token = "workspace.git.v1";
+  const id = randomUUID();
+  const handle = `ws_${randomUUID().replaceAll("-", "")}`;
+  const owner = {
+    kind: "assignment", hostKey: "owner-host", runId: randomUUID(), assignmentId: randomUUID(), assignmentEpoch: 1,
+  };
+  const frame = (kind: string, payload: object) => ({
+    sessionId: randomUUID(), generation: "1", correlationId: randomUUID(), kind: "command",
+    payload: { operation, arguments: [handle, {
+      workspaceProtocol: 1, owner, command: { kind, id, issuedAt: new Date().toISOString() }, payload,
+    }] },
+  });
+  const ajv = addFormats(new Ajv({ strict: false }));
+  const toHost = ajv.compile({ $ref: "#/components/schemas/ToHostFrame", components: { schemas: schema } });
+  for (const mode of ["wss", "httpsPoll"] as const) {
+    const capabilities = mode === "wss" ? [] : [HTTPS_POLL_LEDGER_CAPABILITY];
+    expect(effectiveExecutionHostOperations(mode, [...capabilities, operation])).not.toContain(operation);
+    expect(effectiveExecutionHostOperations(mode, [...capabilities, token])).not.toContain(token);
+    const effective = effectiveExecutionHostOperations(mode, [...capabilities, operation, token]);
+    expect(effective).toContain(operation);
+    const checkpointId = randomUUID();
+    for (const command of [
+      frame("workspace.checkpoint", { generation: 1 }),
+      frame("workspace.restore", { generation: 1, checkpointId }),
+      frame("workspace.restore", { generation: 1, checkpointId, policy: "fresh-attempt" }),
+    ]) {
+      const parsed = readWssCommand(command);
+      expect(toHost(parsed), ajv.errorsText(toHost.errors)).toBe(true);
+      expect(ledgerCommandId(parsed.payload)).toBe(id);
+      expect(permitsExecutionHostControl(effective, parsed.payload)).toBe(true);
+      expect(permitsExecutionHostControl([operation], parsed.payload)).toBe(false);
+    }
+    for (const invalid of [
+      frame("workspace.checkpoint", { generation: 1, checkpointId }),
+      frame("workspace.restore", { generation: 1, checkpointId, recovery: {} }),
+      frame("workspace.restore", { generation: 0, checkpointId }),
+      frame("workspace.restore", { generation: 2, checkpointId: "refs/heads/main" }),
+      frame("workspace.restore", { generation: 1, checkpointId, policy: "keep" }),
+      frame("workspace.publish", { generation: 1 }),
+    ]) expect(() => readWssCommand(invalid)).toThrow();
+  }
+  expect(effectiveExecutionHostOperations("httpsPoll", [operation, token])).not.toContain(operation);
 });
 
 test("IT-RPC-03 accepts a command disposition only for the negotiated delivery and exact relay", () => {

@@ -980,7 +980,7 @@ function git(cwd: string, ...args: string[]): string {
   ).trim();
 }
 
-it("C-09 restores a retained Git checkpoint once without replacing later work on replay", async () => {
+it("IT-EDGE-RPC-04 C-09 restores a retained Git checkpoint once without replacing later work on replay", async () => {
   const root = await mkdtemp(join(tmpdir(), "stage-c-git-checkpoint-"));
   roots.push(root);
   const repository = join(root, "sources");
@@ -1031,6 +1031,21 @@ it("C-09 restores a retained Git checkpoint once without replacing later work on
     payload: { generation, checkpointId },
   };
   const restorePath = `/v1/workspaces/${handle}/restore`;
+  // A forged ref can keep the entire captured tree while redirecting the reset to a different parent.
+  const ref = `refs/maister/owned-checkpoints/${handle}/${generation}/${checkpointId}`;
+  const original = git(checkout.realPath, "rev-parse", ref);
+  const impostor = git(checkout.realPath, "commit-tree", git(checkout.realPath, "rev-parse", "HEAD^{tree}"), "-m", "forged parent");
+  const forged = git(checkout.realPath, "commit-tree", captured.result.tree, "-p", impostor, "-m", "forged checkpoint");
+  git(checkout.realPath, "update-ref", ref, forged, original);
+  const forgedId = randomUUID();
+  expect((await addressedRequest(host, restorePath, { ...restore, command: { ...restore.command, id: forgedId } })).status).toBe(202);
+  await vi.waitFor(async () => {
+    const response = await addressedRequest(host, `/v1/commands/${forgedId}`);
+    expect(await response.json()).toMatchObject({ phase: "rejected", refusal: { code: "PRECONDITION", details: { reason: "workspace_checkpoint_unknown" } } });
+  });
+  expect(git(checkout.realPath, "rev-parse", "HEAD")).toBe(commit);
+  expect(await readFile(file, "utf8")).toBe("changed after checkpoint\n");
+  git(checkout.realPath, "update-ref", ref, original, forged);
   const lock = join(git(checkout.realPath, "rev-parse", "--absolute-git-dir"), "index.lock");
   await writeFile(lock, "", { flag: "wx" });
   const accepted = await addressedRequest(host, restorePath, restore);
@@ -1039,6 +1054,13 @@ it("C-09 restores a retained Git checkpoint once without replacing later work on
   await vi.waitFor(() => {
     expect(host.hostState.getWorkspaceExecutionState(handle)?.operationClaimId).toBe(restoreId);
   }, { timeout: 5_000 });
+  const contender = randomUUID();
+  expect((await addressedRequest(host, restorePath, { ...restore, command: { ...restore.command, id: contender } })).status).toBe(202);
+  await vi.waitFor(async () => {
+    const rejected = await addressedRequest(host, `/v1/commands/${contender}`);
+    expect(await rejected.json()).toMatchObject({ phase: "rejected", refusal: { details: { reason: "workspace_writer_active" } } });
+  });
+  expect(host.hostState.getWorkspaceExecutionState(handle)?.operationClaimId).toBe(restoreId);
   await host.stop();
   hosts.splice(hosts.indexOf(host), 1);
   expect(await readFile(file, "utf8")).toBe("changed after checkpoint\n");

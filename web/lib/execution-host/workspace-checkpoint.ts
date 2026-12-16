@@ -3,10 +3,13 @@ import "server-only";
 import type { Db } from "./db";
 import type { ExecutionCommand } from "@/lib/db/schema";
 
-import { and, eq, isNull, lte } from "drizzle-orm";
+import pino from "pino";
+import { and, eq, inArray, isNull, lte, sql } from "drizzle-orm";
 
 import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
 
+import { workloadVariants } from "../../../runtime/execution-host-profile";
+import { readActiveDeliveryLease } from "./enrollment/session-lease";
 import { COMMAND_POLICY } from "./deliverer";
 import { issueCommand } from "./ledger";
 import { deterministicRuntimeObjectId } from "./runtime-objects";
@@ -20,6 +23,34 @@ import {
   workspaces,
 } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
+
+const log = pino({ name: "workspace-checkpoint" });
+
+/** A relay can be picked up by another Web replica after its issuer loses the driver or workspace. */
+export async function assertOutboundGitAuthority(
+  db: Db, runId: string, assignmentId: string, hostId: string, handle: string, generation: number,
+): Promise<void> {
+  const lease = await readActiveDeliveryLease(db, hostId);
+  if (!lease?.effectiveOperations.includes("sendWorkspaceGitCommand") ||
+      !lease.effectiveOperations.includes(workloadVariants.sendWorkspaceGitCommand.token))
+    throw new MaisterError("PRECONDITION", "The owner has no negotiated Git checkpoint channel", {
+      details: { reason: "host_transport_operations_unavailable", hostId },
+    });
+  const [current] = await db.select({ id: runs.id }).from(runs)
+    .innerJoin(workspaces, eq(workspaces.runId, runs.id))
+    .innerJoin(executionAssignments, eq(executionAssignments.id, runs.executionAssignmentId))
+    .where(and(
+      eq(runs.id, runId), eq(runs.runKind, "flow"), inArray(runs.status, ["Running", "NeedsInput"]),
+      isNull(runs.companyCancellationIntent), eq(runs.executionAssignmentId, assignmentId),
+      sql`${runs.flowDriverLeaseExpiresAt} > clock_timestamp()`,
+      eq(executionAssignments.runId, runId), eq(executionAssignments.executionHostId, hostId),
+      eq(executionAssignments.state, "active"), isNull(executionAssignments.addressedStopRequestedAt),
+      eq(executionAssignments.executionWorkspaceId, handle), eq(workspaces.ownershipKind, "host_owned"),
+      eq(workspaces.executionHostId, hostId), eq(workspaces.executionWorkspaceId, handle),
+      eq(workspaces.workspaceGeneration, generation), isNull(workspaces.removedAt),
+    ));
+  if (!current) throw staleCheckpoint();
+}
 
 export type AddressedGitOperation = Readonly<
   {
@@ -157,6 +188,11 @@ export async function reserveWorkspaceGitOperation(
         ),
       );
     if (!host) throw staleCheckpoint();
+    if (host.kind === "outbound") {
+      if (!input.assertDriver)
+        throw new MaisterError("PRECONDITION", "An outbound checkpoint requires the assigned Flow driver");
+      await assertOutboundGitAuthority(tx, input.runId, assignment.id, host.id, assignment.executionWorkspaceId, generation);
+    }
     const { row } = await issueCommand(tx, {
       id,
       host,
@@ -167,6 +203,10 @@ export async function reserveWorkspaceGitOperation(
       maxAttempts: COMMAND_POLICY[input.kind].maxAttempts,
     });
 
+    log.debug({
+      runId: input.runId, commandId: id, kind: input.kind, operationKey: workspaceEvidenceDigest(input.operationKey),
+      assignmentEpoch: assignment.epoch, generation,
+    }, "reserved Git operation");
     return row;
   });
 }

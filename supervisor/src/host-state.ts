@@ -542,6 +542,7 @@ export type HostState = {
   recordWorkspaceMaterialization(id: string, generation: number, digest: string): void;
   recordWorkspaceWorkloadProcess(commandId: string, group: number, physicalKey: string, ownerToken?: string): boolean;
   recordWorkspaceWorkloadRetirement(commandId: string, group: number): void;
+  pinCheckpointCommit(commandId: string, snapshot: string): boolean;
   claimWorkspaceGitOperation(input: Readonly<{
     commandId: string;
     runId: string;
@@ -2830,6 +2831,20 @@ export function openHostState(opts: OpenHostStateOptions = {}): HostState {
         if (updated.changes !== 1)
           throw new HostRuntimeEventError("command_invariant_conflict", "Workload retirement lost its recorded group");
       });
+    },
+    pinCheckpointCommit(commandId, snapshot) {
+      // Persist the commit before publishing the ref so a restart cannot adopt an unrelated Git object.
+      return storage.write(() => db.prepare(`
+        UPDATE command_receipts SET body_json=json_set(body_json, '$.checkpointCommit', ?)
+        WHERE command_id=? AND kind='workspace.checkpoint' AND phase='accepted'
+          AND json_extract(body_json, '$.checkpointCommit') IS NULL
+          AND EXISTS (SELECT 1 FROM workspace_execution_state w
+            JOIN run_fences f ON f.run_id=command_receipts.run_id
+            WHERE w.operation_claim_id=command_receipts.command_id
+              AND w.workspace_id=json_extract(command_receipts.body_json, '$.workspaceTarget.handle')
+              AND w.generation=json_extract(command_receipts.body_json, '$.workspaceTarget.generation')
+              AND f.assignment_id=command_receipts.assignment_id AND f.epoch=command_receipts.epoch)
+      `).run(snapshot, commandId).changes === 1);
     },
     claimWorkspaceGitOperation(input) {
       return storage.write(() => db.prepare(`

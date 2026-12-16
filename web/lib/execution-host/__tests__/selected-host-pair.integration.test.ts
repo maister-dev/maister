@@ -19,6 +19,7 @@ import { declareStageDPlacementWriter } from "@/lib/db/stage-d-writer-capability
 import { flowRevisions, projects, executionCommands, executionHosts, executionEventStreams, runs, tasks, taskLaunchIntents, workspaces } from "@/lib/db/schema";
 import { getActiveAssignment, mintAssignment, releaseAssignmentForRun } from "@/lib/execution-host/assignments";
 import { createExecutionHosts } from "@/lib/execution-host/client";
+import { reserveWorkspaceGitOperation } from "@/lib/execution-host/workspace-checkpoint";
 import { getCommand, listCommandsForRun } from "@/lib/execution-host/commands";
 import { defaultTransport, pinnedExecutionHostTransport, transportForExecutionHost } from "@/lib/execution-host/default-transport";
 import { ensureAdditionalExecutionDataPlane, ensureLocalExecutionDataPlane } from "@/lib/execution-host/event-plane";
@@ -556,6 +557,14 @@ it("IT-RPC-03 recovers B's inputs and preflight with no selected endpoint and a 
       expect(await listCommandsForRun(db, runId)).toContainEqual(expect.objectContaining({
         kind: "workspace.run", state: "succeeded", executionHostId: hostId, attempts: 1,
       }));
+      // IT-EDGE-RPC-04. This offer deliberately lacks the Git variant and there is no live driver.
+      const current = await getActiveAssignment(second, runId);
+      if (!current) throw new Error("Expected B to retain the assignment");
+      await db.update(runs).set({ status: "Running" }).where(eq(runs.id, runId));
+      await expect(reserveWorkspaceGitOperation(second, {
+        runId, assignmentId: current.id, operationKey: "no-driver", kind: "workspace.checkpoint",
+      })).rejects.toMatchObject({ code: "PRECONDITION" });
+      expect((await listCommandsForRun(db, runId)).some((item) => item.kind === "workspace.checkpoint")).toBe(false);
     });
   } finally {
     if (previous) registerApplicationLifecycle(previous);

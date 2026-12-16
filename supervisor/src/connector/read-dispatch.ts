@@ -342,6 +342,11 @@ function workloadRequest(request: JsonControl): {
         materialize,
       );
     }
+    case "sendWorkspaceGitCommand": {
+      const [handle, command] = request.arguments;
+      const action = command.command.kind === "workspace.checkpoint" ? "checkpoint" : "restore";
+      return addressedWorkspaceRequest(`/v1/workspaces/${encodeURIComponent(handle)}/${action}`, command);
+    }
     case "sendWorkspaceWorkload": {
       const [handle, command] = request.arguments;
       return addressedWorkspaceRequest(

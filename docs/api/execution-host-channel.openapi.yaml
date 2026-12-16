@@ -1681,6 +1681,7 @@ components:
                 - sendWorkspacePreparation
                 - sendWorkspaceMaterialization
                 - sendWorkspaceWorkload
+                - sendWorkspaceGitCommand
                 - cancelWorkspaceWorkload
                 - reserveRuntimeObject
                 - uploadRuntimeObject
@@ -1749,6 +1750,7 @@ components:
                 - sendWorkspacePreparation
                 - sendWorkspaceMaterialization
                 - sendWorkspaceWorkload
+                - sendWorkspaceGitCommand
                 - cancelWorkspaceWorkload
                 - reserveRuntimeObject
                 - uploadRuntimeObject
@@ -2117,7 +2119,8 @@ components:
         capabilities:
           description: >-
             Web intersects the workload and connector offer with the supported delivery mode.
-            checkProjectRunner requires project.runner.smoke-check.v1. The optional
+            checkProjectRunner requires project.runner.smoke-check.v1.
+            sendWorkspaceGitCommand requires workspace.git.v1. The optional
             project.facade.https-proof.v1, workspace.protected-inputs.v1 and
             delivery.object-upload.multi-window.v2 variants require probeProjectFacade,
             sendWorkspaceMaterialization and uploadRuntimeObject respectively.

@@ -1533,6 +1533,7 @@ export function createExecutionHostWssGateway(
     operation:
       | "sendWorkspacePreparation"
       | "sendWorkspaceMaterialization"
+      | "sendWorkspaceGitCommand"
       | "sendWorkspaceWorkload"
       | "cancelWorkspaceWorkload",
   ): Promise<void> {
@@ -1991,6 +1992,8 @@ export function createExecutionHostWssGateway(
         commandId,
         "sendWorkspaceMaterialization",
       ),
+    sendWorkspaceGitCommand: (hostId: string, commandId: string) =>
+      sendAddressedWorkspaceCommand(hostId, commandId, "sendWorkspaceGitCommand"),
     sendWorkspaceWorkload: (hostId: string, commandId: string) =>
       sendAddressedWorkspaceCommand(hostId, commandId, "sendWorkspaceWorkload"),
     cancelWorkspaceWorkload: (hostId: string, commandId: string) =>

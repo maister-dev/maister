@@ -1656,7 +1656,7 @@ it("IT-RPC-04 IT-SID-04: placement filters Flow v2 AI vs CLI/check form consumer
   const now = new Date();
   const expiresAt = new Date(now.getTime() + 60_000);
   const baseOps = [
-    ...executionHostWssOperations.filter((operation) => operation !== "getWorkspaceLog"),
+    ...executionHostWssOperations.filter((operation) => operation !== "getWorkspaceLog" && operation !== "sendWorkspaceGitCommand"),
     PROJECT_RUNNER_CHECK_CAPABILITY,
     facadeHttpsProbeCapability,
     PROTECTED_WORKSPACE_INPUTS,

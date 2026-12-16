@@ -5,6 +5,8 @@ import type {
 import type {
   WorkspaceAssignmentOwner,
   WorkspaceCancelWorkloadRequest,
+  WorkspaceCheckpointRequest,
+  WorkspaceRestoreRequest,
   WorkspaceInputObject,
   WorkspaceMaterializeRequest,
   WorkspaceWorkloadRequest,
@@ -293,6 +295,10 @@ type RunWorkspaceControl = Readonly<{
   operation: "sendWorkspaceWorkload";
   arguments: [handle: string, request: WorkspaceWorkloadRequest];
 }>;
+type GitWorkspaceControl = Readonly<{
+  operation: "sendWorkspaceGitCommand";
+  arguments: [handle: string, request: WorkspaceCheckpointRequest | WorkspaceRestoreRequest];
+}>;
 type CancelWorkspaceControl = Readonly<{
   operation: "cancelWorkspaceWorkload";
   arguments: [
@@ -348,6 +354,8 @@ function parseWorkspaceCommand<
     | "workspace.prepare"
     | "workspace.materialize"
     | "workspace.run"
+    | "workspace.checkpoint"
+    | "workspace.restore"
     | "workspace.cancel",
 >(input: unknown, kind: Kind) {
   const request = exactRecord(input, [
@@ -471,6 +479,26 @@ function readWorkspaceWorkload(input: unknown): WorkspaceWorkloadRequest {
   };
 }
 
+function readWorkspaceGitCommand(value: unknown): WorkspaceCheckpointRequest | WorkspaceRestoreRequest {
+  const kind = (value as { command?: { kind?: unknown } } | null)?.command?.kind;
+  if (kind === "workspace.checkpoint") {
+    const request = parseWorkspaceCommand(value, kind);
+    const generation = exactRecord(request.payload, ["generation"])?.generation;
+    if (typeof generation !== "number" || !Number.isSafeInteger(generation) || generation < 1)
+      throw new Error("Invalid execution-host checkpoint generation");
+    return { ...request, payload: { generation } };
+  }
+  if (kind !== "workspace.restore") throw new Error("Invalid execution-host Git operation");
+  const request = parseWorkspaceCommand(value, kind);
+  const { generation, checkpointId, policy } = request.payload;
+  if (typeof generation !== "number" || !Number.isSafeInteger(generation) || generation < 1 ||
+      typeof checkpointId !== "string" || !executionHostCommandIdPattern.test(checkpointId) ||
+      (policy !== undefined && policy !== "fresh-attempt") ||
+      !exactRecord(request.payload, policy === undefined ? ["generation", "checkpointId"] : ["generation", "checkpointId", "policy"]))
+    throw new Error("Invalid execution-host restore request");
+  return { ...request, payload: { generation, checkpointId, ...(policy ? { policy } : {}) } };
+}
+
 function readWorkspaceCancellation(
   value: unknown,
 ): WorkspaceCancelWorkloadRequest {
@@ -495,6 +523,7 @@ export const executionHostLedgerOperations = [
   "sendWorkspacePreparation",
   "sendWorkspaceMaterialization",
   "sendWorkspaceWorkload",
+  "sendWorkspaceGitCommand",
   "cancelWorkspaceWorkload",
   "reserveRuntimeObject",
   "uploadRuntimeObject",
@@ -527,6 +556,7 @@ export type ExecutionHostControl =
   | PrepareWorkspaceControl
   | MaterializeWorkspaceControl
   | RunWorkspaceControl
+  | GitWorkspaceControl
   | CancelWorkspaceControl
   | ReserveRuntimeObjectControl
   | DeleteRuntimeObjectControl
@@ -671,6 +701,8 @@ export function permitsExecutionHostControl(
   request: ExecutionHostControl,
 ): boolean {
   if (!effective.includes(request.operation)) return false;
+  if (request.operation === "sendWorkspaceGitCommand")
+    return effective.includes(workloadVariants.sendWorkspaceGitCommand.token);
   if (request.operation === "checkProjectRunner")
     return effective.includes(workloadVariants.checkProjectRunner.token);
   if (request.operation === "probeProjectFacade" && request.arguments[1] !== undefined)
@@ -694,6 +726,7 @@ export function executionHostControlTimeoutMs(
   if (operation === "getWorkspaceLog") return 10_000;
   if (operation === "resolveWorkspaceRevision") return 75_000;
   if (operation === "listWorkspaceSourceRefs") return 10_000;
+  if (operation === "sendWorkspaceGitCommand") return 30_000;
   if (operation === "sendWorkspaceMaterialization") return 10_000;
   if (
     operation === "sendWorkspaceWorkload" ||
@@ -730,6 +763,14 @@ export function readWssCommand(value: unknown): ExecutionHostControlCommand {
         arguments: [readProjectBindingUpdate(payload.arguments[0])],
       },
     };
+  }
+  if (payload?.operation === "sendWorkspaceGitCommand") {
+    const args = payload.arguments;
+    if (!Array.isArray(args) || args.length !== 2 || typeof args[0] !== "string" || !/^ws_[0-9a-f]{32}$/u.test(args[0]))
+      throw new Error("Invalid execution-host Git arguments");
+    return { ...context, kind: "command", payload: {
+      operation: payload.operation, arguments: [args[0], readWorkspaceGitCommand(args[1])],
+    } };
   }
   if (payload?.operation === "sendWorkspaceWorkload") {
     const args = payload.arguments;
@@ -1094,6 +1135,7 @@ export function ledgerCommandId(request: ExecutionHostControl): string | undefin
     case "deleteRuntimeObject":
     case "sendWorkspaceMaterialization":
     case "sendWorkspaceWorkload":
+    case "sendWorkspaceGitCommand":
       return request.arguments[1].command.id;
     default:
       return undefined;

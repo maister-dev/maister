@@ -6,7 +6,7 @@ Refined: 2026-12-16 (Gate 0 audit against `2459beb67`, Scratch `19ac6d0bc` and f
 Baseline: `master` and GitHub `origin/master` at `38a310dd2a56ee7d6ab4119afa07c073b20c91e0` (personal host browser authorization, PR #75).
 Latest DB migrations on baseline: main journal `idx 505` (`0505_stage_d_browser_authorization_indexes`), brain journal `idx 18` (`0019_knowledge_persistence_guards`), supervisor SQLite `HOST_STATE_SCHEMA_VERSION = 27`. S0 integrates Scratch through `0507_scratch_input_delivery` (idx 507, timestamp `1797369051878`). P1a applies `0508_execution_command_requests` (idx 508, timestamp `1797415353243`).
 Latest ADR on baseline: `ADR-244` on master. Scratch committed `ADR-245` in `32b911bf4`. Phase 0 uses `ADR-246`. Recheck the sequence on integration.
-Status: Gate 0 design PASS at `0832dc402`. S0 integrated the reviewed Scratch parent `2e8fe6609` at `a7535598ab73922b33b09b78e5bb8756bc8e481e`. Phase 1 P1a (T05, T06, T06b) complete. T07 complete. Gate 1 remains open.
+Status: Gate 0 design PASS at `0832dc402`. S0 integrated the reviewed Scratch parent `2e8fe6609` at `a7535598ab73922b33b09b78e5bb8756bc8e481e`. Phase 1 P1a (T05, T06, T06b) complete. T07 complete at `9f45ac74a`. T08 in progress. Gate 1 remains open.
 
 ## Settings
 
@@ -640,6 +640,7 @@ Base `38a310dd2`, Darwin arm64, Node 26.13.1, pnpm 11.3. Review the full Phase 0
   - **Owner and spec** Wire and Work owners extend `E/{contracts,client,workspace-checkpoint,workspace-prepare-delivery,transports/outbound}`, both relay paths (`wss-gateway`, `https-poll`), `S/connector/read-dispatch` and `S/{workspace-prepare-api,workspace-git-checkpoint}`.
   - **RED** Retain T03’s pre-T07 missing-sender witness. With T07 active prove an old peer is excluded before dispatch, then exercise the new negotiated sender and lose its reply after B writes the ref (`IT-RPC-05`, `IT-EDGE-RPC-04`).
   - **GREEN** Expose validated `sendWorkspaceGitCommand` checkpoint and restore variants gated by `workspace.git.v1`, rehydrate via `retainedWorkspaceGitRequest`, verify driver, epoch, source, handle, generation and tree; match `/v1` receipts and projector before advancing.
+  - **Local transport evidence.** RED on `9f45ac74a` (the earlier installed refusal remains in T03). `IT-RPC-05` negotiated no Git method. `IT-EDGE-RPC-04` accepted an impostor with identical captured and base trees but a different parent, and reservation without a live driver succeeded. GREEN on the focused wire, real Git, and enrolled pair cases. SQLite stores the private commit in the existing receipt before ref publication. T49 must include legacy checkpoints lacking this witness, which cannot safely reset HEAD. Installed two-channel replay still pending.
   - **REFACTOR and accept** Reuse existing Git index and writer lock; restore identical checkpoint after replay; reject forged ref, stale owner, and concurrent writer without a second mutation. Log operation key, generation and tree verification outcome. Validate **Contract, Relay, Host, Graph**.
 
 - [ ] **T09. Make retry, rework and mutation gates consume the proof** (T08). `RPC-06`, `EDGE-RPC-04`. J04/05.

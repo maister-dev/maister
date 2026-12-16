@@ -26,11 +26,14 @@ import { readCreateIntent } from "@/lib/execution-host/create-intent";
 import { readCommandRetirementProof } from "@/lib/execution-host/retirement";
 import {
   retainedWorkspaceCancellation,
+  retainedWorkspaceGitRequest,
   retainedWorkspaceMaterializeRequest,
   retainedWorkspacePrepareRequest,
   retainedWorkspaceWorkloadRequest,
 } from "@/lib/execution-host/workspace-prepare-delivery";
 import { MaisterError } from "@/lib/errors";
+import { assertOutboundGitAuthority } from "../workspace-checkpoint";
+import { assertWorkspaceRunAuthority } from "../workspace-input-authority";
 import { admitsCommandEffect } from "../command-authority";
 import { isPrivateCommandKind, readPrivateLedgerRequest } from "../private-command-request";
 import { requireAppliedProjectBinding } from "../project-binding-delivery";
@@ -60,6 +63,7 @@ const ledgerCommandKinds = {
   sendWorkspacePreparation: "workspace.prepare",
   sendWorkspaceMaterialization: "workspace.materialize",
   sendWorkspaceWorkload: "workspace.run",
+  sendWorkspaceGitCommand: ["workspace.checkpoint", "workspace.restore"],
   cancelWorkspaceWorkload: "workspace.cancel",
   reserveRuntimeObject: "runtime_object.reserve",
   deleteRuntimeObject: "runtime_object.delete",
@@ -110,8 +114,8 @@ export async function readLedgerCommand(
       and(
         eq(executionCommands.id, commandId),
         eq(executionCommands.executionHostId, hostId),
-        eq(executionCommands.kind, kind),
-        canReconcileWorkspaceCommand(kind)
+        typeof kind === "string" ? eq(executionCommands.kind, kind) : inArray(executionCommands.kind, [...kind]),
+        (typeof kind === "string" ? canReconcileWorkspaceCommand(kind) : kind.every(canReconcileWorkspaceCommand))
           ? inArray(executionCommands.state, ["delivering", "accepted"])
           : eq(executionCommands.state, "delivering"),
         gt(executionCommands.attempts, 0),
@@ -137,6 +141,13 @@ export async function readLedgerCommand(
       "execution_host_command_not_owned",
       "The command has no admissible assignment on this host",
     );
+  }
+  if (request.operation === "sendWorkspaceGitCommand") {
+    const { command } = owner;
+    const git = retainedWorkspaceGitRequest(command, owner.hostKey);
+    if (!target) throw unavailable("execution_host_command_not_owned", "No Git workspace handle");
+    await assertWorkspaceRunAuthority(db, command.runId);
+    await assertOutboundGitAuthority(db, command.runId, command.executionAssignmentId, hostId, target, git.payload.generation);
   }
   if (request.operation === "sendWorkspacePreparation") {
     if (!owner.projectId)
@@ -252,6 +263,11 @@ export function renderLedgerControl(
         target,
         retainedWorkspaceMaterializeRequest(command, hostKey),
       ],
+    };
+  if (request.operation === "sendWorkspaceGitCommand")
+    return {
+      operation: request.operation,
+      arguments: [target, retainedWorkspaceGitRequest(command, hostKey)],
     };
   if (request.operation === "sendWorkspaceWorkload")
     return {

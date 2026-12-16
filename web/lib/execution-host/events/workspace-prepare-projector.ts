@@ -4,6 +4,7 @@ import type { Db } from "../db";
 import type { ExecutionCommand, ExecutionEvent } from "@/lib/db/schema";
 
 import { and, eq, inArray, isNull, lte } from "drizzle-orm";
+import pino from "pino";
 
 import {
   isWorkspaceTerminalPayload,
@@ -57,6 +58,8 @@ import {
   scratchTurnInputCaptures,
   workspaces,
 } from "@/lib/db/schema";
+
+const gitLog = pino({ name: "workspace-git-projection" });
 
 function inconsistent(): ExecutionEventProjectionError {
   return new ExecutionEventProjectionError(
@@ -420,6 +423,10 @@ export async function applyWorkspaceEvidence(
     }
     const transition = await markSucceeded(tx, command.id, null, { ...result, eventId: event.id, outcomeSha256: receipt.outcomeSha256 });
     if (!transition.changed) throw inconsistent();
+    gitLog.debug({
+      runId: run.id, commandId: command.id, operation: receipt.operationId, generation: target.generation,
+      checkpointId: result.checkpointId, treeVerified: true,
+    }, "verified Git receipt against the workspace owner");
 
     return;
   }

@@ -36,6 +36,7 @@ type OutboundGateway = Pick<
   | "retireCommand"
   | "sendWorkspacePreparation"
   | "sendWorkspaceMaterialization"
+  | "sendWorkspaceGitCommand"
   | "sendWorkspaceWorkload"
   | "cancelWorkspaceWorkload"
   | "reserveRuntimeObject"
@@ -276,6 +277,8 @@ export function createOutboundExecutionHostTransport(
       gateway.sendWorkspacePreparation(hostId, request.command.id),
     sendWorkspaceMaterialization: (_handle, request) =>
       gateway.sendWorkspaceMaterialization(hostId, request.command.id),
+    sendWorkspaceGitCommand: (_handle, request) =>
+      gateway.sendWorkspaceGitCommand(hostId, request.command.id),
     sendWorkspaceWorkload: (_handle, request) =>
       gateway.sendWorkspaceWorkload(hostId, request.command.id),
     cancelWorkspaceWorkload: (_handle, _target, request) =>
