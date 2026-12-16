@@ -315,7 +315,7 @@ export interface RunDetail {
   endedAt: Date | null;
   currentStepId: string | null;
   branch: string;
-  worktreePath: string;
+  worktreePath: string | null;
   addressedCheckout?: Readonly<{ hostName: string; handle: string }>;
   agent: CapabilityAgent | null;
   // Run kind drives the Review surface: flow and worktree-agent runs use the
@@ -324,9 +324,9 @@ export interface RunDetail {
   runKind: "flow" | "scratch" | "agent";
   // M18: the parent repo path + workspace branch/promotion ledger (nullable on
   // pre-M18 rows; the run-detail page derives safe fallbacks, see §3.6).
-  parentRepoPath: string;
+  parentRepoPath: string | null;
   projectMainBranch: string;
-  projectRepoPath: string;
+  projectRepoPath: string | null;
   baseBranch: string | null;
   baseCommit: string | null;
   targetBranch: string | null;

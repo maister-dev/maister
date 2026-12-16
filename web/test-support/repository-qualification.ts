@@ -23,7 +23,7 @@ export async function seedAcceptedRepositoryQualification(
     .from(projects)
     .where(eq(projects.id, projectId));
 
-  if (!project)
+  if (!project?.repoPath)
     throw new Error("Repository qualification fixture requires its project");
   const sha = await git(
     project.repoPath,

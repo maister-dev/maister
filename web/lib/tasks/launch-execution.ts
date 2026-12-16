@@ -1,3 +1,4 @@
+import { requireLocalProjectPath } from "@/lib/project-source";
 import "server-only";
 
 import { effectiveTaskLaunchHostId } from "@/lib/execution-host/project-placement";
@@ -370,12 +371,12 @@ export async function assertFrozenTaskLaunchRepository(
   if (!addressed) {
     if (
       intent.preparationIdentity &&
-      (await realpath(project.repoPath)) !==
+      (await realpath(requireLocalProjectPath(project.repoPath, "tasks/launch-execution"))) !==
         intent.preparationIdentity.parentRepoPath
     )
       throw launchRefusal("launch_workspace_changed", "PRECONDITION");
     await assertBaseCommitReachable({
-      projectRepoPath: project.repoPath,
+      projectRepoPath: requireLocalProjectPath(project.repoPath, "tasks/launch-execution"),
       baseRef: settings.baseBranch,
       baseCommit: settings.baseCommit,
       preferRemote: "origin",
@@ -408,7 +409,7 @@ export async function assertFrozenTaskLaunchRepository(
             transport,
           )
         : await resolveBaseCommit({
-            projectRepoPath: project.repoPath,
+            projectRepoPath: requireLocalProjectPath(project.repoPath, "tasks/launch-execution"),
             baseRef: settings.baseBranch,
             preferRemote: "origin",
           }));

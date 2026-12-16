@@ -1,3 +1,4 @@
+import { requireLocalProjectPath } from "@/lib/project-source";
 import "server-only";
 
 import type { Db } from "@/lib/execution-host/db";
@@ -347,7 +348,7 @@ export async function prepareTaskQualification(
       (request.qualification.decision === "ready" ||
       input.humanAuthoring?.evidenceSha
         ? await resolveBaseCommit({
-            projectRepoPath: project.repoPath,
+            projectRepoPath: requireLocalProjectPath(project.repoPath, "tasks/qualification"),
             baseRef: before.target,
           })
         : null));
@@ -756,7 +757,7 @@ export async function prepareQualificationPublication(
     if (project) {
       try {
         currentSha = await resolveBaseCommit({
-          projectRepoPath: project.repoPath,
+          projectRepoPath: requireLocalProjectPath(project.repoPath, "tasks/qualification"),
           baseRef: frozen.target,
         });
       } catch (error) {

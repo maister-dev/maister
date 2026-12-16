@@ -1,3 +1,4 @@
+import { requireLocalProjectPath } from "@/lib/project-source";
 import "server-only";
 
 import type { Db } from "@/lib/execution-host/db";
@@ -47,7 +48,7 @@ export async function lockDependencyProject(
       "The project is missing or archived.",
     );
 
-  return project.repoPath;
+  return requireLocalProjectPath(project.repoPath, "project-dependencies/package-writes");
 }
 
 export async function assertPackageMemberOwnership(

@@ -1,3 +1,4 @@
+import { requireLocalProjectPath } from "@/lib/project-source";
 import "server-only";
 import {
   readAddressedSharedRoot,
@@ -526,7 +527,7 @@ export async function resolveServerAgentTaskLaunchSettings(
     baseCommit:
       row?.baseCommit ??
       (await resolveBaseCommit({
-        projectRepoPath: project.repoPath,
+        projectRepoPath: requireLocalProjectPath(project.repoPath, "tasks/launch-agent-resolution"),
         baseRef: settings.baseBranch,
         preferRemote: "origin",
       })),
@@ -655,7 +656,7 @@ async function resolveAgentTaskLaunchSettingsForTrigger(
           agentId: selection.agentId,
           projectId: project.id,
           workspaceRef: declaredRef,
-          repoPath: project.repoPath,
+          repoPath: requireLocalProjectPath(project.repoPath, "tasks/launch-agent-resolution"),
           trigger,
         })
       : runtime.effective.parsed.workspaceRef;
@@ -829,7 +830,7 @@ export async function resolveTaskLaunchBase(
       agentId: request.agentId ?? "",
       projectId: project.id,
       workspaceRef,
-      repoPath: project.repoPath,
+      repoPath: requireLocalProjectPath(project.repoPath, "tasks/launch-agent-resolution"),
       trigger: settings.serverExecution
         ? storedTaskAgentLaunchTrigger(settings.serverExecution)
         : { source: "manual" },
@@ -844,7 +845,7 @@ export async function resolveTaskLaunchBase(
   const gitSource = {
     db,
     projectId: project.id,
-    repoPath: project.repoPath,
+    repoPath: requireLocalProjectPath(project.repoPath, "tasks/launch-agent-resolution"),
     viewerUserId: null,
   };
   const branches = new Set(await listVisibleProjectBranches(gitSource));
@@ -868,7 +869,7 @@ export async function resolveTaskLaunchBase(
   const selectedCommit = sharedSeed ?? request.baseCommit;
   const baseCommit = selectedCommit
     ? await assertBaseCommitReachable({
-        projectRepoPath: project.repoPath,
+        projectRepoPath: requireLocalProjectPath(project.repoPath, "tasks/launch-agent-resolution"),
         baseRef: settings.baseBranch,
         baseCommit: selectedCommit,
         preferRemote: "origin",
@@ -896,7 +897,7 @@ export async function resolveTaskLaunchAutomaticEvidenceCommit(
       await transportForSelectedHostId(db, addressedHostId));
 
   return resolveBaseCommit({
-    projectRepoPath: project.repoPath,
+    projectRepoPath: requireLocalProjectPath(project.repoPath, "tasks/launch-agent-resolution"),
     baseRef: qualification.target,
     preferRemote: "origin",
   });

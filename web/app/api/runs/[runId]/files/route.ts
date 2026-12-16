@@ -1,3 +1,4 @@
+import { requireLocalProjectPath } from "@/lib/project-source";
 import "server-only";
 
 import { NextRequest, NextResponse } from "next/server";
@@ -103,7 +104,7 @@ export async function GET(
     }
 
     const tree = await listTree({
-      repo: detail.worktreePath,
+      repo: requireLocalProjectPath(detail.worktreePath, "runs/[runId]/files/route"),
       ref: detail.branch,
       dir: path,
     });

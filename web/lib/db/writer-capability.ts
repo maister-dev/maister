@@ -9,6 +9,9 @@ export const WRITER_CAPABILITY_SETTING = "maister.writer_capability";
 export const AGENT_PREPARATION_WRITER_CAPABILITY = "v2";
 export const EXECUTION_AB_WRITER_CAPABILITY = "execution-ab-1";
 
+export const REMOTE_PROJECT_WRITER_SQL =
+  "SET maister.remote_project_source_writer = 'v1'; SET maister.remote_project_ops_writer = 'v1'";
+
 type SessionClient = { query(text: string): Promise<unknown> };
 
 // `SET` takes no bind parameters; both halves are compile-time constants.
@@ -16,7 +19,7 @@ export async function declareWriterCapability(
   client: SessionClient,
 ): Promise<void> {
   await client.query(
-    `SET ${WRITER_CAPABILITY_SETTING} = '${EXECUTION_AB_WRITER_CAPABILITY}'; SET ${TASK_QUALIFICATION_WRITER_SETTING} = '${TASK_QUALIFICATION_WRITER_CAPABILITY}'; SET maister.agent_preparation_writer = '${AGENT_PREPARATION_WRITER_CAPABILITY}'; SET ${TASK_LAUNCH_WRITER_SETTING} = '${TASK_LAUNCH_WRITER_CAPABILITY}'; SET ${SCRATCH_INPUT_DELIVERY_WRITER_SETTING} = '${SCRATCH_INPUT_DELIVERY_WRITER_CAPABILITY}'`,
+    `SET ${WRITER_CAPABILITY_SETTING} = '${EXECUTION_AB_WRITER_CAPABILITY}'; SET ${TASK_QUALIFICATION_WRITER_SETTING} = '${TASK_QUALIFICATION_WRITER_CAPABILITY}'; SET maister.agent_preparation_writer = '${AGENT_PREPARATION_WRITER_CAPABILITY}'; SET ${TASK_LAUNCH_WRITER_SETTING} = '${TASK_LAUNCH_WRITER_CAPABILITY}'; SET ${SCRATCH_INPUT_DELIVERY_WRITER_SETTING} = '${SCRATCH_INPUT_DELIVERY_WRITER_CAPABILITY}'; ${REMOTE_PROJECT_WRITER_SQL}`,
   );
 }
 

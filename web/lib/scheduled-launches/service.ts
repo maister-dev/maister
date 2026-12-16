@@ -1,3 +1,4 @@
+import { requireLocalProjectPath } from "@/lib/project-source";
 import "server-only";
 
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
@@ -1109,7 +1110,7 @@ async function dispatchAcceptedScheduledLaunch(
       await applyPackageVersionChoices({
         projectId: project.id,
         projectSlug: project.slug,
-        workspaceRoot: project.repoPath,
+        workspaceRoot: requireLocalProjectPath(project.repoPath, "scheduled-launches/service"),
         choices: setupChoices,
         db,
       });

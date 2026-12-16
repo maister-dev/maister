@@ -1,3 +1,4 @@
+import { requireLocalProjectPath } from "@/lib/project-source";
 import type { ReactElement } from "react";
 
 import { getTranslations } from "next-intl/server";
@@ -124,7 +125,7 @@ export async function renderRunFilePane({
   }
 
   const blob = await readBlob({
-    repo: detail.worktreePath,
+    repo: requireLocalProjectPath(detail.worktreePath, "components/runs/run-file-pane"),
     ref: detail.branch,
     path: file,
     maxBytes: workbenchMaxFileBytes(),

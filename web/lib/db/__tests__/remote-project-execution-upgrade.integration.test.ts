@@ -372,3 +372,33 @@ it("IT-RPC-11 IT-EDGE-RPC-07 upgrades Pending agents and fences Git writes under
     await rm(predecessor, { recursive: true, force: true });
   }
 }, 180_000);
+
+it("IT-RPS-01 IT-RPS-11 preserves local projects, path uniqueness and retry fingerprints through 0512", async () => {
+  const database = await startBarePostgresTestDb({ databaseName: "project_source_upgrade" });
+  const { db, pool } = database;
+  const migrationsFolder = resolve("lib/db/migrations");
+  const predecessor = await createMigrationRootThrough(migrationsFolder, "0512_positive_workspace_disposal");
+  try {
+    await migrate(db, { migrationsFolder: predecessor });
+    await declareCurrentTestDatabaseWriter(database);
+    const projectId = await seedProject(db);
+    const runId = await seedRun(db, { projectId, runKind: "agent", agentWorkspace: "worktree" });
+    const parent = (await pool.query<{ repo_path: string }>("SELECT repo_path FROM projects WHERE id=$1", [projectId])).rows[0];
+    await pool.query(`INSERT INTO workspaces(id,run_id,project_id,branch,worktree_path,parent_repo_path,base_commit,base_branch)
+      VALUES ($1,$2,$3,'fixture','/tmp/fixture-worktree',$4,$5,'main')`,
+      [randomUUID(), runId, projectId, parent.repo_path, "d".repeat(40)]);
+    const read = async () => (await pool.query<{ witness: { repositorySha256: string } }>(
+      "SELECT project_worktree_retry_source($1) AS witness", [runId])).rows[0].witness;
+    const before = await read();
+    expect(before.repositorySha256).toMatch(/^[a-f0-9]{64}$/);
+    await migrate(db, { migrationsFolder });
+    expect(await read()).toEqual(before);
+    const upgraded = await pool.query("SELECT source_kind,repo_path,source_locator_digest,managed_checkout_generation FROM projects WHERE id=$1", [projectId]);
+    expect(upgraded.rows).toEqual([{ source_kind: "local", repo_path: parent.repo_path, source_locator_digest: null, managed_checkout_generation: 0 }]);
+    await expect(pool.query("INSERT INTO projects(id,slug,name,task_key,repo_path) VALUES ('duplicate','dup','dup','DUP',$1)", [parent.repo_path]))
+      .rejects.toMatchObject({ code: "23505" });
+  } finally {
+    await database.stop();
+    await rm(predecessor, { recursive: true, force: true });
+  }
+}, 180_000);

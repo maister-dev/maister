@@ -1,3 +1,4 @@
+import { requireLocalProjectPath } from "@/lib/project-source";
 import "server-only";
 
 import type { ScratchBranchRequest } from "./branch-request";
@@ -147,7 +148,7 @@ export async function launchScratchBranch(
     {
       ...input,
       sourceWorktreePath: source.worktreePath,
-      repoPath: source.repoPath,
+      repoPath: requireLocalProjectPath(source.repoPath, "scratch-runs/branch-launch"),
     },
   );
   const result = await launchCheckpointBranchUntilReady({

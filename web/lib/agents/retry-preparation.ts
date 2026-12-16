@@ -1,3 +1,4 @@
+import { requireLocalProjectPath } from "@/lib/project-source";
 import "server-only";
 
 import type { TaskLaunchRequest } from "@/lib/tasks/launch-schema";
@@ -234,7 +235,7 @@ export async function prepareAgentRetry(
     );
 
     qualificationSha = await resolveBaseCommit({
-      projectRepoPath: context.project.repoPath,
+      projectRepoPath: requireLocalProjectPath(context.project.repoPath, "agents/retry-preparation"),
       baseRef: qualificationInput.target,
     });
     const qualificationReason = await qualificationTaskRetryReason(db, {
@@ -362,6 +363,10 @@ export async function prepareAgentRetry(
         retryDigest(resolveAgentContextExecutionPolicy(context)))
   )
     reason = "retry_context_changed";
+  // Specialist replacements are operational. Their local preparation cannot
+  // adopt an addressed checkout, even for projects with a local mirror.
+  if (replacement?.witness.readOnly?.preparation || replacement?.witness.worktree?.preparation)
+    throw retryRefusal("retry_source_unsupported");
   if (replacement?.witness.readOnly && !reason) {
     const { repoPath } = context.project;
     const { commit, repositorySha256 } = replacement.witness.readOnly;

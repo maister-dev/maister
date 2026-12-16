@@ -1,3 +1,4 @@
+import { requireLocalProjectPath } from "@/lib/project-source";
 import "server-only";
 
 import type { Db } from "@/lib/execution-host/db";
@@ -168,7 +169,7 @@ async function assertManagedPath(db: Db, owner: CleanupOwner): Promise<string> {
   if (
     path.resolve(identity.worktreePath) !== target ||
     identity.worktreePath !== target ||
-    (await realpath(project.repoPath)) !== identity.parentRepoPath ||
+    (await realpath(requireLocalProjectPath(project.repoPath, "tasks/launch-preparation-cleanup"))) !== identity.parentRepoPath ||
     createHash("sha256")
       .update(`${identity.parentRepoPath}\0${identity.worktreePath}`)
       .digest("hex") !== identity.resourceId

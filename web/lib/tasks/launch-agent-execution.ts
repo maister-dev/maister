@@ -1,3 +1,4 @@
+import { requireLocalProjectPath } from "@/lib/project-source";
 import { MaisterError } from "@/lib/errors";
 import "server-only";
 
@@ -139,7 +140,7 @@ export async function taskAgentPreparationWorkspace(
   if (settings.workspace === "repo_read")
     return {
       cwd: identity.worktreePath,
-      repoPath: identity.parentRepoPath ?? project.repoPath,
+      repoPath: identity.parentRepoPath ?? requireLocalProjectPath(project.repoPath, "tasks/launch-agent-execution"),
       projectSlug: project.slug,
       resourceKind: settings.agentSnapshot.workspaceRef
         ? "ephemeral_checkout"
@@ -343,7 +344,7 @@ export async function assertFrozenTaskAgentRepository(
     if (!settings.baseCommit)
       throw launchRefusal("launch_agent_snapshot_incomplete", "PRECONDITION");
     await assertBaseCommitReachable({
-      projectRepoPath: project.repoPath,
+      projectRepoPath: requireLocalProjectPath(project.repoPath, "tasks/launch-agent-execution"),
       baseRef: settings.baseBranch,
       baseCommit: settings.baseCommit,
       preferRemote: "origin",
@@ -353,10 +354,10 @@ export async function assertFrozenTaskAgentRepository(
       settings.workspace === "repo_read" &&
       !settings.agentSnapshot.workspaceRef &&
       ((await resolveBaseCommit({
-        projectRepoPath: project.repoPath,
+        projectRepoPath: requireLocalProjectPath(project.repoPath, "tasks/launch-agent-execution"),
         baseRef: "HEAD",
       })) !== settings.baseCommit ||
-        (await statusPorcelain({ worktreePath: project.repoPath })).trim())
+        (await statusPorcelain({ worktreePath: requireLocalProjectPath(project.repoPath, "tasks/launch-agent-execution") })).trim())
     )
       throw launchRefusal("launch_workspace_changed", "PRECONDITION");
   }

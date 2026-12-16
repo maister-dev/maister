@@ -1,3 +1,4 @@
+import { requireLocalProjectPath } from "@/lib/project-source";
 import "server-only";
 
 import type { Db } from "@/lib/execution-host/db";
@@ -200,7 +201,7 @@ export async function recordAutonomousReversal(
   if (
     provider.reversedAt < owner.decision.createdAt ||
     !(await verifyDeliveredCommitReversal({
-      projectRepoPath: owner.project.repoPath,
+      projectRepoPath: requireLocalProjectPath(owner.project.repoPath, "auto-promotion/reversals"),
       deliveredCommit,
       revertCommit: input.revertSha,
       targetHead: provider.targetHead,

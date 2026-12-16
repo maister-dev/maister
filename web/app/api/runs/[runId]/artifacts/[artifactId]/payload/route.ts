@@ -338,7 +338,7 @@ export async function GET(
     // resolution the runner uses for prompt injection, so the two never drift.
     // Downloads keep their full representation and passive content type.
     const resolved = await resolveArtifactContent(artifact, {
-      worktreePath: detail.worktreePath,
+      worktreePath: detail.worktreePath ?? undefined,
       projectSlug: detail.projectSlug,
       runId,
       runtimeRoot: runtimeRoot(),

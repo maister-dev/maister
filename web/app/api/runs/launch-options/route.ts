@@ -1,3 +1,4 @@
+import { requireLocalProjectPath } from "@/lib/project-source";
 import "server-only";
 
 import type { Db } from "@/lib/execution-host/db";
@@ -1003,7 +1004,7 @@ async function finalizeLaunchOptions(
           return { branches: [versioned.mainBranch] };
         })
       : versioned ? Promise.resolve({ branches: [versioned.mainBranch] })
-        : listVisibleProjectBranches({ db, projectId, repoPath, viewerUserId: null }).then((branches) => ({ branches })),
+        : listVisibleProjectBranches({ db, projectId, repoPath: requireLocalProjectPath(repoPath, "runs/launch-options/route"), viewerUserId: null }).then((branches) => ({ branches })),
     detectAvailablePackageVersions({ projectId, db: db as never }),
     previewFence?.revision
       ? captureTaskLaunchFlowAssetsFromRevision(previewFence.revision)

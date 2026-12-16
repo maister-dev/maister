@@ -1,3 +1,4 @@
+import { requireLocalProjectPath } from "@/lib/project-source";
 import "server-only";
 
 import type { Db } from "@/lib/execution-host/db";
@@ -164,7 +165,7 @@ export async function claimTaskLaunchIntent(
     .where(eq(projects.id, initial.projectId));
 
   if (!project) throw launchRefusal("launch_task_missing", "PRECONDITION");
-  const parentRepoPath = path.resolve(project.repoPath);
+  const parentRepoPath = path.resolve(requireLocalProjectPath(project.repoPath, "tasks/launch-dispatch-claim"));
 
   return db.transaction(async (tx) => {
     await takeSchedulerLock(tx);

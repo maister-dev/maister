@@ -1,3 +1,4 @@
+import { requireLocalProjectPath } from "@/lib/project-source";
 import "server-only";
 
 import type { PoolCapFence } from "@/lib/scheduler";
@@ -655,6 +656,7 @@ async function* executeFlowLaunch(
     .from(projects)
     .where(eq(projects.id, task.projectId));
   const project = projectRows[0];
+  const localRepoPath = () => requireLocalProjectPath(project.repoPath, "services/runs");
 
   if (!project) {
     throw new MaisterError("PRECONDITION", "project not found for task");
@@ -1090,7 +1092,7 @@ async function* executeFlowLaunch(
     await applyPackageVersionChoices({
       projectId: project.id,
       projectSlug: project.slug,
-      workspaceRoot: project.repoPath,
+      workspaceRoot: localRepoPath(),
       choices: input.packageVersions,
       db: _db as never,
       signal: opts.signal,
@@ -1228,7 +1230,7 @@ async function* executeFlowLaunch(
     // mid-run after token spend. Check-only: MAIster never auto-installs (trust);
     // each requirement's `hint` carries the remediation. No-op when none declared.
     if (!hostPreparesWorkspace)
-      await checkFlowRequirements(manifest.requirements, project.repoPath);
+      await checkFlowRequirements(manifest.requirements, localRepoPath());
 
     const compiled = compileManifest(manifest);
     const unsupportedNode = hostPreparesWorkspace
@@ -1788,11 +1790,11 @@ async function* executeFlowLaunch(
       // remote state. Best-effort — offline / no origin is advisory, the launch
       // continues from whatever refs exist locally.
       try {
-        const remotes = await listProjectRemotes(project.repoPath);
+        const remotes = await listProjectRemotes(localRepoPath());
 
         if (remotes.some((r) => r.name === "origin")) {
           await fetchProjectRemote({
-            project: { id: project.id, repoPath: project.repoPath },
+            project: { id: project.id, repoPath: localRepoPath() },
             name: "origin",
           });
         }
@@ -1806,7 +1808,7 @@ async function* executeFlowLaunch(
       const knownBranches = new Set(
         await listVisibleProjectBranches({
           db: _db as ExecutionDb,
-          repoPath: project.repoPath,
+          repoPath: localRepoPath(),
           projectId: project.id,
           viewerUserId: null,
         }),
@@ -1828,7 +1830,7 @@ async function* executeFlowLaunch(
       baseCommit =
         requestedBaseCommit === undefined
           ? await resolveBaseCommit({
-              projectRepoPath: project.repoPath,
+              projectRepoPath: localRepoPath(),
               baseRef: base,
               // Fork from origin/<base> when present (just fetched) so runs start from
               // the freshest remote state, not a stale local checkout; falls back to the
@@ -1838,7 +1840,7 @@ async function* executeFlowLaunch(
           : await assertPinnedBaseCommitReachable({
               projectId: project.id,
               taskId: task.id,
-              projectRepoPath: project.repoPath,
+              projectRepoPath: localRepoPath(),
               baseRef: base,
               baseCommit: requestedBaseCommit,
             });
@@ -1932,14 +1934,14 @@ async function* executeFlowLaunch(
     // forks from the resolved base commit (M18 startPoint), not parent HEAD.
     const createWorkspace = async (): Promise<void> => {
       await addWorktree({
-        projectRepoPath: project.repoPath,
+        projectRepoPath: localRepoPath(),
         branch,
         worktreePath,
         startPoint: baseCommit,
         provenance: {
           version: 2,
           runId,
-          parentRepoPath: project.repoPath,
+          parentRepoPath: localRepoPath(),
           projectId: project.id,
           branch,
           workspaceKind: "flow",
@@ -2583,7 +2585,7 @@ async function* executeFlowLaunch(
             id: randomUUID(),
             runId,
             worktreePath,
-            parentRepoPath: project.repoPath,
+            parentRepoPath: localRepoPath(),
           });
         }
         // ADR-119: attempt_number is allocated atomically up-front (sole writer);
@@ -2659,7 +2661,7 @@ async function* executeFlowLaunch(
         "launch setup failed after addWorktree — removing worktree",
       );
       await removeWorktree({
-        projectRepoPath: project.repoPath,
+        projectRepoPath: localRepoPath(),
         worktreePath,
         force: true,
       }).catch((rmErr) =>
@@ -2683,7 +2685,7 @@ async function* executeFlowLaunch(
     await revertPackageVersionChoices(adoptReverts, {
       projectId: project.id,
       projectSlug: project.slug,
-      workspaceRoot: project.repoPath,
+      workspaceRoot: localRepoPath(),
       db: _db as never,
     });
     throw err;
@@ -2696,7 +2698,7 @@ async function* executeFlowLaunch(
   if (adoptedRunId) {
     if (createdWorktreePath) {
       await removeWorktree({
-        projectRepoPath: project.repoPath,
+        projectRepoPath: localRepoPath(),
         worktreePath: createdWorktreePath,
         force: true,
       }).catch((rmErr) =>

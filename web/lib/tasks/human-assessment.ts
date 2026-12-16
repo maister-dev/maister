@@ -1,3 +1,4 @@
+import { requireLocalProjectPath } from "@/lib/project-source";
 import "server-only";
 
 import type {
@@ -127,7 +128,7 @@ export async function getHumanTaskAssessmentDraft(
       "readRepoFiles",
     ]);
     const sha = await resolveBaseCommit({
-      projectRepoPath: project.repoPath,
+      projectRepoPath: requireLocalProjectPath(project.repoPath, "tasks/human-assessment"),
       baseRef: input.target,
     });
 
@@ -225,7 +226,7 @@ export async function recordHumanTaskAssessment(
       );
     const evidenceSha = needsRepository
       ? await resolveBaseCommit({
-          projectRepoPath: project.repoPath,
+          projectRepoPath: requireLocalProjectPath(project.repoPath, "tasks/human-assessment"),
           baseRef: input.target,
         })
       : null;
@@ -249,7 +250,7 @@ export async function recordHumanTaskAssessment(
           throw unavailableEvidence(index);
         const parent = posix.dirname(selection.path);
         const tree = await listTree({
-          repo: project.repoPath,
+          repo: requireLocalProjectPath(project.repoPath, "tasks/human-assessment"),
           ref: evidenceSha,
           dir: parent === "." ? "" : parent,
         });

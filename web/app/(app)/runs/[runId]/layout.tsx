@@ -1,3 +1,4 @@
+import { requireLocalProjectPath } from "@/lib/project-source";
 import type { EnforcementSnapshotEntry } from "@/lib/db/schema";
 import type { FlowResultDegradationCode } from "@/lib/runs/flow-result-dto";
 import type { ResultStatus } from "@/lib/run-results/types";
@@ -374,6 +375,7 @@ async function buildReviewPanelData(
     });
   const promotionMode = deliveryPolicy.strategy;
 
+  const worktreePath = requireLocalProjectPath(detail.worktreePath, "app/(app)/runs/[runId]/layout");
   // The diff base: the EXACT commit the run forked from (a stable point — the
   // target branch may have advanced since), else the recorded base branch, else
   // the merge-base of the run branch against the project main branch (M11b).
@@ -386,7 +388,7 @@ async function buildReviewPanelData(
   } else {
     try {
       diffBaseRef = await resolveBaseRef({
-        worktreePath: detail.worktreePath,
+        worktreePath,
         branch: detail.branch,
         mainBranch: detail.projectMainBranch,
       });
@@ -409,8 +411,8 @@ async function buildReviewPanelData(
   const [baseSha, headSha] = await Promise.all([
     detail.baseCommit
       ? Promise.resolve(detail.baseCommit)
-      : resolveRefSha(detail.worktreePath, diffBaseRef).catch(() => null),
-    resolveRefSha(detail.worktreePath, detail.branch).catch(() => null),
+      : resolveRefSha(worktreePath, diffBaseRef).catch(() => null),
+    resolveRefSha(worktreePath, detail.branch).catch(() => null),
   ]);
   const cacheKey =
     baseSha && headSha
@@ -426,13 +428,13 @@ async function buildReviewPanelData(
     const effectiveHead = headSha ?? detail.branch;
     const [{ text: rawDiff, truncated }, nameStatus] = await Promise.all([
       diffRange({
-        worktreePath: detail.worktreePath,
+        worktreePath,
         baseRef: effectiveBase,
         branch: effectiveHead,
       }),
       baseSha && headSha
         ? diffNameStatus({
-            worktreePath: detail.worktreePath,
+            worktreePath,
             baseRef: baseSha,
             branch: headSha,
           }).catch(() => null)
@@ -479,7 +481,7 @@ async function buildReviewPanelData(
   if (promotionMode !== "publish_branch") {
     try {
       reviewedTargetCommit = await resolveBaseCommit({
-        projectRepoPath: detail.projectRepoPath,
+        projectRepoPath: requireLocalProjectPath(detail.projectRepoPath, "app/(app)/runs/[runId]/layout"),
         baseRef: targetBranch,
       });
     } catch {
@@ -1076,7 +1078,7 @@ export default async function RunDetailLayout({
   let dirtySummary: DirtySummary | null = null;
 
   if (
-    hasReviewGate &&
+    hasReviewGate && detail.worktreePath !== null && !detail.addressedCheckout &&
     (detail.status === "NeedsInput" || detail.status === "NeedsInputIdle")
   ) {
     try {
@@ -1184,7 +1186,7 @@ export default async function RunDetailLayout({
     // real target + worktree are known (never for the legacy-relaunch fallback).
     if (
       reviewData &&
-      !detail.addressedCheckout &&
+      !detail.addressedCheckout && detail.parentRepoPath !== null &&
       reviewData.promotionMode !== "publish_branch" &&
       !reviewData.legacyNeedsRelaunch &&
       reviewData.targetBranch
@@ -3102,7 +3104,7 @@ export default async function RunDetailLayout({
                 worktreePath={
                   canAct &&
                   canReadRepoFiles &&
-                  detail.continuation.claim?.ownerUserId === user.id
+                  detail.continuation.claim?.ownerUserId === user.id && detail.worktreePath !== null
                     ? detail.worktreePath
                     : ""
                 }

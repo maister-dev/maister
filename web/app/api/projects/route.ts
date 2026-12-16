@@ -46,6 +46,7 @@ const log = pino({
 // rule). The slug is derived server-side from project.name — never from the body.
 const postBodySchema = z
   .object({
+    sourceKind: z.literal("local").optional(),
     repoUrl: z.string().min(1).max(2048).optional(),
     target: z.string().min(1).max(4096).optional(),
     // The body name initializes runtime defaults only when the repo has no
@@ -360,6 +361,7 @@ async function register(
         name: config.project.name,
         taskQualificationBaseline: "required",
         taskQualificationOverride: config.project.task_qualification ?? null,
+        sourceKind: resolved.sourceKind,
         repoPath,
         repoUrl: resolved.repoUrl,
         provider: resolved.provider,

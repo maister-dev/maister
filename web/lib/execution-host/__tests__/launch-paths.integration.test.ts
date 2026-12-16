@@ -93,7 +93,7 @@ vi.mock("@/lib/supervisor-client", async (importOriginal) => {
         return actual.resolveWorkspaceRevision(repositoryId, ref, pinnedCommit);
       const [repository] = await testDatabase.db.select({ path: schemaModule.projects.repoPath })
         .from(schemaModule.projects).where(eq(schemaModule.projects.id, repositoryId));
-      if (!repository) throw new Error("Unexpected repository in addressed launch fixture");
+      if (!repository?.path) throw new Error("Unexpected repository in addressed launch fixture");
       const commit = execFileSync("git", ["-C", repository.path, "rev-parse", "--verify", ref], { encoding: "utf8" }).trim();
       return { repositoryId, ref, commit, ...(pinnedCommit ? { pinnedCommit } : {}) };
     },
@@ -867,6 +867,7 @@ describe("flow launch + graph driver (ADR-166 T4.1)", () => {
       expect(await runStatus(run.id)).toBe("Pending");
       const [project] = await testDatabase.db.select({ repoPath: schemaModule.projects.repoPath })
         .from(schemaModule.projects).where(eq(schemaModule.projects.id, workspace.projectId));
+      if (!project.repoPath) throw new Error("Expected a movable local test checkout");
       const parkedRepository = `${project.repoPath}.host-only`;
       await rename(project.repoPath, parkedRepository);
       try {

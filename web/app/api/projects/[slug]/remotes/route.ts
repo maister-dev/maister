@@ -1,3 +1,4 @@
+import { requireLocalProjectPath } from "@/lib/project-source";
 import "server-only";
 
 import { eq } from "drizzle-orm";
@@ -114,7 +115,7 @@ async function authorize(slug: string): Promise<{
     db,
     project: {
       id: project.id,
-      repoPath: project.repoPath,
+      repoPath: requireLocalProjectPath(project.repoPath, "projects/[slug]/remotes/route"),
       repoUrl: project.repoUrl ?? null,
     },
   };
@@ -132,7 +133,7 @@ export async function GET(
     // Heal-on-read (invariant B): re-derive the origin cache from git when the
     // DB value drifted. Best-effort — never fails the list.
     await reconcileOriginRepoUrl({ db, project });
-    const remotes = await listProjectRemotes(project.repoPath);
+    const remotes = await listProjectRemotes(requireLocalProjectPath(project.repoPath, "projects/[slug]/remotes/route"));
 
     return NextResponse.json({ remotes });
   } catch (err) {

@@ -1,3 +1,4 @@
+import { requireLocalProjectPath } from "@/lib/project-source";
 import "server-only";
 
 import { eq } from "drizzle-orm";
@@ -193,7 +194,7 @@ export async function POST(
             attachmentId: target.attachmentId,
             packageInstallId: cut.installId,
             actorGrant: { userId: user.id, action: "manageLocalPackages" },
-            workspaceRoot: target.repoPath,
+            workspaceRoot: requireLocalProjectPath(target.repoPath, "local-packages/cut-version"),
           });
           if (!upgraded)
             throw new MaisterError(

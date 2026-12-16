@@ -141,7 +141,7 @@ export type AdoptTargetProject = {
   projectId: string;
   slug: string;
   name: string;
-  repoPath: string;
+  repoPath: string | null;
   attachmentId: string;
 };
 

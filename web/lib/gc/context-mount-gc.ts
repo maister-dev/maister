@@ -222,7 +222,7 @@ export async function runContextMountGcSweep(
   const now = opts.now ?? (() => new Date());
   const remove = opts.removeWorktree ?? removeWorktree;
 
-  const projectRows: Array<{ slug: string; repoPath: string }> = await db
+  const projectRows: Array<{ slug: string; repoPath: string | null }> = await db
     .select({ slug: projects.slug, repoPath: projects.repoPath })
     .from(projects)
     .where(isNull(projects.archivedAt));
@@ -239,6 +239,7 @@ export async function runContextMountGcSweep(
   const touchedRepos = new Set<string>();
 
   for (const project of projectRows) {
+    if (project.repoPath === null) continue;
     const candidates = await listMountCandidates(root, project.slug);
 
     if (candidates.length === 0) continue;

@@ -48,6 +48,7 @@ export {
 } from "../../runtime/repository-url";
 export type GitStatus = "remote" | "no-remote" | "initialized";
 export type ResolvedSource = {
+  sourceKind: "local";
   dir: string;
   repoUrl: string | null;
   provider: Provider | null;
@@ -453,6 +454,7 @@ export async function resolveProjectSource(body: {
     }
 
     return {
+      sourceKind: "local",
       dir,
       repoUrl: body.repoUrl,
       provider: detectProvider(body.repoUrl),
@@ -489,6 +491,7 @@ export async function resolveProjectSource(body: {
       log.info({ dir }, "new-empty project dir created exclusively");
 
       return {
+        sourceKind: "local",
         dir,
         repoUrl: null,
         provider: null,
@@ -506,6 +509,7 @@ export async function resolveProjectSource(body: {
     // Defer `git init` to the route — it must not mutate the operator's
     // directory until the manifest and core project identity pass validation.
     return {
+      sourceKind: "local",
       dir,
       repoUrl: null,
       provider: null,
@@ -519,6 +523,7 @@ export async function resolveProjectSource(body: {
   const provider = remote ? detectProvider(remote) : null;
 
   return {
+    sourceKind: "local",
     dir,
     repoUrl: remote,
     provider,

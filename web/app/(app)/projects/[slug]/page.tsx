@@ -367,7 +367,7 @@ export default async function ProjectBoardPage({
   // a real branch (or the default), and always present in branchOptions so the
   // <select> has a matching value.
   const repoBranches =
-    tab === "repo"
+    tab === "repo" && project.repoPath !== null
       ? await listVisibleProjectBranches({
           db: getDb(),
           projectId: project.id,
@@ -870,7 +870,7 @@ export default async function ProjectBoardPage({
           slug={slug}
         />
       ) : null}
-      {tab === "repo" ? (
+      {tab === "repo" && project.repoPath !== null ? (
         <RepoFilesPanel
           branches={branchOptions}
           canFetch={isAdmin}

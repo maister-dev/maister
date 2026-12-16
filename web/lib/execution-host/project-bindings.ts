@@ -71,6 +71,10 @@ type Transaction = Parameters<Parameters<Db["transaction"]>[0]>[0];
 type Project = Pick<
   typeof projects.$inferSelect,
   | "id"
+  | "sourceKind"
+  | "sourceLocatorDigest"
+  | "repoPath"
+  | "maisterYamlPath"
   | "repoUrl"
   | "mainBranch"
   | "executionHostSourceRevision"
@@ -121,6 +125,10 @@ function projectSourceQuery(db: Db, projectId: string) {
   return db
     .select({
       id: projects.id,
+      sourceKind: projects.sourceKind,
+      sourceLocatorDigest: projects.sourceLocatorDigest,
+      repoPath: projects.repoPath,
+      maisterYamlPath: projects.maisterYamlPath,
       repoUrl: projects.repoUrl,
       mainBranch: projects.mainBranch,
       executionHostSourceRevision: projects.executionHostSourceRevision,

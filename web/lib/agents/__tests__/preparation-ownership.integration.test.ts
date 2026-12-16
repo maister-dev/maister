@@ -347,7 +347,7 @@ afterAll(async () => {
 
 async function seedReadOnlyPreparation(): Promise<{
   runId: string;
-  project: typeof projects.$inferSelect;
+  project: typeof projects.$inferSelect & { repoPath: string };
   checkout: string;
   source: string;
 }> {
@@ -364,6 +364,7 @@ async function seedReadOnlyPreparation(): Promise<{
     .select()
     .from(projects)
     .where(eq(projects.id, run.projectId!));
+  if (!project.repoPath) throw new Error("Expected a local preparation fixture");
   const source = `source-${randomUUID()}.txt`;
 
   await writeFile(path.join(project.repoPath, source), "fixture source\n");
@@ -372,7 +373,7 @@ async function seedReadOnlyPreparation(): Promise<{
 
   return {
     runId,
-    project,
+    project: { ...project, repoPath: project.repoPath },
     checkout: agentReadOnlyWorkdirPath(project.slug, runId),
     source,
   };

@@ -67,7 +67,7 @@ export async function runEphemeralAgentGcSweep(
   const restore = opts.restoreMaterialization ?? restoreAgentMaterialization;
   const root = worktreesRoot();
 
-  const projectRows: Array<{ slug: string; repoPath: string }> = await db
+  const projectRows: Array<{ slug: string; repoPath: string | null }> = await db
     .select({ slug: projects.slug, repoPath: projects.repoPath })
     .from(projects);
 
@@ -77,6 +77,8 @@ export async function runEphemeralAgentGcSweep(
   let failed = 0;
 
   for (const project of projectRows) {
+    const { repoPath } = project;
+    if (repoPath === null) continue;
     const slugDir = path.join(root, project.slug);
     let entries: string[];
 
@@ -141,7 +143,7 @@ export async function runEphemeralAgentGcSweep(
         const clean = async (): Promise<void> => {
           await restore(worktreePath, runId);
           await remove({
-            projectRepoPath: project.repoPath,
+            projectRepoPath: repoPath,
             worktreePath,
             force: true,
             allowedRoot: root,

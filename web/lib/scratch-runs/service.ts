@@ -1,3 +1,4 @@
+import { requireLocalProjectPath } from "@/lib/project-source";
 import "server-only";
 
 import type { AmbientMemoryBundle } from "@/lib/brain/ambient-context";
@@ -1471,6 +1472,7 @@ export async function* launchScratchRunStaged(
 ): AsyncGenerator<LaunchProgressEvent, ScratchRunResponse, void> {
   const db = getDb() as Db;
   const project = await loadProject(db, args.body.projectId);
+  const localRepoPath = () => requireLocalProjectPath(project.repoPath, "scratch-runs/service");
 
   if (args.checkpointBranch)
     await requireProjectActionForUser(args.userId, project.id, "launchRun");
@@ -1802,14 +1804,14 @@ export async function* launchScratchRunStaged(
     );
   };
   const baseCommit = checkpoint
-    ? await resolveScratchCheckpointParent(project.repoPath, checkpoint.commit)
+    ? await resolveScratchCheckpointParent(localRepoPath(), checkpoint.commit)
     : hostPreparesWorkspace
       ? await observeBase(placementHost)
       : await resolveVisibleProjectBase(
           {
             db,
             projectId: project.id,
-            repoPath: project.repoPath,
+            repoPath: localRepoPath(),
             viewerUserId: sourceViewerUserId,
           },
           args.body.baseBranch,
@@ -1817,7 +1819,7 @@ export async function* launchScratchRunStaged(
 
   if (
     !hostPreparesWorkspace &&
-    (await branchExists({ projectRepoPath: project.repoPath, branch }))
+    (await branchExists({ projectRepoPath: localRepoPath(), branch }))
   ) {
     throw new MaisterError(
       "PRECONDITION",
@@ -1855,7 +1857,7 @@ export async function* launchScratchRunStaged(
   const validatedAttachments = validateScratchAttachments(
     args.body.attachments,
     {
-      projectRepoPath: hostPreparesWorkspace ? null : project.repoPath,
+      projectRepoPath: hostPreparesWorkspace ? null : localRepoPath(),
       worktreePath: hostPreparesWorkspace ? null : worktreePath,
     },
     { allowWorkspaceFileRef: true },
@@ -2103,7 +2105,7 @@ export async function* launchScratchRunStaged(
           projectId: project.id,
           branch,
           worktreePath,
-          parentRepoPath: project.repoPath,
+          parentRepoPath: localRepoPath(),
           baseCommit,
         });
       } else {
@@ -2256,14 +2258,14 @@ export async function* launchScratchRunStaged(
   }
 
   await addWorktree({
-    projectRepoPath: project.repoPath,
+    projectRepoPath: localRepoPath(),
     branch,
     worktreePath,
     startPoint: baseCommit,
     provenance: {
       version: 2,
       runId,
-      parentRepoPath: project.repoPath,
+      parentRepoPath: localRepoPath(),
       projectId: project.id,
       branch,
       workspaceKind: "scratch",
@@ -2332,7 +2334,7 @@ export async function* launchScratchRunStaged(
         checkpoint,
         sourceRunId: branchSource.sourceRunId,
         userId: args.userId,
-        repoPath: project.repoPath,
+        repoPath: localRepoPath(),
       });
     }
     const reservation = await persistScratchRun({
@@ -2355,7 +2357,7 @@ export async function* launchScratchRunStaged(
     );
     if (worktreeCreated) {
       await removeWorktree({
-        projectRepoPath: project.repoPath,
+        projectRepoPath: localRepoPath(),
         worktreePath,
         force: true,
       }).catch((rmErr) =>
@@ -2368,7 +2370,7 @@ export async function* launchScratchRunStaged(
         ),
       );
       await removeBranch({
-        projectRepoPath: project.repoPath,
+        projectRepoPath: localRepoPath(),
         branch,
       }).catch((branchErr) =>
         log.error(
@@ -2409,7 +2411,7 @@ export async function* launchScratchRunStaged(
         messageId: row.childMessageId,
         uploadedAttachments: copies,
         metadataAttachments: validateScratchAttachments(row.attachments, {
-          projectRepoPath: project.repoPath,
+          projectRepoPath: localRepoPath(),
           worktreePath,
         }).map(metadataAttachmentRow),
       });
@@ -2513,7 +2515,7 @@ export async function* launchScratchRunStaged(
         {
           ownershipKind: "local",
           worktreePath,
-          parentRepoPath: project.repoPath,
+          parentRepoPath: localRepoPath(),
           removedAt: null,
         },
         runId,

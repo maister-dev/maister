@@ -65,7 +65,7 @@ export async function SettingsPanel({
   let brainIndexingProfile: BrainIndexingProfile = "docs";
 
   if (isAdmin) {
-    try {
+    if (project.repoPath !== null) try {
       const db = getDb();
 
       await reconcileOriginRepoUrl({

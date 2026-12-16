@@ -1,3 +1,4 @@
+import { requireLocalProjectPath } from "@/lib/project-source";
 import "server-only";
 
 import type { Db } from "@/lib/execution-host/db";
@@ -299,7 +300,7 @@ export async function operationalWorkspace(
       : [];
   const cwd =
     resourceKind === "shared_repository"
-      ? project.repoPath
+      ? requireLocalProjectPath(project.repoPath, "agents/operational-context")
       : resourceKind === "ephemeral_checkout"
         ? agentReadOnlyWorkdirPath(project.slug, run.id)
         : (workspace?.path ?? agentWorkdirPath(project.slug, run.id));
@@ -310,7 +311,7 @@ export async function operationalWorkspace(
     runtimePath: operationalAgentRuntimePath(project.slug, run.id),
     resourceKind,
     projectSlug: project.slug,
-    repoPath: workspace?.parentRepoPath ?? project.repoPath,
+    repoPath: workspace?.parentRepoPath ?? requireLocalProjectPath(project.repoPath, "agents/operational-context"),
   };
 }
 

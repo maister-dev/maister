@@ -1,3 +1,4 @@
+import { requireLocalProjectPath } from "@/lib/project-source";
 import "server-only";
 
 import { NextRequest, NextResponse } from "next/server";
@@ -95,7 +96,7 @@ export async function PATCH(
     const db = getDb() as unknown as SourcesDb;
     const source = await updateBrainSource(db, {
       projectId: project.id,
-      repoPath: project.repoPath,
+      repoPath: requireLocalProjectPath(project.repoPath, "projects/[slug]/brain/sources/[sourceId]/route"),
       mainBranch: project.mainBranch,
       sourceId,
       input: sourceInputFromBody(body),

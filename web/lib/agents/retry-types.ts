@@ -45,6 +45,19 @@ type SpecialistReplacementWitness = {
   sourceSha256: string;
 };
 
+export type HostPreparationSource = Readonly<{
+  version: 1;
+  projectId: string;
+  sourceRevision: string;
+  sourceDigest: string;
+  commit: string;
+  hostId: string;
+  generation: number;
+  storeId: string;
+  grantRevision: string | null;
+  bindingDigest: string | null;
+}>;
+
 export type ProjectSpecialistReplacement = SpecialistReplacementWitness & {
   assignmentId: string;
   inputRevision: number;
@@ -55,11 +68,13 @@ export type ProjectSpecialistReplacement = SpecialistReplacementWitness & {
   webhook?: string;
   worktree?: Readonly<{
     workspaceId: string;
+    preparation?: HostPreparationSource;
     baseCommit: string;
     baseBranch: string;
     repositorySha256: string;
   }>;
   readOnly?: Readonly<{
+    preparation?: HostPreparationSource;
     commit: string;
     repositorySha256: string;
   }>;

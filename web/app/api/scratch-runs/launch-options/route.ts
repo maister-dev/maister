@@ -1,3 +1,4 @@
+import { requireLocalProjectPath } from "@/lib/project-source";
 import "server-only";
 
 import type { SqlTransaction } from "@/lib/db/sql-types";
@@ -302,7 +303,7 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
       return listVisibleProjectBranches({
         db: client,
         projectId: project.id,
-        repoPath: project.repoPath,
+        repoPath: requireLocalProjectPath(project.repoPath, "scratch-runs/launch-options/route"),
         viewerUserId: null,
       });
     };

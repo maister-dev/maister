@@ -1,3 +1,4 @@
+import { requireLocalProjectPath } from "@/lib/project-source";
 import "server-only";
 
 import type { ExportProjection, ConfigPersistSnapshot } from "./types";
@@ -281,7 +282,7 @@ export async function previewProjectConfiguration(
     ? { contentDirectory: "", diff: "" }
     : await writeConfigReviewFiles({
         operationId: id,
-        repoPath: current.project.repoPath,
+        repoPath: requireLocalProjectPath(current.project.repoPath, "project-config-persistence/service"),
         source: observed.source,
         proposed,
         manifestMode: observed.repository.manifestMode,
@@ -292,7 +293,7 @@ export async function previewProjectConfiguration(
     projectId,
     actorUserId,
     exportRevision: current.exportRevision,
-    registeredRepoPath: current.project.repoPath,
+    registeredRepoPath: requireLocalProjectPath(current.project.repoPath, "project-config-persistence/service"),
     projection: current.projection,
     repository: observed.repository,
     proposedDigest: sha256(proposed),

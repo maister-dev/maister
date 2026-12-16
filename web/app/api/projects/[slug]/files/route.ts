@@ -1,3 +1,4 @@
+import { requireLocalProjectPath } from "@/lib/project-source";
 import "server-only";
 
 import { NextRequest, NextResponse } from "next/server";
@@ -84,12 +85,12 @@ export async function GET(
     }
 
     const tree = await listTree({
-      repo: project.repoPath,
+      repo: requireLocalProjectPath(project.repoPath, "projects/[slug]/files/route"),
       ref: await resolveVisibleProjectBase(
         {
           db: getDb(),
           projectId: project.id,
-          repoPath: project.repoPath,
+          repoPath: requireLocalProjectPath(project.repoPath, "projects/[slug]/files/route"),
           viewerUserId: user.id,
         },
         ref,

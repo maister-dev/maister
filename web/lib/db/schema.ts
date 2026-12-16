@@ -622,7 +622,10 @@ export const projects = pgTable(
     id: text("id").primaryKey(),
     slug: text("slug").notNull().unique(),
     name: text("name").notNull(),
-    repoPath: text("repo_path").notNull().unique(),
+    repoPath: text("repo_path").unique(),
+    sourceKind: text("source_kind", { enum: ["local", "remote"] }).notNull().default("local"),
+    sourceLocatorDigest: text("source_locator_digest"),
+    managedCheckoutGeneration: integer("managed_checkout_generation").notNull().default(0),
     repoUrl: text("repo_url"),
     provider: text("provider"),
     mainBranch: text("main_branch").notNull().default("main"),
@@ -710,6 +713,11 @@ export const projects = pgTable(
     archivedAt: timestamp("archived_at", { withTimezone: true, mode: "date" }),
   },
   (t) => [
+    check("projects_source_kind_shape_ck", sql`((
+      (${t.sourceKind}='local' AND ${t.repoPath} IS NOT NULL AND btrim(${t.repoPath})<>'' AND ${t.sourceLocatorDigest} IS NULL)
+      OR (${t.sourceKind}='remote' AND ${t.repoPath} IS NULL AND ${t.maisterYamlPath} IS NULL AND
+        btrim(${t.repoUrl})<>'' AND ${t.sourceLocatorDigest} ~ '^[a-f0-9]{64}$')
+    ) AND ${t.managedCheckoutGeneration}>=0) IS TRUE`),
     check(
       "projects_knowledge_language_check",
       sql`${t.knowledgeLanguage} IN ('en', 'ru')`,
@@ -7241,6 +7249,7 @@ export const workspaces = pgTable(
       "workspace_materialization_generation",
     ),
     workspaceInputDigest: text("workspace_input_digest"),
+    preparationSource: jsonb("preparation_source").$type<Record<string, unknown>>(),
     rootWorkspaceId: text("root_workspace_id"),
     legacyHostAdoptionIssue: text("legacy_host_adoption_issue", {
       enum: ["owner_unverified"],
@@ -13766,9 +13775,172 @@ export const librarianSegmentSummaries = pgTable(
 export type LibrarianSegmentSummaryRow =
   typeof librarianSegmentSummaries.$inferSelect;
 
+export const projectRegistrationIntents = pgTable(
+  "project_registration_intents",
+  {
+    id: text("id").primaryKey(),
+    reservedProjectId: text("reserved_project_id").notNull().unique(),
+    idempotencyKey: uuid("idempotency_key").notNull(),
+    actorUserId: text("actor_user_id").notNull().references(() => users.id, { onDelete: "restrict" }),
+    executionHostId: text("execution_host_id").notNull().references(() => executionHosts.id, { onDelete: "restrict" }),
+    expectedStoreId: text("expected_store_id").notNull(),
+    locator: text("locator").notNull(),
+    locatorDigest: text("locator_digest").notNull(),
+    canonicalDigest: text("canonical_digest").notNull(),
+    confirmationDigest: text("confirmation_digest"),
+    state: text("state", { enum: ["pending_consent","inspecting","reviewed","committed","cancelled","expired","failed"] }).notNull(),
+    consentRequired: boolean("consent_required").notNull(),
+    consentEpoch: bigint("consent_epoch", { mode: "bigint" }).notNull().default(sql`0`),
+    consentOwnerUserId: text("consent_owner_user_id").references(() => users.id, { onDelete: "restrict" }),
+    consentGrantedAt: timestamp("consent_granted_at", { withTimezone: true }),
+    consentRevokedAt: timestamp("consent_revoked_at", { withTimezone: true }),
+    previewRevision: integer("preview_revision").notNull().default(1),
+    observedDefaultRef: text("observed_default_ref"),
+    observedCommit: text("observed_commit"),
+    manifestState: text("manifest_state", { enum: ["present","absent"] }),
+    manifestDigest: text("manifest_digest"),
+    manifestSnapshot: jsonb("manifest_snapshot").$type<Record<string, unknown>>(),
+    committedProjectId: text("committed_project_id").references(() => projects.id, { onDelete: "restrict" }),
+    errorCode: text("error_code"),
+    errorReason: text("error_reason"),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    unique().on(t.actorUserId, t.idempotencyKey),
+    index("project_registration_expiry").on(t.expiresAt, t.id).where(sql`${t.state} IN ('pending_consent','inspecting','reviewed','failed')`),
+    check("project_registration_intents_shape", sql`(${t.locatorDigest} ~ '^[a-f0-9]{64}$')
+      AND (${t.canonicalDigest} ~ '^[a-f0-9]{64}$')
+      AND (${t.confirmationDigest} ~ '^[a-f0-9]{64}$')
+      AND (${t.state} IN ('pending_consent','inspecting','reviewed','committed','cancelled','expired','failed'))
+      AND (${t.consentEpoch} >= 0)
+      AND (${t.previewRevision} > 0)
+      AND (${t.manifestState} IN ('present','absent'))
+      AND (${t.manifestDigest} ~ '^[a-f0-9]{64}$')
+      AND (${t.manifestSnapshot} IS NULL OR
+    (jsonb_typeof(${t.manifestSnapshot})='object' AND octet_length(${t.manifestSnapshot}::text)<=1048576) IS TRUE)
+      AND ((${t.state}='committed') = (${t.committedProjectId} IS NOT NULL))
+      AND ((${t.state}='committed') = (${t.confirmationDigest} IS NOT NULL))
+      AND (${t.committedProjectId} IS NULL OR (${t.committedProjectId} = ${t.reservedProjectId}) IS TRUE)
+      AND (${t.state}<>'pending_consent' OR ${t.consentRequired})
+      AND ((${t.state}='failed')=(${t.errorCode} IS NOT NULL) AND (${t.state}='failed')=(${t.errorReason} IS NOT NULL))
+      AND (NOT ${t.consentRequired} OR ${t.consentOwnerUserId} IS NOT NULL)
+      AND ((${t.state} NOT IN ('inspecting','reviewed','committed') OR NOT ${t.consentRequired} OR
+    (${t.consentEpoch} > 0 AND ${t.consentGrantedAt} IS NOT NULL AND ${t.consentRevokedAt} IS NULL)) IS TRUE)
+      AND ((${t.state} NOT IN ('reviewed','committed') OR (
+    length(${t.observedDefaultRef})>0 AND ${t.observedCommit} ~ '^[a-f0-9]{40}([a-f0-9]{24})?$' AND
+    ((${t.manifestState}='absent' AND ${t.manifestSnapshot} IS NULL AND ${t.manifestDigest} IS NULL) OR
+     (${t.manifestState}='present' AND ${t.manifestDigest} IS NOT NULL AND
+       (${t.state}='committed' OR ${t.manifestSnapshot} IS NOT NULL))))) IS TRUE)`),
+  ],
+);
+
+export const projectRegistrationTombstones = pgTable(
+  "project_registration_tombstones",
+  {
+    actorKeyDigest: text("actor_key_digest").primaryKey(),
+    actorIntentDigest: text("actor_intent_digest").notNull().unique(),
+    canonicalDigest: text("canonical_digest").notNull(),
+    confirmationDigest: text("confirmation_digest"),
+    replayUntil: timestamp("replay_until", { withTimezone: true }).notNull(),
+  },
+  (t) => [
+    index("project_registration_tombstone_expiry").on(t.replayUntil),
+    check("project_registration_tombstones_shape", sql`(${t.actorKeyDigest} ~ '^[a-f0-9]{64}$')
+      AND (${t.actorIntentDigest} ~ '^[a-f0-9]{64}$')
+      AND (${t.canonicalDigest} ~ '^[a-f0-9]{64}$')
+      AND (${t.confirmationDigest} ~ '^[a-f0-9]{64}$')`),
+  ],
+);
+
+export const projectHostOperations = pgTable(
+  "project_host_operations",
+  {
+    id: uuid("id").primaryKey(),
+    projectId: text("project_id").references(() => projects.id, { onDelete: "restrict" }),
+    registrationIntentId: text("registration_intent_id").references(() => projectRegistrationIntents.id, { onDelete: "restrict" }),
+    scopedKey: text("scoped_key").notNull(),
+    purpose: text("purpose", { enum: ["registration_inspect","remote_mutation","config_commit","config_push","flow_link_sync",
+     "dependency_setup","mcp_probe","provider_observation","checkout_disposal"] }).notNull(),
+    actorUserId: text("actor_user_id").references(() => users.id, { onDelete: "restrict" }),
+    serviceOwnerRef: text("service_owner_ref"),
+    executionHostId: text("execution_host_id").notNull().references(() => executionHosts.id, { onDelete: "restrict" }),
+    hostStoreId: text("host_store_id").notNull(),
+    consentEpoch: bigint("consent_epoch", { mode: "bigint" }),
+    grantRevision: bigint("grant_revision", { mode: "bigint" }),
+    sourceRevision: bigint("source_revision", { mode: "bigint" }),
+    checkoutGeneration: integer("checkout_generation"),
+    requestDigest: text("request_digest").notNull(),
+    requestPayload: jsonb("request_payload").$type<Record<string, unknown>>().notNull(),
+    state: text("state", { enum: ["queued","delivering","accepted","succeeded","failed","reconciliation_required","cancelled"] }).notNull(),
+    attempts: integer("attempts").notNull().default(0),
+    maxAttempts: integer("max_attempts").notNull(),
+    claimToken: uuid("claim_token"),
+    leaseExpiresAt: timestamp("lease_expires_at", { withTimezone: true }),
+    nextAttemptAt: timestamp("next_attempt_at", { withTimezone: true }),
+    deadlineAt: timestamp("deadline_at", { withTimezone: true }).notNull(),
+    receiptRef: jsonb("receipt_ref").$type<Record<string, unknown>>(),
+    receiptDigest: text("receipt_digest"),
+    acceptedAt: timestamp("accepted_at", { withTimezone: true }),
+    completedAt: timestamp("completed_at", { withTimezone: true }),
+    appliedAt: timestamp("applied_at", { withTimezone: true }),
+    retiredAt: timestamp("retired_at", { withTimezone: true }),
+    errorCode: text("error_code"),
+    errorReason: text("error_reason"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("project_operation_once").on(t.projectId, t.purpose, t.scopedKey).where(sql`${t.projectId} IS NOT NULL`),
+    uniqueIndex("registration_operation_once").on(t.registrationIntentId, t.purpose, t.scopedKey).where(sql`${t.registrationIntentId} IS NOT NULL`),
+    index("project_operation_due").on(t.nextAttemptAt, t.id).where(sql`${t.nextAttemptAt} IS NOT NULL`),
+    check("project_host_operations_shape", sql`(${t.purpose} IN
+    ('registration_inspect','remote_mutation','config_commit','config_push','flow_link_sync',
+     'dependency_setup','mcp_probe','provider_observation','checkout_disposal'))
+      AND (${t.consentEpoch}>=0)
+      AND (${t.grantRevision}>=1)
+      AND (${t.sourceRevision}>=0)
+      AND (${t.checkoutGeneration} > 0)
+      AND (${t.requestDigest} ~ '^[a-f0-9]{64}$')
+      AND (jsonb_typeof(${t.requestPayload})='object' AND octet_length(${t.requestPayload}::text)<=1048576)
+      AND (${t.state} IN ('queued','delivering','accepted','succeeded','failed','reconciliation_required','cancelled'))
+      AND (${t.maxAttempts} > 0)
+      AND (${t.receiptDigest} ~ '^[a-f0-9]{64}$')
+      AND (num_nonnulls(${t.projectId}, ${t.registrationIntentId})=1 AND num_nonnulls(${t.actorUserId},${t.serviceOwnerRef})=1)
+      AND ((${t.purpose}='registration_inspect')=(${t.registrationIntentId} IS NOT NULL))
+      AND (((${t.registrationIntentId} IS NOT NULL AND ${t.actorUserId} IS NOT NULL AND ${t.consentEpoch} IS NOT NULL
+          AND ${t.grantRevision} IS NULL AND ${t.sourceRevision} IS NULL)
+      OR (${t.projectId} IS NOT NULL AND ${t.grantRevision} IS NOT NULL AND ${t.sourceRevision} IS NOT NULL AND ${t.consentEpoch} IS NULL)) IS TRUE)
+      AND (${t.purpose} NOT IN ('remote_mutation','config_commit','config_push','flow_link_sync','checkout_disposal')
+      OR ${t.checkoutGeneration} IS NOT NULL)
+      AND (${t.attempts} BETWEEN 0 AND ${t.maxAttempts})
+      AND ((${t.claimToken} IS NULL)=(${t.leaseExpiresAt} IS NULL))
+      AND (${t.state}<>'delivering' OR ${t.claimToken} IS NOT NULL)
+      AND (${t.state}<>'accepted' OR ${t.acceptedAt} IS NOT NULL)
+      AND (${t.state} NOT IN ('succeeded','failed','cancelled') OR ${t.claimToken} IS NULL)
+      AND (${t.state} IN ('succeeded','failed','cancelled') OR ${t.nextAttemptAt} IS NOT NULL)
+      AND (${t.state}<>'cancelled' OR ${t.acceptedAt} IS NULL)
+      AND (${t.state}<>'succeeded' OR (${t.acceptedAt} IS NOT NULL AND ${t.appliedAt} IS NOT NULL AND ${t.receiptDigest} IS NOT NULL))
+      AND (${t.appliedAt} IS NULL OR ${t.completedAt} IS NOT NULL)
+      AND (${t.retiredAt} IS NULL OR ${t.appliedAt} IS NOT NULL)`),
+  ],
+);
+
+function hostOperationColumns() {
+  return {
+    executionHostId: text("execution_host_id").references(() => executionHosts.id, { onDelete: "restrict" }),
+    hostStoreId: text("host_store_id"),
+    hostOperationId: uuid("host_operation_id").references(() => projectHostOperations.id, { onDelete: "restrict" }),
+    settledOperationDigest: text("settled_operation_digest"),
+    checkoutGeneration: integer("checkout_generation"),
+  };
+}
+
 export const projectConfigPersistOperations = pgTable(
   "project_config_persist_operations",
   {
+    ...hostOperationColumns(),
     id: text("id").primaryKey(),
     projectId: text("project_id")
       .notNull()
@@ -13814,6 +13986,19 @@ export const projectConfigPersistOperations = pgTable(
       .defaultNow(),
   },
   (t) => [
+    index("config_persist_host_operation").on(t.hostOperationId).where(sql`${t.hostOperationId} IS NOT NULL`),
+    check("config_persist_host_scope", sql`(((
+    num_nonnulls(${t.executionHostId},${t.hostStoreId},${t.checkoutGeneration},${t.hostOperationId},${t.settledOperationDigest})=0
+    OR (${t.executionHostId} IS NOT NULL AND ${t.hostStoreId} IS NOT NULL AND ${t.ownerProcessId} IS NULL AND (
+      (${t.acceptedAt} IS NULL AND ${t.state} IN ('previewed','noop','stale','failed')
+        AND ${t.hostOperationId} IS NULL AND ${t.settledOperationDigest} IS NULL)
+      OR (${t.acceptedAt} IS NOT NULL AND ${t.state}<>'previewed' AND ${t.checkoutGeneration} IS NOT NULL AND
+        ((${t.hostOperationId} IS NOT NULL AND ${t.settledOperationDigest} IS NULL)
+         OR (${t.state} IN ('committed','noop','stale','failed') AND ${t.hostOperationId} IS NULL
+             AND ${t.settledOperationDigest} IS NOT NULL))))
+  )) IS TRUE))
+      AND (${t.checkoutGeneration} IS NULL OR ${t.checkoutGeneration}>0)
+      AND (${t.settledOperationDigest} IS NULL OR ${t.settledOperationDigest} ~ '^[a-f0-9]{64}$')`),
     unique("project_config_persist_identity_uq").on(
       t.id,
       t.projectId,
@@ -13860,6 +14045,7 @@ export const projectConfigPersistOperations = pgTable(
 export const projectConfigPushIntents = pgTable(
   "project_config_push_intents",
   {
+    ...hostOperationColumns(),
     id: text("id").primaryKey(),
     operationId: text("operation_id").notNull(),
     projectId: text("project_id").notNull(),
@@ -13899,6 +14085,19 @@ export const projectConfigPushIntents = pgTable(
       .defaultNow(),
   },
   (t) => [
+    index("config_push_host_operation").on(t.hostOperationId).where(sql`${t.hostOperationId} IS NOT NULL`),
+    check("config_push_host_scope", sql`(((
+    num_nonnulls(${t.executionHostId},${t.hostStoreId},${t.checkoutGeneration},${t.hostOperationId},${t.settledOperationDigest})=0
+    OR (${t.executionHostId} IS NOT NULL AND ${t.hostStoreId} IS NOT NULL AND ${t.ownerProcessId} IS NULL AND (
+      (${t.acceptedAt} IS NULL AND ${t.state} IN ('previewed','stale')
+        AND ${t.hostOperationId} IS NULL AND ${t.settledOperationDigest} IS NULL AND ${t.checkoutGeneration} IS NOT NULL)
+      OR (${t.acceptedAt} IS NOT NULL AND ${t.state}<>'previewed' AND ${t.checkoutGeneration} IS NOT NULL AND
+        ((${t.hostOperationId} IS NOT NULL AND ${t.settledOperationDigest} IS NULL)
+         OR (${t.state} IN ('succeeded','stale','failed') AND ${t.hostOperationId} IS NULL
+             AND ${t.settledOperationDigest} IS NOT NULL))))
+  )) IS TRUE))
+      AND (${t.checkoutGeneration} IS NULL OR ${t.checkoutGeneration}>0)
+      AND (${t.settledOperationDigest} IS NULL OR ${t.settledOperationDigest} ~ '^[a-f0-9]{64}$')`),
     foreignKey({
       name: "project_config_push_operation_identity_fk",
       columns: [t.operationId, t.projectId, t.actorUserId],
@@ -13933,9 +14132,12 @@ export const projectConfigPushIntents = pgTable(
     ),
     check(
       "project_config_push_owner_check",
-      sql`
-      (${t.state} NOT IN ('pending','unknown') OR (${t.ownerToken} IS NOT NULL AND ${t.ownerProcessId} IS NOT NULL AND ${t.ownerProcessId} > 0))
-      AND (${t.processGroup} IS NULL OR ${t.processGroup} > 0)`,
+      sql`(
+    (${t.executionHostId} IS NULL AND (${t.processGroup} IS NULL OR ${t.processGroup}>0)
+     AND (${t.state} NOT IN ('pending','unknown') OR
+       (${t.ownerToken} IS NOT NULL AND ${t.ownerProcessId} IS NOT NULL AND ${t.ownerProcessId}>0)))
+    OR (${t.executionHostId} IS NOT NULL AND ${t.ownerProcessId} IS NULL AND ${t.processGroup} IS NULL
+      AND (${t.state} NOT IN ('pending','unknown') OR (${t.ownerToken} IS NOT NULL AND ${t.hostOperationId} IS NOT NULL))))`,
     ),
     check(
       "project_config_push_receipt_check",

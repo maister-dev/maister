@@ -66,12 +66,12 @@ export async function discoverAgentMaterializationCandidateRoots(
     db.select({ worktreePath: workspaces.worktreePath }).from(workspaces),
     db.select({ workingDir: localPackages.workingDir }).from(localPackages),
   ])) as unknown as [
-    Array<{ readonly slug: string; readonly repoPath: string }>,
+    Array<{ readonly slug: string; readonly repoPath: string | null }>,
     Array<{ readonly worktreePath: string | null }>,
     Array<{ readonly workingDir: string }>,
   ];
   const roots = new Set<string>([
-    ...projectRows.map((row) => path.resolve(row.repoPath)),
+    ...projectRows.flatMap(({ repoPath }) => repoPath === null ? [] : [path.resolve(repoPath)]),
     ...workspaceRows.flatMap(({ worktreePath }) =>
       worktreePath === null ? [] : [path.resolve(worktreePath)],
     ),
@@ -80,6 +80,7 @@ export async function discoverAgentMaterializationCandidateRoots(
   const worktreeBase = worktreesRoot();
 
   for (const project of projectRows) {
+    if (project.repoPath === null) continue;
     const projectRoot = path.join(worktreeBase, project.slug);
 
     try {

@@ -9,13 +9,16 @@ import { approvedGitLocator } from "../../../runtime/execution-host-project-bind
 import { isWorkspaceSourceRef, workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
 import { normalizePublicationOrigin } from "../../../runtime/workspace-publication";
 import { executionHostEnrollments, executionHostProjectGrants, executionHostProjectOffers, projects, users } from "@/lib/db/schema";
+import { projectSourceFromRow } from "@/lib/project-source";
 import { MaisterError } from "@/lib/errors";
 import { readActiveDeliveryLease } from "./enrollment/session-lease";
 
 export function projectSource(
-  project: Pick<typeof projects.$inferSelect, "id" | "repoUrl" | "mainBranch" | "executionHostSourceRevision">,
+  project: Pick<typeof projects.$inferSelect, "id" | "repoUrl" | "mainBranch" | "executionHostSourceRevision" |
+    "sourceKind" | "sourceLocatorDigest" | "repoPath" | "maisterYamlPath">,
 ) {
-  const locator = approvedGitLocator(project.repoUrl);
+  const checked = projectSourceFromRow(project);
+  const locator = checked.kind === "remote" ? checked.locator : approvedGitLocator(project.repoUrl);
   const branch = `refs/heads/${project.mainBranch}`;
   return {
     repositoryId: project.id,

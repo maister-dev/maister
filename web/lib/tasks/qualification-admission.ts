@@ -1,3 +1,4 @@
+import { requireLocalProjectPath } from "@/lib/project-source";
 import "server-only";
 
 import type { Db } from "@/lib/execution-host/db";
@@ -256,7 +257,7 @@ async function prepareDeliveryAdmissionWithReader(
     )
       throw qualificationRefusal("qualification_target_changed");
     const currentSha = await resolveBaseCommit({
-      projectRepoPath: project.repoPath,
+      projectRepoPath: requireLocalProjectPath(project.repoPath, "tasks/qualification-admission"),
       baseRef: snapshot.evidenceTarget!,
     });
 

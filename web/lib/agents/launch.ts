@@ -1,3 +1,4 @@
+import { requireLocalProjectPath } from "@/lib/project-source";
 import "server-only";
 
 import type { ScheduledAgentRequestSnapshot } from "@/lib/agents/scheduled-request";
@@ -1828,6 +1829,7 @@ async function launchAgentRunWithAdmission(
           taskId: input.taskId,
         })
       : null);
+  const localRepoPath = () => requireLocalProjectPath(ctx.project.repoPath, "agents/launch");
   let taskQualificationSnapshot: TaskQualificationLaunchSnapshot | null = null;
 
   if (ctx.effective.parsed.taskQualification) {
@@ -1844,7 +1846,7 @@ async function launchAgentRunWithAdmission(
         input.taskId,
       );
       const currentSha = await resolveBaseCommit({
-        projectRepoPath: ctx.project.repoPath,
+        projectRepoPath: localRepoPath(),
         baseRef: qualificationInput.target,
       });
       const frozenSha =
@@ -1985,7 +1987,7 @@ async function launchAgentRunWithAdmission(
     if (ctx.effective.parsed.workspaceRef) {
       if (replacement?.readOnly)
         await resolveBaseCommit({
-          projectRepoPath: ctx.project.repoPath,
+          projectRepoPath: localRepoPath(),
           baseRef: replacement.readOnly.commit,
         });
       else
@@ -1994,18 +1996,18 @@ async function launchAgentRunWithAdmission(
           projectId: input.projectId,
           workspaceRef: ctx.effective.parsed.workspaceRef,
           taskQualificationSnapshot,
-          repoPath: ctx.project.repoPath,
+          repoPath: localRepoPath(),
           trigger: input.trigger,
         });
     } else {
       const porcelain = await statusPorcelain({
-        worktreePath: ctx.project.repoPath,
+        worktreePath: localRepoPath(),
       });
 
       if (porcelain.trim() !== "") {
         throw new MaisterError(
           "PRECONDITION",
-          `repo_read agent launch refused: parent checkout ${ctx.project.repoPath} is dirty — commit or stash first`,
+          `repo_read agent launch refused: parent checkout ${localRepoPath()} is dirty — commit or stash first`,
         );
       }
     }
@@ -2129,12 +2131,12 @@ async function launchAgentRunWithAdmission(
     // forks the worktree and is the promote target on the workspaces row. Stays
     // project main for non-worktree modes (unused there).
     let resolvedBranchBase = ctx.project.mainBranch;
-    const gitSource = {
+    const gitSource = () => ({
       db: _db as ExecutionDb,
       projectId: input.projectId,
-      repoPath: ctx.project.repoPath,
+      repoPath: localRepoPath(),
       viewerUserId: null,
-    };
+    });
     // M37 Phase 10 (ADR-099): a shared-mode child whose tree a sibling already
     // allocated reuses that tree — it gets NO workspaces row of its own (the
     // worktree_path column is UNIQUE; the allocating sibling owns the record).
@@ -2171,7 +2173,7 @@ async function launchAgentRunWithAdmission(
                 projectId: input.projectId,
                 workspaceRef: ctx.effective.parsed.workspaceRef,
                 taskQualificationSnapshot,
-                repoPath: ctx.project.repoPath,
+                repoPath: localRepoPath(),
                 observeRevision,
                 trigger: input.trigger,
               })
@@ -2202,7 +2204,7 @@ async function launchAgentRunWithAdmission(
 
       if (declaredBranchBase && !acceptedExecution && !replacement?.worktree) {
         const knownBranches = new Set(
-          await listVisibleProjectBranches(gitSource),
+          await listVisibleProjectBranches(gitSource()),
         );
 
         if (!knownBranches.has(declaredBranchBase)) {
@@ -2269,7 +2271,7 @@ async function launchAgentRunWithAdmission(
         } else {
           // No row ⇒ THIS child owns the tree's row. Branch on whether the dir is
           // already present.
-          const existing = await listWorktrees(ctx.project.repoPath);
+          const existing = await listWorktrees(localRepoPath());
 
           if (existing.some((w) => w.path === worktreePath)) {
             // ORPHAN-CLAIM: the path exists from a crashed prior allocation with no
@@ -2290,18 +2292,18 @@ async function launchAgentRunWithAdmission(
             baseCommit =
               acceptedExecution?.settings.agentSnapshot?.sharedRoot
                 ?.baseCommit ??
-              (await resolveVisibleProjectBase(gitSource, resolvedBranchBase));
+              (await resolveVisibleProjectBase(gitSource(), resolvedBranchBase));
 
             try {
               await addWorktree({
-                projectRepoPath: ctx.project.repoPath,
+                projectRepoPath: localRepoPath(),
                 worktreePath,
                 branch,
                 startPoint: baseCommit,
                 provenance: {
                   version: 2,
                   runId,
-                  parentRepoPath: ctx.project.repoPath,
+                  parentRepoPath: localRepoPath(),
                   projectId: ctx.project.id,
                   branch,
                   workspaceKind: "agent",
@@ -2316,7 +2318,7 @@ async function launchAgentRunWithAdmission(
               // dir and claim-as-orphan (base lost), letting the insert's
               // onConflictDoNothing arbitrate the single row. Otherwise it is a genuine
               // git failure → surface as a typed CONFLICT, never a raw 500.
-              const after = await listWorktrees(ctx.project.repoPath);
+              const after = await listWorktrees(localRepoPath());
 
               if (after.some((w) => w.path === worktreePath)) {
                 baseCommit = null;
@@ -2351,7 +2353,7 @@ async function launchAgentRunWithAdmission(
         } catch (err) {
           if (allocatedWorktree) {
             await removeWorktree({
-              projectRepoPath: ctx.project.repoPath,
+              projectRepoPath: localRepoPath(),
               worktreePath,
             }).catch(() => undefined);
           }
@@ -2382,28 +2384,28 @@ async function launchAgentRunWithAdmission(
         worktreePath = agentWorkdirPath(ctx.project.slug, runId);
         const pinnedBaseCommit: string =
           replacement?.worktree?.baseCommit ??
-          (await resolveVisibleProjectBase(gitSource, resolvedBranchBase));
+          (await resolveVisibleProjectBase(gitSource(), resolvedBranchBase));
 
         baseCommit = pinnedBaseCommit;
         if (input.retryClaim) {
           await allocateAgentRetryWorktree(_db, input.retryClaim, {
             runId,
             projectId: input.projectId,
-            repositoryPath: ctx.project.repoPath,
+            repositoryPath: localRepoPath(),
             path: worktreePath,
             branch,
             baseCommit: pinnedBaseCommit,
           });
         } else
           await addWorktree({
-            projectRepoPath: ctx.project.repoPath,
+            projectRepoPath: localRepoPath(),
             worktreePath,
             branch,
             startPoint: pinnedBaseCommit,
             provenance: {
               version: 2,
               runId,
-              parentRepoPath: ctx.project.repoPath,
+              parentRepoPath: localRepoPath(),
               projectId: ctx.project.id,
               branch,
               workspaceKind: "agent",
@@ -2892,7 +2894,7 @@ async function launchAgentRunWithAdmission(
               projectId: input.projectId,
               branch,
               worktreePath,
-              parentRepoPath: ctx.project.repoPath,
+              parentRepoPath: localRepoPath(),
               baseBranch: resolvedBranchBase,
               baseCommit,
               targetBranch:
@@ -2950,7 +2952,7 @@ async function launchAgentRunWithAdmission(
           !acceptedExecution
         ) {
           await removeWorktree({
-            projectRepoPath: ctx.project.repoPath,
+            projectRepoPath: localRepoPath(),
             worktreePath,
           }).catch(() => undefined);
         }
@@ -2975,7 +2977,7 @@ async function launchAgentRunWithAdmission(
         !acceptedExecution
       ) {
         await removeWorktree({
-          projectRepoPath: ctx.project.repoPath,
+          projectRepoPath: localRepoPath(),
           worktreePath,
         }).catch(() => undefined);
       }
@@ -3976,7 +3978,7 @@ async function startConsensusRunnerDraftSession(args: {
   assignmentId: string | null;
 }): Promise<void> {
   const runId = args.run.id as string;
-  const cwd = args.project.repoPath as string;
+  const cwd = requireLocalProjectPath(args.project.repoPath, "agents/launch");
 
   try {
     await materializeAgentReadOnlySettings(
@@ -5946,7 +5948,7 @@ async function driveAgentSession(
               projectId: project.id,
               workspaceRef: effective.parsed.workspaceRef,
               taskQualificationSnapshot: run.taskQualificationSnapshot,
-              repoPath: project.repoPath as string,
+              repoPath: requireLocalProjectPath(project.repoPath, "agents/launch"),
               trigger: {
                 source: run.triggerSource as AgentTriggerSource,
                 eventId: run.triggerEventId as number | bigint | null,
@@ -6014,7 +6016,7 @@ async function driveAgentSession(
             });
             if (!existing)
               await addDetachedWorktree({
-                projectRepoPath: project.repoPath,
+                projectRepoPath: requireLocalProjectPath(project.repoPath, "agents/launch"),
                 worktreePath: cwd,
                 committish,
               });
@@ -6024,12 +6026,12 @@ async function driveAgentSession(
             });
           } else {
             await removeWorktree({
-              projectRepoPath: project.repoPath as string,
+              projectRepoPath: requireLocalProjectPath(project.repoPath, "agents/launch"),
               worktreePath: cwd,
               force: true,
             });
             await addDetachedWorktree({
-              projectRepoPath: project.repoPath as string,
+              projectRepoPath: requireLocalProjectPath(project.repoPath, "agents/launch"),
               worktreePath: cwd,
               committish,
             });
@@ -6050,7 +6052,7 @@ async function driveAgentSession(
         return;
       }
     } else if (workspace === "repo_read") {
-      cwd = preparationWorkspace?.cwd ?? project.repoPath;
+      cwd = preparationWorkspace?.cwd ?? requireLocalProjectPath(project.repoPath, "agents/launch");
       if (replacementReadOnly) {
         if (!cwd)
           throw new MaisterError(

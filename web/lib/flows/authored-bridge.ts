@@ -1,3 +1,4 @@
+import { requireLocalProjectPath } from "@/lib/project-source";
 import "server-only";
 
 import { mkdtemp, rm } from "node:fs/promises";
@@ -33,7 +34,7 @@ type CapRow = {
 type ProjectRow = {
   id: string;
   slug: string;
-  repo_path: string;
+  repo_path: string | null;
 };
 
 export type BridgePublishedAuthoredFlowResult = {
@@ -159,7 +160,7 @@ export async function bridgePublishedAuthoredFlow(args: {
         projectId: args.projectId,
         projectSlug: args.projectSlug,
         flowId,
-        workspaceRoot: proj.repo_path,
+        workspaceRoot: requireLocalProjectPath(proj.repo_path, "flows/authored-bridge"),
         db: args.db,
         execTrustOverride: "untrusted",
       },

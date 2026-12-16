@@ -57,6 +57,8 @@ In `guard_retained_workspace_archive` and `require_addressed_workspace_disposal_
 
 ### RPE-M2. Source, registration and operation ownership
 
+[Migration 0513](../web/lib/db/migrations/0513_remote_project_source.sql) installs the source, registration, operation and configuration base tables and guards. Transfer windows follow separately. General creation stays closed until qualification. Each host-owned Git allocation records `workspaces.preparation_source` at reservation when the owner can prove its source. This immutable versioned JSON binds the project, source digest and revision, commit, host, store, generation and any outbound grant and binding digest. Retry checks the successful matching preparation receipt and current authority. Incomplete predecessor evidence cannot authorize a retry. Local path owners retain the original path digest.
+
 Keep the unique constraint on `repo_path`. Nulls are distinct. Drain old readers before the first remote write. Retain default-host and auto-placement checks. An unbound remote project has no default host and automatic placement disabled.
 
 ```sql

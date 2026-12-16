@@ -1,3 +1,4 @@
+import { requireLocalProjectPath } from "@/lib/project-source";
 import "server-only";
 
 import type { KnowledgeRecipient } from "@/lib/brain/knowledge-run-disclosure";
@@ -912,7 +913,7 @@ async function readCatalog(
         await listVisibleProjectBranches({
           db,
           projectId,
-          repoPath: project.repo,
+          repoPath: requireLocalProjectPath(project.repo, "services/structured-ask-options"),
           viewerUserId: null,
         })
       ).map((name) => ({ id: name, label: name }));

@@ -1,3 +1,4 @@
+import { requireLocalProjectPath } from "@/lib/project-source";
 import "server-only";
 
 import { NextRequest, NextResponse } from "next/server";
@@ -116,7 +117,7 @@ export async function POST(
     const db = getDb() as unknown as SourcesDb;
     const source = await createBrainSource(db, {
       projectId: project.id,
-      repoPath: project.repoPath,
+      repoPath: requireLocalProjectPath(project.repoPath, "projects/[slug]/brain/sources/route"),
       mainBranch: project.mainBranch,
       input: sourceInputFromBody(body),
     });

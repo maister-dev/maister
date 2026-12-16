@@ -1,3 +1,4 @@
+import { requireLocalProjectPath } from "@/lib/project-source";
 import "server-only";
 
 import type {
@@ -86,7 +87,7 @@ export async function resolveContextMounts(input: {
       )) as Array<{
       id: string;
       slug: string;
-      repoPath: string;
+      repoPath: string | null;
       mainBranch: string | null;
     }>;
     const sibling = rows[0];
@@ -102,12 +103,13 @@ export async function resolveContextMounts(input: {
       );
     }
 
+    const repoPath = requireLocalProjectPath(sibling.repoPath, "context-mounts/service");
     const ref = decl.ref ?? sibling.mainBranch ?? "HEAD";
 
     let committish: string;
 
     try {
-      committish = await resolveRefSha(sibling.repoPath, ref);
+      committish = await resolveRefSha(repoPath, ref);
     } catch {
       log.warn(
         { runId: input.runId, siblingSlug: decl.project, ref },
@@ -122,7 +124,7 @@ export async function resolveContextMounts(input: {
     snapshot.push({
       projectId: sibling.id,
       slug: sibling.slug,
-      repoPath: sibling.repoPath,
+      repoPath,
       mountPath: contextMountPath(
         input.consumingProjectSlug,
         input.runId,

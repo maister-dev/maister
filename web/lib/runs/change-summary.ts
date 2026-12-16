@@ -104,7 +104,6 @@ type LoadedWorkspace = typeof workspaces.$inferSelect;
 type LoadedProject = {
   id: string;
   mainBranch: string;
-  repoPath: string;
 };
 
 type LoadedScratch = {
@@ -184,7 +183,6 @@ async function loadWorkspaceProject(
       .select({
         id: projects.id,
         mainBranch: projects.mainBranch,
-        repoPath: projects.repoPath,
       })
       .from(projects)
       .where(eq(projects.id, run.projectId)),

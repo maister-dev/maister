@@ -1515,7 +1515,7 @@ async function loadCandidates(
         sql`, `,
       )})
   ))`;
-  const projectRows: Array<{ id: string; repoPath: string }> = await db
+  const projectRows: Array<{ id: string; repoPath: string | null }> = await db
     .select({ id: projects.id, repoPath: projects.repoPath })
     .from(projects);
 
@@ -1855,7 +1855,7 @@ export async function recoverOrphanSharedTrees(
 
   const projectRows: Array<{
     id: string;
-    repoPath: string;
+    repoPath: string | null;
     slug: string;
     branchPrefix: string;
     mainBranch: string;
@@ -1872,6 +1872,7 @@ export async function recoverOrphanSharedTrees(
   let recovered = 0;
 
   for (const project of projectRows) {
+    if (project.repoPath === null) continue;
     // The distinct tree roots with shared writable children in this project.
     const rootRows: Array<{ rootRunId: string }> = await db
       .selectDistinct({ rootRunId: runs.rootRunId })

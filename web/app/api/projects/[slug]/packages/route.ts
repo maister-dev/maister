@@ -1,3 +1,4 @@
+import { requireLocalProjectPath } from "@/lib/project-source";
 import "server-only";
 
 import type { DiscoveredPackageEntry } from "@/lib/db/schema";
@@ -123,7 +124,7 @@ export async function POST(
       projectSlug: project.slug,
       packageInstallId: parsed.data.packageInstallId,
       actorGrant: { userId: user.id, action: "managePackages" },
-      workspaceRoot: project.repoPath,
+      workspaceRoot: requireLocalProjectPath(project.repoPath, "projects/[slug]/packages/route"),
       db,
     });
 

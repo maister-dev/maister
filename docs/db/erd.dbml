@@ -3710,6 +3710,11 @@ table product_task_materials {
 }
 
 table project_config_persist_operations {
+  execution_host_id text
+  host_store_id text
+  host_operation_id uuid
+  settled_operation_digest text
+  checkout_generation integer
   id text [pk, not null]
   project_id text [not null]
   actor_user_id text [not null]
@@ -3733,6 +3738,8 @@ table project_config_persist_operations {
   updated_at "timestamp with time zone" [not null, default: `now()`]
 
   indexes {
+    host_operation_id [name: 'config_persist_host_operation']
+
     (id, project_id, actor_user_id) [name: 'project_config_persist_identity_uq', unique]
     repository_key [name: 'project_config_persist_active_repo_uq', unique]
     (project_id, created_at) [name: 'project_config_persist_project_created_idx']
@@ -3745,6 +3752,11 @@ table project_config_persist_operations {
 }
 
 table project_config_push_intents {
+  execution_host_id text
+  host_store_id text
+  host_operation_id uuid
+  settled_operation_digest text
+  checkout_generation integer
   id text [pk, not null]
   operation_id text [not null]
   project_id text [not null]
@@ -3766,6 +3778,8 @@ table project_config_push_intents {
   updated_at "timestamp with time zone" [not null, default: `now()`]
 
   indexes {
+    host_operation_id [name: 'config_push_host_operation']
+
 
     (operation_id, snapshot) [name: 'project_config_push_active_destination_uq', unique]
     (operation_id, created_at) [name: 'project_config_push_operation_created_idx']
@@ -3889,6 +3903,48 @@ table project_flow_runner_defaults {
   }
 }
 
+table project_host_operations {
+  id uuid [pk, not null]
+  project_id text
+  registration_intent_id text
+  scoped_key text [not null]
+  purpose text [not null]
+  actor_user_id text
+  service_owner_ref text
+  execution_host_id text [not null]
+  host_store_id text [not null]
+  consent_epoch bigint
+  grant_revision bigint
+  source_revision bigint
+  checkout_generation integer
+  request_digest text [not null]
+  request_payload jsonb [not null]
+  state text [not null]
+  attempts integer [not null, default: 0]
+  max_attempts integer [not null]
+  claim_token uuid
+  lease_expires_at "timestamp with time zone"
+  next_attempt_at "timestamp with time zone"
+  deadline_at "timestamp with time zone" [not null]
+  receipt_ref jsonb
+  receipt_digest text
+  accepted_at "timestamp with time zone"
+  completed_at "timestamp with time zone"
+  applied_at "timestamp with time zone"
+  retired_at "timestamp with time zone"
+  error_code text
+  error_reason text
+  created_at "timestamp with time zone" [not null, default: `now()`]
+  updated_at "timestamp with time zone" [not null, default: `now()`]
+
+  indexes {
+    (project_id, purpose, scoped_key) [name: 'project_operation_once', unique]
+    (registration_intent_id, purpose, scoped_key) [name: 'registration_operation_once', unique]
+    (next_attempt_at, id) [name: 'project_operation_due']
+
+  }
+}
+
 table project_mcp_bindings {
   id text [pk, not null]
   project_id text [not null]
@@ -3953,6 +4009,56 @@ table project_package_mcp_scope_overrides {
   }
 }
 
+table project_registration_intents {
+  id text [pk, not null]
+  reserved_project_id text [not null, unique]
+  idempotency_key uuid [not null]
+  actor_user_id text [not null]
+  execution_host_id text [not null]
+  expected_store_id text [not null]
+  locator text [not null]
+  locator_digest text [not null]
+  canonical_digest text [not null]
+  confirmation_digest text
+  state text [not null]
+  consent_required boolean [not null]
+  consent_epoch bigint [not null, default: `0`]
+  consent_owner_user_id text
+  consent_granted_at "timestamp with time zone"
+  consent_revoked_at "timestamp with time zone"
+  preview_revision integer [not null, default: 1]
+  observed_default_ref text
+  observed_commit text
+  manifest_state text
+  manifest_digest text
+  manifest_snapshot jsonb
+  committed_project_id text
+  error_code text
+  error_reason text
+  expires_at "timestamp with time zone" [not null]
+  created_at "timestamp with time zone" [not null, default: `now()`]
+  updated_at "timestamp with time zone" [not null, default: `now()`]
+
+  indexes {
+    (actor_user_id, idempotency_key) [name: 'project_registration_intents_actor_user_id_idempotency_key_unique', unique]
+    (expires_at, id) [name: 'project_registration_expiry']
+
+  }
+}
+
+table project_registration_tombstones {
+  actor_key_digest text [pk, not null]
+  actor_intent_digest text [not null, unique]
+  canonical_digest text [not null]
+  confirmation_digest text
+  replay_until "timestamp with time zone" [not null]
+
+  indexes {
+    replay_until [name: 'project_registration_tombstone_expiry']
+
+  }
+}
+
 table project_tokens {
   id text [pk, not null]
   project_id text
@@ -4013,7 +4119,10 @@ table projects {
   id text [pk, not null]
   slug text [not null, unique]
   name text [not null]
-  repo_path text [not null, unique]
+  repo_path text [unique]
+  source_kind text [not null, default: 'local']
+  source_locator_digest text
+  managed_checkout_generation integer [not null, default: 0]
   repo_url text
   provider text
   main_branch text [not null, default: 'main']
@@ -7047,6 +7156,7 @@ table workspaces {
   workspace_generation integer
   workspace_materialization_generation integer
   workspace_input_digest text
+  preparation_source jsonb
   root_workspace_id text
   legacy_host_adoption_issue text
   created_at "timestamp with time zone" [not null, default: `now()`]
@@ -8339,9 +8449,17 @@ ref product_task_materials_run_id_runs_id_fk: product_task_materials.run_id > ru
 
 ref product_task_materials_revision_id_product_artifact_revisions_id_fk: product_task_materials.revision_id > product_artifact_revisions.id [delete: set null, update: no action]
 
+ref project_config_persist_operations_execution_host_id_execution_hosts_id_fk: project_config_persist_operations.execution_host_id > execution_hosts.id [delete: restrict, update: no action]
+
+ref project_config_persist_operations_host_operation_id_project_host_operations_id_fk: project_config_persist_operations.host_operation_id > project_host_operations.id [delete: restrict, update: no action]
+
 ref project_config_persist_operations_project_id_projects_id_fk: project_config_persist_operations.project_id > projects.id [delete: restrict, update: no action]
 
 ref project_config_persist_operations_actor_user_id_users_id_fk: project_config_persist_operations.actor_user_id > users.id [delete: restrict, update: no action]
+
+ref project_config_push_intents_execution_host_id_execution_hosts_id_fk: project_config_push_intents.execution_host_id > execution_hosts.id [delete: restrict, update: no action]
+
+ref project_config_push_intents_host_operation_id_project_host_operations_id_fk: project_config_push_intents.host_operation_id > project_host_operations.id [delete: restrict, update: no action]
 
 ref project_config_push_operation_identity_fk: project_config_push_intents.(operation_id, project_id, actor_user_id) > project_config_persist_operations.(id, project_id, actor_user_id) [delete: restrict, update: no action]
 
@@ -8365,6 +8483,14 @@ ref project_flow_runner_defaults_flow_id_flows_id_fk: project_flow_runner_defaul
 
 ref project_flow_runner_defaults_runner_id_platform_acp_runners_id_fk: project_flow_runner_defaults.runner_id > platform_acp_runners.id [delete: set null, update: no action]
 
+ref project_host_operations_project_id_projects_id_fk: project_host_operations.project_id > projects.id [delete: restrict, update: no action]
+
+ref project_host_operations_registration_intent_id_project_registration_intents_id_fk: project_host_operations.registration_intent_id > project_registration_intents.id [delete: restrict, update: no action]
+
+ref project_host_operations_actor_user_id_users_id_fk: project_host_operations.actor_user_id > users.id [delete: restrict, update: no action]
+
+ref project_host_operations_execution_host_id_execution_hosts_id_fk: project_host_operations.execution_host_id > execution_hosts.id [delete: restrict, update: no action]
+
 ref project_mcp_bindings_project_id_projects_id_fk: project_mcp_bindings.project_id > projects.id [delete: cascade, update: no action]
 
 ref project_members_project_id_projects_id_fk: project_members.project_id > projects.id [delete: cascade, update: no action]
@@ -8376,6 +8502,14 @@ ref project_package_attachments_project_id_projects_id_fk: project_package_attac
 ref project_package_attachments_package_install_id_package_installs_id_fk: project_package_attachments.package_install_id > package_installs.id [delete: restrict, update: no action]
 
 ref project_package_mcp_scope_overrides_attachment_id_project_package_attachments_id_fk: project_package_mcp_scope_overrides.attachment_id > project_package_attachments.id [delete: cascade, update: no action]
+
+ref project_registration_intents_actor_user_id_users_id_fk: project_registration_intents.actor_user_id > users.id [delete: restrict, update: no action]
+
+ref project_registration_intents_execution_host_id_execution_hosts_id_fk: project_registration_intents.execution_host_id > execution_hosts.id [delete: restrict, update: no action]
+
+ref project_registration_intents_consent_owner_user_id_users_id_fk: project_registration_intents.consent_owner_user_id > users.id [delete: restrict, update: no action]
+
+ref project_registration_intents_committed_project_id_projects_id_fk: project_registration_intents.committed_project_id > projects.id [delete: restrict, update: no action]
 
 ref project_tokens_project_id_projects_id_fk: project_tokens.project_id > projects.id [delete: cascade, update: no action]
 

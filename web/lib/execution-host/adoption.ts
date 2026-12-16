@@ -372,7 +372,7 @@ export async function loadWorkspaceSpecInput(
       .where(eq(projects.id, run.projectId))
       .limit(1);
 
-    project = row ?? null;
+    project = row?.repoPath ? { slug: row.slug, repoPath: row.repoPath } : null;
   } else if (localPackage) {
     project = { slug: localPackage.slug, repoPath: localPackage.workingDir };
   }

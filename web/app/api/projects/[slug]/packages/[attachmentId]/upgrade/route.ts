@@ -1,3 +1,4 @@
+import { requireLocalProjectPath } from "@/lib/project-source";
 import "server-only";
 
 import { NextRequest, NextResponse } from "next/server";
@@ -40,7 +41,7 @@ export async function POST(
       attachmentId,
       packageInstallId: parsed.data.packageInstallId,
       actorGrant: { userId: user.id, action: "managePackages" },
-      workspaceRoot: project.repoPath,
+      workspaceRoot: requireLocalProjectPath(project.repoPath, "projects/[slug]/packages/[attachmentId]/upgrade/route"),
       db,
     });
 

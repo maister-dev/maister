@@ -1,3 +1,4 @@
+import { requireLocalProjectPath } from "@/lib/project-source";
 import "server-only";
 
 import type { BrainChunkDraft } from "./chunkers/types";
@@ -78,7 +79,7 @@ interface SourceRow {
   chunker_id: string;
   chunker_version: string;
   enabled: boolean;
-  repo_path: string;
+  repo_path: string | null;
   main_branch: string;
 }
 
@@ -661,7 +662,7 @@ async function processGlobSourceIndexJob(
   try {
     const excludePaths = await loadExactPeerSourcePaths(db, source);
     const matches = await listBrainSourceMatchedPaths({
-      repoPath: source.repo_path,
+      repoPath: requireLocalProjectPath(source.repo_path, "brain/indexer"),
       ref: source.main_branch,
       path: source.path,
       excludePaths,
@@ -694,7 +695,7 @@ async function processGlobSourceIndexJob(
     }
 
     const read = await readBrainSourceFiles({
-      repoPath: source.repo_path,
+      repoPath: requireLocalProjectPath(source.repo_path, "brain/indexer"),
       ref: source.main_branch,
       paths: batchPaths,
       sourcePath: source.path,
@@ -791,6 +792,10 @@ export async function processSourceIndexJob(
     return { chunksEmbedded: 0 };
   }
 
+  if (source.repo_path === null) {
+    await recordSourceError(db, job, "read", new Error("Project requires a host source reader"), { retireChunks: false });
+    return { chunksEmbedded: 0 };
+  }
   let files: SourceContent[];
   let sourceHash: string;
 
@@ -800,7 +805,7 @@ export async function processSourceIndexJob(
     }
 
     const read = await readBrainSourceContents({
-      repoPath: source.repo_path,
+      repoPath: requireLocalProjectPath(source.repo_path, "brain/indexer"),
       ref: source.main_branch,
       path: source.path,
     });

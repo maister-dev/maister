@@ -53,7 +53,7 @@ type StaleDispatch = {
   claimId: string;
   launchRequest: { baseCommit?: string };
   projectId: string;
-  projectRepoPath: string;
+  projectRepoPath: string | null;
   projectSlug: string;
   reservation: ScheduledLaunchReservation;
   scheduledForAt: Date;
@@ -133,7 +133,7 @@ async function reclaimOneStaleDispatch(input: {
       launchRequest: { baseCommit?: string };
       projectId: string;
       requestHash: string;
-      projectRepoPath: string;
+      projectRepoPath: string | null;
       projectSlug: string;
       scheduledForAt: Date | string;
     }>(sql`
@@ -409,7 +409,7 @@ async function cleanVerifiedReservationWorktree(input: {
     reservation.runId,
   );
 
-  if (reservation.worktreePath !== expectedPath) return "unsafe";
+  if (projectRepoPath === null || reservation.worktreePath !== expectedPath) return "unsafe";
 
   const worktrees = await listWorktrees(projectRepoPath);
   const worktree = worktrees.find(

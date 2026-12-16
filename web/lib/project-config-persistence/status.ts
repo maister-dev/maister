@@ -1,3 +1,4 @@
+import { requireLocalProjectPath } from "@/lib/project-source";
 import "server-only";
 
 import type { ConfigRepositorySnapshot, LocalPackageWitness } from "./types";
@@ -62,7 +63,7 @@ async function optionalConfig(
 export async function inspectRepository(
   project: ProjectRepository,
 ): Promise<RepositoryObservation> {
-  const repo = await realpath(project.repoPath);
+  const repo = await realpath(requireLocalProjectPath(project.repoPath, "project-config-persistence/status"));
   const top = (await git(repo, ["rev-parse", "--show-toplevel"])).trim();
   const commonDirectory = await commonGitDirectory(repo);
   const branchResult = await gitResult(repo, [

@@ -154,7 +154,7 @@ export async function getProjectDirectory(
         ),
       )
       .limit(1),
-    opts.includePurpose ? readReadmePurpose(row.repoPath) : null,
+    opts.includePurpose && row.repoPath !== null ? readReadmePurpose(row.repoPath) : null,
   ]);
 
   const directory: ProjectDirectory = {

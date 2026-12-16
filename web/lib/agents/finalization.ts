@@ -1,3 +1,4 @@
+import { requireLocalProjectPath } from "@/lib/project-source";
 import "server-only";
 
 import type { UnsupportedAcpMessage } from "../../../runtime/unsupported-acp-message";
@@ -726,7 +727,7 @@ async function prepareAgentFinalization(
     // never the session cwd).
     const ephemeralPath = agentReadOnlyWorkdirPath(project.slug, runId);
     const usedEphemeral = await pathIsDirectory(ephemeralPath);
-    const l3Target = usedEphemeral ? ephemeralPath : project.repoPath;
+    const l3Target = usedEphemeral ? ephemeralPath : requireLocalProjectPath(project.repoPath, "agents/finalization");
 
     if (shouldReleaseAgentMaterialization(effectiveStatus, ranAs)) {
       materializationCleanup = { cwd: l3Target, workspace: ranAs };
@@ -760,7 +761,7 @@ async function prepareAgentFinalization(
 
     if (usedEphemeral) {
       ephemeralCleanup = {
-        repoPath: project.repoPath,
+        repoPath: requireLocalProjectPath(project.repoPath, "agents/finalization"),
         worktreePath: ephemeralPath,
       };
     }

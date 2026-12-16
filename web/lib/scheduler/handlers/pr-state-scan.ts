@@ -1,3 +1,4 @@
+import { requireLocalProjectPath } from "@/lib/project-source";
 import "server-only";
 
 import type { Provider } from "@/lib/repo-source";
@@ -304,7 +305,7 @@ async function loadProject(
   db: PrStateScanDb,
   projectId: string,
 ): Promise<ProjectRow> {
-  const project = rowsOf<ProjectRow>(
+  const project = rowsOf<Omit<ProjectRow, "repo_path"> & { repo_path: string | null }>(
     await db.execute(sql`
       SELECT id, repo_url, repo_path
       FROM projects
@@ -320,7 +321,7 @@ async function loadProject(
     );
   }
 
-  return project;
+  return { ...project, repo_path: requireLocalProjectPath(project.repo_path, "scheduler/handlers/pr-state-scan") };
 }
 
 async function loadCandidates(

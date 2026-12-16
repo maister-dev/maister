@@ -1,3 +1,4 @@
+import { requireLocalProjectPath } from "@/lib/project-source";
 import "server-only";
 
 import type { SpaceDb } from "./access";
@@ -153,7 +154,7 @@ async function lockRepositoryTarget(
 
   if (!target) throw spaceNotFound();
 
-  return target;
+  return { ...target, repoPath: requireLocalProjectPath(target.repoPath, "spaces/repository-sources") };
 }
 
 function repositorySources(tx: SpaceDb, turnId: string) {
