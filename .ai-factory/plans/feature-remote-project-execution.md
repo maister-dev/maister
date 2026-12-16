@@ -6,7 +6,7 @@ Refined: 2026-12-16 (Gate 0 audit against `2459beb67`, Scratch `19ac6d0bc` and f
 Baseline: `master` and GitHub `origin/master` at `38a310dd2a56ee7d6ab4119afa07c073b20c91e0` (personal host browser authorization, PR #75).
 Latest DB migrations on baseline: main journal `idx 505` (`0505_stage_d_browser_authorization_indexes`), brain journal `idx 18` (`0019_knowledge_persistence_guards`), supervisor SQLite `HOST_STATE_SCHEMA_VERSION = 27`. S0 integrates Scratch through `0507_scratch_input_delivery` (idx 507, timestamp `1797369051878`). P1a applies `0508_execution_command_requests` (idx 508, timestamp `1797415353243`).
 Latest ADR on baseline: `ADR-244` on master. Scratch committed `ADR-245` in `32b911bf4`. Phase 0 uses `ADR-246`. Recheck the sequence on integration.
-Status: Gate 0 design PASS at `0832dc402`. S0 integrated the reviewed Scratch parent `2e8fe6609` at `a7535598ab73922b33b09b78e5bb8756bc8e481e`. Phase 1 P1a (T05, T06, T06b) complete. T07 complete at `9f45ac74a`. T08 complete at `229966245`. T09 complete at `cfd7bc99d`. Independent Gate 1 PASS at `c8023aabc`. Phase 2 T10 complete at `558ec5dde` with C-09 fixture follow-up. T11 in progress.
+Status: Gate 0 design PASS at `0832dc402`. S0 integrated the reviewed Scratch parent `2e8fe6609` at `a7535598ab73922b33b09b78e5bb8756bc8e481e`. Phase 1 P1a (T05, T06, T06b) complete. T07 complete at `9f45ac74a`. T08 complete at `229966245`. T09 complete at `cfd7bc99d`. Independent Gate 1 PASS at `c8023aabc`. Phase 2 T10 complete at `558ec5dde` with C-09 fixture follow-up. T11 complete with direct and outbound media verification. T12 in progress.
 
 ## Settings
 
@@ -686,11 +686,23 @@ pnpm --filter maister-web test:integration lib/execution-host/__tests__/inherite
 pnpm --filter maister-web exec tsx --import ./scripts/_register-shim.mjs scripts/smoke-stage-d-web-replicas.ts --release-dir <installed10a> --lose-https-acceptance --rpe-rewind
 ```
 
-- [ ] **T11. Deliver scoped files, media and attachment capture** (T10, S2). `RPC-08`, `EDGE-RPC-05`. J05/09/14/18.
+- [x] **T11. Deliver scoped files, media and attachment capture** (T10, S2). `RPC-08`, `EDGE-RPC-05`. J05/09/14/18.
   - **Owner and spec** Wire and Work owners extend `R/execution-host-{reads,operations.json}`, `scripts/execution-host-stage-d-contracts.test.mjs` (moving `getWorkspaceFileMedia` and `captureWorkspaceAttachment` out of `directOnly`), `E/{workspace-review,workspace-input-capture,workspace-media-publication}`, `S/workspace-{change-preview,attachment-capture}` and `W/services/scoped-media-publication`.
   - **RED** Read a replaced file, oversize media or revoked range; try to capture after active release with an obsolete assignment (`IT-RPC-08`, `IT-EDGE-RPC-05`).
   - **GREEN** Authorize repository file listing within the mutable worktree, bounded previews and media reads via sequential pinned ≤8 MiB range reads (`S2`); treat new capture as an idempotent sealed write; keep post-release capture closed until T17 integrates T14’s independent claim and refuse it while only active authority exists, separating capture from reading an existing publication.
   - **REFACTOR and accept** Reuse Scratch S2 windows, HTTP `416`, and sorted `FOR UPDATE` holds; verify containment, type, size, digest, origin, expiry and access on each disclosure; reclaim only abandoned bytes. Log object generation, media class and integrity decision. Validate **Contract, Relay, Host, Evidence, Media**.
+
+**T11 qualification.** RED on `b3d285d69` with the tests from `3673fd5f3`. The negotiated operation list omitted the four methods and installed WSS returned 503 for the file witness. GREEN on `3673fd5f3` for both outbound modes. A separate direct recovery run exposed an unintended dependency on background projection. `e747555d8` retains digest-verified direct bytes and uses expiring previews for outbound reads. IT-RPC-08 and IT-EDGE-RPC-05 on B with two database pools check a pinned repository listing, the 8 MiB + 1 byte split, byte equality and refusal before requesting a second range on revocation. The final follow-up checks the five-minute private preview lifetime and reserves expiry enforcement for preview reads. IT-MP-04 reproduced why a general retention deadline cannot override a publication hold. New capture is still closed after release until T17.
+
+Installed Web `stage-d-e747555d8e65cd7b973ce406b0e2bb2910183895-ce7d9398-20c4-410c-ab58-1a03cf2a11be` with signed Supervisor `cad0ba7b-98f8-4fb2-88cf-cb7cf148bb9b` on local Darwin arm64, Node 26.13.1, pnpm 11.3.0, scripted ACP and two Web replicas. WSS and HTTPS-poll both returned 200 for preview, 409 after replacement, 415 for 25 MiB + 1, one SQLite capture per intent, the same object on replay and 409 for a new capture after release. The observed object IDs were `1aba434e-e59e-4c85-8bcf-263b0449cf10` and `9f9f6712-e6e8-40fe-bd9a-9ca17e134025`. Local Contract, Host (1 + 52), Relay (2 + 10), Evidence (96), Media (47), both typechecks, focused lint, docs, recovery (6), execution A/B and Structured Ask browser checks passed. The expiry follow-up reran Evidence, the host pair, both IT-MP-02 cases, Web types and focused lint.
+
+```sh
+pnpm --filter maister-web test:integration lib/execution-host/__tests__/selected-host-pair.integration.test.ts -t 'IT-RPC-07'
+pnpm --filter maister-web test:integration lib/execution-host/__tests__/workspace-prepare-recovery.integration.test.ts
+pnpm --filter maister-web test:e2e:execution-ab
+pnpm --filter maister-web test:e2e --project=authed e2e/r1-structured-ask.spec.ts
+pnpm --filter maister-web exec tsx --import ./scripts/_register-shim.mjs scripts/smoke-stage-d-web-replicas.ts --release-dir <installed11b> --lose-https-acceptance --rpe-rewind
+```
 
 - [ ] **T12. Seal declared node outputs on their actual owner** (T10, S2). `RPC-09`, `EDGE-RPC-06`. J05/07.
   - **Owner and spec** Flow and Work owners use `G/{runner-graph,artifact-content,artifact-inject,default-artifacts,evidence-readiness}`, `W/flows/addressed-workload-input` and `S/workspace-output-object`.

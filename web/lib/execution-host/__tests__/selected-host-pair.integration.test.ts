@@ -18,7 +18,7 @@ import { MAX_OBJECT_RESPONSE_BYTES } from "../../../../runtime/object-integrity"
 import { WORKSPACE_WORKLOAD_FILE } from "../../../../runtime/workspace-prepare";
 import { closeDb } from "@/lib/db/client";
 import { declareStageDPlacementWriter } from "@/lib/db/stage-d-writer-capability";
-import { flowRevisions, runSessions, projects, executionCommands, executionHosts, executionEventStreams, runs, tasks, taskLaunchIntents, workspaces } from "@/lib/db/schema";
+import { flowRevisions, runSessions, projects, executionCommands, executionRuntimeObjects, executionHosts, executionEventStreams, runs, tasks, taskLaunchIntents, workspaces } from "@/lib/db/schema";
 import { getActiveAssignment, mintAssignment, releaseAssignmentForRun } from "@/lib/execution-host/assignments";
 import { assertExecutionHostReadOwner, validateExecutionHostReadResult } from "@/lib/execution-host/transports/read-authority";
 import { createExecutionHosts } from "@/lib/execution-host/client";
@@ -629,6 +629,11 @@ it("IT-RPC-03 IT-RPC-07 IT-RPC-08 IT-EDGE-RPC-05 recovers B's inputs and preflig
               const reference = WorkspaceMediaEvidenceSchema.parse(await response.json());
               await projectEvents(1);
               await projectCanonicalRuntimeObjects({ db: second, runId });
+              const [record] = await second.select().from(executionRuntimeObjects)
+                .where(eq(executionRuntimeObjects.id, reference.object.objectId));
+              expect(record).toMatchObject({ retentionClass: "ephemeral", state: "available" });
+              expect(record.expiresAt?.getTime()).toBeGreaterThan(Date.now());
+              expect(record.expiresAt?.getTime()).toBeLessThanOrEqual(Date.now() + 300_000);
               return reference;
             },
           };

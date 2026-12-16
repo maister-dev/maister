@@ -48,6 +48,7 @@ export async function settleWorkspaceMedia(
     return publication;
   if (
     object.logicalName !== WORKSPACE_CAPTURE_OBJECT_NAME ||
+    object.retentionClass !== "run" || object.expiresAt !== null ||
     !object.sha256 ||
     object.sizeBytes === null ||
     object.executionHostId !== sourceWitness.executionHostId ||

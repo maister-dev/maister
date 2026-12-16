@@ -46,19 +46,22 @@ export async function readWorkspaceEvidence(
           "ACP_PROTOCOL",
           "The sealed evidence does not match the addressed workspace reference",
         );
+      const authorizeWindow = async () => {
+        await recheck();
+        if (object.expiresAt && object.expiresAt.getTime() <= Date.now())
+          throw new MaisterError("PRECONDITION", "The workspace representation expired during transfer", {
+            details: { reason: "runtime_object_expired" },
+          });
+      };
       const { content } = await readRuntimeObjectContent({
         db,
         runId,
         objectId: reference.objectId,
         signal,
-        authorizeWindow: recheck,
+        authorizeWindow,
       });
 
-      await recheck();
-      if (object.expiresAt && object.expiresAt.getTime() <= Date.now())
-        throw new MaisterError("PRECONDITION", "The workspace representation expired during transfer", {
-          details: { reason: "runtime_object_expired" },
-        });
+      await authorizeWindow();
       signal.throwIfAborted();
       return content.bytes;
     }

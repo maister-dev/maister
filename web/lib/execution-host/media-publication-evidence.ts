@@ -162,8 +162,7 @@ export async function bindMediaPublicationSeal(
     )
     .for("update");
 
-  if (object?.state !== "available" || !object.sourceEventId ||
-      (object.expiresAt && object.expiresAt.getTime() <= Date.now()))
+  if (object?.state !== "available" || !object.sourceEventId)
     throw refusal("seal_unavailable");
   if (
     object.generation !== expected.generation ||
