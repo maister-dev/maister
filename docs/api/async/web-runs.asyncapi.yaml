@@ -57,7 +57,7 @@ channels:
         method: POST
     subscribe:
       operationId: subscribeScratchLaunchStream
-      summary: Designed (ADR-245) — staged Scratch Run launch SSE response
+      summary: Implemented (ADR-245) — staged Scratch Run launch SSE response
       description: |
         Emitted on `POST /api/scratch-runs` (`text/event-stream`, no SSE `id:`)
         once request validation and pre-stream authorization pass.

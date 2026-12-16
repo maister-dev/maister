@@ -138,6 +138,37 @@ describe("errorText", () => {
     expect(errorText({ message: "boom" })).toBe("errorGeneric");
     expect(errorText({ code: "PRECONDITION" })).toBe("errorGeneric");
   });
+
+  it("maps allowlisted Scratch error reasons to specific localized keys instead of errorGeneric", () => {
+    const reasons = [
+      "workspace_protocol_unsupported",
+      "runner_unqualified",
+      "file_limit_exceeded",
+      "payload_too_large",
+      "json_body_too_large",
+      "invalid_media",
+      "decoder_busy",
+      "invalid_file_reference",
+      "transfer_interrupted",
+      "pending_recovery",
+      "unsafe_to_retry",
+      "workspace_input_changed",
+      "request_id_conflict",
+      "launch_key_conflict",
+      "capacity_exhausted",
+      "host_unavailable",
+      "answer_media_delivery_unavailable",
+      "sender_grant_revoked",
+      "context_exhausted",
+      "busy",
+    ];
+
+    for (const reason of reasons) {
+      expect(errorText({ code: "CONFLICT", details: { reason } })).not.toBe(
+        "errorGeneric",
+      );
+    }
+  });
 });
 
 describe("attachmentSummary", () => {

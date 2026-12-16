@@ -2238,6 +2238,10 @@ export async function* launchScratchRunStaged(
     if (typeof reservation !== "string") return reservation;
     // Post-commit: durable ownership is committed; detach from client abort
     // signal and wake the durable launch worker to drive workspace preparation.
+    yield launchProgress("workspace_preparing", undefined, {
+      runId,
+      dialogUrl: `/scratch-runs/${runId}`,
+    });
     runEventWakeBus.wakeProjection();
 
     return launchResponse({
@@ -2393,7 +2397,10 @@ export async function* launchScratchRunStaged(
     // Post-commit: `persistScratchRun` has durably committed ownership of the
     // Run and worktree, so client disconnect (`opts.signal`) is detached here
     // and must not crash an accepted Run.
-    yield launchProgress("spawning");
+    yield launchProgress("spawning", undefined, {
+      runId,
+      dialogUrl: `/scratch-runs/${runId}`,
+    });
     const { client, admin } = await hosts.executionFor(runId, {
       assignmentId: launchAssignmentId,
     });

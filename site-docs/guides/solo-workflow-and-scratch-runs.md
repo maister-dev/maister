@@ -18,19 +18,19 @@ A **Scratch Run** opens a conversational coding-agent session outside the task b
 ![Scratch workspace launcher with prompt input, model selector, work mode, repository selector, and capabilities](/assets/screens/en/scratch-run.png)
 
 1. Press `Cmd/Ctrl+K` from anywhere in MAIster (or open `/scratch-runs/new` or click **Launch scratch run** on a project header).
-2. Choose the **project** and **base branch** (and optional workspace/branch name).
+2. Choose the **project**, **machine** (project default, automatic eligible host, or a pinned execution host), and **base branch** (plus optional workspace/branch name). When selecting a remote execution host, branches and runners load from that host's approved repository and runner readiness.
 3. Select the **runner and model** (for example Claude, Codex, Gemini, OpenCode, MiMo, or `agy`), **reasoning effort**, and **work mode**:
    - **Auto** — lets the agent execute within the runner's permission policy.
    - **Plan first** — asks the agent to propose a plan before editing files.
    - **Manual approval** — pauses for permission prompts on sensitive actions.
 4. Check the **Capabilities** pill to review which skills and MCP servers enter this session.
-5. Attach files, issue references, or notes if needed, describe what you want, and start the session.
+5. Attach files (up to 10 files, 25 MiB each, 100 MiB total), paste screenshots, add workspace-relative file paths, issue links, or notes, describe what you want, and start the session. While a remote execution host prepares the workspace and publishes attachments, the Run view shows the current preparation stage instead of a misleading busy state; closing the launcher after acceptance preserves the Run, and retrying an unchanged launch or follow-up message after a drop avoids duplicate submissions.
 
 ## Steer, inspect, and ship
 
 Inside an active Scratch Run:
 
-- **Continue the dialogue** — send follow-up prompts or corrections while the agent works (see [Message a running agent](/guides/message-a-running-agent)).
+- **Continue the dialogue** — send follow-up prompts, uploaded files, pasted screenshots, or structured metadata attachments (`+ Attachment`) even while the agent is busy (see [Message a running agent](/guides/message-a-running-agent)). On remote execution hosts, workspace-relative file references are resolved securely on the owning host, and stopping a Run during `Pending` preparation settles it cleanly as **Abandoned**.
 - **Inspect changes** — switch between the transcript, **Files**, **Diff**, **Evidence**, and **Timeline** tabs without leaving the browser.
 - **Deliver code** — commit, sync with the base branch, publish a branch, or open a pull request directly from the Run's [Git panel](/guides/run-git).
 - **Keep clean boundaries** — if you abandon an experiment, MAIster cleans up the isolated worktree without touching your main checkout.

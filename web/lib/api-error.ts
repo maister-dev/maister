@@ -34,6 +34,38 @@ const SCRATCH_VISIBILITY_ERROR_CODES: Readonly<
   payload_too_large: "CONFIG",
 };
 
+const SCRATCH_REASON_API_ERROR_KEYS: Readonly<Record<string, string>> = {
+  workspace_protocol_unsupported: "workspace_protocol_unsupported",
+  runner_unqualified: "runner_unqualified",
+  launch_runner_readiness_required: "runner_unqualified",
+  file_limit_exceeded: "file_limit_exceeded",
+  payload_too_large: "payload_too_large",
+  json_body_too_large: "payload_too_large",
+  knowledge_body_too_large: "payload_too_large",
+  invalid_media: "invalid_media",
+  decoder_busy: "decoder_busy",
+  invalid_file_reference: "invalid_file_reference",
+  transfer_interrupted: "transfer_interrupted",
+  pending_recovery: "pending_recovery",
+  unsafe_to_retry: "unsafe_to_retry",
+  workspace_input_changed: "workspace_input_changed",
+  request_id_conflict: "request_id_conflict",
+  launch_key_conflict: "launch_key_conflict",
+  capacity_exhausted: "capacity_exhausted",
+  launch_execution_host_capacity: "capacity_exhausted",
+  host_unavailable: "host_unavailable",
+  launch_execution_host_unavailable: "host_unavailable",
+  launch_execution_host_draining: "host_unavailable",
+  project_binding_required: "host_unavailable",
+  facade_web_unreachable: "host_unavailable",
+  launch_interactive_origin_required: "launch_interactive_origin_required",
+  context_exhausted: "context_exhausted",
+  busy: "busy",
+  validation_error: "validation_error",
+  answer_media_delivery_unavailable: "answer_media_delivery_unavailable",
+  sender_grant_revoked: "sender_grant_revoked",
+};
+
 type Translate = (
   key: string,
   values?: Record<string, string | number>,
@@ -43,6 +75,7 @@ export type ApiErrorBody = {
   ok?: boolean;
   code?: string;
   message?: string;
+  reason?: string;
   details?: {
     reason?: string;
     field?: string;
@@ -65,11 +98,13 @@ export function apiErrorText(body: ApiErrorBody, t: Translate): string {
   if (code === "CONFLICT" && body?.details?.reason === "operation_busy")
     return t("configPublicationBusy");
 
-  const reason = body?.details?.reason;
+  const reason = body?.details?.reason ?? body?.reason;
 
   if (
     code === "CONFIG" &&
-    (reason === "payload_too_large" || reason === "json_body_too_large")
+    (reason === "payload_too_large" ||
+      reason === "json_body_too_large" ||
+      reason === "knowledge_body_too_large")
   ) {
     return t("payload_too_large");
   }
@@ -80,6 +115,10 @@ export function apiErrorText(body: ApiErrorBody, t: Translate): string {
     SCRATCH_VISIBILITY_ERROR_CODES[reason] === code
   ) {
     return t(reason);
+  }
+
+  if (reason && Object.hasOwn(SCRATCH_REASON_API_ERROR_KEYS, reason)) {
+    return t(SCRATCH_REASON_API_ERROR_KEYS[reason]!);
   }
 
   const reasonKey =

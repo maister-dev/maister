@@ -530,6 +530,7 @@ function ScratchConversationView({
       content: string;
       attachments: ComposerAttachment[];
       files: File[];
+      requestId?: string;
     }): Promise<boolean> => {
       if (onBeforeSend && !(await onBeforeSend())) return false;
       setPendingAction("send");
@@ -547,6 +548,9 @@ function ScratchConversationView({
         const body = {
           content: payload.content,
           ...(attachments.length > 0 ? { attachments } : {}),
+          ...(messageEndpoint === undefined && payload.requestId
+            ? { requestId: payload.requestId }
+            : {}),
           ...(messageBodyExtras ?? {}),
         };
         const requestInit: RequestInit =
@@ -558,7 +562,9 @@ function ScratchConversationView({
                 for (const [index, file] of payload.files.entries()) {
                   formData.append("files", file);
                   const receipt = livePreviewDraftReceipt(file);
-                  if (receipt) formData.set(`livePreviewCapture.${index}`, receipt);
+
+                  if (receipt)
+                    formData.set(`livePreviewCapture.${index}`, receipt);
                 }
 
                 return { method: "POST", body: formData };
@@ -572,27 +578,22 @@ function ScratchConversationView({
 
         if (!response.ok) {
           const errBody = await readApiErrorBody(response);
-          const errReason = errBody?.details?.reason;
+          const scratchKey = errorText(errBody);
 
-          if (
-            response.status === 413 ||
-            errReason === "invalid_media" ||
-            errReason === "payload_too_large" ||
-            errReason === "json_body_too_large" ||
-            errReason === "workspace_protocol_unsupported" ||
-            errReason === "decoder_busy"
-          ) {
+          if (scratchKey !== "errorGeneric") {
+            setError(t(scratchKey));
+          } else if (response.status === 413) {
             setError(
               apiErrorText(
-                errBody ??
-                  (response.status === 413
-                    ? { code: "CONFIG", details: { reason: "payload_too_large" } }
-                    : null),
+                errBody ?? {
+                  code: "CONFIG",
+                  details: { reason: "payload_too_large" },
+                },
                 tApiErrors,
               ),
             );
           } else {
-            setError(t(errorText(errBody)));
+            setError(t("errorGeneric"));
           }
 
           return false;
@@ -621,9 +622,12 @@ function ScratchConversationView({
     [
       navigate,
       messageBodyExtras,
+      messageEndpoint,
       onBeforeSend,
       onMessageSettled,
       resolvedMessageEndpoint,
+      t,
+      tApiErrors,
     ],
   );
 
@@ -662,7 +666,7 @@ function ScratchConversationView({
         setPendingAction(null);
       }
     },
-    [navigate, onMessageSettled, resolvedRecoverEndpoint, router],
+    [navigate, onMessageSettled, resolvedRecoverEndpoint, router, t],
   );
 
   const interrupt = useCallback(async (): Promise<boolean> => {
@@ -692,7 +696,7 @@ function ScratchConversationView({
 
       return false;
     }
-  }, [messageBodyExtras, resolvedInterruptEndpoint]);
+  }, [messageBodyExtras, resolvedInterruptEndpoint, t]);
 
   const pendingHitl = detail?.pendingHitl;
 
@@ -993,6 +997,7 @@ function ScratchConversationView({
           labels={transcriptLabels}
           messages={messages}
           renderAttachments={renderMessageAttachments}
+          renderFlowActionResult={renderFlowActionResult}
           renderMessageActions={
             lessonAudience && canAct
               ? (message) =>
@@ -1008,7 +1013,6 @@ function ScratchConversationView({
                   ) : null
               : undefined
           }
-          renderFlowActionResult={renderFlowActionResult}
           renderUserMessageAction={(messageId) => {
             const message = branchableMessages.get(messageId);
 
@@ -1184,11 +1188,8 @@ function ScratchConversationView({
         </div>
       ) : null}
       <ScratchComposer
-        runId={runId}
         agent={composerAgent}
         attachmentsEnabled={attachmentsEnabled}
-        fileAttachmentsEnabled={fileAttachmentsEnabled}
-        showLivePreview={messageEndpoint === undefined}
         catalog={commandCatalog}
         compact={compact}
         deliveryNotice={canSendWhileBusy(status) ? deliveryNotice : null}
@@ -1198,13 +1199,18 @@ function ScratchConversationView({
             ? t("contextExhaustedCompose")
             : null)
         }
+        fileAttachmentsEnabled={fileAttachmentsEnabled}
         pending={pendingAction === "send"}
+        preCreateStage={detail?.scratch.preCreateStage ?? null}
         quickReplies={quickReplies}
         recoverEnabled={resolvedRecoverEndpoint !== null}
+        runId={runId}
         runStatus={detail?.run.status}
         // ADR-182 D-D5: only project scratch runs accept a message while busy;
         // the local-package assistant (its own endpoint) keeps the idle gate.
         sendWhileBusy={messageEndpoint === undefined}
+        showLivePreview={messageEndpoint === undefined}
+        startupBlocked={Boolean(detail?.scratch.errorCode)}
         status={status}
         onInterrupt={interrupt}
         onRecover={recover}

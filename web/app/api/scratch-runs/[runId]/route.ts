@@ -625,6 +625,7 @@ export async function GET(
         baseCommit: scratch.baseCommit,
         targetBranch: scratch.targetBranch,
         dialogStatus: scratch.dialogStatus,
+        preCreateStage: scratch.preCreateStage ?? null,
         errorCode: scratch.errorCode,
         errorMessage: scratch.errorMessage,
         errorMetadata: publicErrorMetadata(scratch.errorMetadata),

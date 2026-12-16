@@ -5,6 +5,7 @@ import type { ProjectCapabilityCatalogEntry } from "@/lib/capabilities/project-c
 import type { LaunchStage } from "@/lib/runs/launch-progress";
 import type { ReactElement } from "react";
 import type { ScratchVisibility } from "@/lib/scratch-runs/visibility-contract";
+import type { TaskLaunchPlacementPolicy } from "@/lib/tasks/launch-schema";
 
 import { LockClosedIcon, UsersIcon } from "@heroicons/react/24/outline";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
@@ -25,7 +26,10 @@ import { apiErrorText, readApiError } from "@/lib/api-error";
 import { SCRATCH_FILE_LIMITS } from "@/lib/attachments/clipboard-images";
 import { buildMultipartOrJsonInit } from "@/lib/attachments/multipart-client";
 import { readLaunchStream } from "@/lib/runs/launch-progress";
-import { errorText } from "@/lib/scratch-runs/dialog";
+import {
+  errorText,
+  stableScratchFilesFingerprint,
+} from "@/lib/scratch-runs/dialog";
 import {
   PRODUCT_PROJECT_CONVERSATIONS_CHANGED,
   SCRATCH_VISIBILITIES,
@@ -65,11 +69,25 @@ type CapabilityOption = {
   agents: unknown;
 };
 
+type PlacementHostChoice = {
+  id: string;
+  displayName: string;
+  kind?: string;
+  ready?: boolean;
+};
+
 type LaunchOptions = {
   machine: {
     id: string;
     label: string;
-    readOnly: true;
+    readOnly: boolean;
+  };
+  placement?: {
+    policy: TaskLaunchPlacementPolicy | null;
+    inherited: boolean;
+    autoPlacementEnabled: boolean;
+    defaultExecutionHostId: string | null;
+    choices: PlacementHostChoice[];
   };
   projects: ProjectOption[];
   selectedProjectId: string | null;
@@ -356,6 +374,8 @@ export function ScratchLauncher({
   const visibilityHintId = useId();
   const [error, setError] = useState<string | null>(null);
   const [projectId, setProjectId] = useState(requestedProjectId);
+  const [placementSelection, setPlacementSelection] =
+    useState<string>("inherit");
   const [workspaceName, setWorkspaceName] = useState("");
   const [baseBranch, setBaseBranch] = useState("");
   const [branchName, setBranchName] = useState("");
@@ -372,33 +392,47 @@ export function ScratchLauncher({
   });
   const { files } = filePaste;
   const launchIntent = useRef<{
+    kind: "launchKey" | "requestId";
     key: string;
-    payload: string;
-    files: readonly File[];
+    fingerprint: string;
   } | null>(null);
   const [mcpIds, setMcpIds] = useState<string[]>([]);
   const [ruleIds, setRuleIds] = useState<string[]>([]);
   const [agentDefinitionIds, setAgentDefinitionIds] = useState<string[]>([]);
   const [restrictionIds, setRestrictionIds] = useState<string[]>([]);
   const [launchStage, setLaunchStage] = useState<LaunchStage | null>(null);
+  const [acceptedRun, setAcceptedRun] = useState<ScratchLaunchResponse | null>(
+    null,
+  );
+  const [stoppingAccepted, setStoppingAccepted] = useState(false);
   const launchAbortRef = useRef<AbortController | null>(null);
+  const lastLoadedProjectIdRef = useRef<string | null>(null);
   const formRef = useRef<HTMLFormElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  // The mount, and every project switch, reloads the launch options.
+  // The mount, and every project switch, reloads the launch options and resets placement to project default.
   const [optionsProjectId, setOptionsProjectId] = useState(projectId);
 
   if (optionsProjectId !== projectId) {
     setOptionsProjectId(projectId);
+    setPlacementSelection("inherit");
     setLoading(true);
     setError(null);
   }
 
   useEffect(() => {
     const controller = new AbortController();
-    const query = projectId
-      ? `?projectId=${encodeURIComponent(projectId)}`
-      : "";
+    const params = new URLSearchParams();
+
+    if (projectId) params.set("projectId", projectId);
+    if (placementSelection === "anyEligible") {
+      params.set("placementKind", "anyEligible");
+    } else if (placementSelection.startsWith("pinned:")) {
+      params.set("placementKind", "pinned");
+      params.set("executionHostId", placementSelection.slice("pinned:".length));
+    }
+    const qs = params.toString();
+    const query = qs ? `?${qs}` : "";
 
     fetch(`/api/scratch-runs/launch-options${query}`, {
       signal: controller.signal,
@@ -413,25 +447,47 @@ export function ScratchLauncher({
         return (await response.json()) as LaunchOptions;
       })
       .then((payload) => {
+        const nextProjectId = payload.selectedProjectId ?? "";
+        const sameProject =
+          lastLoadedProjectIdRef.current !== null &&
+          lastLoadedProjectIdRef.current === nextProjectId;
+
+        lastLoadedProjectIdRef.current = nextProjectId;
         setOptions(payload);
-        setProjectId(payload.selectedProjectId ?? "");
-        setBaseBranch(payload.defaultBaseBranch ?? payload.branches[0] ?? "");
-        setBranchName("");
-        setRunnerId(payload.defaultRunnerId ?? payload.runners[0]?.id ?? "");
-        setWorkMode(
-          payload.workModes.find((option) => option.selectedByDefault)?.id ??
-            "auto",
+        setProjectId(nextProjectId);
+        setBaseBranch((current) =>
+          sameProject && current && payload.branches.includes(current)
+            ? current
+            : (payload.defaultBaseBranch ?? payload.branches[0] ?? ""),
         );
-        setReasoningEffort(
-          payload.reasoningEfforts.find((option) => option.selectedByDefault)
-            ?.id ?? "high",
+        setRunnerId((current) =>
+          sameProject &&
+          current &&
+          payload.runners.some(
+            (runner) => runner.id === current && runner.enabled && runner.ready,
+          )
+            ? current
+            : (payload.defaultRunnerId ?? payload.runners[0]?.id ?? ""),
         );
-        setMcpIds(payload.capabilities.defaultSelectedMcpIds);
-        setRuleIds(selectedDefaults(payload.capabilities.rules));
-        setAgentDefinitionIds(
-          selectedDefaults(payload.capabilities.agentDefinitions),
-        );
-        setRestrictionIds(selectedDefaults(payload.capabilities.restrictions));
+        if (!sameProject) {
+          setBranchName("");
+          setWorkMode(
+            payload.workModes.find((option) => option.selectedByDefault)?.id ??
+              "auto",
+          );
+          setReasoningEffort(
+            payload.reasoningEfforts.find((option) => option.selectedByDefault)
+              ?.id ?? "high",
+          );
+          setMcpIds(payload.capabilities.defaultSelectedMcpIds);
+          setRuleIds(selectedDefaults(payload.capabilities.rules));
+          setAgentDefinitionIds(
+            selectedDefaults(payload.capabilities.agentDefinitions),
+          );
+          setRestrictionIds(
+            selectedDefaults(payload.capabilities.restrictions),
+          );
+        }
       })
       .catch(() => {
         if (controller.signal.aborted) return;
@@ -442,7 +498,7 @@ export function ScratchLauncher({
       });
 
     return () => controller.abort();
-  }, [projectId]);
+  }, [projectId, placementSelection]);
 
   const selectedProject = useMemo(
     () => options?.projects.find((project) => project.id === projectId) ?? null,
@@ -534,12 +590,72 @@ export function ScratchLauncher({
     if (fileInputRef.current) fileInputRef.current.value = "";
   }
 
+  const placementChoices = options?.placement?.choices ?? [];
+  const hasSelectablePlacement = Boolean(
+    options?.placement &&
+    (placementChoices.length > 0 || options.placement.autoPlacementEnabled),
+  );
+  const machineSelectOptions = useMemo(() => {
+    if (!hasSelectablePlacement) return [];
+    const defaultHost = options?.placement?.defaultExecutionHostId
+      ? placementChoices.find(
+          (choice) => choice.id === options.placement?.defaultExecutionHostId,
+        )
+      : null;
+    const inheritedLabel = defaultHost
+      ? t("machineInherited", { label: defaultHost.displayName })
+      : options?.placement?.autoPlacementEnabled
+        ? t("machineInherited", { label: t("machineAuto") })
+        : t("machineInheritedDefault");
+
+    return [
+      { value: "inherit", label: inheritedLabel },
+      { value: "anyEligible", label: t("machineAuto") },
+      ...placementChoices.map((choice) => ({
+        value: `pinned:${choice.id}`,
+        label: choice.displayName,
+      })),
+    ];
+  }, [hasSelectablePlacement, options?.placement, placementChoices, t]);
+
+  function openAcceptedRun(result: ScratchLaunchResponse): void {
+    if (onLaunched) {
+      onLaunched(result);
+    } else {
+      router.push(result.dialogUrl ?? `/scratch-runs/${result.runId}`);
+    }
+    window.dispatchEvent(new Event(PRODUCT_PROJECT_CONVERSATIONS_CHANGED));
+    router.refresh();
+  }
+
+  async function stopAcceptedLaunch(): Promise<void> {
+    if (!acceptedRun || stoppingAccepted) return;
+    setStoppingAccepted(true);
+    try {
+      const response = await fetch(
+        `/api/scratch-runs/${encodeURIComponent(acceptedRun.runId)}/stop`,
+        { method: "POST" },
+      );
+
+      if (!response.ok) {
+        setError(await readApiError(response, tApiErrors));
+      } else {
+        openAcceptedRun(acceptedRun);
+      }
+    } catch {
+      setError(t("errorGeneric"));
+    } finally {
+      setStoppingAccepted(false);
+    }
+  }
+
   async function handleSubmit(
     event: React.FormEvent<HTMLFormElement>,
   ): Promise<void> {
     event.preventDefault();
     setPending(true);
     setError(null);
+    setAcceptedRun(null);
 
     const cleanedAttachments = attachments
       .map((attachment) => ({
@@ -548,6 +664,16 @@ export function ScratchLauncher({
         value: attachment.value.trim(),
       }))
       .filter((attachment) => attachment.value.length > 0);
+
+    const explicitPlacement: TaskLaunchPlacementPolicy | undefined =
+      placementSelection === "anyEligible"
+        ? { kind: "anyEligible" }
+        : placementSelection.startsWith("pinned:")
+          ? {
+              kind: "pinned",
+              executionHostId: placementSelection.slice("pinned:".length),
+            }
+          : undefined;
 
     try {
       const input = {
@@ -563,6 +689,7 @@ export function ScratchLauncher({
         visibility,
         linkedIssueUrl: linkedIssueUrl.trim() || undefined,
         prompt: prompt.trim(),
+        ...(explicitPlacement ? { placement: explicitPlacement } : {}),
         ...(productSource ? { productSource } : {}),
         attachments: cleanedAttachments,
         capabilities: {
@@ -574,21 +701,25 @@ export function ScratchLauncher({
           restrictionIds,
         },
       };
-      const snapshot = JSON.stringify(input);
-      const sameIntent =
-        launchIntent.current?.payload === snapshot &&
-        launchIntent.current.files === files;
+      const draftFingerprint = `${JSON.stringify(input)}::${stableScratchFilesFingerprint(files)}`;
+      const intentKind: "launchKey" | "requestId" = projectConversation
+        ? "launchKey"
+        : "requestId";
 
-      if (projectConversation && !sameIntent) {
+      if (
+        launchIntent.current?.kind !== intentKind ||
+        launchIntent.current.fingerprint !== draftFingerprint
+      ) {
         launchIntent.current = {
+          kind: intentKind,
           key: crypto.randomUUID(),
-          payload: snapshot,
-          files,
+          fingerprint: draftFingerprint,
         };
       }
-      const launchPayload = projectConversation
-        ? { ...input, launchKey: launchIntent.current?.key }
-        : input;
+      const launchPayload =
+        intentKind === "launchKey"
+          ? { ...input, launchKey: launchIntent.current.key }
+          : { ...input, requestId: launchIntent.current.key };
       const requestInit = buildMultipartOrJsonInit(launchPayload, files);
       const controller = new AbortController();
 
@@ -616,25 +747,24 @@ export function ScratchLauncher({
       const openRun = (result: ScratchLaunchResponse): void => {
         if (openedRun) return;
         openedRun = true;
-
-        if (onLaunched) {
-          onLaunched(result);
-        } else {
-          router.push(result.dialogUrl ?? `/scratch-runs/${result.runId}`);
-        }
-        window.dispatchEvent(new Event(PRODUCT_PROJECT_CONVERSATIONS_CHANGED));
-        router.refresh();
+        launchIntent.current = null;
+        openAcceptedRun(result);
       };
       const streamed = await readLaunchStream<ScratchLaunchResponse>(
         response,
         (stage, event) => {
           setLaunchStage(stage);
-          if (stage !== "session_ready" || !event.runId) return;
+          if (event.runId) {
+            const committed: ScratchLaunchResponse = {
+              runId: event.runId,
+              dialogUrl: event.dialogUrl ?? `/scratch-runs/${event.runId}`,
+            };
 
-          openRun({
-            runId: event.runId,
-            dialogUrl: event.dialogUrl ?? `/scratch-runs/${event.runId}`,
-          });
+            setAcceptedRun(committed);
+            if (stage === "session_ready") {
+              openRun(committed);
+            }
+          }
         },
       );
 
@@ -651,7 +781,7 @@ export function ScratchLauncher({
 
       openRun(streamed.result);
     } catch {
-      // A user cancel (abort) GCs server-side; surface nothing.
+      // A pre-commit user cancel (abort) GCs server-side; surface nothing.
       if (!launchAbortRef.current?.signal.aborted) {
         setError(t("errorGeneric"));
       }
@@ -1014,10 +1144,25 @@ export function ScratchLauncher({
             "flex flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3",
           )}
         >
-          <span className={contextPill}>
-            <MachineIcon />
-            <span>{options?.machine.label ?? t("localMachine")}</span>
-          </span>
+          {hasSelectablePlacement ? (
+            <div className="flex items-center gap-1.5">
+              <MachineIcon />
+              <SelectField
+                aria-label={t("machine")}
+                data-testid="scratch-machine-selector"
+                disabled={pending}
+                options={machineSelectOptions}
+                size="sm"
+                value={placementSelection}
+                onChange={setPlacementSelection}
+              />
+            </div>
+          ) : (
+            <span className={contextPill}>
+              <MachineIcon />
+              <span>{options?.machine.label ?? t("localMachine")}</span>
+            </span>
+          )}
           <div className="flex items-center gap-1.5">
             <ProjectIcon />
             <SelectField
@@ -1146,20 +1291,46 @@ export function ScratchLauncher({
                 materializing: t("launchStage.materializing"),
                 spawning: t("launchStage.spawning"),
                 session_ready: t("launchStage.session_ready"),
-                workspace_preparing: t("launchStage.worktree_created"),
-                inputs_publishing: t("launchStage.materializing"),
-                ready_for_create: t("launchStage.spawning"),
+                workspace_preparing: t("launchStage.workspace_preparing"),
+                inputs_publishing: t("launchStage.inputs_publishing"),
+                ready_for_create: t("launchStage.ready_for_create"),
               }[launchStage]
             }
           </span>
-          <Button
-            size="sm"
-            type="button"
-            variant="secondary"
-            onClick={() => launchAbortRef.current?.abort()}
-          >
-            {t("cancel")}
-          </Button>
+          {acceptedRun ? (
+            <div className="flex items-center gap-2">
+              <Button
+                size="sm"
+                type="button"
+                variant="secondary"
+                onClick={() => openAcceptedRun(acceptedRun)}
+              >
+                {t("openRun")}
+              </Button>
+              <Button
+                disabled={stoppingAccepted}
+                size="sm"
+                type="button"
+                variant="danger-soft"
+                onClick={() => void stopAcceptedLaunch()}
+              >
+                {t("stop")}
+              </Button>
+            </div>
+          ) : launchStage === "precondition" ? (
+            <Button
+              size="sm"
+              type="button"
+              variant="secondary"
+              onClick={() => launchAbortRef.current?.abort()}
+            >
+              {t("cancel")}
+            </Button>
+          ) : (
+            <span className="text-[11px] text-mute">
+              {t("launchStage.committing")}
+            </span>
+          )}
         </div>
       ) : null}
 

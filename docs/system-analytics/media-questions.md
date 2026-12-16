@@ -291,7 +291,7 @@ The recorded host capability is reserved for combinations qualified in the
 first release. Fixture host registrations can exercise the v2 contract before
 that release advertises it.
 
-**Authoritative capability separation (Designed — [ADR-245](../decisions/adr-245.md)):**
+**Authoritative capability separation (Implemented — [ADR-245](../decisions/adr-245.md)):**
 All capability consumers evaluate through one shared typed evaluator
 (`web/lib/execution-host/capability-decision.ts`) backed by a single strict Zod
 schema (`runtime/structured-ask-capability.ts`) across direct (`L`/`D`) and

@@ -770,3 +770,138 @@ test("sending while the agent is busy shows a Queued row and the composer stays 
   await expect(page.getByText("Контекст сжат", { exact: true })).toBeVisible();
   await expect(promptLimit).toContainText("Ответ достиг лимита вывода агента.");
 });
+
+test("E2E-SID-12 T29 Pending startup stage, busy + Attachment parity, requestId retry deduplication, and EN/RU error copy", async ({
+  page,
+  baseURL,
+}) => {
+  const source = loadScratchDetailFixture().scratchRunId;
+  const pendingRunId = randomUUID();
+  const busyRunId = randomUUID();
+
+  try {
+    await withE2EDb(async (pool) => {
+      // 1. Seed a Pending host-owned Scratch Run at pre_create_stage = 'pending_inputs'
+      await pool.query(
+        `INSERT INTO runs(id, project_id, run_kind, status, flow_version, created_by_user_id)
+         SELECT $1, project_id, 'scratch', 'Pending', 'scratch', created_by_user_id
+           FROM scratch_runs WHERE run_id = $2`,
+        [pendingRunId, source],
+      );
+      await pool.query(
+        `INSERT INTO scratch_runs(run_id, project_id, name, initial_prompt, base_branch, base_commit, dialog_status, pre_create_stage, created_by_user_id)
+         SELECT $1, project_id, 'Pending Startup UX', initial_prompt, base_branch, base_commit, 'Starting', 'pending_inputs', created_by_user_id
+           FROM scratch_runs WHERE run_id = $2`,
+        [pendingRunId, source],
+      );
+
+      // 2. Seed a Running Scratch Run to verify busy + Attachment parity & requestId retry
+      await pool.query(
+        `INSERT INTO runs(id, project_id, run_kind, status, flow_version, created_by_user_id)
+         SELECT $1, project_id, 'scratch', 'Running', 'scratch', created_by_user_id
+           FROM scratch_runs WHERE run_id = $2`,
+        [busyRunId, source],
+      );
+      await pool.query(
+        `INSERT INTO scratch_runs(run_id, project_id, name, initial_prompt, base_branch, base_commit, dialog_status, created_by_user_id)
+         SELECT $1, project_id, 'Busy Attachments UX', initial_prompt, base_branch, base_commit, 'Running', created_by_user_id
+           FROM scratch_runs WHERE run_id = $2`,
+        [busyRunId, source],
+      );
+    });
+
+    // Verify dedicated Pending startup stage (no agentBusy spinner, no broken Stop button)
+    await page.goto(`/scratch-runs/${pendingRunId}`);
+    const pendingConv = page
+      .getByTestId("scratch-conversation")
+      .filter({ visible: true });
+
+    await expect(pendingConv.getByTestId("scratch-startup-stage")).toContainText(
+      "Publishing attachments to execution host…",
+    );
+    await expect(pendingConv.getByTestId("scratch-agent-busy")).toHaveCount(0);
+    await expect(pendingConv.getByTestId("scratch-composer-stop")).toHaveCount(
+      0,
+    );
+
+    // RU locale check on Pending startup stage
+    await page
+      .context()
+      .addCookies([{ name: "NEXT_LOCALE", value: "ru", url: baseURL! }]);
+    await page.reload();
+    await expect(pendingConv.getByTestId("scratch-startup-stage")).toContainText(
+      "Загружаем вложения на хост исполнения…",
+    );
+
+    // Switch back to EN for busy composer checks
+    await page
+      .context()
+      .addCookies([{ name: "NEXT_LOCALE", value: "en", url: baseURL! }]);
+
+    const sentBodies: Array<Record<string, unknown>> = [];
+
+    await page.route(`**/api/scratch-runs/${busyRunId}/messages`, async (route) => {
+      const parsed = JSON.parse(route.request().postData() ?? "{}") as Record<
+        string,
+        unknown
+      >;
+
+      sentBodies.push(parsed);
+      await route.fulfill({
+        status: 409,
+        contentType: "application/json",
+        body: JSON.stringify({
+          code: "CONFLICT",
+          message: "transfer interrupted",
+          details: { reason: "transfer_interrupted" },
+        }),
+      });
+    });
+
+    await page.goto(`/scratch-runs/${busyRunId}`);
+    const busyConv = page
+      .getByTestId("scratch-conversation")
+      .filter({ visible: true });
+
+    // + Attachment metadata button MUST be available while busy (Running + sendsWhileBusy)
+    const addAttachmentBtn = busyConv.getByRole("button", {
+      name: /\+ Attachment/u,
+    });
+
+    await expect(addAttachmentBtn).toBeVisible();
+    await addAttachmentBtn.click();
+    await busyConv.getByLabel("URL, path, or note").fill("src/example.ts");
+
+    const editor = busyConv.locator(
+      '[data-testid="scratch-message-composer"] [data-testid="capability-composer-input"]',
+    );
+
+    await editor.click();
+    await editor.fill("Check this file while busy");
+
+    const sendBtn = busyConv.getByTestId("scratch-composer-send");
+
+    await sendBtn.click();
+    await expect(busyConv.getByRole("alert")).toContainText(
+      "Attachment transfer was interrupted before completion. Retry sending — your draft and request ID are preserved.",
+    );
+
+    // Retry unchanged draft -> exact same requestId UUID
+    await sendBtn.click();
+    await expect
+      .poll(() => sentBodies.length)
+      .toBe(2);
+    expect(sentBodies[0]?.requestId).toMatch(/^[0-9a-f-]{36}$/i);
+    expect(sentBodies[1]?.requestId).toBe(sentBodies[0]?.requestId);
+    expect(sentBodies[0]?.attachments).toEqual([
+      { kind: "text_note", value: "src/example.ts" },
+    ]);
+  } finally {
+    await page.close();
+    await withE2EDb((pool) =>
+      pool.query("DELETE FROM runs WHERE id = ANY($1::text[])", [
+        [pendingRunId, busyRunId],
+      ]),
+    );
+  }
+});

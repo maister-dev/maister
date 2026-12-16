@@ -15,6 +15,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ScratchConversation } from "@/components/scratch/scratch-conversation";
 import en from "@/messages/en.json";
+import ru from "@/messages/ru.json";
 
 // ADR-182: what the scratch dialog tells the operator about a message sent
 // while the agent was busy — the transcript badge and the composer notice —
@@ -786,4 +787,66 @@ it("edits and retries a checkpointed user turn with its selected attachments bef
   expect(payloads[0].requestId).not.toBe(payloads[1].requestId);
   expect(router.push).toHaveBeenCalledWith("/scratch-runs/child-1");
   expect(container.textContent).toContain(message.content);
+});
+
+describe("T29 ScratchConversation localized error reasons (EN & RU)", () => {
+  it("maps allowlisted follow-up error reasons to localized EN and RU copy instead of errorGeneric", async () => {
+    const reasons = [
+      "transfer_interrupted",
+      "invalid_file_reference",
+      "request_id_conflict",
+      "unsafe_to_retry",
+      "workspace_protocol_unsupported",
+      "runner_unqualified",
+      "file_limit_exceeded",
+      "pending_recovery",
+    ] as const;
+
+    for (const [locale, messages] of [
+      ["en", en],
+      ["ru", ru],
+    ] as const) {
+      for (const reason of reasons) {
+        vi.stubGlobal(
+          "fetch",
+          vi.fn(async (url: string, init?: RequestInit) => {
+            if (init?.method === "POST" && url.endsWith("/messages")) {
+              return new Response(
+                JSON.stringify({
+                  code: "CONFLICT",
+                  message: "raw server text",
+                  details: { reason },
+                }),
+                { status: 409 },
+              );
+            }
+
+            return new Response(JSON.stringify(detail()), { status: 200 });
+          }),
+        );
+        await act(async () => {
+          root.render(
+            createElement(
+              TestIntlProvider,
+              { locale, messages },
+              createElement(ScratchConversation, {
+                runId: "run-1",
+                canAct: true,
+              }),
+            ),
+          );
+        });
+        const sendBtn = [...container.querySelectorAll("button")].find(
+          (btn) => btn.textContent === "send",
+        )!;
+
+        await act(async () => sendBtn.click());
+        const alertText =
+          container.querySelector('[role="alert"]')?.textContent ?? "";
+
+        expect(alertText).toBe(messages.scratch.errors[reason]);
+        expect(alertText).not.toBe(messages.scratch.errorGeneric);
+      }
+    }
+  });
 });

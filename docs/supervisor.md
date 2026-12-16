@@ -1796,6 +1796,23 @@ never enter the protocol or the log. Procedure and phases:
 [`system-analytics/execution-data-cutover.md`](system-analytics/execution-data-cutover.md);
 operator runbook: [`deployment.md`](deployment.md#14-stage-b-execution-data-cut-over-upgrade-from-stage-a).
 
+**Multi-window uploads, capability freshness, and `workspace_file_ref` (Implemented — ADR-245).**
+`GET /capabilities` optionally includes `hostKey`, `bootId`, `storeId`,
+`multiWindowUploadV2`, and `workspaceFileRefV1` alongside the validated
+`structuredAskMediaVersion` / `structuredAskFileRunners` tuple (malformed
+`MAISTER_STRUCTURED_ASK_FILE_RUNNERS` degrades fail-closed with a WARN log and
+never returns HTTP 500; workload service templates forward the variable strictly
+to the workload process). Negotiated `multiWindowUploadV2` streams outbound
+uploads up to 25 MiB across sequential ≤8 MiB `HostWindowOffer`/`HostWindowAck`
+windows into one local workload `PUT /runtime-objects/{id}/content`, preserving
+`phase = "accepted"` receipts on mid-stream socket truncation for restart-from-zero
+while committing terminal `rejected` on complete-length digest mismatch.
+Negotiated `workspace_file_ref` prompt blocks resolve workspace-relative
+`file_path` references on the owning supervisor using race-safe `O_NOFOLLOW`
+confinement into a pinned turn-bound private read-only view, blocking the entire
+turn with zero ACP invocations if any item fails verification. See
+[`system-analytics/scratch-input-delivery.md`](system-analytics/scratch-input-delivery.md).
+
 ## Limitations on POC
 
 - **Trusted supervisor endpoints.** The legacy configuration keeps one active

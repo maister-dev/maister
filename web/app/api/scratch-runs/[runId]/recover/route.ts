@@ -480,8 +480,8 @@ export async function POST(
           log.error(
             {
               runId,
-              markErr:
-                markErr instanceof Error ? markErr.message : String(markErr),
+              errorType:
+                markErr instanceof Error ? markErr.name : typeof markErr,
             },
             "failed to mark scratch recovery prompt retryable",
           );
@@ -509,8 +509,7 @@ export async function POST(
         log.error(
           {
             runId,
-            markErr:
-              markErr instanceof Error ? markErr.message : String(markErr),
+            errorType: markErr instanceof Error ? markErr.name : typeof markErr,
           },
           "failed to mark scratch recovery prompt failure",
         ),

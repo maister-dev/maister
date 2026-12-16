@@ -304,7 +304,7 @@ authorized object ID. Keep existing range caps, integrity checks and
 attachment policy. C-09 proves the returned-byte digest and both the
 authorized and revoked read paths against the selected host.
 
-## Multi-window uploads, streamed range reads and Scratch holds (Designed — ADR-245)
+## Multi-window uploads, streamed range reads and Scratch holds (Implemented — ADR-245)
 
 Objects up to 25 MiB traverse outbound WSS and HTTPS-only channels over
 sequential ≤8 MiB windows (`multiWindowUploadV2`, migration `0506`) into one

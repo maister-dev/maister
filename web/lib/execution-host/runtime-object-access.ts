@@ -3,7 +3,7 @@ import "server-only";
 import type { Db } from "./db";
 import type { RuntimeObjectWithRun } from "@/lib/execution-host/runtime-objects";
 
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, or } from "drizzle-orm";
 
 import { WORKSPACE_CAPTURE_OBJECT_NAME, WORKSPACE_MEDIA_OBJECT_NAME } from "../../../runtime/workspace-change-preview";
 import { STRUCTURED_ASK_UPLOAD_OBJECT_NAME } from "../../../runtime/object-integrity";
@@ -12,7 +12,7 @@ import { requireProjectAction } from "@/lib/authz";
 import { assertCompanyRunReadAccess } from "@/lib/agents/company-run-read-access";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { getDb } from "@/lib/db/client";
-import { mediaPublications } from "@/lib/db/schema";
+import { mediaPublications, scratchAttachments, scratchTurnInputCaptures, scratchTurnInputItems } from "@/lib/db/schema";
 import { assertRunKnowledgeDisclosure, isRunKnowledgeUnavailable } from "@/lib/brain/knowledge-run-disclosure";
 import { assertLocalPackageAssistantActor } from "@/lib/scratch-runs/authorization";
 import { authorizeProjectScratchRun } from "@/lib/scratch-runs/visibility";
@@ -55,12 +55,82 @@ export function authorizeProjectObjectRead(
   };
 }
 
-async function authorizeCapturedObject(loaded: RuntimeObjectWithRun, userId: string): Promise<void> {
+const PROVISIONAL_CAPTURE_STATES = [
+  "staged",
+  "publishing",
+  "abandoned",
+] as const;
+
+async function assertNotProvisionalScratchObject(
+  loaded: RuntimeObjectWithRun,
+): Promise<void> {
+  if (loaded.runKind !== "scratch") return;
+
+  const db = getDb();
+  const [committed] = await db
+    .select({ id: scratchAttachments.id })
+    .from(scratchAttachments)
+    .where(
+      and(
+        eq(scratchAttachments.runId, loaded.object.runId),
+        or(
+          eq(scratchAttachments.runtimeObjectId, loaded.object.id),
+          and(
+            eq(scratchAttachments.kind, "uploaded_file"),
+            eq(scratchAttachments.value, loaded.object.id),
+          ),
+        ),
+      ),
+    )
+    .limit(1);
+
+  if (committed) return;
+
+  if (loaded.object.logicalName.startsWith("scratch-upload/")) {
+    throw runtimeObjectNotFound();
+  }
+
+  const [provisionalItem] = await db
+    .select({
+      state: scratchTurnInputCaptures.state,
+      turnScopeKey: scratchTurnInputCaptures.turnScopeKey,
+    })
+    .from(scratchTurnInputItems)
+    .innerJoin(
+      scratchTurnInputCaptures,
+      eq(scratchTurnInputItems.captureId, scratchTurnInputCaptures.id),
+    )
+    .where(
+      and(
+        eq(scratchTurnInputItems.runId, loaded.object.runId),
+        eq(scratchTurnInputItems.runtimeObjectId, loaded.object.id),
+      ),
+    )
+    .limit(1);
+
+  if (
+    provisionalItem &&
+    ((PROVISIONAL_CAPTURE_STATES as readonly string[]).includes(
+      provisionalItem.state,
+    ) ||
+      provisionalItem.turnScopeKey.startsWith("rebind-ask:"))
+  ) {
+    throw runtimeObjectNotFound();
+  }
+}
+
+async function authorizeCapturedObject(
+  loaded: RuntimeObjectWithRun,
+  userId: string,
+): Promise<void> {
   try {
     await getDb().transaction(authorizeProjectObjectRead(loaded, userId));
   } catch (error) {
-    if (isRunKnowledgeUnavailable(error) ||
-        (isMaisterError(error) && error.details?.reason === "resource_unavailable"))
+    if (
+      isRunKnowledgeUnavailable(error) ||
+      (isMaisterError(error) &&
+        error.details?.reason === "resource_unavailable")
+    )
       throw runtimeObjectNotFound();
     throw error;
   }
@@ -73,6 +143,7 @@ export async function authorizeRuntimeObjectActor(
   assertNativeObjectVisibility(loaded);
   if (loaded.object.logicalName === WORKSPACE_CAPTURE_OBJECT_NAME)
     return authorizeCapturedObject(loaded, userId);
+  await assertNotProvisionalScratchObject(loaded);
 
   if (loaded.companyId) {
     try {
@@ -143,6 +214,7 @@ export async function authorizeRuntimeObjectContentActor(
   assertNativeObjectVisibility(loaded);
   if (loaded.object.logicalName === WORKSPACE_CAPTURE_OBJECT_NAME)
     return authorizeCapturedObject(loaded, userId);
+  await assertNotProvisionalScratchObject(loaded);
 
   if (loaded.projectId) {
     if (loaded.runKind === "scratch") {

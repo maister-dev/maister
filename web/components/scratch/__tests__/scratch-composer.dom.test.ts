@@ -435,4 +435,121 @@ describe("ScratchComposer while the agent is busy", () => {
     await flush();
     expect(sent).toEqual([]);
   });
+
+  it("T29: renders dedicated Pending startup stage without agentBusy spinner or non-functional Stop button", async () => {
+    const container = document.createElement("div");
+    const root = createRoot(container);
+
+    document.body.appendChild(container);
+    roots.push(root);
+
+    act(() => {
+      root.render(
+        createElement(ScratchComposer, {
+          status: "Starting",
+          runStatus: "Pending",
+          preCreateStage: "pending_inputs",
+          pending: false,
+          quickReplies: [],
+          sendWhileBusy: true,
+          onRecover: async () => true,
+          onSend: async () => true,
+          onInterrupt: async () => true,
+        } as ScratchComposerProps),
+      );
+    });
+
+    expect(
+      container.querySelector('[data-testid="scratch-startup-stage"]'),
+    ).not.toBeNull();
+    expect(
+      container.querySelector('[data-testid="scratch-startup-stage"]')
+        ?.textContent,
+    ).toContain("scratch.startupStage.publishing_attachments");
+    expect(
+      container.querySelector('[data-testid="scratch-agent-busy"]'),
+    ).toBeNull();
+    expect(
+      container.querySelector('[data-testid="scratch-composer-stop"]'),
+    ).toBeNull();
+  });
+
+  it("T29: enables + Attachment metadata button while busy when sendsWhileBusy is true", async () => {
+    const busy = mountBusy({
+      status: "Running",
+      onSend: async () => true,
+      onInterrupt: async () => true,
+    });
+    const addMetaBtn = [...busy.container.querySelectorAll("button")].find(
+      (btn) => btn.textContent?.includes("scratch.attachment"),
+    );
+
+    expect(addMetaBtn).toBeDefined();
+    expect(addMetaBtn?.disabled).toBe(false);
+  });
+
+  it("T29: reuses requestId UUID across unchanged retry and rotates on draft edit or after success", async () => {
+    const seenRequestIds: Array<string | undefined> = [];
+    let shouldSucceed = false;
+    const container = document.createElement("div");
+    const root = createRoot(container);
+
+    document.body.appendChild(container);
+    roots.push(root);
+
+    act(() => {
+      root.render(
+        createElement(ScratchComposer, {
+          status: "WaitingForUser",
+          runStatus: "Running",
+          pending: false,
+          quickReplies: [],
+          onRecover: async () => true,
+          onSend: async (payload) => {
+            seenRequestIds.push(
+              (payload as { requestId?: string }).requestId,
+            );
+
+            return shouldSucceed;
+          },
+        }),
+      );
+    });
+
+    const textarea = container.querySelector<HTMLTextAreaElement>(
+      '[data-testid="scratch-message-composer"]',
+    )!;
+    const sendBtn = () =>
+      container.querySelector<HTMLButtonElement>(
+        '[data-testid="scratch-composer-send"]',
+      )!;
+
+    setTextarea(textarea, "retry me cleanly");
+    act(() => sendBtn().click());
+    await flush();
+
+    // First attempt failed -> draft restored -> unchanged retry MUST reuse same UUID
+    act(() => sendBtn().click());
+    await flush();
+
+    expect(seenRequestIds[0]).toMatch(/^[0-9a-f-]{36}$/i);
+    expect(seenRequestIds[1]).toBe(seenRequestIds[0]);
+
+    // Editing the draft rotates requestId; succeeding clears it for the next intentional send
+    shouldSucceed = true;
+    setTextarea(textarea, "retry me cleanly v2");
+    act(() => sendBtn().click());
+    await flush();
+
+    expect(seenRequestIds[2]).toMatch(/^[0-9a-f-]{36}$/i);
+    expect(seenRequestIds[2]).not.toBe(seenRequestIds[0]);
+
+    // Sending identical text AGAIN after previous success is a new intentional send -> fresh UUID
+    setTextarea(textarea, "retry me cleanly v2");
+    act(() => sendBtn().click());
+    await flush();
+
+    expect(seenRequestIds[3]).toMatch(/^[0-9a-f-]{36}$/i);
+    expect(seenRequestIds[3]).not.toBe(seenRequestIds[2]);
+  });
 });

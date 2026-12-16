@@ -392,3 +392,62 @@ test("Stage D v2 launch contract keeps source-pending fields distinct from froze
     }
   }
 });
+
+test("IT-SID-12 & IT-EDGE-SID-10: nginx Scratch cutover, deploy separation, and mixed-version compatibility contracts", () => {
+  const nginx = read("deploy/maister-web.nginx.conf");
+
+  // 1. Scoped /api/scratch-runs block allows 101m multipart uploads and disables SSE buffering
+  const scratchMatch = nginx.match(/location\s+\^~\s+\/api\/scratch-runs\s*\{([\s\S]*?)\}/);
+  assert.ok(scratchMatch, "deploy/maister-web.nginx.conf must define a scoped `location ^~ /api/scratch-runs` block");
+  const scratchBlock = scratchMatch[1];
+  assert.match(scratchBlock, /client_max_body_size\s+101m;/);
+  assert.match(scratchBlock, /proxy_buffering\s+off;/);
+  assert.match(scratchBlock, /proxy_cache\s+off;/);
+  assert.match(scratchBlock, /proxy_request_buffering\s+off;/);
+  assert.match(scratchBlock, /proxy_read_timeout\s+3600s;/);
+
+  // Other routes MUST stay tightly bounded (transfers 8m, receive 4k, send 2m, root unbounded-101m absent)
+  const transfersMatch = nginx.match(/location\s+\^~\s+\/api\/execution-host\/v1\/transfers\/\s*\{([\s\S]*?)\}/);
+  assert.ok(transfersMatch);
+  assert.match(transfersMatch[1], /client_max_body_size\s+8m;/);
+  const receiveMatch = nginx.match(/location\s+=\s+\/api\/execution-host\/v1\/receive\s*\{([\s\S]*?)\}/);
+  assert.ok(receiveMatch);
+  assert.match(receiveMatch[1], /client_max_body_size\s+4k;/);
+  const sendMatch = nginx.match(/location\s+=\s+\/api\/execution-host\/v1\/send\s*\{([\s\S]*?)\}/);
+  assert.ok(sendMatch);
+  assert.match(sendMatch[1], /client_max_body_size\s+2m;/);
+  const rootMatch = nginx.match(/location\s+\/\s*\{([\s\S]*?)\}/);
+  assert.ok(rootMatch);
+  assert.doesNotMatch(rootMatch[1], /client_max_body_size\s+101m;/);
+
+  // 2. Deploy separation: enrolled supervisor compose & production Dockerfile
+  const compose = YAML.parse(read("deploy/compose.enrolled-supervisor.yml"));
+  assert.equal(compose.services.connector.user, "1000:1000");
+  assert.equal(compose.services.connector.read_only, true);
+  assert.deepEqual(compose.services.connector.cap_drop, ["ALL"]);
+  assert.ok(compose.services.connector.security_opt.includes("no-new-privileges:true"));
+  assert.ok(compose.services.connector.volumes.includes("workload_ipc:/run/maister-supervisor:ro"));
+  assert.equal(compose.services.workload.read_only, true);
+  assert.deepEqual(compose.services.workload.cap_drop, ["ALL"]);
+  assert.ok(compose.services.workload.security_opt.includes("no-new-privileges:true"));
+  assert.ok(Object.hasOwn(compose.services.workload.environment, "MAISTER_STRUCTURED_ASK_FILE_RUNNERS"));
+  assert.ok(!Object.hasOwn(compose.services.connector.environment, "MAISTER_STRUCTURED_ASK_FILE_RUNNERS"));
+  assert.ok(compose.services.workload.command.includes("/run/maister-supervisor/workload.sock"));
+
+  const dockerfile = read("Dockerfile");
+  assert.match(dockerfile, /USER app/);
+  assert.match(dockerfile, /test -r \/app\/mcp\/dist\/main\.js/);
+
+  // 3. Mixed-version capability & channel compatibility (optional ADR-245 fields keep legacy peers valid)
+  const supervisorApi = YAML.parse(read("docs/api/supervisor.openapi.yaml"));
+  const capSchema = supervisorApi.components.schemas.ExecutionHostCapabilities;
+  const requiredCaps = new Set(capSchema.required ?? []);
+  for (const field of ["hostKey", "bootId", "storeId", "multiWindowUploadV2", "workspaceFileRefV1"]) {
+    assert.ok(Object.hasOwn(capSchema.properties, field), `ExecutionHostCapabilities missing ${field}`);
+    assert.ok(!requiredCaps.has(field), `${field} must remain optional for mixed-version supervisor compatibility`);
+  }
+  const channelSchemas = JSON.parse(read("runtime/execution-host-channel.schema.json"));
+  assert.ok(Object.hasOwn(channelSchemas, "HostTransferOffer"));
+  assert.ok(Object.hasOwn(channelSchemas, "HostWindowOffer"));
+  assert.ok(Object.hasOwn(channelSchemas, "HostWindowAck"));
+});

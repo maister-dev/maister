@@ -28,6 +28,20 @@ export type ScratchDialogStatus =
   | "Done"
   | "Abandoned";
 
+export type ScratchPreCreateStage =
+  | "pending_workspace"
+  | "pending_inputs"
+  | "ready_for_create"
+  | "claimed_for_create"
+  | "create_issued";
+
+export type ScratchStartupStage =
+  | "preparing_workspace"
+  | "publishing_attachments"
+  | "waiting_for_slot"
+  | "starting_session"
+  | "blocked";
+
 export type AttachmentKind = "issue_url" | "file_path" | "text_note";
 export type StoredAttachmentKind = AttachmentKind | "uploaded_file";
 
@@ -100,6 +114,7 @@ export type ScratchDetail = {
     baseCommit: string;
     targetBranch: string | null;
     dialogStatus: ScratchDialogStatus;
+    preCreateStage?: ScratchPreCreateStage | null;
     errorCode: string | null;
     errorMessage: string | null;
     // ADR-183 D-M3s: set while the execution host's outbox pressure paused
@@ -159,6 +174,7 @@ export type ComposerAttachment = {
 export type ApiError = {
   code?: string;
   message?: string;
+  reason?: string;
   details?: {
     reason?: string;
     causeCode?: string;
@@ -167,10 +183,118 @@ export type ApiError = {
   };
 };
 
+const SCRATCH_ERROR_REASON_KEYS: Readonly<Record<string, string>> = {
+  workspace_protocol_unsupported: "errors.workspace_protocol_unsupported",
+  runner_unqualified: "errors.runner_unqualified",
+  launch_runner_readiness_required: "errors.runner_unqualified",
+  file_limit_exceeded: "errors.file_limit_exceeded",
+  payload_too_large: "errors.payload_too_large",
+  json_body_too_large: "errors.payload_too_large",
+  knowledge_body_too_large: "errors.payload_too_large",
+  invalid_media: "errors.invalid_media",
+  decoder_busy: "errors.decoder_busy",
+  invalid_file_reference: "errors.invalid_file_reference",
+  transfer_interrupted: "errors.transfer_interrupted",
+  pending_recovery: "errors.pending_recovery",
+  unsafe_to_retry: "errors.unsafe_to_retry",
+  workspace_input_changed: "errors.workspace_input_changed",
+  request_id_conflict: "errors.request_id_conflict",
+  launch_key_conflict: "errors.launch_key_conflict",
+  capacity_exhausted: "errors.capacity_exhausted",
+  launch_execution_host_capacity: "errors.capacity_exhausted",
+  host_unavailable: "errors.host_unavailable",
+  launch_execution_host_unavailable: "errors.host_unavailable",
+  launch_execution_host_draining: "errors.host_unavailable",
+  project_binding_required: "errors.host_unavailable",
+  facade_web_unreachable: "errors.host_unavailable",
+  launch_interactive_origin_required:
+    "errors.launch_interactive_origin_required",
+  context_exhausted: "errors.context_exhausted",
+  busy: "errors.busy",
+  validation_error: "errors.validation_error",
+  answer_media_delivery_unavailable: "errors.answer_media_delivery_unavailable",
+  sender_grant_revoked: "errors.sender_grant_revoked",
+  run_unavailable: "errors.run_unavailable",
+  linked_task_requires_project_visibility:
+    "errors.linked_task_requires_project_visibility",
+  private_scratch_managed_branch: "errors.private_scratch_managed_branch",
+  project_git_source_unavailable: "errors.project_git_source_unavailable",
+};
+
 export function errorText(payload: ApiError | null): string {
-  void payload;
+  const reason = payload?.details?.reason ?? payload?.reason;
+
+  if (reason && Object.hasOwn(SCRATCH_ERROR_REASON_KEYS, reason)) {
+    return SCRATCH_ERROR_REASON_KEYS[reason]!;
+  }
 
   return "errorGeneric";
+}
+
+export function pendingStartupStage(args: {
+  runStatus: string | null | undefined;
+  dialogStatus: ScratchDialogStatus;
+  preCreateStage?: ScratchPreCreateStage | null;
+  errorCode?: string | null;
+}): ScratchStartupStage | null {
+  const isPreSessionPending =
+    args.runStatus === "Pending" ||
+    args.preCreateStage === "pending_workspace" ||
+    args.preCreateStage === "pending_inputs" ||
+    args.preCreateStage === "ready_for_create" ||
+    args.preCreateStage === "claimed_for_create";
+
+  if (!isPreSessionPending && args.dialogStatus !== "Starting") {
+    return null;
+  }
+
+  if (args.errorCode) {
+    return "blocked";
+  }
+
+  if (args.preCreateStage === "pending_workspace") {
+    return "preparing_workspace";
+  }
+  if (args.preCreateStage === "pending_inputs") {
+    return "publishing_attachments";
+  }
+  if (
+    args.preCreateStage === "ready_for_create" ||
+    args.preCreateStage === "claimed_for_create"
+  ) {
+    return "waiting_for_slot";
+  }
+
+  return "starting_session";
+}
+
+export function isPreSessionScratchPending(args: {
+  runStatus: string | null | undefined;
+  preCreateStage?: ScratchPreCreateStage | null;
+}): boolean {
+  return (
+    args.runStatus === "Pending" ||
+    args.preCreateStage === "pending_workspace" ||
+    args.preCreateStage === "pending_inputs" ||
+    args.preCreateStage === "ready_for_create" ||
+    args.preCreateStage === "claimed_for_create"
+  );
+}
+
+/**
+ * Stable draft fingerprint for files so React re-renders or copied arrays with
+ * identical files preserve the same `requestId` / `launchKey`, while any edit
+ * to file selection, size, type, or order rotates the key cleanly.
+ */
+export function stableScratchFilesFingerprint(files: readonly File[]): string {
+  if (files.length === 0) return "";
+
+  return files
+    .map(
+      (file, index) =>
+        `${index}:${file.name}:${file.size}:${file.type}:${file.lastModified}`,
+    )
+    .join("|");
 }
 
 // ADR-175 2026-09-26: a Recover refused because the run is not `Crashed` names
@@ -179,8 +303,13 @@ export function recoverErrorText(payload: ApiError | null): string {
   if (
     payload?.code !== "CONFLICT" ||
     payload.details?.reason !== "scratch_not_recoverable"
-  )
+  ) {
+    if (payload?.code === "CONFLICT" && payload.details?.reason === "busy") {
+      return "errorGeneric";
+    }
+
     return errorText(payload);
+  }
   if (payload.details.status === "Failed") return "recoverRefused.Failed";
   if (payload.details.status === "NeedsInputIdle")
     return "recoverRefused.NeedsInputIdle";

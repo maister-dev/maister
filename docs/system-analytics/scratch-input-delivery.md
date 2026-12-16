@@ -1,6 +1,6 @@
 # Scratch input delivery, file capabilities, and multi-window runtime objects
 
-**Status:** Designed ([ADR-245](../decisions/adr-245.md)). Requirements are frozen below; implementation progress and primary test ownership are tracked in [Scratch input delivery traceability](scratch-input-delivery-traceability.md).
+**Status:** Implemented ([ADR-245](../decisions/adr-245.md)). Requirements are frozen below; implementation progress and primary test ownership are tracked in [Scratch input delivery traceability](scratch-input-delivery-traceability.md).
 
 ## Purpose
 

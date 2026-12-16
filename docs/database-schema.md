@@ -6704,11 +6704,11 @@ This workspace uses the main and Brain migration ledgers in the same PostgreSQL 
 - [Projects](db/projects-domain.md#shared-knowledge-workspace-implemented) owns installation authoring revisions and decisions and the project's prospective task generation.
 - [Runs](db/runs-domain.md#shared-knowledge-workspace-implemented) owns navigation order and the immutable source audience witness for Scratch lessons.
 
-## Multi-window relay and Scratch input delivery persistence (Designed — ADR-245)
+## Multi-window relay and Scratch input delivery persistence (Implemented — ADR-245)
 
-Two strictly additive forward migrations follow `0505_stage_d_browser_authorization_indexes` in the main Drizzle lineage (`web/lib/db/schema.ts`), preserving all existing Stage D v1 relays, pre-0507 `scratch_runs` (`launch_key`/`launch_digest`), and legacy `scratch_attachments` (`storage_path` set, `ordinal IS NULL`).
+Strictly additive forward migrations (`0506_stage_d_multi_window_relay`, `0507_scratch_input_delivery`, and `0509_scratch_input_composite_ownership`) follow `0505_stage_d_browser_authorization_indexes` in the main Drizzle lineage (`web/lib/db/schema.ts`), preserving all existing Stage D v1 relays, pre-0507 `scratch_runs` (`launch_key`/`launch_digest`), and legacy `scratch_attachments` (`storage_path` set, `ordinal IS NULL`).
 
-### Migration A — `0506_stage_d_multi_window_relay` (Designed)
+### Migration A — `0506_stage_d_multi_window_relay` (Implemented)
 
 Extends `execution_host_read_relays` without relaxing its 8 MiB per-window byte ceiling:
 
@@ -6719,7 +6719,7 @@ Extends `execution_host_read_relays` without relaxing its 8 MiB per-window byte 
 | Partial indexes | `execution_host_read_relays_active_slots_idx(host_id, expires_at) WHERE state IN ('queued','running')`; `execution_host_read_relays_window_dispatch_idx(owner_gateway_id, window_expires_at) WHERE state = 'running' AND window_state = 'window_ready'`. |
 | Predecessor upgrade seeds | Active `queued`, `running`, `done`, and `failed` v1 `execution_host_read_relays` rows (with and without `transfer_bytes` / `transfer_claimed`) must upgrade cleanly to `window_state = 'single'`, `window_index = 0`, `window_offset = 0`, `attempt_id = NULL` without tripping `execution_host_read_relays_transfer_ck`. |
 
-### Migration B — `0507_scratch_input_delivery` (Designed)
+### Migration B — `0507_scratch_input_delivery` & `0509_scratch_input_composite_ownership` (Implemented)
 
 Designed once for Phases 3–5 so `workspace_input_captures` (protected by `stage_c_workspace_input_capture_guard`) and `guard_project_token_run_origin()` (`launch_key IS NOT NULL`) remain completely unaffected:
 

@@ -275,6 +275,12 @@ repositories and a second supervisor with isolated API keys for another project
 perimeter. Ensure every runner profile you expect to launch on a host has its
 binary and credentials present on that host.
 
+### File transfers and Structured Ask capabilities
+
+Enrolled supervisors transfer runtime objects and Scratch attachments up to 25 MiB over sequential ≤8 MiB windows on both WSS and HTTPS long polling, keeping control frames, heartbeats, and cancellation responsive during large uploads. If you place nginx in front of MAIster Web, use the scoped `location ^~ /api/scratch-runs` block in `deploy/maister-web.nginx.conf` (`client_max_body_size 101m` and `proxy_buffering off`) while keeping `/api/execution-host/v1/transfers/` at `8m`.
+
+To qualify specific `adapter:model` pairs for AI Structured Ask file replies, set `MAISTER_STRUCTURED_ASK_FILE_RUNNERS` on the **workload** service (never on the connector). Plain Scratch uploads, artifact publication, and CLI/check form bindings work on capable hosts without setting `MAISTER_STRUCTURED_ASK_FILE_RUNNERS`. Downlevel hosts stay on single-window ≤8 MiB transfers and refuse incompatible >8 MiB or remote file-reference requests cleanly without disrupting existing Runs.
+
 ## Prepare the selected MCP servers
 
 HTTP MCP connections originate on the assigned execution host. Verify its DNS,

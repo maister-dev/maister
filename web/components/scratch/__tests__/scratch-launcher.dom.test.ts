@@ -132,3 +132,234 @@ it("sends the chosen runner and effort with a native file attachment", async () 
     vi.unstubAllGlobals();
   }
 });
+
+it("T29: supports inherited/Auto/pinned placement surviving validation errors, ordinary requestId vs launchKey separation, and post-commit Cancel safety", async () => {
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  const postedPayloads: Array<Record<string, unknown>> = [];
+  const optionsUrls: string[] = [];
+  let postAttempt = 0;
+  let abortedPostSignal = false;
+  const streamHold = { release: () => {} };
+  const stopUrls: string[] = [];
+
+  const fetcher = vi.fn(async (url: string, init?: RequestInit) => {
+    if (url.startsWith("/api/scratch-runs/launch-options")) {
+      optionsUrls.push(url);
+      const parsedUrl = new URL(url, "https://maister.test");
+      const pinnedHost = parsedUrl.searchParams.get("executionHostId");
+      const placementKind = parsedUrl.searchParams.get("placementKind");
+
+      return Response.json({
+        machine:
+          pinnedHost === "host-b"
+            ? { id: "host-b", label: "Mac Studio B", readOnly: false }
+            : placementKind === "anyEligible"
+              ? { id: "auto", label: "Auto", readOnly: false }
+              : { id: "local", label: "Local machine", readOnly: false },
+        placement: {
+          policy:
+            pinnedHost === "host-b"
+              ? { kind: "pinned", executionHostId: "host-b" }
+              : placementKind === "anyEligible"
+                ? { kind: "anyEligible" }
+                : null,
+          inherited: !placementKind && !pinnedHost,
+          autoPlacementEnabled: true,
+          defaultExecutionHostId: null,
+          choices: [
+            { id: "host-a", displayName: "Linux Host A" },
+            { id: "host-b", displayName: "Mac Studio B" },
+          ],
+        },
+        projects: [
+          {
+            id: "project",
+            slug: "fixture",
+            name: "Fixture",
+            mainBranch: "main",
+          },
+        ],
+        selectedProjectId: "project",
+        defaultBaseBranch: pinnedHost === "host-b" ? "host-b-main" : "main",
+        defaultRunnerId: pinnedHost === "host-b" ? "runner-b" : "runner-a",
+        branches:
+          pinnedHost === "host-b"
+            ? ["host-b-main", "feature/remote"]
+            : ["main"],
+        runners: [
+          {
+            id: pinnedHost === "host-b" ? "runner-b" : "runner-a",
+            displayLabel: pinnedHost === "host-b" ? "Runner B" : "Runner A",
+            adapter: "codex",
+            capabilityAgent: "codex",
+            model: "gpt-5",
+            providerKind: "openai",
+            permissionPolicy: "default",
+            enabled: true,
+            ready: true,
+          },
+        ],
+        workModes: [{ id: "auto", label: "Auto", selectedByDefault: true }],
+        reasoningEfforts: [
+          { id: "high", label: "High", selectedByDefault: true },
+        ],
+        capabilities: {
+          mcps: [],
+          skills: [],
+          rules: [],
+          agentDefinitions: [],
+          restrictions: [],
+          defaultSelectedMcpIds: [],
+        },
+      });
+    }
+
+    if (url === "/api/scratch-runs") {
+      postAttempt += 1;
+      const bodyObj =
+        init?.body instanceof FormData
+          ? JSON.parse(String(init.body.get("payload")))
+          : JSON.parse(String(init?.body ?? "{}"));
+
+      postedPayloads.push(bodyObj);
+
+      if (postAttempt === 1) {
+        return Response.json(
+          {
+            code: "CONFLICT",
+            message: "transfer interrupted",
+            details: { reason: "transfer_interrupted" },
+          },
+          { status: 409 },
+        );
+      }
+
+      init?.signal?.addEventListener("abort", () => {
+        abortedPostSignal = true;
+      });
+
+      const stream = new ReadableStream<Uint8Array>({
+        async start(controller) {
+          const enc = new TextEncoder();
+
+          controller.enqueue(
+            enc.encode(
+              `data: ${JSON.stringify({
+                type: "scratch.launch_progress",
+                stage: "workspace_preparing",
+                runId: "run-committed-1",
+                dialogUrl: "/scratch-runs/run-committed-1",
+              })}\n\n`,
+            ),
+          );
+          await new Promise<void>((resolve) => {
+            streamHold.release = resolve;
+          });
+          controller.close();
+        },
+      });
+
+      return new Response(stream, {
+        status: 200,
+        headers: { "Content-Type": "text/event-stream" },
+      });
+    }
+
+    if (url === "/api/scratch-runs/run-committed-1/stop") {
+      stopUrls.push(url);
+
+      return Response.json({ stopped: true });
+    }
+
+    return Response.json([]);
+  });
+
+  document.body.append(host);
+  vi.stubGlobal("fetch", fetcher);
+  try {
+    await act(async () => {
+      root.render(
+        createElement<ScratchLauncherProps>(ScratchLauncher, {
+          initialProjectId: "project",
+          initialPrompt: "Run on Mac Studio B",
+        }),
+      );
+    });
+
+    // Select pinned host-b via machine selector
+    const machineTrigger = host.querySelector<HTMLButtonElement>(
+      'button[aria-haspopup="listbox"][aria-label="machine"]',
+    );
+
+    expect(machineTrigger).not.toBeNull();
+    await act(async () => machineTrigger!.click());
+    const hostBOption = document.querySelector<HTMLElement>(
+      '[role="option"][data-key="v:pinned:host-b"]',
+    );
+
+    expect(hostBOption).not.toBeNull();
+    await act(async () => hostBOption!.click());
+
+    // Host-scoped launch options fetched with placementKind=pinned&executionHostId=host-b
+    expect(
+      optionsUrls.some(
+        (u) =>
+          u.includes("placementKind=pinned") &&
+          u.includes("executionHostId=host-b"),
+      ),
+    ).toBe(true);
+
+    // First submit fails with 409 transfer_interrupted -> selection survives and error is specific
+    const submit = host.querySelector<HTMLButtonElement>(
+      'button[type="submit"]',
+    )!;
+
+    await act(async () => submit.click());
+    expect(postedPayloads[0]).toMatchObject({
+      projectId: "project",
+      baseBranch: "host-b-main",
+      runnerId: "runner-b",
+      placement: { kind: "pinned", executionHostId: "host-b" },
+      requestId: expect.stringMatching(/^[0-9a-f-]{36}$/i),
+    });
+    expect(postedPayloads[0]).not.toHaveProperty("launchKey");
+    // Specific error reason mapped, not generic
+    expect(host.textContent).toContain("transfer_interrupted");
+
+    // Second submit (unchanged retry) MUST reuse the exact same requestId and placement!
+    let secondSubmitPromise: Promise<void>;
+
+    await act(async () => {
+      secondSubmitPromise = (async () => {
+        submit.click();
+      })();
+      await secondSubmitPromise;
+    });
+
+    expect(postedPayloads[1]).toMatchObject({
+      placement: { kind: "pinned", executionHostId: "host-b" },
+      requestId: postedPayloads[0]?.requestId,
+    });
+
+    // Post-commit stage arrived with runId -> Cancel must NOT abort fetch; Stop run button calls /stop
+    const stopBtn = [...host.querySelectorAll("button")].find(
+      (btn) => btn.textContent === "stop",
+    );
+
+    expect(stopBtn).toBeDefined();
+    await act(async () => stopBtn!.click());
+    expect(abortedPostSignal).toBe(false);
+    expect(stopUrls).toEqual(["/api/scratch-runs/run-committed-1/stop"]);
+
+    streamHold.release();
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+  } finally {
+    streamHold.release();
+    act(() => root.unmount());
+    host.remove();
+    vi.unstubAllGlobals();
+  }
+});

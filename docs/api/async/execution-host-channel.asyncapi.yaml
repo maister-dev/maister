@@ -25,7 +25,7 @@ channels:
       corresponding read reply on the control channel carries the status, Range and integrity
       headers. A single-window upload starts at offset zero and returns sealed metadata under
       the original command ID. An empty object uses the same authenticated socket with zero byte
-      frames. When multiWindowUploadV2 is negotiated (Designed — ADR-245), uploads up to 25 MiB
+      frames. When multiWindowUploadV2 is negotiated (Implemented — ADR-245), uploads up to 25 MiB
       stream sequentially across at most four <=8 MiB HostWindowOffer frames paired with non-fatal
       HostWindowAck frames under a fixed 120s attempt / 20s window / 15s ticket / 20s final-reply
       budget.

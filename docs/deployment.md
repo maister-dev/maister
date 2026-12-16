@@ -417,8 +417,21 @@ sudo nginx -t && sudo systemctl reload nginx
 ```
 
 The proxy disables buffering on `/api/runs/` — the run-event SSE stream stalls
-behind a buffering proxy. (Caddy: `reverse_proxy 127.0.0.1:3000` with
-`flush_interval -1` for that path.)
+behind a buffering proxy. It also defines a scoped `location ^~ /api/scratch-runs`
+block with `client_max_body_size 101m;`, `proxy_request_buffering off;`,
+`proxy_buffering off;`, `proxy_cache off;`, and `proxy_read_timeout 3600s;` so
+Scratch multipart uploads (up to 100 MiB files + 1 MiB framing) and staged
+launch SSE streams work without raising limits on `/api/execution-host/v1/transfers/`
+(which stays bounded at `8m`) or other routes. (Caddy: `reverse_proxy 127.0.0.1:3000`
+with `flush_interval -1` for `/api/runs/` and `/api/scratch-runs`.)
+
+This lineage reserves `0508` for execution command requests and `0509` for Scratch composite ownership. A database that applied the separate Scratch branch's `0508` requires a reviewed lineage migration before using this build. Preserve the original migration journal.
+
+For ADR-245 multi-window outbound uploads and addressed Scratch input delivery,
+apply the ordered migrations through `0509`, update Web replicas before
+enabling new admission or multi-window relay writers, and upgrade enrolled
+workload/connector pairs; downlevel peers stay single-window (≤8 MiB) without
+breaking existing Runs.
 
 ### Outbound supervisor TLS
 

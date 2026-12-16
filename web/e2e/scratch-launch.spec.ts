@@ -162,3 +162,164 @@ test("Cmd/Ctrl+K opens the primary launch dialog", async ({ page }) => {
   await page.keyboard.press("Escape");
   await expect(page.getByRole("dialog")).toHaveCount(0);
 });
+
+test("E2E-SID-12 T29 scratch launcher placement selector survives validation errors, sends valid placement payloads, and reuses requestId across retries", async ({
+  page,
+}) => {
+  const fx = loadFixtures().byKey.scratch;
+  const postedPayloads: Array<Record<string, unknown>> = [];
+  const optionQueries: string[] = [];
+
+  await page.route("**/api/scratch-runs/launch-options*", async (route) => {
+    const reqUrl = new URL(route.request().url());
+
+    optionQueries.push(reqUrl.search);
+    const placementKind = reqUrl.searchParams.get("placementKind");
+    const executionHostId = reqUrl.searchParams.get("executionHostId");
+    const pinnedB =
+      placementKind === "pinned" && executionHostId === "e2e-host-b";
+
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        machine: pinnedB
+          ? { id: "e2e-host-b", label: "Remote Host B", readOnly: false }
+          : placementKind === "anyEligible"
+            ? { id: "auto", label: "Auto", readOnly: false }
+            : { id: "local", label: "Local machine", readOnly: false },
+        placement: {
+          policy: pinnedB
+            ? { kind: "pinned", executionHostId: "e2e-host-b" }
+            : placementKind === "anyEligible"
+              ? { kind: "anyEligible" }
+              : null,
+          inherited: !placementKind && !executionHostId,
+          autoPlacementEnabled: true,
+          defaultExecutionHostId: null,
+          choices: [
+            { id: "e2e-host-a", displayName: "Remote Host A" },
+            { id: "e2e-host-b", displayName: "Remote Host B" },
+          ],
+        },
+        projects: [
+          {
+            id: fx.projectId,
+            slug: fx.projectSlug,
+            name: "E2E Scratch Placement",
+            mainBranch: "main",
+          },
+        ],
+        selectedProjectId: fx.projectId,
+        defaultBaseBranch: pinnedB ? "remote-b-main" : "main",
+        defaultRunnerId: fx.runnerId,
+        branches: pinnedB ? ["remote-b-main", "feature/host-b"] : ["main"],
+        runners: [
+          {
+            id: fx.runnerId,
+            displayLabel: pinnedB ? "Host B Runner" : "Default Runner",
+            adapter: "codex",
+            capabilityAgent: "codex",
+            model: "gpt-5",
+            providerKind: "openai",
+            permissionPolicy: "default",
+            enabled: true,
+            ready: true,
+          },
+        ],
+        workModes: [{ id: "auto", label: "Auto", selectedByDefault: true }],
+        reasoningEfforts: [
+          { id: "high", label: "High", selectedByDefault: true },
+        ],
+        capabilities: {
+          mcps: [],
+          skills: [],
+          rules: [],
+          agentDefinitions: [],
+          restrictions: [],
+          defaultSelectedMcpIds: [],
+        },
+      }),
+    });
+  });
+
+  await page.route("**/api/scratch-runs", async (route) => {
+    if (route.request().method() !== "POST") return route.continue();
+    const raw = route.request().postData() ?? "{}";
+
+    postedPayloads.push(JSON.parse(raw) as Record<string, unknown>);
+    await route.fulfill({
+      status: 409,
+      contentType: "application/json",
+      body: JSON.stringify({
+        code: "CONFLICT",
+        message: "transfer interrupted",
+        details: { reason: "transfer_interrupted" },
+      }),
+    });
+  });
+
+  await page.goto(`/scratch-runs/new?projectId=${fx.projectId}`);
+  const form = page.locator("main");
+
+  await expect(form.locator('button[aria-label="Machine"]')).toBeVisible();
+  await form
+    .getByLabel("What do you want to do?")
+    .fill("Verify placement and retry idempotency.");
+
+  // 1. Inherited default omits `placement` and includes ordinary `requestId` UUID
+  await form.getByRole("button", { name: "Launch scratch run" }).click();
+  await expect(
+    form.getByText(
+      "Attachment transfer was interrupted before completion. Retry sending — your draft and request ID are preserved.",
+    ),
+  ).toBeVisible();
+  expect(postedPayloads[0]).not.toHaveProperty("placement");
+  expect(postedPayloads[0]).not.toHaveProperty("launchKey");
+  expect(postedPayloads[0]?.requestId).toMatch(/^[0-9a-f-]{36}$/i);
+
+  // 2. Select pinned host -> loads host-scoped branches & survives 409 error
+  const machineTrigger = form.locator('button[aria-label="Machine"]');
+
+  await chooseSelectOption(form, machineTrigger, { value: "pinned:e2e-host-b" });
+  await expectSelectedOption(form, "Base branch", "remote-b-main");
+  await form.getByRole("button", { name: "Launch scratch run" }).click();
+  await expect(
+    form.getByText(
+      "Attachment transfer was interrupted before completion. Retry sending — your draft and request ID are preserved.",
+    ),
+  ).toBeVisible();
+  expect(postedPayloads[1]).toMatchObject({
+    baseBranch: "remote-b-main",
+    placement: { kind: "pinned", executionHostId: "e2e-host-b" },
+  });
+  expect(postedPayloads[1]?.requestId).not.toBe(postedPayloads[0]?.requestId);
+
+  // 3. Unchanged retry preserves pinned host selection AND reuses exact requestId
+  await form.getByRole("button", { name: "Launch scratch run" }).click();
+  await expect
+    .poll(() => postedPayloads.length)
+    .toBe(3);
+  expect(postedPayloads[2]).toMatchObject({
+    baseBranch: "remote-b-main",
+    placement: { kind: "pinned", executionHostId: "e2e-host-b" },
+    requestId: postedPayloads[1]?.requestId,
+  });
+
+  // 4. Switch to Auto -> sends { kind: "anyEligible" }
+  await chooseSelectOption(form, machineTrigger, { value: "anyEligible" });
+  await form.getByRole("button", { name: "Launch scratch run" }).click();
+  await expect
+    .poll(() => postedPayloads.length)
+    .toBe(4);
+  expect(postedPayloads[3]).toMatchObject({
+    placement: { kind: "anyEligible" },
+  });
+  expect(
+    optionQueries.some(
+      (q) =>
+        q.includes("placementKind=pinned") &&
+        q.includes("executionHostId=e2e-host-b"),
+    ),
+  ).toBe(true);
+});

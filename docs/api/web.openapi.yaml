@@ -8749,7 +8749,7 @@ paths:
         - name: executionHostId
           in: query
           required: false
-          description: "(Designed — ADR-245) Optional candidate supervisor ID to scope host-side branches and runner readiness preview."
+          description: "(Implemented — ADR-245) Optional candidate supervisor ID to scope host-side branches and runner readiness preview."
           schema: { type: string, minLength: 1, maxLength: 128 }
       responses:
         "200":
@@ -46372,7 +46372,7 @@ components:
             readOnly: { type: boolean }
         placementOptions:
           type: object
-          description: "(Designed — ADR-245) Project default placement and eligible supervisor candidates for Scratch launch."
+          description: "(Implemented — ADR-245) Project default placement and eligible supervisor candidates for Scratch launch."
           properties:
             projectDefault:
               type: string
@@ -46558,12 +46558,12 @@ components:
           type: integer
           minimum: 0
           nullable: true
-          description: "(Designed — ADR-245) Zero-based turn attachment ordinal; null for pre-0507 historical rows."
+          description: "(Implemented — ADR-245) Zero-based turn attachment ordinal; null for pre-0507 historical rows."
         runtimeObjectId:
           type: string
           format: uuid
           nullable: true
-          description: "(Designed — ADR-245) Run-scoped attachment runtime object ID for uploaded files."
+          description: "(Implemented — ADR-245) Run-scoped attachment runtime object ID for uploaded files."
         createdAt: { type: string, format: date-time }
     PostScratchRunBody:
       type: object
@@ -46587,7 +46587,7 @@ components:
         requestId:
           type: string
           format: uuid
-          description: "(Designed — ADR-245) Optional client idempotency UUID for ordinary Scratch launch retries. Strictly separate from `launchKey` (never confers `product_scratch` capability) and mutually exclusive with `launchKey` (`400 VALIDATION_ERROR`). Identical canonical replay returns the authorized existing Run; changed canonical payload returns `409 CONFLICT` (`request_id_conflict`)."
+          description: "(Implemented — ADR-245) Optional client idempotency UUID for ordinary Scratch launch retries. Strictly separate from `launchKey` (never confers `product_scratch` capability) and mutually exclusive with `launchKey` (`400 VALIDATION_ERROR`). Identical canonical replay returns the authorized existing Run; changed canonical payload returns `409 CONFLICT` (`request_id_conflict`)."
         placement:
           $ref: "#/components/schemas/TaskLaunchPlacementV2"
         productSource:
@@ -46673,7 +46673,7 @@ components:
         requestId:
           type: string
           format: uuid
-          description: "(Designed — ADR-245) Optional client idempotency UUID scoped to actor and Run. Identical canonical replay returns the existing accepted outcome; changed payload returns `409 CONFLICT` (`request_id_conflict`). Conflicting `requestId` + `viaOperationId` pairs are rejected."
+          description: "(Implemented — ADR-245) Optional client idempotency UUID scoped to actor and Run. Identical canonical replay returns the existing accepted outcome; changed payload returns `409 CONFLICT` (`request_id_conflict`). Conflicting `requestId` + `viaOperationId` pairs are rejected."
         attachments:
           type: array
           maxItems: 20
@@ -47031,7 +47031,7 @@ components:
         requestId:
           type: string
           format: uuid
-          description: "(Designed — ADR-245) Optional client idempotency UUID scoped to actor and Run. Identical canonical replay returns the existing accepted outcome; changed payload returns `409 CONFLICT` (`request_id_conflict`). Conflicting `requestId` + `viaOperationId` pairs are rejected."
+          description: "(Implemented — ADR-245) Optional client idempotency UUID scoped to actor and Run. Identical canonical replay returns the existing accepted outcome; changed payload returns `409 CONFLICT` (`request_id_conflict`). Conflicting `requestId` + `viaOperationId` pairs are rejected."
         attachments:
           type: array
           maxItems: 0
@@ -47321,7 +47321,7 @@ components:
               type: string
               nullable: true
               enum: [pending_workspace, pending_inputs, ready_for_create, claimed_for_create, create_issued, blocked]
-              description: "(Designed — ADR-245) Durable preparation and input-publication stage while a host-owned Scratch Run is Pending/Starting."
+              description: "(Implemented — ADR-245) Durable preparation and input-publication stage while a host-owned Scratch Run is Pending/Starting."
             errorMetadata:
               type: object
               nullable: true

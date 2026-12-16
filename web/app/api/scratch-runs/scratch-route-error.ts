@@ -5,12 +5,20 @@ import type { NextResponse } from "next/server";
 
 import { privateJson } from "@/lib/api/private-json";
 import { isMaisterError, type MaisterError } from "@/lib/errors";
+import { SCRATCH_LAUNCH_ERROR_REASONS } from "@/lib/runs/launch-progress";
 import { isRunUnavailableError } from "@/lib/scratch-runs/visibility";
 import { SCRATCH_SHARE_CONFIRMATION_REQUIRED } from "@/lib/scratch-runs/visibility-contract";
+
+const LAUNCH_ERROR_FORWARDED_DETAILS: Readonly<
+  Record<string, readonly string[]>
+> = Object.fromEntries(
+  SCRATCH_LAUNCH_ERROR_REASONS.map((reason) => [reason, []]),
+);
 
 // Closed allow-list of `details.reason` tokens and extra string fields safe to
 // serialize in JSON error responses. Everything else keeps `{ code, message }`.
 const FORWARDED_DETAILS: Readonly<Record<string, readonly string[]>> = {
+  ...LAUNCH_ERROR_FORWARDED_DETAILS,
   run_unavailable: [],
   scratch_visibility_author_only: [],
   scratch_linked_to_task: [],
@@ -23,8 +31,6 @@ const FORWARDED_DETAILS: Readonly<Record<string, readonly string[]>> = {
   knowledge_reference_unavailable: [],
   not_found: [],
   [SCRATCH_SHARE_CONFIRMATION_REQUIRED]: [],
-  linked_task_requires_project_visibility: [],
-  private_scratch_managed_branch: [],
   project_git_source_unavailable: [],
   launch_interactive_origin_required: [],
   launch_runner_readiness_required: [],
@@ -33,7 +39,6 @@ const FORWARDED_DETAILS: Readonly<Record<string, readonly string[]>> = {
   launch_execution_host_draining: [],
   project_binding_required: [],
   facade_web_unreachable: [],
-  workspace_protocol_unsupported: [],
   context_exhausted: [],
   busy: [],
   payload_too_large: [],
@@ -43,15 +48,6 @@ const FORWARDED_DETAILS: Readonly<Record<string, readonly string[]>> = {
   scratch_checkpoint_unavailable: [],
   unsafe_to_retry: [],
   scratch_branch_attachment_unavailable: [],
-  request_id_conflict: [],
-  launch_key_conflict: [],
-  runner_unqualified: [],
-  file_limit_exceeded: [],
-  invalid_file_reference: [],
-  transfer_interrupted: [],
-  pending_recovery: [],
-  capacity_exhausted: [],
-  host_unavailable: [],
   validation_error: [],
 };
 
@@ -147,13 +143,13 @@ export function scratchRouteErrorResponse(
     );
   }
 
-  const message = err instanceof Error ? err.message : String(err);
+  const errorType = err instanceof Error ? err.name : typeof err;
 
   ctx.log.error(
     {
       route: ctx.route,
       ...(ctx.runId ? { runId: ctx.runId } : {}),
-      err: message,
+      errorType,
     },
     "scratch route unhandled error",
   );

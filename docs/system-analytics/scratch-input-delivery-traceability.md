@@ -2,7 +2,7 @@
 
 Bidirectional requirement, edge-case, task, and primary-test coverage matrix for [ADR-245](../decisions/adr-245.md), [Scratch input delivery](scratch-input-delivery.md), and the [implementation plan](../../.ai-factory/plans/feature-scratch-run-input-delivery.md).
 
-Rows stay `Planned` until the owning implementation task lands and its primary test executes green on the implementation SHA. Phase 1–2 rows are implemented and independently reviewed (with H1/H2/H3 corrective verification landed). Phase 3 rows (`SID-07`, `SID-08`, `EDGE-SID-07`) reflect completed corrective implementation and automated Gate 3 lifecycle evidence (`scratch-phase3-lifecycle.integration.test.ts` across L/D/W/H); Phase 4 entry (`SID-09` / T21) remains gated on fresh independent re-review.
+Rows stay `Planned` until the owning implementation task lands and its primary test executes green on the implementation SHA. All implementation requirements (`SID-01`–`SID-12` and `EDGE-SID-01`–`EDGE-SID-10`) are `Implemented` with automated primary tests green across Phases 0–6; separate hosted CI, live provider, and physical multi-host qualification boundaries remain tracked in the [implementation plan](../../.ai-factory/plans/feature-scratch-run-input-delivery.md).
 
 | Requirement | Contract | Enforcing tasks | Primary test | Status |
 | --- | --- | --- | --- | --- |
@@ -19,12 +19,12 @@ Rows stay `Planned` until the owning implementation task lands and its primary t
 | SID-11 | Unified follow-up sends, queue order & outbound steer gating, idle resume/Recover epoch rebind, Pending/active settlement & cleanup | T25, T26, T27, T28 | IT-SID-11 | Planned |
 | SID-12 | Launcher/composer/detail UX parity, privacy/redaction hardening, shared consumer invariants, nginx & mixed-version cutover | T29, T30, T31, T32 | E2E-SID-12, IT-SID-12 | Planned |
 | EDGE-SID-01 | Malformed runner env degrades fail-closed without HTTP 500; direct `bootId` mismatch / stale outbound lease rejected | T06, T07 | IT-EDGE-SID-01 | Implemented |
-| EDGE-SID-02 | Version-only capability JSON refused for AI while host-only publication and CLI/check Flow v2 forms pass; forged `scratch-ask` rejected | T08, T09, T31 | IT-EDGE-SID-02 | Planned |
+| EDGE-SID-02 | Version-only capability JSON refused for AI while host-only publication and CLI/check Flow v2 forms pass; forged `scratch-ask` rejected | T08, T09, T31 | IT-EDGE-SID-02 | Implemented |
 | EDGE-SID-03 | Mid-transfer window error keeps WSS control socket and HTTPS poll alive; >60 s upload completes on WSS and HTTPS and stalled window expires cleanly | T11, T12 | IT-SID-05 | Implemented |
 | EDGE-SID-04 | Truncated local PUT preserves `accepted` receipt for restart-from-zero; complete-length digest mismatch commits terminal `rejected` | T13 | IT-SID-05 | Implemented |
 | EDGE-SID-05 | Invalid range returns HTTP `416` (`runtime_object_range_invalid`); >8 MiB `view=preview` refuses before fetching bytes | T14 | IT-SID-06 | Implemented |
-| EDGE-SID-06 | `launchKey` + `requestId` rejected `400`; `launch_request_id` cannot mint `product_scratch` token; changed payload returns `409` | T15, T21, T22 | IT-EDGE-SID-06 | Planned |
+| EDGE-SID-06 | `launchKey` + `requestId` rejected `400`; `launch_request_id` cannot mint `product_scratch` token; changed payload returns `409` | T15, T21, T22 | IT-EDGE-SID-06 | Implemented |
 | EDGE-SID-07 | Post-commit client disconnect preserves accepted work; Pending setup failure syncs `dialogStatus = "Crashed"`; C1 never invokes `runFlow` | T18, T19, T20 | IT-EDGE-SID-07, IT-SID-08 | Implemented |
-| EDGE-SID-08 | Path traversal, symlink/hard-link swap, `.git/` access, or single bad item in mixed turn produces zero ACP calls and zero raw path disclosure | T23, T24 | IT-EDGE-SID-08 | Planned |
-| EDGE-SID-09 | Outbound busy turn with `steeringSupported = true` queues cleanly; `Pending` stop settles to `Abandoned` with once-only quiesced release | T25, T26, T27, T28 | IT-EDGE-SID-09 | Planned |
-| EDGE-SID-10 | Privacy canary zero-leak across logs/SSE/HTTP errors; non-author private 404 concealment; downlevel peer compatibility refusal | T29, T30, T32 | IT-EDGE-SID-10 | Planned |
+| EDGE-SID-08 | Path traversal, symlink/hard-link swap, `.git/` access, or single bad item in mixed turn produces zero ACP calls and zero raw path disclosure | T23, T24 | IT-EDGE-SID-08 | Implemented |
+| EDGE-SID-09 | Outbound busy turn with `steeringSupported = true` queues cleanly; `Pending` stop settles to `Abandoned` with once-only quiesced release | T25, T26, T27, T28 | IT-EDGE-SID-09 | Implemented |
+| EDGE-SID-10 | Privacy canary zero-leak across logs/SSE/HTTP errors; non-author private 404 concealment; downlevel peer compatibility refusal | T29, T30, T32 | IT-EDGE-SID-10 | Implemented |

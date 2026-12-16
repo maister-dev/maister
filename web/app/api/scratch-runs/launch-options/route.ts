@@ -75,9 +75,9 @@ function errorResponse(err: unknown): NextResponse {
       { status: httpStatusForCode(err.code) },
     );
   }
-  const message = err instanceof Error ? err.message : String(err);
+  const errorType = err instanceof Error ? err.name : typeof err;
 
-  log.error({ err: message }, "GET /api/scratch-runs/launch-options error");
+  log.error({ errorType }, "GET /api/scratch-runs/launch-options error");
 
   return NextResponse.json(
     { code: "CRASH", message: "internal error" },
