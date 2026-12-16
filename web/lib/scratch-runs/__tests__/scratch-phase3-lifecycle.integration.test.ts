@@ -21,6 +21,14 @@ import { and, asc, desc, eq, isNull, sql } from "drizzle-orm";
 import { NextRequest } from "next/server";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
+import { installLocalPullRequestProvider } from "../../../../supervisor/test/fixtures/local-pr-provider";
+import { workspaceEvidenceDigest } from "../../../../runtime/workspace-prepare";
+import { mintAssignment, releaseAssignmentForRun } from "@/lib/execution-host/assignments";
+import { advanceAddressedWorkspaceAdmission } from "@/lib/execution-host/workspace-dispatch";
+import * as workspacePreparation from "@/lib/execution-host/workspace-preparation";
+import { recoverAddressedSyncResolvers } from "@/lib/runs/sync-addressed-resolver";
+import { syncRunTarget } from "@/lib/runs/sync-target";
+import { seedRun } from "@/test-support/execution-host-seed";
 import { GET as getLaunchOptions } from "@/app/api/scratch-runs/launch-options/route";
 import { POST as postRecover } from "@/app/api/scratch-runs/[runId]/recover/route";
 import { POST as challengeRoute } from "@/app/api/execution-host/v1/challenge/route";
@@ -40,6 +48,7 @@ import {
 } from "@/app/api/projects/[slug]/settings/execution-host/v2/route";
 import { projectRunnerRevision } from "@/lib/acp-runners/readiness";
 import { lockCurrentNativeKnowledgeToken } from "@/lib/brain/knowledge-token-lock";
+import { declareStageDHostRegistryWriter } from "@/lib/db/stage-d-writer-capability";
 import { closeDb } from "@/lib/db/client";
 import * as schema from "@/lib/db/schema";
 import {
@@ -219,6 +228,8 @@ interface TransportHarness {
   userId: string;
   runnerId: string;
   hostId: string;
+  repoDir: string;
+  supervisorRuntimeRoot: string;
   privateBranch: string;
   featureBranch: string;
   invocationLog: string;
@@ -264,7 +275,8 @@ async function startHarness(
     "inaccessible-from-web",
     "missing-repo",
   );
-  const locator = `https://git.example.test/maister/${projectSlug}.git`;
+  const provider = await installLocalPullRequestProvider(root, repoDir);
+  const locator = provider.source;
 
   await db.insert(schema.users).values({
     id: userId,
@@ -433,6 +445,8 @@ async function startHarness(
       userId,
       runnerId,
       hostId,
+      repoDir,
+      supervisorRuntimeRoot,
       privateBranch,
       featureBranch,
       invocationLog,
@@ -511,7 +525,7 @@ async function startHarness(
   await mkdir(connectorStateDir, { recursive: true, mode: 0o700 });
   await writeFile(
     join(supervisorHome, ".gitconfig"),
-    `[url "file://${repoDir}"]\n    insteadOf = ${locator}\n`,
+    "[user]\n    name = Fixture\n    email = fixture@example.test\n",
     "utf8",
   );
   const claudeWrapper = await writeClaudeFixtureWrapper(
@@ -720,7 +734,7 @@ async function startHarness(
   }> => {
     await rm(workloadSocket, { force: true });
     const env: NodeJS.ProcessEnv = {
-      PATH: process.env.PATH,
+      PATH: provider.path,
       HOME: supervisorHome,
       NODE_ENV: "production",
       LOG_LEVEL: "info",
@@ -1044,6 +1058,8 @@ async function startHarness(
     userId,
     runnerId,
     hostId,
+    repoDir,
+    supervisorRuntimeRoot,
     privateBranch,
     featureBranch,
     invocationLog,
@@ -1182,6 +1198,138 @@ describe.each<TransportMode>(["L", "D", "W", "H"])(
         scratch: { dialogStatus: "Abandoned" }, workspace: { executionWorkspaceId: null },
       });
     }, 60_000);
+
+    it.runIf(mode === "W" || mode === "H")("IT-RPC-12 IT-EDGE-RPC-08 syncs a retained Flow on its original host after reconnect", async () => {
+      const { db, hostId, projectId, userId, repoDir, supervisorRuntimeRoot } = harness;
+      const [host] = await db.select().from(schema.executionHosts).where(eq(schema.executionHosts.id, hostId));
+      const runId = await seedRun(db, { projectId, runKind: "flow", status: "Pending", createdByUserId: userId });
+      const commit = await git(repoDir, "rev-parse", "HEAD");
+      const owner = await db.transaction(async (tx) => {
+        const assignment = await mintAssignment(tx, { runId, hostId, reason: "launch" });
+        await workspacePreparation.reserveHostWorkspace(tx, { host, assignment }, {
+          projectId, branch: "retained-sync", baseBranch: "main", targetBranch: "main", baseCommit: commit,
+        }, { mode: "ownWorktree", repositoryId: projectId, commit, inputDigest: "a".repeat(64) });
+        return assignment;
+      });
+      for (const kind of ["workspace.prepare", "workspace.materialize"] as const) {
+        await advanceAddressedWorkspaceAdmission(db, runId);
+        await vi.waitFor(async () => {
+          const command = (await listCommandsForRun(db, runId)).find((item) => item.kind === kind);
+          expect(command, kind + JSON.stringify(command?.lastError)).toMatchObject({ state: "succeeded" });
+        }, { timeout: 15_000, interval: 250 });
+      }
+      const [prepare] = await listCommandsForRun(db, runId);
+      const checkout = join(supervisorRuntimeRoot, ".maister", "managed-workspaces", "runs",
+        workspaceEvidenceDigest([runId, prepare.id]));
+      expect(await git(checkout, "rev-parse", "HEAD")).toBe(commit);
+      await db.transaction(async (tx) => {
+        await tx.update(schema.runs).set({ status: "Review", reviewEnteredAt: new Date() }).where(eq(schema.runs.id, runId));
+        await releaseAssignmentForRun(tx, runId, "run_terminal");
+      });
+      await harness.restartWeb();
+      await git(repoDir, "commit", "--allow-empty", "-m", "Advance the sync target");
+      const request = { db, runId, actor: { type: "user", id: userId }, push: false, strategy: "merge" } as const;
+      const observe = workspacePreparation.readAddressedWorkspacePublicationTarget;
+      const movement = vi.spyOn(workspacePreparation, "readAddressedWorkspacePublicationTarget")
+        .mockImplementationOnce(async (...args) => {
+          const pinned = await observe(...args);
+          await git(repoDir, "commit", "--allow-empty", "-m", "Advance after preflight");
+          return pinned;
+        });
+      try {
+        await expect(syncRunTarget({ ...request, agent: false, strategy: "rebase" })).rejects
+          .toMatchObject({ details: { reason: "target_ref_changed" } });
+        expect(await git(checkout, "rev-parse", "HEAD")).toBe(commit);
+      } finally {
+        movement.mockRestore();
+      }
+      const target = await git(repoDir, "rev-parse", "HEAD");
+      expect(await syncRunTarget({ ...request, agent: false })).toMatchObject({ outcome: "synced", pushed: false });
+      expect(await git(checkout, "rev-parse", "HEAD^2")).toBe(target);
+      expect((await listCommandsForRun(db, runId)).filter((item) => item.kind === "workspace.sync"))
+        .toMatchObject(["failed", "succeeded"].map((state) => ({
+          executionAssignmentId: owner.id, executionHostId: hostId, state,
+        })));
+      await db.update(schema.workspaces).set({ publishedBranch: "main", publishedRemote: "origin", publishedAt: new Date() })
+        .where(eq(schema.workspaces.runId, runId));
+      await expect(syncRunTarget({ ...request, push: true, agent: false })).rejects
+        .toMatchObject({ details: { reason: "source_ref_unapproved" } });
+      expect(await git(repoDir, "rev-parse", "HEAD")).toBe(target);
+      await db.update(schema.workspaces).set({ publishedBranch: null, publishedRemote: null, publishedAt: null })
+        .where(eq(schema.workspaces.runId, runId));
+      for (const [path, content] of [[checkout, "local"], [repoDir, "upstream"]] as const) {
+        await writeFile(join(path, "README.md"), content + "\n");
+        await git(path, "add", "--", "README.md");
+        await git(path, "commit", "-m", content);
+      }
+      const local = await git(checkout, "rev-parse", "HEAD");
+      const resolver = { ...request, runnerId: harness.runnerId, agent: true,
+        schedule: () => { /* Simulate loss of the worker before the ACP turn. */ } };
+      await db.transaction(async (tx) => {
+        // Keep the automatic lease refresher from repairing the old direct-only advertisement during the Git probe.
+        await tx.execute(sql`CREATE FUNCTION fixture_stale_resolver() RETURNS trigger LANGUAGE plpgsql AS $$
+          BEGIN
+            NEW.capabilities := (NEW.capabilities - 'capabilityEvidence') || '{"workspaceSyncResolver":1}'::jsonb;
+            RETURN NEW;
+          END $$`);
+        await tx.execute(sql`CREATE TRIGGER fixture_stale_resolver BEFORE UPDATE OF capabilities ON execution_hosts
+          FOR EACH ROW EXECUTE FUNCTION fixture_stale_resolver()`);
+        await declareStageDHostRegistryWriter(tx);
+        await tx.update(schema.executionHosts).set({
+          capabilities: sql`${schema.executionHosts.capabilities}`,
+        }).where(eq(schema.executionHosts.id, hostId));
+      });
+      try {
+        await expect(syncRunTarget(resolver)).rejects.toMatchObject({ details: { reason: "workspace_protocol_unsupported" } });
+      } finally {
+        await db.execute(sql`DROP TRIGGER fixture_stale_resolver ON execution_hosts`);
+        await db.execute(sql`DROP FUNCTION fixture_stale_resolver()`);
+      }
+      expect(await git(checkout, "rev-parse", "HEAD")).toBe(local);
+      expect(await git(checkout, "status", "--porcelain")).toBe("");
+      expect((await listCommandsForRun(db, runId)).some((step) => step.payload.resolverProbeId)).toBe(false);
+      await harness.restartSupervisor();
+      await vi.waitFor(async () => {
+        const [current] = await db.select().from(schema.executionHosts).where(eq(schema.executionHosts.id, hostId));
+        expect(current.capabilities.workspaceSyncResolver).toBe(1);
+        expect(current.capabilities.capabilityEvidence).toBeDefined();
+      }, { timeout: 15_000, interval: 250 });
+      const wrapper = join(supervisorRuntimeRoot, "bin", "claude-agent-acp");
+      const original = await readFile(wrapper, "utf8");
+      try {
+        const fixture = join(SUPERVISOR_DIR, "test", "fixtures", "mock-acp-resolve-retained-merge.mjs");
+        await writeFile(wrapper, `#!/bin/sh\nexec '${process.execPath}' '${fixture}' --leave-staged "$@"\n`);
+        const refused = await syncRunTarget({ ...resolver, schedule: undefined });
+        await vi.waitFor(async () => {
+          const [attempt] = await db.select().from(schema.runSyncAttempts)
+            .where(eq(schema.runSyncAttempts.id, refused.attemptId));
+          expect(attempt).toMatchObject({ phase: "aborted", mode: "agent", pushed: false, errorCode: "CONFLICT" });
+        }, { timeout: 35_000, interval: 500 });
+        expect(await git(checkout, "rev-parse", "HEAD")).toBe(local);
+        expect(await git(checkout, "status", "--porcelain")).toBe("");
+        expect((await listCommandsForRun(db, runId)).filter((item) => item.result?.resolverSettlement === "aborted"))
+          .toMatchObject([{ executionHostId: hostId, state: "succeeded" }]);
+        await writeFile(wrapper, `#!/bin/sh\nexec '${process.execPath}' '${fixture}' "$@"\n`);
+        const admitted = await syncRunTarget(resolver);
+        expect(admitted.outcome).toBe("agent_launched");
+        await harness.restartWeb();
+        expect(await recoverAddressedSyncResolvers(db, createExecutionHosts({ db }), runId)).toBe(1);
+        await vi.waitFor(async () => {
+          const [attempt] = await db.select().from(schema.runSyncAttempts)
+            .where(eq(schema.runSyncAttempts.id, admitted.attemptId));
+          const steps = await listCommandsForRun(db, runId);
+          expect(attempt, JSON.stringify(steps.map((item) => [item.kind, item.state, item.lastError])))
+            .toMatchObject({ phase: "succeeded", mode: "agent", pushed: false });
+        }, { timeout: 35_000, interval: 500 });
+        expect(await readFile(join(checkout, "README.md"), "utf8")).toBe("both changes retained\n");
+        expect((await listCommandsForRun(db, runId)).filter((step) => step.kind === "session.prompt"))
+          .toMatchObject([
+            { executionHostId: hostId, state: "succeeded" }, { executionHostId: hostId, state: "succeeded" },
+          ]);
+      } finally {
+        await writeFile(wrapper, original);
+      }
+    }, 180_000);
 
     it("Scenarios 1–5: launch-options, initial turn, empty launch + 1st & 2nd subsequent text turns, Web restart restore, and supervisor restart restore", async () => {
       const { db, projectId, userId, runnerId, featureBranch, privateBranch } =

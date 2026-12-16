@@ -3,6 +3,7 @@ import type {
   WorkspaceChangeSummaryQuery,
   WorkspaceDiffQuery,
   WorkspaceLogQuery,
+  WorkspacePublicationTarget,
 } from "./workspace-prepare";
 
 import { isPublicChangePath } from "./workspace-change-preview";
@@ -19,6 +20,7 @@ export const executionHostReadOperations = [
   "getCommandReceipt",
   "getWorkspaceCommandReceipt",
   "getWorkspaceStatus",
+  "getWorkspacePublicationTarget",
   "getWorkspaceDiff",
   "getWorkspaceChangeSummary",
   "getWorkspaceReviewFingerprint",
@@ -62,6 +64,10 @@ export type ExecutionHostRead =
   | {
       operation: "getWorkspaceStatus";
       arguments: [handle: string, generation: number];
+    }
+  | {
+      operation: "getWorkspacePublicationTarget";
+      arguments: [handle: string, query: Omit<WorkspacePublicationTarget, "priorTarget">];
     }
   | {
       operation: "getWorkspaceDiff";
@@ -444,6 +450,15 @@ export function readCommand(value: unknown): ExecutionHostReadCommand {
     const handle = args[0];
     const frame = { ...context, kind: "command" as const };
     switch (operation) {
+      case "getWorkspacePublicationTarget": {
+        const query = exactRecord(args[1], ["generation", "remoteId", "targetRef"]);
+        if (!query || typeof query.generation !== "number" || !Number.isSafeInteger(query.generation) || query.generation < 1 ||
+            typeof query.remoteId !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/u.test(query.remoteId) ||
+            typeof query.targetRef !== "string" || !isWorkspaceSourceRef(query.targetRef))
+          throw new Error("Invalid publication target");
+        const { generation, remoteId, targetRef } = query;
+        return { ...frame, payload: { operation, arguments: [handle, { generation, remoteId, targetRef }] } };
+      }
       case "getWorkspaceDiff":
         return { ...frame, payload: { operation, arguments: [handle, readWorkspaceDiffQuery(args[1])] } };
       case "getWorkspaceChangeSummary":

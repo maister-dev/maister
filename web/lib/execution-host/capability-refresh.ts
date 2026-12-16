@@ -247,6 +247,8 @@ export async function applyOutboundCapabilityRefresh(
     }
     if (wire.workspaceSyncResolver) {
       nextCapabilities.workspaceSyncResolver = wire.workspaceSyncResolver;
+    } else {
+      delete nextCapabilities.workspaceSyncResolver;
     }
 
     if (wire.multiWindowUploadV2) {

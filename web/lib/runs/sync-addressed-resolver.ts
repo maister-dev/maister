@@ -27,7 +27,6 @@ import {
 } from "@/lib/agents/execution-quiescence";
 import {
   executionCommands,
-  executionHosts,
   platformRuntimeSettings,
   projects,
   runSessions,
@@ -40,6 +39,7 @@ import { isMaisterError, MaisterError } from "@/lib/errors";
 import { createExecutionHosts, mintPlacement } from "@/lib/execution-host";
 import { getAssignmentById } from "@/lib/execution-host/assignments";
 import { insertCommand } from "@/lib/execution-host/commands";
+import { assertSyncResolverOwner, assertSyncResolverRunner } from "@/lib/execution-host/project-placement";
 import { reserveRunHostCapacity } from "@/lib/execution-host/host-capacity";
 import { SessionCreatePending } from "@/lib/execution-host/owned-session-create";
 import { readAddressedWorkspacePublicationTarget } from "@/lib/execution-host/workspace-preparation";
@@ -62,7 +62,7 @@ import { assertTaskLaunchUserAuthority } from "@/lib/tasks/launch-authority";
 
 import { readAddressedReviewFingerprint } from "./review-source";
 import { RELEASED_LIFECYCLE_CLAIM } from "./lifecycle-claim";
-import { authorizeFlowConflictHandoff } from "./flow-pr-conflict";
+import { authorizeFlowConflictResolver } from "./flow-pr-conflict";
 import {
   markSyncFromReview,
   markSyncReviewFromNeedsInput,
@@ -137,11 +137,26 @@ async function lockContext(
   return { run, workspace, attempt };
 }
 
+async function observePublication(db: Db, probe: ExecutionCommand) {
+  const { resolverIntent, generation } = RetainedWorkspaceSyncSchema.parse(probe.payload);
+  const waitId = resolverIntent?.flowConflictWaitId;
+  if (!waitId) return null;
+  const owned = await authorizeFlowConflictResolver(db, probe.runId, waitId, new Date());
+  if (!owned?.run.projectId || owned.workspace.executionHostId !== probe.executionHostId ||
+      owned.workspace.executionWorkspaceId !== probe.targetSessionId || owned.workspace.workspaceGeneration !== generation)
+    throw new MaisterError("UNAUTHORIZED", "The resolver lost its original Flow publication");
+  const targetRef = owned.publication.headRef;
+  const remoteId = owned.run.projectId;
+  const { priorTarget } = await readAddressedWorkspacePublicationTarget(db, owned.workspace, { remoteId, targetRef });
+  return { publicationId: owned.publication.id, remoteId, targetRef, priorTarget };
+}
+
 async function authorizeResolver(
   db: Db,
   run: Run,
   attempt: RunSyncAttemptRow,
   probe: ExecutionCommand,
+  observation: Awaited<ReturnType<typeof observePublication>>,
 ): Promise<void> {
   if (attempt.actorType === "user" && attempt.actorId && run.projectId) {
     await assertTaskLaunchUserAuthority(db, run.projectId, attempt.actorId, [
@@ -152,22 +167,16 @@ async function authorizeResolver(
   const waitId = RetainedWorkspaceSyncSchema.parse(probe.payload).resolverIntent
     ?.flowConflictWaitId;
   const owned = waitId
-    ? await authorizeFlowConflictHandoff(db, run.id, waitId, new Date())
+    ? await authorizeFlowConflictResolver(db, run.id, waitId, new Date())
     : null;
   if (!owned || owned.original.executionHostId !== probe.executionHostId)
     throw new MaisterError(
       "UNAUTHORIZED",
       "The Flow conflict wait no longer authorizes this resolver",
     );
-  const { priorTarget } = await readAddressedWorkspacePublicationTarget(
-    db,
-    owned.workspace,
-    {
-      remoteId: owned.projectId,
-      targetRef: owned.publication.headRef,
-    },
-  );
-  if (priorTarget !== owned.publication.sourceHead)
+  if (!observation || owned.publication.id !== observation.publicationId ||
+      observation.remoteId !== owned.projectId || observation.targetRef !== owned.publication.headRef ||
+      observation.priorTarget !== owned.publication.sourceHead)
     throw new MaisterError(
       "UNAUTHORIZED",
       "The Flow conflict publication changed after its observed wait",
@@ -244,6 +253,9 @@ async function reservePreparation(
   db: Db,
   probe: ExecutionCommand,
 ): Promise<ExecutionCommand> {
+  const replay = (await findResolverSteps(db, probe)).find((step) => step.payload.resolverProbeId === probe.id);
+  if (replay) return replay;
+  const observation = await observePublication(db, probe);
   return db.transaction(async (tx) => {
     const { run, attempt } = await lockContext(tx, probe);
     const existing = (await findResolverSteps(tx, probe)).find(
@@ -256,17 +268,8 @@ async function reservePreparation(
       !run.projectId
     )
       throw changed();
-    await authorizeResolver(tx, run, attempt, probe);
-    const [owner] = await tx
-      .select({ capabilities: executionHosts.capabilities })
-      .from(executionHosts)
-      .where(eq(executionHosts.id, probe.executionHostId));
-    if (owner?.capabilities.workspaceSyncResolver !== 1)
-      throw new MaisterError(
-        "PRECONDITION",
-        "The owning supervisor must support retained conflict resolution",
-        { details: { reason: "workspace_protocol_unsupported" } },
-      );
+    await authorizeResolver(tx, run, attempt, probe, observation);
+    await assertSyncResolverOwner(tx, probe.executionHostId);
     return reserveResolverStep(tx, probe, run, {
       resolverProbeId: probe.id,
       onConflict: "prepareResolver",
@@ -276,6 +279,10 @@ async function reservePreparation(
 
 async function admitResolver(db: Db, probe: ExecutionCommand): Promise<void> {
   const payload = RetainedWorkspaceSyncSchema.parse(probe.payload);
+  // Recovery of an admitted session must quiesce it before a revoked wait can cause rollback.
+  if (payload.resolverIntent?.flowConflictWaitId && (await resolverContext(db, probe)).attempt.mode === "agent")
+    return;
+  const observation = await observePublication(db, probe);
   await db.transaction(async (tx) => {
     await takeSchedulerLock(tx);
     const { run, workspace, attempt } = await lockContext(tx, probe);
@@ -287,7 +294,7 @@ async function admitResolver(db: Db, probe: ExecutionCommand): Promise<void> {
       !payload.resolverIntent
     )
       throw changed();
-    await authorizeResolver(tx, run, attempt, probe);
+    await authorizeResolver(tx, run, attempt, probe, observation);
     const pool = poolForRunKind(run.runKind);
     if (
       (await countLiveRuns(tx, pool)) >= (await effectivePoolCap(tx, pool)).cap
@@ -317,8 +324,12 @@ async function admitResolver(db: Db, probe: ExecutionCommand): Promise<void> {
       platform: platform ?? { defaultRunnerId: null },
       runners: await loadRunnerCatalog(tx),
     });
+    await assertSyncResolverRunner(tx, probe.executionHostId, run.projectId, runner.runnerId);
+    log.info({ runId: run.id, hostId: probe.executionHostId, runnerId: runner.runnerId, strategy: attempt.strategy },
+      "original supervisor eligible for retained conflict resolution");
     if (!(await markSyncFromReview(run.id, { db: tx })).ok) throw changed();
-    await mintPlacement(tx, { runId: run.id, reason: "sync_resolver" });
+    const placement = await mintPlacement(tx, { runId: run.id, reason: "sync_resolver" });
+    if (placement.executionHostId !== probe.executionHostId) throw changed();
     const reason = await reserveRunHostCapacity(tx, run.id);
     if (reason)
       throw new MaisterError(
@@ -424,6 +435,10 @@ async function reserveSettlement(
   prepared: ExecutionCommand,
   action: "verify" | "abort",
 ): Promise<ExecutionCommand> {
+  const replay = (await findResolverSteps(db, probe)).find((step) =>
+    RetainedWorkspaceSyncSchema.parse(step.payload).resolver?.action === action);
+  if (replay) return replay;
+  const observation = action === "verify" ? await observePublication(db, probe) : null;
   return db.transaction(async (tx) => {
     const { run, workspace, attempt } = await lockContext(tx, probe);
     const existing = (await findResolverSteps(tx, probe)).find(
@@ -446,7 +461,7 @@ async function reserveSettlement(
       )
         throw changed();
     } else if (run.status !== "Review") throw changed();
-    if (action === "verify") await authorizeResolver(tx, run, attempt, probe);
+    if (action === "verify") await authorizeResolver(tx, run, attempt, probe, observation);
 
     await tx
       .update(workspaces)
@@ -557,9 +572,18 @@ async function driveResolver(
           .from(tasks)
           .where(eq(tasks.id, run.taskId))
       : [];
+    if (!run.projectId || !attempt.runnerId || attempt.runnerId !== session.runnerId) throw changed();
+    await assertSyncResolverRunner(db, probe.executionHostId, run.projectId, attempt.runnerId);
     const snapshot = session.runnerSnapshot;
 
     try {
+      const observation = await observePublication(db, probe);
+      await db.transaction(async (tx) => {
+        const current = await lockContext(tx, probe);
+        if (current.run.executionAssignmentId !== identity.executionAssignmentId ||
+            current.attempt.phase !== "agent_running") throw changed();
+        await authorizeResolver(tx, current.run, current.attempt, probe, observation);
+      });
       const response = await runResolverSession({
         db,
         runId: run.id,
@@ -609,15 +633,10 @@ async function driveResolver(
           ),
         )
         .limit(1);
-      if (!failed) throw error;
-      await persistResolverAbort(
-        db,
-        probe,
-        new MaisterError(
-          "CRASH",
-          "The supervisor refused or ended the resolver",
-        ),
-      );
+      const revoked = isMaisterError(error) && (error.code === "UNAUTHORIZED" || error.code === "ACCOUNT_INACTIVE");
+      if (!failed && !revoked) throw error;
+      await persistResolverAbort(db, probe, revoked ? error :
+        new MaisterError("CRASH", "The supervisor refused or ended the resolver"));
     }
   } else if (attempt.phase !== "verifying") {
     throw changed();

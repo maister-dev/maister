@@ -182,7 +182,8 @@ test("IT-RPC-08 negotiates owner-scoped file inspection and attachment capture w
   ]) expect(() => readWssCommand(request)).toThrow();
 });
 
-test("IT-RPC-07 accepts scoped summaries and fingerprints on W and H only with a valid Git range", () => {
+test("IT-RPC-07 IT-RPC-12 accepts scoped reviews and exact publication targets on W and H", () => {
+  const publication = "getWorkspacePublicationTarget";
   const summary = "getWorkspaceChangeSummary";
   const fingerprint = "getWorkspaceReviewFingerprint";
   const id = randomUUID();
@@ -197,9 +198,10 @@ test("IT-RPC-07 accepts scoped summaries and fingerprints on W and H only with a
   });
   for (const mode of ["wss", "httpsPoll"] as const) {
     const profile = mode === "wss" ? [] : [HTTPS_POLL_LEDGER_CAPABILITY];
-    const negotiated = effectiveExecutionHostOperations(mode, [...profile, summary, fingerprint]);
-    expect(negotiated).toEqual(expect.arrayContaining([summary, fingerprint]));
+    const negotiated = effectiveExecutionHostOperations(mode, [...profile, summary, fingerprint, publication]);
+    expect(negotiated).toEqual(expect.arrayContaining([summary, fingerprint, publication]));
     for (const command of [
+      frame(publication, { generation: 2, remoteId: id, targetRef: "refs/heads/main" }),
       frame(summary, { generation: 2 }), frame(summary, { generation: 2, checkpointId: id }),
       frame(summary, { generation: 2, base, fingerprint: "review" }), frame(fingerprint, { generation: 2, base }),
     ]) {
@@ -208,6 +210,9 @@ test("IT-RPC-07 accepts scoped summaries and fingerprints on W and H only with a
     }
   }
   for (const command of [
+    frame(publication, { generation: 2, remoteId: id, targetRef: "HEAD" }),
+    frame(publication, { generation: 2, remoteId: "file:///tmp", targetRef: "refs/heads/main" }),
+    frame(publication, { generation: 2, remoteId: id, targetRef: "refs/heads/main", priorTarget: base }),
     frame(summary, { generation: 2, base, checkpointId: id }),
     frame(summary, { generation: 2, checkpointId: id, fingerprint: "review" }),
     frame(summary, { generation: 2, fingerprint: "review" }),

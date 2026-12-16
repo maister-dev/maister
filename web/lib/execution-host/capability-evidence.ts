@@ -23,7 +23,7 @@ export function executionProfileDigest(
  * while preserving unrelated fields (`dataPlane`, `workspaceProtocol`, etc.).
  */
 export function stripStaleCapabilityEvidenceSql(): SQL {
-  return sql`${executionHosts.capabilities} - 'structuredAskMediaVersion' - 'structuredAskFileRunners' - 'multiWindowUploadV2' - 'workspaceFileRefV1' - 'capabilityEvidence'`;
+  return sql`${executionHosts.capabilities} - 'structuredAskMediaVersion' - 'structuredAskFileRunners' - 'multiWindowUploadV2' - 'workspaceFileRefV1' - 'workspaceSyncResolver' - 'capabilityEvidence'`;
 }
 
 export function evidenceMatchesActiveLease(

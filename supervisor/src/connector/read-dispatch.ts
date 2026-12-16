@@ -95,6 +95,11 @@ function workloadReadPath(
       const [handle, generation] = request.arguments;
       return `/v1/workspaces/${encodeURIComponent(handle)}/status?generation=${generation}`;
     }
+    case "getWorkspacePublicationTarget": {
+      const [handle, { generation, remoteId, targetRef }] = request.arguments;
+      const query = new URLSearchParams({ generation: String(generation), remoteId, targetRef });
+      return `/v1/workspaces/${encodeURIComponent(handle)}/publication-target?${query}`;
+    }
     case "getWorkspaceDiff": {
       const [handle, { generation, base, head, checkpointId, format }] =
         request.arguments;

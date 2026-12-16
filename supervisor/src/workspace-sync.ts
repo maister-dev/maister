@@ -374,6 +374,8 @@ export async function syncOwnedWorkspace(
       await verifySyncPublicationLease({
         git, source, publish, head: expected.head, privateRef: candidateRef + "-publication",
       });
+    if (await observeWorkspaceTarget(source, expected.targetRef, git) !== target)
+      throw syncConflict("target_ref_changed", "The approved sync target advanced during candidate preparation");
   }
 
   claimMutation();
@@ -394,8 +396,8 @@ export async function syncOwnedWorkspace(
       "The retained checkout changed before sync application",
     );
   const firstPublication = publish && !recorded && candidate !== expected.head ? publish : null;
-  if (firstPublication && (await observeWorkspaceTarget(source, expected.targetRef, git)) !== target)
-    throw syncConflict("target_ref_changed", "The exact sync target changed before publication");
+  if (!recorded && (await observeWorkspaceTarget(source, expected.targetRef, git)) !== target)
+    throw syncConflict("target_ref_changed", "The exact sync target changed before application");
   assertOwner();
   const confirmed = await result(candidate, firstPublication
     ? () => executeWorkspaceGit([

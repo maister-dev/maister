@@ -97,6 +97,7 @@ import {
   advanceAddressedWorkspaceAdmission,
   dispatchQueuedWorkspaceCommand,
 } from "../workspace-dispatch";
+import * as workspacePreparation from "../workspace-preparation";
 import { reserveHostWorkspace } from "../workspace-preparation";
 import { readAddressedWorkspacePatch } from "../workspace-review";
 import { reserveWorkspaceWorkload } from "../workspace-workloads";
@@ -720,6 +721,45 @@ it("C-09 rejects stale rework feedback after an addressed checkout changes and a
   expect(await readFile(join(path, "README.md"), "utf8")).toBe(
     "captured base\n",
   );
+}, 60_000);
+
+it.each(["target", "archive"] as const)("IT-RPC-12 IT-EDGE-RPC-08 refuses a competing %s change during retained sync preflight", async (race) => {
+  const { db, runId, readWorkspace } = await prepareWorkspaceFixture();
+  const { claimLifecycleOperation } = await import("@/lib/workbench-lifecycle/service");
+  await db.transaction(async (tx) => {
+    await tx.update(runs).set({ status: "Review", reviewEnteredAt: new Date() }).where(eq(runs.id, runId));
+    await tx.update(workspaces).set({ targetBranch: "main" }).where(eq(workspaces.runId, runId));
+    await releaseAssignmentForRun(tx, runId, "run_terminal");
+  });
+  const { syncRunTarget } = await import("@/lib/runs/sync-target");
+  const read = workspacePreparation.readAddressedWorkspacePublicationTarget;
+  const observation = vi.spyOn(workspacePreparation, "readAddressedWorkspacePublicationTarget")
+    .mockImplementationOnce(async (...args) => {
+      const observed = await read(...args);
+      if (race === "archive") {
+        await claimLifecycleOperation({ database: db, runId, workspaceId: (await readWorkspace()).id,
+          operation: "archive", expectedRunStatus: "Review", actorUserId: session.userId });
+        return observed;
+      }
+      await db.transaction(async (tx) => {
+        await tx.execute(sql`SET LOCAL lock_timeout = '500ms'`);
+        await tx.select({ id: runs.id }).from(runs).where(eq(runs.id, runId)).for("update");
+        await tx.update(workspaces).set({ targetBranch: "changed-after-preflight" }).where(eq(workspaces.runId, runId));
+      });
+      return observed;
+    });
+  try {
+    await expect(syncRunTarget({ db, runId, actor: { type: "user", id: session.userId }, push: false,
+      strategy: "merge", agent: false })).rejects.toMatchObject({
+      code: "CONFLICT", ...(race === "target" ? { details: { reason: "review_source_changed" } } : {}),
+    });
+    if (race === "archive") expect((await readWorkspace()).lifecycleOperationName).toBe("archive");
+    expect(observation).toHaveBeenCalledOnce();
+    expect(await db.select().from(runSyncAttempts).where(eq(runSyncAttempts.runId, runId))).toHaveLength(0);
+    expect((await listCommandsForRun(db, runId)).some(({ kind }) => kind === "workspace.sync")).toBe(false);
+  } finally {
+    observation.mockRestore();
+  }
 }, 60_000);
 
 it("C-10 updates a retained worktree through the normal sync route and settles its original claim", async () => {

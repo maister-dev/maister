@@ -82,6 +82,7 @@ components:
                 - getCommandReceipt
                 - getWorkspaceCommandReceipt
                 - getWorkspaceStatus
+                - getWorkspacePublicationTarget
                 - getWorkspaceDiff
                 - getWorkspaceChangeSummary
                 - getWorkspaceReviewFingerprint
@@ -159,6 +160,7 @@ components:
                 - getCommandReceipt
                 - getWorkspaceCommandReceipt
                 - getWorkspaceStatus
+                - getWorkspacePublicationTarget
                 - getWorkspaceDiff
                 - getWorkspaceChangeSummary
                 - getWorkspaceReviewFingerprint

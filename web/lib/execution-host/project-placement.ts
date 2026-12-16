@@ -6,6 +6,7 @@ import type { TaskLaunchPlacementPolicy } from "@/lib/tasks/launch-schema";
 
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 
+import { evidenceMatchesActiveLease } from "./capability-evidence";
 import { evaluateOperationDemand, type PlacementDemand } from "./operation-demand";
 import { PROJECT_DEFAULT_RUNNER_READINESS } from "../../../runtime/execution-host-project-binding";
 import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
@@ -209,6 +210,36 @@ function taskDemand(intent: Intent, policyKind?: PlacementDemand["policyKind"]):
     readOnlyCheckout: intent.settingsSnapshot.workspace === "repo_read",
     policyKind,
   };
+}
+
+/** Retained conflict sessions stay on the checkout owner even when the project default changes. */
+export async function assertSyncResolverOwner(db: Db, hostId: string): Promise<ExecutionHost> {
+  const host = await lockPlacementHost(db, hostId);
+  const refuse = () => new MaisterError("PRECONDITION",
+    "The original supervisor has no current retained conflict resolution capability",
+    { details: { hostId, reason: "workspace_protocol_unsupported" } });
+  if (!host || host.retiredAt || host.capabilities.workspaceSyncResolver !== 1) throw refuse();
+  if (host.kind === "outbound") {
+    const lease = await readActiveDeliveryLease(db, hostId);
+    if (!lease || !evidenceMatchesActiveLease(host.capabilities.capabilityEvidence, lease) ||
+        !["getWorkspacePublicationTarget", "sendRetainedWorkspaceCommand", "workspace.retained.v1"]
+          .every((operation) => lease.effectiveOperations.includes(operation)) ||
+        runnerTransportRefusal(lease.effectiveOperations))
+      throw refuse();
+  }
+  return host;
+}
+
+export async function assertSyncResolverRunner(
+  db: Db, hostId: string, projectId: string, runnerId: string,
+): Promise<void> {
+  const host = await assertSyncResolverOwner(db, hostId);
+  if (host.kind !== "outbound") return;
+  const evidence = await enrolledPlacementEvidence(db, host, { projectId, runnerIds: [runnerId], policyKind: "pinned" });
+  if (evidence.total === undefined)
+    throw new MaisterError("EXECUTOR_UNAVAILABLE", "The original supervisor cannot run this resolver", {
+      details: { hostId, runnerId, reason: evidence.reason },
+    });
 }
 
 async function candidateFor(db: Db, demand: PlacementDemand, hostId: string, firstEffect?: Reservation): Promise<Selection> {

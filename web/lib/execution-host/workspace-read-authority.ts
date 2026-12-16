@@ -20,18 +20,19 @@ import {
   WorkspaceEvidenceObjectSchema,
   WorkspaceReviewFingerprintSchema,
   WorkspaceStatusSchema,
+  WorkspacePublicationTargetSchema,
 } from "./workspace-prepare-schema";
 
 const log = pino({ name: "workspace-read-authority" });
 
 export type WorkspaceRead = Extract<ExecutionHostRead, {
-  operation: "getWorkspaceStatus" | "getWorkspaceDiff" | "getWorkspaceLog" |
+  operation: "getWorkspacePublicationTarget" | "getWorkspaceStatus" | "getWorkspaceDiff" | "getWorkspaceLog" |
     "getWorkspaceChangeSummary" | "getWorkspaceReviewFingerprint" | "getWorkspaceChangePreview" |
     "getWorkspaceRepositoryFiles" | "getWorkspaceFileMedia";
 }>;
 
 export function isWorkspaceRead(request: ExecutionHostRead): request is WorkspaceRead {
-  return request.operation === "getWorkspaceStatus" || request.operation === "getWorkspaceDiff" ||
+  return request.operation === "getWorkspacePublicationTarget" || request.operation === "getWorkspaceStatus" || request.operation === "getWorkspaceDiff" ||
     request.operation === "getWorkspaceLog" || request.operation === "getWorkspaceChangeSummary" ||
     request.operation === "getWorkspaceReviewFingerprint" || request.operation === "getWorkspaceChangePreview" ||
     request.operation === "getWorkspaceRepositoryFiles" || request.operation === "getWorkspaceFileMedia";
@@ -79,6 +80,8 @@ async function findOwner(db: Db, hostId: string, request: WorkspaceRead) {
       )` : undefined,
     )).limit(1);
   if (!owner) return null;
+  if (request.operation === "getWorkspacePublicationTarget" && request.arguments[1].remoteId !== owner.projectId)
+    throw revoked();
   if ((request.operation === "getWorkspaceChangePreview" || request.operation === "getWorkspaceRepositoryFiles" ||
        request.operation === "getWorkspaceFileMedia") && request.arguments[1].base !== owner.baseCommit)
     throw revoked();
@@ -103,7 +106,7 @@ type Owner = Awaited<ReturnType<typeof requireWorkspaceReadOwner>>;
 async function recheckOwner(db: Db, hostId: string, request: WorkspaceRead, previous?: Owner): Promise<Owner> {
   const range = request.arguments[1];
   const fields = { hostId, operation: request.operation, range: typeof range === "number" ? "status" :
-    "checkpointId" in range && range.checkpointId ? "checkpoint" : range.base ? "commit" : "working_tree" };
+    "checkpointId" in range && range.checkpointId ? "checkpoint" : "remoteId" in range ? "publication" : range.base ? "commit" : "working_tree" };
   try {
     const current = await findOwner(db, hostId, request);
     if (!current || (previous && !isDeepStrictEqual(current, previous))) throw revoked();
@@ -124,6 +127,13 @@ export async function validateWorkspaceRead(
   const owner = await recheckOwner(db, hostId, request, previous);
   const [handle, query] = request.arguments;
   switch (request.operation) {
+    case "getWorkspacePublicationTarget": {
+      const { generation, remoteId, targetRef } = request.arguments[1];
+      const result = WorkspacePublicationTargetSchema.safeParse(body);
+      if (result.success && result.data.generation === generation &&
+          result.data.remoteId === remoteId && result.data.targetRef === targetRef) return;
+      break;
+    }
     case "getWorkspaceStatus": {
       const result = WorkspaceStatusSchema.safeParse(body);
       if (result.success && result.data.workspace.handle === handle && result.data.workspace.generation === query) return;

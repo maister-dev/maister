@@ -16,6 +16,8 @@ import { canReconcileWorkspaceCommand } from "../../../../runtime/workspace-prep
 
 import {
   executionAssignments,
+  runSyncAttempts,
+  workspaces,
   executionCommands,
   executionHosts,
   runs,
@@ -32,7 +34,10 @@ import {
   retainedWorkspacePrepareRequest,
   retainedWorkspaceWorkloadRequest,
 } from "@/lib/execution-host/workspace-prepare-delivery";
+import { assertTaskLaunchUserAuthority } from "@/lib/tasks/launch-authority";
 import { MaisterError } from "@/lib/errors";
+import { assertSyncResolverOwner, assertSyncResolverRunner } from "../project-placement";
+import { RetainedWorkspaceSyncSchema } from "../workspace-prepare-schema";
 import { assertOutboundGitAuthority } from "../workspace-checkpoint";
 import { assertWorkspaceRunAuthority } from "../workspace-input-authority";
 import { admitsCommandEffect, admitsPreparationStop, isAddressedRetainedWorkspaceCommand } from "../command-authority";
@@ -147,6 +152,35 @@ export async function readLedgerCommand(
       "execution_host_command_not_owned",
       "The command has no admissible assignment on this host",
     );
+  }
+  if (request.operation === "sendRetainedWorkspaceCommand" && owner.command.kind === "workspace.sync") {
+    const step = RetainedWorkspaceSyncSchema.parse(owner.command.payload);
+    if (step.onConflict === "prepareResolver" || step.resolver?.action === "verify")
+      await assertSyncResolverOwner(db, hostId);
+    if (step.resolver?.action !== "abort") {
+      if (step.expected.remoteId !== owner.projectId)
+        throw unavailable("project_binding_required", "The sync source is outside this project");
+      await requireAppliedProjectBinding(db, hostId, step.expected.remoteId);
+    }
+  }
+  if (owner.assignment.placementReason === "sync_resolver" &&
+      (request.operation === "createSession" || request.operation === "startPrompt")) {
+    const [resolver] = await db.select({
+      runnerId: runSyncAttempts.runnerId, actorType: runSyncAttempts.actorType, actorId: runSyncAttempts.actorId,
+    }).from(runSyncAttempts)
+      .innerJoin(workspaces, eq(workspaces.id, runSyncAttempts.workspaceId))
+      .innerJoin(runs, eq(runs.id, runSyncAttempts.runId))
+      .where(and(eq(runs.id, owner.command.runId), eq(runs.executionAssignmentId, owner.assignment.id),
+        eq(workspaces.lifecycleOperationName, "sync"), eq(workspaces.lifecycleOperationState, "claiming"),
+        eq(workspaces.lifecycleOperationAttemptId, runSyncAttempts.id),
+        eq(runSyncAttempts.mode, "agent"), eq(runSyncAttempts.phase, "agent_running")));
+    if (!owner.projectId || !resolver?.runnerId)
+      throw unavailable("execution_host_command_not_owned", "No active resolver owns this assignment");
+    if (resolver.actorType === "user") {
+      if (!resolver.actorId) throw unavailable("execution_host_command_not_owned", "Missing resolver actor");
+      await assertTaskLaunchUserAuthority(db, owner.projectId, resolver.actorId, ["promoteRun"]);
+    }
+    await assertSyncResolverRunner(db, hostId, owner.projectId, resolver.runnerId);
   }
   if (request.operation === "sendWorkspaceGitCommand") {
     const { command } = owner;

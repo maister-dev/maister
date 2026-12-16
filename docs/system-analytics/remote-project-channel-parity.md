@@ -86,6 +86,10 @@ Checkpoint and restore without `recovery` require an active driver. A recovery c
 
 WSS and HTTPS-poll negotiate `sendRetainedWorkspaceCommand` with `workspace.retained.v1`. The originating Web replica relays a command UUID. The delivering replica verifies the current physical owner, released assignment, claim and fence before reconstructing a sync, publication, preservation or paired release. An old receipt remains readable after fresh delivery loses authority. An ordinary handle release keeps its session receipt.
 
+Web reads Git status and the exact publication target on the owning Supervisor between two short database transactions. The second transaction checks the same released assignment, handle, workspace generation, source and base, publication policy, user authority and target before reserving the sync command. The Supervisor fetches the pinned target, rechecks the remote before applying the candidate and guards pushes with the observed destination tip.
+
+A conflict resolver owns a separate session assignment on that Supervisor. Outbound admission and recovery require current capability evidence for the active delivery lease, an applied source binding and readiness for the selected runner. The agent must leave a clean verified result. If verification fails, the original preparation receipt identifies the checkout and commit to restore.
+
 Migration 0510 gives retained capture the [same physical fence](../database-schema.md#remote-project-execution) and an object hold. An expired or uncertain claim cannot authorize a new effect and still excludes competing operations. T17 enables delivery after assignment release.
 
 After Stop, a late preparation handle goes to cleanup under its original owner. A claimed release consumes the exact preserve result, matching preserve command UUID, claim, quiescence, proof digest and fence. Match verified archive commit and ref or require a null archived commit with positive clean or empty evidence. Verify removal of the owned directory and Git registration. Accept `never_registered` only for a positively identified allocation with no registration. A child can release its own reference only.

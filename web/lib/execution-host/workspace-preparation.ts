@@ -487,7 +487,10 @@ export async function readAddressedWorkspacePublicationTarget(
       details: { reason: "workspace_protocol_unsupported" },
     });
 
-  return transport.getWorkspacePublicationTarget(handle, { ...input, generation });
+  const send = transport.getWorkspacePublicationTarget;
+  const query = { ...input, generation };
+  return (await readScopedWorkspace(db, workspace, { operation: "getWorkspacePublicationTarget", arguments: [handle, query] },
+    () => send(handle, query))).result;
 }
 
 export async function readAddressedWorkspacePullRequest(
