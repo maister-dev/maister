@@ -45,11 +45,16 @@ async function selectTimezone(
   const input = scope.locator('[data-testid="timezone-combobox"] input');
 
   await input.click();
+  const menu = page.locator(
+    '[data-slot="combo-box-popover"]:not([data-entering]):not([data-exiting])',
+  );
+  await expect(menu).toBeVisible();
   await input.fill(zone);
-  await page
+  const option = menu
     .getByRole("option", { name: new RegExp(`^${zone}\\b`) })
-    .first()
-    .click();
+    .and(page.locator(`[data-key=${JSON.stringify(zone)}]`));
+  await option.click();
+  await expect(input).toHaveValue(new RegExp(`^${zone}\\b`));
 }
 
 async function scheduleFromLaunchDialog(input: {

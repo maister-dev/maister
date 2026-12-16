@@ -300,10 +300,9 @@ test("package source → discovery → install → attach → detach round-trip"
     .getByTestId("flow-preview-card")
     .getByRole("link", { name: `${RUN_TAG}-flow` })
     .click();
-  await expect(page.getByTestId("open-flow-in-studio")).toHaveAttribute(
-    "href",
-    upstreamHref!,
-  );
+  const studioFlowLink = page.getByTestId("open-flow-in-studio")
+    .and(page.getByRole("link", { name: "Open in Studio", exact: true }));
+  await expect(studioFlowLink).toHaveAttribute("href", upstreamHref!);
   const flowViewerPath = new URL(page.url()).pathname;
 
   // Installing a newer tag leaves the project's existing attachment on v1.
@@ -410,25 +409,21 @@ test("package source → discovery → install → attach → detach round-trip"
     expect(afterUpgrade?.source).not.toBe(beforeUpgrade.source);
 
     await page.goto(flowViewerPath);
-    const currentStudioLink = page.getByTestId("open-flow-in-studio");
-
-    await expect(currentStudioLink).toHaveAttribute(
+    await expect(studioFlowLink).toHaveAttribute(
       "href",
       `${memberPath}?install=${newerInstallId}`,
     );
-    await currentStudioLink.click();
+    await studioFlowLink.click();
     await expect(page).toHaveURL(`${memberPath}?install=${newerInstallId}`);
     await expect(page.getByRole("textbox", { name: "Command" })).toHaveValue(
       "echo upstream-v2",
     );
 
     await page.goto(`${flowViewerPath}?rev=${beforeUpgrade.revision_id}`);
-    const historicalStudioLink = page.getByTestId("open-flow-in-studio");
-
-    await expect(historicalStudioLink).toHaveAttribute("href", upstreamHref!);
+    await expect(studioFlowLink).toHaveAttribute("href", upstreamHref!);
     await expect(page.getByTestId("package-fork-slot")).toHaveCount(0);
     await expect(page.getByTestId("package-runner-bindings")).toHaveCount(0);
-    await historicalStudioLink.click();
+    await studioFlowLink.click();
     await expect(page).toHaveURL(upstreamHref!);
     await expect(page.getByRole("textbox", { name: "Command" })).toHaveValue(
       "echo hi",

@@ -2434,6 +2434,9 @@
     },
     "git": {
       "remotesTitle": "Git remotes",
+      "unavailable": "Git remotes are unavailable. Check the repository connection and permissions.",
+      "savedOrigin": "Last verified origin · {url}",
+      "retry": "Retry",
       "remotesDesc": "Manage the repository's git remotes — URLs are credential-redacted.",
       "syncTitle": "Branch sync defaults",
       "syncDesc": "Default strategy and resolver runner for the branch-sync operation.",

@@ -93,8 +93,8 @@ async function seedProject(
 async function projectRow(id: string) {
   const rows = await db
     .select()
-    .from(schema.projects)
-    .where(eq(schema.projects.id, id));
+    .from(schemaModule.projects)
+    .where(eq(schemaModule.projects.id, id));
 
   return rows[0];
 }
@@ -187,21 +187,82 @@ describe("git-remotes orchestrator (ADR-093, integration)", () => {
     expect(row.provider).toBe("gitlab");
   });
 
-  it("RPE RPS-02 T19 an unavailable checkout clears a verified origin", async () => {
+  it("IT-RPS-02 an unavailable checkout preserves a verified origin and configuration", async () => {
     const repo = await initRepo();
     const project = await seedProject(repo);
     const url = "https://github.com/org/offline.git";
     await addProjectRemote({ db, project, name: "origin", url });
-    expect((await projectRow(project.id)).repoUrl).toBe(url);
+    const before = await projectRow(project.id);
+    expect(before.repoUrl).toBe(url);
+    const inspect = () =>
+      route.GET(remotesReq("GET"), {
+        params: Promise.resolve({ slug: project.slug }),
+      });
     const offline = join(repo, ".git-offline");
     await rename(join(repo, ".git"), offline);
     try {
-      await reconcileOriginRepoUrl({ db, project: { ...project, repoUrl: url } });
-      expect((await projectRow(project.id)).repoUrl).toBeNull();
+      const response = await inspect();
+      expect(await projectRow(project.id)).toEqual(before);
+      expect(response.status).toBe(503);
+      expect(await response.json()).toMatchObject({
+        code: "EXECUTOR_UNAVAILABLE",
+        details: { reason: "source_unavailable", complete: false },
+      });
     } finally {
       await rename(offline, join(repo, ".git"));
     }
     expect(await git(repo, ["remote", "get-url", "origin"])).toBe(url);
+    // git remote silently lists no names when only the local config is missing.
+    const config = join(repo, ".git", "config");
+    await rename(config, config + ".offline");
+    try {
+      const response = await inspect();
+      expect(await projectRow(project.id)).toEqual(before);
+      expect(response.status).toBe(503);
+    } finally {
+      await rename(config + ".offline", config);
+    }
+    const restored = await inspect();
+    expect(restored.status).toBe(200);
+    expect(await restored.json()).toEqual({
+      remotes: [{ name: "origin", url }],
+    });
+    expect(await projectRow(project.id)).toEqual(before);
+    await git(repo, ["remote", "remove", "origin"]);
+    expect((await inspect()).status).toBe(200);
+    expect(await projectRow(project.id)).toMatchObject({
+      repoUrl: null,
+      provider: null,
+    });
+  });
+
+  it("IT-RPS-02 rejects a stale observation after the project source revision advances", async () => {
+    const repo = await initRepo();
+    const project = await seedProject(repo);
+    const observed = await projectRow(project.id);
+    await git(repo, [
+      "remote",
+      "add",
+      "origin",
+      "https://github.com/org/stale.git",
+    ]);
+    await db
+      .update(schema.projects)
+      .set({ mainBranch: "release" })
+      .where(eq(schema.projects.id, project.id));
+    const current = await projectRow(project.id);
+    expect(current.executionHostSourceRevision).not.toEqual(
+      observed.executionHostSourceRevision,
+    );
+    await expect(
+      reconcileOriginRepoUrl({
+        db,
+        project: { ...observed, repoPath: project.repoPath },
+      }),
+    ).rejects.toMatchObject({
+      code: "CONFLICT",
+    });
+    expect(await projectRow(project.id)).toEqual(current);
   });
 
   it("removing origin nulls the DB cache (SET/CLEAR symmetry)", async () => {
@@ -260,7 +321,7 @@ describe("git-remotes orchestrator (ADR-093, integration)", () => {
 
     const healed = await reconcileOriginRepoUrl({
       db,
-      project: { ...project, repoUrl: row.repoUrl },
+      project: { ...row, repoPath: project.repoPath },
     });
 
     expect(healed).toBe("https://github.com/org/healed.git");

@@ -9,6 +9,10 @@ import { git } from "../test-support/git-fixture";
 import { withE2EDb } from "./_seed/db";
 import { loadFixtures, type E2EUserFixture } from "./_seed/fixtures";
 
+// Inventory and approval share the host registry. Revoking the inventory
+// fixture concurrently invalidates the approval page's eligibility ETag.
+test.describe.configure({ mode: "default" });
+
 const EMPTY_STORAGE = { cookies: [], origins: [] };
 
 async function withStageDHostFixtureTransaction(
@@ -192,7 +196,7 @@ test("admin sees event-plane diagnostics, repair evidence, and both rail links",
     ]);
     await page.reload();
     await expect(
-      page.getByRole("heading", { name: "Хост исполнения", level: 1 }),
+      page.getByRole("heading", { name: "Хост выполнения", level: 1 }),
     ).toBeVisible();
     await expect(stream.getByText("паузы: недоступно")).toBeVisible();
     await expect(stream.getByText("закрытия: недоступно")).toBeVisible();
@@ -439,6 +443,11 @@ test("a personal host owner offers and withdraws offline project access through 
       await client.query("UPDATE projects SET repo_url=$1, main_branch='supervisor-approved' WHERE id=$2", [renamedSource, project.projectId]);
     });
     await expect(row.getByText("The repository changed and needs a new approval")).toBeVisible();
+    const activeGrants = await withE2EDb(async (pool) => pool.query(
+      "SELECT revision FROM execution_host_project_grants WHERE host_id=$1 AND project_id=$2 AND revoked_at IS NULL",
+      [hostId, project.projectId],
+    ));
+    expect(activeGrants.rows).toEqual([]);
     await expect(hostSettings.getByText(renamedSource, { exact: true })).toBeVisible();
     await expect(hostSettings.getByText("refs/heads/supervisor-approved", { exact: true })).toBeVisible();
     await page.context().addCookies([{ name: "NEXT_LOCALE", value: "ru", url: page.url() }]);
@@ -452,6 +461,9 @@ test("a personal host owner offers and withdraws offline project access through 
     await expect(row.getByText("Доступ разрешён · ожидается подтверждение супервизора", { exact: true })).toBeVisible();
 
     await ownerPage.getByRole("button", { name: "Withdraw offer" }).click();
+    const confirmation = ownerPage.getByRole("dialog", { name: "Withdraw offer" });
+    await expect(confirmation).toContainText(label);
+    await confirmation.getByRole("button", { name: "Withdraw offer" }).click();
     await expect(ownerPage.getByText("The offer and its project access were withdrawn.")).toBeVisible();
     await expect(row).toHaveCount(0);
   } finally {

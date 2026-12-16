@@ -91,6 +91,7 @@ type HostBinding = {
   personal: boolean;
   offer_id: string | null;
   grant_revision: string | null;
+  previous_source_changed: boolean | null;
   binding_digest: string | null;
   applied_at: string | null;
   connected: boolean;
@@ -183,6 +184,16 @@ function readProjectBindings(
     SELECT host.id AS host_id, host.display_name, (enrollment.owner_user_id IS NOT NULL) AS personal,
       offer.revision::text AS offer_id, grant_row.revision::text AS grant_revision,
       grant_row.binding_digest, grant_row.applied_at::text AS applied_at,
+      -- Revoked rows explain a stale approval only. They cannot contribute
+      -- grant identity, readiness or ACK evidence to the active binding.
+      CASE WHEN grant_row.revision IS NULL THEN (
+        SELECT prior.source_revision <> project.execution_host_source_revision::text
+        FROM execution_host_project_grants prior
+        WHERE prior.project_id = project.id AND prior.host_id = host.id
+          AND prior.offer_revision IS NOT DISTINCT FROM offer.revision
+          AND prior.revoked_at IS NOT NULL
+        ORDER BY prior.revision DESC LIMIT 1
+      ) END AS previous_source_changed,
       ${hasActiveDeliveryLease(db, sql`host.id`)} AS connected,
       coalesce(grant_row.binding_ack_generation = delivery.generation
         AND grant_row.binding_ack_action = 'install', false) AS acknowledged,
@@ -277,7 +288,7 @@ function projectBindingSettings(
   });
   const bindings = displayRows.map((row) => {
     const state = row.grant_revision === null
-        ? "offered"
+        ? row.previous_source_changed ? "sourceChanged" : "offered"
         : row.binding_digest !==
             bindingDigest(project, row.host_id, row.offer_id)
           ? "sourceChanged"

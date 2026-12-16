@@ -29,6 +29,8 @@ export interface ProjectGitSettingsControlProps {
   projectSlug: string;
   mainBranch: string;
   remotes: RemoteItem[];
+  remotesUnavailable?: boolean;
+  savedOrigin?: string | null;
   exportRevision: string;
   actorUserId?: string;
   // ADR-141: branch-sync defaults + resolver-runner picker options.
@@ -274,7 +276,13 @@ export function ProjectGitSettingsControl(
               {t("git.remotesDesc")}
             </p>
           </div>
-          <Button size="sm" type="button" variant="primary" onClick={openAdd}>
+          <Button
+            disabled={props.remotesUnavailable}
+            size="sm"
+            type="button"
+            variant="primary"
+            onClick={openAdd}
+          >
             <PlusIcon aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
             {t("git.addRemote")}
           </Button>
@@ -286,7 +294,24 @@ export function ProjectGitSettingsControl(
           slug={props.projectSlug}
         />
 
-        {props.remotes.length === 0 ? (
+        {props.remotesUnavailable ? (
+          <div role="status" className="space-y-2 text-sm text-ink-2">
+            <p>{t("git.unavailable")}</p>
+            {props.savedOrigin ? (
+              <p className="break-all font-mono">
+                {t("git.savedOrigin", { url: props.savedOrigin })}
+              </p>
+            ) : null}
+            <Button
+              size="sm"
+              type="button"
+              variant="secondary"
+              onClick={() => router.refresh()}
+            >
+              {t("git.retry")}
+            </Button>
+          </div>
+        ) : props.remotes.length === 0 ? (
           <p className="font-mono text-[11.5px] text-mute">{t("git.empty")}</p>
         ) : (
           <div className="overflow-hidden rounded-lg border border-line">
@@ -326,7 +351,7 @@ export function ProjectGitSettingsControl(
           </div>
         )}
 
-        {modal !== null ? (
+        {!props.remotesUnavailable && modal !== null ? (
           <ModalSurface
             isOpen
             bodyClassName="space-y-3"

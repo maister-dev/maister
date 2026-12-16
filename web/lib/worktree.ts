@@ -48,6 +48,7 @@ import {
   summarizeDeliveryHistory,
 } from "@/lib/delivery-history-core";
 import { containmentAssert } from "@/lib/flows/graph/workspace-checkpoint";
+import { inspectRemoteUrl, inspectionFailure, SourceInspectionError, verifyCheckoutRoot } from "@/lib/source-availability";
 import { redactUrl } from "@/lib/repo-source";
 import {
   installWorktreeProvenance,
@@ -1541,7 +1542,9 @@ export async function listRemoteUrls(
   log.debug({ projectRepoPath: repo }, "listRemoteUrls");
 
   try {
-    const { stdout } = await runGit(repo, ["remote", "-v"]);
+    await verifyCheckoutRoot((args) => runGit(repo, args));
+    const { stdout, stderr } = await runGit(repo, ["remote", "-v"]);
+    if (stderr) throw new SourceInspectionError("incomplete", "Incomplete remote list");
     const byName = new Map<string, string>();
 
     for (const line of stdout.split(/\r?\n/)) {
@@ -1555,11 +1558,7 @@ export async function listRemoteUrls(
 
     return [...byName.entries()].map(([name, url]) => ({ name, url }));
   } catch (err) {
-    throw new MaisterError(
-      "CONFLICT",
-      `git remote -v failed: ${errorText(err) || asError(err).message}`,
-      { cause: asError(err) },
-    );
+    throw inspectionFailure(err);
   }
 }
 
@@ -1575,14 +1574,7 @@ export async function getRemoteUrl(
   );
   const name = validate(remoteNameSchema, args.name, "remote");
 
-  try {
-    const { stdout } = await runGit(repo, ["remote", "get-url", name]);
-    const url = stdout.trim();
-
-    return url.length > 0 ? url : null;
-  } catch {
-    return null;
-  }
+  return inspectRemoteUrl((args) => runGit(repo, args), name);
 }
 
 // `git fetch <remote>` — a NETWORK op via host-ambient auth (NETWORK_GIT_ENV,
@@ -4086,6 +4078,35 @@ export async function resolveRefSha(
       `git rev-parse ${r} failed: ${(e.stderr ?? e.message).toString().trim()}`,
       { cause: asError(err) },
     );
+  }
+}
+
+export async function inspectSourceCommit(repo: string, ref: string): Promise<string> {
+  try {
+    await verifyCheckoutRoot((args) => runGit(repo, args));
+    return await resolveRefSha(repo, ref);
+  } catch (cause) {
+    throw inspectionFailure(cause);
+  }
+}
+
+// A failed blob or tree read is ambiguous. Only a successful literal tree
+// lookup with no entry proves the selected path is absent.
+export async function verifyTrackedPathAbsent(
+  repo: string,
+  ref: string,
+  relativePath: string,
+): Promise<boolean> {
+  const path = validate(repoRelPathSchema, relativePath, "path");
+  const commit = await inspectSourceCommit(repo, ref);
+
+  try {
+    const { stdout, stderr } = await runGit(repo, [
+      "--literal-pathspecs", "ls-tree", "-z", "--full-tree", "--end-of-options", commit, "--", path,
+    ]);
+    return stdout === "" && stderr === "";
+  } catch (cause) {
+    throw inspectionFailure(cause);
   }
 }
 

@@ -404,7 +404,8 @@ test.describe("Manual task admission through the real browser and controlled pro
       reopened.getByRole("button", { name: "Use configured runners" }),
     ).toHaveCount(0);
     await reopened.getByRole("button", { name: "Schedule run" }).click();
-    await expect(reopened.getByLabel("Local date and time")).toBeVisible();
+    await expect(reopened.getByRole("textbox", { name: "Date", exact: true })).toBeVisible();
+    await expect(reopened.getByRole("textbox", { name: "Time", exact: true })).toBeVisible();
     expect(await launchRows(task.taskId)).toEqual([]);
     expect(
       await withE2EDb(

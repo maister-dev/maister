@@ -34,22 +34,18 @@ test("prefills name + task key from the Git URL; a manual edit stops prefill", a
 }) => {
   await page.goto("/projects/new");
 
-  // Default mode is "clone" → the URL field is shown.
-  await page
-    .locator('input[name="repoUrl"]')
-    .fill("git@github.com:org/my-cool-repo.git");
+  const url = page.getByRole("textbox", { name: "Git URL", exact: true });
+  const name = page.getByRole("textbox", { name: "Project name", exact: true });
+  const key = page.getByRole("textbox", { name: "Task key (optional)", exact: true });
 
-  await expect(page.locator('input[name="name"]')).toHaveValue("my-cool-repo");
-  await expect(page.locator('input[name="taskKey"]')).toHaveValue("MYC");
+  await expect(page.getByRole("radio", { name: "Clone from URL" })).toBeChecked();
+  await url.fill("git@github.com:org/my-cool-repo.git");
+  await expect(name).toHaveValue("my-cool-repo");
+  await expect(key).toHaveValue("MYC");
 
-  // A manual name edit marks the field dirty; later URL changes no longer
-  // overwrite it.
-  await page.locator('input[name="name"]').fill("Custom Name");
-  await page
-    .locator('input[name="repoUrl"]')
-    .fill("git@github.com:org/other-repo.git");
-
-  await expect(page.locator('input[name="name"]')).toHaveValue("Custom Name");
+  await name.fill("Custom Name");
+  await url.fill("git@github.com:org/other-repo.git");
+  await expect(name).toHaveValue("Custom Name");
 });
 
 test("registers a new empty project without writing maister.yaml", async ({
@@ -63,7 +59,7 @@ test("registers a new empty project without writing maister.yaml", async ({
 
   // Switch to greenfield mode → the URL field disappears.
   await page.getByRole("radio", { name: "New empty project" }).click();
-  await expect(page.locator('input[name="repoUrl"]')).toHaveCount(0);
+  await expect(page.getByRole("textbox", { name: "Git URL", exact: true })).toHaveCount(0);
 
   await page
     .getByRole("textbox", { name: "Local path or clone folder", exact: true })
@@ -104,7 +100,7 @@ test("renders a classified, collapsible error when a clone fails", async ({
   // Unique repo name → a fresh clone is attempted; a refused localhost URL
   // fails fast → a classified clone PRECONDITION carrying advisory detail.
   await page
-    .locator('input[name="repoUrl"]')
+    .getByRole("textbox", { name: "Git URL", exact: true })
     .fill(`https://127.0.0.1:1/x/clonefail-${Date.now()}.git`);
 
   const res = page.waitForResponse(

@@ -1,4 +1,3 @@
-import { requireLocalProjectPath } from "@/lib/project-source";
 import "server-only";
 
 import type { BrainChunkDraft } from "./chunkers/types";
@@ -25,6 +24,9 @@ import {
   type SourceContent,
 } from "./sources";
 
+import { requireLocalProjectPath } from "@/lib/project-source";
+import { inspectSourceCommit } from "@/lib/worktree";
+import { SourceInspectionError } from "@/lib/source-availability";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 
 const log = pino({
@@ -65,6 +67,7 @@ export interface SourceJobRow {
 }
 
 interface SourceJobCursor {
+  inspectionKey?: string;
   lastPath?: string;
   processedFiles: number;
   sourceHash: string;
@@ -81,6 +84,7 @@ interface SourceRow {
   enabled: boolean;
   repo_path: string | null;
   main_branch: string;
+  source_revision: string;
 }
 
 interface ExistingChunk {
@@ -160,7 +164,9 @@ async function loadSourceJobCursor(
   const sourceHash =
     typeof cursor.sourceHash === "string" ? cursor.sourceHash : "";
 
-  return { lastPath, processedFiles, sourceHash };
+  const inspectionKey =
+    typeof cursor.inspectionKey === "string" ? cursor.inspectionKey : undefined;
+  return { lastPath, processedFiles, sourceHash, inspectionKey };
 }
 
 async function loadSource(
@@ -169,10 +175,11 @@ async function loadSource(
 ): Promise<SourceRow | null> {
   const rows = await db.execute(sql`
     SELECT s.id, s.project_id, s.kind, s.path, s.source_hash, s.chunker_id,
-           s.chunker_version, s.enabled, p.repo_path, p.main_branch
+           s.chunker_version, s.enabled, p.repo_path, p.main_branch,
+           p.execution_host_source_revision::text AS source_revision
     FROM brain_sources s
     JOIN projects p ON p.id = s.project_id
-    WHERE s.id = ${job.source_id} AND s.project_id = ${job.project_id} AND s.chunker_id <> 'native_submission' AND (s.source_restrictions IS NULL OR s.source_restrictions='[]'::jsonb)
+    WHERE p.archived_at IS NULL AND s.id = ${job.source_id} AND s.project_id = ${job.project_id} AND s.chunker_id <> 'native_submission' AND (s.source_restrictions IS NULL OR s.source_restrictions='[]'::jsonb)
   `);
 
   return (rows.rows[0] as unknown as SourceRow | undefined) ?? null;
@@ -282,7 +289,11 @@ function sourceErrorPayload(error: unknown): Record<string, unknown> {
   }
 
   if (isMaisterError(error)) {
-    return { code: error.code, message: error.message };
+    return {
+      code: error.code,
+      message: error.message,
+      ...(error instanceof SourceInspectionError ? error.details : {}),
+    };
   }
 
   return {
@@ -295,43 +306,92 @@ function isTransientEmbeddingError(error: unknown): boolean {
   return isMaisterError(error) && error.code === "EMBEDDING_UNAVAILABLE";
 }
 
-async function recordSourceError(
-  db: IndexerTx,
+// The Git read and embedding request run outside SQL. Lock the current
+// authority before any destructive update or publication of their results.
+async function applySourceObservation(
+  db: SourceIndexerDb,
   job: SourceJobRow,
-  stage: string,
+  source: SourceRow,
+  apply: (tx: IndexerTx) => Promise<SourceIndexResult>,
+): Promise<SourceIndexResult> {
+  return db.transaction(async (tx) => {
+    const current = await tx.execute(sql`
+      SELECT s.id FROM brain_sources s JOIN projects p ON p.id = s.project_id
+      WHERE s.id = ${source.id} AND p.id = ${source.project_id}
+        AND s.enabled AND p.archived_at IS NULL AND p.source_kind = 'local'
+        AND p.execution_host_source_revision = ${source.source_revision}
+        AND p.repo_path = ${source.repo_path} AND p.main_branch = ${source.main_branch}
+        AND s.path = ${source.path} AND s.kind = ${source.kind}
+        AND s.chunker_id = ${source.chunker_id} AND s.chunker_version = ${source.chunker_version}
+        AND s.source_hash IS NOT DISTINCT FROM ${source.source_hash}
+        AND (s.source_restrictions IS NULL OR s.source_restrictions = '[]'::jsonb)
+      FOR SHARE OF p FOR UPDATE OF s
+    `);
+
+    if (!current.rows.length) {
+      log.warn(
+        {
+          projectId: job.project_id,
+          sourceId: job.source_id,
+          category: "stale",
+          complete: false,
+          pruned: false,
+        },
+        "source changed during indexing",
+      );
+      await completeJob(tx, job.id);
+      return { chunksEmbedded: 0 };
+    }
+    return apply(tx);
+  });
+}
+
+async function recordSourceError(
+  db: SourceIndexerDb,
+  job: SourceJobRow,
+  source: SourceRow,
+  stage: "read" | "chunk" | "embed",
   error: unknown,
-  opts: { retireChunks: boolean },
-): Promise<void> {
+): Promise<SourceIndexResult> {
   const payload = sourceErrorPayload(error);
+  const category =
+    error instanceof SourceInspectionError ? error.category : "incomplete";
+  const prune = stage === "read" && category === "verified_absent";
 
-  if (opts.retireChunks) {
-    await db.execute(
-      sql`DELETE FROM brain_chunks WHERE source_id = ${job.source_id}`,
+  return applySourceObservation(db, job, source, async (tx) => {
+    if (prune) {
+      await tx.execute(
+        sql`DELETE FROM brain_chunks WHERE source_id = ${job.source_id}`,
+      );
+      await reanchorBrainEdgesForSource(tx, {
+        projectId: job.project_id,
+        sourceId: job.source_id,
+      });
+    }
+
+    await tx.execute(sql`
+      UPDATE brain_sources
+      SET last_error = ${JSON.stringify({ ...payload, category })}::jsonb,
+          updated_at = now()
+      WHERE id = ${job.source_id} AND project_id = ${job.project_id}
+    `);
+    await completeJob(tx, job.id);
+
+    log.warn(
+      {
+        projectId: job.project_id,
+        sourceId: job.source_id,
+        jobId: job.id,
+        stage,
+        category,
+        complete: category === "verified_absent",
+        pruned: prune,
+        errorCode: payload.code,
+      },
+      "brain source index failed for one source",
     );
-    await reanchorBrainEdgesForSource(db, {
-      projectId: job.project_id,
-      sourceId: job.source_id,
-    });
-  }
-
-  await db.execute(sql`
-    UPDATE brain_sources
-    SET last_error = ${JSON.stringify(payload)}::jsonb,
-        updated_at = now()
-    WHERE id = ${job.source_id} AND project_id = ${job.project_id}
-  `);
-  await completeJob(db, job.id);
-
-  log.warn(
-    {
-      projectId: job.project_id,
-      sourceId: job.source_id,
-      jobId: job.id,
-      stage,
-      errorCode: payload.code,
-    },
-    "brain source index failed for one source",
-  );
+    return { chunksEmbedded: 0 };
+  });
 }
 
 async function buildChunkPlans(
@@ -657,19 +717,36 @@ async function processGlobSourceIndexJob(
   let matchedPaths: string[];
   let batchPaths: string[];
   let cursor: SourceJobCursor;
+  let inspectionKey: string;
   let files: SourceContent[];
 
   try {
+    const repoPath = requireLocalProjectPath(source.repo_path, "brain/indexer");
+    const ref = await inspectSourceCommit(repoPath, source.main_branch);
     const excludePaths = await loadExactPeerSourcePaths(db, source);
+    inspectionKey = sha256(
+      JSON.stringify([
+        ref,
+        source.source_revision,
+        source.path,
+        excludePaths.sort(),
+      ]),
+    );
+    cursor = await loadSourceJobCursor(db, job.id);
+    if (cursor.lastPath && cursor.inspectionKey !== inspectionKey) {
+      throw new SourceInspectionError(
+        "incomplete",
+        "Brain source changed between pages",
+      );
+    }
     const matches = await listBrainSourceMatchedPaths({
-      repoPath: requireLocalProjectPath(source.repo_path, "brain/indexer"),
-      ref: source.main_branch,
+      repoPath,
+      ref,
       path: source.path,
       excludePaths,
     });
 
     matchedPaths = matches.matchedPaths;
-    cursor = await loadSourceJobCursor(db, job.id);
 
     const startIndex = nextBatchStartIndex(matchedPaths, cursor);
 
@@ -681,7 +758,7 @@ async function processGlobSourceIndexJob(
     if (batchPaths.length === 0) {
       const finalHash = cursor.sourceHash || sha256("");
 
-      await db.transaction(async (tx) => {
+      return applySourceObservation(db, job, source, async (tx) => {
         await pruneRemovedGlobPaths(tx, source, matchedPaths);
         await markSourceIndexed(tx, source, finalHash);
         await reanchorBrainEdgesForSource(tx, {
@@ -689,23 +766,20 @@ async function processGlobSourceIndexJob(
           sourceId: source.id,
         });
         await completeJob(tx, job.id);
+        return { chunksEmbedded: 0 };
       });
-
-      return { chunksEmbedded: 0 };
     }
 
     const read = await readBrainSourceFiles({
-      repoPath: requireLocalProjectPath(source.repo_path, "brain/indexer"),
-      ref: source.main_branch,
+      repoPath,
+      ref,
       paths: batchPaths,
       sourcePath: source.path,
     });
 
     files = read.files;
   } catch (error) {
-    await recordSourceError(db, job, "read", error, { retireChunks: true });
-
-    return { chunksEmbedded: 0 };
+    return recordSourceError(db, job, source, "read", error);
   }
 
   let drafts: BrainChunkDraft[];
@@ -713,9 +787,7 @@ async function processGlobSourceIndexJob(
   try {
     drafts = chunkSourceFiles(source, files);
   } catch (error) {
-    await recordSourceError(db, job, "chunk", error, { retireChunks: false });
-
-    return { chunksEmbedded: 0 };
+    return recordSourceError(db, job, source, "chunk", error);
   }
 
   const existing = await loadExistingChunks(db, source, client);
@@ -726,9 +798,7 @@ async function processGlobSourceIndexJob(
   } catch (error) {
     if (isTransientEmbeddingError(error)) throw error;
 
-    await recordSourceError(db, job, "embed", error, { retireChunks: false });
-
-    return { chunksEmbedded: 0 };
+    return recordSourceError(db, job, source, "embed", error);
   }
 
   const sourceHash = hashBatches(cursor.sourceHash, files);
@@ -736,7 +806,7 @@ async function processGlobSourceIndexJob(
   const processedFiles = cursor.processedFiles + batchPaths.length;
   const completed = processedFiles >= matchedPaths.length;
 
-  return db.transaction(async (tx) => {
+  return applySourceObservation(db, job, source, async (tx) => {
     await pruneChunkPaths(tx, source, batchPaths, plans);
 
     const chunksEmbedded = await upsertChunkPlans(tx, source, client, plans);
@@ -765,6 +835,7 @@ async function processGlobSourceIndexJob(
         SET status = 'running',
             progress = progress + ${batchPaths.length},
             resumable_cursor = ${JSON.stringify({
+              inspectionKey,
               lastPath,
               processedFiles,
               sourceHash,
@@ -793,7 +864,17 @@ export async function processSourceIndexJob(
   }
 
   if (source.repo_path === null) {
-    await recordSourceError(db, job, "read", new Error("Project requires a host source reader"), { retireChunks: false });
+    log.warn(
+      {
+        projectId: job.project_id,
+        sourceId: job.source_id,
+        category: "unavailable",
+        complete: false,
+        pruned: false,
+      },
+      "project requires host source reader",
+    );
+    await completeJob(db, job.id);
     return { chunksEmbedded: 0 };
   }
   let files: SourceContent[];
@@ -804,32 +885,33 @@ export async function processSourceIndexJob(
       return processGlobSourceIndexJob(db, client, job, source);
     }
 
+    const repoPath = requireLocalProjectPath(source.repo_path, "brain/indexer");
+    const ref = await inspectSourceCommit(repoPath, source.main_branch);
     const read = await readBrainSourceContents({
-      repoPath: requireLocalProjectPath(source.repo_path, "brain/indexer"),
-      ref: source.main_branch,
+      repoPath,
+      ref,
       path: source.path,
     });
 
     files = read.files;
     sourceHash = read.sourceHash;
   } catch (error) {
-    await recordSourceError(db, job, "read", error, { retireChunks: true });
-
-    return { chunksEmbedded: 0 };
+    return recordSourceError(db, job, source, "read", error);
   }
 
   if (
     source.source_hash === sourceHash &&
     (await hasCurrentCoverage(db, source, client))
   ) {
-    await db.execute(sql`
-      UPDATE brain_sources
-      SET last_indexed_at = now(), last_error = NULL, updated_at = now()
-      WHERE id = ${source.id}
-    `);
-    await completeJob(db, job.id);
-
-    return { chunksEmbedded: 0 };
+    return applySourceObservation(db, job, source, async (tx) => {
+      await tx.execute(sql`
+        UPDATE brain_sources
+        SET last_indexed_at = now(), last_error = NULL, updated_at = now()
+        WHERE id = ${source.id}
+      `);
+      await completeJob(tx, job.id);
+      return { chunksEmbedded: 0 };
+    });
   }
 
   let drafts: BrainChunkDraft[];
@@ -837,9 +919,7 @@ export async function processSourceIndexJob(
   try {
     drafts = chunkSourceFiles(source, files);
   } catch (error) {
-    await recordSourceError(db, job, "chunk", error, { retireChunks: false });
-
-    return { chunksEmbedded: 0 };
+    return recordSourceError(db, job, source, "chunk", error);
   }
 
   const existing = await loadExistingChunks(db, source, client);
@@ -850,12 +930,10 @@ export async function processSourceIndexJob(
   } catch (error) {
     if (isTransientEmbeddingError(error)) throw error;
 
-    await recordSourceError(db, job, "embed", error, { retireChunks: false });
-
-    return { chunksEmbedded: 0 };
+    return recordSourceError(db, job, source, "embed", error);
   }
 
-  return db.transaction(async (tx) => ({
+  return applySourceObservation(db, job, source, async (tx) => ({
     chunksEmbedded: await persistChunkPlans(
       tx,
       source,

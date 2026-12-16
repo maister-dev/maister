@@ -15,6 +15,7 @@ import {
   type Provider,
 } from "../../runtime/repository-url";
 
+import { inspectRemoteUrl } from "@/lib/source-availability";
 import { reposRoot } from "@/lib/instance-config";
 import { MaisterError } from "@/lib/errors";
 import {
@@ -305,17 +306,10 @@ export async function cloneRepo(opts: {
 }
 
 export async function readRemoteOrigin(dir: string): Promise<string | null> {
-  try {
-    const { stdout } = await execFileAsync(
-      "git",
-      ["-C", dir, "remote", "get-url", "origin"],
-      gitExecOptions(GIT_TIMEOUT_MS),
-    );
-
-    return stdout.trim();
-  } catch {
-    return null;
-  }
+  return inspectRemoteUrl(
+    (args) => execFileAsync("git", ["-C", dir, ...args], gitExecOptions(GIT_TIMEOUT_MS)),
+    "origin",
+  );
 }
 
 export async function isGitRepo(dir: string): Promise<boolean> {
