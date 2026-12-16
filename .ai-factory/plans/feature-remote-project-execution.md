@@ -6,7 +6,7 @@ Refined: 2026-12-16 (Gate 0 audit against `2459beb67`, Scratch `19ac6d0bc` and f
 Baseline: `master` and GitHub `origin/master` at `38a310dd2a56ee7d6ab4119afa07c073b20c91e0` (personal host browser authorization, PR #75).
 Latest DB migrations on baseline: main journal `idx 505` (`0505_stage_d_browser_authorization_indexes`), brain journal `idx 18` (`0019_knowledge_persistence_guards`), supervisor SQLite `HOST_STATE_SCHEMA_VERSION = 27`. S0 integrates Scratch through `0507_scratch_input_delivery` (idx 507, timestamp `1797369051878`). P1a applies `0508_execution_command_requests` (idx 508, timestamp `1797415353243`).
 Latest ADR on baseline: `ADR-244` on master. Scratch committed `ADR-245` in `32b911bf4`. Phase 0 uses `ADR-246`. Recheck the sequence on integration.
-Status: Gate 0 design PASS at `0832dc402`. S0 integrated the reviewed Scratch parent `2e8fe6609` at `a7535598ab73922b33b09b78e5bb8756bc8e481e`. Phase 1 P1a (T05, T06, T06b) complete. T07 complete at `9f45ac74a`. T08 complete at `229966245`. T09 complete at `cfd7bc99d`. Gate 1 independent review in progress.
+Status: Gate 0 design PASS at `0832dc402`. S0 integrated the reviewed Scratch parent `2e8fe6609` at `a7535598ab73922b33b09b78e5bb8756bc8e481e`. Phase 1 P1a (T05, T06, T06b) complete. T07 complete at `9f45ac74a`. T08 complete at `229966245`. T09 complete at `cfd7bc99d`. Independent Gate 1 PASS at `c8023aabc`. Phase 2 T10 in progress.
 
 ## Settings
 
@@ -654,6 +654,15 @@ Base `38a310dd2`, Darwin arm64, Node 26.13.1, pnpm 11.3. Review the full Phase 0
 **Gate 1 (Phase 1 — Outbound Authority, Recovery & Checkpoints).** Verify `aif-bugfix` entry checkpoint and rewind, a separate `must_touch` Flow and a forbidden-path fixture, and enrolled recovery across W and H with one and two Web replicas. Require responsive concurrent control during negotiated IPC faults and zero premature resend. **Mandatory independent Phase 1 review `PASS` required (reproducing a downgrade racing checkpoint admission and a lost-ACK cross-replica replay).**
 
 Independent review requested changes at `cfd7bc99d` because the fault case showed successful control only after the IPC failure. The same installed test passed independently on WSS Run `464c96c9-f288-49a0-8d02-912f07033c4e` and HTTPS Run `42b5d1ec-e9c6-4214-85b4-96244b6c53f0`. The revised `IT-RPC-03` withholds the response after the SQLite write until health returns on the same channel, then drops the response and checks the correlated uncertainty and original receipt. Both WSS and HTTPS passed the focused Supervisor test, typecheck and targeted ESLint. Production code unchanged.
+
+**Independent Gate 1 PASS.** `scratch_transaction_review` inspected the complete `a7535598ab73922b33b09b78e5bb8756bc8e481e..c8023aabc24d9866414c2866ee5cadebbe9406e5` range including 0508, snapshot, collection, contracts, RED and GREEN. Darwin 25.6.0 arm64, Node 26.13.1, pnpm 11.3.0, Vitest 5.0.5. On the reviewed head, Web 6/6, Supervisor 3/3 and diff check passed. Both competing re-entry claims refused a downgrade before any epoch, command or slot. Lost ACK recovery from another pool produced a single effect. Both channels returned health 200 during the IPC fault, correlated unknown 503 and receipt 200 afterwards. This resolves the only finding. On production head `cfd7bc99d`, the independent reviewer also passed 13 Web integrations, 3 Supervisor integrations, 23 wire/journal tests, 13 runtime tests, 28 contracts/lane tests and the installed scenario above. Local evidence only, with scripted ACP. Physical, live-provider and hosted release checks remain outstanding.
+
+```sh
+git --no-pager diff --check a7535598ab73922b33b09b78e5bb8756bc8e481e..c8023aabc24d9866414c2866ee5cadebbe9406e5
+pnpm --filter maister-web exec sh ../scripts/heavy-check.sh vitest run --project integration --no-cache --maxWorkers=2 lib/execution-host/__tests__/selected-host-pair.integration.test.ts lib/execution-host/__tests__/command-recovery.integration.test.ts -t 'IT-EDGE-RPC-03|IT-RPC-06|IT-RPC-03|IT-EDGE-RPC-02|IT-RPC-02' --reporter=verbose --silent
+pnpm --filter @maister/supervisor exec sh ../scripts/heavy-check.sh vitest run --project integration --no-cache --maxWorkers=1 src/__tests__/wss-workload-control.integration.test.ts src/__tests__/workspace-preparation.integration.test.ts -t 'IT-(EDGE-)?RPC-0[1-6]' --reporter=verbose --silent
+pnpm --filter maister-web exec tsx --import ./scripts/_register-shim.mjs scripts/smoke-stage-d-web-replicas.ts --release-dir <installed9a> --lose-https-acceptance --rpe-rewind
+```
 
 ---
 

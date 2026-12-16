@@ -577,10 +577,7 @@ it("IT-RPC-03 recovers B's inputs and preflight with no selected endpoint and a 
   }
 }, 90_000);
 
-it.each([
-  { id: "IT-EDGE-RPC-03", operation: "sendWorkspaceGitCommand" },
-  { id: "IT-RPC-06", operation: "getWorkspaceDiff" },
-])("$id refuses both retained claims when B loses $operation during admission", async ({ operation }) => {
+async function assertRetainedAdmissionRefused(operation: "sendWorkspaceGitCommand" | "getWorkspaceDiff"): Promise<void> {
   const database = await startMainPostgresTestDb({ databaseName: "rpe_pinned_reentry" });
   const root = await mkdtemp(join(tmpdir(), "rpe-reentry-"));
   vi.stubEnv("AUTH_URL", "https://maister.example.test");
@@ -666,7 +663,13 @@ it.each([
     await database.stop();
     await rm(root, { recursive: true, force: true });
   }
-}, 90_000);
+}
+
+it("IT-EDGE-RPC-03 refuses both retained claims when B loses Git during admission",
+  () => assertRetainedAdmissionRefused("sendWorkspaceGitCommand"), 90_000);
+
+it("IT-RPC-06 refuses both retained claims when B loses diff during admission",
+  () => assertRetainedAdmissionRefused("getWorkspaceDiff"), 90_000);
 
 it("C-13/C-14 isolate transport and retain a slot through partition, restart and drain", async () => {
   const database = await startMainPostgresTestDb({ databaseName: "stage_c_host_pair" });
