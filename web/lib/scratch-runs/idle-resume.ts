@@ -13,11 +13,16 @@ import {
   ScratchCreateHandoffPending,
   dispatchOwnedScratchCreatePrompt,
 } from "./create-continuation";
+import { rebindScratchTurnUploadsForEpoch } from "./epoch-rebind";
 import { lockScratchRunRows } from "./turn-completion";
 
 import * as schemaModule from "@/lib/db/schema";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { mintPlacement } from "@/lib/execution-host";
+import {
+  readHostCapacityWaitReason,
+  reserveRunHostCapacity,
+} from "@/lib/execution-host/host-capacity";
 import { assertUserHoldsLock } from "@/lib/local-packages/lock";
 import {
   productScratchPrompt,
@@ -122,12 +127,19 @@ export async function claimScratchIdleResume(
     return { outcome: "not_locked" };
   }
 
-  // Host pressure fences both project and project-less scratch respawns.
+  // Host pressure and pinned host capacity fence both project and project-less
+  // scratch respawns cleanly on the same FIFO queue.
   const flowCap = await effectivePoolCap(tx, "flow");
-  const atCap = run.projectId
-    ? (await countLiveRuns(tx, "flow")) >= flowCap.cap
-    : flowCap.fence !== null ||
-      (await countLiveAssistantRuns(tx)) >= maxConcurrentAssistantRunsCap();
+  const hostWaitReason = await readHostCapacityWaitReason(
+    tx as ExecutionDb,
+    opts.host.id,
+  );
+  const atCap =
+    hostWaitReason !== null ||
+    (run.projectId
+      ? (await countLiveRuns(tx, "flow")) >= flowCap.cap
+      : flowCap.fence !== null ||
+        (await countLiveAssistantRuns(tx)) >= maxConcurrentAssistantRunsCap());
 
   if (atCap) {
     await tx
@@ -141,6 +153,7 @@ export async function claimScratchIdleResume(
         runId,
         pool: run.projectId ? "flow" : "assistant",
         fence: flowCap?.fence ?? null,
+        hostWaitReason,
       },
       "scratch-idle-resume-queued",
     );
@@ -168,6 +181,14 @@ export async function claimScratchIdleResume(
     reason: "resume",
     host: opts.host,
   });
+  const reserveWait = await reserveRunHostCapacity(tx as ExecutionDb, runId);
+  if (reserveWait) {
+    throw new MaisterError(
+      "EXECUTOR_UNAVAILABLE",
+      "Selected execution host capacity changed during idle resume",
+      { details: { reason: reserveWait } },
+    );
+  }
 
   log.info(
     { runId, placementId: assignment.id },
@@ -287,7 +308,11 @@ export async function driveScratchIdleResume(args: {
             .select()
             .from(scratchAttachments)
             .where(eq(scratchAttachments.messageId, message.id))
-            .orderBy(asc(scratchAttachments.createdAt))
+            .orderBy(
+              sql`${scratchAttachments.ordinal} ASC NULLS LAST`,
+              asc(scratchAttachments.createdAt),
+              asc(scratchAttachments.id),
+            )
         : [];
 
       const orderedAttachments = promptAttachmentOrder(attachments);
@@ -296,10 +321,13 @@ export async function driveScratchIdleResume(args: {
         rows.executor.agent,
         { runId },
       );
+      const useWorkspaceFileRef = rows.workspaceOwnershipKind === "host_owned";
       const payload = {
         stepId: scratchStepId(),
         prompt,
-        contentBlocks: scratchPromptContentBlocks(prompt, orderedAttachments),
+        contentBlocks: scratchPromptContentBlocks(prompt, orderedAttachments, {
+          useWorkspaceFileRef,
+        }),
       };
 
       return {
@@ -309,30 +337,62 @@ export async function driveScratchIdleResume(args: {
           content: string;
           delivery: string | null;
         } | null,
-        attachments: promptAttachmentOrder(attachments),
+        attachments: orderedAttachments,
+        useWorkspaceFileRef,
       };
     })
     .then(async (turn) => {
       if (!turn.message) return turn;
+      const hasUploads = turn.attachments.some(
+        (att) => att.kind === "uploaded_file",
+      );
+      let activeTurn = turn;
+
+      if (hasUploads) {
+        const client = await hosts.forAssignment({ id: args.assignmentId });
+        const rebound = await rebindScratchTurnUploadsForEpoch({
+          db: db as ExecutionDb,
+          runId,
+          messageId: turn.message.id,
+          client,
+          expectedWorkspaceInputDigest: rows.workspaceInputDigest,
+          executionHosts: hosts,
+        });
+        const orderedRebound = promptAttachmentOrder(rebound.attachments);
+
+        activeTurn = {
+          ...turn,
+          attachments: orderedRebound,
+          payload: {
+            ...turn.payload,
+            contentBlocks: scratchPromptContentBlocks(
+              turn.payload.prompt,
+              orderedRebound,
+              { useWorkspaceFileRef: turn.useWorkspaceFileRef },
+            ),
+          },
+        };
+      }
+
       const source = await readProductScratchInitialSource(
         db,
         runId,
-        turn.message.id,
+        activeTurn.message!.id,
       );
 
       return source
         ? {
-            ...turn,
+            ...activeTurn,
             payload: {
-              stepId: turn.payload.stepId,
+              stepId: activeTurn.payload.stepId,
               ...productScratchPrompt(
-                turn.payload.prompt,
-                turn.payload.contentBlocks,
+                activeTurn.payload.prompt,
+                activeTurn.payload.contentBlocks,
                 source.preview,
               ),
             },
           }
-        : turn;
+        : activeTurn;
     })
     .catch(async (error: unknown) => {
       await rollbackScratchClaim(

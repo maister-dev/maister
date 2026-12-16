@@ -15,7 +15,7 @@ import type {
 
 import { randomUUID } from "node:crypto";
 
-import { and, eq, isNull } from "drizzle-orm";
+import { and, asc, eq, isNull } from "drizzle-orm";
 import { z } from "zod";
 
 import { prepareAddressedCapabilityProfile } from "@/lib/capabilities/materialize";
@@ -25,6 +25,7 @@ import {
   runSessions,
   runs,
   scratchRuns,
+  scratchAttachments,
   scratchCapabilityProfiles,
   scratchTurnInputBytes,
   scratchTurnInputCaptures,
@@ -648,6 +649,43 @@ export async function verifyCurrentScratchSetup(
     .limit(1);
   if (!owner) intentMismatch("assignment_owner_mismatch");
   return verifyScratchPreCreateIntent(db, owner);
+}
+
+/** A local launch enters recovery only for a durable, non-empty upload manifest. */
+export async function readPublishedLocalLaunch(db: Db, runId: string, assignmentId: string, workspaceId: string) {
+  const [capture] = await db.select().from(scratchTurnInputCaptures).where(and(
+    eq(scratchTurnInputCaptures.runId, runId),
+    eq(scratchTurnInputCaptures.turnScopeKey, "launch"),
+    eq(scratchTurnInputCaptures.executionAssignmentId, assignmentId),
+    eq(scratchTurnInputCaptures.workspaceId, workspaceId),
+    eq(scratchTurnInputCaptures.state, "published"),
+  ));
+  if (!capture?.messageId) intentMismatch("launch_capture_missing");
+  const [message] = await db.select().from(runMessages).where(and(
+    eq(runMessages.id, capture.messageId), eq(runMessages.runId, runId), eq(runMessages.role, "user"),
+    eq(runMessages.senderUserId, capture.actorUserId),
+  ));
+  if (!message) intentMismatch("source_message_missing");
+  const attachments = await db.select().from(scratchAttachments)
+    .where(and(eq(scratchAttachments.runId, runId), eq(scratchAttachments.messageId, message.id)))
+    .orderBy(asc(scratchAttachments.ordinal));
+  const items = await db.select().from(scratchTurnInputItems)
+    .where(eq(scratchTurnInputItems.captureId, capture.id)).orderBy(asc(scratchTurnInputItems.ordinal));
+  if (!items.length || items.length !== attachments.length) intentMismatch("turn_input_manifest_mismatch");
+  const digest = computeScratchTurnManifestDigest(attachments.map((attachment, ordinal) => {
+    const item = items[ordinal];
+    if (!item || item.ordinal !== ordinal || attachment.ordinal !== ordinal ||
+        item.publicationState !== "verified" || item.kind !== attachment.kind || item.value !== attachment.value)
+      intentMismatch("turn_input_manifest_mismatch");
+    const { kind, value, label, fileName, mimeType, byteSize, sha256, sourceProvenance } = attachment;
+    if (kind !== "uploaded_file") return { kind, ordinal, value, label };
+    if (!fileName || !label || !mimeType || byteSize === null || !sha256 ||
+        attachment.runtimeObjectId !== value || item.runtimeObjectId !== value ||
+        item.sha256 !== sha256 || item.byteSize !== byteSize) intentMismatch("turn_upload_mismatch");
+    return { kind, ordinal, fileName, originalFileName: label, mimeType, byteSize, sha256, sourceProvenance };
+  }));
+  if (digest !== capture.manifestDigest) intentMismatch("turn_input_manifest_mismatch");
+  return { message, attachments, digest };
 }
 
 export type PersistedScratchTurnInputCapture = Readonly<{

@@ -6,7 +6,11 @@ import {
   hitlRequests as hitlRequestsTable,
   projectMembers as projectMembersTable,
   runs as runsTable,
+  scratchAttachments as scratchAttachmentsTable,
   scratchRuns as scratchRunsTable,
+  scratchTurnInputBytes as scratchTurnInputBytesTable,
+  scratchTurnInputCaptures as scratchTurnInputCapturesTable,
+  scratchTurnInputItems as scratchTurnInputItemsTable,
   users as usersTable,
   workspaces as workspacesTable,
 } from "@/lib/db/schema";
@@ -24,7 +28,11 @@ type Tables = {
   local_packages: Row[];
   project_members: Row[];
   runs: Row[];
+  scratch_attachments: Row[];
   scratch_runs: Row[];
+  scratch_turn_input_bytes: Row[];
+  scratch_turn_input_captures: Row[];
+  scratch_turn_input_items: Row[];
   users: Row[];
   workspaces: Row[];
 };
@@ -42,7 +50,11 @@ const dbState: { tables: Tables; inserted: Row[] } = {
     local_packages: [],
     project_members: [],
     runs: [],
+    scratch_attachments: [],
     scratch_runs: [],
+    scratch_turn_input_bytes: [],
+    scratch_turn_input_captures: [],
+    scratch_turn_input_items: [],
     users: [],
     workspaces: [],
   },
@@ -55,7 +67,11 @@ function tableOf(t: unknown): keyof Tables {
   if (t === hitlRequestsTable) return "hitl_requests";
   if (t === projectMembersTable) return "project_members";
   if (t === runsTable) return "runs";
+  if (t === scratchAttachmentsTable) return "scratch_attachments";
   if (t === scratchRunsTable) return "scratch_runs";
+  if (t === scratchTurnInputBytesTable) return "scratch_turn_input_bytes";
+  if (t === scratchTurnInputCapturesTable) return "scratch_turn_input_captures";
+  if (t === scratchTurnInputItemsTable) return "scratch_turn_input_items";
   if (t === usersTable) return "users";
   if (t === workspacesTable) return "workspaces";
   throw new Error("unknown table");
@@ -294,7 +310,11 @@ beforeEach(() => {
     local_packages: [],
     project_members: [],
     runs: [],
+    scratch_attachments: [],
     scratch_runs: [],
+    scratch_turn_input_bytes: [],
+    scratch_turn_input_captures: [],
+    scratch_turn_input_items: [],
     users: [],
     workspaces: [],
   };

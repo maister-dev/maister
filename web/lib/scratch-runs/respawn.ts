@@ -134,6 +134,7 @@ export async function loadScratchRecoveryRows(db: Db, runId: string) {
   // confineRoot) so the resume path stays uniform; a project run keeps its rows.
   let worktreePath: string | null;
   let workspaceOwnershipKind: "local" | "host_owned";
+  let workspaceInputDigest: string | null = null;
   let workspaceRemoved: boolean;
   let projectSlug: string;
   let confineRoot: string | undefined;
@@ -175,6 +176,7 @@ export async function loadScratchRecoveryRows(db: Db, runId: string) {
     }
     workspaceOwnershipKind =
       workspace.ownershipKind === "host_owned" ? "host_owned" : "local";
+    workspaceInputDigest = workspace.ownershipKind === "host_owned" ? workspace.workspaceInputDigest : null;
     worktreePath =
       workspaceOwnershipKind === "host_owned" ? null : workspace.worktreePath;
     workspaceRemoved = Boolean(workspace.removedAt);
@@ -187,6 +189,7 @@ export async function loadScratchRecoveryRows(db: Db, runId: string) {
     scratch,
     worktreePath,
     workspaceOwnershipKind,
+    workspaceInputDigest,
     workspaceRemoved,
     projectSlug,
     confineRoot,
@@ -359,7 +362,7 @@ function selectedIds(value: unknown): string[] {
 }
 
 /** Local launches retain the exact selection and profile digest instead of a host setup. */
-async function restoreLocalMcp(
+export async function restoreLocalMcp(
   db: ExecutionDb,
   scratch: ScratchRun,
   saved: ScratchCapabilityProfile,

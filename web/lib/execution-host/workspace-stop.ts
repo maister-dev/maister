@@ -27,8 +27,9 @@ import {
   runs,
   workspaces,
   workspaceInputPublicationLeases,
+  scratchTurnInputCaptures,
 } from "@/lib/db/schema";
-import { MaisterError } from "@/lib/errors";
+import { MaisterError, isMaisterError } from "@/lib/errors";
 import { assertTaskLaunchUserAuthority } from "@/lib/tasks/launch-authority";
 
 const log = pino({
@@ -120,7 +121,7 @@ export async function claimAddressedRunStop(
       requestedBy: assignment.addressedStopRequestedBy ?? userId,
     };
     if (
-      run.status === "Review" &&
+      (run.status === "Review" || (run.runKind === "scratch" && run.status === "Abandoned")) &&
       assignment.state === "released" &&
       assignment.releasedReason === "stopped" &&
       assignment.addressedStopRequestedAt
@@ -232,6 +233,7 @@ export async function claimAddressedRunStop(
 export async function settleAddressedWorkloadStops(
   db: Db,
   claim: AddressedStopClaim,
+  opts: Readonly<{ timeoutMs?: number }> = {},
 ): Promise<void> {
   for (const commandId of claim.commands)
     await dispatchQueuedWorkspaceCommand(db, { runId: claim.runId, commandId });
@@ -241,9 +243,17 @@ export async function settleAddressedWorkloadStops(
       sql`${executionCommands.state} IN ('delivering','accepted')`));
   log.debug({ runId: claim.runId, assignmentId: claim.assignmentId,
     preparation: outstanding.map(({ id }) => id), workloads: claim.commands }, "addressed Stop awaiting quiescence");
-  for (const command of outstanding)
-    await recoverWorkspacePreparation(db, command, defaultTransport(), new Date());
-  const deadline = AbortSignal.timeout(10_000);
+  for (const command of outstanding) {
+    try {
+      await recoverWorkspacePreparation(db, command, defaultTransport(), new Date());
+    } catch (error) {
+      if (!isMaisterError(error) || error.code !== "EXECUTOR_UNAVAILABLE") throw error;
+      log.warn({ runId: claim.runId, commandId: command.id, reason: error.details?.reason },
+        "addressed Stop awaits the original workspace peer");
+      throw stopPending();
+    }
+  }
+  const deadline = AbortSignal.timeout(opts.timeoutMs ?? 10_000);
   while (!deadline.aborted) {
     const commands = await db
       .select()
@@ -259,6 +269,12 @@ export async function settleAddressedWorkloadStops(
       .innerJoin(workspaces, eq(workspaces.id, workspaceInputPublicationLeases.workspaceId))
       .where(and(eq(workspaces.preparationAssignmentId, claim.assignmentId),
         sql`${workspaceInputPublicationLeases.expiresAt} > clock_timestamp()`));
+    const [turnLease] = await db.select({ id: scratchTurnInputCaptures.id })
+      .from(scratchTurnInputCaptures)
+      .where(and(eq(scratchTurnInputCaptures.runId, claim.runId),
+        eq(scratchTurnInputCaptures.state, "publishing"),
+        sql`${scratchTurnInputCaptures.leaseExpiresAt} > clock_timestamp()`))
+      .limit(1);
     const cancellations = commands.filter(({ id }) =>
       claim.commands.includes(id),
     );
@@ -272,7 +288,7 @@ export async function settleAddressedWorkloadStops(
     )
       throw stopPending();
     if (
-      !pendingExecution && !inputLease &&
+      !pendingExecution && !inputLease && !turnLease &&
       cancellations.length === claim.commands.length &&
       cancellations.every(cancellationProved)
     ) {

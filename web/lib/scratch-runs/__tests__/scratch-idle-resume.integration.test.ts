@@ -62,6 +62,7 @@ vi.mock("@/lib/authz", () => ({
     role: "admin",
   })),
   requireProjectAction: vi.fn(async () => undefined),
+  requireProjectActionForUser: vi.fn(async () => undefined),
 }));
 
 type Service = typeof import("@/lib/scratch-runs/service");
@@ -661,7 +662,10 @@ describe("scratch idle resume after a host park (D-A8)", () => {
     const echoedTurns = async () =>
       (
         await db
-          .select({ content: schema.runMessages.content })
+          .select({
+            role: schema.runMessages.role,
+            content: schema.runMessages.content,
+          })
           .from(schema.runMessages)
           .where(
             and(

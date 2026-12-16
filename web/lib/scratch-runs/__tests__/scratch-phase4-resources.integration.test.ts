@@ -41,6 +41,7 @@ import {
   advancePendingScratchInputPublications,
   publishScratchTurnInputCaptureById,
 } from "@/lib/scratch-runs/input-publication";
+import { computeScratchTurnManifestDigest, normalizeScratchTurnInputs } from "@/lib/scratch-runs/canonical-input";
 import { dispatchOwnedScratchCreate } from "@/lib/scratch-runs/owned-create-dispatch";
 import { recoverLocalPendingScratchRuns } from "@/lib/scratch-runs/pending-recovery";
 import {
@@ -1065,6 +1066,15 @@ describe("Phase 4 — Durable Scratch Launch Resources (T22–T24)", () => {
         ),
       ).toBe("referenced_attachment");
 
+      // A sweep that read the old deadline must not abandon a new publisher's bytes.
+      await abandonScratchTurnInputCapture(db, abortedCapture!.id, "blocked", "transfer_interrupted", {
+        executionHosts: outboundHosts,
+      });
+      expect(await db.select().from(schema.scratchTurnInputBytes)
+        .where(eq(schema.scratchTurnInputBytes.runId, abortedLaunch.runId))).toHaveLength(1);
+      await db.update(schema.scratchTurnInputCaptures)
+        .set({ leaseExpiresAt: new Date(Date.now() - 1000) })
+        .where(eq(schema.scratchTurnInputCaptures.id, abortedCapture!.id));
       await abandonScratchTurnInputCapture(
         db,
         abortedCapture!.id,
@@ -1254,7 +1264,10 @@ describe("Phase 4 — Durable Scratch Launch Resources (T22–T24)", () => {
         executionAssignmentId: assignmentId,
         assignmentEpoch: 1,
         workspaceId: wsId,
-        manifestDigest: "d".repeat(64),
+        manifestDigest: computeScratchTurnManifestDigest(normalizeScratchTurnInputs({
+          attachments: [],
+          uploadedFiles: [{ fileName: "recovered.txt", mimeType: "text/plain", byteSize: uploadBytes.byteLength, bytes: uploadBytes }],
+        })),
         state: "staged",
         nextAttemptAt: new Date(now.getTime() - 1000),
         deadlineAt: new Date(now.getTime() + 600_000),
@@ -1281,6 +1294,14 @@ describe("Phase 4 — Durable Scratch Launch Resources (T22–T24)", () => {
       });
     });
 
+    await db.update(schema.scratchTurnInputCaptures).set({ state: "blocked" })
+      .where(eq(schema.scratchTurnInputCaptures.id, captureId));
+    await recoverLocalPendingScratchRuns(db, { executionHosts: hosts });
+    expect(await db.select().from(schema.executionCommands)
+      .where(and(eq(schema.executionCommands.runId, crashedRunId),
+        eq(schema.executionCommands.kind, "session.create")))).toHaveLength(0);
+    await db.update(schema.scratchTurnInputCaptures).set({ state: "staged" })
+      .where(eq(schema.scratchTurnInputCaptures.id, captureId));
     const recovered = await recoverLocalPendingScratchRuns(db, {
       executionHosts: hosts,
     });

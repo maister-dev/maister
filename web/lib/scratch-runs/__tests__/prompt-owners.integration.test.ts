@@ -69,6 +69,7 @@ vi.mock("@/lib/authz", () => ({
     role: "admin",
   })),
   requireProjectAction: vi.fn(async () => undefined),
+  requireProjectActionForUser: vi.fn(async () => undefined),
 }));
 
 let launchScratchRunStaged: typeof import("@/lib/scratch-runs/service").launchScratchRunStaged;

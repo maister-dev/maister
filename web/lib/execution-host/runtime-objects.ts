@@ -282,7 +282,7 @@ function revoked(cause?: unknown): MaisterError {
   });
 }
 
-function assertSameSource(expected: RuntimeObjectWithRun, current: RuntimeObjectWithRun | null): void {
+export function assertSameSource(expected: RuntimeObjectWithRun, current: RuntimeObjectWithRun | null): void {
   const pinned = expected.object;
   const object = current?.object;
   if (!current || !object || expected.projectId !== current.projectId ||

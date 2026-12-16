@@ -51,6 +51,9 @@ vi.mock("@/lib/authz", () => ({
   requireProjectAction: vi.fn(async (projectId: string) => {
     if (!projectId) throw new Error("project authorization requires a project");
   }),
+  requireProjectActionForUser: vi.fn(async (_userId: string, projectId: string) => {
+    if (!projectId) throw new Error("project authorization requires a project");
+  }),
 }));
 
 beforeAll(async () => {

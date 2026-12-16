@@ -297,6 +297,23 @@ vi.mock("@/lib/scratch-runs/prompt-intent", async (importOriginal) => {
       )) satisfies typeof actual.freezeScratchPromptIntent,
   };
 });
+vi.mock("@/lib/scratch-runs/input-publication", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/scratch-runs/input-publication")>();
+  const { scratchAttachments } = await import("@/lib/db/schema");
+  const { publishRouteUploads } = await import("@/test-support/scratch-route-publication");
+  return {
+    ...actual,
+    publishScratchTurnInputCaptureById: async (_db: unknown, id: string, opts: { client: BoundClient }) => {
+      const staged = new Map(insertedRows("scratch_turn_input_bytes").map((row) =>
+        [String(row.itemId), row.bytes as Buffer]));
+      const result = await publishRouteUploads(opts.client, id, insertedRows("scratch_turn_input_items"), staged);
+      await fakeDb.insert(scratchAttachments).values(result.uploaded.map((item) => ({
+        ...item, kind: "uploaded_file", storagePath: null, value: item.objectId, runtimeObjectId: item.objectId,
+      })));
+      return result;
+    },
+  };
+});
 vi.mock("@/lib/db/client", () => ({ getDb: () => fakeDb }));
 vi.mock("@/lib/scratch-runs/question-facade", () => ({
   scratchQuestionFacade: async () => null,

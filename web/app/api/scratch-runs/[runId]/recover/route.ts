@@ -54,6 +54,7 @@ import {
   createExecutionHosts,
   mintPlacement,
 } from "@/lib/execution-host";
+import { reserveRunHostCapacity } from "@/lib/execution-host/host-capacity";
 import { resolveRunPlacementHost } from "@/lib/execution-host/resolver";
 
 const { runs, scratchRuns, workspaces } = schemaModule as unknown as Record<
@@ -328,6 +329,14 @@ export async function POST(
       });
       if (rows.workspaceOwnershipKind === "host_owned")
         await verifyCurrentScratchSetup(tx, runId, assignment.id);
+      const capacityWaitReason = await reserveRunHostCapacity(tx, runId);
+      if (capacityWaitReason) {
+        throw new MaisterError(
+          "EXECUTOR_UNAVAILABLE",
+          "The pinned execution host does not have available capacity for recovery",
+          { details: { reason: capacityWaitReason } },
+        );
+      }
       const queued = await queueScratchRecoverMessageBehind(
         tx,
         runId,

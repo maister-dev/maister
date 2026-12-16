@@ -3,11 +3,16 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { requireProjectAction } from "@/lib/authz";
 import {
+  executionAssignments as executionAssignmentsTable,
   hitlRequests as hitlRequestsTable,
   projectMembers as projectMembersTable,
   runSessions as runSessionsTable,
   runs as runsTable,
+  scratchAttachments as scratchAttachmentsTable,
   scratchRuns as scratchRunsTable,
+  scratchTurnInputBytes as scratchTurnInputBytesTable,
+  scratchTurnInputCaptures as scratchTurnInputCapturesTable,
+  scratchTurnInputItems as scratchTurnInputItemsTable,
   users as usersTable,
   workspaces as workspacesTable,
 } from "@/lib/db/schema";
@@ -15,11 +20,16 @@ import { MaisterError } from "@/lib/errors";
 
 type Row = Record<string, unknown>;
 type Tables = {
+  execution_assignments: Row[];
   hitl_requests: Row[];
   project_members: Row[];
   run_sessions: Row[];
   runs: Row[];
+  scratch_attachments: Row[];
   scratch_runs: Row[];
+  scratch_turn_input_bytes: Row[];
+  scratch_turn_input_captures: Row[];
+  scratch_turn_input_items: Row[];
   users: Row[];
   workspaces: Row[];
 };
@@ -33,22 +43,32 @@ type FakeDb = {
 
 const dbState: { tables: Tables } = {
   tables: {
+    execution_assignments: [],
     hitl_requests: [],
     project_members: [],
     run_sessions: [],
     runs: [],
+    scratch_attachments: [],
     scratch_runs: [],
+    scratch_turn_input_bytes: [],
+    scratch_turn_input_captures: [],
+    scratch_turn_input_items: [],
     users: [],
     workspaces: [],
   },
 };
 
 function tableOf(t: unknown): keyof Tables {
+  if (t === executionAssignmentsTable) return "execution_assignments";
   if (t === projectMembersTable) return "project_members";
   if (t === runSessionsTable) return "run_sessions";
   if (t === hitlRequestsTable) return "hitl_requests";
   if (t === runsTable) return "runs";
+  if (t === scratchAttachmentsTable) return "scratch_attachments";
   if (t === scratchRunsTable) return "scratch_runs";
+  if (t === scratchTurnInputBytesTable) return "scratch_turn_input_bytes";
+  if (t === scratchTurnInputCapturesTable) return "scratch_turn_input_captures";
+  if (t === scratchTurnInputItemsTable) return "scratch_turn_input_items";
   if (t === usersTable) return "users";
   if (t === workspacesTable) return "workspaces";
   throw new Error("unknown table");
@@ -69,6 +89,7 @@ const selectChain = () => ({
       ): Promise<TResult1 | TResult2> =>
         Promise.resolve(selectedRows(table)).then(onFulfilled, onRejected),
       orderBy: () => query,
+      for: () => query,
       limit: async (count: number) => selectedRows(table).slice(0, count),
     };
 
@@ -244,11 +265,16 @@ async function invokePost(runId: string) {
 
 beforeEach(() => {
   dbState.tables = {
+    execution_assignments: [],
     hitl_requests: [],
     project_members: [],
     run_sessions: [],
     runs: [],
+    scratch_attachments: [],
     scratch_runs: [],
+    scratch_turn_input_bytes: [],
+    scratch_turn_input_captures: [],
+    scratch_turn_input_items: [],
     users: [],
     workspaces: [],
   };

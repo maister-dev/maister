@@ -23,15 +23,14 @@ import {
   runs,
   scratchCapabilityProfiles,
   scratchRuns,
-  scratchTurnInputBytes,
   scratchTurnInputCaptures,
-  scratchTurnInputItems,
   workspaceInputCaptures,
   workspaceInputPublicationLeases,
   workspaces,
 } from "@/lib/db/schema";
 import { emitDomainEvent } from "@/lib/domain-events/outbox";
 import { isMaisterError, type MaisterErrorCode } from "@/lib/errors";
+import { abandonActiveScratchCapturesInTx } from "./pending-settlement";
 import { releaseAssignmentForRun } from "@/lib/execution-host/assignments";
 import { defaultTransport } from "@/lib/execution-host/default-transport";
 import { advanceAddressedWorkspaceAdmission } from "@/lib/execution-host/workspace-dispatch";
@@ -278,6 +277,8 @@ export async function settlePendingScratchPreCreateTerminal(args: {
               "workspace.prepare",
               "workspace.materialize",
               "workspace.run",
+              "runtime_object.reserve",
+              "runtime_object.upload",
             ]),
             sql`${executionCommands.attempts} > 0`,
             or(
@@ -328,6 +329,10 @@ export async function settlePendingScratchPreCreateTerminal(args: {
       }
     }
 
+    const [publishing] = await tx.select({ id: scratchTurnInputCaptures.id }).from(scratchTurnInputCaptures)
+      .where(and(eq(scratchTurnInputCaptures.runId, args.runId), eq(scratchTurnInputCaptures.state, "publishing"),
+        sql`${scratchTurnInputCaptures.leaseExpiresAt} > clock_timestamp()`)).limit(1);
+    if (publishing) return { settled: false, reason: "uncertain_external_effect" } as const;
     const updatedRun = await tx
       .update(runs)
       .set({
@@ -366,50 +371,7 @@ export async function settlePendingScratchPreCreateTerminal(args: {
 
     await closeOpenScratchPermissions(tx, args.runId, now);
 
-    // Abandon any staged/publishing turn input captures and purge transient
-    // staging bytes so provisional runtime-object GC holds are released.
-    const activeCaptures = await tx
-      .select({ id: scratchTurnInputCaptures.id })
-      .from(scratchTurnInputCaptures)
-      .where(
-        and(
-          eq(scratchTurnInputCaptures.runId, args.runId),
-          inArray(scratchTurnInputCaptures.state, ["staged", "publishing"]),
-        ),
-      );
-
-    if (activeCaptures.length > 0) {
-      const capIds = activeCaptures.map((c) => c.id);
-
-      await tx
-        .delete(scratchTurnInputBytes)
-        .where(eq(scratchTurnInputBytes.runId, args.runId));
-      await tx
-        .update(scratchTurnInputItems)
-        .set({ publicationState: "failed", updatedAt: now })
-        .where(
-          and(
-            inArray(scratchTurnInputItems.captureId, capIds),
-            inArray(scratchTurnInputItems.publicationState, [
-              "pending",
-              "reserved",
-              "uploaded",
-            ]),
-          ),
-        );
-      await tx
-        .update(scratchTurnInputCaptures)
-        .set({
-          state: "abandoned",
-          leaseToken: null,
-          leaseExpiresAt: null,
-          nextAttemptAt: null,
-          lastErrorCode: args.reason,
-          updatedAt: now,
-        })
-        .where(inArray(scratchTurnInputCaptures.id, capIds));
-    }
-
+    await abandonActiveScratchCapturesInTx(tx, args.runId, args.reason, now);
     await releaseAssignmentForRun(tx, args.runId, args.reason, { now });
 
     if (updatedRun[0].projectId) {
@@ -788,7 +750,7 @@ export async function recoverLocalPendingScratchRuns(
           });
 
           if (pub.outcome !== "published") continue;
-        } else {
+        } else if (cap?.state === "published") {
           await db
             .update(scratchRuns)
             .set({ preCreateStage: "ready_for_create", updatedAt: now })

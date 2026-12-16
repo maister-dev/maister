@@ -1442,7 +1442,7 @@ describe.each<TransportMode>(["L", "D", "W", "H"])(
           (r) => r.method === "session/prompt",
         ).length;
         expect(afterInit).toBe(beforeInit + 1);
-        await stopScratchWorkbench(run1Id, { db });
+        await stopScratchWorkbench(run1Id, { db, requestedBy: harness.userId });
 
         // 2 & 3. Scenarios 2 & 3: Empty launch -> WaitingForUser -> 1st user message -> response -> 2nd user message -> response
         const mcpId = "scratch-recovery";
@@ -1613,7 +1613,7 @@ describe.each<TransportMode>(["L", "D", "W", "H"])(
           .toEqual(["scratch-mcp/new", "scratch-mcp/resume"]);
       } finally {
         for (const id of createdRuns) {
-          await stopScratchWorkbench(id, { db }).catch(() => undefined);
+          await stopScratchWorkbench(id, { db, requestedBy: harness.userId }).catch(() => undefined);
         }
       }
     }, 120_000);
@@ -1663,7 +1663,7 @@ describe.each<TransportMode>(["L", "D", "W", "H"])(
             (await lockCurrentNativeKnowledgeToken(tx as never, kTok!.id)).id,
           ).toBe(kTok!.id);
         });
-        await stopScratchWorkbench(runId, { db });
+        await stopScratchWorkbench(runId, { db, requestedBy: harness.userId });
         return;
       }
 
@@ -1782,7 +1782,7 @@ describe.each<TransportMode>(["L", "D", "W", "H"])(
       } finally {
         releaseWorkerA.resolve();
         await workerAPromise?.catch(() => undefined);
-        await stopScratchWorkbench(runId, { db }).catch(() => undefined);
+        await stopScratchWorkbench(runId, { db, requestedBy: harness.userId }).catch(() => undefined);
       }
     }, 90_000);
 
@@ -1940,7 +1940,7 @@ describe.each<TransportMode>(["L", "D", "W", "H"])(
         });
 
         // Stop the first Run -> releases assignment & Scratch capacity
-        await stopScratchWorkbench(blockingRunId, { db });
+        await stopScratchWorkbench(blockingRunId, { db, requestedBy: harness.userId });
 
         const [releasedAssignment] = await db
           .select()
@@ -1990,10 +1990,10 @@ describe.each<TransportMode>(["L", "D", "W", "H"])(
           expectedAssistantText: replacementReply,
         });
 
-        await stopScratchWorkbench(replacementRunId, { db });
+        await stopScratchWorkbench(replacementRunId, { db, requestedBy: harness.userId });
       } finally {
         for (const id of capRuns) {
-          await stopScratchWorkbench(id, { db }).catch(() => undefined);
+          await stopScratchWorkbench(id, { db, requestedBy: harness.userId }).catch(() => undefined);
         }
         vi.stubEnv("MAISTER_MAX_CONCURRENT_RUNS", "4");
       }

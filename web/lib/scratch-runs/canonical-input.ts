@@ -178,7 +178,10 @@ export function normalizeScratchTurnInputs(args: {
   return items;
 }
 
-function digestableTurnItems(items: readonly CanonicalTurnInputItem[]) {
+type ManifestItem = Exclude<CanonicalTurnInputItem, { kind: "uploaded_file" }> |
+  Omit<Extract<CanonicalTurnInputItem, { kind: "uploaded_file" }>, "bytes">;
+
+function digestableTurnItems(items: readonly ManifestItem[]) {
   return items.map((item) =>
     item.kind === "uploaded_file"
       ? {
@@ -207,7 +210,7 @@ function sha256Canonical(value: unknown): string {
 }
 
 export function computeScratchTurnManifestDigest(
-  items: readonly CanonicalTurnInputItem[],
+  items: readonly ManifestItem[],
 ): string {
   return sha256Canonical({
     version: 1,

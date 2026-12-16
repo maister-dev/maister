@@ -178,6 +178,10 @@ vi.mock("@/lib/scratch-runs/prompt-intent", async (importOriginal) => {
       )) satisfies typeof actual.freezeScratchPromptIntent,
   };
 });
+vi.mock("@/lib/execution-host/host-capacity", () => ({
+  reserveRunHostCapacity: vi.fn(async () => null),
+}));
+
 vi.mock("@/lib/db/client", () => ({
   getDb: () => fakeDb,
 }));

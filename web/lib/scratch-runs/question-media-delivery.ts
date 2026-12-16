@@ -37,9 +37,11 @@ export async function readScratchQuestionMediaForPrompt(
     assignmentId: string;
     assignmentEpoch: number;
     operationId: string | null;
+    reboundObjectIds?: ReadonlyMap<string, string>;
   }>,
 ): Promise<StoredScratchAttachment[]> {
-  const { runId, assignmentId, assignmentEpoch, operationId } = input;
+  const { runId, assignmentId, assignmentEpoch, operationId, reboundObjectIds } =
+    input;
   if (!operationId?.startsWith("scratch-ask:")) return [];
   const requestId = operationId.slice("scratch-ask:".length);
   const rows = await tx
@@ -96,8 +98,32 @@ export async function readScratchQuestionMediaForPrompt(
     runId,
   ]);
 
-  return rows.map(({ object, publication }) => {
+  const result: StoredScratchAttachment[] = [];
+
+  for (const { object: originalObject, publication } of rows) {
     const name = publication?.sourceWitness.name;
+    let object = originalObject;
+
+    if (
+      object &&
+      reboundObjectIds &&
+      reboundObjectIds.has(object.id)
+    ) {
+      const reboundId = reboundObjectIds.get(object.id)!;
+      const [rebound] = await tx
+        .select()
+        .from(executionRuntimeObjects)
+        .where(
+          and(
+            eq(executionRuntimeObjects.id, reboundId),
+            eq(executionRuntimeObjects.runId, runId),
+          ),
+        )
+        .limit(1);
+
+      object = rebound ?? null;
+    }
+
     if (
       typeof name !== "string" ||
       !object?.sha256 ||
@@ -113,7 +139,7 @@ export async function readScratchQuestionMediaForPrompt(
     )
       unavailable();
 
-    return {
+    result.push({
       kind: "uploaded_file",
       value: object.id,
       fileName: name,
@@ -122,6 +148,8 @@ export async function readScratchQuestionMediaForPrompt(
       sha256: object.sha256,
       byteSize: Number(object.sizeBytes),
       storagePath: null,
-    };
-  });
+    });
+  }
+
+  return result;
 }

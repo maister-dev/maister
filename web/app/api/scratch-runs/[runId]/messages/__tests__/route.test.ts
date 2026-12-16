@@ -1,3 +1,4 @@
+import type { BoundClient } from "@/lib/execution-host/client";
 import type { NextRequest } from "next/server";
 
 import { mkdtemp, rm } from "node:fs/promises";
@@ -66,7 +67,9 @@ type FakeDb = {
         for: (mode: string) => Promise<Record<string, unknown>[]>;
         limit: (count: number) => Promise<Record<string, unknown>[]>;
         orderBy: (...order: unknown[]) => {
+          for: (mode: string) => Promise<Record<string, unknown>[]>;
           limit: (count: number) => Promise<Record<string, unknown>[]>;
+          then: PromiseLike<Record<string, unknown>[]>["then"];
         };
         then: PromiseLike<Record<string, unknown>[]>["then"];
       };
@@ -80,6 +83,9 @@ type FakeDb = {
       where: (predicate: unknown) => Promise<void>;
     };
   };
+  delete: (table: unknown) => {
+    where: (predicate: unknown) => Promise<void>;
+  };
   transaction: <T>(fn: (tx: FakeDb) => Promise<T>) => Promise<T>;
 };
 
@@ -90,11 +96,15 @@ const state: {
   inserts: unknown[];
   updates: unknown[];
   runtimeRoot: string | null;
+  stagedItems: Array<Record<string, unknown>>;
+  stagedBytes: Map<string, Buffer>;
 } = {
   scratchStatus: "WaitingForUser",
   inserts: [],
   updates: [],
   runtimeRoot: null,
+  stagedItems: [],
+  stagedBytes: new Map(),
 };
 const tableNameSymbol = Symbol.for("drizzle:Name");
 
@@ -119,6 +129,7 @@ const fakeDb: FakeDb = {
               projectId,
               createdByUserId: "user-1",
               status: "Running",
+              executionAssignmentId: `assignment-${runId}`,
             },
           ];
         }
@@ -183,7 +194,19 @@ const fakeDb: FakeDb = {
       const query = {
         for: async () => rows(),
         limit: limited,
-        orderBy: () => ({ limit: limited }),
+        orderBy: () => ({
+          for: async () => rows(),
+          limit: limited,
+          then: <TResult1 = Record<string, unknown>[], TResult2 = never>(
+            onfulfilled?:
+              | ((
+                  value: Record<string, unknown>[],
+                ) => TResult1 | PromiseLike<TResult1>)
+              | null,
+            onrejected?:
+              ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null,
+          ) => rows().then(onfulfilled, onrejected),
+        }),
         then: <TResult1 = Record<string, unknown>[], TResult2 = never>(
           onfulfilled?:
             | ((
@@ -198,8 +221,23 @@ const fakeDb: FakeDb = {
       return { where: () => query };
     },
   }),
-  insert: () => ({
+  insert: (table: unknown) => ({
     values: async (values: unknown) => {
+      const name = tableName(table);
+
+      if (name === "scratch_turn_input_items" && Array.isArray(values)) {
+        state.stagedItems.push(...(values as Array<Record<string, unknown>>));
+        return;
+      }
+      if (name === "scratch_turn_input_bytes" && Array.isArray(values)) {
+        for (const row of values as Array<{ itemId: string; bytes: Buffer }>) {
+          state.stagedBytes.set(row.itemId, row.bytes);
+        }
+        return;
+      }
+      if (name === "scratch_turn_input_captures") {
+        return;
+      }
       state.inserts.push(values);
     },
   }),
@@ -214,6 +252,9 @@ const fakeDb: FakeDb = {
         }
       },
     }),
+  }),
+  delete: () => ({
+    where: async () => undefined,
   }),
   transaction: async <T>(fn: (tx: FakeDb) => Promise<T>) => fn(fakeDb),
 };
@@ -236,6 +277,21 @@ vi.mock("@/lib/scratch-runs/prompt-intent", async (importOriginal) => {
       )) satisfies typeof actual.freezeScratchPromptIntent,
   };
 });
+vi.mock("@/lib/scratch-runs/input-publication", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("@/lib/scratch-runs/input-publication")
+    >();
+  const { publishRouteUploads } = await import("@/test-support/scratch-route-publication");
+  return {
+    ...actual,
+    abandonScratchTurnInputCapture: vi.fn(async () => undefined),
+    assertCaptureLeaseCurrent: async (_db: unknown, id: string, token: string) => id === token,
+    publishScratchTurnInputCaptureById: (_db: unknown, id: string, opts: { client: BoundClient }) =>
+      publishRouteUploads(opts.client, id, state.stagedItems, state.stagedBytes),
+  };
+});
+
 vi.mock("@/lib/db/client", () => ({ getDb: () => fakeDb }));
 
 // M42 (ADR-114): the scratch service reads runner identity + writes the resume
@@ -315,6 +371,8 @@ beforeEach(async () => {
   state.scratchStatus = "WaitingForUser";
   state.inserts = [];
   state.updates = [];
+  state.stagedItems = [];
+  state.stagedBytes = new Map();
   state.runtimeRoot = await mkdtemp(
     path.join(tmpdir(), "maister-scratch-message-"),
   );
