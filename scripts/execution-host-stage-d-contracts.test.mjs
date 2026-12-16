@@ -5,6 +5,7 @@ import test from "node:test";
 import Ajv from "ajv";
 import addFormats from "ajv-formats";
 import YAML from "yaml";
+import { connectorCapabilities, MAX_HOST_OPERATIONS, workloadTokens } from "../runtime/execution-host-profile.ts";
 import { validateHostBrowserAuthContract } from "./validate-contracts.mjs";
 
 const read = (name) => readFileSync(new URL(`../${name}`, import.meta.url), "utf8");
@@ -190,17 +191,13 @@ test("remote project design keeps one closed profile separate from live Stage D 
   const proposed = Object.keys(spec["x-operations"]).filter((name) => spec["x-operations"][name].scope === "project");
   assert.equal(proposed.length, 17);
   // Conservative union includes even direct-only methods and connector-only offers.
-  const capabilities = [
-    "project.facade.https-proof.v1", "project.runner.smoke-check.v1", "workspace.protected-inputs.v1",
-    "capacity.local-claims.v1", "delivery.https-poll.ledger.v1", "delivery.https-poll.events.v1",
-    "delivery.https-poll.object-read.v1", "delivery.https-poll.object-upload.v1",
-    "delivery.object-upload.multi-window.v2",
-  ];
+  const capabilities = [...workloadTokens, ...Object.values(connectorCapabilities)];
+  assert.equal(new Set(capabilities).size, capabilities.length);
   const offers = new Set([...Object.keys(operations), ...proposed, ...spec["x-variants"], ...capabilities,
     "acknowledgeRuntimeEvents", "applyProjectBinding", "checkProjectRunner"]);
   assert.ok(offers.has("workspace.git.recovery.v1"));
   assert.equal(spec["x-variants"].length, 10);
-  assert.ok(offers.size <= 128, "profile exceeds 128 tokens");
+  assert.ok(offers.size <= MAX_HOST_OPERATIONS, "profile exceeds 128 tokens");
   const direct = Object.keys(operations).filter((key) => operations[key].profile === "directOnly");
   const preserved = direct.filter((key) => key.includes("Stand") || key === "writeSharedMedia");
   assert.deepEqual(spec["x-remain-direct-only"], ["writeSharedMedia", "*Stand*"]);

@@ -1,3 +1,4 @@
+import { workloadTokens, type OperationProfile } from "../../runtime/execution-host-profile";
 import { executionHostWssOperations } from "../../runtime/execution-host-control";
 import { SUPPORTED_EXECUTION_HOST_WIRE_VERSIONS } from "../../runtime/execution-host-hello";
 
@@ -12,3 +13,8 @@ export const artifactExecutionOperations = profile === "without-checkpoint"
 
 export const artifactWireVersions: readonly number[] = profile === "unsupported-wire"
   ? [65_534] : SUPPORTED_EXECUTION_HOST_WIRE_VERSIONS;
+
+export const artifactExecutionProfile: OperationProfile = {
+  supportedWireVersions: artifactWireVersions,
+  operations: [...artifactExecutionOperations, ...workloadTokens],
+};

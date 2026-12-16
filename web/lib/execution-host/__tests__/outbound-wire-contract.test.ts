@@ -7,6 +7,7 @@ import { expect, test } from "vitest";
 import schema from "../../../../runtime/execution-host-channel.schema.json";
 import {
   executionHostWssOperations,
+  permitsExecutionHostControl,
   readWssCommand,
   readWssReply,
 } from "../../../../runtime/execution-host-control";
@@ -62,6 +63,19 @@ test("EDGE-HCH-05 codec and published schema agree on commands, replies and sepa
   const standalone = { ...context, kind: "eventAck", payload: commands[0][1][0] };
   expect(toHost(standalone)).toBe(false);
   expect(() => readWssCommand(standalone)).toThrow();
+
+  const probe = (args: unknown[]) => readWssCommand({
+    ...context,
+    kind: "command",
+    payload: { operation: "probeProjectFacade", arguments: args },
+  }).payload;
+  const narrow = ["probeProjectFacade"];
+  const proof = { challenge: id, revision: "1", digest: sha256 };
+  const proved = probe(["project", proof]);
+  expect(permitsExecutionHostControl(narrow, probe(["project"]))).toBe(true);
+  expect(permitsExecutionHostControl(narrow, proved)).toBe(false);
+  expect(permitsExecutionHostControl([...narrow, "project.facade.https-proof.v1"], proved)).toBe(true);
+  expect(() => probe(["project", { ...proof, variant: "workspace.git.v1" }])).toThrow();
 
   const operations = [...executionHostWssOperations].sort();
   expect([...schema.HostCommand.properties.payload.properties.operation.enum].sort()).toEqual(operations);

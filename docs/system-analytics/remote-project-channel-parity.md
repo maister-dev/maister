@@ -52,6 +52,10 @@ sequenceDiagram
     W-->>H: Acknowledge then retire
 ```
 
+### Negotiation
+
+The [operation catalog](../../runtime/execution-host-operations.json) links each workload token to its method. The connector and workload must share a wire version. An unknown token cannot grant a method. For example, HTTPS polling needs the ledger and upload subprofiles plus `uploadRuntimeObject` before either side can use multi-window upload. An older supervisor with only single-window upload keeps that operation. Web rechecks the offer at activation because a different build can own the second request. The connector also checks the reply against its offer before handing commands to the workload.
+
 ### Ownership while disconnected
 
 Choose the receipt family from the validated command. Ordinary session commands, Flow publication, parked HEAD observation and unclaimed handle release use `/commands/{id}`. Stage C Git, preparation and claimed workspace operations use `/v1/commands/{id}`. The project-only owner has its own lookup. Receipt discovery never grants permission to resend. Expiry and a failed local IPC reply leave an outstanding effect unresolved until the original store proves its state.

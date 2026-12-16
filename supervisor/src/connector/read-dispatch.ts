@@ -35,6 +35,7 @@ import {
 import {
   executionHostControlTimeoutMs,
   executionHostLedgerOperations,
+  permitsExecutionHostControl,
   readWssCommand,
 } from "../../../runtime/execution-host-control";
 import {
@@ -514,7 +515,7 @@ export function bindWorkloadControl(
         if (
           command.sessionId !== lease.sessionId ||
           command.generation !== lease.generation ||
-          !lease.effectiveOperations.includes(command.payload.operation)
+          !permitsExecutionHostControl(lease.effectiveOperations, command.payload)
         )
           throw new Error("Execution host read is outside the active scope");
         let result: ExecutionHostReadResult;

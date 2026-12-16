@@ -16,7 +16,7 @@ import { observePreparedGitHead } from "../workspace-status";
 import * as context from "../session-process-context";
 import * as groups from "../workload-process-group";
 import { readDeclaredResult, recoverWorkspaceWorkload } from "../workspace-workload";
-import { describeHostProcessWorkload } from "../workload-profile";
+import { describeHostProcessWorkload, workloadProfileShape } from "../workload-profile";
 import { workspaceShellLaunch } from "../workspace-platform";
 
 it("IT-EDGE-ONB-07 prepares and verifies a native linked worktree and rejects a foreign cache", async () => {
@@ -92,6 +92,15 @@ it("runs Flow Bash syntax using the native installation and limits protected inp
     execFileSync(launch.binary, launch.arguments, { encoding: "utf8" }),
   ).toBe("verified");
   expect(profile.operations).toContain("sendWorkspaceWorkload");
+  expect(workloadProfileShape.safeParse(profile).success).toBe(true);
+  for (const malformed of [
+    { operations: Array.from({ length: 129 }, (_, n) => "method" + n) },
+    { operations: ["health", "health"] },
+    { supportedWireVersions: [1, 1] },
+    { supportedWireVersions: [65_536] },
+    { extra: "unrecognized" },
+  ])
+    expect(workloadProfileShape.safeParse({ ...profile, ...malformed }).success).toBe(false);
   if (process.platform === "win32") {
     expect(launch.binary).toMatch(/Git[\\/]bin[\\/]bash\.exe$/iu);
     expect(profile.operations).not.toContain(PROTECTED_WORKSPACE_INPUTS);

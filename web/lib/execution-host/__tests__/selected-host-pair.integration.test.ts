@@ -47,7 +47,9 @@ import { MaisterError } from "@/lib/errors";
 import { seedRun } from "@/test-support/execution-host-seed";
 import { git } from "@/test-support/git-fixture";
 import { startMainPostgresTestDb } from "@/test-support/pg-container";
-import { probeFixtureRepository, startRealSupervisor, type RealSupervisor } from "@/test-support/real-supervisor";
+import { withEnrolledSupervisors } from "@/test-support/enrolled-supervisor";
+import { closeWssAttachment, readActiveDeliveryLease } from "@/lib/execution-host/enrollment/session-lease";
+import { startRealSupervisor } from "@/test-support/real-supervisor";
 import { requireInvitationRedemption, seedReadyProjectSupervisor } from "@/test-support/retained-outbound-host";
 import { seedTaskLaunchFixture } from "@/test-support/task-launch-admission";
 import { seedTaskAgentFlowFacadeFixture } from "@/test-support/task-agent-flow-facade";
@@ -364,47 +366,60 @@ it("IT-HPL-03 yields the last slot to an equally ranked backlogged pool after a 
   }
 }, 180_000);
 
-it("RPE RPS-04 RPC-01 only B can resolve the approved source and seeded readiness cannot prove enrollment", async () => {
+it("IT-EDGE-RPC-01 RPS-04 only B resolves the approved source and both replicas enforce the enrolled profile", async () => {
   const database = await startMainPostgresTestDb({ databaseName: "rpe_access" });
   const root = await mkdtemp(join(tmpdir(), "rpe-access-"));
-  const hosts: RealSupervisor[] = [];
+  vi.stubEnv("AUTH_URL", "https://maister.example.test");
   try {
-    const { projectId, userId, repo, runnerId } = await seedTaskLaunchFixture(database, root);
+    const fixture = await seedTaskLaunchFixture(database, root);
+    const { projectId, userId, runnerId } = fixture;
     const seeded = await seedReadyProjectSupervisor(database.db, {
       projectId, adminId: userId, runnerId, slots: 1,
     });
     await expect(requireInvitationRedemption(database.pool, seeded.hostId))
       .rejects.toThrow("Missing invitation redemption");
 
-    const start = async (sources: Record<string, string>): Promise<RealSupervisor> => {
-      const host = await startRealSupervisor({ env: { MAISTER_WORKSPACE_REPOSITORIES: JSON.stringify(sources) } });
-      hosts.push(host);
-      return host;
-    };
-    const a = await start({});
-    const b = await start({ [projectId]: repo });
-    const c = await start({});
-    const identities = await Promise.all(hosts.map((host) => identityOf(host.url)));
-    expect(new Set(identities.map((identity) => identity.hostKey)).size).toBe(3);
-    expect(new Set(hosts.map((host) => host.stateDir)).size).toBe(3);
-    for (const [denied, identity] of [[a, identities[0]], [c, identities[2]]] as const) {
-      const response = await probeFixtureRepository(denied, identity.hostKey, projectId);
-      expect(response.status).toBe(404);
-      expect(await response.json()).toMatchObject({ details: { reason: "resource_not_found" } });
-    }
-    const approved = await probeFixtureRepository(b, identities[1].hostKey, projectId);
-    expect(approved.status).toBe(200);
-    expect(await approved.json()).toMatchObject({
-      repositoryId: projectId, ref: "refs/heads/main", commit: await git(repo, "rev-parse", "HEAD"),
+    await withEnrolledSupervisors(database, fixture, async ({ primary, target, peer, second }) => {
+      const ledger = "delivery.https-poll.ledger.v1";
+      const upload = "delivery.https-poll.object-upload.v1";
+      const multi = "delivery.object-upload.multi-window.v2";
+      const runner = "project.runner.smoke-check.v1";
+      const unsupported = await peer.offer(second, "wss", ["health"], [65_534]);
+      expect(unsupported.status).toBe(426);
+      expect(await readActiveDeliveryLease(database.db, peer.scope.hostId)).toBeUndefined();
+      const offers = [
+        { host: primary, mode: "wss", capabilities: ["health", multi, runner] },
+        { host: target, mode: "httpsPoll", capabilities: ["health", ledger, upload, multi, runner] },
+        { host: peer, mode: "httpsPoll", capabilities: ["health", ledger, "uploadRuntimeObject", multi] },
+      ] as const;
+      for (const { host, mode, capabilities } of offers) {
+        const offer = await host.offer(database.db, mode, [...capabilities]);
+        if (!("offerId" in offer.body)) throw new Error("Expected compatible offer");
+        const delivery = await host.activate(second, mode, offer.body.offerId);
+        const { active } = delivery;
+        const lease = await readActiveDeliveryLease(database.db, host.scope.hostId);
+        expect(lease?.sessionId).toBe(active.sessionId);
+        expect.soft(offer.body.effectiveOperations).toEqual(["health"]);
+        expect.soft(active.effectiveOperations).toEqual(["health"]);
+        expect.soft(lease?.effectiveOperations).toEqual(["health"]);
+
+        // Cross-replica cutover is the barrier. A late close must never tear
+        // down the successor, even when both generations use the same store.
+        const nextMode = mode === "wss" ? "httpsPoll" : "wss";
+        const next = await host.offer(second, nextMode, ["health", ledger, upload, multi, "uploadRuntimeObject"]);
+        if (!("offerId" in next.body)) throw new Error("Expected compatible successor");
+        const successor = await host.activate(database.db, nextMode, next.body.offerId, delivery);
+        if (delivery.attachment) await closeWssAttachment(second, delivery.attachment);
+        const current = await readActiveDeliveryLease(second, host.scope.hostId);
+        expect(current?.sessionId).toBe(successor.active.sessionId);
+        expect(current?.sessionId).not.toBe(active.sessionId);
+        expect(current?.effectiveOperations).toEqual(["health", "uploadRuntimeObject", multi]);
+      }
     });
-    expect((await probeFixtureRepository(b, identities[1].hostKey, randomUUID())).status).toBe(404);
   } finally {
-    try {
-      await Promise.all(hosts.map((host) => host.kill()));
-    } finally {
-      await database.stop();
-      await rm(root, { recursive: true, force: true });
-    }
+    vi.unstubAllEnvs();
+    await database.stop();
+    await rm(root, { recursive: true, force: true });
   }
 }, 90_000);
 

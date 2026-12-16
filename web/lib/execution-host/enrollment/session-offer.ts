@@ -5,13 +5,12 @@ import type { ExecutionHostDescriptor } from "../../../../runtime/execution-host
 import type { MachineCredentialScope } from "../../../../runtime/execution-host-enrollment";
 import type { Db } from "@/lib/execution-host/db";
 
-import { PROJECT_RUNNER_CHECK_CAPABILITY } from "../../../../runtime/execution-host-runner-check";
 import { randomUUID } from "node:crypto";
 
 import { and, eq, gt, isNull } from "drizzle-orm";
 import { z } from "zod";
 
-import { LOCAL_SLOT_CLAIMS_CAPABILITY } from "../../../../runtime/execution-host-slot-claims";
+import { MAX_HOST_OPERATIONS } from "../../../../runtime/execution-host-profile";
 
 import {
   EXECUTION_HOST_SESSION_OFFER_TTL_MS,
@@ -19,20 +18,8 @@ import {
   helloOfferDigest,
   SUPPORTED_EXECUTION_HOST_WIRE_VERSIONS,
 } from "../../../../runtime/execution-host-hello";
-import { executionHostPollReadOperations, isRuntimeEventWatermark } from "../../../../runtime/execution-host-reads";
-import { facadeHttpsProbeCapability } from "../../../../runtime/execution-host-facade-probe";
-import {
-  executionHostPollControlOperations,
-  executionHostWssOperations,
-  HTTPS_POLL_LEDGER_CAPABILITY,
-  PROTECTED_WORKSPACE_INPUTS,
-  HTTPS_POLL_EVENTS_CAPABILITY,
-} from "../../../../runtime/execution-host-control";
-import {
-  HTTPS_POLL_OBJECT_READ_CAPABILITY,
-  HTTPS_POLL_OBJECT_UPLOAD_CAPABILITY,
-  MULTI_WINDOW_OBJECT_UPLOAD_CAPABILITY,
-} from "../../../../runtime/execution-host-object-transfer";
+import { isRuntimeEventWatermark } from "../../../../runtime/execution-host-reads";
+import { effectiveExecutionHostOperations } from "../../../../runtime/execution-host-control";
 
 import { proveMachineCredential } from "./proof";
 import { EnrollmentProblem } from "./problem";
@@ -74,7 +61,7 @@ const executionHostHello = z.strictObject({
     .refine((values) => new Set(values).size === values.length),
   capabilities: z
     .array(summary)
-    .max(128)
+    .max(MAX_HOST_OPERATIONS)
     .refine((values) => new Set(values).size === values.length),
   ownerSlots: z.number().int().min(0).max(1024),
   outboxContinuity: z.strictObject({
@@ -262,25 +249,6 @@ export async function prepareSessionOffer(
 
       return offerResponse(prior);
     }
-    const modeOperations =
-      mode === "wss"
-        ? executionHostWssOperations
-        : hello.capabilities.includes(HTTPS_POLL_LEDGER_CAPABILITY)
-          ? [
-              ...executionHostPollControlOperations,
-              ...(hello.capabilities.includes(HTTPS_POLL_EVENTS_CAPABILITY)
-                ? (["streamRuntimeEvents", "acknowledgeRuntimeEvents"] as const)
-                : []),
-              ...(hello.capabilities.includes(HTTPS_POLL_OBJECT_READ_CAPABILITY)
-                ? (["openRuntimeObjectContent"] as const)
-                : []),
-              ...(hello.capabilities.includes(
-                HTTPS_POLL_OBJECT_UPLOAD_CAPABILITY,
-              )
-                ? (["uploadRuntimeObject"] as const)
-                : []),
-            ]
-          : executionHostPollReadOperations;
     const offer = {
       id: randomUUID(),
       credentialGeneration: credential.generation,
@@ -288,12 +256,7 @@ export async function prepareSessionOffer(
       hello,
       helloDigest,
       wireVersion,
-      effectiveOperations: [...modeOperations, LOCAL_SLOT_CLAIMS_CAPABILITY, PROTECTED_WORKSPACE_INPUTS,
-        ...(modeOperations.some((operation) => operation === "uploadRuntimeObject") ? [MULTI_WINDOW_OBJECT_UPLOAD_CAPABILITY] : []),
-        ...(modeOperations.some((operation) => operation === "checkProjectRunner") ? [PROJECT_RUNNER_CHECK_CAPABILITY] : []),
-        ...(modeOperations.some((operation) => operation === "probeProjectFacade") ? [facadeHttpsProbeCapability] : [])]
-        .filter((operation) => hello.capabilities.includes(operation) &&
-          (operation !== "checkProjectRunner" || hello.capabilities.includes(PROJECT_RUNNER_CHECK_CAPABILITY))),
+      effectiveOperations: effectiveExecutionHostOperations(mode, hello.capabilities),
       attachmentId: null,
       gatewayId: null,
       expiresAt: new Date(now.getTime() + EXECUTION_HOST_SESSION_OFFER_TTL_MS),

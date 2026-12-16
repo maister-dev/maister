@@ -18,6 +18,7 @@ import {
   readCommand,
 } from "../../../../runtime/execution-host-reads";
 import {
+  permitsExecutionHostControl,
   readWssCommand,
   readWssReply,
 } from "../../../../runtime/execution-host-control";
@@ -238,7 +239,7 @@ export async function receiveHttpsFrames(
                         : readCommand({ ...frameContext, payload: row.request }).payload;
 
               if (
-                !lease.effectiveOperations.includes(control.operation) ||
+                !permitsExecutionHostControl(lease.effectiveOperations, control) ||
                 (multiWindowTransfer &&
                   !lease.effectiveOperations.includes(
                     MULTI_WINDOW_OBJECT_UPLOAD_CAPABILITY,

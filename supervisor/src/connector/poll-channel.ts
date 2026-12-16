@@ -26,6 +26,7 @@ import {
 } from "../../../runtime/execution-host-http-proof";
 import {
   executionHostLedgerOperations,
+  permitsExecutionHostControl,
   readWssCommand,
 } from "../../../runtime/execution-host-control";
 import {
@@ -211,7 +212,7 @@ export async function runHttpsControlChannel(
     if (
       command.sessionId !== scope.sessionId ||
       command.generation !== scope.generation ||
-      !input.effectiveOperations.includes(command.payload.operation)
+      !permitsExecutionHostControl(input.effectiveOperations, command.payload)
     )
       throw new Error("HTTPS command escaped the negotiated session");
     let result: ExecutionHostReadResult;

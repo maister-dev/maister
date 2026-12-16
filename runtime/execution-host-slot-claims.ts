@@ -1,6 +1,8 @@
 import type { ExecutionDeliveryScope } from "./execution-host-http-proof";
 
-export const LOCAL_SLOT_CLAIMS_CAPABILITY = "capacity.local-claims.v1";
+import { connectorCapabilities } from "./execution-host-profile";
+
+export const LOCAL_SLOT_CLAIMS_CAPABILITY = connectorCapabilities.slots;
 export const MAX_LOCAL_SLOT_CLAIMS = 1024;
 export const LOCAL_SLOT_PROOF_MAX_BYTES = 96 * 1024;
 

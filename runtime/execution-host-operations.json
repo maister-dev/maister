@@ -1,5 +1,18 @@
 {
   "version": 1,
+  "workloadVariants": {
+    "checkProjectRunner": { "token": "project.runner.smoke-check.v1", "required": true },
+    "probeProjectFacade": { "token": "project.facade.https-proof.v1", "required": false },
+    "sendWorkspaceMaterialization": { "token": "workspace.protected-inputs.v1", "required": false },
+    "uploadRuntimeObject": { "token": "delivery.object-upload.multi-window.v2", "required": false }
+  },
+  "connectorCapabilities": {
+    "slots": "capacity.local-claims.v1",
+    "ledger": "delivery.https-poll.ledger.v1",
+    "events": "delivery.https-poll.events.v1",
+    "read": "delivery.https-poll.object-read.v1",
+    "upload": "delivery.https-poll.object-upload.v1"
+  },
   "operations": {
     "checkProjectRunner": {
       "profile": "control",

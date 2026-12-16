@@ -10,6 +10,9 @@ import { createHash, randomUUID, verify } from "node:crypto";
 import { and, eq, gt, isNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
 
+import { effectiveExecutionHostOperations } from "../../../../runtime/execution-host-control";
+import { SUPPORTED_EXECUTION_HOST_WIRE_VERSIONS } from "../../../../runtime/execution-host-hello";
+import { intersectOperations } from "../../../../runtime/execution-host-profile";
 import { canonicalCommandJson } from "../../../../runtime/command-json";
 import { decodeMachinePublicKey } from "../../../../runtime/execution-host-enrollment";
 import {
@@ -381,9 +384,18 @@ export async function activateDeliverySession(
       current.expiresAt > now && current.effectiveOperations.includes("streamRuntimeEvents");
     const rewound = hello.outboxContinuity && !sameLiveWorkload &&
       await workloadStoreRewound(tx, scope.hostId, hello.outboxContinuity);
+    // A different Web build may have prepared this offer before a rolling upgrade.
+    if (!SUPPORTED_EXECUTION_HOST_WIRE_VERSIONS.includes(offer.wireVersion) ||
+        !hello.supportedWireVersions.includes(offer.wireVersion))
+      throw new EnrollmentProblem(426, "incompatible_wire_version", "Obtain a compatible session offer");
+
+    const currentOperations = intersectOperations(
+      effectiveExecutionHostOperations(offer.mode, hello.capabilities),
+      offer.effectiveOperations,
+    );
     const effectiveOperations = rewound
-      ? offer.effectiveOperations.filter((operation) => rewoundStoreReadOperations.has(operation))
-      : offer.effectiveOperations;
+      ? currentOperations.filter((operation) => rewoundStoreReadOperations.has(operation))
+      : currentOperations;
     const delivery = {
       generation: (current?.generation ?? 0n) + 1n,
       credentialGeneration: credential.generation,

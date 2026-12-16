@@ -6,7 +6,7 @@ Refined: 2026-12-16 (Gate 0 audit against `2459beb67`, Scratch `19ac6d0bc` and f
 Baseline: `master` and GitHub `origin/master` at `38a310dd2a56ee7d6ab4119afa07c073b20c91e0` (personal host browser authorization, PR #75).
 Latest DB migrations on baseline: main journal `idx 505` (`0505_stage_d_browser_authorization_indexes`), brain journal `idx 18` (`0019_knowledge_persistence_guards`), supervisor SQLite `HOST_STATE_SCHEMA_VERSION = 27`. S0 integrates Scratch through `0507_scratch_input_delivery` (idx 507, timestamp `1797369051878`). The next integrated main tag is `0508` or later.
 Latest ADR on baseline: `ADR-244` on master. Scratch committed `ADR-245` in `32b911bf4`. Phase 0 uses `ADR-246`. Recheck the sequence on integration.
-Status: Gate 0 design PASS at `0832dc402`. S0 integrates the reviewed Scratch parent `2e8fe6609`. Phase 1 is next.
+Status: Gate 0 design PASS at `0832dc402`. S0 integrated the reviewed Scratch parent `2e8fe6609` at `a7535598ab73922b33b09b78e5bb8756bc8e481e`. Phase 1 T05 complete. T06 is next. Gate 1 remains open.
 
 ## Settings
 
@@ -603,11 +603,13 @@ Base `38a310dd2`, Darwin arm64, Node 26.13.1, pnpm 11.3. Review the full Phase 0
 
 ### Phase 1 — A. Operation authority, outbound recovery & Git checkpoints
 
-- [ ] **T05. Negotiate only real operation variants** (T02, T02b, T04, S1 for shared edits). `RPC-01`, `EDGE-RPC-01`. J04/11/14/15/17.
+- [x] **T05. Negotiate only real operation variants** (T02, T02b, T04, S1 for shared edits). `RPC-01`, `EDGE-RPC-01`. J04/11/14/15/17.
   - **Owner and spec** Wire owner extends `R/execution-host-{operations.json,control.ts,reads.ts,hello.ts}`, `S/{artifact-execution-profile,workload-profile,connector/channel}`, `E/enrollment/{session-offer,session-lease}`, and adds pure `node:test` codec suite `runtime/__tests__/remote-project-control.test.ts` (registered in root `package.json` `test:runtime`). If adding `/capabilities` fields, update Scratch's `runtime/structured-ask-capability.ts` `ALLOWED_CAPABILITY_KEYS`, `E/capability-evidence.ts`, and `E/capability-refresh.ts`.
   - **RED** Advertise a new connector with an older workload, a wire-incompatible peer, a workload exceeding `.max(128)` or sending unknown keys, and H missing one object subprofile (`UT-RPC-01`, `IT-EDGE-RPC-01`).
   - **GREEN** Intersect supported versions, operations, and subprofile tokens through both profiles, strict request/reply validators and artifact manifest. Keep the ordinary narrow wire compatible. Reject malformed or spoofed variants before effect. Build the reusable enrolled A/B/C and two-Web fixture with real host identity, access sentinels and deterministic W/H loss barriers. Reuse it for T06b recovery.
   - **REFACTOR and accept** Share operation mapping with contract tests (`scripts/execution-host-stage-d-contracts.test.mjs`). On downgrade or boot change invalidate prior evidence and retain already owned work. Log negotiated variant, refused version and generation. Validate **Contract, Relay, Host**.
+
+  - **Local evidence.** RED on `a7535598a`. `IT-EDGE-RPC-01` showed six offer, activation and persisted lease mismatches on W and H with orphan upload and runner tokens. The workload parser accepted repeated methods and the pure profile suite lacked its shared implementation. GREEN in the T05 checkpoint. `UT-RPC-01` now covers mutual narrowing and reply validation, including wire changes, duplicates, unknown operations, detached tokens and the 128-entry ceiling. The Web wire control also refuses a proof on an unqualified façade. Reusable `web/test-support/enrolled-supervisor.ts` verifies invitation redemption and actual host/store identity on A/B/C, B-only repository access and handover across two Web connection pools with delayed WSS close. The existing installed two-Web proxy fixture owns network loss injection. These local checks do not qualify physical hosts. Registration and host pair 22/22, focused profile 1/1, runtime 13/13, wire 2/2, Stage D 7/7, Relay 10/10 and Host 52/52 passed. Both typechecks, contracts, adapter mirrors and Stage D coverage passed. Keep the matrix Planned until independent review.
 
 - [ ] **T06. Unify issuance, replay and receipt authority** (T05). `RPC-02`, `EDGE-RPC-02`. J12/14/16.
   - **Owner and spec** Wire owner extracts `E/command-authority.ts` (SRP) and updates `E/{ledger,assignments,commands,command-request,deliverer,recovery,retirement}`, `transports/{ledger-control,wss-gateway,https-poll}` and `S/command-receipts`.
@@ -997,6 +999,7 @@ pnpm --filter maister-web test:integration lib/execution-host/__tests__/remote-p
 
 ```sh
 # Relay
+pnpm --filter maister-web test:integration lib/execution-host/__tests__/selected-host-pair.integration.test.ts -t IT-EDGE-RPC-01
 pnpm --filter maister-web test:integration lib/execution-host/transports/__tests__/wss-read-relay.integration.test.ts
 
 # Place
@@ -1063,6 +1066,7 @@ pnpm validate:adapter-mirrors
 pnpm --filter maister-web test:unit lib/execution-host/__tests__/outbound-wire-contract.test.ts
 
 # Host
+pnpm --filter @maister/supervisor exec vitest run src/__tests__/workspace-platform.test.ts -t 'limits protected input support'
 pnpm --filter @maister/supervisor exec vitest run --project integration src/__tests__/wss-workload-control.integration.test.ts src/__tests__/workspace-preparation.integration.test.ts src/__tests__/project-binding-workload.integration.test.ts src/__tests__/command-receipts.integration.test.ts src/__tests__/host-state-stage-d.integration.test.ts src/__tests__/local-slot-admission.integration.test.ts
 
 # DB additional checks

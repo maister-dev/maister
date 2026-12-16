@@ -2116,9 +2116,12 @@ components:
           uniqueItems: true
         capabilities:
           description: >-
-            The operation checkProjectRunner requires project.runner.smoke-check.v1.
-            Work requiring protected workspace inputs needs workspace.protected-inputs.v1.
-            Both are negotiated independently of OS and architecture.
+            Web intersects the workload and connector offer with the supported delivery mode.
+            checkProjectRunner requires project.runner.smoke-check.v1. The optional
+            project.facade.https-proof.v1, workspace.protected-inputs.v1 and
+            delivery.object-upload.multi-window.v2 variants require probeProjectFacade,
+            sendWorkspaceMaterialization and uploadRuntimeObject respectively.
+            HTTPS polling also requires the corresponding transport subprofile.
           type: array
           maxItems: 128
           items:
@@ -3140,7 +3143,9 @@ components:
           minimum: 1
           maximum: 65535
         effectiveOperations:
+          description: Available methods and their negotiated variants for this mode.
           type: array
+          uniqueItems: true
           maxItems: 128
           items:
             type: string
@@ -3185,7 +3190,9 @@ components:
           minimum: 1
           maximum: 65535
         effectiveOperations:
+          description: A subset of the offer at the same negotiated wire version.
           type: array
+          uniqueItems: true
           maxItems: 128
           items:
             type: string

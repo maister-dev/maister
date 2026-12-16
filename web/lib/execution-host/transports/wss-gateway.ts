@@ -62,6 +62,7 @@ import {
 import {
   EXECUTION_HOST_CONTROL_PROTOCOL,
   executionHostControlTimeoutMs,
+  permitsExecutionHostControl,
   readWssCommand,
   readWssReply,
 } from "../../../../runtime/execution-host-control";
@@ -465,7 +466,7 @@ export function createExecutionHostWssGateway(
         "execution_host_gateway_unavailable",
         "The host has no live read channel on this Web instance",
       );
-    if (!lease.effectiveOperations.includes(request.operation))
+    if (!permitsExecutionHostControl(lease.effectiveOperations, request))
       throw unavailable(
         "execution_host_operation_unavailable",
         "The host did not negotiate this read operation",
@@ -1721,7 +1722,7 @@ export function createExecutionHostWssGateway(
         "execution_host_gateway_unavailable",
         "The host has no live read channel",
       );
-    if (!lease.effectiveOperations.includes(request.operation))
+    if (!permitsExecutionHostControl(lease.effectiveOperations, request))
       throw unavailable(
         "execution_host_operation_unavailable",
         "The host did not negotiate this read operation",

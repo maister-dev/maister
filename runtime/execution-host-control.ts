@@ -16,8 +16,10 @@ import type {
   ObjectDataCommand,
 } from "./execution-host-object-transfer";
 import type { ProjectRunnerCheckControl, ProjectRunnerCheckRelay } from "./execution-host-runner-check";
+import type { ExecutionHostMode } from "./execution-host-hello";
 import type { ProjectBindingUpdate } from "./execution-host-project-binding";
 
+import { connectorCapabilities, intersectOperations, workloadTokens, workloadVariants } from "./execution-host-profile";
 import { PROJECT_RUNNER_CHECK_TIMEOUT_MS, readProjectRunnerCheckWorkloadInput } from "./execution-host-runner-check";
 import { EXECUTION_HOST_KEY_PATTERN } from "./execution-host-address";
 import {
@@ -34,6 +36,7 @@ import {
   controlContext,
   executionHostCommandIdPattern,
   exactRecord,
+  executionHostPollReadOperations,
   executionHostReadOperations,
   isRuntimeEventWatermark,
   readCommand,
@@ -580,9 +583,9 @@ export const executionHostWssOperations = [
 ] as const;
 export const EXECUTION_HOST_CONTROL_PROTOCOL = "maister.execution-host.v1";
 
-export const HTTPS_POLL_LEDGER_CAPABILITY = "delivery.https-poll.ledger.v1";
+export const HTTPS_POLL_LEDGER_CAPABILITY = connectorCapabilities.ledger;
 
-export const PROTECTED_WORKSPACE_INPUTS = "workspace.protected-inputs.v1";
+export const PROTECTED_WORKSPACE_INPUTS = workloadVariants.sendWorkspaceMaterialization.token;
 
 export const requiredProjectRunOperations = [
   "health",
@@ -626,7 +629,7 @@ export function missingProjectRunOperations(
     (operation) => !effective.has(operation),
   );
 }
-export const HTTPS_POLL_EVENTS_CAPABILITY = "delivery.https-poll.events.v1";
+export const HTTPS_POLL_EVENTS_CAPABILITY = connectorCapabilities.events;
 
 export const executionHostPollControlOperations = [
   ...executionHostReadOperations.filter(
@@ -638,6 +641,38 @@ export const executionHostPollControlOperations = [
   "applyProjectBinding",
   "checkProjectRunner",
 ] as const;
+
+/** The same mode ceiling applies at offer, activation and connector reply verification. */
+export function effectiveExecutionHostOperations(
+  mode: ExecutionHostMode,
+  advertised: readonly string[],
+): string[] {
+  const poll = connectorCapabilities;
+  const methods = mode === "wss"
+    ? executionHostWssOperations
+    : advertised.includes(poll.ledger)
+      ? [
+          ...executionHostPollControlOperations,
+          ...(advertised.includes(poll.events) ? ["streamRuntimeEvents", "acknowledgeRuntimeEvents"] : []),
+          ...(advertised.includes(poll.read) ? ["openRuntimeObjectContent"] : []),
+          ...(advertised.includes(poll.upload) ? ["uploadRuntimeObject"] : []),
+        ]
+      : executionHostPollReadOperations;
+
+  return intersectOperations([...methods, poll.slots, ...workloadTokens], advertised);
+}
+
+export function permitsExecutionHostControl(
+  effective: readonly string[],
+  request: ExecutionHostControl,
+): boolean {
+  if (!effective.includes(request.operation)) return false;
+  if (request.operation === "checkProjectRunner")
+    return effective.includes(workloadVariants.checkProjectRunner.token);
+  if (request.operation === "probeProjectFacade" && request.arguments[1] !== undefined)
+    return effective.includes(workloadVariants.probeProjectFacade.token);
+  return true;
+}
 
 export function executionHostControlTimeoutMs(
   operation: ExecutionHostControl["operation"],

@@ -1,9 +1,10 @@
 import type { ProjectDefaultRunnerReadiness } from "./execution-host-project-binding";
 
+import { workloadVariants } from "./execution-host-profile";
 import { PROJECT_DEFAULT_RUNNER_READINESS } from "./execution-host-project-binding";
 import { exactRecord } from "./execution-host-reads";
 
-export const PROJECT_RUNNER_CHECK_CAPABILITY = "project.runner.smoke-check.v1";
+export const PROJECT_RUNNER_CHECK_CAPABILITY = workloadVariants.checkProjectRunner.token;
 export const PROJECT_RUNNER_CHECK_TIMEOUT_MS = 75_000;
 const digest = /^[a-f0-9]{64}$/u;
 const id = (value: unknown): value is string => typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/u.test(value);

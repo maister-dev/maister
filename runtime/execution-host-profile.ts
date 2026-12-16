@@ -1,0 +1,51 @@
+import catalog from "./execution-host-operations.json" with { type: "json" };
+
+export const MAX_HOST_OPERATIONS = 128;
+export const { workloadVariants, connectorCapabilities } = catalog;
+const variants = Object.entries(workloadVariants);
+export const workloadTokens = variants.map(([, variant]) => variant.token);
+
+export type OperationProfile = Readonly<{
+  supportedWireVersions: readonly number[];
+  operations: readonly string[];
+}>;
+
+type Negotiation = Readonly<{
+  negotiatedWireVersion: number;
+  effectiveOperations: readonly string[];
+}>;
+
+/** A variant never authorizes its method. A required variant also gates the method itself. */
+export function intersectOperations(
+  supported: readonly string[],
+  advertised: readonly string[],
+): string[] {
+  const common = new Set(supported.filter((name) => advertised.includes(name)));
+  for (const [method, { token, required }] of variants) {
+    if (!common.has(method)) common.delete(token);
+    if (required && !common.has(token)) common.delete(method);
+  }
+  return [...common];
+}
+
+export function intersectWorkloadProfile(
+  artifact: OperationProfile,
+  workload: OperationProfile,
+): OperationProfile | null {
+  const supportedWireVersions = artifact.supportedWireVersions.filter(
+    (version) => workload.supportedWireVersions.includes(version),
+  );
+  if (!supportedWireVersions.length) return null;
+  return {
+    supportedWireVersions,
+    operations: intersectOperations(artifact.operations, workload.operations),
+  };
+}
+
+export function validNegotiation(offered: Negotiation, selected: Negotiation): boolean {
+  const chosen = selected.effectiveOperations;
+  return selected.negotiatedWireVersion === offered.negotiatedWireVersion &&
+    chosen.length <= MAX_HOST_OPERATIONS &&
+    intersectOperations(offered.effectiveOperations, chosen).length === chosen.length &&
+    new Set(chosen).size === chosen.length;
+}

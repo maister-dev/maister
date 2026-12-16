@@ -1,8 +1,9 @@
 import type { ExecutionDeliveryScope } from "./execution-host-http-proof";
 import type { ProjectFacadeProbe } from "./execution-host-reads";
+import { workloadVariants } from "./execution-host-profile";
 import { exactRecord, executionHostCommandIdPattern, isRuntimeEventWatermark } from "./execution-host-reads";
 
-export const facadeHttpsProbeCapability = "project.facade.https-proof.v1";
+export const facadeHttpsProbeCapability = workloadVariants.probeProjectFacade.token;
 export const facadeProbeHeader = "x-maister-facade-probe";
 export function readFacadeProbeScope(value: unknown): (ExecutionDeliveryScope & ProjectFacadeProbe & { repositoryId: string }) | undefined {
   const proof = exactRecord(value, ["sessionId", "generation", "repositoryId", "revision", "digest", "challenge"]);

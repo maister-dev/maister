@@ -1,13 +1,13 @@
 import type { KeyObject } from "node:crypto";
 
+import { workloadVariants } from "./execution-host-profile.ts";
 import { sign, verify } from "node:crypto";
 
 export const MAX_OBJECT_RESPONSE_BYTES = 8 * 1024 * 1024;
 export const MAX_LOGICAL_OBJECT_BYTES = 25 * 1024 * 1024;
 export const MAX_MULTI_WINDOW_COUNT = 4;
 
-export const MULTI_WINDOW_OBJECT_UPLOAD_CAPABILITY =
-  "delivery.object-upload.multi-window.v2";
+export const MULTI_WINDOW_OBJECT_UPLOAD_CAPABILITY = workloadVariants.uploadRuntimeObject.token;
 
 /** Decision B fixed budgets for negotiated multi-window v2 uploads. */
 export const MULTI_WINDOW_ATTEMPT_DEADLINE_MS = 120_000;

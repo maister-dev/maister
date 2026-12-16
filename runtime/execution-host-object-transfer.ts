@@ -1,6 +1,7 @@
 import type { KeyObject } from "node:crypto";
 import type { ImmutableObjectReference } from "./command-evidence";
 
+import { connectorCapabilities } from "./execution-host-profile";
 import { sign, verify } from "node:crypto";
 
 import {
@@ -48,10 +49,8 @@ import type { ObjectWindowOfferPayload } from "./object-transfer-windows";
 export const OBJECT_DATA_PROTOCOL = "maister.execution-host.data.v1";
 export const OBJECT_DATA_CHUNK_BYTES = 64 * 1024;
 export const OBJECT_DATA_WINDOW_MS = 15_000;
-export const HTTPS_POLL_OBJECT_READ_CAPABILITY =
-  "delivery.https-poll.object-read.v1";
-export const HTTPS_POLL_OBJECT_UPLOAD_CAPABILITY =
-  "delivery.https-poll.object-upload.v1";
+export const HTTPS_POLL_OBJECT_READ_CAPABILITY = connectorCapabilities.read;
+export const HTTPS_POLL_OBJECT_UPLOAD_CAPABILITY = connectorCapabilities.upload;
 export type ObjectRange = Readonly<{ start: number; end: number }>;
 export type ObjectDataCommand = Readonly<{
   operation: "openRuntimeObjectContent";
