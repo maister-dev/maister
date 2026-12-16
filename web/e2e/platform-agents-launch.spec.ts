@@ -106,19 +106,18 @@ test("E2E-SR-01 create, edit, clear and execute independent scheduled requests (
     await open();
     await page.getByRole("button", { name: "+ cron", exact: true }).click();
     await page.getByRole("button", { name: "+ cron", exact: true }).click();
-    await page
-      .getByRole("textbox", { name: "Cron expression", exact: true })
-      .nth(1)
-      .fill("0 9 * * *");
+    await page.getByRole("dialog").getByRole("button", {
+      name: "Every day at 09:00", exact: true,
+    }).nth(1).click();
     const fieldA = page
       .locator("article")
-      .filter({ has: page.locator('input[value="*/30 * * * *"]') })
+      .filter({ has: page.getByText("*/30 * * * *", { exact: true }) })
       .getByRole("textbox", {
         name: /^(Request at launch|Запрос при запуске)$/,
       });
     const fieldB = page
       .locator("article")
-      .filter({ has: page.locator('input[value="0 9 * * *"]') })
+      .filter({ has: page.getByText("0 9 * * *", { exact: true }) })
       .getByRole("textbox", {
         name: /^(Request at launch|Запрос при запуске)$/,
       });

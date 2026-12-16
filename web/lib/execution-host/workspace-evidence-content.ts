@@ -5,6 +5,7 @@ import type { WorkspaceInputObject } from "../../../runtime/workspace-prepare";
 import type { RetainedWorkspaceRead } from "./workspace-read-authority";
 
 import { MaisterError } from "@/lib/errors";
+import { validWorkspacePreviewLifetime } from "./workspace-git-evidence";
 import { runEventWakeBus } from "./events/run-wake";
 import { getRuntimeObjectForRun, readRuntimeObjectContent } from "./runtime-objects";
 
@@ -34,6 +35,7 @@ export async function readWorkspaceEvidence(
       const object = record.object;
       if (
         object.executionHostId !== workspace.executionHostId ||
+        !validWorkspacePreviewLifetime(object) ||
         object.generation !== 1 ||
         object.sha256 !== reference.sha256 ||
         object.mimeType !== expected.mimeType ||

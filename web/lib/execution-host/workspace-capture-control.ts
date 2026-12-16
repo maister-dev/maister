@@ -8,7 +8,10 @@ import { z } from "zod";
 
 import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
 import { isPublicChangePath } from "../../../runtime/workspace-change-preview";
-import { executionAssignments, mediaPublications, runs, workspaces } from "@/lib/db/schema";
+import { assertFlowDriverClaim } from "@/lib/flows/graph/driver-claim";
+import { recheckPublicationOwner, RUN_ATTACHMENT_PUBLISH_SCOPE } from "@/lib/product-workspace/artifact-publisher";
+import { assertWorkspaceRunAuthority } from "./workspace-input-authority";
+import { executionAssignments, mediaPublications, nodeAttempts, runs, workspaces } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import { authorizeRunMediaPublisher } from "@/lib/services/workspace-media";
 import { requireAppliedProjectBinding } from "./project-binding-authority";
@@ -19,6 +22,17 @@ const witnessSchema = z.object({
   side: z.enum(["base", "index", "worktree"]),
   witness: z.string().regex(/^[a-f0-9]{64}$/u),
   declaredOutput: z.literal(true).optional(),
+  attemptId: z.string().min(1).optional(),
+  producerAuthority: z.discriminatedUnion("kind", [
+    z.strictObject({
+      kind: z.literal("token"), tokenId: z.string().min(1),
+      projectId: z.string().min(1), ownerId: z.string().min(1).nullable(),
+    }),
+    z.strictObject({
+      kind: z.literal("driver"), tokenDigest: z.string().regex(/^[a-f0-9]{64}$/u),
+      specialistOwnerEpoch: z.int().positive().optional(),
+    }),
+  ]).optional(),
   workspaceId: z.string(),
   workspaceGeneration: z.int().positive(),
   executionHostId: z.string(),
@@ -37,11 +51,17 @@ function staleCapture(): never {
 export async function workspaceCaptureControl(
   db: Db, hostId: string, request: WorkspaceCaptureRelay,
 ): Promise<WorkspaceCaptureControl> {
+  return db.transaction((tx) => rehydrateCapture(tx, hostId, request));
+}
+
+async function rehydrateCapture(
+  db: Db, hostId: string, request: WorkspaceCaptureRelay,
+): Promise<WorkspaceCaptureControl> {
   const [commandId] = request.arguments;
   const [owner] = await db.select({
     publication: mediaPublications, assignmentId: executionAssignments.id, epoch: executionAssignments.epoch,
     id: workspaces.id, handle: workspaces.executionWorkspaceId, generation: workspaces.workspaceGeneration,
-    projectId: workspaces.projectId, base: workspaces.baseCommit,
+    projectId: workspaces.projectId, base: workspaces.baseCommit, driverToken: runs.flowDriverToken,
   }).from(mediaPublications)
     .innerJoin(runs, eq(runs.id, mediaPublications.runId))
     .innerJoin(workspaces, and(eq(workspaces.runId, runs.id), eq(workspaces.projectId, runs.projectId)))
@@ -65,8 +85,28 @@ export async function workspaceCaptureControl(
       selected.assignmentId !== assignmentId || selected.assignmentEpoch !== assignmentEpoch ||
       selected.base !== owner.base || (selected.declaredOutput && (selected.kind !== "named_output" ||
         selected.side !== "worktree"))) staleCapture();
-  if (publication.producerScope.startsWith("user:"))
-    await authorizeRunMediaPublisher(db, publication.runId, publication.producerScope.slice("user:".length));
+  const { producerScope, runId } = publication;
+  const authority = selected.producerAuthority;
+  if (producerScope.startsWith("user:") && !authority && selected.kind === "workspace_capture") {
+    await authorizeRunMediaPublisher(db, runId, producerScope.slice("user:".length));
+  } else if (producerScope.startsWith("turn:") && authority?.kind === "token") {
+    const turnId = producerScope.slice("turn:".length);
+    if (authority.projectId !== owner.projectId ||
+        (selected.kind === "named_output" && selected.attemptId !== turnId)) staleCapture();
+    await recheckPublicationOwner(db, authority, {
+      runId, turnId, assignmentId, assignmentEpoch,
+    }, RUN_ATTACHMENT_PUBLISH_SCOPE);
+  } else if (authority?.kind === "driver" && selected.kind === "named_output" &&
+      selected.attemptId && producerScope === `flow-visual-output:${selected.attemptId}`) {
+    if (!owner.driverToken || workspaceEvidenceDigest(owner.driverToken) !== authority.tokenDigest) staleCapture();
+    await assertFlowDriverClaim(db, { scope: "assignment", runId, assignmentId, assignmentEpoch,
+      token: owner.driverToken, specialistOwnerEpoch: authority.specialistOwnerEpoch });
+    const [attempt] = await db.select({ id: nodeAttempts.id }).from(nodeAttempts)
+      .where(and(eq(nodeAttempts.runId, runId), eq(nodeAttempts.id, selected.attemptId),
+        eq(nodeAttempts.status, "Running"))).for("share");
+    if (!attempt) staleCapture();
+    await assertWorkspaceRunAuthority(db, runId);
+  } else staleCapture();
   await requireAppliedProjectBinding(db, hostId, owner.projectId);
   return { operation: request.operation, arguments: [owner.handle, {
     commandId, runId: publication.runId, assignmentId, assignmentEpoch,

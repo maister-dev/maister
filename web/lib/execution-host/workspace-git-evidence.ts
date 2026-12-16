@@ -6,7 +6,7 @@ import { and, eq, isNull } from "drizzle-orm";
 import { z } from "zod";
 
 import { MAX_LOGICAL_OBJECT_BYTES } from "../../../runtime/object-integrity";
-import { WORKSPACE_MEDIA_OBJECT_NAME } from "../../../runtime/workspace-change-preview";
+import { WORKSPACE_MEDIA_OBJECT_NAME, WORKSPACE_PREVIEW_TTL_MS } from "../../../runtime/workspace-change-preview";
 import { GIT_OBJECT_ID } from "../../../runtime/wait-head";
 import {
   WORKSPACE_LOG_MAX_BYTES,
@@ -17,6 +17,19 @@ import {
 } from "../../../runtime/workspace-prepare";
 
 import { executionAssignments, workspaces } from "@/lib/db/schema";
+
+/** Only the private preview has a short deadline. Published attachments retain their own lifetime. */
+export function validWorkspacePreviewLifetime(input: {
+  logicalName: string;
+  retentionClass: string;
+  sealedAt: Date | string | null;
+  expiresAt: Date | string | null;
+}): boolean {
+  if (input.logicalName !== WORKSPACE_MEDIA_OBJECT_NAME) return true;
+  if (input.retentionClass !== "ephemeral" || !input.expiresAt || !input.sealedAt) return false;
+  const lifetime = new Date(input.expiresAt).getTime() - new Date(input.sealedAt).getTime();
+  return lifetime > 0 && lifetime <= WORKSPACE_PREVIEW_TTL_MS;
+}
 
 const workspaceIdentity = z.object({
   handle: z.string().regex(/^ws_[a-f0-9]{32}$/),

@@ -296,6 +296,7 @@ function assertSameSource(expected: RuntimeObjectWithRun, current: RuntimeObject
       pinned.assignmentEpoch !== object.assignmentEpoch || pinned.runSessionIncarnationId !== object.runSessionIncarnationId ||
       pinned.generation !== object.generation || pinned.sha256 !== object.sha256 ||
       pinned.sizeBytes !== object.sizeBytes || pinned.kind !== object.kind || pinned.mimeType !== object.mimeType ||
+      pinned.retentionClass !== object.retentionClass || pinned.expiresAt?.getTime() !== object.expiresAt?.getTime() ||
       pinned.logicalName !== object.logicalName || pinned.state !== object.state)
     throw revoked();
 }

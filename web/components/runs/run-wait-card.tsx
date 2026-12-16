@@ -72,11 +72,15 @@ export function RunWaitCard({
   waitId: string;
 }) {
   const t = useTranslations("flowWait");
+  const common = useTranslations("common");
   const feedback = useFeedback();
   const stream = useWorkbenchStream();
   const [view, setView] = useState<Inspection | null>(null);
   const [revision, refresh] = useState(0);
-  const [busy, setBusy] = useState(false);
+  const [loadedRevision, setLoadedRevision] = useState(0);
+  const [submitting, setSubmitting] = useState(false);
+  const [refreshFailed, setRefreshFailed] = useState(false);
+  const busy = submitting || loadedRevision !== revision;
   const [loadingDeliveries, setLoadingDeliveries] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [outcomeError, setOutcomeError] = useState(false);
@@ -97,10 +101,14 @@ export function RunWaitCard({
         if (!response.ok) throw new Error(t("unavailable"));
         const next: Inspection = await response.json();
 
-        if (!controller.signal.aborted) setView(next);
+        if (!controller.signal.aborted) {
+          setView(next);
+          setRefreshFailed(false);
+          setLoadedRevision(revision);
+        }
       })
       .catch(() => {
-        if (!controller.signal.aborted) setError(t("unavailable"));
+        if (!controller.signal.aborted) setRefreshFailed(true);
       });
 
     return () => controller.abort();
@@ -139,7 +147,7 @@ export function RunWaitCard({
 
   async function operate(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
-    if (!view || !currentAction || sending.current || cancelRequest) return;
+    if (!view || !currentAction || busy || sending.current || cancelRequest) return;
 
     const fields = new FormData(event.currentTarget);
     const reason = String(fields.get("reason") ?? "").trim();
@@ -209,7 +217,7 @@ export function RunWaitCard({
   async function sendAction(request: ActionRequest): Promise<void> {
     if (sending.current) return;
     sending.current = true;
-    setBusy(true);
+    setSubmitting(true);
     setError(null);
 
     function reportError(message: string): void {
@@ -246,13 +254,13 @@ export function RunWaitCard({
       reportError(t("actionFailed"));
     } finally {
       sending.current = false;
-      setBusy(false);
+      setSubmitting(false);
       setCancelRequest(null);
       refresh((value) => value + 1);
     }
   }
 
-  if (!view && !error) return null;
+  if (!view && !error && !refreshFailed) return null;
   const deadline = view?.deadline ? new Date(view.deadline) : null;
   const options =
     (currentAction === "deliver_signal"
@@ -406,6 +414,17 @@ export function RunWaitCard({
         </form>
       ) : null}
       {error && <p role="alert">{error}</p>}
+      {refreshFailed && (
+        <div role="alert">
+          {t("unavailable")}{" "}
+          <Button size="sm" type="button" variant="secondary" onClick={() => {
+            setRefreshFailed(false);
+            refresh((value) => value + 1);
+          }}>
+            {common("retry")}
+          </Button>
+        </div>
+      )}
       {cancelRequest ? (
         <ConfirmDialog
           body={t("cancelBody")}

@@ -8,6 +8,7 @@ import { MAX_OBJECT_RESPONSE_BYTES } from "./object-integrity";
 export { isLiteralRepositoryPath } from "./repository-path";
 
 export const TEXT_PREVIEW_MAX_BYTES = 65_536;
+export const WORKSPACE_PREVIEW_TTL_MS = 5 * 60_000;
 export const WORKSPACE_MEDIA_OBJECT_NAME = "workspace-media-preview";
 export const WORKSPACE_CAPTURE_OBJECT_NAME = "workspace-attachment";
 export const TEXT_PREVIEW_LOOKAHEAD_BYTES = TEXT_PREVIEW_MAX_BYTES + 4096;

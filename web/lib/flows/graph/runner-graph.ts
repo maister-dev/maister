@@ -5130,7 +5130,7 @@ export async function runGraph(
         const media = await retainAddressedVisualOutput(rootDb, {
           runId, nodeAttemptId, id: produces.id, path: produces.path,
           signal: opts.driver?.signal,
-          ...(claim && { assertDriver: (tx: Db) => assertFlowDriverClaim(tx, claim) }),
+          driverClaim: claim,
         });
         await db.transaction(async (tx: Db) => {
           await media.authorize(tx);

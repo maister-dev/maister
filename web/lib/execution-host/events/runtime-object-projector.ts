@@ -20,7 +20,7 @@ import {
   type RuntimeObjectBinding,
 } from "../runtime-object-evidence";
 import { hasNativeOutputCommand } from "../runtime-object-intent";
-import { carriesWorkspaceGitEvidence, hasRetainedWorkspaceGitOwner, workspaceGitEvidence } from "../workspace-git-evidence";
+import { carriesWorkspaceGitEvidence, hasRetainedWorkspaceGitOwner, validWorkspacePreviewLifetime, workspaceGitEvidence } from "../workspace-git-evidence";
 
 import { CANONICAL_PROJECTION_CONSUMERS } from "./projection-consumers";
 import { runEventWakeBus } from "./run-wake";
@@ -364,7 +364,7 @@ async function applyRuntimeObjectEvent(
       const evidence = workspaceGitEvidence(event.payload ?? {});
       const binding = sealForEvent(event);
       if (
-        !evidence || event.hostSessionId ||
+        !evidence || !validWorkspacePreviewLifetime(binding) || event.hostSessionId ||
         !event.executionHostId ||
         !event.executionAssignmentId ||
         event.assignmentEpoch === null ||

@@ -1,5 +1,6 @@
 import "server-only";
 
+import type { CaptureProducerAuthority } from "@/lib/product-workspace/artifact-publication";
 import type { Db, ExecutionDbTransaction } from "./db";
 import type { WorkspaceAttachmentCapture, WorkspaceAttachmentSeal } from "../../../runtime/workspace-change-preview";
 import type { MediaPublication, MediaPublicationSource } from "./media-publication-evidence";
@@ -65,6 +66,7 @@ type WorkspaceMediaCapture = Readonly<{
 export async function captureAddressedWorkspaceMedia(
   input: WorkspaceReview & Readonly<{
     producerScope: string;
+    producerAuthority?: CaptureProducerAuthority;
     selection: WorktreeMediaSelection;
     authorize: (tx: ExecutionDbTransaction) => Promise<void>;
     producer?: { attemptId: string; outputName: string; declaredOutput?: true; visualEvidence?: NamedVisualEvidence };
@@ -95,6 +97,7 @@ export async function captureRunWorkspaceMedia(
       throw new MaisterError("CONFLICT", "Workspace capture has no current assignment", { details: { reason: "stale_witness" } });
     const active = await lockWorkspaceCaptureSource(tx, workspace, { assignmentId: selected.id, assignmentEpoch: selected.epoch });
     const witness = {
+      ...(input.producerAuthority && { producerAuthority: input.producerAuthority }),
       workspaceId: workspace.id,
       workspaceGeneration,
       witness: selection.witness,

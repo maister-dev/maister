@@ -15,10 +15,14 @@ import { expect, it, vi } from "vitest";
 
 import { executionHostWssOperations } from "../../../../runtime/execution-host-control";
 import { MAX_OBJECT_RESPONSE_BYTES } from "../../../../runtime/object-integrity";
-import { WORKSPACE_WORKLOAD_FILE } from "../../../../runtime/workspace-prepare";
+import { workspaceEvidenceDigest, WORKSPACE_WORKLOAD_FILE } from "../../../../runtime/workspace-prepare";
 import { closeDb } from "@/lib/db/client";
 import { declareStageDPlacementWriter } from "@/lib/db/stage-d-writer-capability";
-import { flowRevisions, runSessions, projects, executionCommands, executionRuntimeObjects, executionHosts, executionEventStreams, runs, tasks, taskLaunchIntents, workspaces } from "@/lib/db/schema";
+import { issueProductPublicationNodeToken } from "@/lib/agents/tokens";
+import { verifyToken } from "@/lib/tokens/verify";
+import { reserveMediaPublication } from "@/lib/execution-host/media-publication-evidence";
+import { workspaceCaptureControl } from "@/lib/execution-host/workspace-capture-control";
+import { nodeAttempts, projectTokens, flowRevisions, runSessions, projects, executionCommands, executionRuntimeObjects, executionHosts, executionEventStreams, runs, tasks, taskLaunchIntents, workspaces } from "@/lib/db/schema";
 import { getActiveAssignment, mintAssignment, releaseAssignmentForRun } from "@/lib/execution-host/assignments";
 import { assertExecutionHostReadOwner, validateExecutionHostReadResult } from "@/lib/execution-host/transports/read-authority";
 import { createExecutionHosts } from "@/lib/execution-host/client";
@@ -584,6 +588,57 @@ it("IT-RPC-03 IT-RPC-07 IT-RPC-08 IT-EDGE-RPC-05 recovers B's inputs and preflig
       const review = () => readAddressedWorkspaceChangeSummary(
         db, workspace, { base: commit, fingerprint: "review" }, AbortSignal.timeout(10_000),
       );
+      // IT-RPC-08: the other replica dequeues a reserved capture later. The
+      // assignment still exists when the original producer loses authority.
+      const assignment = await getActiveAssignment(db, runId);
+      if (!assignment) throw new Error("Expected an active capture owner");
+      const attemptId = randomUUID();
+      const driverToken = randomUUID();
+      const nodeId = "capture-output";
+      await db.insert(nodeAttempts).values({
+        id: attemptId, runId, nodeId, nodeType: "ai_coding", attempt: 1,
+        status: "Running", executionAssignmentId: assignment.id,
+      });
+      await db.update(runs).set({
+        status: "Running", currentStepId: nodeId,
+        flowDriverToken: driverToken, flowDriverLeaseExpiresAt: new Date(Date.now() + 60_000),
+      }).where(eq(runs.id, runId));
+      const credential = await issueProductPublicationNodeToken({
+        runId, projectId, nodeAttemptId: attemptId, publicationAssignmentId: assignment.id, db,
+      });
+      const actor = await verifyToken(credential.secret, db);
+      const pendingDispatch = async (producerScope: string, producerAuthority: Record<string, unknown>) => {
+        const source = {
+          kind: "named_output" as const, outputName: "report", attemptId, displayName: "Report",
+          workspaceId: workspace.id, workspaceGeneration: generation, base: commit,
+          executionHostId: hostId, assignmentId: assignment.id, assignmentEpoch: assignment.epoch,
+          path: "report.txt", witness: "d".repeat(64), side: "worktree" as const,
+          declaredOutput: true, producerAuthority,
+        };
+        const publication = await reserveMediaPublication(db, {
+          runId, producerScope, intentKey: randomUUID(), source, requestDigest: workspaceEvidenceDigest(source),
+        });
+        return () => workspaceCaptureControl(second, hostId, {
+          operation: "captureWorkspaceAttachment", arguments: [publication.reservedObjectId],
+        });
+      };
+      const byTurn = await pendingDispatch(`turn:${attemptId}`, {
+        kind: "token", tokenId: actor.tokenId, projectId, ownerId: null,
+      });
+      const byDriver = await pendingDispatch(`flow-visual-output:${attemptId}`, {
+        kind: "driver", tokenDigest: workspaceEvidenceDigest(driverToken),
+      });
+      for (const dispatch of [byTurn, byDriver]) {
+        const wire = await dispatch();
+        expect(wire.arguments[1].assignmentId).toBe(assignment.id);
+        expect(JSON.stringify(wire)).not.toContain("producerAuthority");
+      }
+      await db.update(runs).set({ flowDriverToken: randomUUID() }).where(eq(runs.id, runId));
+      await expect(byDriver()).rejects.toMatchObject({ details: { reason: "stale_witness" } });
+      await db.update(projectTokens).set({ revoked_at: new Date() }).where(eq(projectTokens.id, actor.tokenId));
+      await expect(byTurn()).rejects.toMatchObject({ code: "UNAUTHORIZED" });
+      expect((await getActiveAssignment(db, runId))?.id).toBe(assignment.id);
+      await db.update(runs).set({ flowDriverToken: null, flowDriverLeaseExpiresAt: null }).where(eq(runs.id, runId));
       const activeReview = await review();
       await db.transaction((tx) => releaseAssignmentForRun(tx, runId, "run_terminal"));
       const summary = await review();
@@ -642,6 +697,11 @@ it("IT-RPC-03 IT-RPC-07 IT-RPC-08 IT-EDGE-RPC-05 recovers B's inputs and preflig
           expect(id).toBe(hostId);
           const content = await backend.openRuntimeObjectContent(objectId, options);
           ranges.push(options.range);
+          if (ranges.length === 4) {
+            await second.update(executionRuntimeObjects)
+              .set({ expiresAt: new Date(Date.now() + 30_000) })
+              .where(eq(executionRuntimeObjects.id, objectId));
+          }
           return content;
         },
       });
@@ -659,6 +719,10 @@ it("IT-RPC-03 IT-RPC-07 IT-RPC-08 IT-EDGE-RPC-05 recovers B's inputs and preflig
         });
       })).rejects.toMatchObject({ details: { reason: "source_access_revoked" } });
       expect(ranges).toEqual([first, secondRange, first]);
+      // Replacing just the expiry must also invalidate an in-flight private preview.
+      await expect(readMedia(async () => {}))
+        .rejects.toMatchObject({ details: { reason: "source_access_revoked" } });
+      expect(ranges).toEqual([first, secondRange, first, first]);
       const readSummary = backend.getWorkspaceChangeSummary;
       registerApplicationLifecycle({
         quiesce() {}, async drain() {},
