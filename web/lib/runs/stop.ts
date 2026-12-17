@@ -253,8 +253,12 @@ async function stopAddressedFlowForUser(
 }
 
 /** Resume one durable operator Stop after the normal command worker has obtained proof. */
-async function nextAddressedStop(db: Db, kinds: Array<"flow" | "agent" | "scratch">) {
-  const [ready] = await db
+async function pendingAddressedStops(
+  db: Db,
+  kinds: Array<"flow" | "agent" | "scratch">,
+  limit: number,
+) {
+  return db
     .select({
       runId: runs.id,
       userId: executionAssignments.addressedStopRequestedBy,
@@ -298,22 +302,48 @@ async function nextAddressedStop(db: Db, kinds: Array<"flow" | "agent" | "scratc
       asc(executionAssignments.addressedStopRequestedAt),
       asc(executionAssignments.id),
     )
-    .limit(1);
-
-  return ready;
+    .limit(limit);
 }
 
 export async function recoverAddressedFlowStop(db: Db): Promise<void> {
-  const ready = await nextAddressedStop(db, ["flow", "agent"]);
+  const [ready] = await pendingAddressedStops(db, ["flow", "agent"], 1);
   if (ready?.userId) await stopProjectRunForUser(db, ready.userId, ready.runId);
 }
 
-/** Resume only a committed Scratch Stop, including an administrator's private slot Stop. */
+const RECOVER_ADDRESSED_SCRATCH_STOP_BATCH_LIMIT = 16;
+
+/** Resume a bounded batch of durable addressed Scratch Stops once in-flight commands prove quiescence. */
 export async function recoverAddressedScratchStop(db: Db): Promise<void> {
-  const ready = await nextAddressedStop(db, ["scratch"]);
-  if (!ready?.userId) return;
+  const readyRows = await pendingAddressedStops(
+    db,
+    ["scratch"],
+    RECOVER_ADDRESSED_SCRATCH_STOP_BATCH_LIMIT,
+  );
+  if (readyRows.length === 0) return;
+
   const { stopScratchWorkbench } = await import("@/lib/scratch-runs/service");
-  await stopScratchWorkbench(ready.runId, { db, requestedBy: ready.userId });
+
+  for (const ready of readyRows) {
+    try {
+      await stopScratchWorkbench(ready.runId, {
+        db,
+        requestedBy: ready.userId ?? undefined,
+        settleTimeoutMs: 5_000,
+      });
+    } catch (error) {
+      log.warn(
+        {
+          runId: ready.runId,
+          code: isMaisterError(error) ? error.code : "CRASH",
+          reason:
+            isMaisterError(error) && typeof error.details?.reason === "string"
+              ? error.details.reason
+              : undefined,
+        },
+        "addressed scratch stop recovery deferred",
+      );
+    }
+  }
 }
 
 async function authorizeCompanyStop(

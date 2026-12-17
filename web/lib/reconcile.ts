@@ -2018,26 +2018,42 @@ export async function runReconcileSweep(
       "Flow node question recovery unavailable",
     );
   }
+  const scratchSweepNow = now();
+
   try {
-    const {
-      reconcileExpiredPendingScratchDeadlines,
-      reconcileLegacyPendingScratchRuns,
-    } = await import("@/lib/scratch-runs/pending-recovery");
-    const sweepNow = now();
+    const { reconcileLegacyPendingScratchRuns } =
+      await import("@/lib/scratch-runs/pending-recovery");
 
     await reconcileLegacyPendingScratchRuns(db as unknown as ExecutionDb, {
-      now: sweepNow,
+      now: scratchSweepNow,
     });
-    await reconcileExpiredPendingScratchDeadlines(db as unknown as ExecutionDb, {
-      now: sweepNow,
-    });
+  } catch (error) {
+    log.warn(
+      { code: isMaisterError(error) ? error.code : "INTERNAL" },
+      "Legacy pending scratch recovery unavailable",
+    );
+  }
+  try {
+    const { reconcileExpiredPendingScratchDeadlines } =
+      await import("@/lib/scratch-runs/pending-recovery");
 
+    await reconcileExpiredPendingScratchDeadlines(
+      db as unknown as ExecutionDb,
+      { now: scratchSweepNow },
+    );
+  } catch (error) {
+    log.warn(
+      { code: isMaisterError(error) ? error.code : "INTERNAL" },
+      "Expired pending scratch deadline recovery unavailable",
+    );
+  }
+  try {
     const { recoverExpiredScratchPreCreateClaims } =
       await import("@/lib/scratch-runs/owned-create-dispatch");
 
     await recoverExpiredScratchPreCreateClaims(db as unknown as ExecutionDb, {
       executionHosts: hosts,
-      now: sweepNow,
+      now: scratchSweepNow,
     });
   } catch (error) {
     log.warn(

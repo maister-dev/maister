@@ -4,7 +4,7 @@ import type { Db } from "./db";
 import type { ExecutionCommand } from "@/lib/db/schema";
 import type { Run } from "@/lib/db/schema";
 
-import { and, eq, isNull, sql } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 import pino from "pino";
 
 import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
@@ -28,6 +28,7 @@ import {
   workspaces,
   workspaceInputPublicationLeases,
   scratchTurnInputCaptures,
+  scratchRuns,
 } from "@/lib/db/schema";
 import { MaisterError, isMaisterError } from "@/lib/errors";
 import { assertTaskLaunchUserAuthority } from "@/lib/tasks/launch-authority";
@@ -47,9 +48,15 @@ export type AddressedStopClaim = Readonly<{
   alreadyStopped: boolean;
 }>;
 
-const preparationEffects = new Set<string>(addressedStopEffectKinds.filter((kind) =>
-  kind !== "workspace.run" && kind !== "session.prompt" && kind !== "session.input" && kind !== "session.steer",
-));
+export const STOP_BLOCKING_COMMAND_KINDS = addressedStopEffectKinds.filter(
+  (kind) =>
+    kind !== "session.prompt" &&
+    kind !== "session.input" &&
+    kind !== "session.steer",
+);
+const preparationEffects = new Set<string>(
+  STOP_BLOCKING_COMMAND_KINDS.filter((kind) => kind !== "workspace.run"),
+);
 
 export const addressedRunStopStates: readonly Run["status"][] = [
   "Pending", "Running", "NeedsInput", "NeedsInputIdle", "WaitingOnChildren",
@@ -76,12 +83,83 @@ function stopPending(): MaisterError {
   );
 }
 
+const SCRATCH_PRE_CREATE_STAGES = [
+  "pending_workspace",
+  "pending_inputs",
+  "ready_for_create",
+  "claimed_for_create",
+] as const;
+
 function cancellationProved(command: ExecutionCommand): boolean {
   return (
     command.state === "succeeded" &&
     command.result?.quiescence === "proved" &&
     command.result.targetCommandId === command.payload.targetCommandId
   );
+}
+
+function isWorkspaceRunProved(
+  command: ExecutionCommand,
+  provedRunIds?: ReadonlySet<string>,
+): boolean {
+  if (
+    command.transportState === "unknown" ||
+    command.transportState === "reconciliation_required"
+  ) {
+    return false;
+  }
+  if (provedRunIds?.has(command.id)) return true;
+  if (command.state === "failed" && command.attempts === 0) return true;
+  if (
+    command.state === "succeeded" &&
+    command.result?.quiescence === "proved"
+  ) {
+    return true;
+  }
+  if (
+    command.state === "failed" &&
+    command.lastError !== null &&
+    Object.hasOwn(command.lastError, "eventId") &&
+    Boolean(command.lastError.eventId)
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
+export function hasPendingStopBlockingCommands(
+  commands: readonly ExecutionCommand[],
+): boolean {
+  const provedRunIds = new Set(
+    commands
+      .filter(
+        (command) =>
+          command.kind === "workspace.cancel" &&
+          cancellationProved(command) &&
+          typeof command.payload.targetCommandId === "string",
+      )
+      .map((command) => command.payload.targetCommandId as string),
+  );
+
+  return commands.some((command) => {
+    const { kind, state, transportState } = command;
+
+    if (!(STOP_BLOCKING_COMMAND_KINDS as readonly string[]).includes(kind)) {
+      return false;
+    }
+    if (kind === "workspace.run") {
+      return !isWorkspaceRunProved(command, provedRunIds);
+    }
+
+    return (
+      state === "accepted" ||
+      state === "delivering" ||
+      state === "queued" ||
+      transportState === "unknown" ||
+      transportState === "reconciliation_required"
+    );
+  });
 }
 
 /** Claim Stop and queue cancellation before talking to the selected supervisor. */
@@ -101,7 +179,9 @@ export async function claimAddressedRunStop(
           (run.runKind === "agent" && run.agentKind === "code_delivery")))
       throw stopChanged();
     const projectId = run.projectId;
-    await assertTaskLaunchUserAuthority(tx, projectId, userId, ["recoverRun"]);
+    await assertTaskLaunchUserAuthority(tx, projectId, userId, [
+      run.runKind === "scratch" ? "operateScratchRun" : "recoverRun",
+    ]);
     const [assignment] = await tx
       .select()
       .from(executionAssignments)
@@ -176,6 +256,30 @@ export async function claimAddressedRunStop(
         "addressed-stop-retained",
       );
     }
+    if (run.runKind === "scratch") {
+      const stopNow = new Date();
+      await tx
+        .update(scratchRuns)
+        .set({
+          preCreateStage: sql`CASE WHEN ${scratchRuns.preCreateStage} IN ('pending_workspace', 'pending_inputs', 'ready_for_create', 'claimed_for_create') THEN 'blocked' ELSE ${scratchRuns.preCreateStage} END`,
+          preCreateLeaseToken: null,
+          preCreateLeaseExpiresAt: null,
+          preCreateNextAttemptAt: null,
+          updatedAt: stopNow,
+        })
+        .where(
+          and(
+            eq(scratchRuns.runId, runId),
+            or(
+              inArray(scratchRuns.preCreateStage, [
+                ...SCRATCH_PRE_CREATE_STAGES,
+              ]),
+              isNotNull(scratchRuns.preCreateLeaseToken),
+              isNotNull(scratchRuns.preCreateLeaseExpiresAt),
+            ),
+          ),
+        );
+    }
     const commands = await tx
       .select()
       .from(executionCommands)
@@ -192,8 +296,15 @@ export async function claimAddressedRunStop(
         preparationEffects.has(target.kind) && (target.state === "queued" || target.state === "delivering") &&
         wasProvenUnsent(target)
       ) {
+        const reason =
+          target.kind === "session.create"
+            ? "addressed_stop_before_session_delivery"
+            : "addressed_stop_before_workspace_delivery";
+
         await markFailed(tx, target.id, target.attempts, {
-          reason: target.kind === "session.create" ? "addressed_stop_before_session_delivery" : "addressed_stop_before_workspace_delivery",
+          code: "CONFLICT",
+          reason,
+          details: { reason },
         });
       }
       if (target.kind !== "workspace.run") continue;
@@ -232,7 +343,7 @@ export async function claimAddressedRunStop(
 /** Wait for canonical proof. An unknown or refused effect keeps the assignment pinned. */
 export async function settleAddressedWorkloadStops(
   db: Db,
-  claim: AddressedStopClaim,
+  claim: Pick<AddressedStopClaim, "runId" | "assignmentId" | "commands">,
   opts: Readonly<{ timeoutMs?: number }> = {},
 ): Promise<void> {
   for (const commandId of claim.commands)
@@ -259,12 +370,7 @@ export async function settleAddressedWorkloadStops(
       .select()
       .from(executionCommands)
       .where(eq(executionCommands.executionAssignmentId, claim.assignmentId));
-    const pendingExecution = commands.some(
-      ({ kind, state, transportState }) =>
-        preparationEffects.has(kind) &&
-        (state === "accepted" || state === "delivering" || state === "queued" ||
-          transportState === "unknown" || transportState === "reconciliation_required"),
-    );
+    const pendingExecution = hasPendingStopBlockingCommands(commands);
     const [inputLease] = await db.select({ id: workspaceInputPublicationLeases.workspaceId })
       .from(workspaceInputPublicationLeases)
       .innerJoin(workspaces, eq(workspaces.id, workspaceInputPublicationLeases.workspaceId))

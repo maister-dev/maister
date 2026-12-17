@@ -81,7 +81,11 @@ export async function loadScratchBranchHistory(
     })
     .from(scratchAttachments)
     .where(eq(scratchAttachments.runId, branch.sourceRunId))
-    .orderBy(asc(scratchAttachments.createdAt), asc(scratchAttachments.id));
+    .orderBy(
+      sql`${scratchAttachments.ordinal} ASC NULLS LAST`,
+      asc(scratchAttachments.createdAt),
+      asc(scratchAttachments.id),
+    );
   const byMessage = new Map<string, string[]>();
   for (const attachment of ids) {
     if (!attachment.messageId) continue;

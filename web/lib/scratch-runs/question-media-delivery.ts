@@ -3,7 +3,7 @@ import "server-only";
 import type { Db } from "@/lib/execution-host/db";
 import type { StoredScratchAttachment } from "./types";
 
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, eq, inArray } from "drizzle-orm";
 
 import { STRUCTURED_ASK_UPLOAD_OBJECT_NAME } from "../../../runtime/object-integrity";
 
@@ -15,6 +15,8 @@ import {
   mediaPublications,
   runs,
   scratchRuns,
+  scratchTurnInputCaptures,
+  scratchTurnInputItems,
 } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import { deterministicRuntimeObjectId } from "@/lib/execution-host/runtime-objects";
@@ -27,10 +29,14 @@ export function scratchAskRebindObjectId(args: {
   hitlRequestId: string;
   publicationId: string;
   sha256: string;
+  attempt?: number;
 }): string {
+  const attemptSuffix =
+    args.attempt && args.attempt > 0 ? `:attempt:${args.attempt}` : "";
+
   return deterministicRuntimeObjectId({
     runId: args.runId,
-    sourceKey: `scratch-ask-rebind:${args.assignmentId}:${args.assignmentEpoch}:${args.hitlRequestId}:${args.publicationId}`,
+    sourceKey: `scratch-ask-rebind:${args.assignmentId}:${args.assignmentEpoch}:${args.hitlRequestId}:${args.publicationId}${attemptSuffix}`,
     sha256: args.sha256,
   });
 }
@@ -161,6 +167,44 @@ export async function readScratchQuestionMediaForPrompt(
       originalObject.executionAssignmentId !== assignmentId ||
       originalObject.assignmentEpoch !== assignmentEpoch
     ) {
+      const [capture] = await tx
+        .select({
+          attemptCount: scratchTurnInputCaptures.attemptCount,
+          executionAssignmentId: scratchTurnInputCaptures.executionAssignmentId,
+          assignmentEpoch: scratchTurnInputCaptures.assignmentEpoch,
+          itemValue: scratchTurnInputItems.value,
+          itemRuntimeObjectId: scratchTurnInputItems.runtimeObjectId,
+        })
+        .from(scratchTurnInputCaptures)
+        .innerJoin(
+          scratchTurnInputItems,
+          and(
+            eq(scratchTurnInputItems.captureId, scratchTurnInputCaptures.id),
+            eq(scratchTurnInputItems.runId, runId),
+          ),
+        )
+        .where(
+          and(
+            eq(scratchTurnInputCaptures.runId, runId),
+            eq(
+              scratchTurnInputCaptures.turnScopeKey,
+              `rebind-ask:${assignmentId}:${requestId}:${publication.id}`,
+            ),
+            inArray(scratchTurnInputCaptures.state, [
+              "publishing",
+              "published",
+            ]),
+          ),
+        )
+        .limit(1);
+
+      if (
+        !capture ||
+        capture.executionAssignmentId !== assignmentId ||
+        capture.assignmentEpoch !== assignmentEpoch
+      )
+        unavailable();
+
       const reboundId = scratchAskRebindObjectId({
         runId,
         assignmentId,
@@ -168,7 +212,14 @@ export async function readScratchQuestionMediaForPrompt(
         hitlRequestId: requestId,
         publicationId: publication.id,
         sha256,
+        attempt: capture.attemptCount,
       });
+
+      if (
+        capture.itemValue !== reboundId ||
+        capture.itemRuntimeObjectId !== reboundId
+      )
+        unavailable();
 
       const [rebound] = await tx
         .select()
@@ -185,7 +236,8 @@ export async function readScratchQuestionMediaForPrompt(
         !rebound ||
         rebound.kind !== "attachment" ||
         rebound.logicalName !== STRUCTURED_ASK_UPLOAD_OBJECT_NAME ||
-        rebound.state !== "available" ||
+        (rebound.state !== "available" &&
+          !(rebound.state === "pending" && rebound.sealedAt !== null)) ||
         rebound.executionAssignmentId !== assignmentId ||
         rebound.assignmentEpoch !== assignmentEpoch ||
         rebound.sha256 !== sha256 ||

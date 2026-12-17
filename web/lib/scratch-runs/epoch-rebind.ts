@@ -7,12 +7,13 @@ import type { StoredScratchAttachment } from "@/lib/scratch-runs/types";
 
 import { randomUUID } from "node:crypto";
 
-import { and, asc, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import pino from "pino";
 
 import {
   executionAssignments,
   executionCommands,
+  executionEvents,
   executionRuntimeObjects,
   runMessages,
   hitlRequests,
@@ -277,15 +278,15 @@ async function hasCheckpointedPermission(
     .innerJoin(runs, eq(runs.id, executionCommands.runId))
     .innerJoin(scratchRuns, eq(scratchRuns.runId, runs.id))
     .innerJoin(hitlRequests, eq(hitlRequests.runId, runs.id))
-    .where(and(
-      eq(executionCommands.id, commandId), eq(runs.id, runId),
-      eq(executionCommands.ownerKind, "scratch_message"),
-      eq(executionCommands.kind, "session.prompt"),
-      sql`((${executionCommands.state} = 'accepted'
-            AND ${executionCommands.applicationState} IN ('pending','superseded')
-            AND ${executionCommands.acceptedAt} IS NOT NULL)
-        OR (${executionCommands.state} = 'succeeded'
-            AND ${executionCommands.applicationState} = 'superseded'))`,
+    .where(
+      and(
+        eq(executionCommands.id, commandId),
+        eq(runs.id, runId),
+        eq(executionCommands.ownerKind, "scratch_message"),
+        eq(executionCommands.kind, "session.prompt"),
+        eq(executionCommands.state, "accepted"),
+        eq(executionCommands.applicationState, "pending"),
+        sql`${executionCommands.acceptedAt} IS NOT NULL`,
         eq(executionCommands.transportState, "acknowledged"),
         eq(executionAssignments.state, "released"),
         eq(executionAssignments.releasedReason, "checkpointed"),
@@ -357,8 +358,19 @@ export async function assertScratchTurnProvenUnsent(
       id: executionCommands.id,
       kind: executionCommands.kind,
       state: executionCommands.state,
+      applicationState: executionCommands.applicationState,
       transportState: executionCommands.transportState,
       executionAssignmentId: executionCommands.executionAssignmentId,
+      assignmentEpoch: executionCommands.assignmentEpoch,
+      executionHostId: executionCommands.executionHostId,
+      targetSessionId: executionCommands.targetSessionId,
+      result: executionCommands.result,
+      lastError: executionCommands.lastError,
+      receiptEvidence: executionCommands.receiptEvidence,
+      terminalEventId: executionCommands.terminalEventId,
+      terminalEvidenceSha256: executionCommands.terminalEvidenceSha256,
+      applicationError: executionCommands.applicationError,
+      hostSpanVerdict: executionCommands.hostSpanVerdict,
       ownerKind: executionCommands.ownerKind,
       ownerRef: executionCommands.ownerRef,
       logicalOperationKey: executionCommands.logicalOperationKey,
@@ -402,6 +414,78 @@ export async function assertScratchTurnProvenUnsent(
     }
     linkedCreateAssignments.set(cmd.executionAssignmentId, kinds);
   }
+
+  const hasCheckpointedPromptInterruptionEvidence = async (cmd: {
+    id: string;
+    executionAssignmentId: string;
+    assignmentEpoch: number;
+    executionHostId: string;
+    targetSessionId: string;
+  }): Promise<boolean> => {
+    const [priorAssignment] = await db
+      .select({
+        state: executionAssignments.state,
+        releasedReason: executionAssignments.releasedReason,
+      })
+      .from(executionAssignments)
+      .where(
+        and(
+          eq(executionAssignments.id, cmd.executionAssignmentId),
+          eq(executionAssignments.runId, runId),
+          eq(executionAssignments.epoch, cmd.assignmentEpoch),
+          eq(executionAssignments.executionHostId, cmd.executionHostId),
+        ),
+      )
+      .limit(1);
+
+    if (
+      priorAssignment?.state !== "released" ||
+      priorAssignment.releasedReason !== "checkpointed"
+    ) {
+      return false;
+    }
+
+    const [incarnation] = await db
+      .select({ state: runSessionIncarnations.state })
+      .from(runSessionIncarnations)
+      .where(
+        and(
+          eq(runSessionIncarnations.runId, runId),
+          eq(runSessionIncarnations.executionHostId, cmd.executionHostId),
+          eq(
+            runSessionIncarnations.executionAssignmentId,
+            cmd.executionAssignmentId,
+          ),
+          eq(runSessionIncarnations.assignmentEpoch, cmd.assignmentEpoch),
+          eq(runSessionIncarnations.hostSessionId, cmd.targetSessionId),
+        ),
+      )
+      .limit(1);
+
+    if (incarnation?.state !== "checkpointed") {
+      return false;
+    }
+
+    const [completedEvent] = await db
+      .select({ id: executionEvents.id })
+      .from(executionEvents)
+      .where(
+        and(
+          eq(executionEvents.runId, runId),
+          eq(executionEvents.ingestDisposition, "accepted"),
+          eq(executionEvents.eventType, "session.command"),
+          or(
+            isNull(executionEvents.hostSessionId),
+            eq(executionEvents.hostSessionId, cmd.targetSessionId),
+          ),
+          sql`${executionEvents.payload}->>'commandId' = ${cmd.id}`,
+          sql`${executionEvents.payload}->>'phase' = 'completed'`,
+        ),
+      )
+      .limit(1);
+
+    return !completedEvent;
+  };
 
   for (const cmd of commands) {
     let targeted = commandTargetsMessage(cmd, messageId);
@@ -451,21 +535,16 @@ export async function assertScratchTurnProvenUnsent(
     if (!targeted) continue;
 
     if (
-      opts.permissionResumeAssignmentId &&
-      cmd.kind === "session.prompt" &&
-      (cmd.state === "accepted" || cmd.state === "succeeded") &&
-      cmd.transportState === "acknowledged" &&
-      msgRow?.role === "user" &&
-      (msgRow.delivery === null || msgRow.delivery === "prompted") &&
-      (await hasCheckpointedPermission(
-        db,
-        runId,
-        cmd.id,
-        opts.permissionResumeAssignmentId,
-        opts.issuedCreateId,
-      ))
-    )
-      continue;
+      cmd.applicationState === "poisoned" ||
+      cmd.applicationError?.reason === "prompt_terminal_conflict" ||
+      cmd.hostSpanVerdict === "refused"
+    ) {
+      throw new MaisterError(
+        "CONFLICT",
+        "Scratch turn command evidence is quarantined; refusing epoch rebind",
+        { details: { reason: "unsafe_to_retry" } },
+      );
+    }
 
     if (
       (cmd.kind === "session.prompt" || cmd.kind === "session.steer") &&
@@ -485,6 +564,39 @@ export async function assertScratchTurnProvenUnsent(
       cmd.transportState === "reconciliation_required";
 
     if (uncertain) {
+      const receiptPhase = (cmd.receiptEvidence as { phase?: string } | null)
+        ?.phase;
+
+      if (
+        opts.permissionResumeAssignmentId &&
+        msgRow?.role === "user" &&
+        (msgRow.delivery === null || msgRow.delivery === "prompted") &&
+        cmd.kind === "session.prompt" &&
+        cmd.state === "accepted" &&
+        cmd.transportState === "acknowledged" &&
+        cmd.applicationState === "pending" &&
+        cmd.terminalEventId === null &&
+        cmd.terminalEvidenceSha256 === null &&
+        cmd.result === null &&
+        receiptPhase !== "completed" &&
+        cmd.targetSessionId !== null &&
+        (await hasCheckpointedPermission(
+          db,
+          runId,
+          cmd.id,
+          opts.permissionResumeAssignmentId,
+          opts.issuedCreateId,
+        )) &&
+        (await hasCheckpointedPromptInterruptionEvidence({
+          id: cmd.id,
+          executionAssignmentId: cmd.executionAssignmentId,
+          assignmentEpoch: cmd.assignmentEpoch,
+          executionHostId: cmd.executionHostId,
+          targetSessionId: cmd.targetSessionId,
+        }))
+      ) {
+        continue;
+      }
       throw new MaisterError(
         "CONFLICT",
         "Scratch turn delivery state is uncertain; refusing epoch rebind",
@@ -494,14 +606,46 @@ export async function assertScratchTurnProvenUnsent(
   }
 }
 
+function isSealedRuntimeObject(
+  object: Pick<
+    typeof executionRuntimeObjects.$inferSelect,
+    "state" | "sealedAt"
+  >,
+): boolean {
+  return (
+    object.state === "available" ||
+    (object.state === "pending" && object.sealedAt !== null)
+  );
+}
+
+/** Transient/non-terminal failures preserve already-sealed rebind objects as staged. */
+export function isTransientRebindFailure(err: unknown): boolean {
+  if (!isMaisterError(err)) return true;
+  if (err.code === "EXECUTOR_UNAVAILABLE") return true;
+  const reason =
+    typeof err.details?.reason === "string" ? err.details.reason : null;
+
+  return (
+    reason === "pending_recovery" ||
+    reason === "transfer_interrupted" ||
+    reason === "assignment_fenced"
+  );
+}
+
 async function readOrderedScratchAttachments(
   db: Db,
+  runId: string,
   messageId: string,
 ): Promise<(typeof scratchAttachments.$inferSelect)[]> {
   return db
     .select()
     .from(scratchAttachments)
-    .where(eq(scratchAttachments.messageId, messageId))
+    .where(
+      and(
+        eq(scratchAttachments.runId, runId),
+        eq(scratchAttachments.messageId, messageId),
+      ),
+    )
     .orderBy(
       sql`${scratchAttachments.ordinal} ASC NULLS LAST`,
       asc(scratchAttachments.createdAt),
@@ -534,12 +678,14 @@ async function abandonRebinds(
   leases: readonly RebindLease[],
   reason: string,
   client: BoundClient,
+  opts: Readonly<{ preserveAvailable?: boolean }> = {},
 ) {
   for (const { captureId, leaseToken } of leases) {
     try {
       await abandonScratchTurnInputCapture(db, captureId, "abandoned", reason, {
         client,
         expectedLeaseToken: leaseToken,
+        preserveAvailable: opts.preserveAvailable,
       });
     } catch (error) {
       log.warn(
@@ -604,7 +750,7 @@ async function republishObjectToCurrentEpoch(args: {
   actorUserId: string;
   client: BoundClient;
   sourceObject: typeof executionRuntimeObjects.$inferSelect;
-  targetObjectId: string;
+  deriveTargetObjectId: (attempt: number) => string;
   turnScopeKey: string;
   ordinal: number;
   fileName: string;
@@ -613,13 +759,13 @@ async function republishObjectToCurrentEpoch(args: {
   transportForHost?: RuntimeObjectTransportResolver;
   signal?: AbortSignal;
   beforeTransfer?: (tx: Db) => Promise<void>;
-}): Promise<RebindLease> {
+}): Promise<{ lease: RebindLease; targetObjectId: string }> {
   const {
     db,
     runId,
     client,
     sourceObject,
-    targetObjectId,
+    deriveTargetObjectId,
     turnScopeKey,
     ordinal,
     fileName,
@@ -646,99 +792,191 @@ async function republishObjectToCurrentEpoch(args: {
   // Register a temporary provisional capture/item holding targetObjectId so
   // retention GC (`evaluateRuntimeObjectHold`) never collects the rebound
   // recipient object between reserve/upload and atomic rebind commit.
-  const provisionalCaptureId = await db.transaction(async (tx) => {
-    await lockScratchRunRows(tx, runId);
-    await assertRebindAuthority(tx, args);
-    await args.beforeTransfer?.(tx);
-    const [existingCap] = await tx
-      .select()
-      .from(scratchTurnInputCaptures)
-      .where(
-        and(
-          eq(scratchTurnInputCaptures.runId, runId),
-          eq(scratchTurnInputCaptures.turnScopeKey, turnScopeKey),
-        ),
-      )
-      .for("update");
-    const now = new Date();
-    const lease = {
-      leaseToken,
-      leaseExpiresAt: new Date(
-        now.getTime() + SCRATCH_INPUT_PUBLICATION_LEASE_MS,
-      ),
-      deadlineAt: new Date(now.getTime() + SCRATCH_PRE_CREATE_DEADLINE_MS),
-      updatedAt: now,
-    };
+  const { captureId: provisionalCaptureId, targetObjectId } =
+    await db.transaction(async (tx) => {
+      await lockScratchRunRows(tx, runId);
+      await assertRebindAuthority(tx, args);
+      await args.beforeTransfer?.(tx);
+      const [existingRow] = await tx
+        .select({
+          capture: scratchTurnInputCaptures,
+          leaseActive: sql<boolean>`${scratchTurnInputCaptures.leaseExpiresAt} IS NOT NULL AND ${scratchTurnInputCaptures.leaseExpiresAt} > clock_timestamp()`,
+        })
+        .from(scratchTurnInputCaptures)
+        .where(
+          and(
+            eq(scratchTurnInputCaptures.runId, runId),
+            eq(scratchTurnInputCaptures.turnScopeKey, turnScopeKey),
+          ),
+        )
+        .for("update");
+      const now = sql`clock_timestamp()`;
+      const lease = {
+        leaseToken,
+        leaseExpiresAt: sql`clock_timestamp() + ${SCRATCH_INPUT_PUBLICATION_LEASE_MS} * interval '1 millisecond'`,
+        deadlineAt: sql`clock_timestamp() + ${SCRATCH_PRE_CREATE_DEADLINE_MS} * interval '1 millisecond'`,
+        updatedAt: now,
+      };
 
-    if (existingCap) {
-      if (
-        existingCap.state === "published" ||
-        existingCap.executionAssignmentId !== client.assignment.id ||
-        existingCap.assignmentEpoch !== client.assignment.epoch ||
-        (existingCap.state === "publishing" &&
-          existingCap.leaseExpiresAt &&
-          existingCap.leaseExpiresAt > now)
-      ) {
-        throw new MaisterError(
-          "CONFLICT",
-          "Scratch rebind is owned by another attempt",
-          {
-            details: { reason: "pending_recovery" },
-          },
-        );
+      if (existingRow) {
+        const existingCap = existingRow.capture;
+
+        if (
+          existingCap.state === "published" ||
+          existingCap.executionAssignmentId !== client.assignment.id ||
+          existingCap.assignmentEpoch !== client.assignment.epoch ||
+          (existingCap.state === "publishing" && existingRow.leaseActive)
+        ) {
+          throw new MaisterError(
+            "CONFLICT",
+            "Scratch rebind is owned by another attempt",
+            {
+              details: { reason: "pending_recovery" },
+            },
+          );
+        }
+        const [existingItem] = await tx
+          .select()
+          .from(scratchTurnInputItems)
+          .where(
+            and(
+              eq(scratchTurnInputItems.captureId, existingCap.id),
+              eq(scratchTurnInputItems.runId, runId),
+            ),
+          )
+          .for("update")
+          .limit(1);
+
+        if (!existingItem) {
+          throw new MaisterError("CONFLICT", "Scratch rebind item is missing", {
+            details: { reason: "unsafe_to_retry" },
+          });
+        }
+
+        let nextAttempt = existingCap.attemptCount;
+        let nextTargetObjectId = deriveTargetObjectId(nextAttempt);
+        const [existingObj] = await tx
+          .select({
+            id: executionRuntimeObjects.id,
+            runId: executionRuntimeObjects.runId,
+            executionAssignmentId:
+              executionRuntimeObjects.executionAssignmentId,
+            assignmentEpoch: executionRuntimeObjects.assignmentEpoch,
+            state: executionRuntimeObjects.state,
+            sealedAt: executionRuntimeObjects.sealedAt,
+            generation: executionRuntimeObjects.generation,
+          })
+          .from(executionRuntimeObjects)
+          .where(eq(executionRuntimeObjects.id, nextTargetObjectId))
+          .limit(1);
+        const reusable =
+          existingObj !== undefined &&
+          existingObj.runId === runId &&
+          existingObj.executionAssignmentId === client.assignment.id &&
+          existingObj.assignmentEpoch === client.assignment.epoch &&
+          (existingObj.state === "pending" ||
+            existingObj.state === "available");
+
+        if (!reusable) {
+          nextAttempt = existingCap.attemptCount + 1;
+          nextTargetObjectId = deriveTargetObjectId(nextAttempt);
+          await tx
+            .update(scratchTurnInputItems)
+            .set({
+              value: nextTargetObjectId,
+              runtimeObjectId: null,
+              runtimeObjectGeneration: null,
+              publicationState: "pending",
+              updatedAt: now,
+            })
+            .where(eq(scratchTurnInputItems.id, existingItem.id));
+        } else if (existingItem.publicationState === "failed") {
+          const restoredState = isSealedRuntimeObject(existingObj)
+            ? "uploaded"
+            : "reserved";
+
+          await tx
+            .update(scratchTurnInputItems)
+            .set({
+              value: nextTargetObjectId,
+              runtimeObjectId: existingObj.id,
+              runtimeObjectGeneration: existingObj.generation,
+              publicationState: restoredState,
+              updatedAt: now,
+            })
+            .where(eq(scratchTurnInputItems.id, existingItem.id));
+        }
+
+        await tx
+          .update(scratchTurnInputCaptures)
+          .set({
+            ...lease,
+            state: "publishing",
+            attemptCount: nextAttempt,
+            manifestDigest: contentDigest({
+              scope: "rebind",
+              runId,
+              targetObjectId: nextTargetObjectId,
+              sha256,
+              sizeBytes,
+            }),
+            lastErrorCode: null,
+          })
+          .where(eq(scratchTurnInputCaptures.id, existingCap.id));
+
+        return {
+          captureId: existingCap.id,
+          targetObjectId: nextTargetObjectId,
+        };
       }
-      await tx
-        .update(scratchTurnInputCaptures)
-        .set({ ...lease, state: "publishing", lastErrorCode: null })
-        .where(eq(scratchTurnInputCaptures.id, existingCap.id));
 
-      return existingCap.id;
-    }
+      const initialTargetObjectId = deriveTargetObjectId(0);
 
-    await tx.insert(scratchTurnInputCaptures).values({
-      id: captureId,
-      runId,
-      messageId: null,
-      turnScopeKey,
-      requestId: null,
-      requestDigest: null,
-      actorUserId: args.actorUserId,
-      executionAssignmentId: client.assignment.id,
-      assignmentEpoch: client.assignment.epoch,
-      workspaceId: args.workspaceId,
-      manifestDigest: contentDigest({
-        scope: "rebind",
+      await tx.insert(scratchTurnInputCaptures).values({
+        id: captureId,
         runId,
-        targetObjectId,
+        messageId: null,
+        turnScopeKey,
+        requestId: null,
+        requestDigest: null,
+        actorUserId: args.actorUserId,
+        executionAssignmentId: client.assignment.id,
+        assignmentEpoch: client.assignment.epoch,
+        workspaceId: args.workspaceId,
+        manifestDigest: contentDigest({
+          scope: "rebind",
+          runId,
+          targetObjectId: initialTargetObjectId,
+          sha256,
+          sizeBytes,
+        }),
+        state: "publishing",
+        attemptCount: 0,
+        nextAttemptAt: now,
+        createdAt: now,
+        ...lease,
+      });
+      await tx.insert(scratchTurnInputItems).values({
+        id: itemId,
+        captureId,
+        runId,
+        ordinal,
+        kind: "uploaded_file",
+        label,
+        value: initialTargetObjectId,
+        fileName,
+        mimeType: sourceObject.mimeType,
+        byteSize: sizeBytes,
         sha256,
-        sizeBytes,
-      }),
-      state: "publishing",
-      nextAttemptAt: now,
-      createdAt: now,
-      ...lease,
-    });
-    await tx.insert(scratchTurnInputItems).values({
-      id: itemId,
-      captureId,
-      runId,
-      ordinal,
-      kind: "uploaded_file",
-      label,
-      value: targetObjectId,
-      fileName,
-      mimeType: sourceObject.mimeType,
-      byteSize: sizeBytes,
-      sha256,
-      runtimeObjectId: null,
-      runtimeObjectGeneration: null,
-      publicationState: "pending",
-      createdAt: now,
-      updatedAt: now,
-    });
+        runtimeObjectId: null,
+        runtimeObjectGeneration: null,
+        publicationState: "pending",
+        createdAt: now,
+        updatedAt: now,
+      });
 
-    return captureId;
-  });
+      return { captureId, targetObjectId: initialTargetObjectId };
+    });
   const lease = { captureId: provisionalCaptureId, leaseToken };
   const assertOwner = async (tx: Db) => {
     await lockScratchRunRows(tx, runId);
@@ -786,20 +1024,26 @@ async function republishObjectToCurrentEpoch(args: {
     const [existingTarget] = await db
       .select()
       .from(executionRuntimeObjects)
-      .where(eq(executionRuntimeObjects.id, targetObjectId))
+      .where(
+        and(
+          eq(executionRuntimeObjects.id, targetObjectId),
+          eq(executionRuntimeObjects.runId, runId),
+        ),
+      )
       .limit(1);
 
     if (
       existingTarget &&
-      existingTarget.state === "available" &&
+      isSealedRuntimeObject(existingTarget) &&
       existingTarget.executionAssignmentId === client.assignment.id &&
       existingTarget.assignmentEpoch === client.assignment.epoch &&
       existingTarget.sha256 === sha256 &&
+      existingTarget.sizeBytes !== null &&
       Number(existingTarget.sizeBytes) === sizeBytes
     ) {
       await recordUpload(existingTarget.generation);
 
-      return lease;
+      return { lease, targetObjectId };
     }
 
     const reserved = await client.reserveRuntimeObject(
@@ -814,9 +1058,9 @@ async function republishObjectToCurrentEpoch(args: {
         retentionClass: "run",
       },
       {
-        allowScratchUploadPrefix: true,
         assertCommit: assertOwner,
         onIntent: (tx) => recordObject(tx, 1, "reserved"),
+        allowScratchUploadPrefix: true,
       },
     );
 
@@ -839,37 +1083,40 @@ async function republishObjectToCurrentEpoch(args: {
       // Re-read source bytes strictly through Phase 2 verified range reads
       // (`<= 8 MiB` windows verifying Content-Range, Content-Digest, Repr-Digest, ETag)
       // and stream sequentially onto the new assignment epoch.
-      const uploaded = await client.uploadRuntimeObject({
-        objectId: targetObjectId,
-        generation: reserved.generation,
-        sha256,
-        sizeBytes,
-        readWindow: async (offset, length) => {
-          args.signal?.throwIfAborted();
-          await db.transaction(assertOwner);
-          if (length === 0) return new Uint8Array(0);
-          const read = await readRuntimeObjectContent({
-            expected: pinned,
-            authorizeWindow: () => db.transaction(assertOwner),
-            db,
-            runId,
-            objectId: sourceObject.id,
-            range: { start: offset, end: offset + length - 1 },
-            signal: args.signal,
-            transportForHost,
-          });
+      const uploaded = await client.uploadRuntimeObject(
+        {
+          objectId: targetObjectId,
+          generation: reserved.generation,
+          sha256,
+          sizeBytes,
+          readWindow: async (offset, length) => {
+            args.signal?.throwIfAborted();
+            await db.transaction(assertOwner);
+            if (length === 0) return new Uint8Array(0);
+            const read = await readRuntimeObjectContent({
+              expected: pinned,
+              authorizeWindow: () => db.transaction(assertOwner),
+              db,
+              runId,
+              objectId: sourceObject.id,
+              range: { start: offset, end: offset + length - 1 },
+              signal: args.signal,
+              transportForHost,
+            });
 
-          if (read.object.sha256 !== sha256) {
-            throw new MaisterError(
-              "PRECONDITION",
-              "Source runtime object digest changed during epoch rebind",
-              { details: { reason: "runtime_object_integrity_mismatch" } },
-            );
-          }
+            if (read.object.sha256 !== sha256) {
+              throw new MaisterError(
+                "PRECONDITION",
+                "Source runtime object digest changed during epoch rebind",
+                { details: { reason: "runtime_object_integrity_mismatch" } },
+              );
+            }
 
-          return read.content.bytes;
+            return read.content.bytes;
+          },
         },
-      });
+        { assertCommit: assertOwner },
+      );
 
       if (
         uploaded.state !== "available" ||
@@ -885,9 +1132,11 @@ async function republishObjectToCurrentEpoch(args: {
       await recordUpload(uploaded.generation);
     }
 
-    return lease;
+    return { lease, targetObjectId };
   } catch (err) {
-    await abandonRebinds(db, [lease], "rebind_failed", client);
+    await abandonRebinds(db, [lease], "rebind_failed", client, {
+      preserveAvailable: isTransientRebindFailure(err),
+    });
     throw err;
   }
 }
@@ -905,7 +1154,7 @@ export async function rebindScratchTurnUploadsForEpoch(
   args: RebindScratchTurnUploadsArgs,
 ): Promise<RebindScratchTurnUploadsResult> {
   const { db, runId, messageId, client } = args;
-  const rows = await readOrderedScratchAttachments(db, messageId);
+  const rows = await readOrderedScratchAttachments(db, runId, messageId);
   const uploadedRows = rows.filter((row) => row.kind === "uploaded_file");
 
   if (uploadedRows.length === 0) {
@@ -925,7 +1174,12 @@ export async function rebindScratchTurnUploadsForEpoch(
   const objectRows = await db
     .select()
     .from(executionRuntimeObjects)
-    .where(inArray(executionRuntimeObjects.id, objectIds));
+    .where(
+      and(
+        eq(executionRuntimeObjects.runId, runId),
+        inArray(executionRuntimeObjects.id, objectIds),
+      ),
+    );
   const objectById = new Map(objectRows.map((row) => [row.id, row]));
 
   const needsRebind = uploadedRows.filter((row) => {
@@ -934,7 +1188,7 @@ export async function rebindScratchTurnUploadsForEpoch(
 
     return !(
       obj &&
-      obj.state === "available" &&
+      isSealedRuntimeObject(obj) &&
       obj.executionAssignmentId === client.assignment.id &&
       obj.assignmentEpoch === client.assignment.epoch
     );
@@ -977,13 +1231,15 @@ export async function rebindScratchTurnUploadsForEpoch(
       );
     }
 
-    const targetObjectId = deterministicRuntimeObjectId({
-      runId,
-      sourceKey: `scratch-rebind:${client.assignment.id}:${client.assignment.epoch}:${messageId}:${row.id}`,
-      sha256: source.sha256,
-    });
+    const sourceSha256 = source.sha256;
+    const deriveTargetObjectId = (attempt: number) =>
+      deterministicRuntimeObjectId({
+        runId,
+        sourceKey: `scratch-rebind:${client.assignment.id}:${client.assignment.epoch}:${messageId}:${row.id}${attempt > 0 ? `:attempt:${attempt}` : ""}`,
+        sha256: sourceSha256,
+      });
     const turnScopeKey = `rebind:${client.assignment.id}:${messageId}:${row.id}`;
-    const lease = await republishObjectToCurrentEpoch({
+    const { lease, targetObjectId } = await republishObjectToCurrentEpoch({
       db,
       runId,
       messageId,
@@ -993,7 +1249,7 @@ export async function rebindScratchTurnUploadsForEpoch(
       actorUserId,
       client,
       sourceObject: source,
-      targetObjectId,
+      deriveTargetObjectId,
       turnScopeKey,
       ordinal: row.ordinal ?? 0,
       fileName: row.fileName ?? source.logicalName,
@@ -1058,12 +1314,14 @@ export async function rebindScratchTurnUploadsForEpoch(
         "scratch-attachment-epoch-rebound",
       );
     } catch (err) {
-      await abandonRebinds(db, [lease], "rebind_commit_failed", client);
+      await abandonRebinds(db, [lease], "rebind_commit_failed", client, {
+        preserveAvailable: isTransientRebindFailure(err),
+      });
       throw err;
     }
   }
 
-  const updated = await readOrderedScratchAttachments(db, messageId);
+  const updated = await readOrderedScratchAttachments(db, runId, messageId);
 
   return {
     attachments: updated.map(toStoredAttachment),
@@ -1084,8 +1342,10 @@ export async function abandonScratchQuestionRebind(
   db: Db,
   rebind: ScratchQuestionRebind | null,
   reason: string,
+  opts: Readonly<{ preserveAvailable?: boolean }> = {},
 ): Promise<void> {
-  if (rebind) await abandonRebinds(db, rebind.leases, reason, rebind.client);
+  if (rebind)
+    await abandonRebinds(db, rebind.leases, reason, rebind.client, opts);
 }
 
 /** Called under the Run lock in the queue claim or replacement create admission. */
@@ -1180,18 +1440,20 @@ export async function rebindScratchQuestionMediaForEpoch(
             { details: { reason: "answer_media_delivery_unavailable" } },
           );
         }
-        const targetObjectId = scratchAskRebindObjectId({
-          ...target,
-          hitlRequestId,
-          publicationId: publication.id,
-          sha256,
-        });
-        const lease = await republishObjectToCurrentEpoch({
+        const deriveTargetObjectId = (attempt: number) =>
+          scratchAskRebindObjectId({
+            ...target,
+            hitlRequestId,
+            publicationId: publication.id,
+            sha256,
+            attempt,
+          });
+        const { lease } = await republishObjectToCurrentEpoch({
           ...args,
           workspaceId,
           actorUserId,
           sourceObject: object,
-          targetObjectId,
+          deriveTargetObjectId,
           turnScopeKey: `rebind-ask:${client.assignment.id}:${hitlRequestId}:${publication.id}`,
           ordinal,
           fileName: name,
@@ -1237,7 +1499,9 @@ export async function rebindScratchQuestionMediaForEpoch(
       expectedWorkspaceInputDigest: args.expectedWorkspaceInputDigest,
     };
   } catch (error) {
-    await abandonRebinds(db, leases, "answer_rebind_failed", client);
+    await abandonRebinds(db, leases, "answer_rebind_failed", client, {
+      preserveAvailable: isTransientRebindFailure(error),
+    });
     throw error;
   }
 }

@@ -319,14 +319,17 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
       ]);
 
       // Ungranted/unknown pinned executionHostId MUST NOT authorize ref probe
-      const unauthorizedPin = await resolveScratchLaunchPlacementOptions(
-        testDb.db as never,
-        projRow!,
-        userId,
-        { kind: "pinned", executionHostId: randomUUID() },
-      );
-
-      expect(unauthorizedPin.branchHostId).toBeNull();
+      await expect(
+        resolveScratchLaunchPlacementOptions(
+          testDb.db as never,
+          projRow!,
+          userId,
+          { kind: "pinned", executionHostId: randomUUID() },
+        ),
+      ).rejects.toMatchObject({
+        code: "PRECONDITION",
+        message: "The selected execution host is not eligible for this project",
+      });
 
       // Explicit anyEligible overrides inherited default
       const explicitAuto = await resolveScratchLaunchPlacementOptions(

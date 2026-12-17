@@ -7,7 +7,10 @@ import type { TaskLaunchPlacementPolicy } from "@/lib/tasks/launch-schema";
 import { createHash } from "node:crypto";
 import path from "node:path";
 
-import { canonicalCommandJson } from "../../../runtime/command-json";
+import {
+  canonicalCommandJson,
+  CommandJsonError,
+} from "../../../runtime/command-json";
 
 import { MaisterError } from "@/lib/errors";
 
@@ -22,6 +25,7 @@ export const SCRATCH_MAX_ATTACHMENT_LABEL_LENGTH = 200;
 export const SCRATCH_MAX_ATTACHMENT_VALUE_LENGTH = 20_000;
 export const SCRATCH_MAX_PROMPT_LENGTH = 60_000;
 export const SCRATCH_MAX_SAFE_FILENAME_LENGTH = 160;
+export const SCRATCH_MAX_ORIGINAL_FILENAME_LENGTH = 255;
 export const SCRATCH_MAX_TOTAL_TURN_ITEMS =
   SCRATCH_MAX_METADATA_ATTACHMENTS + SCRATCH_MAX_UPLOAD_FILES;
 
@@ -65,11 +69,18 @@ const CONTROL_CHARS_RE = /[\u0000-\u001f\u007f]/u;
  * filenames in any thrown error message.
  */
 export function sanitizeScratchUploadFileName(fileName: string): string {
+  if (
+    CONTROL_CHARS_RE.test(fileName) ||
+    fileName.length > SCRATCH_MAX_ORIGINAL_FILENAME_LENGTH
+  ) {
+    throw new MaisterError("PRECONDITION", "invalid upload filename", {
+      details: { reason: "invalid_file_reference" },
+    });
+  }
   const trimmed = fileName.trim();
 
   if (
     trimmed.length === 0 ||
-    CONTROL_CHARS_RE.test(trimmed) ||
     path.isAbsolute(trimmed) ||
     path.win32.isAbsolute(trimmed) ||
     trimmed.includes("/") ||
@@ -211,9 +222,19 @@ function digestableTurnItems(items: readonly ManifestItem[]) {
 }
 
 function sha256Canonical(value: unknown): string {
-  return createHash("sha256")
-    .update(canonicalCommandJson(JSON.parse(JSON.stringify(value))), "utf8")
-    .digest("hex");
+  try {
+    return createHash("sha256")
+      .update(canonicalCommandJson(JSON.parse(JSON.stringify(value))), "utf8")
+      .digest("hex");
+  } catch (error) {
+    if (error instanceof CommandJsonError) {
+      throw new MaisterError("CONFIG", "Request input contains invalid text", {
+        cause: error,
+        details: { reason: "validation_error" },
+      });
+    }
+    throw error;
+  }
 }
 
 export function computeScratchTurnManifestDigest(

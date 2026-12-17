@@ -64,6 +64,39 @@ import {
 } from "@/test-support/pg-container";
 import { seedReadyProjectSupervisor } from "@/test-support/retained-outbound-host";
 
+async function recordLegacyMediaEvidence(
+  db: Db,
+  hostId: string,
+): Promise<void> {
+  await db.transaction(async (tx) => {
+    await declareStageDHostRegistryWriter(tx);
+    const lease = await readActiveDeliveryLease(tx, hostId);
+
+    if (!lease?.observationId)
+      throw new Error("Expected a live supervisor observation");
+    await tx
+      .update(schema.executionHosts)
+      .set({
+        capabilities: {
+          capabilityEvidence: {
+            evidenceVersion: CAPABILITY_EVIDENCE_VERSION,
+            sourceMode: "outbound",
+            bootId: lease.bootId,
+            storeId: lease.storeId,
+            observationId: lease.observationId,
+            deliveryGeneration: lease.generation.toString(),
+            credentialGeneration: lease.credentialGeneration.toString(),
+            sessionId: lease.sessionId,
+            mode: lease.mode,
+            effectiveProfileDigest: executionProfileDigest(lease),
+            observedAt: new Date().toISOString(),
+          },
+        },
+      })
+      .where(eq(schema.executionHosts.id, hostId));
+  });
+}
+
 const authState = vi.hoisted(() => ({ userId: "" }));
 
 vi.mock("@/auth", () => ({
@@ -540,6 +573,7 @@ describe("Phase 4 — Durable Scratch Launch Resources (T22–T24)", () => {
       runnerId: runnerRow.id,
       slots: 2,
     });
+    await recordLegacyMediaEvidence(db, hostSingleWindow.hostId);
     const hostMultiWindow = await seedReadyProjectSupervisor(db, {
       projectId: remoteProjectId,
       adminId: userId,
@@ -1047,7 +1081,7 @@ describe("Phase 4 — Durable Scratch Launch Resources (T22–T24)", () => {
         {
           executionHosts: {
             ...outboundHosts,
-            async forRun() {
+            async forAssignment() {
               await db
                 .update(schema.scratchTurnInputCaptures)
                 .set({ leaseExpiresAt: new Date(Date.now() - 1000) })
@@ -1591,6 +1625,7 @@ describe("Phase 4 — Durable Scratch Launch Resources (T22–T24)", () => {
       runnerId: runnerRow.id,
       slots: 2,
     });
+    await recordLegacyMediaEvidence(db, hostLegacy.hostId);
     const hostModern = await seedReadyProjectSupervisor(db, {
       projectId: remoteProjectId,
       adminId: userId,

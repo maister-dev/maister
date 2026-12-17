@@ -187,10 +187,14 @@ export async function cleanupAbandonedProvisionalObjects(
     try {
       const hosts = opts.executionHosts ?? createExecutionHosts({ db });
       const client =
-        opts.client ??
-        (batch.assignmentId
-          ? await hosts.forAssignment({ id: batch.assignmentId })
-          : await hosts.forRun(batch.runId, { teardown: true }));
+        opts.client &&
+        batch.assignmentId !== null &&
+        opts.client.assignment.id === batch.assignmentId &&
+        opts.client.assignment.runId === batch.runId
+          ? opts.client
+          : batch.assignmentId
+            ? await hosts.forAssignment({ id: batch.assignmentId })
+            : await hosts.forRun(batch.runId, { teardown: true });
 
       for (const obj of batch.objects) {
         await client.deleteRuntimeObject(obj).catch((err) => {

@@ -1517,7 +1517,7 @@ describe("Phase 5 — Follow-Up Turns, Queue/Steer, Resume/Recover & Settlement 
   // guards for completed/uncertain turns & changed workspace evidence
   // -------------------------------------------------------------------------
   describe("T27 — IT-SID-12: Idle resume & Recover epoch rebinding with capability rehydration", () => {
-    it.each(["failed", "succeeded", "accepted"] as const)("rehydrates pinned host capability bundle and prior uploads after a permission checkpoint (prompt state %s) (C3)", async (state) => {
+    it.each(["failed", "succeeded", "accepted"] as const)("resumes only interrupted delivery after a permission checkpoint (prompt state %s) (C3)", async (state) => {
       const env = await seedHostOwnedActiveScratchRun({
         dialogStatus: "NeedsInput",
         workspaceFileRefV1: true,
@@ -1749,14 +1749,24 @@ describe("Phase 5 — Follow-Up Turns, Queue/Steer, Resume/Recover & Settlement 
         })).rejects.toMatchObject({ details: { reason: "unsafe_to_retry" } });
       }
 
-      // Drive idle resume -> rehydrates capability bundle + rebinds epoch-1 upload onto epoch 2
-      await driveScratchIdleResume({
+      const resume = () => driveScratchIdleResume({
         db,
         hosts: env.hosts,
         runId: env.runId,
         assignmentId: claimed.assignmentId,
         observed: claimed.observed,
       });
+      if (state === "succeeded") {
+        await expect(resume()).rejects.toMatchObject({
+          code: "CONFLICT",
+          details: { reason: "unsafe_to_retry" },
+        });
+        expect(env.fake.callsOf("createSession")).toHaveLength(0);
+        expect(env.capturedPrompts).toHaveLength(0);
+        return;
+      }
+
+      await resume();
 
       await vi.waitFor(
         () => {
@@ -2633,6 +2643,18 @@ describe("Phase 5 — Follow-Up Turns, Queue/Steer, Resume/Recover & Settlement 
         publicationState: "uploaded",
       });
 
+      await expect(
+        stopScratchWorkbench(running.runId, {
+          db,
+          executionHosts: running.hosts,
+          requestedBy: userId,
+          settleTimeoutMs: 100,
+        }),
+      ).rejects.toMatchObject({ details: { reason: "addressed_stop_pending" } });
+      await db
+        .update(schema.scratchTurnInputCaptures)
+        .set({ leaseExpiresAt: new Date(Date.now() - 1_000) })
+        .where(eq(schema.scratchTurnInputCaptures.id, provCapId));
       const stopped = await stopScratchWorkbench(running.runId, {
         db,
         executionHosts: running.hosts,

@@ -129,10 +129,8 @@ const queuedWaitHostIsReady = (db: HostDb) => sql`(
 const queuedRunFifo = sql`coalesce(${pendingWaitColumn("queued_at")}, ${schemaModule.runs.startedAt})`;
 
 // FIXME(any): dual drizzle-orm peer-dep variants.
-const { projects, runs, scratchRuns, tasks } = schemaModule as unknown as Record<
-  string,
-  any
->;
+const { executionAssignments, projects, runs, scratchRuns, tasks } =
+  schemaModule as unknown as Record<string, any>;
 
 // ADR-121 (T13): the gate evaluates at most this many highest-criticality fresh
 // Backlog tasks per slot-free call before falling back to the poll backstop —
@@ -403,6 +401,7 @@ export function scratchPreCreateReadySql(runId: SQL): SQL {
     SELECT 1 FROM scratch_runs sr
     WHERE sr.run_id = ${runId}
       AND sr.pre_create_stage = 'ready_for_create'
+      AND (sr.pre_create_deadline_at IS NULL OR sr.pre_create_deadline_at > clock_timestamp())
   ))`;
 }
 
@@ -613,6 +612,14 @@ export async function tryStartRun(
       })
       .from(runs)
       .where(eq(runs.id, runId));
+
+    if (targetRows[0]?.runKind === "scratch") {
+      throw new MaisterError(
+        "PRECONDITION",
+        "Scratch runs must start through scratch admission or C1 promotion",
+        { details: { reason: "unsupported_run_kind", runId } },
+      );
+    }
     const pool = poolForRunKind(targetRows[0]?.runKind ?? "flow");
     // D9 step 2: a fenced installation admits nothing new — the run keeps its
     // real queue position and starts once the operator lifts the fence.
@@ -753,6 +760,7 @@ export async function tryStartRun(
             and(
               eq(runs.id, runId),
               eq(runs.status, "Pending"),
+              ne(runs.runKind, "scratch"),
               workspacePreparationReadySql(sql`runs.id`),
               scratchPreCreateReadySql(sql`runs.id`),
               assignmentBudgetAllowsDispatchSql(sql`runs.id`),
@@ -850,7 +858,7 @@ export type PromoteNextPendingOptions = {
   // `dispatchOwnedScratchCreate` (never `runFlow`).
   createScratchRun?: (
     runId: string,
-    leaseToken?: string,
+    leaseToken: string,
   ) => void | Promise<void>;
   // ADR-121 (T13, C2): the heavy fresh-Backlog-task launcher, dispatched OUTSIDE
   // the scheduler lock (worktree-first). Injectable for tests; defaults to the
@@ -1062,7 +1070,7 @@ export async function promoteNextPending(
     });
   const createScratchFn =
     opts.createScratchRun ??
-    (async (id: string, leaseToken?: string) => {
+    (async (id: string, leaseToken: string) => {
       const m = await import("@/lib/scratch-runs/owned-create-dispatch");
 
       await m.dispatchOwnedScratchCreate(id, { db, leaseToken });
@@ -1523,12 +1531,46 @@ export async function promoteNextPending(
 
         if (cand.cls === "C1") {
           if (runKind === "scratch") {
+            // Lock `runs` then `execution_assignments` (matching `claimAddressedScratchStop`)
+            // and re-read `addressedStopRequestedAt` before updating `runs`, so a concurrent
+            // Stop that locks `runs` without updating it cannot bypass EPQ.
+            const [lockedScratchRun] = await tx
+              .select({
+                id: runs.id,
+                executionAssignmentId: runs.executionAssignmentId,
+              })
+              .from(runs)
+              .where(and(eq(runs.id, runId), eq(runs.status, "Pending")))
+              .for("no key update");
+
+            if (!lockedScratchRun) continue;
+            if (lockedScratchRun.executionAssignmentId) {
+              const [assignment] = await tx
+                .select({
+                  state: executionAssignments.state,
+                  addressedStopRequestedAt:
+                    executionAssignments.addressedStopRequestedAt,
+                })
+                .from(executionAssignments)
+                .where(
+                  eq(
+                    executionAssignments.id,
+                    lockedScratchRun.executionAssignmentId,
+                  ),
+                )
+                .for("share");
+
+              if (
+                assignment?.state === "active" &&
+                assignment.addressedStopRequestedAt !== null
+              ) {
+                continue;
+              }
+            }
+
             const leaseToken = randomUUID();
-            const leaseExpiresAt = new Date(
-              now.getTime() + SCRATCH_PRE_CREATE_LEASE_MS,
-            );
-            // Preserve canonical `runs -> scratch_runs` lock/write order and
-            // guard both updates atomically under the scheduler lock.
+            // Preserve canonical `runs -> execution_assignments -> scratch_runs`
+            // lock/write order and guard both updates atomically under the scheduler lock.
             const flipped: Array<{ projectId: string | null }> = await tx
               .update(runs)
               .set({
@@ -1543,6 +1585,7 @@ export async function promoteNextPending(
                 and(
                   eq(runs.id, runId),
                   eq(runs.status, "Pending"),
+                  workspacePreparationReadySql(sql`runs.id`),
                   scratchPreCreateReadySql(sql`${runs.id}`),
                 ),
               )
@@ -1555,7 +1598,7 @@ export async function promoteNextPending(
               .set({
                 preCreateStage: "claimed_for_create",
                 preCreateLeaseToken: leaseToken,
-                preCreateLeaseExpiresAt: leaseExpiresAt,
+                preCreateLeaseExpiresAt: sql`clock_timestamp() + ${SCRATCH_PRE_CREATE_LEASE_MS} * interval '1 millisecond'`,
                 preCreateAttempts: sql`${scratchRuns.preCreateAttempts} + 1`,
                 updatedAt: now,
               })
@@ -1563,6 +1606,7 @@ export async function promoteNextPending(
                 and(
                   eq(scratchRuns.runId, runId),
                   eq(scratchRuns.preCreateStage, "ready_for_create"),
+                  sql`(${scratchRuns.preCreateDeadlineAt} IS NULL OR ${scratchRuns.preCreateDeadlineAt} > clock_timestamp())`,
                 ),
               )
               .returning({ runId: scratchRuns.runId });

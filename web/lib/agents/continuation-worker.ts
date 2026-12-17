@@ -76,7 +76,7 @@ function redriveScratchContinuation(
       .select({
         status: scratchRuns.dialogStatus,
         preCreateStage: scratchRuns.preCreateStage,
-        preCreateLeaseExpiresAt: scratchRuns.preCreateLeaseExpiresAt,
+        preCreateLeaseExpired: sql<boolean>`(${scratchRuns.preCreateLeaseExpiresAt} IS NOT NULL AND ${scratchRuns.preCreateLeaseExpiresAt} <= clock_timestamp())`,
       })
       .from(scratchRuns)
       .where(eq(scratchRuns.runId, runId));
@@ -85,8 +85,7 @@ function redriveScratchContinuation(
     if (scratch?.status === "Starting") {
       if (
         scratch.preCreateStage === "claimed_for_create" &&
-        scratch.preCreateLeaseExpiresAt &&
-        scratch.preCreateLeaseExpiresAt.getTime() <= Date.now()
+        scratch.preCreateLeaseExpired
       ) {
         const { recoverExpiredScratchPreCreateClaims } =
           await import("@/lib/scratch-runs/owned-create-dispatch");

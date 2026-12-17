@@ -21,8 +21,10 @@ function isInside(parent: string, child: string): boolean {
   const relative = path.relative(parent, child);
 
   return (
-    relative.length === 0 ||
-    (!relative.startsWith("..") && !path.isAbsolute(relative))
+    relative.length > 0 &&
+    relative !== ".." &&
+    !relative.startsWith(`..${path.sep}`) &&
+    !path.isAbsolute(relative)
   );
 }
 
@@ -45,6 +47,17 @@ export function resolveScratchAttachmentPath(args: {
   const candidate = path.resolve(args.worktreePath, args.value);
   const repoPath = path.resolve(args.projectRepoPath);
   const worktreePath = path.resolve(args.worktreePath);
+
+  if (
+    path.relative(worktreePath, candidate).length === 0 ||
+    path.relative(repoPath, candidate).length === 0
+  ) {
+    throw new MaisterError(
+      "PRECONDITION",
+      "Attachment file path is outside the project workspace",
+      { details: { reason: "invalid_file_reference" } },
+    );
+  }
 
   const insideRoot = isInside(worktreePath, candidate)
     ? worktreePath

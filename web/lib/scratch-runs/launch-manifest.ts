@@ -71,12 +71,26 @@ export function assertScratchManifestItems(
   if (digest !== expectedDigest) mismatch("digest");
 }
 
+export type ScratchLaunchManifestBinding = Readonly<{
+  assignment: Readonly<{
+    id: string;
+    epoch: number;
+    executionHostId: string;
+  }>;
+  workspace: Readonly<{
+    id: string;
+    workspaceGeneration: number | null;
+  }> | null;
+  actorUserId: string;
+}>;
+
 /** The create owner must verify what it will consume, including missing and extra ordinals. */
 export async function verifyScratchLaunchManifest(
   db: Db,
   runId: string,
   messageId: string | null,
   expectedDigest: string,
+  binding: ScratchLaunchManifestBinding,
 ): Promise<(typeof scratchAttachments.$inferSelect)[]> {
   const [capture] = await db
     .select()
@@ -96,6 +110,21 @@ export async function verifyScratchLaunchManifest(
     capture.manifestDigest !== expectedDigest
   )
     mismatch("capture");
+  if (
+    capture.executionAssignmentId !== binding.assignment.id ||
+    capture.assignmentEpoch !== binding.assignment.epoch
+  )
+    mismatch("assignment");
+  if (capture.actorUserId !== binding.actorUserId) mismatch("actor");
+  if (binding.workspace === null) {
+    if (capture.workspaceId !== null || capture.workspaceGeneration !== null)
+      mismatch("workspace");
+  } else if (
+    capture.workspaceId !== binding.workspace.id ||
+    capture.workspaceGeneration !== binding.workspace.workspaceGeneration
+  ) {
+    mismatch("workspace");
+  }
 
   const items = await db
     .select()
@@ -154,6 +183,7 @@ export async function verifyScratchLaunchManifest(
       (object.state !== "pending" && object.state !== "available")
     )
       mismatch("availability");
+    if (object.kind !== "attachment") mismatch("kind");
     if (
       object.runId !== runId ||
       object.id !== item.value ||
@@ -161,8 +191,9 @@ export async function verifyScratchLaunchManifest(
     )
       mismatch("identity");
     if (
-      object.executionAssignmentId !== capture.executionAssignmentId ||
-      object.assignmentEpoch !== capture.assignmentEpoch
+      object.executionAssignmentId !== binding.assignment.id ||
+      object.assignmentEpoch !== binding.assignment.epoch ||
+      object.executionHostId !== binding.assignment.executionHostId
     )
       mismatch("assignment");
     if (object.sha256 !== item.sha256) mismatch("sha256");

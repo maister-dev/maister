@@ -6,9 +6,21 @@ import type { PublicationClaim } from "./publication-owner";
 
 import { randomUUID } from "node:crypto";
 
-import { and, asc, eq, inArray, isNull, lte, ne, or, sql } from "drizzle-orm";
+import {
+  and,
+  asc,
+  eq,
+  inArray,
+  isNull,
+  ne,
+  notInArray,
+  or,
+  sql,
+  type SQL,
+} from "drizzle-orm";
 import pino from "pino";
 
+import { SCRATCH_PRE_CREATE_LEASE_MS } from "./launch-commit";
 import {
   assertScratchManifestItems,
   verifyScratchLaunchManifest,
@@ -35,6 +47,7 @@ import {
   scratchTurnInputBytes,
   scratchTurnInputCaptures,
   scratchTurnInputItems,
+  workspaces,
 } from "@/lib/db/schema";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { createExecutionHosts, isFencedError } from "@/lib/execution-host";
@@ -58,6 +71,12 @@ export const SCRATCH_INPUT_PUBLICATION_BATCH_LIMIT = 16;
 export const SCRATCH_INPUT_PUBLICATION_MAX_ATTEMPTS = 24;
 const BASE_BACKOFF_MS = 2_000;
 const MAX_BACKOFF_MS = 60_000;
+const DEFINITIVE_PUBLICATION_PRECONDITION_REASONS = new Set<string>([
+  "run_unavailable",
+  "knowledge_reference_unavailable",
+  "workspace_preparation_changed",
+  "runtime_object_missing",
+]);
 
 export type ScratchInputPublicationHooks = Readonly<{
   leaseToken?: string;
@@ -103,13 +122,19 @@ export type PublishScratchCaptureResult =
     }
   | { outcome: "skipped"; reason: string };
 
-function computePublicationBackoffMs(attempts: number): number {
+function computePublicationBackoffMs(
+  attempts: number,
+  jitterRatio: number = Math.random(),
+): number {
   const safe = Math.max(1, Math.floor(attempts));
-
-  return Math.min(
+  const raw = Math.min(
     MAX_BACKOFF_MS,
     BASE_BACKOFF_MS * Math.pow(2, Math.min(safe - 1, 5)),
   );
+  const clampedJitter = Math.min(1, Math.max(0, jitterRatio));
+  const factor = 0.8 + 0.4 * clampedJitter;
+
+  return Math.max(500, Math.min(MAX_BACKOFF_MS, Math.round(raw * factor)));
 }
 
 /**
@@ -166,13 +191,12 @@ export async function readStagedTurnInputWindow(
 async function claimCaptureLease(
   db: Db,
   captureId: string,
-  now: Date,
+  now: Date | undefined,
   leaseToken: string,
   foregroundLeaseToken?: string,
 ): Promise<PublicationClaim | null> {
-  const leaseExpiresAt = new Date(
-    now.getTime() + SCRATCH_INPUT_PUBLICATION_LEASE_MS,
-  );
+  const nowExpr = now ? sql`${now}` : sql`clock_timestamp()`;
+  const leaseExpiresAt = sql`clock_timestamp() + ${SCRATCH_INPUT_PUBLICATION_LEASE_MS} * interval '1 millisecond'`;
 
   return db.transaction(async (tx) => {
     const [source] = await tx
@@ -182,24 +206,25 @@ async function claimCaptureLease(
 
     if (!source) return null;
     await lockScratchRunRows(tx, source.runId);
-    const [cap] = await tx
-      .select()
+    const [capRow] = await tx
+      .select({
+        capture: scratchTurnInputCaptures,
+        leaseActive: sql<boolean>`${scratchTurnInputCaptures.leaseExpiresAt} IS NOT NULL AND ${scratchTurnInputCaptures.leaseExpiresAt} > ${nowExpr}`,
+      })
       .from(scratchTurnInputCaptures)
       .where(
         and(
           eq(scratchTurnInputCaptures.id, captureId),
-          sql`${scratchTurnInputCaptures.deadlineAt} > clock_timestamp()`,
+          sql`${scratchTurnInputCaptures.deadlineAt} > ${nowExpr}`,
         ),
       )
       .for("update");
 
-    if (!cap) return null;
+    if (!capRow) return null;
+    const cap = capRow.capture;
+
     if (cap.state !== "staged" && cap.state !== "publishing") return null;
-    if (
-      cap.state === "publishing" &&
-      cap.leaseExpiresAt &&
-      cap.leaseExpiresAt.getTime() > now.getTime()
-    ) {
+    if (cap.state === "publishing" && capRow.leaseActive) {
       return null;
     }
 
@@ -253,6 +278,26 @@ async function claimCaptureLease(
       return null;
     }
 
+    if (foregroundLeaseToken && cap.turnScopeKey === "launch") {
+      const [renewedPreCreate] = await tx
+        .update(scratchRuns)
+        .set({
+          preCreateLeaseExpiresAt: sql`clock_timestamp() + ${SCRATCH_PRE_CREATE_LEASE_MS} * interval '1 millisecond'`,
+          updatedAt: sql`clock_timestamp()`,
+        })
+        .where(
+          and(
+            eq(scratchRuns.runId, cap.runId),
+            eq(scratchRuns.preCreateStage, "pending_inputs"),
+            eq(scratchRuns.preCreateLeaseToken, foregroundLeaseToken),
+            sql`${scratchRuns.preCreateLeaseExpiresAt} > clock_timestamp()`,
+          ),
+        )
+        .returning({ runId: scratchRuns.runId });
+
+      if (!renewedPreCreate) return null;
+    }
+
     const [claimed] = await tx
       .update(scratchTurnInputCaptures)
       .set({
@@ -261,8 +306,8 @@ async function claimCaptureLease(
         leaseExpiresAt,
         executionAssignmentId: owner.executionAssignmentId,
         assignmentEpoch: owner.assignmentEpoch,
-        attemptCount: cap.attemptCount + 1,
-        updatedAt: now,
+        attemptCount: sql`${scratchTurnInputCaptures.attemptCount} + 1`,
+        updatedAt: sql`clock_timestamp()`,
       })
       .where(
         and(
@@ -286,15 +331,13 @@ async function claimCaptureLease(
 async function renewPublication(
   tx: Db,
   claim: PublicationClaim,
+  foregroundLeaseToken?: string,
 ): Promise<void> {
-  const now = new Date();
   const [renewed] = await tx
     .update(scratchTurnInputCaptures)
     .set({
-      leaseExpiresAt: new Date(
-        now.getTime() + SCRATCH_INPUT_PUBLICATION_LEASE_MS,
-      ),
-      updatedAt: now,
+      leaseExpiresAt: sql`clock_timestamp() + ${SCRATCH_INPUT_PUBLICATION_LEASE_MS} * interval '1 millisecond'`,
+      updatedAt: sql`clock_timestamp()`,
     })
     .where(
       and(
@@ -307,6 +350,26 @@ async function renewPublication(
     .returning({ id: scratchTurnInputCaptures.id });
 
   if (!renewed) throw publicationFenced();
+
+  if (foregroundLeaseToken && claim.capture.turnScopeKey === "launch") {
+    const [renewedPreCreate] = await tx
+      .update(scratchRuns)
+      .set({
+        preCreateLeaseExpiresAt: sql`clock_timestamp() + ${SCRATCH_PRE_CREATE_LEASE_MS} * interval '1 millisecond'`,
+        updatedAt: sql`clock_timestamp()`,
+      })
+      .where(
+        and(
+          eq(scratchRuns.runId, claim.capture.runId),
+          eq(scratchRuns.preCreateStage, "pending_inputs"),
+          eq(scratchRuns.preCreateLeaseToken, foregroundLeaseToken),
+          sql`${scratchRuns.preCreateLeaseExpiresAt} > clock_timestamp()`,
+        ),
+      )
+      .returning({ runId: scratchRuns.runId });
+
+    if (!renewedPreCreate) throw publicationFenced();
+  }
 }
 
 async function recordObjectBinding(
@@ -316,6 +379,7 @@ async function recordObjectBinding(
   objectId: string,
   generation: number,
   publicationState: "reserved" | "uploaded",
+  foregroundLeaseToken?: string,
 ): Promise<void> {
   const [updated] = await tx
     .update(scratchTurnInputItems)
@@ -324,7 +388,7 @@ async function recordObjectBinding(
       runtimeObjectId: objectId,
       runtimeObjectGeneration: generation,
       publicationState,
-      updatedAt: new Date(),
+      updatedAt: sql`clock_timestamp()`,
     })
     .where(
       and(
@@ -335,7 +399,7 @@ async function recordObjectBinding(
     .returning({ id: scratchTurnInputItems.id });
 
   if (!updated) throw publicationFenced();
-  await renewPublication(tx, claim);
+  await renewPublication(tx, claim, foregroundLeaseToken);
 }
 
 /**
@@ -351,11 +415,10 @@ export async function publishScratchTurnInputCaptureById(
   captureId: string,
   opts: ScratchInputPublicationHooks = {},
 ): Promise<PublishScratchCaptureResult> {
-  const now = opts.now ?? new Date();
   const claimed = await claimCaptureLease(
     db,
     captureId,
-    now,
+    opts.now,
     opts.leaseToken ?? randomUUID(),
     opts.foregroundLeaseToken,
   );
@@ -365,7 +428,7 @@ export async function publishScratchTurnInputCaptureById(
   }
 
   try {
-    return await publishClaimedCapture(db, claimed, opts, now);
+    return await publishClaimedCapture(db, claimed, opts);
   } finally {
     // A stopped publisher cannot link any further inputs. Yield only its own
     // lease. Stop still waits for the physical reserve and upload receipts.
@@ -388,13 +451,12 @@ async function publishClaimedCapture(
   db: Db,
   claimed: PublicationClaim,
   opts: ScratchInputPublicationHooks,
-  now: Date,
 ): Promise<PublishScratchCaptureResult> {
   const { capture, leaseToken, assignmentId, assignmentEpoch } = claimed;
   const captureId = capture.id;
   const hosts = opts.executionHosts ?? createExecutionHosts({ db });
   const client =
-    opts.client ?? (await hosts.forRun(capture.runId, { assignmentId }));
+    opts.client ?? (await hosts.forAssignment({ id: assignmentId }));
 
   const items = await db
     .select()
@@ -477,6 +539,10 @@ async function publishClaimedCapture(
         await opts.onBeforeReserve();
       }
 
+      const assertOwner = async (tx: Db) => {
+        await lockScratchRunRows(tx, capture.runId);
+        await assertScratchPublicationOwner(tx, captureId, leaseToken);
+      };
       const reserved = await client.reserveRuntimeObject(
         {
           objectId,
@@ -492,14 +558,19 @@ async function publishClaimedCapture(
           retentionClass: "run",
         },
         {
+          assertCommit: assertOwner,
           allowScratchUploadPrefix: true,
-          assertCommit: async (tx) => {
-            await lockScratchRunRows(tx, capture.runId);
-            await assertScratchPublicationOwner(tx, captureId, leaseToken);
-          },
           // Keep the provisional hold even if the reserve response never returns.
           onIntent: (tx) =>
-            recordObjectBinding(tx, claimed, item.id, objectId, 1, "reserved"),
+            recordObjectBinding(
+              tx,
+              claimed,
+              item.id,
+              objectId,
+              1,
+              "reserved",
+              opts.foregroundLeaseToken,
+            ),
         },
       );
 
@@ -514,18 +585,21 @@ async function publishClaimedCapture(
           );
         }
       } else {
-        const uploadedMeta = await client.uploadRuntimeObject({
-          objectId,
-          generation,
-          sha256,
-          sizeBytes: byteSize,
-          readWindow: (offset, length) =>
-            withPublicationOwner(db, claimed, async (tx) => {
-              await renewPublication(tx, claimed);
+        const uploadedMeta = await client.uploadRuntimeObject(
+          {
+            objectId,
+            generation,
+            sha256,
+            sizeBytes: byteSize,
+            readWindow: (offset, length) =>
+              withPublicationOwner(db, claimed, async (tx) => {
+                await renewPublication(tx, claimed, opts.foregroundLeaseToken);
 
-              return readStagedTurnInputWindow(tx, item.id, offset, length);
-            }),
-        });
+                return readStagedTurnInputWindow(tx, item.id, offset, length);
+              }),
+          },
+          { assertCommit: assertOwner },
+        );
 
         if (
           uploadedMeta.state !== "available" ||
@@ -566,6 +640,7 @@ async function publishClaimedCapture(
           objectId,
           generation,
           "uploaded",
+          opts.foregroundLeaseToken,
         ),
       );
     }
@@ -617,7 +692,7 @@ async function publishClaimedCapture(
       );
     }
 
-    const doneAt = new Date();
+    const doneAt = sql`clock_timestamp()`;
 
     for (const p of publishedItems) {
       const existing = await tx
@@ -702,23 +777,65 @@ async function publishClaimedCapture(
     }
 
     if (capture.turnScopeKey === "launch") {
+      const [workspaceRow] = await tx
+        .select({
+          id: workspaces.id,
+          workspaceGeneration: workspaces.workspaceGeneration,
+        })
+        .from(workspaces)
+        .where(
+          and(
+            eq(workspaces.runId, capture.runId),
+            isNull(workspaces.removedAt),
+          ),
+        )
+        .limit(1);
+
       await verifyScratchLaunchManifest(
         tx,
         capture.runId,
         capture.messageId,
         capture.manifestDigest,
+        {
+          assignment: {
+            id: assignmentId,
+            epoch: assignmentEpoch,
+            executionHostId: owner.executionHostId,
+          },
+          workspace: workspaceRow
+            ? {
+                id: workspaceRow.id,
+                workspaceGeneration: workspaceRow.workspaceGeneration,
+              }
+            : null,
+          actorUserId: owner.createdByUserId ?? owner.capture.actorUserId,
+        },
       );
       const [advanced] = await tx
         .update(scratchRuns)
         .set({
           preCreateStage: "ready_for_create",
           preCreateNextAttemptAt: doneAt,
+          ...(opts.foregroundLeaseToken
+            ? {
+                preCreateLeaseExpiresAt: sql`clock_timestamp() + ${SCRATCH_PRE_CREATE_LEASE_MS} * interval '1 millisecond'`,
+              }
+            : {}),
           updatedAt: doneAt,
         })
         .where(
           and(
             eq(scratchRuns.runId, capture.runId),
             eq(scratchRuns.preCreateStage, "pending_inputs"),
+            opts.foregroundLeaseToken
+              ? and(
+                  eq(
+                    scratchRuns.preCreateLeaseToken,
+                    opts.foregroundLeaseToken,
+                  ),
+                  sql`${scratchRuns.preCreateLeaseExpiresAt} > clock_timestamp()`,
+                )
+              : undefined,
           ),
         )
         .returning({ runId: scratchRuns.runId });
@@ -733,7 +850,7 @@ async function publishClaimedCapture(
     // Only the current owner may retire these deterministic objects.
     log.debug(
       { runId: capture.runId, captureId },
-      "[FIX:SID-09] stale publication yielded",
+      "stale scratch publication yielded",
     );
 
     return { outcome: "skipped", reason: "commit_fenced" };
@@ -746,7 +863,7 @@ async function publishClaimedCapture(
       captureId: capture.id,
       uploadedCount: publishedItems.length,
     },
-    "[FIX:SID-09] scratch inputs published and staging retired",
+    "scratch inputs published and staging retired",
   );
 
   return {
@@ -774,9 +891,16 @@ export async function abandonScratchTurnInputCapture(
     now?: Date;
     expectedLeaseToken?: string;
     expiredBefore?: Date;
+    onlyIfExpired?: boolean;
+    preserveAvailable?: boolean;
   }> = {},
 ): Promise<void> {
   const now = opts.now ?? new Date();
+  const expiredExpr = opts.expiredBefore
+    ? expiredCapture(sql`${opts.expiredBefore}`)
+    : opts.onlyIfExpired
+      ? expiredCapture(sql`clock_timestamp()`)
+      : undefined;
   const batches = await db.transaction(async (tx) => {
     const [source] = await tx
       .select({ runId: scratchTurnInputCaptures.runId })
@@ -797,18 +921,83 @@ export async function abandonScratchTurnInputCapture(
         and(
           eq(scratchTurnInputCaptures.id, captureId),
           inArray(scratchTurnInputCaptures.state, ["staged", "publishing"]),
-          opts.expiredBefore ? expiredCapture(opts.expiredBefore) : undefined,
+          expiredExpr,
           opts.expectedLeaseToken
             ? undefined
             : or(
                 isNull(scratchTurnInputCaptures.leaseExpiresAt),
-                lte(scratchTurnInputCaptures.leaseExpiresAt, now),
+                sql`${scratchTurnInputCaptures.leaseExpiresAt} <= clock_timestamp()`,
               ),
         ),
       )
       .for("update");
 
     if (!cap) return [];
+
+    if (
+      opts.preserveAvailable === true &&
+      cap.executionAssignmentId !== null &&
+      cap.assignmentEpoch !== null
+    ) {
+      const items = await tx
+        .select({
+          kind: scratchTurnInputItems.kind,
+          runtimeObjectId: scratchTurnInputItems.runtimeObjectId,
+        })
+        .from(scratchTurnInputItems)
+        .where(eq(scratchTurnInputItems.captureId, cap.id));
+      const uploadItems = items.filter((item) => item.kind === "uploaded_file");
+      const objectIds = uploadItems
+        .map((item) => item.runtimeObjectId)
+        .filter((id): id is string => id !== null);
+
+      if (uploadItems.length > 0 && objectIds.length === uploadItems.length) {
+        const objects = await tx
+          .select({
+            id: executionRuntimeObjects.id,
+            state: executionRuntimeObjects.state,
+            sealedAt: executionRuntimeObjects.sealedAt,
+          })
+          .from(executionRuntimeObjects)
+          .where(
+            and(
+              eq(executionRuntimeObjects.runId, cap.runId),
+              eq(
+                executionRuntimeObjects.executionAssignmentId,
+                cap.executionAssignmentId,
+              ),
+              eq(executionRuntimeObjects.assignmentEpoch, cap.assignmentEpoch),
+              inArray(executionRuntimeObjects.id, objectIds),
+            ),
+          );
+        const byId = new Map(objects.map((obj) => [obj.id, obj]));
+        const allPreservable = objectIds.every((id) => {
+          const obj = byId.get(id);
+
+          return (
+            obj !== undefined &&
+            (obj.state === "available" ||
+              (obj.state === "pending" && obj.sealedAt !== null))
+          );
+        });
+
+        if (allPreservable) {
+          await tx
+            .update(scratchTurnInputCaptures)
+            .set({
+              state: "staged",
+              leaseToken: null,
+              leaseExpiresAt: null,
+              nextAttemptAt: null,
+              lastErrorCode: reasonCode,
+              updatedAt: opts.now ?? sql`clock_timestamp()`,
+            })
+            .where(eq(scratchTurnInputCaptures.id, cap.id));
+
+          return [];
+        }
+      }
+    }
 
     return retireScratchCapturesInTx(
       tx,
@@ -823,19 +1012,18 @@ export async function abandonScratchTurnInputCapture(
   await cleanupAbandonedProvisionalObjects(db, batches, opts);
 }
 
-function expiredCapture(now: Date) {
+function expiredCapture(nowExpr: SQL = sql`clock_timestamp()`) {
   return and(
-    lte(scratchTurnInputCaptures.deadlineAt, now),
+    sql`${scratchTurnInputCaptures.deadlineAt} <= ${nowExpr}`,
     or(
       isNull(scratchTurnInputCaptures.leaseExpiresAt),
-      lte(scratchTurnInputCaptures.leaseExpiresAt, now),
+      sql`${scratchTurnInputCaptures.leaseExpiresAt} <= ${nowExpr}`,
     ),
   );
 }
 
 /** Foreground sends and rebinds can be interrupted while the launch queue is empty. */
 export async function expireOrphanedScratchCaptures(db: Db): Promise<void> {
-  const now = new Date();
   const expired = await db
     .select({ id: scratchTurnInputCaptures.id })
     .from(scratchTurnInputCaptures)
@@ -844,7 +1032,7 @@ export async function expireOrphanedScratchCaptures(db: Db): Promise<void> {
     .where(
       and(
         inArray(scratchTurnInputCaptures.state, ["staged", "publishing"]),
-        expiredCapture(now),
+        expiredCapture(sql`clock_timestamp()`),
         or(
           ne(scratchTurnInputCaptures.turnScopeKey, "launch"),
           eq(scratchRuns.preCreateStage, "blocked"),
@@ -864,7 +1052,7 @@ export async function expireOrphanedScratchCaptures(db: Db): Promise<void> {
       id,
       "abandoned",
       "input_publication_expired",
-      { expiredBefore: now, now },
+      { onlyIfExpired: true },
     );
   }
 }
@@ -881,160 +1069,205 @@ export async function advancePendingScratchInputPublications(
     executionHosts?: ExecutionHosts;
   }> = {},
 ): Promise<boolean> {
-  const now = opts.now ?? new Date();
+  const nowExpr = opts.now ? sql`${opts.now}` : sql`clock_timestamp()`;
   const limit = opts.limit ?? SCRATCH_INPUT_PUBLICATION_BATCH_LIMIT;
-
-  const due = await db
-    .select({
-      captureId: scratchTurnInputCaptures.id,
-      runId: scratchTurnInputCaptures.runId,
-      attemptCount: scratchTurnInputCaptures.attemptCount,
-      deadlineAt: scratchTurnInputCaptures.deadlineAt,
-    })
-    .from(scratchTurnInputCaptures)
-    .innerJoin(runs, eq(runs.id, scratchTurnInputCaptures.runId))
-    .innerJoin(scratchRuns, eq(scratchRuns.runId, runs.id))
-    .where(
-      and(
-        eq(runs.runKind, "scratch"),
-        inArray(runs.status, ["Pending", "Running"]),
-        eq(scratchTurnInputCaptures.turnScopeKey, "launch"),
-        eq(scratchRuns.preCreateStage, "pending_inputs"),
-        or(
-          isNull(scratchRuns.preCreateLeaseExpiresAt),
-          lte(scratchRuns.preCreateLeaseExpiresAt, now),
-        ),
-        inArray(scratchTurnInputCaptures.state, ["staged", "publishing"]),
-        or(
-          isNull(scratchTurnInputCaptures.leaseExpiresAt),
-          lte(scratchTurnInputCaptures.leaseExpiresAt, now),
-        ),
-        or(
-          isNull(scratchTurnInputCaptures.nextAttemptAt),
-          lte(scratchTurnInputCaptures.nextAttemptAt, now),
-        ),
-      ),
-    )
-    .orderBy(
-      sql`coalesce(${scratchTurnInputCaptures.nextAttemptAt}, ${scratchTurnInputCaptures.createdAt}) ASC`,
-      asc(scratchTurnInputCaptures.id),
-    )
-    .limit(limit);
-
+  const maxScanned = Math.max(limit * 8, 64);
+  const seenIds: string[] = [];
+  let processed = 0;
   let progressed = false;
 
-  for (const row of due) {
-    if (row.deadlineAt.getTime() <= now.getTime()) {
-      await abandonScratchTurnInputCapture(
-        db,
-        row.captureId,
-        "blocked",
-        "pre_create_deadline_exceeded",
-        { executionHosts: opts.executionHosts, now, expiredBefore: now },
-      );
-      progressed = true;
-      continue;
-    }
+  while (processed < limit && seenIds.length < maxScanned) {
+    const due = await db
+      .select({
+        captureId: scratchTurnInputCaptures.id,
+        runId: scratchTurnInputCaptures.runId,
+        attemptCount: scratchTurnInputCaptures.attemptCount,
+        isExpired: sql<boolean>`${scratchTurnInputCaptures.deadlineAt} <= ${nowExpr}`,
+      })
+      .from(scratchTurnInputCaptures)
+      .innerJoin(runs, eq(runs.id, scratchTurnInputCaptures.runId))
+      .innerJoin(scratchRuns, eq(scratchRuns.runId, runs.id))
+      .innerJoin(
+        executionAssignments,
+        and(
+          eq(executionAssignments.id, runs.executionAssignmentId),
+          eq(
+            executionAssignments.id,
+            scratchTurnInputCaptures.executionAssignmentId,
+          ),
+          eq(
+            executionAssignments.epoch,
+            scratchTurnInputCaptures.assignmentEpoch,
+          ),
+        ),
+      )
+      .where(
+        and(
+          eq(runs.runKind, "scratch"),
+          inArray(runs.status, ["Pending", "Running"]),
+          eq(executionAssignments.state, "active"),
+          isNull(executionAssignments.addressedStopRequestedAt),
+          eq(scratchTurnInputCaptures.turnScopeKey, "launch"),
+          eq(scratchRuns.preCreateStage, "pending_inputs"),
+          or(
+            isNull(scratchRuns.preCreateLeaseExpiresAt),
+            sql`${scratchRuns.preCreateLeaseExpiresAt} <= ${nowExpr}`,
+          ),
+          inArray(scratchTurnInputCaptures.state, ["staged", "publishing"]),
+          or(
+            isNull(scratchTurnInputCaptures.leaseExpiresAt),
+            sql`${scratchTurnInputCaptures.leaseExpiresAt} <= ${nowExpr}`,
+          ),
+          or(
+            isNull(scratchTurnInputCaptures.nextAttemptAt),
+            sql`${scratchTurnInputCaptures.nextAttemptAt} <= ${nowExpr}`,
+          ),
+          seenIds.length > 0
+            ? notInArray(scratchTurnInputCaptures.id, seenIds)
+            : undefined,
+        ),
+      )
+      .orderBy(
+        sql`coalesce(${scratchTurnInputCaptures.nextAttemptAt}, ${scratchTurnInputCaptures.createdAt}) ASC`,
+        asc(scratchTurnInputCaptures.id),
+      )
+      .limit(limit);
 
-    const leaseToken = randomUUID();
+    if (due.length === 0) break;
 
-    try {
-      const result = await publishScratchTurnInputCaptureById(
-        db,
-        row.captureId,
-        { executionHosts: opts.executionHosts, now: opts.now, leaseToken },
-      );
+    for (const row of due) {
+      seenIds.push(row.captureId);
+      if (processed >= limit) break;
 
-      if (result.outcome === "published") {
-        progressed = true;
-      }
-    } catch (err) {
-      if (isFencedError(err)) continue;
-      const definitive =
-        isMaisterError(err) &&
-        (err.code === "CONFLICT" ||
-          err.code === "CONFIG" ||
-          err.code === "UNAUTHORIZED");
-      const nextAttempts = row.attemptCount + 1;
-
-      if (
-        definitive ||
-        nextAttempts >= SCRATCH_INPUT_PUBLICATION_MAX_ATTEMPTS
-      ) {
-        const reason =
-          isMaisterError(err) && typeof err.details?.reason === "string"
-            ? err.details.reason
-            : "transfer_interrupted";
-
-        log.warn(
-          {
-            runId: row.runId,
-            captureId: row.captureId,
-            code: isMaisterError(err) ? err.code : "CRASH",
-            reason,
-            field: isMaisterError(err) ? err.details?.field : undefined,
-          },
-          "scratch input publication refused",
-        );
+      if (row.isExpired) {
         await abandonScratchTurnInputCapture(
           db,
           row.captureId,
           "blocked",
-          reason,
+          "pre_create_deadline_exceeded",
           {
             executionHosts: opts.executionHosts,
-            now,
-            expectedLeaseToken: leaseToken,
+            ...(opts.now
+              ? { now: opts.now, expiredBefore: opts.now }
+              : { onlyIfExpired: true }),
           },
         );
         progressed = true;
+        processed += 1;
         continue;
       }
 
-      const backoffMs = computePublicationBackoffMs(nextAttempts);
+      const leaseToken = randomUUID();
 
-      const rescheduled = await db.transaction(async (tx) => {
-        await lockScratchRunRows(tx, row.runId);
-        if (!(await lockPublicationOwner(tx, row.captureId, leaseToken)))
-          return false;
-        const [retry] = await tx
-          .update(scratchTurnInputCaptures)
-          .set({
-            state: "staged",
-            leaseToken: null,
-            leaseExpiresAt: null,
-            nextAttemptAt: new Date(now.getTime() + backoffMs),
-            lastErrorCode: isMaisterError(err)
-              ? err.code
-              : "EXECUTOR_UNAVAILABLE",
-            updatedAt: now,
-          })
-          .where(
-            and(
-              eq(scratchTurnInputCaptures.id, row.captureId),
-              eq(scratchTurnInputCaptures.state, "publishing"),
-              eq(scratchTurnInputCaptures.leaseToken, leaseToken),
-              sql`${scratchTurnInputCaptures.leaseExpiresAt} > clock_timestamp()`,
-            ),
-          )
-          .returning({ id: scratchTurnInputCaptures.id });
+      try {
+        const result = await publishScratchTurnInputCaptureById(
+          db,
+          row.captureId,
+          { executionHosts: opts.executionHosts, now: opts.now, leaseToken },
+        );
 
-        return Boolean(retry);
-      });
+        if (result.outcome === "published") {
+          progressed = true;
+          processed += 1;
+        }
+      } catch (err) {
+        if (isFencedError(err)) continue;
+        const errReason =
+          isMaisterError(err) && typeof err.details?.reason === "string"
+            ? err.details.reason
+            : null;
+        const definitive =
+          isMaisterError(err) &&
+          (err.code === "CONFLICT" ||
+            err.code === "CONFIG" ||
+            err.code === "UNAUTHORIZED" ||
+            err.code === "ACCOUNT_INACTIVE" ||
+            err.code === "PASSWORD_CHANGE_REQUIRED" ||
+            (err.code === "PRECONDITION" &&
+              errReason !== null &&
+              DEFINITIVE_PUBLICATION_PRECONDITION_REASONS.has(errReason)));
+        const nextAttempts = row.attemptCount + 1;
 
-      if (!rescheduled) continue;
-      progressed = true;
-      log.warn(
-        {
-          runId: row.runId,
-          captureId: row.captureId,
-          attempts: nextAttempts,
-          backoffMs,
-          code: isMaisterError(err) ? err.code : "EXECUTOR_UNAVAILABLE",
-        },
-        "scratch turn input publication deferred with backoff",
-      );
+        if (
+          definitive ||
+          nextAttempts >= SCRATCH_INPUT_PUBLICATION_MAX_ATTEMPTS
+        ) {
+          const reason = errReason ?? "transfer_interrupted";
+
+          log.warn(
+            {
+              runId: row.runId,
+              captureId: row.captureId,
+              code: isMaisterError(err) ? err.code : "CRASH",
+              reason,
+              field: isMaisterError(err) ? err.details?.field : undefined,
+            },
+            "scratch input publication refused",
+          );
+          await abandonScratchTurnInputCapture(
+            db,
+            row.captureId,
+            "blocked",
+            reason,
+            {
+              executionHosts: opts.executionHosts,
+              now: opts.now,
+              expectedLeaseToken: leaseToken,
+            },
+          );
+          progressed = true;
+          processed += 1;
+          continue;
+        }
+
+        const backoffMs = computePublicationBackoffMs(nextAttempts);
+
+        const rescheduled = await db.transaction(async (tx) => {
+          await lockScratchRunRows(tx, row.runId);
+          if (!(await lockPublicationOwner(tx, row.captureId, leaseToken)))
+            return false;
+          const [retry] = await tx
+            .update(scratchTurnInputCaptures)
+            .set({
+              state: "staged",
+              leaseToken: null,
+              leaseExpiresAt: null,
+              nextAttemptAt: sql`(${nowExpr})::timestamptz + ${backoffMs} * interval '1 millisecond'`,
+              lastErrorCode: isMaisterError(err)
+                ? err.code
+                : "EXECUTOR_UNAVAILABLE",
+              updatedAt: sql`clock_timestamp()`,
+            })
+            .where(
+              and(
+                eq(scratchTurnInputCaptures.id, row.captureId),
+                eq(scratchTurnInputCaptures.state, "publishing"),
+                eq(scratchTurnInputCaptures.leaseToken, leaseToken),
+                sql`${scratchTurnInputCaptures.leaseExpiresAt} > clock_timestamp()`,
+              ),
+            )
+            .returning({ id: scratchTurnInputCaptures.id });
+
+          return Boolean(retry);
+        });
+
+        if (!rescheduled) continue;
+        progressed = true;
+        processed += 1;
+        log.warn(
+          {
+            runId: row.runId,
+            captureId: row.captureId,
+            attempts: nextAttempts,
+            backoffMs,
+            code: isMaisterError(err) ? err.code : "EXECUTOR_UNAVAILABLE",
+          },
+          "scratch turn input publication deferred with backoff",
+        );
+      }
     }
+
+    if (due.length < limit) break;
   }
 
   return progressed;

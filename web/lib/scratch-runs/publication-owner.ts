@@ -12,7 +12,6 @@ import {
 } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import { assertAddressedWorkspaceSessionAuthority } from "@/lib/execution-host/workspace-input-authority";
-import { assertLocalPackageAssistantActor } from "@/lib/scratch-runs/authorization";
 import { lockScratchRunRows } from "@/lib/scratch-runs/turn-completion";
 import { assertScratchRunVisibleForActor } from "@/lib/scratch-runs/visibility";
 import { assertTaskLaunchUserAuthority } from "@/lib/tasks/launch-authority";
@@ -36,6 +35,7 @@ export async function lockPublicationOwner(
       projectId: runs.projectId,
       createdByUserId: runs.createdByUserId,
       localPackageId: runs.localPackageId,
+      executionHostId: executionAssignments.executionHostId,
     })
     .from(scratchTurnInputCaptures)
     .innerJoin(runs, eq(runs.id, scratchTurnInputCaptures.runId))
@@ -104,12 +104,70 @@ export async function authorizePublicationOwner(
   } = owner;
 
   if (!projectId) {
-    await assertLocalPackageAssistantActor(
-      owner,
-      actorUserId,
-      { requireLock: true },
-      tx,
-    );
+    if (owner.createdByUserId !== actorUserId) {
+      throw new MaisterError(
+        "UNAUTHORIZED",
+        "this assistant run belongs to another user",
+      );
+    }
+    if (!owner.localPackageId) {
+      throw new MaisterError(
+        "PRECONDITION",
+        "assistant run has no local package to lock",
+      );
+    }
+    const result = await tx.execute<{
+      account_status: string;
+      must_change_password: boolean;
+      package_status: string;
+      lock_held: boolean;
+    }>(sql`
+      SELECT u.account_status,
+             u.must_change_password,
+             lp.status AS package_status,
+             coalesce(
+               lp.locked_by_user_id = ${actorUserId}
+                 AND lp.lock_expires_at > clock_timestamp(),
+               false
+             ) AS lock_held
+      FROM users u
+      JOIN local_packages lp ON lp.id = ${owner.localPackageId}
+      WHERE u.id = ${actorUserId}
+      FOR SHARE OF u, lp
+    `);
+    const row = result.rows[0];
+
+    if (!row) {
+      throw new MaisterError(
+        "UNAUTHORIZED",
+        "Current assistant actor or local package is unavailable",
+        { details: { reason: "launch_authority_revoked" } },
+      );
+    }
+    if (row.account_status !== "active") {
+      throw new MaisterError(
+        "ACCOUNT_INACTIVE",
+        "Account is not active. Ask an admin to approve or re-enable it.",
+      );
+    }
+    if (row.must_change_password) {
+      throw new MaisterError(
+        "PASSWORD_CHANGE_REQUIRED",
+        "Password change required before any action",
+      );
+    }
+    if (row.package_status !== "active") {
+      throw new MaisterError("PRECONDITION", "Local package is unavailable", {
+        details: { reason: "run_unavailable" },
+      });
+    }
+    if (!row.lock_held) {
+      throw new MaisterError(
+        "CONFLICT",
+        "edit-lock not held — reopen the package editor to continue",
+        { details: { reason: "edit_lock_not_held" } },
+      );
+    }
 
     return;
   }

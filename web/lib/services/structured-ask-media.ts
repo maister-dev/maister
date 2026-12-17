@@ -20,8 +20,6 @@ import {
 import {
   artifactInstances,
   executionRuntimeObjects,
-  executionAssignments,
-  executionHosts,
   mediaPublications,
   nodeAttempts,
   productArtifactRevisions,

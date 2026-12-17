@@ -61,6 +61,7 @@ type AddressedClaudePermissions =
 
 export const SCRATCH_PRE_CREATE_DEADLINE_MS = 15 * 60_000;
 export const SCRATCH_PRE_CREATE_LEASE_MS = 2 * 60_000;
+export const SCRATCH_MAX_PRE_CREATE_INTENT_BYTES = 4 * 1024 * 1024;
 
 export type SupportedMcpDescriptor = Readonly<{
   capabilityRefId: string;
@@ -400,10 +401,23 @@ export function buildScratchPreCreateIntent(args: {
     },
   };
 
-  return {
+  const intent: ScratchPreCreateIntentV1 = {
     ...base,
     intentDigest: computeScratchIntentDigest(base),
   };
+
+  if (
+    Buffer.byteLength(JSON.stringify(intent), "utf8") >
+    SCRATCH_MAX_PRE_CREATE_INTENT_BYTES
+  ) {
+    throw new MaisterError(
+      "CONFIG",
+      "Scratch launch intent exceeds the maximum allowed size",
+      { details: { reason: "payload_too_large" } },
+    );
+  }
+
+  return intent;
 }
 
 export function parseScratchPreCreateIntent(
@@ -454,7 +468,7 @@ type ScratchSetupOwner = Readonly<{
     session: Pick<RunSession, "runnerId" | "runnerSnapshot">;
     assignment: Pick<
       ExecutionAssignment,
-      "id" | "executionHostId" | "executionWorkspaceId"
+      "id" | "epoch" | "executionHostId" | "executionWorkspaceId"
     >;
   }>;
 
@@ -467,7 +481,10 @@ type ScratchSetupOwner = Readonly<{
 async function verifyScratchSetup(
   db: Db,
   args: ScratchSetupOwner,
-): Promise<ScratchPreCreateIntentV1> {
+): Promise<{
+  intent: ScratchPreCreateIntentV1;
+  workspace: Pick<typeof workspaces.$inferSelect, "id" | "workspaceGeneration">;
+}> {
   const intent = parseScratchPreCreateIntent(args.scratch.preCreateIntent);
 
   if (!intent) intentMismatch("intent_malformed");
@@ -679,7 +696,7 @@ async function verifyScratchSetup(
     }
   }
 
-  return intent;
+  return { intent, workspace };
 }
 
 // Launch attachment identities are verified before the initial create. A later
@@ -691,13 +708,25 @@ export async function verifyScratchPreCreateIntent(
   intent: ScratchPreCreateIntentV1;
   attachments: ScratchAttachment[];
 }> {
-  const intent = await verifyScratchSetup(db, args);
+  const { intent, workspace } = await verifyScratchSetup(db, args);
   if (intent.turnInputManifestDigest) {
     const attachments = await verifyScratchLaunchManifest(
       db,
       args.run.id,
       intent.messageId,
       intent.turnInputManifestDigest,
+      {
+        assignment: {
+          id: args.assignment.id,
+          epoch: args.assignment.epoch,
+          executionHostId: args.assignment.executionHostId,
+        },
+        workspace: {
+          id: workspace.id,
+          workspaceGeneration: workspace.workspaceGeneration,
+        },
+        actorUserId: intent.createdByUserId,
+      },
     );
 
     return { intent, attachments };
@@ -759,7 +788,7 @@ export async function verifyCurrentScratchSetup(
     ))
     .limit(1);
   if (!owner) intentMismatch("assignment_owner_mismatch");
-  return verifyScratchSetup(db, owner);
+  return (await verifyScratchSetup(db, owner)).intent;
 }
 
 export type PersistedScratchTurnInputCapture = Readonly<{

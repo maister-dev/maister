@@ -16,6 +16,7 @@ import {
 import {
   abandonScratchQuestionRebind,
   assertScratchTurnProvenUnsent,
+  isTransientRebindFailure,
   rebindScratchQuestionMediaForEpoch,
   type ScratchQuestionRebind,
   rebindScratchTurnUploadsForEpoch,
@@ -399,6 +400,7 @@ export async function driveScratchIdleResume(args: {
         db,
         questionRebind,
         "idle_prepare_failed",
+        { preserveAvailable: isTransientRebindFailure(error) },
       );
       await rollbackScratchClaim(
         db,
@@ -451,6 +453,7 @@ export async function driveScratchIdleResume(args: {
       db,
       questionRebind,
       "idle_create_failed",
+      { preserveAvailable: isTransientRebindFailure(error) },
     );
     throw error;
   }

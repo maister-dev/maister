@@ -228,8 +228,26 @@ export function startTaskLaunchWorker(input: { db: Db }): DurableWorkerHandle {
 
         while (work.due && serviced < MAX_DRAIN_PASS) {
           if (controller.signal.aborted) return;
-          const scratchAdvanced =
-            pool === "flow" ? await advancePendingScratchWork(input.db) : false;
+          let scratchAdvanced = false;
+
+          if (pool === "flow") {
+            try {
+              scratchAdvanced = await advancePendingScratchWork(input.db);
+            } catch (error) {
+              if (!controller.signal.aborted) {
+                log.warn(
+                  {
+                    workerId,
+                    pool,
+                    code: isMaisterError(error)
+                      ? error.code
+                      : "service_failure",
+                  },
+                  "pending scratch work pass failed; continuing flow pool",
+                );
+              }
+            }
+          }
           const outcome = await promoteNextPending({ db: input.db, pool });
           const progress =
             scratchAdvanced ||
@@ -295,7 +313,21 @@ export function startTaskLaunchWorker(input: { db: Db }): DurableWorkerHandle {
       if (upgradeMaintenanceEngaged()) {
         sourceCursor = undefined;
       } else {
-        if (sourceCursor === undefined) await expireOrphanedScratchCaptures(input.db);
+        if (sourceCursor === undefined) {
+          try {
+            await expireOrphanedScratchCaptures(input.db);
+          } catch (error) {
+            if (!controller.signal.aborted) {
+              log.warn(
+                {
+                  workerId,
+                  code: isMaisterError(error) ? error.code : "service_failure",
+                },
+                "orphaned scratch capture expiry failed; continuing launch source worker",
+              );
+            }
+          }
+        }
         sourceCursor = await reconcilePendingTaskLaunchSources(
           input.db,
           sourceCursor,

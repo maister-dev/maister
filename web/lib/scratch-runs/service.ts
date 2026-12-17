@@ -114,7 +114,6 @@ import {
   prepareInteractiveProjectPlacement,
   selectInteractiveProjectHost,
 } from "@/lib/execution-host/project-placement";
-import { claimAddressedRunStop, settleAddressedWorkloadStops } from "@/lib/execution-host/workspace-stop";
 import { runEventWakeBus } from "@/lib/execution-host/events/run-wake";
 import {
   buildScratchPreCreateIntent,
@@ -142,7 +141,10 @@ import {
 } from "@/lib/scratch-runs/canonical-input";
 import { resolveScratchEffectivePlacement } from "@/lib/scratch-runs/placement";
 import { transportForExecutionHost } from "@/lib/execution-host/default-transport";
-import { assertProjectExecutionHost } from "@/lib/execution-host/project-preference";
+import {
+  assertPinnedHostInProjectScope,
+  assertProjectExecutionHost,
+} from "@/lib/execution-host/project-preference";
 import {
   observeSelectedWorkspaceRevision,
   reserveHostWorkspace,
@@ -235,12 +237,20 @@ import {
 import {
   abandonScratchQuestionRebind,
   commitScratchQuestionRebind,
+  isTransientRebindFailure,
   rebindScratchQuestionMediaForEpoch,
   type ScratchQuestionRebind,
   rebindScratchTurnUploadsForEpoch,
 } from "@/lib/scratch-runs/epoch-rebind";
 import {
+  claimAddressedRunStop,
+  hasPendingStopBlockingCommands,
+  settleAddressedWorkloadStops,
+  STOP_BLOCKING_COMMAND_KINDS,
+} from "@/lib/execution-host/workspace-stop";
+import {
   cleanupAbandonedProvisionalObjects,
+  retireScratchCapturesInTx,
   settleScratchTerminalInTx,
   type AbandonedProvisionalObjectBatch,
 } from "@/lib/scratch-runs/pending-settlement";
@@ -322,6 +332,7 @@ import {
 // FIXME(any): dual drizzle-orm peer-dep variants.
 const {
   capabilityImports,
+  executionAssignments,
   executionCommands,
   localPackages,
   platformAcpRunners,
@@ -975,7 +986,6 @@ async function storeUploadedFiles(args: {
           sha256,
         }),
         kind: "attachment",
-        allowScratchUploadPrefix: true,
         logicalName: scratchUploadLogicalName({
           scope: args.scope,
           fileName,
@@ -983,6 +993,7 @@ async function storeUploadedFiles(args: {
         mimeType: source.mimeType || "application/octet-stream",
         retentionClass: "run",
         bytes: source.bytes,
+        allowScratchUploadPrefix: true,
       });
       const attachment = uploadedFileMetadata({
         file: source,
@@ -1079,11 +1090,11 @@ export async function markScratchCrashed(args: {
   preCreateFence?:
     | {
         mode: "claimed_for_create" | "pending_inputs" | "ready_for_create";
-        leaseToken?: string;
+        leaseToken?: string | null;
       }
     | {
         mode: "create_failed";
-        leaseToken?: string;
+        leaseToken?: string | null;
       };
 }): Promise<{ applied: boolean }> {
   const db = args.db ?? getDb();
@@ -1091,7 +1102,9 @@ export async function markScratchCrashed(args: {
   const runStatus = args.terminal === "failed" ? "Failed" : "Crashed";
   const eventKind = args.terminal === "failed" ? "run.failed" : "run.crashed";
   const errorMessage =
-    args.err instanceof Error ? args.err.message : String(args.err);
+    args.terminal === "failed"
+      ? "Scratch run failed"
+      : "Scratch run terminated unexpectedly";
   const endedAt = new Date();
   const scratchUpdate: Record<string, unknown> = {
     dialogStatus: "Crashed",
@@ -1119,6 +1132,30 @@ export async function markScratchCrashed(args: {
       .from(runs)
       .where(eq(runs.id, args.runId))
       .for("update");
+
+    if (run?.executionAssignmentId) {
+      const [assignment] = await tx
+        .select({
+          state: executionAssignments.state,
+          addressedStopRequestedAt:
+            executionAssignments.addressedStopRequestedAt,
+        })
+        .from(executionAssignments)
+        .where(eq(executionAssignments.id, run.executionAssignmentId))
+        .for("share");
+
+      if (
+        assignment?.state === "active" &&
+        assignment.addressedStopRequestedAt !== null
+      ) {
+        log.warn(
+          { runId: args.runId, errorCode },
+          "markScratchCrashed: active addressed stop pending — skipped",
+        );
+
+        return { applied: false };
+      }
+    }
     const budgetTermination = run
       ? await currentBudgetTermination(tx, run)
       : null;
@@ -1463,6 +1500,190 @@ export async function markScratchPromptRetryable(args: {
   return { requeued: outcome?.requeued ?? false };
 }
 
+const DEFINITIVE_LOCAL_PRE_CREATE_REASONS = new Set<string>([
+  "run_unavailable",
+  "knowledge_reference_unavailable",
+  "workspace_preparation_changed",
+  "workspace_preparation_refused",
+  "workspace_input_changed",
+  "workspace_input_unavailable",
+  "workspace_protocol_unsupported",
+  "runtime_object_missing",
+  "runtime_object_integrity_mismatch",
+  "invalid_file_reference",
+  "file_limit_exceeded",
+  "host_ineligible",
+  "unsafe_to_retry",
+  "project_git_source_unavailable",
+]);
+
+function isDefinitiveLocalPreCreateError(err: unknown): boolean {
+  if (!isMaisterError(err)) return false;
+  if (
+    err.code === "CONFIG" ||
+    err.code === "UNAUTHORIZED" ||
+    err.code === "ACCOUNT_INACTIVE" ||
+    err.code === "PASSWORD_CHANGE_REQUIRED"
+  ) {
+    return true;
+  }
+  const reason =
+    typeof err.details?.reason === "string" ? err.details.reason : null;
+
+  if (err.code === "CONFLICT") {
+    return reason !== "transfer_interrupted" && reason !== "pending_recovery";
+  }
+
+  return (
+    err.code === "PRECONDITION" &&
+    reason !== null &&
+    DEFINITIVE_LOCAL_PRE_CREATE_REASONS.has(reason)
+  );
+}
+
+async function releaseLocalLaunchPreCreate(args: {
+  db: Db;
+  hosts: ExecutionHosts;
+  runId: string;
+  assignmentId: string | null;
+  captureId: string | null;
+  captureLeaseToken: string | null;
+  localLeaseToken: string;
+  createLeaseToken: string | null;
+  err: unknown;
+}): Promise<void> {
+  const { db, runId, err } = args;
+
+  if (isDefinitiveLocalPreCreateError(err)) {
+    const reason =
+      isMaisterError(err) && typeof err.details?.reason === "string"
+        ? err.details.reason
+        : "unsafe_to_retry";
+
+    if (args.captureId && args.captureLeaseToken) {
+      await abandonScratchTurnInputCapture(
+        db,
+        args.captureId,
+        "blocked",
+        reason,
+        {
+          executionHosts: args.hosts,
+          expectedLeaseToken: args.captureLeaseToken,
+        },
+      ).catch((cleanupErr: unknown) => {
+        log.warn(
+          {
+            runId,
+            captureId: args.captureId,
+            code: isMaisterError(cleanupErr) ? cleanupErr.code : "CRASH",
+          },
+          "local scratch launch capture block cleanup failed",
+        );
+      });
+    }
+    const activeToken = args.createLeaseToken ?? args.localLeaseToken;
+    const [cur] = await db
+      .select({
+        stage: scratchRuns.preCreateStage,
+        token: scratchRuns.preCreateLeaseToken,
+      })
+      .from(scratchRuns)
+      .where(eq(scratchRuns.runId, runId));
+
+    if (
+      cur?.token === activeToken &&
+      (cur.stage === "pending_inputs" ||
+        cur.stage === "ready_for_create" ||
+        cur.stage === "claimed_for_create")
+    ) {
+      await markScratchCrashed({
+        db,
+        runId,
+        expectedAssignmentId: args.assignmentId ?? undefined,
+        executionHosts: args.hosts,
+        terminal: "failed",
+        preCreateFence: { mode: cur.stage, leaseToken: activeToken },
+        err,
+      });
+    }
+
+    return;
+  }
+
+  const released = await db.transaction(async (tx: Db) => {
+    await lockScratchRunRows(tx, runId);
+    const now = new Date();
+    let changed = false;
+
+    if (args.captureId && args.captureLeaseToken) {
+      const [cap] = await tx
+        .update(scratchTurnInputCaptures)
+        .set({
+          state: "staged",
+          leaseToken: null,
+          leaseExpiresAt: null,
+          nextAttemptAt: sql`clock_timestamp()`,
+          lastErrorCode: isMaisterError(err)
+            ? err.code
+            : "EXECUTOR_UNAVAILABLE",
+          updatedAt: now,
+        })
+        .where(
+          and(
+            eq(scratchTurnInputCaptures.id, args.captureId),
+            eq(scratchTurnInputCaptures.state, "publishing"),
+            eq(scratchTurnInputCaptures.leaseToken, args.captureLeaseToken),
+          ),
+        )
+        .returning({ id: scratchTurnInputCaptures.id });
+
+      if (cap) changed = true;
+    }
+    const [row] = args.createLeaseToken
+      ? await tx
+          .update(scratchRuns)
+          .set({
+            preCreateStage: "ready_for_create",
+            preCreateLeaseToken: null,
+            preCreateLeaseExpiresAt: null,
+            preCreateNextAttemptAt: sql`clock_timestamp()`,
+            updatedAt: now,
+          })
+          .where(
+            and(
+              eq(scratchRuns.runId, runId),
+              eq(scratchRuns.preCreateStage, "claimed_for_create"),
+              eq(scratchRuns.preCreateLeaseToken, args.createLeaseToken),
+              sql`NOT EXISTS (SELECT 1 FROM ${executionCommands} c WHERE c.run_id = ${runId} AND c.kind = 'session.create')`,
+            ),
+          )
+          .returning({ runId: scratchRuns.runId })
+      : await tx
+          .update(scratchRuns)
+          .set({
+            preCreateLeaseToken: null,
+            preCreateLeaseExpiresAt: null,
+            preCreateNextAttemptAt: sql`clock_timestamp()`,
+            updatedAt: now,
+          })
+          .where(
+            and(
+              eq(scratchRuns.runId, runId),
+              inArray(scratchRuns.preCreateStage, [
+                "pending_inputs",
+                "ready_for_create",
+              ]),
+              eq(scratchRuns.preCreateLeaseToken, args.localLeaseToken),
+            ),
+          )
+          .returning({ runId: scratchRuns.runId });
+
+    return changed || Boolean(row);
+  });
+
+  if (released) runEventWakeBus.wakeProjection();
+}
+
 // Phase 6 (FR-F1/F2): the staged launch. Runs every precondition up to the
 // first `yield "precondition"`, so the route can drive ONE `.next()` and turn
 // a head-check failure into a JSON error (status preserved) BEFORE committing
@@ -1701,6 +1922,7 @@ export async function* launchScratchRunStaged(
     throw new MaisterError(
       "CONFIG",
       "An initial prompt is required when attaching files at launch",
+      { details: { reason: "validation_error" } },
     );
   }
   const maxUploadBytes =
@@ -1945,13 +2167,9 @@ export async function* launchScratchRunStaged(
     ? buildScratchPreCreateIntent({ ...intentInput, setup: hostOwnedSetup })
     : null;
 
-  // Every precondition has passed; the route turns this first yield into the
-  // signal to start streaming (a throw above here is still a JSON error).
-  yield launchProgress("precondition");
-
   let resolvedBrainContext = true;
   let launchCaptureId: string | null = null;
-  const persistScratchRun = (
+  const persistScratchRunTx = (
     localMaterialization: Pick<
       typeof scratchCapabilityProfiles.$inferInsert,
       "materializedPath" | "adapterLaunch"
@@ -1959,7 +2177,11 @@ export async function* launchScratchRunStaged(
   ): Promise<string | ScratchRunResponse> =>
     db.transaction(async (tx: Db) => {
       if (launchKey) {
-        const key = JSON.stringify([project.id, args.userId, launchKey]);
+        const key = JSON.stringify([
+          project.id,
+          args.userId,
+          launchKey.toLowerCase(),
+        ]);
 
         await tx.execute(
           sql`SELECT pg_advisory_xact_lock(hashtextextended(${key}, 297311))`,
@@ -1968,7 +2190,11 @@ export async function* launchScratchRunStaged(
 
         if (existing) return existing;
       } else if (launchRequestId) {
-        const key = JSON.stringify([project.id, args.userId, launchRequestId]);
+        const key = JSON.stringify([
+          project.id,
+          args.userId,
+          launchRequestId.toLowerCase(),
+        ]);
 
         await tx.execute(
           sql`SELECT pg_advisory_xact_lock(hashtextextended(${key}, 297312))`,
@@ -2009,6 +2235,17 @@ export async function* launchScratchRunStaged(
           baseBranch: args.body.baseBranch,
           viewerUserId: sourceViewerUserId,
         });
+        const pinnedHostId =
+          placementPolicy?.kind === "pinned"
+            ? placementPolicy.executionHostId
+            : (pinnedLocalHostId ??
+              (args.body.placement?.kind === "pinned"
+                ? args.body.placement.executionHostId
+                : null));
+
+        if (pinnedHostId) {
+          await assertPinnedHostInProjectScope(tx, project.id, pinnedHostId);
+        }
         if (candidate && placementPolicy) {
           await assertInteractiveProjectPlacement(
             tx,
@@ -2227,6 +2464,28 @@ export async function* launchScratchRunStaged(
 
       return placement.id;
     });
+  const persistScratchRun: typeof persistScratchRunTx = async (
+    localMaterialization,
+  ) => {
+    try {
+      return await persistScratchRunTx(localMaterialization);
+    } catch (err) {
+      const pg = pgErrorOf(err);
+
+      if (
+        (launchKey || launchRequestId) &&
+        pg?.code === "23505" &&
+        (!pg.constraint ||
+          pg.constraint === "scratch_runs_launch_request_id_uq" ||
+          pg.constraint === "scratch_runs_launch_key_unique")
+      ) {
+        const existing = await replay(db);
+
+        if (existing) return existing;
+      }
+      throw err;
+    }
+  };
 
   if (hostPreparesWorkspace) {
     const reserveAddressedScratch = async () => {
@@ -2267,6 +2526,7 @@ export async function* launchScratchRunStaged(
     const reservation = await reserveAddressedScratch();
 
     if (typeof reservation !== "string") return reservation;
+    yield launchProgress("precondition");
     // Post-commit: durable ownership is committed; detach from client abort
     // signal and wake the durable launch worker to drive workspace preparation.
     yield launchProgress("workspace_preparing", undefined, {
@@ -2293,6 +2553,7 @@ export async function* launchScratchRunStaged(
   }
 
   opts.signal?.throwIfAborted();
+  yield launchProgress("precondition");
   await addWorktree({
     projectRepoPath: localRepoPath(),
     branch,
@@ -2478,6 +2739,9 @@ export async function* launchScratchRunStaged(
     throw err;
   }
 
+  const captureLeaseToken = localLeaseToken ? randomUUID() : null;
+  let localCreateLeaseToken: string | null = null;
+
   try {
     // Post-commit: `persistScratchRun` has durably committed ownership of the
     // Run and worktree, so client disconnect (`opts.signal`) is detached here
@@ -2503,7 +2767,11 @@ export async function* launchScratchRunStaged(
         const published = await publishScratchTurnInputCaptureById(
           db,
           launchCaptureId,
-          { client, foregroundLeaseToken: localLeaseToken },
+          {
+            client,
+            leaseToken: captureLeaseToken ?? undefined,
+            foregroundLeaseToken: localLeaseToken,
+          },
         ).catch(async (error: unknown) => {
           // A lost reply after publication must not turn a durable launch into
           // a second request. Release only the foreground lease we still own.
@@ -2535,6 +2803,7 @@ export async function* launchScratchRunStaged(
         const token = await claimLocalScratchCreate(db, runId, localLeaseToken);
 
         if (!token) return null;
+        localCreateLeaseToken = token;
 
         const result = await prepareOwnedScratchCreate(runId, {
           db,
@@ -2985,6 +3254,25 @@ export async function* launchScratchRunStaged(
     // The leased owner fences pre-create failures. In particular, a stale
     // foreground publisher cannot terminate a successor after takeover.
     if (localLeaseToken && !initialPromptStarted) {
+      await releaseLocalLaunchPreCreate({
+        db,
+        hosts,
+        runId,
+        assignmentId: launchAssignmentId,
+        captureId: launchCaptureId,
+        captureLeaseToken,
+        localLeaseToken,
+        createLeaseToken: localCreateLeaseToken,
+        err,
+      }).catch((releaseErr: unknown) => {
+        log.warn(
+          {
+            runId,
+            code: isMaisterError(releaseErr) ? releaseErr.code : "CRASH",
+          },
+          "failed to release local scratch pre-create lease",
+        );
+      });
       log.warn(
         { runId, code: isMaisterError(err) ? err.code : "CRASH" },
         "local scratch launch retained for fenced recovery",
@@ -3914,15 +4202,19 @@ export async function* launchLocalPackageAssistantStaged(
     // Release any open permission deferred the turn created: deleting the
     // supervisor session purges all pending deferreds for it (purgeSession).
     if (createdSessionId) {
-      await deleteScratchSupervisorSessionIfLive(createdSessionId, runId).catch(
-        (delErr) =>
-          log.error(
-            {
-              runId,
-              delErr: delErr instanceof Error ? delErr.message : String(delErr),
-            },
-            "failed to release supervisor session on assistant launch failure",
-          ),
+      await deleteScratchSupervisorSessionIfLive(
+        createdSessionId,
+        runId,
+        undefined,
+        db,
+      ).catch((delErr) =>
+        log.error(
+          {
+            runId,
+            delErr: delErr instanceof Error ? delErr.message : String(delErr),
+          },
+          "failed to release supervisor session on assistant launch failure",
+        ),
       );
     }
     await markScratchCrashed({
@@ -4235,6 +4527,61 @@ export async function queueScratchRecoverMessageBehind(
   return true;
 }
 
+function isSenderGrantRevokedError(err: unknown): err is MaisterError {
+  if (!isMaisterError(err)) return false;
+  if (
+    err.code === "UNAUTHORIZED" ||
+    err.code === "ACCOUNT_INACTIVE" ||
+    err.code === "PASSWORD_CHANGE_REQUIRED"
+  ) {
+    return true;
+  }
+
+  return (
+    err.code === "PRECONDITION" &&
+    (err.details?.reason === "run_unavailable" ||
+      err.details?.reason === "knowledge_reference_unavailable")
+  );
+}
+
+function blockedSenderGrantFields(messageId: string, err: MaisterError) {
+  const reason =
+    typeof err.details?.reason === "string"
+      ? err.details.reason
+      : "sender_grant_revoked";
+
+  return {
+    reason,
+    values: {
+      errorCode: err.code,
+      errorMessage: "Queued turn blocked because sender authorization changed",
+      errorMetadata: { reason, blockedMessageId: messageId },
+      updatedAt: new Date(),
+    },
+  };
+}
+
+type QueuedScratchClaim =
+  | {
+      skipped:
+        "not_waiting" | "nothing_queued" | "candidate_changed" | "cas_lost";
+    }
+  | { skipped: "sender_unauthorized"; error: MaisterError }
+  | {
+      intent: ScratchPromptIntent;
+      message: {
+        id: string;
+        sequence: number;
+        content: string;
+        createdAt: Date;
+      };
+      isLocalPackageAssistant: boolean;
+      hostSessionId: string;
+      capabilityAgent: string | null;
+      remaining: number;
+      attachments: ReturnType<typeof promptAttachmentOrder>;
+    };
+
 /** Detached: a dispatch awaits the whole next turn, and no caller of this
  * waits for it (ADR-182 C27). */
 export function wakeQueuedScratchDispatch(
@@ -4401,11 +4748,8 @@ export async function dispatchQueuedScratchMessages(
         );
       }
     } catch (grantErr) {
-      const reason =
-        isMaisterError(grantErr) && typeof grantErr.details?.reason === "string"
-          ? grantErr.details.reason
-          : "sender_grant_revoked";
-      const code = isMaisterError(grantErr) ? grantErr.code : "UNAUTHORIZED";
+      if (!isSenderGrantRevokedError(grantErr)) throw grantErr;
+      const blocked = blockedSenderGrantFields(queued.id, grantErr);
 
       await db.transaction(async (tx: Db) => {
         await lockScratchRunRows(tx, runId);
@@ -4417,21 +4761,12 @@ export async function dispatchQueuedScratchMessages(
         if (waiting?.dialogStatus !== "WaitingForUser") return;
         await tx
           .update(scratchRuns)
-          .set({
-            errorCode: code,
-            errorMessage:
-              "Queued turn blocked because sender authorization changed",
-            errorMetadata: {
-              reason,
-              blockedMessageId: queued.id,
-            },
-            updatedAt: new Date(),
-          })
+          .set(blocked.values)
           .where(eq(scratchRuns.runId, runId));
       });
       if (opts.source === "redrive") {
         log.warn(
-          { runId, reason },
+          { runId, reason: blocked.reason },
           "scratch-queued-redrive-blocked-unauthorized-sender",
         );
 
@@ -4450,8 +4785,16 @@ export async function dispatchQueuedScratchMessages(
   let execution: ScratchExecution;
   let reboundQuestion: ScratchQuestionRebind | null = null;
 
-  const cleanupUncommittedQuestionRebinds = (reasonCode: string) =>
-    abandonScratchQuestionRebind(db, reboundQuestion, reasonCode);
+  const cleanupUncommittedQuestionRebinds = (
+    reasonCode: string,
+    preserveAvailable = false,
+  ) =>
+    abandonScratchQuestionRebind(
+      db,
+      reboundQuestion,
+      reasonCode,
+      preserveAvailable ? { preserveAvailable: true } : undefined,
+    );
 
   try {
     execution = await scratchExecution(db, runId, executionHosts);
@@ -4480,7 +4823,23 @@ export async function dispatchQueuedScratchMessages(
       ? await readQueuedBranchLaunchPayload(db, runId, queued.id)
       : null;
   } catch (err) {
-    await cleanupUncommittedQuestionRebinds("queued_bind_refused");
+    if (opts.signal?.aborted) {
+      return { dispatched: false };
+    }
+    if (isYieldedScratchTurn(err)) {
+      log.warn(
+        {
+          runId,
+          reason: isMaisterError(err) ? err.details?.reason : undefined,
+        },
+        "driver-yielded",
+      );
+      throw err;
+    }
+    await cleanupUncommittedQuestionRebinds(
+      "queued_bind_refused",
+      isTransientRebindFailure(err),
+    );
     // Binding precedes the claim: a refusal cannot strand a prompted row.
     // Preserve a sanitized retry diagnostic only while this queue still waits.
     const safeReason =
@@ -4542,11 +4901,17 @@ export async function dispatchQueuedScratchMessages(
 
     await prepareScratchPromptAuthoring(db, runId);
   } catch (err) {
-    await cleanupUncommittedQuestionRebinds("queued_authoring_failed");
+    await cleanupUncommittedQuestionRebinds(
+      "queued_authoring_failed",
+      isTransientRebindFailure(err),
+    );
     throw err;
   }
 
-  const claim = await db.transaction(async (tx: Db) => {
+  let claim: QueuedScratchClaim;
+
+  try {
+    const runClaim: (tx: Db) => Promise<QueuedScratchClaim> = async (tx) => {
       await lockScratchRunRows(tx, runId);
       const [scratch] = await tx
         .select({
@@ -4623,27 +4988,12 @@ export async function dispatchQueuedScratchMessages(
             );
           }
         } catch (grantErr) {
-          const reason =
-            isMaisterError(grantErr) &&
-            typeof grantErr.details?.reason === "string"
-              ? grantErr.details.reason
-              : "sender_grant_revoked";
-          const code = isMaisterError(grantErr)
-            ? grantErr.code
-            : "UNAUTHORIZED";
+          if (!isSenderGrantRevokedError(grantErr)) throw grantErr;
+          const blocked = blockedSenderGrantFields(oldest.id, grantErr);
 
           await tx
             .update(scratchRuns)
-            .set({
-              errorCode: code,
-              errorMessage:
-                "Queued turn blocked because sender authorization changed",
-              errorMetadata: {
-                reason,
-                blockedMessageId: oldest.id,
-              },
-              updatedAt: new Date(),
-            })
+            .set(blocked.values)
             .where(eq(scratchRuns.runId, runId));
 
           return { skipped: "sender_unauthorized" as const, error: grantErr };
@@ -4704,6 +5054,7 @@ export async function dispatchQueuedScratchMessages(
           asc(scratchAttachments.createdAt),
           asc(scratchAttachments.id),
         );
+
       if (reboundQuestion)
         await commitScratchQuestionRebind(tx, reboundQuestion);
       const attachments = [...stored, ...(reboundQuestion?.attachments ?? [])];
@@ -4777,28 +5128,36 @@ export async function dispatchQueuedScratchMessages(
         remaining: remaining?.count ?? 0,
         attachments: promptAttachmentOrder(attachments),
       };
-  }).catch(async (err: unknown): Promise<never> => {
-    await cleanupUncommittedQuestionRebinds("queued_claim_failed");
+    };
+
+    claim = await db.transaction(runClaim);
+  } catch (err) {
+    await cleanupUncommittedQuestionRebinds(
+      "queued_claim_failed",
+      isTransientRebindFailure(err),
+    );
     throw err;
-  });
+  }
 
   if ("skipped" in claim) {
-    await cleanupUncommittedQuestionRebinds(`queued_claim_${claim.skipped}`);
-  }
-  if (claim.skipped === "candidate_changed") {
-    return dispatchQueuedScratchMessages(db, runId, executionHosts, opts);
-  }
-  if (claim.skipped === "sender_unauthorized") {
-    if (opts.source === "redrive") {
-      log.warn(
-        { runId, reason: "sender_grant_revoked" },
-        "scratch-queued-redrive-blocked-unauthorized-sender",
-      );
-      return { dispatched: false, skipped: "not_waiting" };
+    await cleanupUncommittedQuestionRebinds(
+      `queued_claim_${claim.skipped}`,
+      claim.skipped === "candidate_changed",
+    );
+    if (claim.skipped === "candidate_changed") {
+      return dispatchQueuedScratchMessages(db, runId, executionHosts, opts);
     }
-    throw claim.error;
-  }
-  if ("skipped" in claim) {
+    if (claim.skipped === "sender_unauthorized") {
+      if (opts.source === "redrive") {
+        log.warn(
+          { runId, reason: "sender_grant_revoked" },
+          "scratch-queued-redrive-blocked-unauthorized-sender",
+        );
+
+        return { dispatched: false, skipped: "not_waiting" };
+      }
+      throw claim.error;
+    }
     log.info(
       { runId, reason: claim.skipped },
       "scratch-queued-dispatch-skipped",
@@ -4909,15 +5268,19 @@ export async function failScratchMessageTurn(args: {
   // idempotent on an already-gone session. Project scratch runs keep their
   // prior behavior (supervisor purge on the natural session exit).
   if (args.isLocalPackageAssistant) {
-    await deleteScratchSupervisorSessionIfLive(args.hostSessionId, runId).catch(
-      (delErr) =>
-        log.error(
-          {
-            runId,
-            delErr: delErr instanceof Error ? delErr.message : String(delErr),
-          },
-          "failed to release supervisor session on assistant turn failure",
-        ),
+    await deleteScratchSupervisorSessionIfLive(
+      args.hostSessionId,
+      runId,
+      undefined,
+      db,
+    ).catch((delErr) =>
+      log.error(
+        {
+          runId,
+          delErr: delErr instanceof Error ? delErr.message : String(delErr),
+        },
+        "failed to release supervisor session on assistant turn failure",
+      ),
     );
   }
   await markScratchCrashed({ db, runId, err }).catch((markErr) =>
@@ -5095,6 +5458,51 @@ async function appendScratchUserMessage(args: {
 
   if (preReplay) return preReplay;
 
+  const assertMessageAdmissible = (
+    targetRun: { status: RunStatus; projectId: string | null },
+    targetScratch: {
+      dialogStatus: ScratchDialogStatus;
+      errorMetadata?: { reason?: unknown } | null;
+    },
+    hostSessionId: string | null,
+  ) => {
+    if (targetScratch.errorMetadata?.reason === "context_exhausted") {
+      throw new MaisterError(
+        "ACP_PROTOCOL",
+        "Scratch session context window exhausted",
+        { details: { reason: "context_exhausted" } },
+      );
+    }
+    const arm = assertScratchCanAcceptUserMessage({
+      runId: args.runId,
+      runStatus: targetRun.status,
+      dialogStatus: targetScratch.dialogStatus,
+      // Stage B: the logical-session pointer is the sole live delivery
+      // authority. The deprecated scratch mirror must not select an ACP
+      // session, including during the destructive-migration preflight.
+      hostSessionId,
+    });
+
+    // ADR-182 D-D5: only a project scratch run takes a message while its
+    // agent is busy. A local-package assistant keeps the idle-only gate on
+    // every route that reaches here (ADR-097), not only in its own UI.
+    if (arm === "busy" && (!args.acceptWhileBusy || !targetRun.projectId)) {
+      throw new MaisterError(
+        "CONFLICT",
+        `scratch run ${args.runId} is ${targetScratch.dialogStatus}; user input is not accepted now`,
+      );
+    }
+
+    return arm;
+  };
+  const preSession = await loadActiveRunSession(args.db, args.runId);
+
+  assertMessageAdmissible(
+    preRows.run,
+    preRows.scratch,
+    preSession?.hostSessionId ?? null,
+  );
+
   const execution = await scratchExecution(
     args.db,
     args.runId,
@@ -5113,17 +5521,30 @@ async function appendScratchUserMessage(args: {
       execution.client.host.kind === "outbound"
         ? await readActiveDeliveryLease(args.db, execution.client.host.id)
         : null;
-    if (maxUploadBytes > MAX_OBJECT_RESPONSE_BYTES) {
-      const multiWindowDecision = evaluateHostCapability(
+
+    if (args.uploadedFiles.length > 0) {
+      const requireMultiWindowUpload =
+        execution.client.host.kind === "outbound" &&
+        maxUploadBytes > MAX_OBJECT_RESPONSE_BYTES;
+      const mediaDecision = evaluateHostCapability(
         execution.client.host,
         lease,
-        { kind: "data_plane_media", requireMultiWindowUpload: true },
+        {
+          kind: "data_plane_media",
+          ...(requireMultiWindowUpload
+            ? { requireMultiWindowUpload: true }
+            : {}),
+        },
       );
-      if (!multiWindowDecision.allowed) {
+
+      if (!mediaDecision.allowed) {
         throw new MaisterError(
           "EXECUTOR_UNAVAILABLE",
-          "The execution host does not support uploads larger than 8 MiB",
-          { details: { reason: multiWindowDecision.reason } },
+          requireMultiWindowUpload &&
+            mediaDecision.reason === "multi_window_upload_unsupported"
+            ? "The execution host does not support uploads larger than 8 MiB"
+            : "The execution host does not support uploaded file attachments",
+          { details: { reason: mediaDecision.reason } },
         );
       }
     }
@@ -5146,12 +5567,58 @@ async function appendScratchUserMessage(args: {
   const messageId = args.messageId ?? randomUUID();
   let provisionalCaptureId: string | null = null;
   const publicationToken = randomUUID();
-  const abandonProvisional = async (reason: string): Promise<void> => {
-    if (!provisionalCaptureId) return;
+  const abandonProvisional = async (
+    reason: string,
+    allowUnleasedStaged = false,
+  ): Promise<void> => {
+    const captureId = provisionalCaptureId;
+
+    if (!captureId) return;
+    provisionalCaptureId = null;
     try {
+      if (allowUnleasedStaged) {
+        const batches = await args.db.transaction(async (tx: Db) => {
+          await lockScratchRunRows(tx, args.runId);
+          const [staged] = await tx
+            .select({
+              id: scratchTurnInputCaptures.id,
+              executionAssignmentId:
+                scratchTurnInputCaptures.executionAssignmentId,
+            })
+            .from(scratchTurnInputCaptures)
+            .where(
+              and(
+                eq(scratchTurnInputCaptures.id, captureId),
+                eq(scratchTurnInputCaptures.state, "staged"),
+                isNull(scratchTurnInputCaptures.leaseToken),
+              ),
+            )
+            .for("update");
+
+          if (!staged) return [] as AbandonedProvisionalObjectBatch[];
+
+          return retireScratchCapturesInTx(
+            tx,
+            args.runId,
+            [staged],
+            "abandoned",
+            reason,
+            new Date(),
+          );
+        });
+
+        if (batches.length > 0) {
+          await cleanupAbandonedProvisionalObjects(args.db, batches, {
+            client: execution.client,
+            executionHosts: args.executionHosts,
+          });
+        }
+
+        return;
+      }
       await abandonScratchTurnInputCapture(
         args.db,
-        provisionalCaptureId,
+        captureId,
         "abandoned",
         reason,
         {
@@ -5165,7 +5632,7 @@ async function appendScratchUserMessage(args: {
       log.warn(
         {
           runId: args.runId,
-          captureId: provisionalCaptureId,
+          captureId,
           code: isMaisterError(error) ? error.code : "CRASH",
         },
         "scratch-message-upload-cleanup-deferred",
@@ -5210,6 +5677,9 @@ async function appendScratchUserMessage(args: {
         },
       );
       if (pubResult.outcome !== "published") {
+        if (pubResult.reason === "not_claimable") {
+          await abandonProvisional("not_claimable", true);
+        }
         throw new MaisterError(
           "CONFLICT",
           "Upload publication was preempted before commit",
@@ -5282,32 +5752,11 @@ async function appendScratchUserMessage(args: {
         );
       }
 
-      if (scratch.errorMetadata?.reason === "context_exhausted")
-        throw new MaisterError(
-          "ACP_PROTOCOL",
-          "Scratch session context window exhausted",
-          {
-            details: { reason: "context_exhausted" },
-          },
-        );
-      const arm = assertScratchCanAcceptUserMessage({
-        runId: args.runId,
-        runStatus: lockedRun.status,
-        dialogStatus: scratch.dialogStatus,
-        // Stage B: the logical-session pointer is the sole live delivery
-        // authority. The deprecated scratch mirror must not select an ACP
-        // session, including during the destructive-migration preflight.
-        hostSessionId: activeSession?.hostSessionId ?? null,
-      });
-
-      // ADR-182 D-D5: only a project scratch run takes a message while its
-      // agent is busy. A local-package assistant keeps the idle-only gate on
-      // every route that reaches here (ADR-097), not only in its own UI.
-      if (arm === "busy" && (!args.acceptWhileBusy || !run.projectId))
-        throw new MaisterError(
-          "CONFLICT",
-          `scratch run ${args.runId} is ${scratch.dialogStatus}; user input is not accepted now`,
-        );
+      const arm = assertMessageAdmissible(
+        lockedRun,
+        scratch,
+        activeSession?.hostSessionId ?? null,
+      );
       const hostSessionId = activeSession?.hostSessionId as string;
       const capabilityAgent = activeSession?.capabilityAgent ?? null;
       const isHostOwned = workspace.ownershipKind === "host_owned";
@@ -5919,6 +6368,8 @@ export async function sendLocalPackageAssistantMessage(args: {
     await deleteScratchSupervisorSessionIfLive(
       appended.hostSessionId,
       args.runId,
+      undefined,
+      db,
     ).catch((delErr) =>
       log.error(
         {
@@ -5958,10 +6409,11 @@ async function deleteScratchSupervisorSessionIfLive(
   sessionId: string,
   runId: string,
   hosts?: ExecutionHosts,
+  db: Db = getDb(),
 ): Promise<boolean> {
   // A `session.delete` is a teardown kind: it binds the run's newest
   // assignment even when that incarnation is already released.
-  const client = await (hosts ?? createExecutionHosts()).forRun(runId, {
+  const client = await (hosts ?? createExecutionHosts({ db })).forRun(runId, {
     teardown: true,
   });
 
@@ -6094,6 +6546,89 @@ export async function interruptScratchRun(
   return { runId, cancelled, dialogStatus: scratch.dialogStatus };
 }
 
+const PRE_CREATE_STAGES = new Set<string>([
+  "pending_workspace",
+  "pending_inputs",
+  "ready_for_create",
+  "claimed_for_create",
+]);
+
+function isPreCreateStage(stage: string | null | undefined): boolean {
+  return typeof stage === "string" && PRE_CREATE_STAGES.has(stage);
+}
+
+function isScratchWorkspaceActive(
+  workspace: {
+    removedAt: Date | null;
+    ownershipKind?: string | null;
+    executionWorkspaceId?: string | null;
+  } | null,
+  runStatus: RunStatus,
+  preCreateStage: string | null | undefined,
+  dialogStatus?: ScratchDialogStatus,
+): boolean {
+  if (!workspace || workspace.removedAt) return false;
+  if (isPreCreateStage(preCreateStage) || preCreateStage === "blocked") {
+    return false;
+  }
+  if (
+    workspace.ownershipKind === "host_owned" &&
+    (workspace.executionWorkspaceId === null || runStatus === "Pending")
+  ) {
+    return false;
+  }
+
+  return !(preCreateStage === "create_issued" && dialogStatus === "Starting");
+}
+
+async function assertNoUnresolvedScratchCreateHandoff(
+  txOrDb: Db,
+  runId: string,
+  assignmentId: string | null,
+  scratch: {
+    preCreateStage: string | null | undefined;
+    dialogStatus: ScratchDialogStatus;
+  },
+): Promise<void> {
+  if (
+    scratch.preCreateStage !== "create_issued" ||
+    scratch.dialogStatus !== "Starting"
+  ) {
+    return;
+  }
+  const [latestCreate] = await txOrDb
+    .select({
+      state: executionCommands.state,
+      transportState: executionCommands.transportState,
+    })
+    .from(executionCommands)
+    .where(
+      and(
+        eq(executionCommands.runId, runId),
+        assignmentId
+          ? eq(executionCommands.executionAssignmentId, assignmentId)
+          : undefined,
+        eq(executionCommands.kind, "session.create"),
+      ),
+    )
+    .orderBy(desc(executionCommands.createdAt), desc(executionCommands.id))
+    .limit(1);
+
+  const terminalCreate =
+    latestCreate !== undefined &&
+    (latestCreate.state === "failed" || latestCreate.state === "fenced") &&
+    latestCreate.transportState !== "unknown" &&
+    latestCreate.transportState !== "reconciliation_required";
+
+  if (!terminalCreate) {
+    throw new MaisterError(
+      "CONFLICT",
+      "Stop is unavailable while session creation handoff is still resolving",
+      { details: { reason: "addressed_stop_pending" } },
+    );
+  }
+}
+
 export async function stopScratchWorkbench(
   runId: string,
   opts: {
@@ -6142,23 +6677,119 @@ export async function stopScratchWorkbench(
       dialogStatus: terminal.dialogStatus,
       runStatus: terminal.runStatus,
       supervisorStopped: false,
-      workspaceActive: Boolean(
-        workspace &&
-          !workspace.removedAt &&
-          (workspace.ownershipKind !== "host_owned" ||
-            workspace.executionWorkspaceId !== null),
+      workspaceActive: isScratchWorkspaceActive(
+        workspace,
+        terminal.runStatus,
+        scratch.preCreateStage,
+        terminal.dialogStatus,
       ),
       stopped: false,
     };
   }
 
+  const hasAddressedStopRequested =
+    workspace?.ownershipKind === "host_owned" && run.executionAssignmentId
+      ? Boolean(
+          (
+            await db
+              .select({
+                addressedStopRequestedAt:
+                  executionAssignments.addressedStopRequestedAt,
+              })
+              .from(executionAssignments)
+              .where(
+                and(
+                  eq(executionAssignments.id, run.executionAssignmentId),
+                  eq(executionAssignments.state, "active"),
+                ),
+              )
+          )[0]?.addressedStopRequestedAt,
+        )
+      : false;
+
+  if (!hasAddressedStopRequested) {
+    await assertNoUnresolvedScratchCreateHandoff(
+      db,
+      runId,
+      run.executionAssignmentId ?? null,
+      scratch,
+    );
+  }
+
+  // ADR-245 T28: for host-owned Scratch Runs (including `Pending` before
+  // `executionWorkspaceId` exists), retain addressed stop intent first so
+  // background upload/prepare/create workers fence immediately, stop any live
+  // supervisor session, and PROVE host quiescence BEFORE releasing capacity.
   let addressedStopClaim: Awaited<ReturnType<typeof claimAddressedRunStop>> | undefined;
   if (workspace?.ownershipKind === "host_owned" && !workspace.removedAt) {
-    if (!opts.requestedBy) throw new MaisterError("UNAUTHORIZED", "Scratch Stop requires its requesting operator");
-    addressedStopClaim = await claimAddressedRunStop(db, runId, opts.requestedBy);
-    if (!addressedStopClaim.alreadyStopped)
-      await settleAddressedWorkloadStops(db, addressedStopClaim, { timeoutMs: opts.settleTimeoutMs });
+    if (!opts.requestedBy)
+      throw new MaisterError(
+        "UNAUTHORIZED",
+        "Scratch Stop requires its requesting operator",
+      );
+    addressedStopClaim = await claimAddressedRunStop(
+      db,
+      runId,
+      opts.requestedBy,
+    );
   }
+
+  // For local-upload (`legacy_path`) pre-create Runs, `guard_addressed_stop_owner`
+  // restricts `addressed_stop_requested_at` to `host_owned`, so fence the
+  // pre-create stage before awaiting workload quiescence.
+  const legacyPreCreateAssignmentId: string | null =
+    workspace?.ownershipKind === "legacy_path" &&
+    (isPreCreateStage(scratch.preCreateStage) ||
+      scratch.preCreateStage === "blocked")
+      ? await db.transaction(async (tx: Db) => {
+          await lockScratchRunRows(tx, runId);
+          const [curRun] = await tx
+            .select({ executionAssignmentId: runs.executionAssignmentId })
+            .from(runs)
+            .where(eq(runs.id, runId));
+          const [curScratch] = await tx
+            .select({
+              dialogStatus: scratchRuns.dialogStatus,
+              preCreateStage: scratchRuns.preCreateStage,
+            })
+            .from(scratchRuns)
+            .where(eq(scratchRuns.runId, runId));
+
+          if (
+            !curRun ||
+            !curScratch ||
+            isTerminalScratchDialogStatus(curScratch.dialogStatus)
+          ) {
+            return null;
+          }
+          await assertNoUnresolvedScratchCreateHandoff(
+            tx,
+            runId,
+            curRun.executionAssignmentId ?? null,
+            curScratch,
+          );
+          if (isPreCreateStage(curScratch.preCreateStage)) {
+            await tx
+              .update(scratchRuns)
+              .set({
+                preCreateStage: "blocked" as const,
+                preCreateLeaseToken: null,
+                preCreateLeaseExpiresAt: null,
+                preCreateNextAttemptAt: null,
+                updatedAt: new Date(),
+              })
+              .where(
+                and(
+                  eq(scratchRuns.runId, runId),
+                  sql`NOT EXISTS (SELECT 1 FROM ${executionCommands} c WHERE c.run_id = ${runId} AND c.kind = 'session.create')`,
+                ),
+              );
+          }
+
+          return curRun.executionAssignmentId ?? null;
+        })
+      : null;
+
   const now = new Date();
   let supervisorStopped = false;
 
@@ -6169,7 +6800,69 @@ export async function stopScratchWorkbench(
       activeSession.hostSessionId,
       runId,
       opts.executionHosts,
+      db,
     );
+  }
+
+  const settleClaim =
+    addressedStopClaim && !addressedStopClaim.alreadyStopped
+      ? addressedStopClaim
+      : legacyPreCreateAssignmentId
+        ? {
+            runId,
+            assignmentId: legacyPreCreateAssignmentId,
+            commands: [] as readonly string[],
+          }
+        : null;
+
+  if (settleClaim) {
+    await settleAddressedWorkloadStops(db, settleClaim, {
+      timeoutMs: opts.settleTimeoutMs,
+    });
+
+    // B2: If an in-flight `session.create` succeeded while we waited for
+    // workload quiescence, delete the newly created live supervisor session
+    // BEFORE releasing the assignment or host capacity slot.
+    const postSettleSession = await loadActiveRunSession(db, runId);
+    const liveSessionIds = new Set<string>();
+
+    if (
+      postSettleSession?.hostSessionId &&
+      postSettleSession.hostSessionId !== activeSession?.hostSessionId
+    ) {
+      liveSessionIds.add(postSettleSession.hostSessionId);
+    }
+    const postSettleIncarnations = await db
+      .select({ hostSessionId: runSessionIncarnations.hostSessionId })
+      .from(runSessionIncarnations)
+      .where(
+        and(
+          eq(
+            runSessionIncarnations.executionAssignmentId,
+            settleClaim.assignmentId,
+          ),
+          inArray(runSessionIncarnations.state, ["created", "active"]),
+        ),
+      );
+
+    for (const inc of postSettleIncarnations) {
+      if (
+        inc.hostSessionId &&
+        inc.hostSessionId !== activeSession?.hostSessionId
+      ) {
+        liveSessionIds.add(inc.hostSessionId);
+      }
+    }
+    for (const hostSessionId of liveSessionIds) {
+      const deleted = await deleteScratchSupervisorSessionIfLive(
+        hostSessionId,
+        runId,
+        opts.executionHosts,
+        db,
+      );
+
+      if (deleted) supervisorStopped = true;
+    }
   }
 
   let abandonedBatches: AbandonedProvisionalObjectBatch[] = [];
@@ -6180,50 +6873,12 @@ export async function stopScratchWorkbench(
     // stop, discard or crash that ended the dialog first wins, and this one
     // writes — and emits — nothing.
     await lockScratchRunRows(tx, runId);
-    if (addressedStopClaim && !addressedStopClaim.alreadyStopped) {
-      const [stillActiveWorkload] = await tx
-        .select({ id: executionCommands.id })
-        .from(executionCommands)
-        .where(
-          and(
-            eq(
-              executionCommands.executionAssignmentId,
-              addressedStopClaim.assignmentId,
-            ),
-            inArray(executionCommands.kind, [
-              "session.create",
-              "workspace.prepare",
-              "workspace.materialize",
-              "workspace.checkpoint",
-              "workspace.restore",
-              "runtime_object.reserve",
-              "runtime_object.upload",
-            ]),
-            or(
-              inArray(executionCommands.state, [
-                "queued",
-                "delivering",
-                "accepted",
-              ]),
-              inArray(executionCommands.transportState, [
-                "unknown",
-                "reconciliation_required",
-              ]),
-            ),
-          ),
-        )
-        .limit(1);
-
-      if (stillActiveWorkload) {
-        throw new MaisterError(
-          "EXECUTOR_UNAVAILABLE",
-          "Stop is waiting for the selected supervisor to prove workload retirement",
-          { details: { reason: "addressed_stop_pending" } },
-        );
-      }
-    }
     const [lockedRun] = await tx
-      .select({ status: runs.status, projectId: runs.projectId })
+      .select({
+        status: runs.status,
+        projectId: runs.projectId,
+        executionAssignmentId: runs.executionAssignmentId,
+      })
       .from(runs)
       .where(eq(runs.id, runId));
     const [locked] = await tx
@@ -6241,6 +6896,12 @@ export async function stopScratchWorkbench(
     if (!locked || !lockedRun) throw unavailableScratchRun();
     if (isTerminalScratchDialogStatus(locked.dialogStatus)) {
       await closeOpenScratchPermissions(tx, runId, now);
+      workspaceActive = isScratchWorkspaceActive(
+        lockedWorkspace ?? null,
+        lockedRun.status,
+        locked.preCreateStage,
+        locked.dialogStatus,
+      );
 
       return {
         dialogStatus: locked.dialogStatus,
@@ -6248,26 +6909,59 @@ export async function stopScratchWorkbench(
         stopped: false,
       };
     }
+    if (!addressedStopClaim && !hasAddressedStopRequested) {
+      await assertNoUnresolvedScratchCreateHandoff(
+        tx,
+        runId,
+        lockedRun.executionAssignmentId ?? null,
+        locked,
+      );
+    }
+    const inPreCreateStage = isPreCreateStage(locked.preCreateStage);
+    const quiesceAssignmentId =
+      addressedStopClaim && !addressedStopClaim.alreadyStopped
+        ? addressedStopClaim.assignmentId
+        : lockedWorkspace?.ownershipKind === "legacy_path" &&
+            (inPreCreateStage || locked.preCreateStage === "blocked")
+          ? (lockedRun.executionAssignmentId ?? null)
+          : null;
 
-    // ADR-245 T28: `Pending` or pre-materialization (`executionWorkspaceId === null`)
-    // host-owned Scratch Runs MUST settle to `Abandoned` (NEVER `Review`).
-    workspaceActive = Boolean(
-      lockedWorkspace &&
-        !lockedWorkspace.removedAt &&
-        (lockedWorkspace.ownershipKind !== "host_owned" ||
-          (lockedWorkspace.executionWorkspaceId !== null &&
-            lockedRun.status !== "Pending" &&
-            locked.preCreateStage !== "blocked")),
+    if (quiesceAssignmentId) {
+      const assignmentCommands = await tx
+        .select()
+        .from(executionCommands)
+        .where(
+          and(
+            eq(executionCommands.executionAssignmentId, quiesceAssignmentId),
+            inArray(executionCommands.kind, [
+              ...STOP_BLOCKING_COMMAND_KINDS,
+              "workspace.cancel",
+            ]),
+          ),
+        );
+
+      if (hasPendingStopBlockingCommands(assignmentCommands)) {
+        throw new MaisterError(
+          "EXECUTOR_UNAVAILABLE",
+          "Stop is waiting for the selected supervisor to prove workload retirement",
+          { details: { reason: "addressed_stop_pending" } },
+        );
+      }
+    }
+
+    // ADR-245 T28: `Pending`, pre-materialization, and unstarted pre-create
+    // (including `claimed_for_create` and `legacy_path` upload) Scratch Runs
+    // MUST settle to `Abandoned` (NEVER `Review`).
+    workspaceActive = isScratchWorkspaceActive(
+      lockedWorkspace ?? null,
+      lockedRun.status,
+      locked.preCreateStage,
+      locked.dialogStatus,
     );
     const nextDialogStatus = dialogStatusAfterSupervisorStop({
       hasWorkspace: workspaceActive,
     });
     const nextRunStatus = runStatusForDialogStatus(nextDialogStatus);
-    const inPreCreateStage =
-      locked.preCreateStage === "pending_workspace" ||
-      locked.preCreateStage === "pending_inputs" ||
-      locked.preCreateStage === "ready_for_create" ||
-      locked.preCreateStage === "claimed_for_create";
 
     await tx
       .update(scratchRuns)
