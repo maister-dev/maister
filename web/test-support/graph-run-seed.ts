@@ -39,6 +39,7 @@ export type SeedGraphRunOptions = {
   flowRefId?: string;
   installedPath?: string;
   agent?: TestRunnerAgent;
+  executorId?: string;
   /** projects.repo_path; also the default workspaces.parent_repo_path. */
   repoPath?: string;
   /** Seed a flow_revisions row and set runs.flow_revision_id to it. */
@@ -81,7 +82,7 @@ export async function seedGraphRun(
 ): Promise<SeededGraphRun> {
   const projectId = randomUUID();
   const slug = `proj-${projectId.slice(0, 8)}`;
-  const executorId = randomUUID();
+  const executorId = options.executorId ?? randomUUID();
   const flowId = randomUUID();
   const taskId = randomUUID();
   const runId = randomUUID();

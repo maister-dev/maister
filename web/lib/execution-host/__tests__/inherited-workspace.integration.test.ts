@@ -161,6 +161,7 @@ async function reserveWorkspaceFixture(options?: {
   fixture?: string;
   fixtureArgs?: string[];
   agent?: "codex";
+  graph?: { manifest: unknown; runnerId: string };
   upgradeRetainedSync?: true;
 }) {
   const validation = `printf 'validation continued%s' "{{ review_comments ?? '' }}"`;
@@ -184,7 +185,7 @@ async function reserveWorkspaceFixture(options?: {
   session.userId = await seedActiveUser(database.db);
   const seeded = await seedGraphRun(
     database.db,
-    {
+    options?.graph?.manifest ?? {
       schemaVersion: 1,
       name: "Addressed takeover",
       compat: { engine_min: "1.2.0" },
@@ -229,10 +230,30 @@ async function reserveWorkspaceFixture(options?: {
       repoPath: join(root, "web-has-no-repo"),
       workspace: false,
       agent: options?.agent,
+      executorId: options?.graph?.runnerId,
       flowRevision: true,
       run: { status: "Pending", createdByUserId: session.userId },
-      ...(cutoff ? { insertRun: async (run) => {
-        await testDb.pool.query(`INSERT INTO runs
+      ...(options?.graph
+        ? {
+            insertRun: async (run: typeof runs.$inferInsert) => {
+              if (!root || !options.graph)
+                throw new Error("Missing graph fixture");
+              const { insertConsensusCarrier } =
+                await import("@/test-support/consensus-carrier");
+              await insertConsensusCarrier(
+                testDb,
+                root,
+                options.graph.runnerId,
+                run,
+              );
+            },
+          }
+        : {}),
+      ...(cutoff
+        ? {
+            insertRun: async (run) => {
+              await testDb.pool.query(
+                `INSERT INTO runs
           (id, task_id, project_id, flow_id, flow_revision_id, flow_version, status, created_by_user_id)
           VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
           [run.id, run.taskId, run.projectId, run.flowId, run.flowRevisionId,
@@ -241,6 +262,26 @@ async function reserveWorkspaceFixture(options?: {
     },
   );
   const { projectId, runId } = seeded;
+  const { captureAddressedFlowPersonas } =
+    await import("@/lib/agents/addressed-flow-persona");
+  const { compileManifest } = await import("@/lib/flows/graph/compile");
+  const { parseExecutableStoredFlowManifest } =
+    await import("@/lib/flows/manifest-parser");
+  const personaFiles = options?.graph
+    ? await captureAddressedFlowPersonas(
+        db,
+        projectId,
+        compileManifest(
+          parseExecutableStoredFlowManifest(options.graph.manifest, {
+            code: "CONFIG",
+            surface: "fixture",
+            manifestLabel: "consensus graph",
+          }),
+        ),
+        "consensus-fixture:writer",
+        "ordinary",
+      )
+    : [];
   await rm(seeded.runtimeRoot, { recursive: true, force: true });
   await rm(seeded.worktreePath, { recursive: true, force: true });
   await addProjectMember(database.db, {
@@ -291,6 +332,7 @@ async function reserveWorkspaceFixture(options?: {
         inputDigest: "a".repeat(64),
       },
       [
+        ...personaFiles,
         {
           path: WORKSPACE_WORKLOAD_FILE,
           bytes: Buffer.from(
@@ -599,6 +641,172 @@ function privateCheckoutPath(
     state.close();
   }
 }
+
+it("IT-RPW-09 IT-EDGE-RPW-06 serializes shared writers against the retained parent generation", async () => {
+  const { db, projectId, runId, host, readWorkspace } =
+    await prepareWorkspaceFixture({ agent: "codex" });
+  await db.update(runs).set({ status: "Running" }).where(eq(runs.id, runId));
+  const [session] = await db
+    .select()
+    .from(runSessions)
+    .where(eq(runSessions.runId, runId));
+  if (!session.runnerId || !root || !database)
+    throw new Error("Missing shared writer fixture");
+  const { installConsensusWriter } =
+    await import("@/test-support/consensus-draft");
+  await installConsensusWriter(database, root, {
+    projectId,
+    runnerId: session.runnerId,
+  });
+  await db
+    .insert(platformRuntimeSettings)
+    .values({ id: "singleton", defaultRunnerId: session.runnerId })
+    .onConflictDoUpdate({
+      target: platformRuntimeSettings.id,
+      set: { defaultRunnerId: session.runnerId },
+    });
+  const { launchAgentRun } = await import("@/lib/agents/launch");
+  const parent = await readWorkspace();
+  const launch = (rootRunId: string) =>
+    launchAgentRun({
+      db,
+      projectId,
+      parentRunId: runId,
+      rootRunId,
+      agentId: "consensus-fixture:writer",
+      launchMode: "manual",
+      workspace: "worktree",
+      workspaceMode: "shared",
+      trigger: { source: "flow" },
+    });
+  await expect(launch(randomUUID())).rejects.toMatchObject({
+    code: "CONFLICT",
+    details: { reason: "delegation_root_changed" },
+  });
+  const children = [await launch(runId), await launch(runId)].map((child) => {
+    if ("deduped" in child)
+      throw new Error("Unexpected shared launch deduplication");
+    return child;
+  });
+  const { markWaitingOnChildren } =
+    await import("@/lib/runs/state-transitions");
+  expect(await markWaitingOnChildren(runId, { db })).toMatchObject({
+    ok: true,
+  });
+  for (const child of children) {
+    const [prepare] = await listCommandsForRun(db, child.runId);
+    expect(prepare).toMatchObject({
+      kind: "workspace.prepare",
+      executionHostId: host.id,
+      payload: {
+        mode: "sharedWorktree",
+        parentHandle: parent.executionWorkspaceId,
+        parentGeneration: parent.workspaceGeneration,
+      },
+    });
+    await vi.waitFor(
+      async () => {
+        await advanceAddressedWorkspaceAdmission(db, child.runId);
+        await projectCanonicalRuntimeObjects({ db, runId: child.runId });
+        await projectExecutionEvents({
+          db,
+          runId: child.runId,
+          projector: canonicalLifecycleProjector,
+        });
+        const [workspace] = await db
+          .select()
+          .from(workspaces)
+          .where(eq(workspaces.runId, child.runId));
+        expect(workspace).toMatchObject({
+          rootWorkspaceId: parent.id,
+          workspaceMaterializationGeneration: 1,
+          worktreePath: null,
+        });
+      },
+      { timeout: 20_000 },
+    );
+  }
+  const { tryStartRun } = await import("@/lib/scheduler");
+  const decisions = await Promise.all(
+    children.map((child) => tryStartRun(child.runId, { db })),
+  );
+  expect(decisions.filter((result) => result.started)).toHaveLength(1);
+  expect(await readWorkspace()).toMatchObject({
+    removedAt: null,
+    executionWorkspaceId: parent.executionWorkspaceId,
+    workspaceGeneration: parent.workspaceGeneration,
+  });
+}, 90000);
+
+it("IT-RPW-09 IT-EDGE-RPW-06 parks an addressed consensus graph without a Web checkout", async () => {
+  const runnerId = randomUUID();
+  const manifest = {
+    schemaVersion: 1,
+    name: "Park on B",
+    compat: { engine_min: "1.5.0" },
+    nodes: [
+      {
+        type: "consensus",
+        id: "decide",
+        prompt: "Review the proposed implementation.",
+        participants: [
+          { id: "author", runner: runnerId },
+          { id: "qa", agent: "consensus-fixture:writer" },
+        ],
+        material_axes: ["scope", "risk"],
+        rounds: { mode: "single_pass", max: 1 },
+        workspace: { mode: "repo_read" },
+        on_no_consensus: "escalate",
+        synthesizer: { agent: "consensus-fixture:writer" },
+        output: {
+          produces: [
+            { id: "consensus_plan", kind: "plan", current: true },
+            { id: "debate_log", kind: "human_note", current: true },
+          ],
+        },
+        transitions: { success: "done" },
+      },
+    ],
+  };
+  const { db, runId, readWorkspace } = await prepareWorkspaceFixture({
+    agent: "codex",
+    graph: { manifest, runnerId },
+  });
+  await db.update(runs).set({ status: "Running" }).where(eq(runs.id, runId));
+  const { readAddressedFlowPersona } =
+    await import("@/lib/agents/addressed-flow-persona");
+  const { consensusRoleStep } =
+    await import("@/lib/flows/graph/consensus/role-step");
+  const agentId = "consensus-fixture:writer";
+  for (const key of [
+    consensusRoleStep("decide", { verifier: "qa" }),
+    consensusRoleStep("decide", { synthesizer: true }),
+  ]) {
+    expect(
+      await readAddressedFlowPersona(db, runId, key, agentId),
+    ).toMatchObject({ stepId: key, agentId });
+  }
+  await expect(
+    readAddressedFlowPersona(
+      db,
+      runId,
+      consensusRoleStep("decide", { verifier: "author" }),
+      agentId,
+    ),
+  ).rejects.toMatchObject({ code: "PRECONDITION" });
+  const { runFlow } = await import("@/lib/flows/runner");
+  startCanonicalProjectionWorker();
+  await runFlow(runId, { db, executionHosts: createExecutionHosts({ db }) });
+  const [parked] = await db.select().from(runs).where(eq(runs.id, runId));
+  expect(parked.status).toBe("WaitingOnChildren");
+  expect((await getLatestAssignment(db, runId))?.state).toBe("released");
+  const drafts = await db
+    .select()
+    .from(runs)
+    .where(eq(runs.parentRunId, runId));
+  expect(drafts).toHaveLength(2);
+  expect((await readWorkspace()).removedAt).toBeNull();
+}, 90000);
 
 it("IT-RPW-09 IT-EDGE-RPW-06 prepares consensus drafts on the parent host and rejoins the same round", async () => {
   const { db, runId, projectId, initial, base, host, readWorkspace } =

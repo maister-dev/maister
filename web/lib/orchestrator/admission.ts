@@ -317,6 +317,7 @@ export async function admitDelegatedChild(
   tx: Db,
   args: {
     parentRunId: string;
+    expectedRootRunId?: string;
     incoming?: number;
     launchIntentId?: string;
     assignmentBounds?: { maxDepth: number; maxFanout: number };
@@ -326,6 +327,10 @@ export async function admitDelegatedChild(
   const incoming = args.incoming ?? 1;
 
   const chain = await lockDelegationTree(tx, args.parentRunId);
+  if (args.expectedRootRunId && chain.at(-1)?.id !== args.expectedRootRunId)
+    throw new MaisterError("CONFLICT", "The child workspace belongs to a different delegation tree", {
+      details: { reason: "delegation_root_changed" },
+    });
 
   if (!args.assignmentBounds) {
     const [nativeAppointment] = (

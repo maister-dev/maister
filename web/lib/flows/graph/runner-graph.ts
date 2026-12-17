@@ -2173,10 +2173,10 @@ async function executeNodeAction(
       return runConsensusNode({
         node,
         def,
-        loaded: requireProjectFlowRun(loaded),
+        loaded: requireRepositoryFlowRun(loaded),
         context,
         runtimeRoot: ctx.runtimeRoot,
-        worktreePath: requireFlowWorktree(ctx.worktreePath),
+        worktreePath: ctx.worktreePath,
         execution: ctx.execution,
         bindExecution: ctx.bindExecution,
         nodeAttemptId: ctx.nodeAttemptId,

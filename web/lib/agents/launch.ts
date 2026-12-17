@@ -2759,6 +2759,7 @@ async function launchAgentRunWithAdmission(
           }
           await admitDelegatedChild(tx, {
             parentRunId: input.parentRunId,
+            expectedRootRunId: input.rootRunId ?? undefined,
             ...(work && {
               assignmentBounds: work.bounds,
               reservedRunId: work.reservedRunId,
@@ -2921,7 +2922,15 @@ async function launchAgentRunWithAdmission(
               )
               .for("share");
 
-            if (!root?.executionWorkspaceId || !root.workspaceGeneration)
+            if (
+              !root?.executionWorkspaceId || !root.workspaceGeneration ||
+              !sharedRoot || root.id !== sharedRoot.id ||
+              root.executionWorkspaceId !== sharedRoot.executionWorkspaceId ||
+              root.workspaceGeneration !== sharedRoot.workspaceGeneration ||
+              !root.workspaceMaterializationGeneration ||
+              root.workspaceMaterializationGeneration !== sharedRoot.workspaceMaterializationGeneration ||
+              root.gitRecoveryClaim
+            )
               throw new MaisterError(
                 "PRECONDITION",
                 "Shared work requires a ready workspace on its original supervisor",

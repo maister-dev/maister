@@ -5,7 +5,7 @@ import type {
   StepResult,
 } from "@/lib/flows/types";
 import type { CompiledNode } from "../compile";
-import type { Db, LoadedProjectRun as LoadedRun } from "../runner-core";
+import type { Db, LoadedRepositoryRun as LoadedRun } from "../runner-core";
 import type { AgentExecution } from "@/lib/flows/runner-agent";
 import type { ConsensusNodeDef } from "./drafts";
 import type { ParsedConsensusVerdict } from "./verdict";
@@ -48,6 +48,7 @@ import { tallyConsensus, type ConsensusTallyResult } from "./tally";
 import { parseConsensusVerdict } from "./verdict";
 import { acquireConsensusAgentCapacity } from "./capacity";
 import { resolveConsensusRoleRuntime } from "./roles";
+import { consensusRoleStep } from "./role-step";
 import {
   latestConsensusRound,
   loadConsensusDraftEvidence,
@@ -107,7 +108,7 @@ type RunConsensusNodeInput = {
   loaded: LoadedRun;
   context: FlowContext;
   runtimeRoot: string;
-  worktreePath: string;
+  worktreePath: string | undefined;
   execution?: AgentExecution;
   bindExecution?: () => Promise<AgentExecution>;
   nodeAttemptId: string;
@@ -680,7 +681,10 @@ async function runVerifier(
         projectSlug: args.loaded.projectSlug,
         runId: args.loaded.run.id,
         scheduledRequestSnapshot: args.loaded.run.scheduledRequestSnapshot,
-        stepId: `${args.node.id}-verify`,
+        stepId:
+          args.worktreePath === undefined
+            ? consensusRoleStep(args.node.id, { verifier: args.verifierId })
+            : `${args.node.id}-verify`,
         sessionName: args.sessionName,
         nodeAttemptId: args.nodeAttemptId,
         worktreePath: args.worktreePath,
@@ -1231,7 +1235,10 @@ async function synthesizeConsensus(
         projectSlug: args.loaded.projectSlug,
         runId: args.loaded.run.id,
         scheduledRequestSnapshot: args.loaded.run.scheduledRequestSnapshot,
-        stepId: `${args.node.id}-synthesize`,
+        stepId:
+          args.worktreePath === undefined
+            ? consensusRoleStep(args.node.id, { synthesizer: true })
+            : `${args.node.id}-synthesize`,
         sessionName: `${args.node.id}-synthesize`,
         nodeAttemptId: args.nodeAttemptId,
         worktreePath: args.worktreePath,
