@@ -193,17 +193,11 @@ export async function evaluateOperationDemand(
         (method) => !lease.effectiveOperations.includes(method),
       )
     : undefined;
-  // Only qualified remote demand sets may launch before the independent publication review.
-  const pendingReview = compiled?.operations.includes("observeWaitWorkspaceHead") ||
-    compiled?.operations.includes("workspacePublication")
-    ? (await db.select({ kind: projects.sourceKind }).from(projects)
-      .where(eq(projects.id, demand.projectId)))[0]?.kind === "remote"
-    : false;
   const unsupportedDirectSetup =
     host.kind === "local_direct" &&
     compiled?.operations.includes("runProjectSetup");
   const reason =
-    !compiled || missing || unsupportedDirectSetup || pendingReview
+    !compiled || missing || unsupportedDirectSetup
       ? "host_transport_operations_unavailable"
       : (placementUploadCapabilityRefusal(host, lease, demand) ??
         (await formRefusal(db, host, lease, compiled)));

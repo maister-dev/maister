@@ -1397,6 +1397,7 @@ it("IT-RPW-06 IT-RPW-07 IT-EDGE-RPW-04 reconciles one enrolled Git push and the 
         arguments: [handle, open],
       };
       const reply = await wss(operation);
+      expect(write.signal.aborted).toBe(true);
       expect(reply).toMatchObject({ status: 200, body: { pullRequest: pr } });
       expect(await poll(operation)).toEqual(reply);
       expect(

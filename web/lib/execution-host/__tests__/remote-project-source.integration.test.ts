@@ -28,8 +28,12 @@ import {
 import { declareStageDHostRegistryWriter } from "@/lib/db/stage-d-writer-capability";
 import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
 import { readActiveDeliveryLease } from "@/lib/execution-host/enrollment/session-lease";
-import { compileOperationDemand } from "@/lib/execution-host/operation-demand";
+import {
+  compileOperationDemand,
+  evaluateOperationDemand,
+} from "@/lib/execution-host/operation-demand";
 import * as transports from "@/lib/execution-host/default-transport";
+import { workloadTokens } from "../../../../runtime/execution-host-profile";
 import { projectObservation } from "../../../../runtime/project-checks";
 import { projectChecksControl } from "@/lib/execution-host/project-checks";
 import { seedReadyProjectSupervisor } from "@/test-support/retained-outbound-host";
@@ -314,6 +318,34 @@ it("IT-RPW-07 IT-EDGE-RPW-04 reconstructs checks from the bound wait and refuses
       "observeProjectChecks",
     ]),
   );
+  const [host] = await db
+    .select()
+    .from(executionHosts)
+    .where(eq(executionHosts.id, hostId));
+  const placement = { projectId, flowRevisionId, runnerIds: [runnerId] };
+  const advertised = {
+    ...lease,
+    effectiveOperations: [...lease.effectiveOperations, ...workloadTokens],
+  };
+  expect(
+    await evaluateOperationDemand(db, host, advertised, placement),
+  ).toMatchObject({ reason: null });
+  expect(
+    await evaluateOperationDemand(
+      db,
+      host,
+      {
+        ...lease,
+        effectiveOperations: advertised.effectiveOperations.filter(
+          (operation) => operation !== "workspace.publication.v1",
+        ),
+      },
+      placement,
+    ),
+  ).toMatchObject({
+    reason: "host_transport_operations_unavailable",
+    missing: "workspace.publication.v1",
+  });
   const prUrl = "https://github.com/org/repo/pull/8";
   await db
     .update(runs)
