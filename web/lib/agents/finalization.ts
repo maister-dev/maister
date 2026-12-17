@@ -69,6 +69,7 @@ import { getDb } from "@/lib/db/client";
 import { staleSessionBinding } from "@/lib/execution-host/session-binding";
 import {
   executionAssignments,
+  executionCommands,
   agentPreparationOperations,
   agentContinuationEpisodes,
   agentTurns,
@@ -266,8 +267,41 @@ const WEBHOOK_TYPE_BY_STATUS: Record<
   Abandoned: "run.abandoned",
 };
 
-function finalStatusForCleanAgentExit(hasWorkspace: boolean): AgentFinalStatus {
-  return hasWorkspace ? "Review" : "Done";
+function finalStatusForCleanAgentExit(
+  context: FinalizationContext,
+): AgentFinalStatus {
+  const { run, workspaceRows } = context;
+  if (run.agentKind === "operational") return "Done";
+  const mode = run.agentWorkspace ?? context.workspaceContext?.workspace;
+  const owner = workspaceRows.find((row) => row.ownershipKind === "host_owned");
+  if (owner) {
+    const expected =
+      mode === "none"
+        ? "emptyDirectory"
+        : mode === "repo_read"
+          ? "readOnlyCheckout"
+          : mode === "worktree"
+            ? run.workspaceMode === "shared"
+              ? "sharedWorktree"
+              : "ownWorktree"
+            : null;
+    if (
+      !expected ||
+      workspaceRows.length !== 1 ||
+      owner.preparedMode !== expected
+    )
+      throw new MaisterError(
+        "CONFLICT",
+        "The agent workspace no longer matches its preparation receipt",
+        {
+          details: { reason: "agent_workspace_owner_changed", runId: run.id },
+        },
+      );
+  }
+  // Shared writers review the root's diff even without an individual checkout.
+  if (mode === "worktree") return "Review";
+  if (mode === "none" || mode === "repo_read") return "Done";
+  return workspaceRows.length ? "Review" : "Done";
 }
 
 function shouldReleaseAgentMaterialization(
@@ -329,7 +363,12 @@ type FinalizationContext = Readonly<{
     | "taskLaunchIntentId"
     | "deliveryPolicySnapshot"
   >;
-  workspaceRows: readonly Pick<Workspace, "id" | "worktreePath" | "ownershipKind">[];
+  workspaceRows: readonly (Pick<
+    Workspace,
+    "id" | "worktreePath" | "ownershipKind"
+  > & {
+    preparedMode: string | null;
+  })[];
   workspaceContext: Awaited<ReturnType<typeof loadAgentWorkspaceContext>>;
   project: Pick<Project, "slug" | "repoPath"> | null;
 }>;
@@ -401,13 +440,52 @@ async function loadFinalizationContext(
       },
     );
   const workspaceRows = await db
-    .select({ id: workspaces.id, worktreePath: workspaces.worktreePath, ownershipKind: workspaces.ownershipKind })
+    .select({
+      id: workspaces.id,
+      worktreePath: workspaces.worktreePath,
+      ownershipKind: workspaces.ownershipKind,
+      // Re-entry changes the assignment. Bind its handle to the original receipt.
+      // A shared child's handle belongs to the assignment, not the root row.
+      preparedMode: sql<
+        string | null
+      >`${executionCommands.result}->'workspace'->>'mode'`,
+    })
     .from(workspaces)
+    .leftJoin(
+      executionAssignments,
+      and(
+        sql`${executionAssignments.id} = ${run.executionAssignmentId}`,
+        eq(executionAssignments.runId, workspaces.runId),
+        eq(executionAssignments.executionHostId, workspaces.executionHostId),
+      ),
+    )
+    .leftJoin(
+      executionCommands,
+      and(
+        eq(executionCommands.kind, "workspace.prepare"),
+        eq(executionCommands.state, "succeeded"),
+        eq(
+          executionCommands.executionAssignmentId,
+          workspaces.preparationAssignmentId,
+        ),
+        eq(executionCommands.targetSessionId, workspaces.id),
+        eq(executionCommands.runId, workspaces.runId),
+        eq(executionCommands.executionHostId, workspaces.executionHostId),
+        isNull(workspaces.removedAt),
+        sql`${workspaces.workspaceMaterializationGeneration} IS NOT NULL
+        AND ${executionAssignments.executionWorkspaceId} = ${executionCommands.result}->'workspace'->>'handle'
+        AND (${workspaces.rootWorkspaceId} IS NOT NULL OR
+             ${workspaces.executionWorkspaceId} = ${executionAssignments.executionWorkspaceId})
+        AND ${executionCommands.result}->'workspace'->>'generation' = ${workspaces.workspaceGeneration}::text`,
+      ),
+    )
     .where(eq(workspaces.runId, runId))
     .orderBy(workspaces.id);
-  const workspaceContext = run.agentId
-    ? await loadAgentWorkspaceContext(db, run.agentId, run.projectId)
-    : null;
+  const workspaceContext =
+    run.agentId &&
+    !workspaceRows.some((row) => row.ownershipKind === "host_owned")
+      ? await loadAgentWorkspaceContext(db, run.agentId, run.projectId)
+      : null;
   const [project] = await db
     .select({ slug: projects.slug, repoPath: projects.repoPath })
     .from(projects)
@@ -557,22 +635,8 @@ async function prepareAgentFinalization(
   } | null = null;
   let quarantine: Omit<Parameters<typeof quarantineAgentInTx>[0], "tx"> | null =
     null;
-  // M37 (ADR-102): a shared writable-worktree child finalizes to Review even
-  // when it owns no `workspaces` row (a reuser child — the allocator owns the
-  // UNIQUE worktree_path). The shared tree is one branch = one diff, reviewed and
-  // promoted once; a shared writable child is NEVER auto-Done on a clean exit.
-  const isSharedWritableExit =
-    preparedRun.workspaceMode === "shared" &&
-    preparedRun.agentWorkspace === "worktree";
-
   const status =
-    outcome === "Done"
-      ? preparedRun.agentKind === "operational"
-        ? "Done"
-        : isSharedWritableExit
-          ? "Review"
-          : finalStatusForCleanAgentExit(workspaceRows.length > 0)
-      : outcome;
+    outcome === "Done" ? finalStatusForCleanAgentExit(original) : outcome;
 
   if (outcome === "Done") {
     log.debug(
@@ -580,7 +644,7 @@ async function prepareAgentFinalization(
         runId,
         workspaceMode: preparedRun.workspaceMode,
         agentWorkspace: preparedRun.agentWorkspace,
-        hasWorkspace: workspaceRows.length > 0,
+        preparedMode: workspaceRows[0]?.preparedMode ?? null,
         status,
       },
       "agent clean-exit final status",

@@ -30,18 +30,26 @@ const identity = postgresTextSchema.min(1).max(128);
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
 const revision = z.number().int().positive().max(2147483647);
 const commit = z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/);
-const preparationSource = z.strictObject({
-  version: z.literal(1),
-  projectId: identity,
-  sourceRevision: z.string().regex(/^(0|[1-9][0-9]{0,18})$/),
-  sourceDigest: digest,
-  commit,
-  hostId: identity,
-  generation: revision,
-  storeId: identity,
-  grantRevision: z.string().regex(/^[1-9][0-9]{0,18}$/).nullable(),
-  bindingDigest: digest.nullable(),
-}).refine((value) => (value.grantRevision === null) === (value.bindingDigest === null));
+export const preparationSource = z
+  .strictObject({
+    version: z.literal(1),
+    projectId: identity,
+    sourceRevision: z.string().regex(/^(0|[1-9][0-9]{0,18})$/),
+    sourceDigest: digest,
+    commit,
+    hostId: identity,
+    generation: revision,
+    storeId: identity,
+    grantRevision: z
+      .string()
+      .regex(/^[1-9][0-9]{0,18}$/)
+      .nullable(),
+    bindingDigest: digest.nullable(),
+  })
+  .refine(
+    (value) =>
+      (value.grantRevision === null) === (value.bindingDigest === null),
+  );
 
 const replacementWitness = z.object({
   sourceRunId: identity,
@@ -149,6 +157,7 @@ const recipeSchema = z.union([
       strategy: z.enum(["pre_work_retry", "fresh_qualification"]),
       qualificationSha: z.string().nullable(),
       replacement: projectSpecialistReplacementSchema.optional(),
+      deliveryPreparation: preparationSource.optional(),
     })
     .strict(),
   common

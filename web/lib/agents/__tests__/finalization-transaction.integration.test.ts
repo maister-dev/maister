@@ -21,7 +21,9 @@ import { agentWorkdirPath } from "@/lib/agents/workspace-paths";
 import {
   agents,
   agentTurns,
+  executionAssignments,
   executionCommands,
+  workspaces,
   domainEvents,
   projects,
   runResults,
@@ -184,7 +186,7 @@ async function readOutcome(runId: string): Promise<{
 }
 
 it.each(["none", "repo_read"] as const)(
-  "RPE RPW-11 T46 incorrectly routes a clean host-owned %s result to Review",
+  "IT-RPW-11 IT-EDGE-RPW-07 settles a clean host-owned %s result without reviewing a Web checkout",
   async (mode) => {
     const { runId, projectId } = await seedRun(mode);
     const { host } = await fakeExecutionHosts(db);
@@ -216,6 +218,33 @@ it.each(["none", "repo_read"] as const)(
               inputDigest,
             },
       );
+      const executionWorkspaceId = "ws_" + randomUUID().replaceAll("-", "");
+      await tx
+        .update(executionCommands)
+        .set({
+          state: "succeeded",
+          transportState: "acknowledged",
+          completedAt: new Date(),
+          result: {
+            workspace: {
+              handle: executionWorkspaceId,
+              generation: 1,
+              mode: mode === "none" ? "emptyDirectory" : "readOnlyCheckout",
+            },
+          },
+        })
+        .where(eq(executionCommands.runId, runId));
+      await tx
+        .update(workspaces)
+        .set({
+          executionWorkspaceId,
+          workspaceMaterializationGeneration: 1,
+        })
+        .where(eq(workspaces.runId, runId));
+      await tx
+        .update(executionAssignments)
+        .set({ executionWorkspaceId })
+        .where(eq(executionAssignments.id, assignment.id));
       await tx
         .update(runs)
         .set({ status: "Running" })
@@ -228,10 +257,10 @@ it.each(["none", "repo_read"] as const)(
 
     expect(await db.transaction(prepared.apply)).toMatchObject({
       finalized: true,
-      status: "Review",
+      status: "Done",
     });
     expect(await readOutcome(runId)).toMatchObject({
-      status: "Review",
+      status: "Done",
       results: 1,
     });
     if (mode === "repo_read") {
@@ -241,7 +270,6 @@ it.each(["none", "repo_read"] as const)(
         .innerJoin(runs, eq(runs.agentId, agents.id))
         .where(eq(runs.id, runId));
 
-      // T18 isolated the dirt probe. T46 still owns the incorrect Review status.
       expect(agent.reason).toBeNull();
     }
   },

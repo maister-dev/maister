@@ -1135,6 +1135,16 @@ it.each(["worktree", "repo_read"] as const)(
       })
       .where(eq(executionCommands.targetSessionId, id));
     const proof = await read();
+    const { deliveryRetryEvidence } = await import("@/lib/agents/retry-guards");
+    const predecessor = {
+      id: runId,
+      projectId: project.id,
+      agentKind: "code_delivery" as const,
+      agentWorkspace,
+    };
+    const evidence = await deliveryRetryEvidence(db, predecessor);
+    expect(evidence.preparation?.hostId).toBe(hostId);
+    expect(proof).toMatchObject(evidence);
 
     expect(proof).toMatchObject({
       repositorySha256: expect.stringMatching(/^[a-f0-9]{64}$/),
@@ -1164,6 +1174,9 @@ it.each(["worktree", "repo_read"] as const)(
       .set({ mainBranch: "reviewed" })
       .where(eq(projects.id, project.id));
     expect(await read()).toBeNull();
+    expect(await deliveryRetryEvidence(db, predecessor)).toEqual({
+      reason: "retry_context_changed",
+    });
     const [grant] = await db
       .select()
       .from(executionHostProjectGrants)

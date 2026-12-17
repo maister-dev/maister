@@ -89,6 +89,7 @@ export type ProjectAgentRetryRecipe = AgentRetryRecipeFields &
         strategy: AgentRetryStrategy;
         qualificationSha: string | null;
         replacement?: ProjectSpecialistReplacement;
+        deliveryPreparation?: HostPreparationSource;
       }
   );
 

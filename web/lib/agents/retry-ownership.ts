@@ -11,6 +11,7 @@ import type { ProjectAgentRetryIntent } from "./retry-scope";
 
 import { and, eq } from "drizzle-orm";
 
+import { interactiveProjectPlacementPolicy } from "@/lib/execution-host/project-placement";
 import { parseAgentRetryRecipe } from "./retry-snapshot";
 import { assertProjectAgentRetryIntent } from "./retry-scope";
 import { assertProjectSpecialistReplacement } from "./project-specialist-retry";
@@ -31,6 +32,7 @@ import {
 import {
   assertRetryAuthority,
   retryStrategySafetyReason,
+  deliveryRetryEvidence,
   qualificationTaskRetryReason,
   assertQualificationRetryAuthority,
   retryRefusal,
@@ -108,6 +110,17 @@ export async function assertAgentRetryClaim(
     const reason = await retryStrategySafetyReason(db, source, strategy);
 
     if (reason) throw retryRefusal(reason);
+    const evidence = await deliveryRetryEvidence(db, source);
+    const accepted =
+      intent.recipe.version === 2
+        ? intent.recipe.deliveryPreparation
+        : undefined;
+    if (
+      evidence.reason ||
+      retryDigest(evidence.preparation ?? null) !==
+        retryDigest(accepted ?? null)
+    )
+      throw retryRefusal("retry_context_changed");
   }
   if (
     intent.recipe.taskId &&
@@ -213,7 +226,14 @@ export async function assertRetryRecipeCurrent(
     attachment.install.resolvedRevision !==
       recipe.definition.resolvedRevision ||
     !runner?.enabled ||
-    runner.readinessStatus !== "Ready"
+    (runner.readinessStatus !== "Ready" &&
+      !(
+        recipe.definition.parsed.kind === "code_delivery" &&
+        (await interactiveProjectPlacementPolicy(db, {
+          ...project,
+          executionHostAutoPlacement: false,
+        }))
+      ))
   )
     throw retryRefusal("retry_context_changed");
   if (
