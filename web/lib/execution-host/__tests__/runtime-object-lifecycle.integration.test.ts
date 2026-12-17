@@ -32,25 +32,44 @@ import {
 } from "../registrar";
 import { primeResolverForTests, resetResolverForTests } from "../resolver";
 import { reduceRuntimeObjectEvidence } from "../runtime-object-evidence";
-import { assertRuntimeObjectsReferenceable } from "../runtime-object-holds";
+import {
+  assertRuntimeObjectsReferenceable,
+  RuntimeObjectHeldError,
+} from "../runtime-object-holds";
+import { sweepExpiredRuntimeObjects } from "../runtime-object-retention";
 import {
   openRuntimeObjectContent,
+  publishRuntimeObject,
   readRuntimeObjectContent,
+  settleLostReserveDelete,
 } from "../runtime-objects";
 
 import {
   executionAssignments,
   executionCommands,
   executionEvents,
+  executionRuntimeObjectRetentionProgress,
   executionRuntimeObjects,
+  mediaPublications,
   projectMembers,
+  runSessionIncarnations,
+  runSessions,
   runs,
+  scratchAttachments,
+  scratchTurnInputCaptures,
+  scratchTurnInputItems,
+  users,
 } from "@/lib/db/schema";
 import { authorizeRunMediaReader } from "@/lib/services/workspace-media";
 import { seedMember } from "@/test-support/durable-workers-seed";
 import { MaisterError } from "@/lib/errors";
+import { scratchUploadLogicalName } from "@/lib/scratch-runs/attachments";
 import { withPinnedSupervisorEndpoint } from "@/lib/supervisor-client";
-import { seedProjectRow, seedRun } from "@/test-support/execution-host-seed";
+import {
+  seedProjectRow,
+  seedRun,
+  seedScratchRun,
+} from "@/test-support/execution-host-seed";
 import {
   startMainPostgresTestDb,
   type StartedPostgresTestDb,
@@ -1138,4 +1157,529 @@ describe("IT-SID-06 verified >8 MiB range reads and deadlock-free hold locking",
       ]);
     }
   });
+
+  it("IT-SID-06(d): verifies deterministic ascending row lock order in pg_locks for reversed input [hi, lo]", async () => {
+    const project = await seedProjectRow(database.db);
+    const runId = await seedRun(database.db, { projectId: project.id });
+    const assignment = await db.transaction((tx) =>
+      mintAssignment(tx, { runId, hostId: host.id, reason: "launch" }),
+    );
+    const client = await createExecutionHosts({ db, transport }).forAssignment(
+      assignment,
+    );
+    const seedObj = async (label: string) => {
+      const bytes = Buffer.from(`pg-locks-${label}`);
+      const sha256 = createHash("sha256").update(bytes).digest("hex");
+      const objectId = randomUUID();
+
+      await client.reserveRuntimeObject({
+        objectId,
+        kind: "attachment",
+        logicalName: `${label}.txt`,
+        mimeType: "text/plain",
+        sizeBytes: bytes.byteLength,
+        sha256,
+        generation: 1,
+        retentionClass: "run",
+      });
+
+      return objectId;
+    };
+    const [lo, hi] = [await seedObj("first"), await seedObj("second")].sort() as [
+      string,
+      string,
+    ];
+    const tryLockNowait = async (objectId: string): Promise<boolean> => {
+      const probe = await database.pool.connect();
+
+      try {
+        await probe.query("BEGIN");
+        await probe.query(
+          "SELECT id FROM execution_runtime_objects WHERE id = $1 FOR UPDATE NOWAIT",
+          [objectId],
+        );
+
+        return true;
+      } catch (error) {
+        if ((error as { code?: string }).code === "55P03") return false;
+        throw error;
+      } finally {
+        await probe.query("ROLLBACK").catch(() => undefined);
+        probe.release();
+      }
+    };
+    const waitBlockedBy = async (holderPid: number): Promise<void> => {
+      const deadline = Date.now() + 5_000;
+
+      while (Date.now() < deadline) {
+        const { rows } = await database.pool.query<{ waiting_pid: number }>(
+          `SELECT l.pid AS waiting_pid
+             FROM pg_locks l
+            WHERE l.granted = false
+              AND $1 = ANY(pg_blocking_pids(l.pid))
+            LIMIT 1`,
+          [holderPid],
+        );
+
+        if (rows.length > 0) return;
+        await new Promise((r) => setTimeout(r, 15));
+      }
+      throw new Error(`Expected a transaction waiting on holder PID ${holderPid} in pg_locks`);
+    };
+
+    // Direction 1: hold `lo` -> calling with reversed `[hi, lo]` blocks on `lo`
+    // in pg_locks WITHOUT having locked `hi` yet.
+    const holderLo = await database.pool.connect();
+    const holdTxAfterLock = Promise.withResolvers<void>();
+    const txAcquiredBoth = Promise.withResolvers<void>();
+
+    try {
+      await holderLo.query("BEGIN");
+      const { rows: [{ pid: holderLoPid }] } = await holderLo.query<{ pid: number }>(
+        "SELECT pg_backend_pid() AS pid",
+      );
+
+      await holderLo.query(
+        "SELECT id FROM execution_runtime_objects WHERE id = $1 FOR UPDATE",
+        [lo],
+      );
+      const pending = db.transaction(async (tx) => {
+        await assertRuntimeObjectsReferenceable(tx, [hi, lo]);
+        txAcquiredBoth.resolve();
+        await holdTxAfterLock.promise;
+      });
+
+      await waitBlockedBy(holderLoPid);
+      expect(await tryLockNowait(hi)).toBe(true);
+      await holderLo.query("ROLLBACK");
+      await txAcquiredBoth.promise;
+      expect(await tryLockNowait(lo)).toBe(false);
+      expect(await tryLockNowait(hi)).toBe(false);
+      holdTxAfterLock.resolve();
+      await pending;
+    } finally {
+      holdTxAfterLock.resolve();
+      await holderLo.query("ROLLBACK").catch(() => undefined);
+      holderLo.release();
+    }
+
+    // Direction 2: hold `hi` -> calling with `[hi, lo]` acquires `lo` first
+    // before blocking on `hi` in pg_locks.
+    const holderHi = await database.pool.connect();
+
+    try {
+      await holderHi.query("BEGIN");
+      const { rows: [{ pid: holderHiPid }] } = await holderHi.query<{ pid: number }>(
+        "SELECT pg_backend_pid() AS pid",
+      );
+
+      await holderHi.query(
+        "SELECT id FROM execution_runtime_objects WHERE id = $1 FOR UPDATE",
+        [hi],
+      );
+      const pending = db.transaction((tx) =>
+        assertRuntimeObjectsReferenceable(tx, [hi, lo]),
+      );
+
+      await waitBlockedBy(holderHiPid);
+      expect(await tryLockNowait(lo)).toBe(false);
+      await holderHi.query("ROLLBACK");
+      await pending;
+    } finally {
+      await holderHi.query("ROLLBACK").catch(() => undefined);
+      holderHi.release();
+    }
+  });
+
+  it("C9: rejects scratch-upload- logicalName on non-Scratch runs or without allowScratchUploadPrefix, and accepts Scratch runs with opt-in", async () => {
+    const project = await seedProjectRow(database.db);
+    const flowRunId = await seedRun(database.db, {
+      projectId: project.id,
+      runKind: "flow",
+    });
+    const scratchRunId = await seedRun(database.db, {
+      projectId: project.id,
+      runKind: "scratch",
+    });
+    const flowAssignment = await db.transaction((tx) =>
+      mintAssignment(tx, { runId: flowRunId, hostId: host.id, reason: "launch" }),
+    );
+    const scratchAssignment = await db.transaction((tx) =>
+      mintAssignment(tx, { runId: scratchRunId, hostId: host.id, reason: "launch" }),
+    );
+    const flowClient = await createExecutionHosts({ db, transport }).forAssignment(
+      flowAssignment,
+    );
+    const scratchClient = await createExecutionHosts({ db, transport }).forAssignment(
+      scratchAssignment,
+    );
+    const bytes = Buffer.from("scratch-prefix-check");
+    const sha256 = createHash("sha256").update(bytes).digest("hex");
+    const logicalName = scratchUploadLogicalName({
+      scope: `message:${randomUUID()}`,
+      fileName: "evidence.txt",
+    });
+    const refusal = {
+      code: "PRECONDITION",
+      details: { reason: "runtime_object_logical_name_reserved" },
+    };
+    const makePayload = () => ({
+      objectId: randomUUID(),
+      kind: "attachment" as const,
+      logicalName,
+      mimeType: "text/plain",
+      sizeBytes: bytes.byteLength,
+      sha256,
+      generation: 1,
+      retentionClass: "run" as const,
+    });
+
+    await expect(flowClient.reserveRuntimeObject(makePayload())).rejects.toMatchObject(
+      refusal,
+    );
+    await expect(
+      flowClient.reserveRuntimeObject(makePayload(), { allowScratchUploadPrefix: true }),
+    ).rejects.toMatchObject(refusal);
+    await expect(scratchClient.reserveRuntimeObject(makePayload())).rejects.toMatchObject(
+      refusal,
+    );
+    await expect(
+      publishRuntimeObject({
+        client: scratchClient,
+        kind: "attachment",
+        logicalName,
+        mimeType: "text/plain",
+        retentionClass: "run",
+        bytes,
+      }),
+    ).rejects.toMatchObject(refusal);
+
+    const allowed = makePayload();
+    const reserved = await scratchClient.reserveRuntimeObject(allowed, {
+      allowScratchUploadPrefix: true,
+    });
+
+    expect(reserved.objectId).toBe(allowed.objectId);
+    const published = await publishRuntimeObject({
+      client: scratchClient,
+      kind: "attachment",
+      logicalName: scratchUploadLogicalName({
+        scope: `message:${randomUUID()}`,
+        fileName: "published.txt",
+      }),
+      mimeType: "text/plain",
+      retentionClass: "run",
+      bytes,
+      allowScratchUploadPrefix: true,
+    });
+
+    expect(published.metadata.state).toBe("available");
+  });
+
+  it("C4: settles unsealed deleting abandoned Scratch attachment on runtime_object_missing only when no reserve/upload command is active", async () => {
+    const project = await seedProjectRow(database.db);
+    const userId = randomUUID();
+
+    await db.insert(users).values({
+      id: userId,
+      email: `c4-${userId.slice(0, 8)}@example.test`,
+      name: "C4 User",
+      role: "member",
+      accountStatus: "active",
+    });
+    const { runId } = await seedScratchRun(database.db, {
+      projectId: project.id,
+      createdByUserId: userId,
+    });
+    const assignment = await db.transaction((tx) =>
+      mintAssignment(tx, { runId, hostId: host.id, reason: "launch" }),
+    );
+    const bytes = Buffer.from("lost-reserve-bytes");
+    const sha256 = createHash("sha256").update(bytes).digest("hex");
+    const objectId = randomUUID();
+    const captureId = randomUUID();
+    const now = new Date();
+
+    await db.transaction(async (tx) => {
+      await tx.insert(executionRuntimeObjects).values({
+        id: objectId,
+        runId,
+        executionHostId: host.id,
+        executionAssignmentId: assignment.id,
+        assignmentEpoch: assignment.epoch,
+        kind: "attachment",
+        logicalName: "lost.bin",
+        mimeType: "application/octet-stream",
+        declaredSizeBytes: BigInt(bytes.byteLength),
+        declaredSha256: sha256,
+        generation: 1,
+        retentionClass: "run",
+        state: "deleting",
+        sealedAt: null,
+        sizeBytes: null,
+        sha256: null,
+        createdAt: now,
+      });
+      await tx.insert(scratchTurnInputCaptures).values({
+        id: captureId,
+        runId,
+        turnScopeKey: `msg:${randomUUID()}`,
+        actorUserId: userId,
+        executionAssignmentId: assignment.id,
+        assignmentEpoch: assignment.epoch,
+        manifestDigest: sha256,
+        state: "abandoned",
+        deadlineAt: new Date(now.getTime() + 60_000),
+      });
+      await tx.insert(scratchTurnInputItems).values({
+        id: randomUUID(),
+        captureId,
+        runId,
+        ordinal: 0,
+        kind: "uploaded_file",
+        value: objectId,
+        fileName: "lost.bin",
+        mimeType: "application/octet-stream",
+        byteSize: bytes.byteLength,
+        sha256,
+        runtimeObjectId: objectId,
+        runtimeObjectGeneration: 1,
+        publicationState: "pending",
+      });
+    });
+
+    const binding = {
+      objectId,
+      runId,
+      executionHostId: host.id,
+      executionAssignmentId: assignment.id,
+      assignmentEpoch: assignment.epoch,
+      generation: 1,
+    };
+    const missingErr = new MaisterError("PRECONDITION", "missing on host", {
+      details: { reason: "runtime_object_missing" },
+    });
+
+    // Active runtime_object.reserve command must keep the object in deleting.
+    const reserveCmd = await insertCommand(db, {
+      runId,
+      hostId: host.id,
+      assignmentId: assignment.id,
+      assignmentEpoch: assignment.epoch,
+      kind: "runtime_object.reserve",
+      targetSessionId: objectId,
+      payload: { objectId, generation: 1 },
+      maxAttempts: 3,
+      driverless: false,
+    });
+    const blockedSettled = await db.transaction((tx) =>
+      settleLostReserveDelete(tx, binding, missingErr, new Date()),
+    );
+
+    expect(blockedSettled).toBe(false);
+    expect((await catalogue(objectId))?.state).toBe("deleting");
+
+    const missingTransportClient = await createExecutionHosts({
+      db,
+      transport: {
+        ...transport,
+        deleteRuntimeObject: async () => {
+          throw missingErr;
+        },
+      },
+    }).forAssignment(assignment);
+
+    await expect(
+      missingTransportClient.deleteRuntimeObject({ objectId, generation: 1 }),
+    ).rejects.toBeInstanceOf(RuntimeObjectHeldError);
+    expect((await catalogue(objectId))?.state).toBe("deleting");
+
+    // Non-matching error also must not settle even after reserve command terminates.
+    await db
+      .update(executionCommands)
+      .set({ state: "failed", completedAt: new Date() })
+      .where(eq(executionCommands.id, reserveCmd.id));
+    const wrongErrSettled = await db.transaction((tx) =>
+      settleLostReserveDelete(
+        tx,
+        binding,
+        new MaisterError("PRECONDITION", "other", { details: { reason: "other" } }),
+        new Date(),
+      ),
+    );
+
+    expect(wrongErrSettled).toBe(false);
+    expect((await catalogue(objectId))?.state).toBe("deleting");
+
+    // Once no reserve/upload command is active, deleteRuntimeObject settles deleting -> deleted cleanly.
+    await expect(
+      missingTransportClient.deleteRuntimeObject({ objectId, generation: 1 }),
+    ).resolves.toBeUndefined();
+    const settledRow = await catalogue(objectId);
+
+    expect(settledRow?.state).toBe("deleted");
+    expect(settledRow?.deletedAt).toBeInstanceOf(Date);
+    expect(settledRow?.sealedAt).toBeNull();
+  });
+
+  it("M11: sweepExpiredRuntimeObjects deletes abandoned available Scratch attachment despite live session while enforcing reference and media holds", async () => {
+    const project = await seedProjectRow(database.db);
+    const userId = randomUUID();
+
+    await db.insert(users).values({
+      id: userId,
+      email: `m11-${userId.slice(0, 8)}@example.test`,
+      name: "M11 User",
+      role: "member",
+      accountStatus: "active",
+    });
+    const { runId } = await seedScratchRun(database.db, {
+      projectId: project.id,
+      createdByUserId: userId,
+      status: "Running",
+      dialogStatus: "Running",
+    });
+    const assignment = await db.transaction((tx) =>
+      mintAssignment(tx, { runId, hostId: host.id, reason: "launch" }),
+    );
+    const runSessionId = randomUUID();
+
+    await db.transaction(async (tx) => {
+      await tx.insert(runSessions).values({
+        id: runSessionId,
+        runId,
+        sessionName: "default",
+      });
+      await tx.insert(runSessionIncarnations).values({
+        id: randomUUID(),
+        runSessionId,
+        runId,
+        executionAssignmentId: assignment.id,
+        assignmentEpoch: assignment.epoch,
+        executionHostId: host.id,
+        hostSessionId: randomUUID(),
+        state: "active",
+        origin: "native",
+      });
+    });
+
+    const hosts = createExecutionHosts({ db, transport });
+    const client = await hosts.forAssignment(assignment);
+    const createAbandonedAvailable = async (label: string) => {
+      const bytes = Buffer.from(`m11-${label}`);
+      const sha256 = createHash("sha256").update(bytes).digest("hex");
+      const objectId = randomUUID();
+      const captureId = randomUUID();
+
+      await client.reserveRuntimeObject({
+        objectId,
+        kind: "attachment",
+        logicalName: `${label}.bin`,
+        mimeType: "application/octet-stream",
+        sizeBytes: bytes.byteLength,
+        sha256,
+        generation: 1,
+        retentionClass: "run",
+      });
+      await client.uploadRuntimeObject({ objectId, generation: 1, sha256, bytes });
+      await deliverAvailable(objectId);
+      await db.transaction(async (tx) => {
+        await tx.insert(scratchTurnInputCaptures).values({
+          id: captureId,
+          runId,
+          turnScopeKey: `m11:${label}:${randomUUID()}`,
+          actorUserId: userId,
+          executionAssignmentId: assignment.id,
+          assignmentEpoch: assignment.epoch,
+          manifestDigest: sha256,
+          state: "abandoned",
+          deadlineAt: new Date(Date.now() + 60_000),
+        });
+        await tx.insert(scratchTurnInputItems).values({
+          id: randomUUID(),
+          captureId,
+          runId,
+          ordinal: 0,
+          kind: "uploaded_file",
+          value: objectId,
+          fileName: `${label}.bin`,
+          mimeType: "application/octet-stream",
+          byteSize: bytes.byteLength,
+          sha256,
+          runtimeObjectId: objectId,
+          runtimeObjectGeneration: 1,
+          publicationState: "verified",
+        });
+      });
+
+      return { objectId, sha256, byteSize: bytes.byteLength };
+    };
+
+    const unreferenced = await createAbandonedAvailable("unreferenced");
+    const mediaHeld = await createAbandonedAvailable("media-held");
+
+    // 1. A scratch_attachments reference blocks deleteRuntimeObject on an abandoned attachment.
+    const attachmentRowId = randomUUID();
+
+    await db.insert(scratchAttachments).values({
+      id: attachmentRowId,
+      runId,
+      kind: "uploaded_file",
+      value: unreferenced.objectId,
+      fileName: "unreferenced.bin",
+      mimeType: "application/octet-stream",
+      byteSize: unreferenced.byteSize,
+      sha256: unreferenced.sha256,
+      runtimeObjectId: unreferenced.objectId,
+    });
+    await expect(
+      client.deleteRuntimeObject({ objectId: unreferenced.objectId, generation: 1 }),
+    ).rejects.toMatchObject({
+      details: { reason: "runtime_object_retained", hold: "referenced_attachment" },
+    });
+    await db
+      .delete(scratchAttachments)
+      .where(eq(scratchAttachments.id, attachmentRowId));
+
+    // 2. An active media_publications row blocks deleteRuntimeObject and survives sweep.
+    await db.insert(mediaPublications).values({
+      id: randomUUID(),
+      runId,
+      producerScope: "turn:1",
+      intentKey: `intent:${mediaHeld.objectId}`,
+      requestDigest: mediaHeld.sha256,
+      sourceKind: "named_output",
+      sourceWitness: { turnId: "turn-1", path: "media-held.bin" },
+      reservedObjectId: mediaHeld.objectId,
+      objectId: mediaHeld.objectId,
+      generation: 1,
+      sizeBytes: BigInt(mediaHeld.byteSize),
+      sha256: mediaHeld.sha256,
+      verifiedMediaType: "image/png",
+      state: "available",
+    });
+    await expect(
+      client.deleteRuntimeObject({ objectId: mediaHeld.objectId, generation: 1 }),
+    ).rejects.toMatchObject({
+      details: { reason: "runtime_object_retained", hold: "referenced_attachment" },
+    });
+
+    // 3. Sweep deletes `unreferenced` despite the live `active` session incarnation, while leaving `mediaHeld` intact.
+    await db
+      .delete(executionRuntimeObjectRetentionProgress)
+      .where(eq(executionRuntimeObjectRetentionProgress.id, "default"));
+    await sweepExpiredRuntimeObjects({
+      db,
+      hosts,
+      now: new Date(),
+      limit: 500,
+    });
+    expect((await catalogue(unreferenced.objectId))?.state).toBe("deleted");
+    const heldRow = await catalogue(mediaHeld.objectId);
+
+    expect(heldRow?.state).toBe("available");
+    expect(heldRow?.retentionHold).toMatchObject({
+      reason: "referenced_attachment",
+    });
+  }, 60_000);
 });

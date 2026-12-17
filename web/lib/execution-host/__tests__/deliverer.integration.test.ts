@@ -5,7 +5,7 @@ import type { Db } from "@/lib/execution-host/db";
 import type { ExecutionHosts } from "@/lib/execution-host/client";
 import type { RealSupervisor } from "@/test-support/real-supervisor";
 
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -851,7 +851,7 @@ describe("bound client over the real wire", () => {
       client,
       objectId,
       kind: "generated_artifact",
-      logicalName: "result-with-spaces.txt",
+      logicalName: "flow-upload-fixture.bin",
       mimeType: "text/plain",
       retentionClass: "run",
       bytes,
@@ -940,4 +940,59 @@ describe("bound client over the real wire", () => {
       sha256: published.metadata.sha256,
     });
   }, 120_000);
+
+  it("C9: flow runs cannot reserve or publish the scratch-upload- prefix even with allowScratchUploadPrefix", async () => {
+    const runId = await seedRun(testDatabase.db, {
+      projectId: project.id,
+      runKind: "flow",
+      status: "Running",
+    });
+    const client = await hosts.forRun(runId, { reason: "launch" });
+    const bytes = new TextEncoder().encode("denied-scratch-prefix");
+    const sha256 = createHash("sha256").update(bytes).digest("hex");
+    const logicalName = scratchUploadLogicalName({
+      scope: `message:${randomUUID()}`,
+      fileName: "spoofed.txt",
+    });
+    const refusal = {
+      code: "PRECONDITION",
+      details: { reason: "runtime_object_logical_name_reserved" },
+    };
+
+    await expect(
+      client.reserveRuntimeObject(
+        {
+          objectId: randomUUID(),
+          kind: "attachment",
+          logicalName,
+          mimeType: "text/plain",
+          sizeBytes: bytes.byteLength,
+          sha256,
+          generation: 1,
+          retentionClass: "run",
+        },
+        { allowScratchUploadPrefix: true },
+      ),
+    ).rejects.toMatchObject(refusal);
+
+    await expect(
+      publishRuntimeObject({
+        client,
+        objectId: randomUUID(),
+        kind: "generated_artifact",
+        logicalName,
+        mimeType: "text/plain",
+        retentionClass: "run",
+        bytes,
+        allowScratchUploadPrefix: true,
+      }),
+    ).rejects.toMatchObject(refusal);
+
+    const rows = await testDatabase.pool.query(
+      "select id from execution_runtime_objects where run_id = $1",
+      [runId],
+    );
+
+    expect(rows.rows).toEqual([]);
+  }, 60_000);
 });

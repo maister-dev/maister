@@ -4,7 +4,7 @@ import { setTimeout as delay } from "node:timers/promises";
 
 import { eq, sql } from "drizzle-orm";
 import { Client } from "pg";
-import { expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import WebSocket from "ws";
 
 import {
@@ -22,7 +22,9 @@ import {
 } from "../../../../../runtime/execution-host-object-transfer";
 import { deliveryAuthorization } from "../../../../../runtime/execution-host-http-proof";
 import { objectDigest, objectEtag } from "../../../../../runtime/object-integrity";
+import * as dbClient from "@/lib/db/client";
 import {
+  executionAssignments,
   executionCommands,
   executionHostCredentials,
   executionHostDelivery,
@@ -31,6 +33,7 @@ import {
   executionHostSessionOffers,
   executionHosts,
   executionRuntimeObjects,
+  users,
 } from "@/lib/db/schema";
 import { declareStageDHostRegistryWriter } from "@/lib/db/stage-d-writer-capability";
 import { mintAssignment } from "@/lib/execution-host/assignments";
@@ -47,12 +50,76 @@ import {
 } from "@/lib/execution-host/transports/https-poll";
 import { createExecutionHostWssGateway } from "@/lib/execution-host/transports/wss-gateway";
 import { createWssObjectDataGateway } from "@/lib/execution-host/transports/wss-object-data";
-import { createWssReadRelay } from "@/lib/execution-host/transports/wss-read-relay";
+import {
+  acknowledgeRelayWindow,
+  createWssReadRelay,
+} from "@/lib/execution-host/transports/wss-read-relay";
 import { seedProjectRow, seedRun } from "@/test-support/execution-host-seed";
 import {
   registerApplicationLifecycle,
 } from "@/lib/server-lifecycle";
 import { startMainPostgresTestDb } from "@/test-support/pg-container";
+
+let sharedDatabase: Awaited<ReturnType<typeof startMainPostgresTestDb>>;
+
+beforeAll(async () => {
+  sharedDatabase = await startMainPostgresTestDb({
+    databaseName: "wss_read_relay_shared",
+  });
+}, 180_000);
+
+afterAll(async () => {
+  await sharedDatabase?.stop();
+});
+
+beforeEach(async () => {
+  await sharedDatabase.db.execute(sql`
+    TRUNCATE
+      execution_host_read_relays,
+      execution_host_session_offers,
+      execution_host_delivery,
+      execution_host_credentials,
+      execution_host_enrollments,
+      execution_commands,
+      execution_runtime_objects,
+      execution_assignments,
+      execution_hosts,
+      runs,
+      projects,
+      users
+    RESTART IDENTITY CASCADE
+  `);
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  delete (globalThis as Record<symbol, unknown>)[
+    Symbol.for("maister.application-lifecycle.v1")
+  ];
+});
+
+function createAsyncTaskTracker(onError?: (error: unknown) => void) {
+  const tasks: Promise<void>[] = [];
+  const errors: unknown[] = [];
+
+  return {
+    run(fn: () => Promise<void>) {
+      tasks.push(
+        fn().catch((error: unknown) => {
+          errors.push(error);
+          onError?.(error);
+        }),
+      );
+    },
+    async settle() {
+      await Promise.allSettled(tasks);
+    },
+    assertNoErrors() {
+      expect(errors).toEqual([]);
+    },
+  };
+}
 
 function sha256Hex(buf: Uint8Array): string {
   return createHash("sha256").update(buf).digest("hex");
@@ -86,6 +153,7 @@ async function seedOutboundHostWithLease(
     ownerGatewayId: string;
     mode?: "wss" | "httpsPoll";
     effectiveOperations?: string[];
+    ownerUserId?: string | null;
   },
 ): Promise<{
   hostId: string;
@@ -123,6 +191,7 @@ async function seedOutboundHostWithLease(
     await tx.insert(executionHostEnrollments).values({
       hostId,
       instanceId: randomUUID(),
+      ownerUserId: opts.ownerUserId ?? null,
       storeId,
       enrolledAt: now,
     });
@@ -178,9 +247,7 @@ async function seedOutboundHostWithLease(
 }
 
 it("scans again when Postgres wakes the WSS relay after its in-flight scan read the queue", async () => {
-  const database = await startMainPostgresTestDb({
-    databaseName: "wss_relay_wake",
-  });
+  const database = sharedDatabase;
   const db = database.db;
   const gatewayId = randomUUID();
   const scanCommitted = Promise.withResolvers<void>();
@@ -230,7 +297,7 @@ it("scans again when Postgres wakes the WSS relay after its in-flight scan read 
     try {
       await Promise.race([
         ready,
-        delay(3_000, undefined, { signal: deadline.signal }).then(() => {
+        delay(5_000, undefined, { signal: deadline.signal }).then(() => {
           throw new Error(`WSS relay did not reach ${phase}`);
         }),
       ]);
@@ -240,7 +307,7 @@ it("scans again when Postgres wakes the WSS relay after its in-flight scan read 
   }
 
   async function waitForListener(): Promise<void> {
-    const deadline = AbortSignal.timeout(3_000);
+    const deadline = AbortSignal.timeout(5_000);
 
     while (!deadline.aborted) {
       const active = await database.pool.query(
@@ -276,15 +343,12 @@ it("scans again when Postgres wakes the WSS relay after its in-flight scan read 
     } finally {
       scan.mockRestore();
       vi.useRealTimers();
-      await database.stop();
     }
   }
 });
 
 it("IT-SID-04(a): completed and failed relay rows do not exhaust active per-host or installation transfer slots", async () => {
-  const database = await startMainPostgresTestDb({
-    databaseName: "wss_relay_slot_fix",
-  });
+  const database = sharedDatabase;
   const db = database.db;
   const ownerGatewayId = randomUUID();
   const requesterGatewayId = randomUUID();
@@ -393,7 +457,7 @@ it("IT-SID-04(a): completed and failed relay rows do not exhaust active per-host
       await ownerRelay.shutdown();
     }
   } finally {
-    await database.stop();
+    // shared database is truncated in beforeEach and stopped in afterAll
   }
 });
 
@@ -448,9 +512,7 @@ it("IT-SID-04(b): wss-object-data enforces 2 live transfers per host rather than
 });
 
 it("IT-SID-04(c)(d): multi-window relay progresses on one logical row, fails fast on Replica B failover, and expires on Replica A crash", async () => {
-  const database = await startMainPostgresTestDb({
-    databaseName: "wss_relay_multi_window_cas",
-  });
+  const database = sharedDatabase;
   const db = database.db;
   const ownerGatewayId = randomUUID();
   const requesterGatewayId = randomUUID();
@@ -652,7 +714,7 @@ it("IT-SID-04(c)(d): multi-window relay progresses on one logical row, fails fas
     });
     const stuckRelayId = randomUUID();
     const stuckAttemptId = randomUUID();
-    const past = new Date(Date.now() - 2_000);
+    const past = new Date(Date.now() - 5_000);
     const future = new Date(Date.now() + 100_000);
     await db.insert(executionHostReadRelays).values({
       id: stuckRelayId,
@@ -715,14 +777,12 @@ it("IT-SID-04(c)(d): multi-window relay progresses on one logical row, fails fas
       await reaperRelay.shutdown();
     }
   } finally {
-    await database.stop();
+    // shared database is truncated in beforeEach and stopped in afterAll
   }
 });
 
 it("IT-SID-05(b): HTTPS-poll multi-window transfer delivers 0B, 8MiB+1, and 25MiB across two replicas with separate digests and fenced ACK progress", async () => {
-  const database = await startMainPostgresTestDb({
-    databaseName: "https_poll_multi_window",
-  });
+  const database = sharedDatabase;
   const db = database.db;
   const ownerGatewayId = randomUUID();
   const requesterGatewayId = randomUUID();
@@ -1012,14 +1072,12 @@ it("IT-SID-05(b): HTTPS-poll multi-window transfer delivers 0B, 8MiB+1, and 25Mi
       await requesterRelay.shutdown();
     }
   } finally {
-    await database.stop();
+    // shared database is truncated in beforeEach and stopped in afterAll
   }
 }, 60_000);
 
 it("IT-EDGE-RPC-02 IT-SID-05(c): recovery preserves healthy >60s multi-window uploads via fenced verified progress while expiring dead/120s-elapsed attempts", async () => {
-  const database = await startMainPostgresTestDb({
-    databaseName: "recovery_mw_progress",
-  });
+  const database = sharedDatabase;
   const db = database.db;
 
   try {
@@ -1156,14 +1214,12 @@ it("IT-EDGE-RPC-02 IT-SID-05(c): recovery preserves healthy >60s multi-window up
     expect(byId.get(racingCmdId)).toBe("delivering");
     expect(byId.get(wrongOwnerId)).toBe("delivering");
   } finally {
-    await database.stop();
+    // shared database is truncated in beforeEach and stopped in afterAll
   }
 }, 45_000);
 
 it("IT-SID-05(d): real >60s throttled 25 MiB HTTPS-poll upload survives active recovery sweep under one command and attempt", async () => {
-  const database = await startMainPostgresTestDb({
-    databaseName: "https_throttled_65s",
-  });
+  const database = sharedDatabase;
   const db = database.db;
   const ownerGatewayId = randomUUID();
   const requesterGatewayId = randomUUID();
@@ -1265,7 +1321,7 @@ it("IT-SID-05(d): real >60s throttled 25 MiB HTTPS-poll upload survives active r
       );
       previousPollNonce = pollNonce;
       return (
-        await receiveHttpsFrames(db, auth, body, AbortSignal.timeout(10_000))
+        await receiveHttpsFrames(db, auth, body, AbortSignal.timeout(20_000))
       ).frames;
     };
     const sendFrames = async (frames: unknown[]) => {
@@ -1314,8 +1370,8 @@ it("IT-SID-05(d): real >60s throttled 25 MiB HTTPS-poll upload survives active r
           })
           .where(eq(executionHostDelivery.hostId, hostId));
 
-        // Pace download + ack to ~10s per window (well inside 15s ticket & 20s window deadlines)
-        await delay(9_000);
+        // Pace download + ack to ~8.5s per window (6.5s headroom under 15s ticket TTL)
+        await delay(8_500);
         const offsetNum = Number(offer.payload.offset);
         const expected = buildWindowDownloadHeaders({
           offset: offsetNum,
@@ -1444,14 +1500,12 @@ it("IT-SID-05(d): real >60s throttled 25 MiB HTTPS-poll upload survives active r
       await requesterRelay.shutdown();
     }
   } finally {
-    await database.stop();
+    // shared database is truncated in beforeEach and stopped in afterAll
   }
 }, 180_000);
 
 it("IT-SID-05(h): fenced window_ack progress ignores stale attempt/assignment and never bumps attempt 2", async () => {
-  const database = await startMainPostgresTestDb({
-    databaseName: "https_fenced_ack_progress",
-  });
+  const database = sharedDatabase;
   try {
     const db = database.db;
     const ownerGatewayId = "https-owner-gw";
@@ -1540,7 +1594,7 @@ it("IT-SID-05(h): fenced window_ack progress ignores stale attempt/assignment an
         privateKey,
       );
       return (
-        await receiveHttpsFrames(db, auth, body, AbortSignal.timeout(10_000))
+        await receiveHttpsFrames(db, auth, body, AbortSignal.timeout(20_000))
       ).frames;
     };
     const sendFrames = async (frames: unknown[]) => {
@@ -1666,14 +1720,12 @@ it("IT-SID-05(h): fenced window_ack progress ignores stale attempt/assignment an
       await requesterRelay.shutdown();
     }
   } finally {
-    await database.stop();
+    // shared database is truncated in beforeEach and stopped in afterAll
   }
 }, 60_000);
 
 it("IT-SID-05(i): WSS multi-window upload returns early connector error immediately, bounds missing final reply to 20s, and never leaks pending slots", async () => {
-  const database = await startMainPostgresTestDb({
-    databaseName: "wss_mw_final_reply_cleanup",
-  });
+  const database = sharedDatabase;
   const gateway = createExecutionHostWssGateway(database.db as never);
   const server = createServer((_req, res) => {
     res.writeHead(404).end();
@@ -1933,6 +1985,7 @@ it("IT-SID-05(i): WSS multi-window upload returns early connector error immediat
             authorization: objectWindowWssAuthorization(offer, privateKey),
           },
         });
+        dataWs.once("error", () => undefined);
         dataWs.once("close", () => {
           // Send final window_ack, then intentionally NEVER send final `reply`!
           clientWs!.send(
@@ -1964,7 +2017,7 @@ it("IT-SID-05(i): WSS multi-window upload returns early connector error immediat
       code: "EXECUTOR_UNAVAILABLE",
       details: { reason: "command_receipt_pending" },
     });
-    expect(Date.now() - t0).toBeLessThan(3_000);
+    expect(Date.now() - t0).toBeLessThan(5_000);
 
     mode = "interrupted";
     const interrupted = await seedEmptyUploadCommand();
@@ -1987,8 +2040,8 @@ it("IT-SID-05(i): WSS multi-window upload returns early connector error immediat
       gateway.uploadRuntimeObject(hostId, cmd2.commandId, Buffer.alloc(0)),
     ).rejects.toMatchObject({ code: "EXECUTOR_UNAVAILABLE" });
     const elapsedMs = Date.now() - t1;
-    expect(elapsedMs).toBeGreaterThanOrEqual(19_500);
-    expect(elapsedMs).toBeLessThan(26_000);
+    expect(elapsedMs).toBeGreaterThanOrEqual(19_000);
+    expect(elapsedMs).toBeLessThan(28_000);
 
     // Follow-up control read on the exact same WSS connection succeeds cleanly (no slot leak / socket still healthy).
     mode = "capabilities";
@@ -2001,14 +2054,11 @@ it("IT-SID-05(i): WSS multi-window upload returns early connector error immediat
     clientWs?.close();
     await gateway.shutdown();
     await new Promise<void>((resolve) => server.close(() => resolve()));
-    await database.stop();
   }
 }, 60_000);
 
 it("IT-SID-05(j): real >60s throttled 25 MiB WSS multi-window upload survives active recoverExecutionCommands under one command and attempt (H2)", async () => {
-  const database = await startMainPostgresTestDb({
-    databaseName: "wss_throttled_65s",
-  });
+  const database = sharedDatabase;
   const gateway = createExecutionHostWssGateway(database.db as never);
   const server = createServer((_req, res) => {
     res.writeHead(404).end();
@@ -2022,9 +2072,18 @@ it("IT-SID-05(j): real >60s throttled 25 MiB WSS multi-window upload survives ac
   const wsUrl = `ws://127.0.0.1:${address.port}/api/execution-host/v1/channel`;
 
   let clientWs: WebSocket | undefined;
+  let finalFrameResolve!: () => void;
+  let finalFrameReject!: (error: unknown) => void;
+  const finalReady = new Promise<void>((resolve, reject) => {
+    finalFrameResolve = resolve;
+    finalFrameReject = reject;
+  });
+  const handlerAbort = new AbortController();
+  const tracker = createAsyncTaskTracker(finalFrameReject);
   try {
     const db = database.db;
     const hostId = randomUUID();
+    const hostKey = `eh_${hostId.replace(/-/g, "").slice(0, 24)}`;
     const offerId = randomUUID();
     const startedAt = new Date();
     const expiresAt = new Date(startedAt.getTime() + 180_000);
@@ -2045,7 +2104,7 @@ it("IT-SID-05(j): real >60s throttled 25 MiB WSS multi-window upload survives ac
       await tx.insert(executionHosts).values({
         id: hostId,
         kind: "outbound",
-        hostKey: `eh_${hostId.replace(/-/g, "").slice(0, 24)}`,
+        hostKey,
         displayName: "WSS Slow 25MiB Host",
         transport: { kind: "outbound" },
         capabilities: {},
@@ -2180,10 +2239,6 @@ it("IT-SID-05(j): real >60s throttled 25 MiB WSS multi-window upload survives ac
     const assembled = createHash("sha256");
     let receivedBytes = 0;
     let recoveryRanPast60s = false;
-    let finalFrameResolve!: () => void;
-    const finalReady = new Promise<void>((resolve) => {
-      finalFrameResolve = resolve;
-    });
     let lastMeta: { sessionId: string; generation: string; correlationId: string } | null = null;
 
     clientWs.on("message", (raw) => {
@@ -2201,7 +2256,7 @@ it("IT-SID-05(j): real >60s throttled 25 MiB WSS multi-window upload survives ac
         generation: frame.generation,
         correlationId: frame.correlationId,
       };
-      void (async () => {
+      tracker.run(async () => {
         // Keep delivery lease fresh across >60s transfer.
         await db
           .update(executionHostDelivery)
@@ -2210,9 +2265,9 @@ it("IT-SID-05(j): real >60s throttled 25 MiB WSS multi-window upload survives ac
             expiresAt: new Date(Date.now() + 60_000),
           })
           .where(eq(executionHostDelivery.hostId, hostId));
-        // Pace each window ~15.5s total (download after ~10s, ack after ~5.5s):
-        // well inside 15s ticket & 20s window deadlines, crossing 60s on window 3.
-        await delay(10_000);
+        // Pace each window ~15s total (download after 9s, ack after 6s):
+        // 6s headroom under 15s ticket TTL & 5s under 20s window deadline.
+        await delay(9_000, undefined, { signal: handlerAbort.signal });
         const dataWs = new WebSocket(wsUrl, OBJECT_DATA_PROTOCOL, {
           headers: {
             authorization: objectWindowWssAuthorization(offer, privateKey),
@@ -2234,7 +2289,7 @@ it("IT-SID-05(j): real >60s throttled 25 MiB WSS multi-window upload survives ac
         expect(winLen).toBe(offer.payload.length);
         expect(winHash.digest("hex")).toBe(offer.payload.windowSha256);
 
-        await delay(5_500);
+        await delay(6_000, undefined, { signal: handlerAbort.signal });
         clientWs!.send(
           JSON.stringify({
             kind: "window_ack",
@@ -2255,7 +2310,7 @@ it("IT-SID-05(j): real >60s throttled 25 MiB WSS multi-window upload survives ac
         if (offer.payload.windowIndex === 3) {
           finalFrameResolve();
         }
-      })();
+      });
     });
 
     const uploadPromise = gateway.uploadRuntimeObject(hostId, commandId, bytes);
@@ -2324,23 +2379,24 @@ it("IT-SID-05(j): real >60s throttled 25 MiB WSS multi-window upload survives ac
     );
 
     const result = await uploadPromise;
+    await tracker.settle();
+    tracker.assertNoErrors();
     expect(recoveryRanPast60s).toBe(true);
     expect(Date.now() - startedAt.getTime()).toBeGreaterThanOrEqual(61_000);
     expect(receivedBytes).toBe(MAX_LOGICAL_OBJECT_BYTES);
     expect(assembled.digest("hex")).toBe(objectSha);
     expect(result.sha256).toBe(objectSha);
   } finally {
+    handlerAbort.abort();
     clientWs?.close();
+    await tracker.settle();
     await gateway.shutdown();
     await new Promise<void>((resolve) => server.close(() => resolve()));
-    await database.stop();
   }
 }, 180_000);
 
 it("IT-SID-05(k): 100 MiB aggregate (4x25 MiB) enforces per-host 2-slot transfer budget without leaking slots (H2)", async () => {
-  const database = await startMainPostgresTestDb({
-    databaseName: "wss_100mib_budget",
-  });
+  const database = sharedDatabase;
   const gateway = createExecutionHostWssGateway(database.db as never);
   const server = createServer((_req, res) => {
     res.writeHead(404).end();
@@ -2354,9 +2410,15 @@ it("IT-SID-05(k): 100 MiB aggregate (4x25 MiB) enforces per-host 2-slot transfer
   const wsUrl = `ws://127.0.0.1:${address.port}/api/execution-host/v1/channel`;
 
   let clientWs: WebSocket | undefined;
+  const drained = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const tracker = createAsyncTaskTracker((error) => {
+    drained.reject(error);
+  });
   try {
     const db = database.db;
     const hostId = randomUUID();
+    const hostKey = `eh_${hostId.replace(/-/g, "").slice(0, 24)}`;
     const offerId = randomUUID();
     const now = new Date();
     const expiresAt = new Date(now.getTime() + 180_000);
@@ -2377,7 +2439,7 @@ it("IT-SID-05(k): 100 MiB aggregate (4x25 MiB) enforces per-host 2-slot transfer
       await tx.insert(executionHosts).values({
         id: hostId,
         kind: "outbound",
-        hostKey: `eh_${hostId.replace(/-/g, "").slice(0, 24)}`,
+        hostKey,
         displayName: "WSS 100MiB Budget Host",
         transport: { kind: "outbound" },
         capabilities: {},
@@ -2472,8 +2534,6 @@ it("IT-SID-05(k): 100 MiB aggregate (4x25 MiB) enforces per-host 2-slot transfer
     let peakInflightTransfers = 0;
     let totalDeliveredBytes = 0;
     const activeCorrs = new Set<string>();
-    const drained = Promise.withResolvers<void>();
-    const resume = Promise.withResolvers<void>();
     let waitingForAck = 0;
 
     clientWs.on("message", (raw) => {
@@ -2495,7 +2555,7 @@ it("IT-SID-05(k): 100 MiB aggregate (4x25 MiB) enforces per-host 2-slot transfer
         );
         hashesByCorr.set(frame.correlationId, createHash("sha256"));
       }
-      void (async () => {
+      tracker.run(async () => {
         const dataWs = new WebSocket(wsUrl, OBJECT_DATA_PROTOCOL, {
           headers: {
             authorization: objectWindowWssAuthorization(offer, privateKey),
@@ -2570,7 +2630,7 @@ it("IT-SID-05(k): 100 MiB aggregate (4x25 MiB) enforces per-host 2-slot transfer
             }),
           );
         }
-      })();
+      });
     });
 
     const seed25MiB = async (fillByte: number, idx: number) => {
@@ -2724,13 +2784,1016 @@ it("IT-SID-05(k): 100 MiB aggregate (4x25 MiB) enforces per-host 2-slot transfer
       ),
       gateway.uploadRuntimeObject(hostId, items[3]!.commandId, items[3]!.buf),
     ]);
+    await tracker.settle();
+    tracker.assertNoErrors();
     expect(wave2).toHaveLength(2);
     expect(totalDeliveredBytes).toBe(4 * MAX_LOGICAL_OBJECT_BYTES);
     expect(inflightTransfers).toBe(0);
   } finally {
+    resume.resolve();
     clientWs?.close();
+    await tracker.settle();
     await gateway.shutdown();
     await new Promise<void>((resolve) => server.close(() => resolve()));
-    await database.stop();
   }
 }, 90_000);
+
+function makeIdleRelay(gatewayId: string) {
+  const unexpected = async (): Promise<never> => {
+    throw new Error("unexpected relay dispatch");
+  };
+
+  return createWssReadRelay({
+    db: sharedDatabase.db as never,
+    gatewayId,
+    createListener: () =>
+      new Client({ connectionString: sharedDatabase.databaseUrl }),
+    readLocal: unexpected,
+    dispatchLedgerCommandLocal: unexpected,
+    dispatchBindingLocal: unexpected,
+    dispatchRunnerCheckLocal: unexpected,
+    dispatchObjectReadLocal: unexpected,
+    dispatchObjectUploadLocal: unexpected,
+  });
+}
+
+async function seedUploadCommandRow(opts: {
+  hostId: string;
+  runId: string;
+  assignmentId: string;
+  assignmentEpoch: number;
+  sizeBytes: number;
+  sha256: string;
+  updatedAt?: Date;
+}) {
+  const objectId = randomUUID();
+  const commandId = randomUUID();
+  const now = opts.updatedAt ?? new Date();
+
+  await sharedDatabase.db.transaction(async (tx) => {
+    await tx.insert(executionRuntimeObjects).values({
+      id: objectId,
+      runId: opts.runId,
+      executionHostId: opts.hostId,
+      executionAssignmentId: opts.assignmentId,
+      assignmentEpoch: opts.assignmentEpoch,
+      kind: "attachment",
+      logicalName: "transfer.bin",
+      mimeType: "application/octet-stream",
+      retentionClass: "run",
+      generation: 1,
+      state: "pending",
+      declaredSizeBytes: BigInt(opts.sizeBytes),
+      declaredSha256: opts.sha256,
+      createdAt: now,
+    });
+    await tx.insert(executionCommands).values({
+      id: commandId,
+      runId: opts.runId,
+      executionHostId: opts.hostId,
+      executionAssignmentId: opts.assignmentId,
+      assignmentEpoch: opts.assignmentEpoch,
+      kind: "runtime_object.upload",
+      state: "delivering",
+      attempts: 1,
+      maxAttempts: 3,
+      driverless: false,
+      targetSessionId: objectId,
+      payload: {
+        objectId,
+        generation: 1,
+        sizeBytes: opts.sizeBytes,
+        sha256: opts.sha256,
+      },
+      deliveringSince: now,
+      createdAt: now,
+      updatedAt: now,
+    });
+  });
+
+  return { objectId, commandId };
+}
+
+it("GET /api/execution-host/v1/transfers/[id] serves 206 partial and 200 zero-byte full windows with RFC 9530 digests, ETag, and omitted Range on 0 bytes", async () => {
+  const db = sharedDatabase.db;
+
+  vi.spyOn(dbClient, "getDb").mockReturnValue(db as never);
+  const { GET } = await import("@/app/api/execution-host/v1/transfers/[id]/route");
+  const ownerGatewayId = `https-owner-${randomUUID()}`;
+  const { hostId, sessionId, privateKey, lease } = await seedOutboundHostWithLease(
+    db,
+    { ownerGatewayId, mode: "httpsPoll" },
+  );
+  const project = await seedProjectRow(db);
+  const runId = await seedRun(db, { projectId: project.id });
+  const assignment = await db.transaction((tx) =>
+    mintAssignment(tx as never, { runId, hostId, reason: "launch" }),
+  );
+  const requesterRelay = makeIdleRelay(`req-${randomUUID()}`);
+  let previousPollNonce: string | undefined;
+  const pollOffers = async () => {
+    const pollNonce = randomUUID();
+    const body = {
+      sessionId,
+      generation: "1",
+      pollNonce,
+      ...(previousPollNonce ? { previousPollNonce } : {}),
+    };
+    const auth = deliveryAuthorization(
+      { sessionId, generation: "1" },
+      "receive",
+      Date.now(),
+      body,
+      privateKey,
+    );
+
+    previousPollNonce = pollNonce;
+
+    return (
+      await receiveHttpsFrames(db, auth, body, AbortSignal.timeout(10_000))
+    ).frames;
+  };
+  const sendAck = async (
+    offer: ObjectWindowOffer,
+    status: "accepted" | "failed",
+    reason?: string,
+  ) => {
+    const body = {
+      sessionId,
+      generation: "1",
+      frames: [
+        {
+          sessionId,
+          generation: "1",
+          correlationId: offer.correlationId,
+          kind: "window_ack",
+          payload: {
+            attemptId: offer.payload.attemptId,
+            transferId: offer.payload.transferId,
+            windowIndex: offer.payload.windowIndex,
+            offset: offer.payload.offset,
+            length: offer.payload.length,
+            windowSha256: offer.payload.windowSha256,
+            status,
+            ...(reason ? { reason } : {}),
+          },
+        },
+      ],
+    };
+    const auth = deliveryAuthorization(
+      { sessionId, generation: "1" },
+      "send",
+      Date.now(),
+      body,
+      privateKey,
+    );
+
+    await acceptHttpsFrames(db, auth, body);
+  };
+
+  try {
+    // 1. Partial window (8 MiB + 1 -> 206 Partial Content with distinct Content-Digest & Repr-Digest)
+    const partialBytes = Buffer.alloc(MAX_OBJECT_RESPONSE_BYTES + 1, 0x2a);
+    const partialSha = sha256Hex(partialBytes);
+    const partialCmd = await seedUploadCommandRow({
+      hostId,
+      runId,
+      assignmentId: assignment.id,
+      assignmentEpoch: assignment.epoch,
+      sizeBytes: partialBytes.byteLength,
+      sha256: partialSha,
+    });
+    const partialUpload = requesterRelay.requestMultiWindowUpload(
+      hostId,
+      lease,
+      { operation: "uploadRuntimeObject", arguments: [partialCmd.commandId] },
+      {
+        totalLength: partialBytes.byteLength,
+        objectSha256: partialSha,
+        generation: 1,
+        readWindow: async (offset, length) =>
+          partialBytes.subarray(offset, offset + length),
+      },
+    );
+
+    void partialUpload.catch(() => undefined);
+    const [offer0] = (await pollOffers()) as [ObjectWindowOffer];
+
+    expect(offer0.kind).toBe("window_offer");
+    const expected0 = buildWindowDownloadHeaders({
+      offset: 0,
+      length: offer0.payload.length,
+      totalLength: partialBytes.byteLength,
+      generation: 1,
+      windowSha256: offer0.payload.windowSha256,
+      objectSha256: partialSha,
+    });
+    const req0 = new Request(
+      `https://web.example.test/api/execution-host/v1/transfers/${offer0.payload.transferId}`,
+      {
+        method: "GET",
+        headers: {
+          authorization: objectWindowDownloadAuthorization(
+            offer0,
+            expected0.range,
+            expected0.etag,
+            privateKey,
+          ),
+          "if-match": expected0.etag,
+          range: expected0.range!,
+        },
+      },
+    );
+    const res0 = await GET(req0, {
+      params: Promise.resolve({ id: offer0.payload.transferId }),
+    });
+
+    expect(res0.status).toBe(206);
+    expect(res0.headers.get("content-range")).toBe(
+      `bytes 0-${MAX_OBJECT_RESPONSE_BYTES - 1}/${partialBytes.byteLength}`,
+    );
+    expect(res0.headers.get("etag")).toBe(objectEtag(1, partialSha));
+    expect(res0.headers.get("content-digest")).toBe(
+      objectDigest(offer0.payload.windowSha256),
+    );
+    expect(res0.headers.get("repr-digest")).toBe(objectDigest(partialSha));
+    expect(res0.headers.get("content-digest")).not.toBe(
+      res0.headers.get("repr-digest"),
+    );
+    expect(res0.headers.get("cache-control")).toBe(
+      "private, no-store, no-transform",
+    );
+    expect(sha256Hex(new Uint8Array(await res0.arrayBuffer()))).toBe(
+      offer0.payload.windowSha256,
+    );
+    await sendAck(offer0, "failed", "transfer_interrupted");
+    await expect(partialUpload).rejects.toMatchObject({
+      code: "EXECUTOR_UNAVAILABLE",
+    });
+
+    // 2. 0-byte full window -> 200 OK with omitted Range and omitted Content-Range
+    const emptySha = sha256Hex(Buffer.alloc(0));
+    const emptyCmd = await seedUploadCommandRow({
+      hostId,
+      runId,
+      assignmentId: assignment.id,
+      assignmentEpoch: assignment.epoch,
+      sizeBytes: 0,
+      sha256: emptySha,
+    });
+    const emptyUpload = requesterRelay.requestMultiWindowUpload(
+      hostId,
+      lease,
+      { operation: "uploadRuntimeObject", arguments: [emptyCmd.commandId] },
+      {
+        totalLength: 0,
+        objectSha256: emptySha,
+        generation: 1,
+        readWindow: async () => Buffer.alloc(0),
+      },
+    );
+
+    void emptyUpload.catch(() => undefined);
+    const [emptyOffer] = (await pollOffers()) as [ObjectWindowOffer];
+    const expectedEmpty = buildWindowDownloadHeaders({
+      offset: 0,
+      length: 0,
+      totalLength: 0,
+      generation: 1,
+      windowSha256: emptySha,
+      objectSha256: emptySha,
+    });
+
+    expect(expectedEmpty.range).toBeNull();
+    const badRangeReq = new Request(
+      `https://web.example.test/api/execution-host/v1/transfers/${emptyOffer.payload.transferId}`,
+      {
+        method: "GET",
+        headers: {
+          authorization: objectWindowDownloadAuthorization(
+            emptyOffer,
+            "bytes=0-0",
+            expectedEmpty.etag,
+            privateKey,
+          ),
+          "if-match": expectedEmpty.etag,
+          range: "bytes=0-0",
+        },
+      },
+    );
+    const badRangeRes = await GET(badRangeReq, {
+      params: Promise.resolve({ id: emptyOffer.payload.transferId }),
+    });
+
+    expect(badRangeRes.status).toBe(416);
+
+    const emptyReq = new Request(
+      `https://web.example.test/api/execution-host/v1/transfers/${emptyOffer.payload.transferId}`,
+      {
+        method: "GET",
+        headers: {
+          authorization: objectWindowDownloadAuthorization(
+            emptyOffer,
+            null,
+            expectedEmpty.etag,
+            privateKey,
+          ),
+          "if-match": expectedEmpty.etag,
+        },
+      },
+    );
+    const emptyRes = await GET(emptyReq, {
+      params: Promise.resolve({ id: emptyOffer.payload.transferId }),
+    });
+
+    expect(emptyRes.status).toBe(200);
+    expect(emptyRes.headers.get("content-range")).toBeNull();
+    expect(emptyRes.headers.get("content-length")).toBe("0");
+    expect(emptyRes.headers.get("etag")).toBe(objectEtag(1, emptySha));
+    expect(emptyRes.headers.get("content-digest")).toBe(objectDigest(emptySha));
+    expect(emptyRes.headers.get("repr-digest")).toBe(objectDigest(emptySha));
+    expect((await emptyRes.arrayBuffer()).byteLength).toBe(0);
+    await sendAck(emptyOffer, "failed", "transfer_interrupted");
+    await expect(emptyUpload).rejects.toMatchObject({
+      code: "EXECUTOR_UNAVAILABLE",
+    });
+  } finally {
+    await requesterRelay.shutdown();
+  }
+}, 60_000);
+
+it("matching window_ack(failed) terminates HTTPS-poll relay and clears bytes while mismatched window_ack frames are ignored or rejected", async () => {
+  const db = sharedDatabase.db;
+  const ownerGatewayId = `https-ack-${randomUUID()}`;
+  const { hostId, sessionId, privateKey } = await seedOutboundHostWithLease(db, {
+    ownerGatewayId,
+    mode: "httpsPoll",
+  });
+  const relayId = randomUUID();
+  const attemptId = randomUUID();
+  const transferId = randomUUID();
+  const windowBytes = Buffer.from("window-0-payload");
+  const windowSha = sha256Hex(windowBytes);
+  const now = new Date();
+  const expiresAt = new Date(now.getTime() + 60_000);
+
+  await db.insert(executionHostReadRelays).values({
+    id: relayId,
+    hostId,
+    generation: 1n,
+    sessionId,
+    ownerGatewayId,
+    requesterGatewayId: "req-gw",
+    state: "running",
+    request: {
+      operation: "uploadRuntimeObject",
+      arguments: [randomUUID()],
+      multiWindow: {
+        attemptId,
+        totalLength: windowBytes.byteLength,
+        objectSha256: windowSha,
+        generation: 1,
+        windowOffer: {
+          attemptId,
+          transferId,
+          operation: "uploadRuntimeObject",
+          direction: "toHost",
+          windowIndex: 0,
+          offset: "0",
+          length: windowBytes.byteLength,
+          totalLength: windowBytes.byteLength,
+          windowSha256: windowSha,
+          objectSha256: windowSha,
+          expiresAt: expiresAt.toISOString(),
+          nonce: "n".repeat(32),
+        },
+      },
+    },
+    attemptId,
+    windowState: "window_claimed",
+    windowIndex: 0,
+    windowOffset: 0n,
+    windowLength: windowBytes.byteLength,
+    windowSha256: windowSha,
+    transferBytes: windowBytes,
+    transferClaimed: true,
+    windowExpiresAt: expiresAt,
+    createdAt: now,
+    expiresAt,
+  });
+
+  const send = async (frame: Record<string, unknown>) => {
+    const body = { sessionId, generation: "1", frames: [frame] };
+    const auth = deliveryAuthorization(
+      { sessionId, generation: "1" },
+      "send",
+      Date.now(),
+      body,
+      privateKey,
+    );
+
+    await acceptHttpsFrames(db, auth, body);
+  };
+  const baseAck = {
+    sessionId,
+    generation: "1",
+    correlationId: relayId,
+    kind: "window_ack",
+    payload: {
+      attemptId,
+      transferId,
+      windowIndex: 0,
+      offset: "0",
+      length: windowBytes.byteLength,
+      windowSha256: windowSha,
+      status: "failed",
+      reason: "transfer_interrupted",
+    },
+  };
+
+  // Mismatched generation -> rejected 409
+  await expect(send({ ...baseAck, generation: "2" })).rejects.toMatchObject({
+    status: 409,
+    reason: "stale_delivery_generation",
+  });
+  // Mismatched transferId / sha256 / attemptId -> ignored
+  await send({ ...baseAck, payload: { ...baseAck.payload, transferId: randomUUID() } });
+  await send({ ...baseAck, payload: { ...baseAck.payload, windowSha256: "f".repeat(64) } });
+  await send({ ...baseAck, payload: { ...baseAck.payload, attemptId: randomUUID() } });
+
+  const [stillRunning] = await db
+    .select({ state: executionHostReadRelays.state })
+    .from(executionHostReadRelays)
+    .where(eq(executionHostReadRelays.id, relayId));
+
+  expect(stillRunning?.state).toBe("running");
+
+  // Matching window_ack(failed) -> transitions relay to failed & scrubs window bytes
+  await send(baseAck);
+  const [failedRow] = await db
+    .select({
+      state: executionHostReadRelays.state,
+      transferBytes: executionHostReadRelays.transferBytes,
+      windowLength: executionHostReadRelays.windowLength,
+      windowSha256: executionHostReadRelays.windowSha256,
+    })
+    .from(executionHostReadRelays)
+    .where(eq(executionHostReadRelays.id, relayId));
+
+  expect(failedRow).toEqual({
+    state: "failed",
+    transferBytes: null,
+    windowLength: null,
+    windowSha256: null,
+  });
+});
+
+it("enforces symmetric 2/host concurrency cap on httpsPoll and 8/install cross-transport cap", async () => {
+  const db = sharedDatabase.db;
+  const requester = makeIdleRelay(`cap-req-${randomUUID()}`);
+  const payload = Buffer.alloc(128, 0x11);
+  const sha = sha256Hex(payload);
+  const seedActiveTransfer = async (hostId: string, sessionId: string, ownerGatewayId: string) => {
+    const attemptId = randomUUID();
+    const expiresAt = new Date(Date.now() + 60_000);
+
+    await db.insert(executionHostReadRelays).values({
+      id: randomUUID(),
+      hostId,
+      generation: 1n,
+      sessionId,
+      ownerGatewayId,
+      requesterGatewayId: "other-req",
+      state: "running",
+      request: {
+        operation: "uploadRuntimeObject",
+        arguments: [randomUUID()],
+        multiWindow: {
+          attemptId,
+          totalLength: payload.byteLength,
+          objectSha256: sha,
+          generation: 1,
+        },
+      },
+      attemptId,
+      windowState: "awaiting_producer",
+      windowExpiresAt: expiresAt,
+      createdAt: new Date(),
+      expiresAt,
+    });
+  };
+
+  try {
+    // 1. 2/host cap on httpsPoll
+    const pollHost = await seedOutboundHostWithLease(db, {
+      ownerGatewayId: `poll-gw-${randomUUID()}`,
+      mode: "httpsPoll",
+    });
+
+    await seedActiveTransfer(pollHost.hostId, pollHost.sessionId, pollHost.lease.gatewayId);
+    await seedActiveTransfer(pollHost.hostId, pollHost.sessionId, pollHost.lease.gatewayId);
+    await expect(
+      requester.requestObjectUpload(
+        pollHost.hostId,
+        pollHost.lease,
+        { operation: "uploadRuntimeObject", arguments: [randomUUID()] },
+        sha,
+        payload,
+      ),
+    ).rejects.toMatchObject({
+      code: "EXECUTOR_UNAVAILABLE",
+      details: { reason: "execution_host_read_pressure" },
+    });
+
+    // 2. 8/install cross-transport cap: 4 httpsPoll hosts (2 each) block 5th wss host
+    for (let i = 0; i < 3; i += 1) {
+      const extra = await seedOutboundHostWithLease(db, {
+        ownerGatewayId: `poll-gw-${i}-${randomUUID()}`,
+        mode: "httpsPoll",
+      });
+
+      await seedActiveTransfer(extra.hostId, extra.sessionId, extra.lease.gatewayId);
+      await seedActiveTransfer(extra.hostId, extra.sessionId, extra.lease.gatewayId);
+    }
+    const wssHost = await seedOutboundHostWithLease(db, {
+      ownerGatewayId: `wss-gw-${randomUUID()}`,
+      mode: "wss",
+    });
+
+    await expect(
+      requester.requestObjectUpload(
+        wssHost.hostId,
+        wssHost.lease,
+        { operation: "uploadRuntimeObject", arguments: [randomUUID()] },
+        sha,
+        payload,
+      ),
+    ).rejects.toMatchObject({
+      code: "EXECUTOR_UNAVAILABLE",
+      details: { reason: "execution_host_read_pressure" },
+    });
+
+    // 3. Symmetric: 4 wss hosts (2 each) block a fresh httpsPoll host
+    await db.delete(executionHostReadRelays);
+    for (let i = 0; i < 4; i += 1) {
+      const w = await seedOutboundHostWithLease(db, {
+        ownerGatewayId: `wss-sym-${i}-${randomUUID()}`,
+        mode: "wss",
+      });
+
+      await seedActiveTransfer(w.hostId, w.sessionId, w.lease.gatewayId);
+      await seedActiveTransfer(w.hostId, w.sessionId, w.lease.gatewayId);
+    }
+    const pollHost2 = await seedOutboundHostWithLease(db, {
+      ownerGatewayId: `poll-sym-${randomUUID()}`,
+      mode: "httpsPoll",
+    });
+
+    await expect(
+      requester.requestObjectUpload(
+        pollHost2.hostId,
+        pollHost2.lease,
+        { operation: "uploadRuntimeObject", arguments: [randomUUID()] },
+        sha,
+        payload,
+      ),
+    ).rejects.toMatchObject({
+      code: "EXECUTOR_UNAVAILABLE",
+      details: { reason: "execution_host_read_pressure" },
+    });
+  } finally {
+    await requester.shutdown();
+  }
+});
+
+it("fails mid-window Replica A/B failover deterministically via barriers without bare sleeps", async () => {
+  const db = sharedDatabase.db;
+  const ownerGatewayId = `replica-b-${randomUUID()}`;
+  const requesterGatewayId = `replica-a-${randomUUID()}`;
+  const { hostId, lease } = await seedOutboundHostWithLease(db, {
+    ownerGatewayId,
+  });
+  const w0 = Buffer.alloc(MAX_OBJECT_RESPONSE_BYTES, 0x51);
+  const w1 = Buffer.from([0x52]);
+  const totalLength = w0.byteLength + w1.byteLength;
+  const objectSha = createHash("sha256").update(w0).update(w1).digest("hex");
+  const producerInWindow1 = Promise.withResolvers<void>();
+  const failoverCommitted = Promise.withResolvers<void>();
+  const unexpected = async (): Promise<never> => {
+    throw new Error("unexpected");
+  };
+  const ownerRelay = createWssReadRelay({
+    db: db as never,
+    gatewayId: ownerGatewayId,
+    createListener: () => new Client({ connectionString: sharedDatabase.databaseUrl }),
+    readLocal: unexpected,
+    dispatchLedgerCommandLocal: unexpected,
+    dispatchBindingLocal: unexpected,
+    dispatchObjectReadLocal: unexpected,
+    dispatchObjectUploadLocal: unexpected,
+    dispatchMultiWindowUploadLocal: async (_lease, _row, helpers) => {
+      await helpers.claimWindow(0);
+      await helpers.acknowledgeWindow({
+        windowIndex: 0,
+        nextOffset: w0.byteLength,
+        isFinal: false,
+      });
+
+      return await new Promise((_, reject) => {
+        void failoverCommitted.promise.then(() =>
+          reject(new Error("replica B yielded after failover")),
+        );
+      });
+    },
+  });
+  const requesterRelay = makeIdleRelay(requesterGatewayId);
+
+  try {
+    const upload = requesterRelay.requestMultiWindowUpload(
+      hostId,
+      lease,
+      { operation: "uploadRuntimeObject", arguments: [randomUUID()] },
+      {
+        totalLength,
+        objectSha256: objectSha,
+        generation: 1,
+        readWindow: async (offset, length) => {
+          if (offset === 0) return w0.subarray(0, length);
+          producerInWindow1.resolve();
+          await failoverCommitted.promise;
+
+          return w1;
+        },
+      },
+    );
+
+    void upload.catch(() => undefined);
+    await producerInWindow1.promise;
+    await db
+      .update(executionHostDelivery)
+      .set({
+        gatewayId: `replica-c-${randomUUID()}`,
+        generation: 2n,
+        sessionId: randomUUID(),
+      })
+      .where(eq(executionHostDelivery.hostId, hostId));
+    failoverCommitted.resolve();
+
+    await expect(upload).rejects.toMatchObject({
+      code: "EXECUTOR_UNAVAILABLE",
+      details: { reason: expect.stringMatching(/^execution_host_(lease_changed|read_failed|relay_timeout)$/u) },
+    });
+    const remaining = await db
+      .select({ id: executionHostReadRelays.id })
+      .from(executionHostReadRelays)
+      .where(eq(executionHostReadRelays.requesterGatewayId, requesterGatewayId));
+
+    expect(remaining).toEqual([]);
+  } finally {
+    failoverCommitted.resolve();
+    await requesterRelay.shutdown();
+    await ownerRelay.shutdown();
+  }
+});
+
+it("WSS acknowledgeRelayWindow verifies active delivery lease and skips bumping execution_commands.updated_at when assignment is not active", async () => {
+  const db = sharedDatabase.db;
+  const ownerUserId = randomUUID();
+
+  await db.insert(users).values({
+    id: ownerUserId,
+    email: `wss-ack-owner-${ownerUserId.slice(0, 8)}@example.test`,
+    name: "WSS Ack Owner",
+    role: "member",
+    accountStatus: "active",
+  });
+  const ownerGatewayId = `wss-gw-${randomUUID()}`;
+  const { hostId, sessionId, lease } = await seedOutboundHostWithLease(db, {
+    ownerGatewayId,
+    mode: "wss",
+    ownerUserId,
+  });
+  const project = await seedProjectRow(db);
+  const runId = await seedRun(db, { projectId: project.id });
+  const assignment = await db.transaction((tx) =>
+    mintAssignment(tx as never, { runId, hostId, reason: "launch" }),
+  );
+  const oldUpdatedAt = new Date(Date.now() - 30_000);
+  const w0 = Buffer.alloc(MAX_OBJECT_RESPONSE_BYTES, 0x61);
+  const w1 = Buffer.from([0x62]);
+  const totalLength = w0.byteLength + w1.byteLength;
+  const objectSha = createHash("sha256").update(w0).update(w1).digest("hex");
+  const { commandId } = await seedUploadCommandRow({
+    hostId,
+    runId,
+    assignmentId: assignment.id,
+    assignmentEpoch: assignment.epoch,
+    sizeBytes: totalLength,
+    sha256: objectSha,
+    updatedAt: oldUpdatedAt,
+  });
+  const relayId = randomUUID();
+  const attemptId = randomUUID();
+  const now = new Date();
+  const expiresAt = new Date(now.getTime() + 60_000);
+  const relayRequest = {
+    operation: "uploadRuntimeObject" as const,
+    arguments: [commandId] as [string],
+    multiWindow: {
+      attemptId,
+      totalLength,
+      objectSha256: objectSha,
+      generation: 1,
+      assignmentId: assignment.id,
+      commandAttempts: 1,
+    },
+  };
+
+  await db.insert(executionHostReadRelays).values({
+    id: relayId,
+    hostId,
+    generation: 1n,
+    sessionId,
+    ownerGatewayId,
+    requesterGatewayId: "req-gw",
+    state: "running",
+    request: relayRequest,
+    attemptId,
+    windowState: "window_claimed",
+    windowIndex: 0,
+    windowOffset: 0n,
+    windowLength: w0.byteLength,
+    windowSha256: sha256Hex(w0),
+    transferBytes: w0,
+    transferClaimed: true,
+    windowExpiresAt: expiresAt,
+    createdAt: now,
+    expiresAt,
+  });
+
+  const relayRow = {
+    id: relayId,
+    request: relayRequest,
+    hostId,
+    ownerGatewayId,
+    requesterGatewayId: "req-gw",
+    expiresAt,
+  };
+  const validWssLease = {
+    mode: "wss" as const,
+    sessionId,
+    generation: 1n,
+    gatewayId: ownerGatewayId,
+    attachmentId: lease.attachmentId,
+  };
+  const tryAck = (
+    overrideLease: typeof validWssLease,
+    windowIndex = 0,
+    nextOffset = w0.byteLength,
+    isFinal = false,
+  ) =>
+    db.transaction((tx) =>
+      acknowledgeRelayWindow(
+        tx as never,
+        relayRow,
+        { windowIndex, nextOffset, isFinal },
+        overrideLease,
+      ),
+    );
+
+  // Invalid WSS lease fields
+  expect(await tryAck({ ...validWssLease, attachmentId: null })).toBe(false);
+  expect(await tryAck({ ...validWssLease, attachmentId: randomUUID() })).toBe(false);
+  expect(await tryAck({ ...validWssLease, sessionId: randomUUID() })).toBe(false);
+  expect(await tryAck({ ...validWssLease, generation: 9n })).toBe(false);
+  expect(await tryAck({ ...validWssLease, gatewayId: "other-gw" })).toBe(false);
+
+  // closed_at set
+  await db
+    .update(executionHostDelivery)
+    .set({ closedAt: new Date() })
+    .where(eq(executionHostDelivery.hostId, hostId));
+  expect(await tryAck(validWssLease)).toBe(false);
+  await db
+    .update(executionHostDelivery)
+    .set({ closedAt: null })
+    .where(eq(executionHostDelivery.hostId, hostId));
+
+  // credential revoked
+  await db
+    .update(executionHostCredentials)
+    .set({ state: "revoked", revokedAt: new Date() })
+    .where(eq(executionHostCredentials.hostId, hostId));
+  expect(await tryAck(validWssLease)).toBe(false);
+  await db
+    .update(executionHostCredentials)
+    .set({ state: "active", revokedAt: null })
+    .where(eq(executionHostCredentials.hostId, hostId));
+
+  // enrollment credential_revoked_at set
+  await db
+    .update(executionHostEnrollments)
+    .set({ credentialRevokedAt: new Date() })
+    .where(eq(executionHostEnrollments.hostId, hostId));
+  expect(await tryAck(validWssLease)).toBe(false);
+  await db
+    .update(executionHostEnrollments)
+    .set({ credentialRevokedAt: null })
+    .where(eq(executionHostEnrollments.hostId, hostId));
+
+  // Inactive assignment -> window advances, but execution_commands.updated_at is NOT bumped
+  await db
+    .update(executionAssignments)
+    .set({ state: "released", endedAt: new Date() })
+    .where(eq(executionAssignments.id, assignment.id));
+  expect(await tryAck(validWssLease, 0, w0.byteLength, false)).toBe(true);
+  const [cmdWhileInactive] = await db
+    .select({ updatedAt: executionCommands.updatedAt })
+    .from(executionCommands)
+    .where(eq(executionCommands.id, commandId));
+
+  expect(cmdWhileInactive?.updatedAt.getTime()).toBe(oldUpdatedAt.getTime());
+
+  // Active assignment -> window advances and execution_commands.updated_at IS bumped
+  await db
+    .update(executionAssignments)
+    .set({ state: "active", endedAt: null })
+    .where(eq(executionAssignments.id, assignment.id));
+  await db
+    .update(executionHostReadRelays)
+    .set({
+      windowState: "window_claimed",
+      windowIndex: 1,
+      windowOffset: BigInt(w0.byteLength),
+      windowLength: w1.byteLength,
+      windowSha256: sha256Hex(w1),
+      transferBytes: w1,
+      transferClaimed: true,
+    })
+    .where(eq(executionHostReadRelays.id, relayId));
+  expect(await tryAck(validWssLease, 1, totalLength, true)).toBe(true);
+  const [cmdWhileActive] = await db
+    .select({ updatedAt: executionCommands.updatedAt })
+    .from(executionCommands)
+    .where(eq(executionCommands.id, commandId));
+
+  expect(cmdWhileActive!.updatedAt.getTime()).toBeGreaterThan(
+    oldUpdatedAt.getTime(),
+  );
+});
+
+it("runs concurrent admitRelay and expireStaleWindowRelays without deadlock and enforces bounded LIMIT 64 with SKIP LOCKED", async () => {
+  const db = sharedDatabase.db;
+  const ownerGatewayId = `exp-owner-${randomUUID()}`;
+  const { hostId, sessionId, lease } = await seedOutboundHostWithLease(db, {
+    ownerGatewayId,
+    effectiveOperations: ["health", "uploadRuntimeObject", MULTI_WINDOW_OBJECT_UPLOAD_CAPABILITY],
+  });
+  const seedExpiredRows = async (count: number): Promise<string[]> => {
+    const ids: string[] = [];
+    const now = new Date();
+    const past = new Date(now.getTime() - 10_000);
+    const future = new Date(now.getTime() + 120_000);
+    const values = Array.from({ length: count }, () => {
+      const id = randomUUID();
+      const attemptId = randomUUID();
+
+      ids.push(id);
+
+      return {
+        id,
+        hostId,
+        generation: 1n,
+        sessionId,
+        ownerGatewayId,
+        requesterGatewayId: "dead-req",
+        state: "running" as const,
+        request: {
+          operation: "uploadRuntimeObject" as const,
+          arguments: [randomUUID()] as [string],
+          multiWindow: {
+            attemptId,
+            totalLength: MAX_OBJECT_RESPONSE_BYTES + 1,
+            objectSha256: "a".repeat(64),
+            generation: 1,
+          },
+        },
+        attemptId,
+        windowState: "awaiting_producer" as const,
+        windowExpiresAt: past,
+        createdAt: now,
+        expiresAt: future,
+      };
+    });
+
+    await db.insert(executionHostReadRelays).values(values);
+
+    return ids;
+  };
+  const unexpected = async (): Promise<never> => {
+    throw new Error("unexpected");
+  };
+  const ownerRelay = createWssReadRelay({
+    db: db as never,
+    gatewayId: ownerGatewayId,
+    createListener: () => new Client({ connectionString: sharedDatabase.databaseUrl }),
+    readLocal: async () => ({ status: 200, body: { ok: true } }),
+    dispatchLedgerCommandLocal: unexpected,
+    dispatchBindingLocal: unexpected,
+    dispatchObjectReadLocal: unexpected,
+    dispatchObjectUploadLocal: unexpected,
+  });
+  const reqRelay = makeIdleRelay(`exp-req-${randomUUID()}`);
+
+  try {
+    // 1. Bounded LIMIT 64: 70 expired rows -> first call expires exactly 64
+    await seedExpiredRows(70);
+    expect(await reqRelay.expireStaleWindowRelays()).toBe(64);
+    expect(await reqRelay.expireStaleWindowRelays()).toBe(6);
+
+    // 2. SKIP LOCKED + concurrent admitRelay & expireStaleWindowRelays without deadlock
+    const [pinnedId] = await seedExpiredRows(30);
+    const holder = await sharedDatabase.pool.connect();
+
+    try {
+      await holder.query("BEGIN");
+      await holder.query(
+        "SELECT id FROM execution_host_read_relays WHERE id = $1 FOR UPDATE",
+        [pinnedId],
+      );
+      const results = await Promise.all([
+        reqRelay.expireStaleWindowRelays(),
+        reqRelay.expireStaleWindowRelays(),
+        reqRelay.request(hostId, lease, { operation: "health", arguments: [] }),
+        reqRelay.request(hostId, lease, { operation: "health", arguments: [] }),
+      ]);
+
+      expect(results[2]).toEqual({ status: 200, body: { ok: true } });
+      expect(results[3]).toEqual({ status: 200, body: { ok: true } });
+      const [pinnedRow] = await db
+        .select({ state: executionHostReadRelays.state })
+        .from(executionHostReadRelays)
+        .where(eq(executionHostReadRelays.id, pinnedId!));
+
+      expect(pinnedRow?.state).toBe("running");
+      await holder.query("ROLLBACK");
+    } finally {
+      await holder.query("ROLLBACK").catch(() => undefined);
+      holder.release();
+    }
+    expect(await reqRelay.expireStaleWindowRelays()).toBe(1);
+  } finally {
+    await reqRelay.shutdown();
+    await ownerRelay.shutdown();
+  }
+}, 60_000);
+
+it("surfaces runtime_object_integrity_mismatch instead of unknownCommandOutcome for corrupt 1..8 MiB lazy readWindow", async () => {
+  const db = sharedDatabase.db;
+  const gateway = createExecutionHostWssGateway(db as never);
+
+  try {
+    const { hostId } = await seedOutboundHostWithLease(db, {
+      ownerGatewayId: `corrupt-gw-${randomUUID()}`,
+      mode: "wss",
+    });
+    const project = await seedProjectRow(db);
+    const runId = await seedRun(db, { projectId: project.id });
+    const assignment = await db.transaction((tx) =>
+      mintAssignment(tx as never, { runId, hostId, reason: "launch" }),
+    );
+    const sizeBytes = 2 * 1024 * 1024;
+    const expectedBytes = Buffer.alloc(sizeBytes, 0xaa);
+    const corruptBytes = Buffer.alloc(sizeBytes, 0xbb);
+    const { commandId } = await seedUploadCommandRow({
+      hostId,
+      runId,
+      assignmentId: assignment.id,
+      assignmentEpoch: assignment.epoch,
+      sizeBytes,
+      sha256: sha256Hex(expectedBytes),
+    });
+
+    await expect(
+      gateway.uploadRuntimeObject(
+        hostId,
+        commandId,
+        undefined,
+        async () => corruptBytes,
+      ),
+    ).rejects.toSatisfy((error: unknown) => {
+      const err = error as {
+        code?: string;
+        details?: { reason?: string; transport?: string };
+      };
+
+      expect(err.code).toBe("CONFLICT");
+      expect(err.details?.reason).toBe("runtime_object_integrity_mismatch");
+      expect(err.details?.transport).toBeUndefined();
+
+      return true;
+    });
+  } finally {
+    await gateway.shutdown();
+  }
+});

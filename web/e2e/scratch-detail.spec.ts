@@ -12,6 +12,7 @@ import path from "node:path";
 import { test, expect } from "@playwright/test";
 
 import { singleValue, withE2EDb } from "./_seed/db";
+import { loadFixtures } from "./_seed/fixtures";
 import {
   E2E_HOLD_TURN_MARKER,
   STUB_SESSIONS_DIR,
@@ -171,10 +172,12 @@ test("scratch history opens on the latest 100 messages and pages back to the beg
 });
 
 test("continue from a user request sends an edited turn from the recorded files and conversation", async ({
+  baseURL,
   page,
   request,
 }) => {
   test.setTimeout(120_000);
+  const origin = new URL(baseURL!).origin;
   const { projectSlug } = loadScratchDetailFixture();
   const projectId = await singleValue<string>(
     "SELECT id AS value FROM projects WHERE slug = $1",
@@ -186,6 +189,7 @@ test("continue from a user request sends an edited turn from the recorded files 
   const later = "Decision made only in the original Run.";
   const edited = "Try the alternative layout.";
   const launch = await request.post("/api/scratch-runs", {
+    headers: { origin },
     data: { projectId, launchKey, baseBranch: "main", prompt: first },
   });
   expect(await launch.text()).toContain('"type":"scratch.launch_result"');
@@ -206,6 +210,7 @@ test("continue from a user request sends an edited turn from the recorded files 
   const marker = "branch-design.txt";
   writeFileSync(path.join(sourcePath, marker), "before the request");
   const send = await request.post(`/api/scratch-runs/${source}/messages`, {
+    headers: { origin },
     data: {
       content: selected,
       attachments: [
@@ -218,6 +223,7 @@ test("continue from a user request sends an edited turn from the recorded files 
   const continuation = await request.post(
     `/api/scratch-runs/${source}/messages`,
     {
+      headers: { origin },
       data: { content: later },
     },
   );
@@ -479,6 +485,7 @@ test("sending while the agent is busy shows a Queued row and the composer stays 
   // The launch answers after its first turn, which the seed holds: fire it
   // and find the run in the database.
   const launching = page.request.post("/api/scratch-runs", {
+    headers: { origin: new URL(baseURL!).origin },
     data: {
       projectId,
       baseBranch: "main",
@@ -877,6 +884,7 @@ test("E2E-SID-12 T29 Pending startup stage, busy + Attachment parity, requestId 
     );
 
     await editor.click();
+    await expect(editor).toBeFocused();
     await editor.fill("Check this file while busy");
 
     const sendBtn = busyConv.getByTestId("scratch-composer-send");
@@ -896,6 +904,23 @@ test("E2E-SID-12 T29 Pending startup stage, busy + Attachment parity, requestId 
     expect(sentBodies[0]?.attachments).toEqual([
       { kind: "text_note", value: "src/example.ts" },
     ]);
+
+    // RU error copy check on transfer_interrupted
+    await page
+      .context()
+      .addCookies([{ name: "NEXT_LOCALE", value: "ru", url: baseURL! }]);
+    await page.reload();
+    const ruEditor = busyConv.locator(
+      '[data-testid="scratch-message-composer"] [data-testid="capability-composer-input"]',
+    );
+
+    await ruEditor.click();
+    await expect(ruEditor).toBeFocused();
+    await ruEditor.fill("Проверка локализации ошибки");
+    await busyConv.getByTestId("scratch-composer-send").click();
+    await expect(busyConv.getByRole("alert")).toContainText(
+      "Передача вложений прервалась до завершения. Повторите отправку — черновик и идентификатор запроса сохранены.",
+    );
   } finally {
     await page.close();
     await withE2EDb((pool) =>
@@ -903,5 +928,133 @@ test("E2E-SID-12 T29 Pending startup stage, busy + Attachment parity, requestId 
         [pendingRunId, busyRunId],
       ]),
     );
+  }
+});
+
+test("E2E-SID-17 enforces private scratch run 404 for another user and real-server message requestId deduplication", async ({
+  baseURL,
+  browser,
+  request,
+}) => {
+  const origin = new URL(baseURL!).origin;
+  const fixtures = loadFixtures();
+  const fx = fixtures.byKey.scratch;
+  const member = fixtures.users.member;
+  const secretPrompt = `Private scratch marker ${randomUUID()}`;
+  const launchRequestId = randomUUID();
+  let runId: string | undefined;
+  const otherContext = await browser.newContext({
+    storageState: { cookies: [], origins: [] },
+  });
+
+  try {
+    const launched = await request.post("/api/scratch-runs", {
+      headers: { origin },
+      data: {
+        projectId: fx.projectId,
+        runnerId: fx.runnerId,
+        requestId: launchRequestId,
+        baseBranch: "main",
+        visibility: "private",
+        name: `Private ${launchRequestId.slice(0, 8)}`,
+        prompt: secretPrompt,
+      },
+    });
+    const launchText = await launched.text();
+
+    expect(launched.status(), launchText).toBe(200);
+    runId = launchText
+      .split("\n")
+      .filter((line) => line.startsWith("data:"))
+      .map(
+        (line) =>
+          JSON.parse(line.slice(5)) as {
+            type?: string;
+            result?: { runId?: string };
+          },
+      )
+      .find((frame) => frame.type === "scratch.launch_result")?.result?.runId;
+    expect(runId).toBeTruthy();
+
+    // Real-server message requestId deduplication & conflict
+    const msgRequestId = randomUUID();
+    const content = `Idempotent follow-up ${msgRequestId.slice(0, 8)}`;
+    const firstMsg = await request.post(`/api/scratch-runs/${runId}/messages`, {
+      headers: { origin },
+      data: { requestId: msgRequestId, content },
+    });
+
+    expect(firstMsg.status(), await firstMsg.text()).toBe(202);
+    const firstBody = (await firstMsg.json()) as { messageId: string };
+
+    expect(firstBody.messageId).toBeTruthy();
+
+    const replayMsg = await request.post(
+      `/api/scratch-runs/${runId}/messages`,
+      {
+        headers: { origin },
+        data: { requestId: msgRequestId, content },
+      },
+    );
+
+    expect(replayMsg.status()).toBe(202);
+    expect((await replayMsg.json()).messageId).toBe(firstBody.messageId);
+    expect(
+      await singleValue<number>(
+        "SELECT count(*)::int AS value FROM run_messages WHERE run_id = $1 AND role = 'user' AND content = $2",
+        [runId, content],
+      ),
+    ).toBe(1);
+
+    const conflictMsg = await request.post(
+      `/api/scratch-runs/${runId}/messages`,
+      {
+        headers: { origin },
+        data: { requestId: msgRequestId, content: `${content} mutated` },
+      },
+    );
+
+    expect(conflictMsg.status()).toBe(409);
+    expect(await conflictMsg.json()).toMatchObject({
+      code: "CONFLICT",
+      details: { reason: "request_id_conflict" },
+    });
+
+    // Private-run 404 isolation for another signed-in user
+    const otherPage = await otherContext.newPage();
+
+    await otherPage.goto("/login");
+    await otherPage.locator('input[name="email"]').fill(member.email);
+    await otherPage.locator('input[name="password"]').fill(member.password);
+    await otherPage.locator('form button[type="submit"]').click();
+    await otherPage.waitForURL((url) => !url.pathname.startsWith("/login"));
+
+    const getRes = await otherContext.request.get(`/api/scratch-runs/${runId}`);
+
+    expect(getRes.status()).toBe(404);
+    expect(await getRes.text()).not.toContain(secretPrompt);
+
+    const postRes = await otherContext.request.post(
+      `/api/scratch-runs/${runId}/messages`,
+      {
+        headers: { origin },
+        data: { content: "Unauthorized write" },
+      },
+    );
+
+    expect(postRes.status()).toBe(404);
+
+    await otherPage.goto(`/scratch-runs/${runId}`);
+    await expect(otherPage.getByRole("heading", { name: "404" })).toBeVisible();
+    await expect(otherPage.getByText(secretPrompt, { exact: true })).toHaveCount(
+      0,
+    );
+  } finally {
+    await otherContext.close();
+    if (runId) {
+      await withE2EDb((pool) =>
+        pool.query("DELETE FROM runs WHERE id = $1", [runId]),
+      );
+    }
   }
 });

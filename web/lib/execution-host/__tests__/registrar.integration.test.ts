@@ -25,10 +25,12 @@ import {
 import { canonicalCommandJson } from "../../../../runtime/command-json";
 import {
   CAPABILITY_PROFILE_HEADER,
+  CAPABILITY_PROFILE_V2,
   EXECUTION_HOST_KEY_HEADER,
 } from "../../../../runtime/execution-host-address";
 import { machineCredentialProofBytes } from "../../../../runtime/execution-host-enrollment";
 import { helloOfferDigest } from "../../../../runtime/execution-host-hello";
+import { deliveryHandoverProofBytes } from "../../../../runtime/execution-host-http-proof";
 import {
   EXECUTION_HOST_CAPABILITY_LIMITS,
   EXECUTION_HOST_DATA_PLANE_VERSION,
@@ -45,6 +47,8 @@ import {
 import { listCommandsForRun } from "@/lib/execution-host/commands";
 import {
   applyOutboundCapabilityRefresh,
+  createOutboundCapabilityRefresher,
+  needsOutboundCapabilityRefresh,
 } from "@/lib/execution-host/capability-refresh";
 import {
   assertInteractiveProjectPlacement,
@@ -2231,6 +2235,953 @@ it("IT-RPC-04 IT-SID-04: placement filters Flow v2 AI vs CLI/check form consumer
     ).rejects.toMatchObject({
       code: "EXECUTOR_UNAVAILABLE",
       details: { reason: "structured_ask_version_unavailable" },
+    });
+  } finally {
+    vi.unstubAllEnvs();
+  }
+}, 60_000);
+
+async function ensureSingletonInstance(fallbackOrigin: string): Promise<{
+  instanceId: string;
+  origin: string;
+}> {
+  const [existing] = await db
+    .select({
+      instanceId: fullSchema.executionHostInstances.instanceId,
+      origin: fullSchema.executionHostInstances.origin,
+    })
+    .from(fullSchema.executionHostInstances)
+    .where(eq(fullSchema.executionHostInstances.id, "singleton"));
+
+  if (existing) return existing;
+  const instanceId = `inst_${randomUUID().replaceAll("-", "")}`;
+
+  await db
+    .insert(fullSchema.executionHostInstances)
+    .values({ id: "singleton", instanceId, origin: fallbackOrigin })
+    .onConflictDoNothing();
+
+  return { instanceId, origin: fallbackOrigin };
+}
+
+function genEd25519Spki() {
+  const pair = generateKeyPairSync("ed25519");
+  const spki = pair.publicKey
+    .export({ type: "spki", format: "der" })
+    .toString("base64url");
+
+  return { ...pair, spki };
+}
+
+async function signMachineProof(
+  origin: string,
+  scope: {
+    instanceId: string;
+    hostId: string;
+    credentialId: string;
+    credentialGeneration: string;
+  },
+  privateKey: ReturnType<typeof generateKeyPairSync>["privateKey"],
+  action: "authenticate" | "beginRotation" | "confirmRotation",
+  payloadWitness: string,
+  fixedAttemptId?: string,
+) {
+  const attemptId = fixedAttemptId ?? `att_${randomUUID().replaceAll("-", "")}`;
+  const challenge = await issueEnrollmentChallenge(db, {
+    instanceId: scope.instanceId,
+    action,
+    attemptId,
+  });
+  const signature = sign(
+    null,
+    machineCredentialProofBytes(scope, {
+      instanceOrigin: origin,
+      action,
+      attemptId,
+      challengeId: challenge.challengeId,
+      nonce: challenge.nonce,
+      payloadWitness,
+    }),
+    privateKey,
+  ).toString("base64url");
+
+  return { attemptId, challengeId: challenge.challengeId, signature };
+}
+
+async function waitForLockWaiters(expectedCount: number): Promise<void> {
+  const deadline = Date.now() + 5_000;
+
+  while (Date.now() < deadline) {
+    const { rows } = await testDatabase.pool.query<{ count: number }>(
+      `SELECT count(*)::int AS count
+         FROM pg_stat_activity
+        WHERE datname = current_database()
+          AND pid <> pg_backend_pid()
+          AND wait_event_type = 'Lock'`,
+    );
+
+    if ((rows[0]?.count ?? 0) >= expectedCount) return;
+    await new Promise((r) => setTimeout(r, 15));
+  }
+  throw new Error(`Expected ${expectedCount} lock waiters in pg_stat_activity`);
+}
+
+async function holdRowLock<T>(
+  lockSql: string,
+  params: unknown[],
+  fn: (release: () => Promise<void>) => Promise<T>,
+): Promise<T> {
+  const client = await testDatabase.pool.connect();
+  let released = false;
+  const release = async () => {
+    if (released) return;
+    released = true;
+    await client.query("ROLLBACK");
+  };
+
+  try {
+    await client.query("BEGIN");
+    const res = await client.query(lockSql, params);
+
+    if (res.rowCount !== 1) {
+      throw new Error(`Expected 1 locked row for barrier, got ${res.rowCount}`);
+    }
+
+    return await fn(release);
+  } finally {
+    await release().catch(() => undefined);
+    client.release();
+  }
+}
+
+it("C2: applyOutboundCapabilityRefresh serializes concurrently with activateDeliverySession and rotateCredential in both orders without deadlock or clobbering", async () => {
+  const { instanceId, origin } = await ensureSingletonInstance(
+    "https://maister.example.test",
+  );
+
+  vi.stubEnv("AUTH_URL", origin);
+  vi.stubEnv("MAISTER_PUBLIC_ORIGIN", origin);
+  vi.stubEnv("NEXT_PUBLIC_APP_URL", origin);
+
+  const ownerId = randomUUID();
+  const hostKey = `eh_c2_${randomUUID().replaceAll("-", "").slice(0, 12)}`;
+  const storeId = `store_${randomUUID().replaceAll("-", "").slice(0, 12)}`;
+  const gatewayId = `gw-${randomUUID()}`;
+  const key1 = genEd25519Spki();
+  const key2 = genEd25519Spki();
+  const key3 = genEd25519Spki();
+  const sess1 = genEd25519Spki();
+  const sess2 = genEd25519Spki();
+  const sess3 = genEd25519Spki();
+  const sess4 = genEd25519Spki();
+  const baseCaps = (bootId: string, runner: string) => ({
+    dataPlaneVersion: EXECUTION_HOST_DATA_PLANE_VERSION,
+    hostKey,
+    bootId,
+    storeId,
+    eventStream: true,
+    asyncPrompt: true,
+    runtimeObjects: true,
+    structuredAskMediaVersion: 2,
+    structuredAskFileRunners: [runner],
+    limits: EXECUTION_HOST_CAPABILITY_LIMITS,
+  });
+
+  let hostId = "";
+  let cred1Id = "";
+
+  try {
+    await db.transaction(async (tx) => {
+      await tx.insert(fullSchema.users).values({
+        id: ownerId,
+        email: `c2-owner-${ownerId.slice(0, 8)}@example.test`,
+        name: "C2 Owner",
+        role: "member",
+        accountStatus: "active",
+      });
+      const enrolled = await writeOutboundEnrollment(tx as never, {
+        instanceId,
+        hostKey,
+        storeId,
+        publicKey: key1.spki,
+        ownerUserId: ownerId,
+        displayName: "C2 Personal Host",
+        keyFingerprint: createHash("sha256").update(key1.spki).digest("hex"),
+        now: new Date(),
+      });
+
+      hostId = enrolled.hostId;
+      cred1Id = enrolled.credentialId;
+    });
+
+    const scope1 = {
+      instanceId,
+      hostId,
+      credentialId: cred1Id,
+      credentialGeneration: "1",
+    };
+
+    const prepareWssOffer = async (
+      scope: typeof scope1,
+      key: typeof key1,
+      bootId: string,
+      observationId: string,
+    ) => {
+      const hello = {
+        helloVersion: 1 as const,
+        instanceId,
+        hostKey,
+        bootId,
+        storeId,
+        observationId,
+        supportedWireVersions: [1],
+        capabilities: ["health", "capabilities"],
+        ownerSlots: 1,
+      };
+      const proof = await signMachineProof(
+        origin,
+        scope,
+        key.privateKey,
+        "authenticate",
+        helloOfferDigest("wss", hello),
+      );
+      const offer = await prepareSessionOffer(db, scope, {
+        kind: "offer",
+        mode: "wss",
+        hello,
+        ...proof,
+      });
+
+      if (offer.status !== 200 || !("offerId" in offer.body)) {
+        throw new Error(`expected offer, got ${offer.status}`);
+      }
+      const attachment = await attachWssOffer(db, offer.body.offerId, gatewayId);
+
+      return { offerId: offer.body.offerId, attachmentId: attachment.attachmentId };
+    };
+
+    const makeHandoverInput = async (
+      scope: typeof scope1,
+      machineKey: typeof key1,
+      prevSessionKey: typeof sess1,
+      current: { sessionId: string; generation: bigint },
+      nextSessionKey: typeof sess2,
+      offer: { offerId: string; attachmentId: string },
+    ) => {
+      const expectedGeneration = current.generation.toString();
+      const previousProof = sign(
+        null,
+        deliveryHandoverProofBytes({
+          instanceId,
+          hostId,
+          current: { sessionId: current.sessionId, generation: expectedGeneration },
+          offerId: offer.offerId,
+          attachmentId: offer.attachmentId,
+          successorPublicKey: nextSessionKey.spki,
+        }),
+        prevSessionKey.privateKey,
+      ).toString("base64url");
+      const witness = createHash("sha256")
+        .update(
+          canonicalCommandJson({
+            kind: "handover",
+            offerId: offer.offerId,
+            successorPublicKey: nextSessionKey.spki,
+            attachmentId: offer.attachmentId,
+            expectedGeneration,
+            previousProof,
+          }),
+        )
+        .digest("hex");
+      const proof = await signMachineProof(
+        origin,
+        scope,
+        machineKey.privateKey,
+        "authenticate",
+        witness,
+      );
+
+      return {
+        kind: "handover" as const,
+        offerId: offer.offerId,
+        attachmentId: offer.attachmentId,
+        successorPublicKey: nextSessionKey.spki,
+        expectedGeneration,
+        previousProof,
+        ...proof,
+      };
+    };
+
+    // Initial activation (generation 1)
+    const boot1 = `boot1_${randomUUID().slice(0, 8)}`;
+    const offer1 = await prepareWssOffer(scope1, key1, boot1, `obs1_${randomUUID().slice(0, 8)}`);
+    const act1Witness = createHash("sha256")
+      .update(
+        canonicalCommandJson({
+          kind: "activate",
+          offerId: offer1.offerId,
+          successorPublicKey: sess1.spki,
+          attachmentId: offer1.attachmentId,
+        }),
+      )
+      .digest("hex");
+    const act1Proof = await signMachineProof(
+      origin,
+      scope1,
+      key1.privateKey,
+      "authenticate",
+      act1Witness,
+    );
+
+    await activateDeliverySession(db, scope1, {
+      kind: "activate",
+      offerId: offer1.offerId,
+      attachmentId: offer1.attachmentId,
+      successorPublicKey: sess1.spki,
+      ...act1Proof,
+    });
+    const lease1 = (await readActiveDeliveryLease(db, hostId))!;
+
+    // Order 1: activateDeliverySession acquires enrollment lock first (paused on its challenge),
+    // then applyOutboundCapabilityRefresh blocks behind it on enrollment -> no deadlock, refresh fenced.
+    const boot2 = `boot2_${randomUUID().slice(0, 8)}`;
+    const offer2 = await prepareWssOffer(scope1, key1, boot2, `obs2_${randomUUID().slice(0, 8)}`);
+    const handover2 = await makeHandoverInput(scope1, key1, sess1, lease1, sess2, offer2);
+    const [actRes1, refRes1] = await holdRowLock(
+      "SELECT id FROM execution_host_challenges WHERE id = $1 FOR UPDATE",
+      [handover2.challengeId],
+      async (release) => {
+        const activating = activateDeliverySession(db, scope1, handover2);
+
+        await waitForLockWaiters(1);
+        const refreshing = applyOutboundCapabilityRefresh(
+          db,
+          lease1,
+          baseCaps(boot1, "claude:stale-order1"),
+        );
+
+        await waitForLockWaiters(2);
+        await release();
+
+        return withTimeout(
+          Promise.all([activating, refreshing]),
+          10_000,
+          "C2 order 1 (activate -> refresh)",
+        );
+      },
+    );
+
+    expect(actRes1.generation).toBe("2");
+    expect(refRes1).toEqual({ applied: false, reason: "stale_authority" });
+    const [hostAfter1] = await db
+      .select()
+      .from(fullSchema.executionHosts)
+      .where(eq(fullSchema.executionHosts.id, hostId));
+
+    expect(hostAfter1?.capabilities.structuredAskMediaVersion).toBeUndefined();
+
+    // Order 2: applyOutboundCapabilityRefresh acquires enrollment lock first (paused on execution_hosts),
+    // then activateDeliverySession blocks behind it on enrollment -> refresh commits, then activate strips evidence.
+    const lease2 = (await readActiveDeliveryLease(db, hostId))!;
+    const boot3 = `boot3_${randomUUID().slice(0, 8)}`;
+    const offer3 = await prepareWssOffer(scope1, key1, boot3, `obs3_${randomUUID().slice(0, 8)}`);
+    const handover3 = await makeHandoverInput(scope1, key1, sess2, lease2, sess3, offer3);
+    const [refRes2, actRes2] = await holdRowLock(
+      "SELECT id FROM execution_hosts WHERE id = $1 FOR UPDATE",
+      [hostId],
+      async (release) => {
+        const refreshing = applyOutboundCapabilityRefresh(
+          db,
+          lease2,
+          baseCaps(boot2, "claude:committed-before-handover"),
+        );
+
+        await waitForLockWaiters(1);
+        const activating = activateDeliverySession(db, scope1, handover3);
+
+        await waitForLockWaiters(2);
+        await release();
+
+        return withTimeout(
+          Promise.all([refreshing, activating]),
+          10_000,
+          "C2 order 2 (refresh -> activate)",
+        );
+      },
+    );
+
+    expect(refRes2.applied).toBe(true);
+    expect(actRes2.generation).toBe("3");
+    const [hostAfter2] = await db
+      .select()
+      .from(fullSchema.executionHosts)
+      .where(eq(fullSchema.executionHosts.id, hostId));
+
+    expect(hostAfter2?.capabilities.structuredAskMediaVersion).toBeUndefined();
+    expect(hostAfter2?.capabilities.capabilityEvidence).toBeUndefined();
+
+    // Order 3: rotateCredential(confirm) acquires enrollment lock first (paused on challenge),
+    // then applyOutboundCapabilityRefresh blocks behind it -> rotate strips & fences refresh.
+    const lease3 = (await readActiveDeliveryLease(db, hostId))!;
+    const beginRot1 = await rotateCredential(db, scope1, {
+      kind: "begin",
+      successorPublicKey: key2.spki,
+      ...(await signMachineProof(origin, scope1, key1.privateKey, "beginRotation", key2.spki)),
+    });
+
+    if (beginRot1.kind !== "pending") throw new Error("expected pending rotation 1");
+    const scope2 = {
+      instanceId,
+      hostId,
+      credentialId: beginRot1.credentialId,
+      credentialGeneration: beginRot1.credentialGeneration,
+    };
+    const confirmProof1 = await signMachineProof(
+      origin,
+      scope2,
+      key2.privateKey,
+      "confirmRotation",
+      "",
+      beginRot1.attemptId,
+    );
+    const [, refRes3] = await holdRowLock(
+      "SELECT id FROM execution_host_challenges WHERE id = $1 FOR UPDATE",
+      [confirmProof1.challengeId],
+      async (release) => {
+        const rotating = rotateCredential(db, scope2, {
+          kind: "confirm",
+          ...confirmProof1,
+        });
+
+        await waitForLockWaiters(1);
+        const refreshing = applyOutboundCapabilityRefresh(
+          db,
+          lease3,
+          baseCaps(boot3, "claude:stale-order3"),
+        );
+
+        await waitForLockWaiters(2);
+        await release();
+
+        return withTimeout(
+          Promise.all([rotating, refreshing]),
+          10_000,
+          "C2 order 3 (rotate -> refresh)",
+        );
+      },
+    );
+
+    expect(refRes3).toEqual({ applied: false, reason: "lease_inactive" });
+    const [hostAfter3] = await db
+      .select()
+      .from(fullSchema.executionHosts)
+      .where(eq(fullSchema.executionHosts.id, hostId));
+
+    expect(hostAfter3?.capabilities.capabilityEvidence).toBeUndefined();
+
+    // Order 4: activate lease4 on scope2, then refresh pauses on execution_hosts while rotateCredential(confirm)
+    // blocks behind it on enrollment -> refresh commits, then rotate clears evidence.
+    const boot4 = `boot4_${randomUUID().slice(0, 8)}`;
+    const offer4 = await prepareWssOffer(scope2, key2, boot4, `obs4_${randomUUID().slice(0, 8)}`);
+    const act4Witness = createHash("sha256")
+      .update(
+        canonicalCommandJson({
+          kind: "activate",
+          offerId: offer4.offerId,
+          successorPublicKey: sess4.spki,
+          attachmentId: offer4.attachmentId,
+        }),
+      )
+      .digest("hex");
+
+    await activateDeliverySession(db, scope2, {
+      kind: "activate",
+      offerId: offer4.offerId,
+      attachmentId: offer4.attachmentId,
+      successorPublicKey: sess4.spki,
+      ...(await signMachineProof(origin, scope2, key2.privateKey, "authenticate", act4Witness)),
+    });
+    const lease4 = (await readActiveDeliveryLease(db, hostId))!;
+    const beginRot2 = await rotateCredential(db, scope2, {
+      kind: "begin",
+      successorPublicKey: key3.spki,
+      ...(await signMachineProof(origin, scope2, key2.privateKey, "beginRotation", key3.spki)),
+    });
+
+    if (beginRot2.kind !== "pending") throw new Error("expected pending rotation 2");
+    const scope3 = {
+      instanceId,
+      hostId,
+      credentialId: beginRot2.credentialId,
+      credentialGeneration: beginRot2.credentialGeneration,
+    };
+    const confirmProof2 = await signMachineProof(
+      origin,
+      scope3,
+      key3.privateKey,
+      "confirmRotation",
+      "",
+      beginRot2.attemptId,
+    );
+    const [refRes4] = await holdRowLock(
+      "SELECT id FROM execution_hosts WHERE id = $1 FOR UPDATE",
+      [hostId],
+      async (release) => {
+        const refreshing = applyOutboundCapabilityRefresh(
+          db,
+          lease4,
+          baseCaps(boot4, "claude:committed-before-rotate"),
+        );
+
+        await waitForLockWaiters(1);
+        const rotating = rotateCredential(db, scope3, {
+          kind: "confirm",
+          ...confirmProof2,
+        });
+
+        await waitForLockWaiters(2);
+        await release();
+
+        return withTimeout(
+          Promise.all([refreshing, rotating]),
+          10_000,
+          "C2 order 4 (refresh -> rotate)",
+        );
+      },
+    );
+
+    expect(refRes4.applied).toBe(true);
+    const [hostAfter4] = await db
+      .select()
+      .from(fullSchema.executionHosts)
+      .where(eq(fullSchema.executionHosts.id, hostId));
+
+    expect(hostAfter4?.capabilities.capabilityEvidence).toBeUndefined();
+    expect(hostAfter4?.capabilities.structuredAskMediaVersion).toBeUndefined();
+  } finally {
+    vi.unstubAllEnvs();
+  }
+}, 60_000);
+
+it("IT-SID-01/02: covers per-field 9-field CAS, WSS refresher caching, lease expiry, direct conversion, and coupled identity / prior storeId rejection", async () => {
+  const { instanceId, origin } = await ensureSingletonInstance(
+    "https://maister.example.test",
+  );
+
+  vi.stubEnv("AUTH_URL", origin);
+  vi.stubEnv("MAISTER_PUBLIC_ORIGIN", origin);
+  vi.stubEnv("NEXT_PUBLIC_APP_URL", origin);
+
+  const hostKey = `eh_cas_${randomUUID().replaceAll("-", "").slice(0, 12)}`;
+  const storeId = `store_${randomUUID().replaceAll("-", "").slice(0, 12)}`;
+  const bootId = `boot_${randomUUID().replaceAll("-", "").slice(0, 12)}`;
+  const obsId = `obs_${randomUUID().replaceAll("-", "").slice(0, 12)}`;
+  const key = genEd25519Spki();
+  const sessKey = genEd25519Spki();
+  const gatewayId = `gw-${randomUUID()}`;
+  const effectiveOperations = ["health", "capabilities", CAPABILITY_PROFILE_V2];
+  let hostId = "";
+  const directHostKey = `eh_dir_${randomUUID().replaceAll("-", "").slice(0, 12)}`;
+  const convHostKey = `eh_conv_${randomUUID().replaceAll("-", "").slice(0, 12)}`;
+
+  try {
+    await db.transaction(async (tx) => {
+      const enrolled = await writeOutboundEnrollment(tx as never, {
+        instanceId,
+        hostKey,
+        storeId,
+        publicKey: key.spki,
+        ownerUserId: null,
+        displayName: "CAS Outbound Host",
+        keyFingerprint: createHash("sha256").update(key.spki).digest("hex"),
+        now: new Date(),
+      });
+
+      hostId = enrolled.hostId;
+      await declareStageDHostRegistryWriter(tx as never);
+      await tx
+        .update(fullSchema.executionHosts)
+        .set({
+          capabilities: {
+            workspaceProtocol: [1],
+            workspaceSyncResolver: 1,
+          },
+        })
+        .where(eq(fullSchema.executionHosts.id, hostId));
+      const now = new Date();
+
+      await tx.insert(fullSchema.executionHostObservations).values({
+        hostId,
+        observationId: obsId,
+        observedAt: now,
+        bootId,
+        descriptor: { source: "enrolled" },
+        ownerSlots: 1,
+      });
+      await tx.insert(fullSchema.executionHostDelivery).values({
+        hostId,
+        generation: 1n,
+        credentialGeneration: 1n,
+        sessionId: randomUUID(),
+        bootId,
+        gatewayId,
+        mode: "wss",
+        wireVersion: 1,
+        effectiveOperations,
+        attemptId: randomUUID(),
+        attemptDigest: "b".repeat(64),
+        successorPublicKey: sessKey.spki,
+        attachmentId: randomUUID(),
+        pollNonce: null,
+        expiresAt: new Date(now.getTime() + 60_000),
+        lastContactAt: now,
+        closedAt: null,
+      });
+    });
+
+    const lease = (await readActiveDeliveryLease(db, hostId))!;
+    const validCaps = {
+      dataPlaneVersion: EXECUTION_HOST_DATA_PLANE_VERSION,
+      hostKey,
+      bootId,
+      storeId,
+      eventStream: true,
+      asyncPrompt: true,
+      runtimeObjects: true,
+      structuredAskMediaVersion: 2,
+      structuredAskFileRunners: ["claude:claude-sonnet-4-6"],
+      limits: EXECUTION_HOST_CAPABILITY_LIMITS,
+    };
+
+    // 1. Coupled identity checks on outbound refresh
+    const withoutHostKey = { ...validCaps } as Record<string, unknown>;
+    const withoutBootId = { ...validCaps } as Record<string, unknown>;
+    const withoutStoreId = { ...validCaps } as Record<string, unknown>;
+
+    delete withoutHostKey.hostKey;
+    delete withoutBootId.bootId;
+    delete withoutStoreId.storeId;
+    const withoutIdentity = {
+      dataPlaneVersion: EXECUTION_HOST_DATA_PLANE_VERSION,
+      eventStream: true,
+      asyncPrompt: true,
+      runtimeObjects: true,
+      limits: EXECUTION_HOST_CAPABILITY_LIMITS,
+    };
+
+    expect(await applyOutboundCapabilityRefresh(db, lease, withoutHostKey)).toEqual({
+      applied: false,
+      reason: "capabilities_identity_incomplete",
+    });
+    expect(await applyOutboundCapabilityRefresh(db, lease, withoutBootId)).toEqual({
+      applied: false,
+      reason: "capabilities_identity_incomplete",
+    });
+    expect(await applyOutboundCapabilityRefresh(db, lease, withoutStoreId)).toEqual({
+      applied: false,
+      reason: "capabilities_identity_incomplete",
+    });
+    expect(
+      await applyOutboundCapabilityRefresh(db, lease, {
+        ...withoutIdentity,
+        multiWindowUploadV2: true,
+      }),
+    ).toEqual({ applied: false, reason: "capabilities_identity_incomplete" });
+    expect(await applyOutboundCapabilityRefresh(db, lease, withoutIdentity)).toEqual({
+      applied: false,
+      reason: "capability_identity_mismatch",
+    });
+    expect(
+      await applyOutboundCapabilityRefresh(db, lease, {
+        ...validCaps,
+        hostKey: `eh_wrong_${randomUUID().replaceAll("-", "").slice(0, 8)}`,
+      }),
+    ).toEqual({ applied: false, reason: "host_key_mismatch" });
+    expect(
+      await applyOutboundCapabilityRefresh(db, lease, {
+        ...validCaps,
+        bootId: "boot_wrong",
+      }),
+    ).toEqual({ applied: false, reason: "capability_identity_mismatch" });
+    expect(
+      await applyOutboundCapabilityRefresh(db, lease, {
+        ...validCaps,
+        storeId: "store_wrong",
+      }),
+    ).toEqual({ applied: false, reason: "capability_identity_mismatch" });
+
+    // 2. Per-field 9-field CAS checks
+    expect(
+      await applyOutboundCapabilityRefresh(
+        db,
+        { ...lease, hostId: randomUUID() },
+        validCaps,
+      ),
+    ).toEqual({ applied: false, reason: "lease_inactive" });
+    const casCases: Array<{
+      name: string;
+      mutatedLease: typeof lease;
+      caps?: Record<string, unknown>;
+    }> = [
+      {
+        name: "storeId",
+        mutatedLease: { ...lease, storeId: "store_other" },
+        caps: { ...validCaps, storeId: "store_other" },
+      },
+      {
+        name: "bootId",
+        mutatedLease: { ...lease, bootId: "boot_other" },
+        caps: { ...validCaps, bootId: "boot_other" },
+      },
+      {
+        name: "observationId",
+        mutatedLease: { ...lease, observationId: "obs_other" },
+      },
+      {
+        name: "credentialGeneration",
+        mutatedLease: { ...lease, credentialGeneration: lease.credentialGeneration + 1n },
+      },
+      {
+        name: "deliveryGeneration",
+        mutatedLease: { ...lease, generation: lease.generation + 1n },
+      },
+      {
+        name: "sessionId",
+        mutatedLease: { ...lease, sessionId: randomUUID() },
+      },
+      {
+        name: "mode",
+        mutatedLease: { ...lease, mode: "httpsPoll" },
+      },
+      {
+        name: "effectiveProfileDigest",
+        mutatedLease: {
+          ...lease,
+          effectiveOperations: [...lease.effectiveOperations, "diagnostics"],
+        },
+      },
+    ];
+
+    for (const tc of casCases) {
+      expect(
+        await applyOutboundCapabilityRefresh(
+          db,
+          tc.mutatedLease,
+          tc.caps ?? validCaps,
+        ),
+        tc.name,
+      ).toEqual({ applied: false, reason: "stale_authority" });
+    }
+
+    // 3. WSS refresher commits, clears stale workspaceProtocol/workspaceSyncResolver when omitted, and caches fence
+    expect(await needsOutboundCapabilityRefresh(db, lease)).toBe(true);
+    let readCount = 0;
+    const refresher = createOutboundCapabilityRefresher({
+      db,
+      isDraining: () => false,
+      readCapabilities: async () => {
+        readCount += 1;
+
+        return { status: 200, body: validCaps };
+      },
+    });
+
+    refresher.trigger(lease);
+    await expect
+      .poll(async () => needsOutboundCapabilityRefresh(db, lease), {
+        timeout: 5_000,
+      })
+      .toBe(false);
+    expect(readCount).toBe(1);
+    refresher.trigger(lease);
+    await new Promise((r) => setTimeout(r, 50));
+    expect(readCount).toBe(1);
+    const [afterWss] = await db
+      .select()
+      .from(fullSchema.executionHosts)
+      .where(eq(fullSchema.executionHosts.id, hostId));
+
+    expect(afterWss?.capabilities.workspaceProtocol).toBeUndefined();
+    expect(afterWss?.capabilities.workspaceSyncResolver).toBeUndefined();
+    expect(afterWss?.capabilities.capabilityEvidence).toMatchObject({
+      sourceMode: "outbound",
+      mode: "wss",
+      storeId,
+      bootId,
+      observationId: obsId,
+    });
+
+    // 4. Lease expiry fences refresh and invalidates active lease lookup
+    await db
+      .update(fullSchema.executionHostDelivery)
+      .set({
+        lastContactAt: new Date(Date.now() - 10_000),
+        expiresAt: new Date(Date.now() - 5_000),
+      })
+      .where(eq(fullSchema.executionHostDelivery.hostId, hostId));
+    expect(await readActiveDeliveryLease(db, hostId)).toBeUndefined();
+    expect(await applyOutboundCapabilityRefresh(db, lease, validCaps)).toEqual({
+      applied: false,
+      reason: "lease_inactive",
+    });
+
+    // 5. Direct-to-outbound conversion clears stale direct capability evidence
+    const convHostId = randomUUID();
+    const convStreamId = randomUUID();
+    const convKey = genEd25519Spki();
+
+    await db.transaction(async (tx) => {
+      await declareStageDHostRegistryWriter(tx as never);
+      const now = new Date();
+      const [directRow] = await tx
+        .insert(fullSchema.executionHosts)
+        .values({
+          id: convHostId,
+          hostKey: convHostKey,
+          kind: "local_direct",
+          displayName: "Convertible Direct Host",
+          transport: { kind: "local_direct" },
+          readiness: "ready",
+          lastBootId: "boot_direct",
+          capabilities: {
+            structuredAskMediaVersion: 2,
+            structuredAskFileRunners: ["claude:direct-stale"],
+            capabilityEvidence: {
+              evidenceVersion: 1,
+              sourceMode: "direct",
+              bootId: "boot_direct",
+              storeId: "store_direct",
+              observedAt: now.toISOString(),
+            },
+          },
+          retiredAt: now,
+          registeredAt: now,
+          updatedAt: now,
+        })
+        .returning();
+      const [streamRow] = await tx
+        .insert(fullSchema.executionEventStreams)
+        .values({
+          id: convStreamId,
+          streamId: convStreamId,
+          executionHostId: convHostId,
+          state: "active",
+          lastReceivedSequence: 1n,
+          lastContiguousSequence: 1n,
+          lastAckConfirmedSequence: 1n,
+          gapStatus: null,
+          createdAt: now,
+        })
+        .returning();
+
+      await writeOutboundEnrollment(
+        tx as never,
+        {
+          instanceId,
+          hostKey: convHostKey,
+          storeId: "store_direct",
+          publicKey: convKey.spki,
+          ownerUserId: null,
+          displayName: "Converted Outbound Host",
+          keyFingerprint: createHash("sha256").update(convKey.spki).digest("hex"),
+          now,
+        },
+        { host: directRow!, stream: streamRow!, slotCeiling: 4 },
+      );
+    });
+    const [converted] = await db
+      .select()
+      .from(fullSchema.executionHosts)
+      .where(eq(fullSchema.executionHosts.id, convHostId));
+
+    expect(converted?.kind).toBe("outbound");
+    expect(converted?.capabilities).toEqual({});
+
+    // 6. Direct registration coupled identity & prior storeId mismatch rejection
+    const fake = createFakeExecutionHost();
+    let healthBoot = "boot_dir_1";
+    let capPayload: Record<string, unknown> = {
+      dataPlaneVersion: EXECUTION_HOST_DATA_PLANE_VERSION,
+      hostKey: directHostKey,
+      bootId: healthBoot,
+      storeId: "store_dir_a",
+      multiWindowUploadV2: true,
+      workspaceProtocol: [1],
+      eventStream: true,
+      asyncPrompt: true,
+      runtimeObjects: true,
+      limits: EXECUTION_HOST_CAPABILITY_LIMITS,
+    };
+    const stubTransport = {
+      ...fake.transport,
+      health: async () => ({
+        kind: "ready" as const,
+        version: "1.0.0",
+        identity: {
+          hostKey: directHostKey,
+          bootId: healthBoot,
+          protocolVersion: 1 as const,
+        },
+        sessions: { live: 0, exited: 0, crashed: 0 },
+      }),
+      capabilities: async () => capPayload as never,
+    };
+
+    resetRegistrarStateForTests();
+    const regOk = await ensureLocalExecutionHost({ db, transport: stubTransport });
+
+    expect(regOk.status).toBe("registered");
+
+    // Missing coupled identity field when profile-2 flag is present
+    capPayload = {
+      ...capPayload,
+      storeId: undefined,
+    };
+    resetRegistrarStateForTests();
+    const regIncomplete = await ensureLocalExecutionHost({
+      db,
+      transport: stubTransport,
+    });
+
+    expect(regIncomplete).toMatchObject({
+      status: "unavailable",
+      reason: "host_identity_mismatch",
+    });
+
+    // Mismatched hostKey vs /health
+    capPayload = {
+      ...capPayload,
+      storeId: "store_dir_a",
+      hostKey: `eh_wrong_${randomUUID().replaceAll("-", "").slice(0, 8)}`,
+    };
+    resetRegistrarStateForTests();
+    const regWrongHostKey = await ensureLocalExecutionHost({
+      db,
+      transport: stubTransport,
+    });
+
+    expect(regWrongHostKey).toMatchObject({
+      status: "unavailable",
+      reason: "host_identity_mismatch",
+    });
+
+    // Prior storeId mismatch on matching hostKey/bootId
+    healthBoot = "boot_dir_2";
+    capPayload = {
+      ...capPayload,
+      hostKey: directHostKey,
+      bootId: healthBoot,
+      storeId: "store_dir_b",
+    };
+    resetRegistrarStateForTests();
+    const regWrongStore = await ensureLocalExecutionHost({
+      db,
+      transport: stubTransport,
+    });
+
+    expect(regWrongStore).toMatchObject({
+      status: "unavailable",
+      reason: "host_identity_mismatch",
     });
   } finally {
     vi.unstubAllEnvs();
