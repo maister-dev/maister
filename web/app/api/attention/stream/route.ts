@@ -22,6 +22,7 @@ import type { RunActivityHint } from "@/lib/notifications/attention-publication"
 import { type NextRequest } from "next/server";
 import pino from "pino";
 
+import { streamAbortSignal } from "@/lib/api/stream-abort-signal";
 import { computeDecisionsQueue } from "@/lib/queries/decisions";
 import { getDb } from "@/lib/db/client";
 import {
@@ -261,7 +262,7 @@ export async function GET(req: NextRequest): Promise<Response> {
   const encoder = new TextEncoder();
   const startedAt = Date.now();
   const cancelController = new AbortController();
-  const signal = AbortSignal.any([req.signal, cancelController.signal]);
+  const signal = streamAbortSignal(req.signal, cancelController.signal);
 
   const stream = new ReadableStream<Uint8Array>({
     async start(controller) {

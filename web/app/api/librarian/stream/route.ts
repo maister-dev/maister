@@ -4,6 +4,7 @@ import type { Db } from "@/lib/execution-host/db";
 
 import { NextResponse, type NextRequest } from "next/server";
 
+import { streamAbortSignal } from "@/lib/api/stream-abort-signal";
 import { requireActiveSession } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
 import { librarianErrorResponse, parseSeq } from "@/lib/librarian/http";
@@ -27,7 +28,7 @@ export async function GET(request: NextRequest): Promise<Response> {
       request.nextUrl.searchParams.get("lastEventId"),
   );
   const abort = new AbortController();
-  const signal = AbortSignal.any([request.signal, abort.signal]);
+  const signal = streamAbortSignal(request.signal, abort.signal);
   const encoder = new TextEncoder();
   const frames = librarianStreamFrames({
     db: getDb() as unknown as Db,

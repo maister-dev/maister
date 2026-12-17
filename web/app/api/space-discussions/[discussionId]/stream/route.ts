@@ -2,6 +2,7 @@ import "server-only";
 
 import type { NextRequest } from "next/server";
 
+import { streamAbortSignal } from "@/lib/api/stream-abort-signal";
 import { requireActiveSession } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
 import {
@@ -29,7 +30,7 @@ export async function GET(
     await assertSpaceDiscussionStreamReadAccess(db, actor, discussionId);
 
     const cancellation = new AbortController();
-    const signal = AbortSignal.any([req.signal, cancellation.signal]);
+    const signal = streamAbortSignal(req.signal, cancellation.signal);
     const encoder = new TextEncoder();
 
     const stream = new ReadableStream<Uint8Array>({
