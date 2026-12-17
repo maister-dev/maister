@@ -31,6 +31,7 @@ import { isUniqueViolation } from "@/lib/db/pg-error";
 import { MaisterError } from "@/lib/errors";
 import {
   CAPABILITY_EVIDENCE_VERSION,
+  parseCapabilityEvidenceEnvelope,
   parseStructuredAskTuple,
 } from "../../../runtime/structured-ask-capability";
 
@@ -261,16 +262,35 @@ async function registerExecutionHost(
         : "supervisor capability discovery failed",
     );
   }
+  const requiresCapabilitiesIdentity =
+    dataPlane !== null &&
+    dataPlane !== undefined &&
+    (dataPlane.multiWindowUploadV2 !== undefined ||
+      dataPlane.workspaceFileRefV1 !== undefined);
   if (
     dataPlane &&
-    ((dataPlane.hostKey !== undefined && dataPlane.hostKey !== health.identity.hostKey) ||
-      (dataPlane.bootId !== undefined && dataPlane.bootId !== health.identity.bootId))
+    ((requiresCapabilitiesIdentity &&
+      (dataPlane.hostKey === undefined ||
+        dataPlane.bootId === undefined ||
+        dataPlane.storeId === undefined)) ||
+      (dataPlane.hostKey !== undefined &&
+        dataPlane.hostKey !== health.identity.hostKey) ||
+      (dataPlane.bootId !== undefined &&
+        dataPlane.bootId !== health.identity.bootId))
   ) {
     logger.warn(
       {
         hostKey: health.identity.hostKey,
-        hostKeyMatched: dataPlane.hostKey === undefined || dataPlane.hostKey === health.identity.hostKey,
-        bootIdMatched: dataPlane.bootId === undefined || dataPlane.bootId === health.identity.bootId,
+        identityRequired: requiresCapabilitiesIdentity,
+        hostKeyMatched:
+          dataPlane.hostKey !== undefined
+            ? dataPlane.hostKey === health.identity.hostKey
+            : !requiresCapabilitiesIdentity,
+        bootIdMatched:
+          dataPlane.bootId !== undefined
+            ? dataPlane.bootId === health.identity.bootId
+            : !requiresCapabilitiesIdentity,
+        storeIdPresent: dataPlane.storeId !== undefined,
       },
       "execution-host-capabilities-identity-mismatch",
     );
@@ -369,6 +389,35 @@ async function registerExecutionHost(
           status: "unavailable", reason: EXECUTION_HOST_PERMANENTLY_LOST,
           host: observedRow, message: "This supervisor identity was permanently isolated",
         };
+      const priorStoreId = observedRow
+        ? (parseCapabilityEvidenceEnvelope(
+            observedRow.capabilities.capabilityEvidence,
+          )?.storeId ?? null)
+        : null;
+      if (
+        observedRow &&
+        !observedRow.retiredAt &&
+        priorStoreId !== null &&
+        dataPlane?.storeId !== undefined &&
+        dataPlane.storeId !== priorStoreId
+      ) {
+        logger.warn(
+          {
+            hostId: observedRow.id,
+            hostKey: observed.hostKey,
+            storeIdMatched: false,
+          },
+          "execution-host-capabilities-store-mismatch",
+        );
+
+        return {
+          status: "unavailable",
+          reason: HOST_IDENTITY_MISMATCH_REASON,
+          host: observedRow,
+          message:
+            "supervisor /capabilities store identity does not match prior evidence",
+        };
+      }
       if (!peer && !activeRow && selected && observedRow?.transport.role === "secondary" && !observedRow.retiredAt) {
         // An operator can nominate an existing peer once no default is active.
         // Keep the peer's ID and all its retained assignments and workspaces.

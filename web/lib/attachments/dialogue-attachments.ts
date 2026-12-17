@@ -136,6 +136,14 @@ function invalidMediaError(message: string): MaisterError {
 
 export { sniffRasterMediaType };
 
+function safeLogicalExtension(fileName: string): string {
+  const base = fileName.split(/[\\/]/u).pop() ?? "";
+  const dot = base.lastIndexOf(".");
+  if (dot <= 0) return "";
+  const rawExt = base.slice(dot + 1).toLowerCase();
+  return /^[a-z0-9]{1,7}$/u.test(rawExt) ? `.${rawExt}` : "";
+}
+
 function sanitizeFileName(rawName: string, mediaType: DialogueVerifiedMediaType, ordinal: number): string {
   const defaultExt = mediaType === "image/png" ? "png" : "jpg";
   const base = rawName
@@ -916,16 +924,18 @@ export async function materializeDialogueAttachmentsToHost(
       runId: input.client.assignment.runId,
       // Scope by execution assignment ID so retries/resumes on a replacement
       // assignment reserve cleanly instead of colliding with prior assignment bindings.
-      sourceKey: `dialogue-attachment:${input.client.assignment.id}:${input.scopeKey}:${row.id}`,
+      // Bumped to v2 when logicalName switched away from raw user-supplied fileName.
+      sourceKey: `dialogue-attachment:v2:${input.client.assignment.id}:${input.scopeKey}:${row.id}`,
       sha256: row.sha256,
     });
+    const logicalName = `dialogue-attachment-${row.id}${safeLogicalExtension(row.fileName)}`;
 
     try {
       await publishRuntimeObject({
         client: input.client,
         objectId,
         kind: "attachment",
-        logicalName: row.fileName,
+        logicalName,
         mimeType: row.verifiedMediaType,
         retentionClass: "run",
         bytes: new Uint8Array(bytes),

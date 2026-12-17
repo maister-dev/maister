@@ -32,7 +32,13 @@ export function evidenceMatchesActiveLease(
 ): boolean {
   const evidence = parseCapabilityEvidenceEnvelope(rawEvidence);
 
-  if (!evidence || evidence.sourceMode !== "outbound") return false;
+  if (
+    !evidence ||
+    evidence.sourceMode !== "outbound" ||
+    lease.observationId === null
+  ) {
+    return false;
+  }
 
   return (
     evidence.bootId === lease.bootId &&

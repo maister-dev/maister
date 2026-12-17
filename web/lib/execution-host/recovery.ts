@@ -51,7 +51,12 @@ import { DELIVERING_IN_FLIGHT_GRACE_MS, EXECUTION_HOST_PERMANENTLY_LOST } from "
 import {
   reduceRuntimeObjectEvidence,
   RuntimeObjectEvidenceError,
+  type RuntimeObjectBinding,
 } from "./runtime-object-evidence";
+import {
+  isRuntimeObjectMissingError,
+  settleLostReserveDelete,
+} from "./runtime-objects";
 import { runEventWakeBus } from "./events/run-wake";
 import { isAbandonedScratchAttachment } from "./runtime-object-holds";
 import {
@@ -257,6 +262,29 @@ function driverlessSend(
   }
 }
 
+function runtimeObjectBindingFromCommand(
+  row: ExecutionCommand,
+): RuntimeObjectBinding | null {
+  const generation = row.payload.generation;
+
+  if (
+    !row.targetSessionId ||
+    typeof generation !== "number" ||
+    !Number.isSafeInteger(generation) ||
+    generation < 1
+  )
+    return null;
+
+  return {
+    objectId: row.targetSessionId,
+    runId: row.runId,
+    executionHostId: row.executionHostId,
+    executionAssignmentId: row.executionAssignmentId,
+    assignmentEpoch: row.assignmentEpoch,
+    generation,
+  };
+}
+
 async function applyRuntimeObjectReceipt(
   tx: Db,
   row: ExecutionCommand,
@@ -269,23 +297,9 @@ async function applyRuntimeObjectReceipt(
     row.kind !== "runtime_object.delete"
   )
     return;
-  const generation = row.payload.generation;
+  const binding = runtimeObjectBindingFromCommand(row);
 
-  if (
-    !row.targetSessionId ||
-    typeof generation !== "number" ||
-    !Number.isSafeInteger(generation) ||
-    generation < 1
-  )
-    throw new RuntimeObjectEvidenceError("identity_conflict");
-  const binding = {
-    objectId: row.targetSessionId,
-    runId: row.runId,
-    executionHostId: row.executionHostId,
-    executionAssignmentId: row.executionAssignmentId,
-    assignmentEpoch: row.assignmentEpoch,
-    generation,
-  };
+  if (!binding) throw new RuntimeObjectEvidenceError("identity_conflict");
 
   if (row.kind === "runtime_object.delete") {
     await reduceRuntimeObjectEvidence(tx, binding, {
@@ -506,18 +520,61 @@ async function foldReceipt(
       ...(reason ? { reason } : {}),
     };
 
-    await settleInLedgerTx(
-      db,
-      row,
-      { kind: "refused", reason: reason ?? error.code },
-      logger,
-      now,
-      (tx) =>
-        (fenced ? markFenced : markFailed)(tx, row.id, null, error, {
-          logger,
-          now,
-        }),
-    );
+    if (row.kind === "runtime_object.delete") {
+      let settledLostDelete = false;
+
+      await db.transaction(async (tx) => {
+        const txDb = tx as unknown as Db;
+
+        await tx
+          .select({ id: runs.id })
+          .from(runs)
+          .where(eq(runs.id, row.runId))
+          .for("update");
+        const written = await (fenced ? markFenced : markFailed)(
+          txDb,
+          row.id,
+          null,
+          error,
+          { logger, now, transportState: "acknowledged" },
+        );
+
+        if (!written.changed) return;
+        const binding = runtimeObjectBindingFromCommand(row);
+
+        if (
+          binding &&
+          error.code === "PRECONDITION" &&
+          reason === "runtime_object_missing"
+        ) {
+          settledLostDelete = await settleLostReserveDelete(
+            txDb,
+            binding,
+            new MaisterError(
+              "PRECONDITION",
+              "runtime object is missing on execution host",
+              { details: { reason } },
+            ),
+            now,
+          );
+        }
+      });
+      if (settledLostDelete) runEventWakeBus.wake(row.runId);
+    } else {
+      await settleInLedgerTx(
+        db,
+        row,
+        { kind: "refused", reason: reason ?? error.code },
+        logger,
+        now,
+        (tx) =>
+          (fenced ? markFenced : markFailed)(tx, row.id, null, error, {
+            logger,
+            now,
+            transportState: "acknowledged",
+          }),
+      );
+    }
     logger.warn(
       {
         commandId: row.id,
@@ -548,7 +605,7 @@ async function foldReceipt(
         row.id,
         null,
         { code: "ACP_PROTOCOL", reason: "turn_lost" },
-        { logger, now },
+        { logger, now, transportState: "acknowledged" },
       ),
   );
   logger.warn(
@@ -718,18 +775,38 @@ export async function recoverExecutionCommands(
       }
       const runtimeObjectId =
         queued.kind === "runtime_object.delete" ? queued.targetSessionId : null;
+      const deleteBinding =
+        queued.kind === "runtime_object.delete"
+          ? runtimeObjectBindingFromCommand(queued)
+          : null;
+      let settledLostDelete = false;
 
-      await deliverCommand({
-        db,
-        command: queued,
-        envelope: envelopeFor(queued, host),
-        send,
-        onAck: runtimeObjectId
-          ? (tx, result) => applyRuntimeObjectReceipt(tx, queued, result, at)
-          : undefined,
-        logger,
-        now,
-      });
+      try {
+        await deliverCommand({
+          db,
+          command: queued,
+          envelope: envelopeFor(queued, host),
+          send,
+          onAck: runtimeObjectId
+            ? (tx, result) => applyRuntimeObjectReceipt(tx, queued, result, at)
+            : undefined,
+          onReject: deleteBinding
+            ? async (tx, err) => {
+                settledLostDelete = false;
+                settledLostDelete = await settleLostReserveDelete(
+                  tx,
+                  deleteBinding,
+                  err,
+                  at,
+                );
+              }
+            : undefined,
+          logger,
+          now,
+        });
+      } catch (err) {
+        if (!settledLostDelete || !isRuntimeObjectMissingError(err)) throw err;
+      }
       if (runtimeObjectId) runEventWakeBus.wake(queued.runId);
       summary.redelivered += 1;
     };

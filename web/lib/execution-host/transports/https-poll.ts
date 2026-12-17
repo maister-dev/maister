@@ -73,6 +73,7 @@ import { isMaisterError, MaisterError } from "@/lib/errors";
 
 const log = pino({ name: "execution-host-https-delivery" });
 const maxReceiveBytes = 2 * 1024 * 1024;
+const maxReceiveFrames = 32;
 const deliveryScope = {
   sessionId: z.uuid(),
   generation: z.string().regex(/^[1-9][0-9]{0,18}$/u),
@@ -294,7 +295,12 @@ export async function receiveHttpsFrames(
                   "The command is too large for the active channel",
                   { details: { reason: "delivery_frame_too_large" } },
                 );
-              if (bytes + frameBytes > maxReceiveBytes) break;
+              const frameCount = offer ? 2 : 1;
+              if (
+                bytes + frameBytes > maxReceiveBytes ||
+                frames.length + frameCount > maxReceiveFrames
+              )
+                break;
               bytes += frameBytes;
               if (offer) frames.push(offer);
               frames.push(command);
@@ -352,7 +358,9 @@ export async function receiveHttpsFrames(
           // ADR-245: Emit continuation window_offer frames for running multi-window relays
           // whose next window is ready and not yet offered (no paired command frame).
           const continuationOffered: Array<{ relayId: string; transferId: string }> = [];
+          const remainingFrames = maxReceiveFrames - frames.length;
           if (
+            remainingFrames > 0 &&
             lease.effectiveOperations.includes(
               MULTI_WINDOW_OBJECT_UPLOAD_CAPABILITY,
             )
@@ -363,6 +371,7 @@ export async function receiveHttpsFrames(
                 request: executionHostReadRelays.request,
                 sessionId: executionHostReadRelays.sessionId,
                 generation: executionHostReadRelays.generation,
+                requesterGatewayId: executionHostReadRelays.requesterGatewayId,
               })
               .from(executionHostReadRelays)
               .where(
@@ -379,11 +388,39 @@ export async function receiveHttpsFrames(
                 ),
               )
               .orderBy(asc(executionHostReadRelays.windowExpiresAt))
-              .limit(8)
+              .limit(Math.min(8, remainingFrames))
               .for("update", { skipLocked: true });
 
             for (const row of continuations) {
-              const mw = readHttpsMultiWindowOffer(row);
+              if (frames.length >= maxReceiveFrames) break;
+              let mw;
+              try {
+                mw = readHttpsMultiWindowOffer(row);
+              } catch (error) {
+                log.warn(
+                  {
+                    hostId: lease.hostId,
+                    relayId: row.id,
+                    errorType: error instanceof Error ? error.name : "unknown",
+                  },
+                  "HTTPS delivery refused an invalid continuation window offer",
+                );
+                await tx
+                  .update(executionHostReadRelays)
+                  .set({
+                    state: "failed",
+                    result: null,
+                    transferBytes: null,
+                    transferClaimed: false,
+                    windowLength: null,
+                    windowSha256: null,
+                  })
+                  .where(eq(executionHostReadRelays.id, row.id));
+                await tx.execute(
+                  sql`SELECT pg_notify(${EXECUTION_HOST_READ_WAKE_CHANNEL}, ${row.requesterGatewayId})`,
+                );
+                continue;
+              }
               if (!mw) continue;
               const frameBytes = Buffer.byteLength(JSON.stringify(mw.offer)) + 1;
               if (bytes + frameBytes > maxReceiveBytes) break;
@@ -574,6 +611,12 @@ export async function acceptHttpsFrames(
             windowIndex: ack.payload.windowIndex,
             nextOffset: offsetNum + ack.payload.length,
             isFinal,
+          },
+          {
+            mode: "httpsPoll",
+            sessionId: lease.sessionId,
+            generation: lease.generation,
+            gatewayId: lease.gatewayId,
           },
         );
         continue;

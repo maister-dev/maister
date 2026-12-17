@@ -7,6 +7,7 @@ import type { RuntimeObjectContentStream } from "./contracts";
 import type { Db } from "./db";
 
 import { createHash } from "node:crypto";
+import { EventEmitter, once } from "node:events";
 
 import { and, asc, eq, gt, isNull, lte, ne, or, sql } from "drizzle-orm";
 import pino from "pino";
@@ -29,6 +30,129 @@ const RECONCILIATION_BUDGET_MS = 120_000;
 const COPY_CLAIM_MS = 180_000;
 const READER_BUDGET_MS = 30_000;
 const READER_HOLD_MS = 45_000;
+const SHARED_READ_WAIT_MS = 35_000;
+
+type SharedSlotBudget = { used: number; limit: number };
+type SharedReadReservation = Readonly<{
+  releaseVerification: () => void;
+  release: () => void;
+}>;
+type SharedReadGate = {
+  verification: SharedSlotBudget;
+  downloads: SharedSlotBudget;
+  recordingChunks: SharedSlotBudget;
+  changes: EventEmitter;
+};
+
+const SHARED_READ_GATE_KEY = Symbol.for(
+  "maister.shared-media-locations.read-gate.v1",
+);
+const sharedReadScope = globalThis as typeof globalThis & {
+  [SHARED_READ_GATE_KEY]?: SharedReadGate;
+};
+
+function sharedReadGate(): SharedReadGate {
+  if (!sharedReadScope[SHARED_READ_GATE_KEY]) {
+    const changes = new EventEmitter();
+    changes.setMaxListeners(0);
+    sharedReadScope[SHARED_READ_GATE_KEY] = {
+      verification: { used: 0, limit: MAX_ACTIVE_OBJECT_READS },
+      downloads: { used: 0, limit: MAX_ACTIVE_OBJECT_READS },
+      recordingChunks: { used: 0, limit: MAX_ACTIVE_OBJECT_READS },
+      changes,
+    };
+  }
+
+  return sharedReadScope[SHARED_READ_GATE_KEY];
+}
+
+function sharedReadAbortError(cause?: unknown): MaisterError {
+  return new MaisterError(
+    "EXECUTOR_UNAVAILABLE",
+    "runtime object response was cancelled",
+    {
+      ...(cause instanceof Error ? { cause } : {}),
+      details: { reason: "aborted" },
+    },
+  );
+}
+
+function hasSharedReadCapacity(
+  gate: SharedReadGate,
+  delivery: SharedSlotBudget,
+): boolean {
+  return (
+    gate.verification.used < gate.verification.limit &&
+    delivery.used < delivery.limit
+  );
+}
+
+function reserveSharedSlot(
+  gate: SharedReadGate,
+  slot: SharedSlotBudget,
+): () => void {
+  let released = false;
+  slot.used += 1;
+
+  return () => {
+    if (released) return;
+    released = true;
+    slot.used = Math.max(0, slot.used - 1);
+    gate.changes.emit("released");
+  };
+}
+
+function claimSharedRead(
+  gate: SharedReadGate,
+  delivery: SharedSlotBudget,
+  signal?: AbortSignal,
+): SharedReadReservation {
+  if (signal?.aborted) throw sharedReadAbortError(signal.reason);
+  if (!hasSharedReadCapacity(gate, delivery)) {
+    throw new MaisterError(
+      "EXECUTOR_UNAVAILABLE",
+      "runtime object response verification is busy; retry the read",
+      { details: { reason: "command_in_progress" } },
+    );
+  }
+  const releaseVerification = reserveSharedSlot(gate, gate.verification);
+  const releaseDelivery = reserveSharedSlot(gate, delivery);
+
+  return {
+    releaseVerification,
+    release() {
+      releaseVerification();
+      releaseDelivery();
+    },
+  };
+}
+
+async function acquireSharedMediaRead(
+  queued: boolean,
+  signal?: AbortSignal,
+): Promise<SharedReadReservation> {
+  const gate = sharedReadGate();
+  if (!queued) return claimSharedRead(gate, gate.downloads, signal);
+  const deadline = AbortSignal.timeout(SHARED_READ_WAIT_MS);
+  const waitSignal = signal ? AbortSignal.any([signal, deadline]) : deadline;
+  try {
+    while (!hasSharedReadCapacity(gate, gate.recordingChunks)) {
+      await once(gate.changes, "released", { signal: waitSignal });
+    }
+    waitSignal.throwIfAborted();
+  } catch (error) {
+    if (deadline.aborted && !signal?.aborted) {
+      throw new MaisterError(
+        "EXECUTOR_UNAVAILABLE",
+        "runtime object verification capacity did not become available before the deadline",
+        { details: { reason: "runtime_object_read_busy" }, cause: error },
+      );
+    }
+    throw sharedReadAbortError(signal?.reason ?? error);
+  }
+
+  return claimSharedRead(gate, gate.recordingChunks, waitSignal);
+}
 
 function unavailable(): MaisterError {
   return new MaisterError("EXECUTOR_UNAVAILABLE", "The publication's verified shared storage is unavailable", {
@@ -421,87 +545,155 @@ export async function reconcileSharedMediaLocations(db: Db, signal?: AbortSignal
 export async function openSharedMediaContent(
   db: Db, object: ExecutionRuntimeObject,
   range?: { start: number; end?: number }, signal?: AbortSignal,
+  opts?: { queued?: boolean },
 ): Promise<RuntimeObjectContentStream> {
   signal?.throwIfAborted();
-  const { location, start, end, length } = await db.transaction(async (tx) => {
-    const primary = await loadSharedPrimary(tx, object);
-    const location = await pinSharedLocation(tx, primary, object);
-    const start = range?.start ?? 0;
-    const end = range?.end ?? location.sizeBytes - 1;
-    const length = end - start + 1;
-    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end >= location.sizeBytes ||
-        length < 0 || (range && length < 1) || length > MAX_LOGICAL_OBJECT_BYTES)
-      throw new MaisterError("PRECONDITION", "Runtime object range is invalid", { details: { reason: "runtime_object_range_invalid" } });
-    return { location, start, end, length };
-  });
-  const budget = AbortSignal.timeout(READER_BUDGET_MS);
-  const effectiveSignal = signal ? AbortSignal.any([signal, budget]) : budget;
-  const stored = receipt(location);
-  const contentRange = range ? `bytes ${start}-${end}/${location.sizeBytes}` : null;
-  const reprDigest = objectDigest(location.sha256);
-  const etag = objectEtag(location.generation, location.sha256);
-
-  const streamSinglePass = async (
-    emitSlice: (slice: Uint8Array) => Promise<void> | void,
-  ): Promise<string> => {
-    const selectedHash = createHash("sha256");
-    const store = s3MediaStore(selectedProfile(stored.profileId, stored.fingerprint), "managerRead", process.env);
-    try {
-      await store.readInto(stored, async (chunk, offset) => {
-        if (length === 0) return;
-        const chunkEnd = offset + chunk.byteLength - 1;
-        if (chunkEnd < start || offset > end) return;
-        const sliceStart = Math.max(start, offset) - offset;
-        const sliceEnd = Math.min(end, chunkEnd) - offset + 1;
-        const slice = chunk.subarray(sliceStart, sliceEnd);
-        selectedHash.update(slice);
-        await emitSlice(slice);
-      }, effectiveSignal);
-    } catch (error) {
-      if (error instanceof SharedMediaError && error.reason === "shared_media_integrity")
-        throw new MaisterError("CONFLICT", "Shared publication failed integrity verification",
-          { details: { reason: "runtime_object_integrity_mismatch" } });
-      if (error instanceof MaisterError) throw error;
-      signal?.throwIfAborted();
-      throw unavailable();
-    } finally {
-      store.close();
-    }
-    await db.transaction(async (tx) => {
+  const reservation = await acquireSharedMediaRead(opts?.queued === true, signal);
+  let handedOff = false;
+  try {
+    const { location, start, end, length } = await db.transaction(async (tx) => {
       const primary = await loadSharedPrimary(tx, object);
-      const current = await pinSharedLocation(tx, primary, object);
-      if (current.publicationId !== location.publicationId || current.profileId !== location.profileId ||
-          current.fingerprint !== location.fingerprint || current.versionId !== location.versionId)
-        throw new MaisterError("UNAUTHORIZED", "The shared media source changed during transfer", {
-          details: { reason: "source_access_revoked" },
-        });
+      const location = await pinSharedLocation(tx, primary, object);
+      const start = range?.start ?? 0;
+      const end = range?.end ?? location.sizeBytes - 1;
+      const length = end - start + 1;
+      if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end >= location.sizeBytes ||
+          length < 0 || (range && length < 1) || length > MAX_LOGICAL_OBJECT_BYTES)
+        throw new MaisterError("PRECONDITION", "Runtime object range is invalid", { details: { reason: "runtime_object_range_invalid" } });
+      return { location, start, end, length };
     });
-    return objectDigest(selectedHash.digest("hex"));
-  };
+    const budget = AbortSignal.timeout(READER_BUDGET_MS);
+    const effectiveSignal = signal ? AbortSignal.any([signal, budget]) : budget;
+    const stored = receipt(location);
+    const contentRange = range ? `bytes ${start}-${end}/${location.sizeBytes}` : null;
+    const reprDigest = objectDigest(location.sha256);
+    const etag = objectEtag(location.generation, location.sha256);
 
-  if (length > MAX_OBJECT_RESPONSE_BYTES) {
-    return createVerifiedSpoolStream({
-      totalBytes: length,
-      signal: effectiveSignal,
-      writeInto: async (writeChunk) => {
-        const contentDigest = await streamSinglePass(writeChunk);
-        return { contentDigest, reprDigest, etag, contentRange };
-      },
+    const streamSinglePass = async (
+      emitSlice: (slice: Uint8Array) => Promise<void> | void,
+    ): Promise<string> => {
+      const selectedHash = createHash("sha256");
+      const store = s3MediaStore(selectedProfile(stored.profileId, stored.fingerprint), "managerRead", process.env);
+      try {
+        await store.readInto(stored, async (chunk, offset) => {
+          if (length === 0) return;
+          const chunkEnd = offset + chunk.byteLength - 1;
+          if (chunkEnd < start || offset > end) return;
+          const sliceStart = Math.max(start, offset) - offset;
+          const sliceEnd = Math.min(end, chunkEnd) - offset + 1;
+          const slice = chunk.subarray(sliceStart, sliceEnd);
+          selectedHash.update(slice);
+          await emitSlice(slice);
+        }, effectiveSignal);
+      } catch (error) {
+        if (error instanceof SharedMediaError && error.reason === "shared_media_integrity")
+          throw new MaisterError("CONFLICT", "Shared publication failed integrity verification",
+            { details: { reason: "runtime_object_integrity_mismatch" } });
+        if (error instanceof MaisterError) throw error;
+        signal?.throwIfAborted();
+        throw unavailable();
+      } finally {
+        store.close();
+      }
+      await db.transaction(async (tx) => {
+        const primary = await loadSharedPrimary(tx, object);
+        const current = await pinSharedLocation(tx, primary, object);
+        if (current.publicationId !== location.publicationId || current.profileId !== location.profileId ||
+            current.fingerprint !== location.fingerprint || current.versionId !== location.versionId)
+          throw new MaisterError("UNAUTHORIZED", "The shared media source changed during transfer", {
+            details: { reason: "source_access_revoked" },
+          });
+      });
+      return objectDigest(selectedHash.digest("hex"));
+    };
+
+    if (length > MAX_OBJECT_RESPONSE_BYTES) {
+      const stream = await createVerifiedSpoolStream({
+        totalBytes: length,
+        signal,
+        onClose: () => reservation.release(),
+        writeInto: async (writeChunk) => {
+          const contentDigest = await streamSinglePass(async (slice) => {
+            effectiveSignal.throwIfAborted();
+            await writeChunk(slice);
+          });
+          return { contentDigest, reprDigest, etag, contentRange };
+        },
+      });
+      reservation.releaseVerification();
+      handedOff = true;
+      return stream;
+    }
+
+    const selectedChunks: Buffer[] = [];
+    const contentDigest = await streamSinglePass((slice) => {
+      selectedChunks.push(Buffer.from(slice));
     });
+    const selected = length === 0 ? Buffer.alloc(0) : Buffer.concat(selectedChunks, length);
+    reservation.releaseVerification();
+    let controllerRef: ReadableStreamDefaultController<Uint8Array> | undefined;
+    let finished = false;
+    let removeAbort: (() => void) | undefined;
+    const finish = (): void => {
+      removeAbort?.();
+      removeAbort = undefined;
+      reservation.release();
+    };
+    const onAbort = (): void => {
+      if (finished) return;
+      finished = true;
+      try {
+        controllerRef?.error(sharedReadAbortError(signal?.reason));
+      } catch {
+        // Stream may already be closed or errored.
+      }
+      finish();
+    };
+    const body = new ReadableStream<Uint8Array>(
+      {
+        start(controller) {
+          controllerRef = controller;
+        },
+        pull(controller) {
+          if (finished) return;
+          if (signal?.aborted) {
+            finished = true;
+            finish();
+            try {
+              controller.error(sharedReadAbortError(signal.reason));
+            } catch {
+              // Stream may already be closed or errored.
+            }
+            return;
+          }
+          finished = true;
+          if (selected.byteLength > 0) controller.enqueue(selected);
+          finish();
+          controller.close();
+        },
+        cancel() {
+          if (finished) return;
+          finished = true;
+          finish();
+        },
+      },
+      { highWaterMark: 0 },
+    );
+    if (signal) {
+      signal.addEventListener("abort", onAbort, { once: true });
+      removeAbort = () => signal.removeEventListener("abort", onAbort);
+      if (signal.aborted) {
+        removeAbort();
+        removeAbort = undefined;
+        throw sharedReadAbortError(signal.reason);
+      }
+    }
+    handedOff = true;
+    return {
+      body,
+      contentLength: length, contentRange, contentDigest, reprDigest, etag,
+    };
+  } finally {
+    if (!handedOff) reservation.release();
   }
-
-  const selectedChunks: Buffer[] = [];
-  const contentDigest = await streamSinglePass((slice) => {
-    selectedChunks.push(Buffer.from(slice));
-  });
-  const selected = length === 0 ? Buffer.alloc(0) : Buffer.concat(selectedChunks, length);
-  return {
-    body: new ReadableStream({
-      start(controller) {
-        if (selected.byteLength > 0) controller.enqueue(selected);
-        controller.close();
-      },
-    }),
-    contentLength: length, contentRange, contentDigest, reprDigest, etag,
-  };
 }

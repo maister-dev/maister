@@ -5,6 +5,7 @@ import {
   evaluateHostCapability,
   type CapabilityHostSnapshot,
 } from "@/lib/execution-host/capability-decision";
+import { evidenceMatchesActiveLease } from "@/lib/execution-host/capability-evidence";
 import type { ActiveDeliveryLease } from "@/lib/execution-host/enrollment/session-lease";
 import { executionProfileDigest } from "@/lib/execution-host/project-run-readiness";
 
@@ -19,6 +20,15 @@ const DATA_PLANE = {
     maxReplayBatch: 500,
   },
 };
+
+function freshDirectEvidence(bootId = "boot-1") {
+  return {
+    evidenceVersion: 1 as const,
+    sourceMode: "direct" as const,
+    bootId,
+    observedAt: new Date().toISOString(),
+  };
+}
 
 function directHost(
   capabilities: Record<string, unknown>,
@@ -93,7 +103,10 @@ afterEach(() => {
 
 describe("evaluateHostCapability (Decision A — 5-step evaluator)", () => {
   it("UT-SID-03 separates data_plane_media from ai_file_question so host-only publication and CLI/check forms work without MAISTER_STRUCTURED_ASK_FILE_RUNNERS", () => {
-    const direct = directHost({ dataPlane: DATA_PLANE });
+    const direct = directHost({
+      dataPlane: DATA_PLANE,
+      capabilityEvidence: freshDirectEvidence(),
+    });
     expect(
       evaluateHostCapability(direct, null, { kind: "data_plane_media" }),
     ).toEqual({ allowed: true, reason: "allowed" });
@@ -122,6 +135,7 @@ describe("evaluateHostCapability (Decision A — 5-step evaluator)", () => {
     const versionOnly = directHost({
       dataPlane: DATA_PLANE,
       structuredAskMediaVersion: 2,
+      capabilityEvidence: freshDirectEvidence(),
     });
     expect(
       evaluateHostCapability(versionOnly, null, {
@@ -334,6 +348,129 @@ describe("evaluateHostCapability (Decision A — 5-step evaluator)", () => {
         runner: { adapter: "claude", model: "claude-sonnet-4-6" },
         domain: "scratch",
       }),
+    ).toEqual({ allowed: false, reason: "evidence_stale_or_missing" });
+  });
+
+  it("enforces evidence-before-tuple on direct ai_file_question, missing dataPlane, outbound data_plane_media extensions, and non-null observationId/lastBootId", () => {
+    // Direct ai_file_question checks !evidence before parseStructuredAskTuple even without tuple fields.
+    const directNoEvidence = directHost({ dataPlane: DATA_PLANE });
+    expect(
+      evaluateHostCapability(directNoEvidence, null, {
+        kind: "data_plane_media",
+      }),
+    ).toEqual({ allowed: true, reason: "allowed" });
+    expect(
+      evaluateHostCapability(directNoEvidence, null, {
+        kind: "ai_file_question",
+        runner: { adapter: "claude", model: "claude-sonnet-4-6" },
+        domain: "flow",
+      }),
+    ).toEqual({ allowed: false, reason: "evidence_stale_or_missing" });
+
+    // Direct ai_file_question requires dataPlane.runtimeObjects even when dataPlane is undefined.
+    const directNoDataPlane = directHost({
+      capabilityEvidence: freshDirectEvidence(),
+      structuredAskMediaVersion: 2,
+      structuredAskFileRunners: ["claude:claude-sonnet-4-6"],
+    });
+    expect(
+      evaluateHostCapability(directNoDataPlane, null, {
+        kind: "ai_file_question",
+        runner: { adapter: "claude", model: "claude-sonnet-4-6" },
+        domain: "flow",
+      }),
+    ).toEqual({ allowed: false, reason: "data_plane_unsupported" });
+
+    // Direct evidence is not fresh when host.lastBootId is null.
+    const directNullBoot = directHost(
+      {
+        dataPlane: DATA_PLANE,
+        capabilityEvidence: freshDirectEvidence(),
+        structuredAskMediaVersion: 2,
+        structuredAskFileRunners: ["claude:claude-sonnet-4-6"],
+      },
+      { lastBootId: null },
+    );
+    expect(
+      evaluateHostCapability(directNullBoot, null, {
+        kind: "data_plane_media",
+      }),
+    ).toEqual({ allowed: false, reason: "evidence_stale_or_missing" });
+    expect(
+      evaluateHostCapability(directNullBoot, null, {
+        kind: "ai_file_question",
+        runner: { adapter: "claude", model: "claude-sonnet-4-6" },
+        domain: "flow",
+      }),
+    ).toEqual({ allowed: false, reason: "evidence_stale_or_missing" });
+
+    // Outbound data_plane_media extensions require fresh capabilityEvidence.
+    const { host: outboundBase, lease } = outboundFixture(
+      {
+        multiWindowUploadV2: true,
+        workspaceFileRefV1: true,
+      },
+      [
+        "health",
+        "capabilities",
+        "reserveRuntimeObject",
+        "uploadRuntimeObject",
+        "openRuntimeObjectContent",
+        MULTI_WINDOW_OBJECT_UPLOAD_CAPABILITY,
+      ],
+    );
+    const { capabilityEvidence: _dropped, ...capsWithoutEvidence } =
+      outboundBase.capabilities;
+    void _dropped;
+    const outboundNoEvidence: CapabilityHostSnapshot = {
+      ...outboundBase,
+      capabilities: capsWithoutEvidence,
+    };
+    expect(
+      evaluateHostCapability(outboundNoEvidence, lease, {
+        kind: "data_plane_media",
+      }),
+    ).toEqual({ allowed: true, reason: "allowed" });
+    expect(
+      evaluateHostCapability(outboundNoEvidence, lease, {
+        kind: "data_plane_media",
+        requireMultiWindowUpload: true,
+      }),
+    ).toEqual({ allowed: false, reason: "evidence_stale_or_missing" });
+    expect(
+      evaluateHostCapability(outboundNoEvidence, lease, {
+        kind: "data_plane_media",
+        requireWorkspaceFileRef: true,
+      }),
+    ).toEqual({ allowed: false, reason: "evidence_stale_or_missing" });
+
+    // evidenceMatchesActiveLease requires non-null lease.observationId (even if evidence also has null).
+    const nullObsLease: ActiveDeliveryLease = {
+      ...lease,
+      observationId: null,
+    };
+    const nullObsEvidence = {
+      ...(outboundBase.capabilities.capabilityEvidence as Record<
+        string,
+        unknown
+      >),
+      observationId: null,
+    };
+    expect(evidenceMatchesActiveLease(nullObsEvidence, nullObsLease)).toBe(
+      false,
+    );
+    expect(
+      evaluateHostCapability(
+        {
+          ...outboundBase,
+          capabilities: {
+            ...outboundBase.capabilities,
+            capabilityEvidence: nullObsEvidence,
+          },
+        },
+        nullObsLease,
+        { kind: "data_plane_media", requireWorkspaceFileRef: true },
+      ),
     ).toEqual({ allowed: false, reason: "evidence_stale_or_missing" });
   });
 });

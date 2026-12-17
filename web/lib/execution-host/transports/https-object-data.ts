@@ -5,7 +5,7 @@ import type { ObjectTransferHeaders } from "../../../../runtime/execution-host-o
 
 import { createHash } from "node:crypto";
 
-import { and, eq, gt, isNull, sql } from "drizzle-orm";
+import { and, eq, gt, inArray, isNull, ne, sql } from "drizzle-orm";
 
 import { readWssCommand } from "../../../../runtime/execution-host-control";
 import { decodeMachinePublicKey } from "../../../../runtime/execution-host-enrollment";
@@ -144,6 +144,13 @@ async function loadTransferRelay(
     .from(executionHostReadRelays)
     .where(eq(executionHostReadRelays.id, id));
   return row;
+}
+
+function hasValidEot2Syntax(authorization: string): boolean {
+  const match = /^Bearer eot2\.([A-Za-z0-9_-]{86})$/u.exec(authorization);
+  if (!match) return false;
+  const decoded = Buffer.from(match[1], "base64url");
+  return decoded.length === 64 && decoded.toString("base64url") === match[1];
 }
 
 function invalidTicket(): EnrollmentProblem {
@@ -377,6 +384,9 @@ export async function downloadHttpsInputRange(
   if (!expectedEtag || !authorization) throw invalidTicket();
 
   if (authorization.startsWith("Bearer eot2.")) {
+    // Validate eot2 syntax before querying Postgres; full Ed25519 verification
+    // needs the stored offer payload and delivery public key loaded below.
+    if (!hasValidEot2Syntax(authorization)) throw invalidTicket();
     const [row] = await db
       .select({
         id: executionHostReadRelays.id,
@@ -386,7 +396,12 @@ export async function downloadHttpsInputRange(
       })
       .from(executionHostReadRelays)
       .where(
-        sql`${executionHostReadRelays.request}->'multiWindow'->'windowOffer'->>'transferId' = ${id}`,
+        and(
+          inArray(executionHostReadRelays.state, ["queued", "running"]),
+          ne(executionHostReadRelays.windowState, "single"),
+          sql`(${executionHostReadRelays.request}->'multiWindow'->'windowOffer'->>'transferId') IS NOT NULL`,
+          sql`(${executionHostReadRelays.request}->'multiWindow'->'windowOffer'->>'transferId') = ${id}`,
+        ),
       )
       .limit(1);
     const mw = row && readHttpsMultiWindowOffer(row);

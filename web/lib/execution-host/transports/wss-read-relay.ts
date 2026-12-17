@@ -25,12 +25,13 @@ import type { RuntimeObjectContentStream } from "../contracts";
 
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 
-import { and, asc, eq, gt, inArray, ne, sql } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, sql } from "drizzle-orm";
 import pino from "pino";
 
 import { executionHostControlTimeoutMs } from "../../../../runtime/execution-host-control";
 import {
   MULTI_WINDOW_FINAL_REPLY_DEADLINE_MS,
+  MULTI_WINDOW_OBJECT_UPLOAD_CAPABILITY,
   MULTI_WINDOW_WINDOW_DEADLINE_MS,
   computeWindowTicketExpiry,
   planObjectUploadWindows,
@@ -42,9 +43,13 @@ import { executionHostLedgerRelaySchema } from "./ledger-control";
 
 import { queryErrorDiagnostics } from "@/lib/db/pg-error";
 import {
+  executionAssignments,
   executionCommands,
+  executionHostCredentials,
+  executionHostDelivery,
   executionHostEnrollments,
   executionHostReadRelays,
+  users,
 } from "@/lib/db/schema";
 import { databaseNow } from "@/lib/execution-host/enrollment/invitations";
 import {
@@ -83,7 +88,24 @@ export type ClaimedRelayWindow = Readonly<{
   isFinal: boolean;
   windowExpiresAt: Date | null;
   expiresAt: Date;
+  windowRemainingMs: number | null;
+  attemptRemainingMs: number;
+  dbNowMs: number;
 }>;
+export type RelayWindowAckLease =
+  | Readonly<{
+      mode: "wss";
+      sessionId: string;
+      generation: bigint;
+      gatewayId: string;
+      attachmentId: string | null;
+    }>
+  | Readonly<{
+      mode: "httpsPoll";
+      sessionId: string;
+      generation: bigint;
+      gatewayId: string;
+    }>;
 export type MultiWindowRelayConsumerHelpers = Readonly<{
   claimWindow: (windowIndex: number) => Promise<ClaimedRelayWindow>;
   waitAndClaimWindow: (
@@ -94,6 +116,7 @@ export type MultiWindowRelayConsumerHelpers = Readonly<{
     windowIndex: number;
     nextOffset: number;
     isFinal: boolean;
+    lease?: RelayWindowAckLease;
   }) => Promise<boolean>;
 }>;
 type MultiWindowUploadRelayRow = Omit<ReadRelay, "request"> & {
@@ -164,6 +187,149 @@ function matches(
   );
 }
 
+export async function databaseNowMs(
+  db: Pick<Db, "execute">,
+): Promise<number> {
+  const {
+    rows: [clock],
+  } = await db.execute<{ milliseconds: string }>(
+    sql`SELECT floor(extract(epoch FROM statement_timestamp()) * 1000)::bigint AS milliseconds`,
+  );
+  if (!clock) throw new Error("Postgres did not return a database timestamp");
+  const ms = Number(clock.milliseconds);
+  if (!Number.isFinite(ms))
+    throw new Error("Postgres returned an invalid database timestamp");
+  return ms;
+}
+
+export async function databaseRemainingMs(
+  db: Pick<Db, "execute">,
+  deadline: Date,
+): Promise<number> {
+  const {
+    rows: [row],
+  } = await db.execute<{ remaining: number | string }>(
+    sql`SELECT (EXTRACT(EPOCH FROM (${deadline.toISOString()}::timestamptz - statement_timestamp())) * 1000)::double precision AS remaining`,
+  );
+  if (!row) throw new Error("Postgres did not return a database timestamp");
+  const ms = Number(row.remaining);
+  return Number.isFinite(ms) ? ms : 0;
+}
+
+async function expireStaleWindowRelaysInTx(
+  tx: ExecutionDbTransaction,
+): Promise<number> {
+  const { rows } = await tx.execute<{
+    owner_gateway_id: string;
+    requester_gateway_id: string;
+  }>(sql`
+    UPDATE execution_host_read_relays
+       SET state = 'failed',
+           result = NULL,
+           transfer_bytes = NULL,
+           transfer_claimed = false,
+           window_length = NULL,
+           window_sha256 = NULL
+     WHERE id IN (
+       SELECT id
+         FROM execution_host_read_relays
+        WHERE state IN ('queued', 'running')
+          AND window_state <> 'single'
+          AND window_expires_at IS NOT NULL
+          AND window_expires_at <= statement_timestamp()
+        ORDER BY id
+        LIMIT 64
+        FOR UPDATE SKIP LOCKED
+     )
+     RETURNING owner_gateway_id, requester_gateway_id
+  `);
+  const notifyTargets = new Set<string>();
+  for (const row of rows) {
+    notifyTargets.add(row.owner_gateway_id);
+    notifyTargets.add(row.requester_gateway_id);
+  }
+  for (const target of notifyTargets) {
+    await tx.execute(sql`SELECT pg_notify(${wakeChannel}, ${target})`);
+  }
+  return rows.length;
+}
+
+async function hasActiveWssAckLease(
+  tx: ExecutionDbTransaction,
+  hostId: string,
+  lease: Extract<RelayWindowAckLease, { mode: "wss" }>,
+): Promise<boolean> {
+  if (!lease.attachmentId) return false;
+  // Preserve canonical lock order: users -> enrollments -> delivery -> credentials -> relays.
+  const [ownerRef] = await tx
+    .select({ ownerUserId: executionHostEnrollments.ownerUserId })
+    .from(executionHostEnrollments)
+    .where(eq(executionHostEnrollments.hostId, hostId));
+  if (!ownerRef) return false;
+  if (ownerRef.ownerUserId !== null) {
+    const [owner] = await tx
+      .select({ accountStatus: users.accountStatus })
+      .from(users)
+      .where(eq(users.id, ownerRef.ownerUserId))
+      .for("share");
+    if (owner?.accountStatus !== "active") return false;
+  }
+  const [enrollment] = await tx
+    .select({
+      ownerUserId: executionHostEnrollments.ownerUserId,
+      revokedAt: executionHostEnrollments.credentialRevokedAt,
+    })
+    .from(executionHostEnrollments)
+    .where(eq(executionHostEnrollments.hostId, hostId))
+    .for("share");
+  if (
+    !enrollment ||
+    enrollment.revokedAt !== null ||
+    enrollment.ownerUserId !== ownerRef.ownerUserId
+  )
+    return false;
+  const [delivery] = await tx
+    .select({
+      sessionId: executionHostDelivery.sessionId,
+      generation: executionHostDelivery.generation,
+      gatewayId: executionHostDelivery.gatewayId,
+      attachmentId: executionHostDelivery.attachmentId,
+      mode: executionHostDelivery.mode,
+      credentialGeneration: executionHostDelivery.credentialGeneration,
+      effectiveOperations: executionHostDelivery.effectiveOperations,
+      closedAt: executionHostDelivery.closedAt,
+      expired: sql<boolean>`${executionHostDelivery.expiresAt} <= statement_timestamp()`,
+    })
+    .from(executionHostDelivery)
+    .where(eq(executionHostDelivery.hostId, hostId))
+    .for("share");
+  if (
+    !delivery ||
+    delivery.mode !== "wss" ||
+    delivery.closedAt !== null ||
+    delivery.expired ||
+    delivery.sessionId !== lease.sessionId ||
+    delivery.generation !== lease.generation ||
+    delivery.gatewayId !== lease.gatewayId ||
+    delivery.attachmentId !== lease.attachmentId ||
+    !delivery.effectiveOperations.includes(
+      MULTI_WINDOW_OBJECT_UPLOAD_CAPABILITY,
+    )
+  )
+    return false;
+  const [credential] = await tx
+    .select({ state: executionHostCredentials.state })
+    .from(executionHostCredentials)
+    .where(
+      and(
+        eq(executionHostCredentials.hostId, hostId),
+        eq(executionHostCredentials.generation, delivery.credentialGeneration),
+      ),
+    )
+    .for("share");
+  return credential?.state === "active";
+}
+
 // ACK progression and the command's recovery witness are one fenced write
 // for both transports. Only an advancing, unexpired window can refresh it.
 export async function acknowledgeRelayWindow(
@@ -178,7 +344,26 @@ export async function acknowledgeRelayWindow(
     | "expiresAt"
   >,
   inputAck: Parameters<MultiWindowRelayConsumerHelpers["acknowledgeWindow"]>[0],
+  lease: RelayWindowAckLease,
 ): Promise<boolean> {
+  if (lease.gatewayId !== row.ownerGatewayId) return false;
+  if (lease.mode === "wss") {
+    if (!(await hasActiveWssAckLease(tx, row.hostId, lease))) return false;
+  } else {
+    // HTTPS-poll callers already hold lockPollLease(tx) in this transaction; re-check without re-locking.
+    const active = await readActiveDeliveryLease(tx, row.hostId);
+    if (
+      !active ||
+      active.mode !== "httpsPoll" ||
+      active.sessionId !== lease.sessionId ||
+      active.generation !== lease.generation ||
+      active.gatewayId !== lease.gatewayId ||
+      !active.effectiveOperations.includes(
+        MULTI_WINDOW_OBJECT_UPLOAD_CAPABILITY,
+      )
+    )
+      return false;
+  }
   const now = await databaseNow(tx);
   const deadlineMs = inputAck.isFinal
     ? MULTI_WINDOW_FINAL_REPLY_DEADLINE_MS
@@ -212,6 +397,9 @@ export async function acknowledgeRelayWindow(
     .where(
       and(
         eq(executionHostReadRelays.id, row.id),
+        eq(executionHostReadRelays.hostId, row.hostId),
+        eq(executionHostReadRelays.sessionId, lease.sessionId),
+        eq(executionHostReadRelays.generation, lease.generation),
         eq(executionHostReadRelays.ownerGatewayId, row.ownerGatewayId),
         eq(
           executionHostReadRelays.attemptId,
@@ -239,6 +427,12 @@ export async function acknowledgeRelayWindow(
             eq(executionCommands.attempts, commandAttempts),
             eq(executionCommands.kind, "runtime_object.upload"),
             eq(executionCommands.state, "delivering"),
+            sql`EXISTS (
+              SELECT 1
+                FROM ${executionAssignments}
+               WHERE ${executionAssignments.id} = ${assignmentId}
+                 AND ${executionAssignments.state} = 'active'
+            )`,
           ),
         );
     await tx.execute(
@@ -300,6 +494,7 @@ export function createWssReadRelay(
   let wakeVersion = 0;
   let scan: Promise<void> | undefined;
   let scanRequested = false;
+  let claimDeferred = false;
   let listener: Client | undefined;
   let startingListener: Promise<void> | undefined;
   let stopping = false;
@@ -318,6 +513,7 @@ export function createWssReadRelay(
         resolve();
       };
       const deadline = setTimeout(afterWake, 500);
+      deadline.unref();
 
       waiters.add(afterWake);
     });
@@ -335,22 +531,28 @@ export function createWssReadRelay(
         .set({
           state: result ? "done" : "failed",
           result,
-          transferBytes: isMultiWindow ? null : transferBytes,
+          transferBytes: isMultiWindow || !result ? null : transferBytes,
           ...(isMultiWindow
             ? {
                 transferClaimed: false,
                 windowLength: null,
                 windowSha256: null,
               }
-            : {}),
+            : !result
+              ? { transferClaimed: false }
+              : {}),
         })
         .where(
           and(
             eq(executionHostReadRelays.id, row.id),
             eq(executionHostReadRelays.ownerGatewayId, gatewayId),
             eq(executionHostReadRelays.state, "running"),
-            sql`${executionHostReadRelays.expiresAt} > statement_timestamp()`,
-            sql`(${executionHostReadRelays.windowExpiresAt} IS NULL OR ${executionHostReadRelays.windowExpiresAt} > statement_timestamp())`,
+            ...(result
+              ? [
+                  sql`${executionHostReadRelays.expiresAt} > statement_timestamp()`,
+                  sql`(${executionHostReadRelays.windowExpiresAt} IS NULL OR ${executionHostReadRelays.windowExpiresAt} > statement_timestamp())`,
+                ]
+              : []),
           ),
         )
         .returning({ id: executionHostReadRelays.id });
@@ -363,46 +565,25 @@ export function createWssReadRelay(
   }
 
   async function expireStaleWindowRelays(): Promise<number> {
-    const expired = await db.transaction(async (tx) => {
-      const rows = await tx
-        .update(executionHostReadRelays)
-        .set({
-          state: "failed",
-          transferBytes: null,
-          transferClaimed: false,
-          windowLength: null,
-          windowSha256: null,
-        })
-        .where(
-          and(
-            inArray(executionHostReadRelays.state, ["queued", "running"]),
-            ne(executionHostReadRelays.windowState, "single"),
-            sql`${executionHostReadRelays.windowExpiresAt} IS NOT NULL AND ${executionHostReadRelays.windowExpiresAt} <= statement_timestamp()`,
-          ),
-        )
-        .returning({
-          id: executionHostReadRelays.id,
-          ownerGatewayId: executionHostReadRelays.ownerGatewayId,
-          requesterGatewayId: executionHostReadRelays.requesterGatewayId,
-        });
-      const notifyTargets = new Set<string>();
-      for (const row of rows) {
-        notifyTargets.add(row.ownerGatewayId);
-        notifyTargets.add(row.requesterGatewayId);
-      }
-      for (const target of notifyTargets) {
-        await tx.execute(sql`SELECT pg_notify(${wakeChannel}, ${target})`);
-      }
-      return rows.length;
-    });
-    return expired;
+    return db.transaction(expireStaleWindowRelaysInTx);
   }
 
   function makeMultiWindowConsumerHelpers(
     row: MultiWindowUploadRelayRow,
+    lease: ActiveDeliveryLease,
   ): MultiWindowRelayConsumerHelpers {
     const attemptId = row.request.multiWindow.attemptId;
     const totalLength = row.request.multiWindow.totalLength;
+    const boundLease: RelayWindowAckLease | null =
+      lease.mode === "wss"
+        ? {
+            mode: "wss",
+            sessionId: lease.sessionId,
+            generation: lease.generation,
+            gatewayId: lease.gatewayId,
+            attachmentId: lease.attachmentId,
+          }
+        : null;
 
     async function tryClaimWindow(
       windowIndex: number,
@@ -425,7 +606,18 @@ export function createWssReadRelay(
             sql`(${executionHostReadRelays.windowExpiresAt} IS NULL OR ${executionHostReadRelays.windowExpiresAt} > statement_timestamp())`,
           ),
         )
-        .returning();
+        .returning({
+          windowIndex: executionHostReadRelays.windowIndex,
+          windowOffset: executionHostReadRelays.windowOffset,
+          transferBytes: executionHostReadRelays.transferBytes,
+          windowSha256: executionHostReadRelays.windowSha256,
+          request: executionHostReadRelays.request,
+          windowExpiresAt: executionHostReadRelays.windowExpiresAt,
+          expiresAt: executionHostReadRelays.expiresAt,
+          windowRemainingMs: sql<number | string | null>`CASE WHEN ${executionHostReadRelays.windowExpiresAt} IS NULL THEN NULL ELSE (EXTRACT(EPOCH FROM (${executionHostReadRelays.windowExpiresAt} - statement_timestamp())) * 1000)::double precision END`,
+          attemptRemainingMs: sql<number | string>`(EXTRACT(EPOCH FROM (${executionHostReadRelays.expiresAt} - statement_timestamp())) * 1000)::double precision`,
+          dbNowMs: sql<string>`floor(extract(epoch FROM statement_timestamp()) * 1000)::bigint`,
+        });
       if (!claimed || !claimed.transferBytes || !claimed.windowSha256)
         return null;
       const req = claimed.request;
@@ -441,6 +633,12 @@ export function createWssReadRelay(
         totalLength === 0
           ? windowIndex === 0 && claimed.transferBytes.byteLength === 0
           : offset + claimed.transferBytes.byteLength === totalLength;
+      const rawAttemptRemaining = Number(claimed.attemptRemainingMs);
+      const rawWindowRemaining =
+        claimed.windowRemainingMs === null
+          ? null
+          : Number(claimed.windowRemainingMs);
+      const dbNowMs = Number(claimed.dbNowMs);
       return {
         windowIndex: claimed.windowIndex,
         offset,
@@ -450,6 +648,16 @@ export function createWssReadRelay(
         isFinal,
         windowExpiresAt: claimed.windowExpiresAt,
         expiresAt: claimed.expiresAt,
+        windowRemainingMs:
+          rawWindowRemaining === null
+            ? null
+            : Number.isFinite(rawWindowRemaining)
+              ? rawWindowRemaining
+              : 0,
+        attemptRemainingMs: Number.isFinite(rawAttemptRemaining)
+          ? rawAttemptRemaining
+          : 0,
+        dbNowMs: Number.isFinite(dbNowMs) ? dbNowMs : 0,
       };
     }
 
@@ -477,19 +685,25 @@ export function createWssReadRelay(
         const [stateRow] = await db
           .select({
             state: executionHostReadRelays.state,
-            windowState: executionHostReadRelays.windowState,
-            windowExpiresAt: executionHostReadRelays.windowExpiresAt,
-            expiresAt: executionHostReadRelays.expiresAt,
+            attemptRemainingMs: sql<number | string>`(EXTRACT(EPOCH FROM (${executionHostReadRelays.expiresAt} - statement_timestamp())) * 1000)::double precision`,
+            windowRemainingMs: sql<number | string | null>`CASE WHEN ${executionHostReadRelays.windowExpiresAt} IS NULL THEN NULL ELSE (EXTRACT(EPOCH FROM (${executionHostReadRelays.windowExpiresAt} - statement_timestamp())) * 1000)::double precision END`,
           })
           .from(executionHostReadRelays)
           .where(eq(executionHostReadRelays.id, row.id));
-        const nowMs = Date.now();
+        const attemptRemainingMs = stateRow
+          ? Number(stateRow.attemptRemainingMs)
+          : 0;
+        const windowRemainingMs =
+          stateRow && stateRow.windowRemainingMs !== null
+            ? Number(stateRow.windowRemainingMs)
+            : null;
         if (
           !stateRow ||
           stateRow.state !== "running" ||
-          stateRow.expiresAt.getTime() <= nowMs ||
-          (stateRow.windowExpiresAt &&
-            stateRow.windowExpiresAt.getTime() <= nowMs)
+          !Number.isFinite(attemptRemainingMs) ||
+          attemptRemainingMs <= 0 ||
+          (windowRemainingMs !== null &&
+            (!Number.isFinite(windowRemainingMs) || windowRemainingMs <= 0))
         ) {
           await expireStaleWindowRelays();
           throw refusal(
@@ -509,9 +723,12 @@ export function createWssReadRelay(
       windowIndex: number;
       nextOffset: number;
       isFinal: boolean;
+      lease?: RelayWindowAckLease;
     }): Promise<boolean> {
+      const ackLease = inputAck.lease ?? boundLease;
+      if (!ackLease) return false;
       return db.transaction(async (tx) => {
-          return acknowledgeRelayWindow(tx, row, inputAck);
+        return acknowledgeRelayWindow(tx, row, inputAck, ackLease);
       });
     }
 
@@ -576,7 +793,7 @@ export function createWssReadRelay(
             await input.dispatchMultiWindowUploadLocal(
               lease,
               multiRow,
-              makeMultiWindowConsumerHelpers(multiRow),
+              makeMultiWindowConsumerHelpers(multiRow, lease),
             ),
           );
           return;
@@ -648,7 +865,11 @@ export function createWssReadRelay(
     await expireStaleWindowRelays();
     const limit = maxInFlight - pending.size;
 
-    if (limit <= 0) return;
+    if (limit <= 0) {
+      claimDeferred = true;
+      return;
+    }
+    claimDeferred = false;
     const rows = await db.transaction(async (tx) => {
       const available = await tx
         .select()
@@ -658,6 +879,7 @@ export function createWssReadRelay(
             eq(executionHostReadRelays.ownerGatewayId, gatewayId),
             eq(executionHostReadRelays.state, "queued"),
             sql`${executionHostReadRelays.expiresAt} > statement_timestamp()`,
+            sql`(${executionHostReadRelays.windowExpiresAt} IS NULL OR ${executionHostReadRelays.windowExpiresAt} > statement_timestamp())`,
           ),
         )
         .orderBy(
@@ -691,7 +913,10 @@ export function createWssReadRelay(
         )
         .finally(() => {
           pending.delete(task);
-          if (scanRequested) pump();
+          if (scanRequested || claimDeferred) {
+            claimDeferred = false;
+            pump();
+          }
         });
 
       pending.add(task);
@@ -701,9 +926,9 @@ export function createWssReadRelay(
   function pump(): void {
     if (stopping) return;
     // A NOTIFY can arrive after the active scan has read its snapshot.
-    // Coalesce those wakes into one follow-up when capacity is available.
+    // Still enter claim() when full so stale window relays are expired promptly.
     scanRequested = true;
-    if (scan || pending.size >= maxInFlight) return;
+    if (scan) return;
     scanRequested = false;
     scan = claim()
       .catch((error: unknown) => {
@@ -804,21 +1029,10 @@ export function createWssReadRelay(
         "execution_host_lease_changed",
         "Execution host authority changed before dispatch",
       );
-    const now = await databaseNow(tx);
     signal?.throwIfAborted();
 
-    await tx.execute(sql`
-      UPDATE execution_host_read_relays
-         SET state = 'failed',
-             transfer_bytes = NULL,
-             transfer_claimed = false,
-             window_length = NULL,
-             window_sha256 = NULL
-       WHERE state IN ('queued', 'running')
-         AND window_state <> 'single'
-         AND window_expires_at IS NOT NULL
-         AND window_expires_at <= ${now}
-    `);
+    await expireStaleWindowRelaysInTx(tx);
+    let now = await databaseNow(tx);
     await tx.execute(sql`
       DELETE FROM execution_host_read_relays WHERE id IN (
         SELECT id FROM execution_host_read_relays WHERE expires_at <= ${now}
@@ -835,6 +1049,7 @@ export function createWssReadRelay(
           eq(executionHostReadRelays.hostId, hostId),
           inArray(executionHostReadRelays.state, ["queued", "running"]),
           gt(executionHostReadRelays.expiresAt, now),
+          sql`(${executionHostReadRelays.windowExpiresAt} IS NULL OR ${executionHostReadRelays.windowExpiresAt} > ${now})`,
           transfer ? isTransferPredicate : notTransferPredicate,
         ),
       )
@@ -849,6 +1064,8 @@ export function createWssReadRelay(
       await tx.execute(
         sql`SELECT pg_advisory_xact_lock(hashtext('maister.execution-host.transfer-window'))`,
       );
+      now = await databaseNow(tx);
+      signal?.throwIfAborted();
       const liveRanges = await tx
         .select({ id: executionHostReadRelays.id })
         .from(executionHostReadRelays)
@@ -856,6 +1073,7 @@ export function createWssReadRelay(
           and(
             inArray(executionHostReadRelays.state, ["queued", "running"]),
             gt(executionHostReadRelays.expiresAt, now),
+            sql`(${executionHostReadRelays.windowExpiresAt} IS NULL OR ${executionHostReadRelays.windowExpiresAt} > ${now})`,
             isTransferPredicate,
           ),
         )
@@ -1133,9 +1351,13 @@ export function createWssReadRelay(
     // queued only when its bytes are ready, using the same producer as later windows.
     const attemptExpiry = await db.transaction(async (tx) => {
       const now = await admitRelay(tx, hostId, scope, "transfer", signal);
-      const expiresAt = new Date(
-        now.getTime() + Math.max(0, end - performance.now()),
-      );
+      const remainingMs = Math.floor(end - performance.now());
+      if (!Number.isFinite(remainingMs) || remainingMs <= 0)
+        throw refusal(
+          "execution_host_relay_timeout",
+          "The execution host multi-window upload timed out before admission",
+        );
+      const expiresAt = new Date(now.getTime() + remainingMs);
       await tx.insert(executionHostReadRelays).values({
         id,
         hostId,
@@ -1162,11 +1384,12 @@ export function createWssReadRelay(
     const produceNextWindow = async (
       windowIndex: number,
       windowExpiry: Date,
+      windowRemainingMs: number,
     ): Promise<void> => {
       const planned = plan[windowIndex];
       if (!planned) throw runtimeObjectResponseIntegrityError();
-      const remaining = windowExpiry.getTime() - Date.now();
-      if (remaining <= 0)
+      const remaining = Math.floor(windowRemainingMs);
+      if (!Number.isFinite(remaining) || remaining <= 0)
         throw refusal(
           "execution_host_relay_timeout",
           "Upload producer window expired",
@@ -1195,7 +1418,7 @@ export function createWssReadRelay(
 
       await db.transaction(async (tx) => {
         const now = await databaseNow(tx);
-        if (now >= windowExpiry)
+        if (now >= windowExpiry || now >= attemptExpiry)
           throw refusal(
             "execution_host_relay_timeout",
             "Upload producer window expired",
@@ -1217,7 +1440,9 @@ export function createWssReadRelay(
               multiWindow: { ...request.multiWindow, windowOffer: nextOffer },
             },
             state: windowIndex === 0 ? "queued" : "running",
-            transferBytes: Buffer.from(bytes),
+            transferBytes: Buffer.isBuffer(bytes)
+              ? bytes
+              : Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength),
             transferClaimed: false,
             windowLength: planned.length,
             windowSha256,
@@ -1236,11 +1461,14 @@ export function createWssReadRelay(
             ),
           )
           .returning({ id: executionHostReadRelays.id });
-        if (updated.length > 0) {
-          await tx.execute(
-            sql`SELECT pg_notify(${wakeChannel}, ${scope.gatewayId})`,
+        if (updated.length === 0)
+          throw refusal(
+            "execution_host_relay_timeout",
+            "Upload producer window expired before publishing",
           );
-        }
+        await tx.execute(
+          sql`SELECT pg_notify(${wakeChannel}, ${scope.gatewayId})`,
+        );
       });
     };
 
@@ -1255,6 +1483,8 @@ export function createWssReadRelay(
             windowState: executionHostReadRelays.windowState,
             windowIndex: executionHostReadRelays.windowIndex,
             windowExpiresAt: executionHostReadRelays.windowExpiresAt,
+            attemptRemainingMs: sql<number | string>`(EXTRACT(EPOCH FROM (${executionHostReadRelays.expiresAt} - statement_timestamp())) * 1000)::double precision`,
+            windowRemainingMs: sql<number | string | null>`CASE WHEN ${executionHostReadRelays.windowExpiresAt} IS NULL THEN NULL ELSE (EXTRACT(EPOCH FROM (${executionHostReadRelays.windowExpiresAt} - statement_timestamp())) * 1000)::double precision END`,
           })
           .from(executionHostReadRelays)
           .where(
@@ -1287,9 +1517,14 @@ export function createWssReadRelay(
             "execution_host_lease_changed",
             "Execution host authority changed during multi-window upload",
           );
+        const attemptRemainingMs = Number(row.attemptRemainingMs);
+        const windowRemainingMs =
+          row.windowRemainingMs === null ? null : Number(row.windowRemainingMs);
         if (
-          row.windowExpiresAt &&
-          row.windowExpiresAt.getTime() <= Date.now()
+          !Number.isFinite(attemptRemainingMs) ||
+          attemptRemainingMs <= 0 ||
+          (windowRemainingMs !== null &&
+            (!Number.isFinite(windowRemainingMs) || windowRemainingMs <= 0))
         ) {
           await expireStaleWindowRelays();
           throw refusal(
@@ -1301,8 +1536,13 @@ export function createWssReadRelay(
           row.state === "running" &&
           row.windowState === "awaiting_producer"
         ) {
-          if (!row.windowExpiresAt) throw runtimeObjectResponseIntegrityError();
-          await produceNextWindow(row.windowIndex, row.windowExpiresAt);
+          if (!row.windowExpiresAt || windowRemainingMs === null)
+            throw runtimeObjectResponseIntegrityError();
+          await produceNextWindow(
+            row.windowIndex,
+            row.windowExpiresAt,
+            Math.min(windowRemainingMs, attemptRemainingMs),
+          );
           continue;
         }
         await waitForWake(observedVersion);

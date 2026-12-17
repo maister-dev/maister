@@ -7,6 +7,7 @@ import type { ExecutionHostReadResult } from "../../../runtime/execution-host-re
 import { and, eq, isNull, or, sql } from "drizzle-orm";
 import pino, { type Logger } from "pino";
 
+import { CAPABILITY_PROFILE_V2 } from "../../../runtime/execution-host-address";
 import {
   CAPABILITY_EVIDENCE_VERSION,
   parseExecutionHostCapabilities,
@@ -37,21 +38,39 @@ const defaultLog = pino({
   level: process.env.LOG_LEVEL ?? "info",
 }).child({ component: "capability-refresh" });
 
-export async function needsOutboundCapabilityRefresh(
+type RefreshStatus = "retired" | "fresh" | "needs_refresh";
+
+async function readOutboundCapabilityRefreshStatus(
   db: Pick<Db, "select">,
   lease: ActiveDeliveryLease,
-): Promise<boolean> {
-  if (!lease.effectiveOperations.includes("capabilities")) return false;
-  if (!lease.observationId) return false;
+): Promise<RefreshStatus> {
+  if (!lease.effectiveOperations.includes("capabilities")) return "fresh";
+  if (!lease.observationId) return "fresh";
   const [row] = await db
-    .select({ capabilities: executionHosts.capabilities })
+    .select({
+      capabilities: executionHosts.capabilities,
+      retiredAt: executionHosts.retiredAt,
+    })
     .from(executionHosts)
     .where(eq(executionHosts.id, lease.hostId))
     .limit(1);
 
-  if (!row) return false;
+  if (!row || (row.retiredAt !== null && row.retiredAt !== undefined)) {
+    return "retired";
+  }
 
-  return !evidenceMatchesActiveLease(row.capabilities.capabilityEvidence, lease);
+  return evidenceMatchesActiveLease(row.capabilities.capabilityEvidence, lease)
+    ? "fresh"
+    : "needs_refresh";
+}
+
+export async function needsOutboundCapabilityRefresh(
+  db: Pick<Db, "select">,
+  lease: ActiveDeliveryLease,
+): Promise<boolean> {
+  return (
+    (await readOutboundCapabilityRefreshStatus(db, lease)) === "needs_refresh"
+  );
 }
 
 export type ApplyOutboundCapabilityResult =
@@ -83,17 +102,34 @@ export async function applyOutboundCapabilityRefresh(
   }
 
   const wire = parsed.value;
+  const requiresIdentity =
+    lease.effectiveOperations.includes(CAPABILITY_PROFILE_V2) ||
+    wire.multiWindowUploadV2 !== undefined ||
+    wire.workspaceFileRefV1 !== undefined;
+  const missingIdentity =
+    requiresIdentity &&
+    (wire.hostKey === undefined ||
+      wire.bootId === undefined ||
+      wire.storeId === undefined);
 
   if (
+    missingIdentity ||
     (wire.bootId !== undefined && wire.bootId !== lease.bootId) ||
     (wire.storeId !== undefined && wire.storeId !== lease.storeId)
   ) {
     logger.warn(
       {
         hostId: lease.hostId,
-        bootIdMatched: wire.bootId === undefined || wire.bootId === lease.bootId,
+        identityRequired: requiresIdentity,
+        hostKeyPresent: wire.hostKey !== undefined,
+        bootIdMatched:
+          wire.bootId !== undefined
+            ? wire.bootId === lease.bootId
+            : !requiresIdentity,
         storeIdMatched:
-          wire.storeId === undefined || wire.storeId === lease.storeId,
+          wire.storeId !== undefined
+            ? wire.storeId === lease.storeId
+            : !requiresIdentity,
       },
       "outbound-capability-refresh-identity-mismatch",
     );
@@ -106,10 +142,71 @@ export async function applyOutboundCapabilityRefresh(
     wire.structuredAskMediaVersion,
     wire.structuredAskFileRunners,
   );
+  const logNoActiveLease = () => {
+    logger.warn(
+      { hostId: lease.hostId, sessionId: lease.sessionId },
+      "outbound-capability-refresh-fenced-no-active-lease",
+    );
+  };
 
-  return db.transaction(async (tx) => {
-    await takeSchedulerLock(tx);
-    await declareStageDHostRegistryWriter(tx);
+  const commitAttempt = (): Promise<
+    ApplyOutboundCapabilityResult | { applied: false; reason: "retry_owner" }
+  > =>
+    db.transaction(async (tx) => {
+      await takeSchedulerLock(tx);
+
+      // Peek ownerUserId unlocked so `users FOR SHARE` is acquired before
+      // `execution_host_enrollments FOR UPDATE` (matching `revoke.ts`) and
+      // never on a `LEFT JOIN` query (`0A000`).
+      const [peek] = await tx
+        .select({ ownerUserId: executionHostEnrollments.ownerUserId })
+        .from(executionHostEnrollments)
+        .where(eq(executionHostEnrollments.hostId, lease.hostId))
+        .limit(1);
+
+      if (!peek) {
+        logNoActiveLease();
+
+        return { applied: false, reason: "lease_inactive" };
+      }
+
+      if (peek.ownerUserId !== null) {
+        await tx
+          .select({ id: users.id })
+          .from(users)
+          .where(eq(users.id, peek.ownerUserId))
+          .for("share");
+      }
+
+      const [lockedEnrollment] = await tx
+        .select({ ownerUserId: executionHostEnrollments.ownerUserId })
+        .from(executionHostEnrollments)
+        .where(eq(executionHostEnrollments.hostId, lease.hostId))
+        .for("update");
+
+      if (!lockedEnrollment) {
+        logNoActiveLease();
+
+        return { applied: false, reason: "lease_inactive" };
+      }
+
+      if (lockedEnrollment.ownerUserId !== peek.ownerUserId) {
+        return { applied: false, reason: "retry_owner" };
+      }
+
+      await tx
+        .select({ hostId: executionHostDelivery.hostId })
+        .from(executionHostDelivery)
+        .where(eq(executionHostDelivery.hostId, lease.hostId))
+        .for("share");
+
+      await tx
+        .select({ id: executionHosts.id })
+        .from(executionHosts)
+        .where(eq(executionHosts.id, lease.hostId))
+        .for("update");
+
+      await declareStageDHostRegistryWriter(tx);
 
     const [current] = await tx
       .select({
@@ -169,15 +266,15 @@ export async function applyOutboundCapabilityRefresh(
       .limit(1);
 
     if (!current) {
-      logger.warn(
-        { hostId: lease.hostId, sessionId: lease.sessionId },
-        "outbound-capability-refresh-fenced-no-active-lease",
-      );
+      logNoActiveLease();
 
       return { applied: false, reason: "lease_inactive" };
     }
 
-    if (wire.hostKey !== undefined && wire.hostKey !== current.hostKey) {
+    if (
+      (requiresIdentity && wire.hostKey === undefined) ||
+      (wire.hostKey !== undefined && wire.hostKey !== current.hostKey)
+    ) {
       logger.warn(
         { hostId: lease.hostId, sessionId: lease.sessionId },
         "outbound-capability-refresh-host-key-mismatch",
@@ -244,6 +341,8 @@ export async function applyOutboundCapabilityRefresh(
 
     if (wire.workspaceProtocol) {
       nextCapabilities.workspaceProtocol = wire.workspaceProtocol;
+    } else {
+      delete nextCapabilities.workspaceProtocol;
     }
     if (wire.workspaceGitRecovery)
       nextCapabilities.workspaceGitRecovery = wire.workspaceGitRecovery;
@@ -303,6 +402,23 @@ export async function applyOutboundCapabilityRefresh(
 
     return { applied: true, evidence };
   });
+
+  const first = await commitAttempt();
+
+  if (first.applied || first.reason !== "retry_owner") return first;
+
+  const second = await commitAttempt();
+
+  if (!second.applied && second.reason === "retry_owner") {
+    logger.warn(
+      { hostId: lease.hostId, sessionId: lease.sessionId },
+      "outbound-capability-refresh-owner-changed",
+    );
+
+    return { applied: false, reason: "stale_authority" };
+  }
+
+  return second;
 }
 
 type BackoffState = {
@@ -314,6 +430,9 @@ type BackoffState = {
 const MAX_CONCURRENT_REFRESHES = 8;
 const INITIAL_BACKOFF_MS = 500;
 const MAX_BACKOFF_MS = 30_000;
+const BACKOFF_IDLE_TTL_MS = 5 * 60_000;
+const PRUNE_INTERVAL_MS = 60_000;
+const MAX_CACHED_HOSTS = 4_096;
 
 export function createOutboundCapabilityRefresher(opts: {
   db: Db;
@@ -324,9 +443,49 @@ export function createOutboundCapabilityRefresher(opts: {
   const logger = opts.logger ?? defaultLog;
   const inFlight = new Set<string>();
   const backoff = new Map<string, BackoffState>();
+  const verifiedFence = new Map<string, string>();
+  let lastPrunedAt = 0;
 
   function leaseFenceKey(lease: ActiveDeliveryLease): string {
-    return `${lease.sessionId}:${lease.generation.toString()}:${lease.credentialGeneration.toString()}:${lease.bootId}:${lease.observationId ?? ""}:${lease.mode}`;
+    return `${lease.sessionId}:${lease.generation.toString()}:${lease.credentialGeneration.toString()}:${lease.bootId}:${lease.storeId}:${lease.observationId ?? ""}:${lease.mode}:${executionProfileDigest(lease)}`;
+  }
+
+  function rememberVerifiedFence(hostId: string, fenceKey: string): void {
+    verifiedFence.delete(hostId);
+    verifiedFence.set(hostId, fenceKey);
+    while (verifiedFence.size > MAX_CACHED_HOSTS) {
+      const oldest = verifiedFence.keys().next().value;
+      if (oldest === undefined) break;
+      verifiedFence.delete(oldest);
+    }
+  }
+
+  function pruneStaleState(nowMs: number): void {
+    if (
+      nowMs - lastPrunedAt < PRUNE_INTERVAL_MS &&
+      backoff.size <= MAX_CACHED_HOSTS
+    ) {
+      return;
+    }
+    lastPrunedAt = nowMs;
+    for (const [hostId, entry] of backoff) {
+      if (
+        !inFlight.has(hostId) &&
+        nowMs - entry.nextAttemptAt > BACKOFF_IDLE_TTL_MS
+      ) {
+        backoff.delete(hostId);
+      }
+    }
+    while (backoff.size > MAX_CACHED_HOSTS) {
+      const oldest = backoff.keys().next().value;
+      if (oldest === undefined) break;
+      backoff.delete(oldest);
+    }
+  }
+
+  function forget(hostId: string): void {
+    backoff.delete(hostId);
+    verifiedFence.delete(hostId);
   }
 
   function trigger(lease: ActiveDeliveryLease): void {
@@ -340,19 +499,41 @@ export function createOutboundCapabilityRefresher(opts: {
       return;
     }
 
+    const nowMs = Date.now();
+    pruneStaleState(nowMs);
+
     const fenceKey = leaseFenceKey(lease);
+    const cachedFence = verifiedFence.get(lease.hostId);
+
+    if (cachedFence === fenceKey) {
+      rememberVerifiedFence(lease.hostId, fenceKey);
+
+      return;
+    }
+    if (cachedFence !== undefined) {
+      verifiedFence.delete(lease.hostId);
+    }
+
     const existingBackoff = backoff.get(lease.hostId);
 
     if (existingBackoff && existingBackoff.fenceKey === fenceKey) {
-      if (Date.now() < existingBackoff.nextAttemptAt) return;
+      if (nowMs < existingBackoff.nextAttemptAt) return;
     } else if (existingBackoff) {
       backoff.delete(lease.hostId);
     }
 
     inFlight.add(lease.hostId);
     void (async () => {
-      if (!(await needsOutboundCapabilityRefresh(opts.db, lease))) {
+      const status = await readOutboundCapabilityRefreshStatus(opts.db, lease);
+
+      if (status === "retired") {
+        forget(lease.hostId);
+
+        return;
+      }
+      if (status === "fresh") {
         backoff.delete(lease.hostId);
+        rememberVerifiedFence(lease.hostId, fenceKey);
 
         return;
       }
@@ -372,6 +553,7 @@ export function createOutboundCapabilityRefresher(opts: {
 
       if (applied.applied) {
         backoff.delete(lease.hostId);
+        rememberVerifiedFence(lease.hostId, fenceKey);
       } else {
         const attempts = (backoff.get(lease.hostId)?.attempts ?? 0) + 1;
         const delayMs = Math.min(
@@ -413,5 +595,5 @@ export function createOutboundCapabilityRefresher(opts: {
       });
   }
 
-  return { trigger };
+  return { trigger, forget };
 }

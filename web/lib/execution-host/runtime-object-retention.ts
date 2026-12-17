@@ -313,10 +313,18 @@ export async function sweepExpiredRuntimeObjects(
         { objectId: candidate.id, generation: candidate.generation },
         {
           guard: async (tx, object) => {
-            const [expired] = await tx.select({ id: executionRuntimeObjects.id }).from(executionRuntimeObjects)
-              .where(and(eq(executionRuntimeObjects.id, object.id), expiredUpload(now)));
-            if (expired) {
-              if (await hasOpenRuntimeObjectCommand(tx, object.id)) throw new RuntimeObjectHeldError("open_command");
+            const [bypassed] = await tx
+              .select({ id: executionRuntimeObjects.id })
+              .from(executionRuntimeObjects)
+              .where(
+                and(
+                  eq(executionRuntimeObjects.id, object.id),
+                  or(expiredUpload(now), abandonedScratchAttachment()),
+                ),
+              );
+            if (bypassed) {
+              if (await hasOpenRuntimeObjectCommand(tx, object.id))
+                throw new RuntimeObjectHeldError("open_command");
 
               return;
             }

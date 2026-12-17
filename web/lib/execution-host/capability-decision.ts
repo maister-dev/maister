@@ -119,7 +119,8 @@ export function isDirectEvidenceFresh(
 ): boolean {
   if (
     evidence.sourceMode !== "direct" ||
-    (host.lastBootId !== null && evidence.bootId !== host.lastBootId)
+    host.lastBootId === null ||
+    evidence.bootId !== host.lastBootId
   ) {
     return false;
   }
@@ -206,6 +207,12 @@ export function evaluateHostCapability(
       ) {
         return { allowed: false, reason: "evidence_stale_or_missing" };
       }
+      if (
+        (request.requireMultiWindowUpload || request.requireWorkspaceFileRef) &&
+        !evidence
+      ) {
+        return { allowed: false, reason: "evidence_stale_or_missing" };
+      }
     } else if (!readDataPlaneRuntimeObjects(capabilities)) {
       return { allowed: false, reason: "data_plane_unsupported" };
     } else if (
@@ -256,11 +263,13 @@ export function evaluateHostCapability(
     if (!hasOps) {
       return { allowed: false, reason: "data_plane_unsupported" };
     }
-  } else if (
-    capabilities.dataPlane !== undefined &&
-    !readDataPlaneRuntimeObjects(capabilities)
-  ) {
-    return { allowed: false, reason: "data_plane_unsupported" };
+  } else {
+    if (!evidence) {
+      return { allowed: false, reason: "evidence_stale_or_missing" };
+    }
+    if (!readDataPlaneRuntimeObjects(capabilities)) {
+      return { allowed: false, reason: "data_plane_unsupported" };
+    }
   }
 
   const tuple = parseStructuredAskTuple(
@@ -274,10 +283,6 @@ export function evaluateHostCapability(
     !tuple.structuredAskFileRunners?.length
   ) {
     return { allowed: false, reason: "structured_ask_unqualified" };
-  }
-
-  if (host.kind !== "outbound" && !evidence) {
-    return { allowed: false, reason: "evidence_stale_or_missing" };
   }
 
   if (!request.runner) {

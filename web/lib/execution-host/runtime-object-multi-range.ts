@@ -29,13 +29,31 @@ const MAX_CONCURRENT_SPOOL_READS = 4;
 const MAX_TOTAL_SPOOL_BYTES = 128 * 1024 * 1024;
 const STREAM_CHUNK_BYTES = 64 * 1024;
 
-let activeSpoolReads = 0;
-let activeSpoolBytes = 0;
+type SpoolState = {
+  activeSpoolReads: number;
+  activeSpoolBytes: number;
+};
+
+const SPOOL_STATE_KEY = Symbol.for("maister.runtimeObjectMultiRange.spoolState");
+const globalSpoolScope = globalThis as typeof globalThis & {
+  [SPOOL_STATE_KEY]?: SpoolState;
+};
+const spoolState = (globalSpoolScope[SPOOL_STATE_KEY] ??= {
+  activeSpoolReads: 0,
+  activeSpoolBytes: 0,
+});
 
 function acquireSpoolBudget(bytes: number): () => void {
+  if (!Number.isSafeInteger(bytes) || bytes < 0) {
+    throw new MaisterError(
+      "CONFLICT",
+      "Runtime object spool byte count is invalid",
+      { details: { reason: "runtime_object_integrity_mismatch" } },
+    );
+  }
   if (
-    activeSpoolReads >= MAX_CONCURRENT_SPOOL_READS ||
-    activeSpoolBytes + bytes > MAX_TOTAL_SPOOL_BYTES
+    spoolState.activeSpoolReads >= MAX_CONCURRENT_SPOOL_READS ||
+    spoolState.activeSpoolBytes + bytes > MAX_TOTAL_SPOOL_BYTES
   ) {
     throw new MaisterError(
       "EXECUTOR_UNAVAILABLE",
@@ -43,14 +61,17 @@ function acquireSpoolBudget(bytes: number): () => void {
       { details: { reason: "runtime_object_read_pressure" } },
     );
   }
-  activeSpoolReads += 1;
-  activeSpoolBytes += bytes;
+  spoolState.activeSpoolReads += 1;
+  spoolState.activeSpoolBytes += bytes;
   let released = false;
   return () => {
     if (released) return;
     released = true;
-    activeSpoolReads = Math.max(0, activeSpoolReads - 1);
-    activeSpoolBytes = Math.max(0, activeSpoolBytes - bytes);
+    spoolState.activeSpoolReads = Math.max(0, spoolState.activeSpoolReads - 1);
+    spoolState.activeSpoolBytes = Math.max(
+      0,
+      spoolState.activeSpoolBytes - bytes,
+    );
   };
 }
 
@@ -74,6 +95,7 @@ export async function createVerifiedSpoolStream(input: {
     contentRange: string | null;
   }>;
   signal?: AbortSignal;
+  onClose?: () => void;
   _fs?: SpoolFsOps;
 }): Promise<RuntimeObjectContentStream> {
   const releaseBudget = acquireSpoolBudget(input.totalBytes);
@@ -81,6 +103,7 @@ export async function createVerifiedSpoolStream(input: {
   let handle: FileHandle | undefined;
   let unlinked = false;
   let handedOffToStream = false;
+  let removeAbortListener: (() => void) | undefined;
 
   const tryUnlinkSpool = async (phase: "eager" | "cleanup"): Promise<void> => {
     if (unlinked) return;
@@ -113,6 +136,13 @@ export async function createVerifiedSpoolStream(input: {
     let written = 0;
     const writeChunk = async (chunk: Uint8Array): Promise<void> => {
       input.signal?.throwIfAborted();
+      if (written + chunk.byteLength > input.totalBytes) {
+        throw new MaisterError(
+          "CONFLICT",
+          "Runtime object assembled byte count exceeded expected length",
+          { details: { reason: "runtime_object_integrity_mismatch" } },
+        );
+      }
       let offset = 0;
       while (offset < chunk.byteLength) {
         const res = await handle!.write(
@@ -142,57 +172,138 @@ export async function createVerifiedSpoolStream(input: {
       );
     }
 
+    input.signal?.throwIfAborted();
     const fh = handle;
     let readOffset = 0;
     let closed = false;
-    const closeHandle = async () => {
-      if (closed) return;
-      closed = true;
+    let closePromise: Promise<void> | undefined;
+    let streamController:
+      | ReadableStreamDefaultController<Uint8Array>
+      | undefined;
+    let settledStream = false;
+    const abortError = (): MaisterError =>
+      new MaisterError(
+        "EXECUTOR_UNAVAILABLE",
+        "Runtime object response was cancelled",
+        {
+          ...(input.signal?.reason instanceof Error
+            ? { cause: input.signal.reason }
+            : {}),
+          details: { reason: "aborted" },
+        },
+      );
+    const errorStream = (
+      controller: ReadableStreamDefaultController<Uint8Array>,
+      err: unknown,
+    ): void => {
+      if (settledStream) return;
+      settledStream = true;
       try {
-        await fh.close().catch(() => undefined);
-        await tryUnlinkSpool("cleanup");
-      } finally {
-        releaseBudget();
+        controller.error(err);
+      } catch {
+        // Stream may already be closed or errored.
       }
     };
-
-    const body = new ReadableStream<Uint8Array>({
-      async pull(controller) {
-        if (closed || readOffset >= input.totalBytes) {
-          await closeHandle();
-          controller.close();
-          return;
-        }
-        const toRead = Math.min(STREAM_CHUNK_BYTES, input.totalBytes - readOffset);
-        const buf = Buffer.allocUnsafe(toRead);
+    const closeStream = (
+      controller: ReadableStreamDefaultController<Uint8Array>,
+    ): void => {
+      if (settledStream) return;
+      settledStream = true;
+      try {
+        controller.close();
+      } catch {
+        // Stream may already be closed or errored.
+      }
+    };
+    const closeHandle = (): Promise<void> => {
+      if (closed) return closePromise ?? Promise.resolve();
+      closed = true;
+      removeAbortListener?.();
+      removeAbortListener = undefined;
+      closePromise = (async () => {
         try {
-          const { bytesRead } = await fh.read(buf, 0, toRead, readOffset);
-          if (bytesRead <= 0) {
+          await fh.close().catch(() => undefined);
+          await tryUnlinkSpool("cleanup");
+        } finally {
+          releaseBudget();
+          input.onClose?.();
+        }
+      })();
+
+      return closePromise;
+    };
+    const onAbort = (): void => {
+      if (closed) return;
+      if (streamController) errorStream(streamController, abortError());
+      void closeHandle();
+    };
+
+    const body = new ReadableStream<Uint8Array>(
+      {
+        start(controller) {
+          streamController = controller;
+        },
+        async pull(controller) {
+          if (input.signal?.aborted) {
             await closeHandle();
-            controller.error(
-              new MaisterError(
-                "CONFLICT",
-                "Runtime object spool ended before expected length",
-                { details: { reason: "runtime_object_integrity_mismatch" } },
-              ),
-            );
+            errorStream(controller, abortError());
             return;
           }
-          readOffset += bytesRead;
-          controller.enqueue(new Uint8Array(buf.buffer, buf.byteOffset, bytesRead));
-          if (readOffset >= input.totalBytes) {
+          if (closed || readOffset >= input.totalBytes) {
             await closeHandle();
-            controller.close();
+            closeStream(controller);
+            return;
           }
-        } catch (err) {
+          const toRead = Math.min(
+            STREAM_CHUNK_BYTES,
+            input.totalBytes - readOffset,
+          );
+          const buf = Buffer.allocUnsafe(toRead);
+          try {
+            const { bytesRead } = await fh.read(buf, 0, toRead, readOffset);
+            if (input.signal?.aborted || closed) {
+              await closeHandle();
+              errorStream(controller, abortError());
+              return;
+            }
+            if (bytesRead <= 0) {
+              await closeHandle();
+              errorStream(
+                controller,
+                new MaisterError(
+                  "CONFLICT",
+                  "Runtime object spool ended before expected length",
+                  { details: { reason: "runtime_object_integrity_mismatch" } },
+                ),
+              );
+              return;
+            }
+            readOffset += bytesRead;
+            controller.enqueue(
+              new Uint8Array(buf.buffer, buf.byteOffset, bytesRead),
+            );
+            if (readOffset >= input.totalBytes) {
+              await closeHandle();
+              closeStream(controller);
+            }
+          } catch (err) {
+            await closeHandle();
+            errorStream(controller, err);
+          }
+        },
+        async cancel() {
           await closeHandle();
-          controller.error(err);
-        }
+        },
       },
-      async cancel() {
-        await closeHandle();
-      },
-    });
+      { highWaterMark: 0 },
+    );
+    if (input.signal) {
+      input.signal.addEventListener("abort", onAbort, { once: true });
+      removeAbortListener = () => {
+        input.signal?.removeEventListener("abort", onAbort);
+      };
+      input.signal.throwIfAborted();
+    }
     handedOffToStream = true;
     return {
       body,
@@ -204,8 +315,12 @@ export async function createVerifiedSpoolStream(input: {
     };
   } finally {
     if (!handedOffToStream) {
-      if (handle) await handle.close().catch(() => undefined);
-      await tryUnlinkSpool("cleanup");
+      removeAbortListener?.();
+      removeAbortListener = undefined;
+      if (handle) {
+        await handle.close().catch(() => undefined);
+        await tryUnlinkSpool("cleanup");
+      }
       releaseBudget();
     }
   }

@@ -15,7 +15,7 @@ import type { Logger } from "pino";
 
 import { randomUUID } from "node:crypto";
 
-import { and, eq, isNull } from "drizzle-orm";
+import { and, eq, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { hasSessionCreateQuiescence } from "../../../runtime/session-create-quiescence";
@@ -39,7 +39,12 @@ import { applyCreateAck } from "./create-ack";
 import { hostPressuredError, isHostPressureRefusal } from "./host-pressure";
 import { buildEnvelope, issueCommand } from "./ledger";
 import { lockConsensusDraftCommandAdmission } from "./consensus-command-admission";
-import { casTransition, markFailed, requeueDelivering } from "./commands";
+import {
+  casTransition,
+  markFailed,
+  requeueDelivering,
+  type CommandTransportState,
+} from "./commands";
 import { ensureSessionOutputIntents } from "./session-output-intents";
 import { isReadoptableWorkspaceError } from "./adoption";
 import {
@@ -374,10 +379,14 @@ async function createOwnedSessionFromIntent(
     commandId: string,
     attempts: number,
     error: Record<string, unknown>,
+    transportState?: CommandTransportState,
   ): Promise<ExecutionCommand> => {
     await db.transaction(async (tx) => {
       await assertOwner(tx);
-      await markFailed(tx, commandId, attempts, error, { logger });
+      await markFailed(tx, commandId, attempts, error, {
+        logger,
+        ...(transportState ? { transportState } : {}),
+      });
     });
     const [reloaded] = await db
       .select()
@@ -579,7 +588,9 @@ async function createOwnedSessionFromIntent(
           });
 
           await input.options?.assertCommit?.(tx);
-          await input.options?.afterIssueCommand?.(tx, issued.row);
+          if (!predecessor) {
+            await input.options?.afterIssueCommand?.(tx, issued.row);
+          }
           admission.returnedCandidate = issued.row;
 
           return issued.row;
@@ -672,6 +683,7 @@ async function createOwnedSessionFromIntent(
             current.id,
             current.attempts,
             receipt.body,
+            "acknowledged",
           );
           await persistCreateRejection(original);
           continue;
@@ -693,6 +705,8 @@ async function createOwnedSessionFromIntent(
               completedAt: new Date(),
               deliveringSince: null,
               nextAttemptAt: null,
+              transportState: sql`CASE WHEN ${executionCommands.transportState} IN ('unknown', 'reconciliation_required')
+                THEN 'acknowledged' ELSE ${executionCommands.transportState} END`,
             },
             { logger },
           );
@@ -785,7 +799,9 @@ async function createOwnedSessionFromIntent(
         isMaisterError(error) &&
         !isUnknownOutcome(error)
       ) {
-        await persistCreateRejection(settled);
+        if (settled.attempts > 0) {
+          await persistCreateRejection(settled);
+        }
         original = settled;
         continue;
       }

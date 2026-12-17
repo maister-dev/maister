@@ -105,6 +105,8 @@ import {
 import { readProjectRunnerCheckResult, runnerCheckWorkloadControl, supportsProjectRunnerCheck } from "../project-runner-check";
 import {
   createWssReadRelay,
+  databaseNowMs,
+  databaseRemainingMs,
   type MultiWindowRelayConsumerHelpers,
   type MultiWindowUploadSource,
 } from "./wss-read-relay";
@@ -1057,6 +1059,26 @@ export function createExecutionHostWssGateway(
     return { target, generation, sizeBytes, sha256 };
   }
 
+  async function assertUploadWitnessCurrent(
+    hostId: string,
+    upload: ExecutionHostLedgerRelay,
+    expected: Awaited<ReturnType<typeof readLedgerCommand>>,
+  ): Promise<void> {
+    const observed = await readLedgerCommand(db, hostId, upload);
+    if (
+      observed.owner.command.attempts !== expected.owner.command.attempts ||
+      observed.owner.command.executionAssignmentId !==
+        expected.owner.command.executionAssignmentId ||
+      observed.owner.command.assignmentEpoch !==
+        expected.owner.command.assignmentEpoch
+    ) {
+      throw unavailable(
+        "execution_host_command_not_owned",
+        "The upload command attempt or assignment changed before the next window",
+      );
+    }
+  }
+
   async function sendWssObjectUpload(
     lease: ActiveDeliveryLease,
     upload: ExecutionHostLedgerRelay,
@@ -1065,7 +1087,12 @@ export function createExecutionHostWssGateway(
     bytes: Uint8Array,
   ): Promise<ExecutionHostReadResult> {
     const current = await revalidateLedgerLease(lease);
-    const ticket = objectData.offerUpload(current, sha256, bytes);
+    const ticket = objectData.offerUpload(
+      current,
+      sha256,
+      bytes,
+      await databaseNowMs(db),
+    );
     try {
       const [result] = await Promise.all([
         dispatchLocal(
@@ -1129,6 +1156,18 @@ export function createExecutionHostWssGateway(
                 earlyError.promise,
               ]);
         if ("status" in claimed) return claimed;
+        const claimedAt = performance.now();
+        if (index > 0) {
+          const liveLease = await revalidateLedgerLease(current);
+          if (liveLease.attachmentId !== current.attachmentId) {
+            throw unavailable(
+              "execution_host_lease_changed",
+              "Execution host attachment changed before the next window",
+            );
+          }
+          await assertUploadWitnessCurrent(current.hostId, upload, witness);
+        }
+        const elapsedSinceClaimMs = performance.now() - claimedAt;
         const payload = claimed.windowOffer;
         const offer: ObjectWindowOffer = {
           kind: "window_offer",
@@ -1138,9 +1177,21 @@ export function createExecutionHostWssGateway(
           payload,
         };
         const remaining =
-          (claimed.windowExpiresAt?.getTime() ?? 0) - Date.now();
-        const ticketMs = Date.parse(payload.expiresAt) - Date.now();
-        if (remaining <= 0 || ticketMs <= 0)
+          (claimed.windowRemainingMs ?? 0) - elapsedSinceClaimMs;
+        const ticketMs =
+          Date.parse(payload.expiresAt) -
+          claimed.dbNowMs -
+          elapsedSinceClaimMs;
+        const attemptRemaining =
+          claimed.attemptRemainingMs - elapsedSinceClaimMs;
+        if (
+          !Number.isFinite(remaining) ||
+          !Number.isFinite(ticketMs) ||
+          !Number.isFinite(attemptRemaining) ||
+          remaining <= 0 ||
+          ticketMs <= 0 ||
+          attemptRemaining <= 0
+        )
           throw unavailable(
             "execution_host_read_timeout",
             "Upload window expired before dispatch",
@@ -1180,7 +1231,7 @@ export function createExecutionHostWssGateway(
                 "Execution host window ack timed out",
               ),
             ),
-          remaining,
+          Math.max(1, Math.floor(remaining)),
         );
         timer.unref();
         try {
@@ -1191,7 +1242,7 @@ export function createExecutionHostWssGateway(
               renderLedgerControl(upload, witness),
               offer,
               (frame) => onAck?.(frame),
-              Math.max(1, attemptExpiresAtMs - Date.now()),
+              Math.max(1, Math.floor(attemptRemaining)),
             );
             // A refusal may arrive before the data socket attaches. A success
             // can race the last ACK transaction and must wait for that proof.
@@ -1218,6 +1269,13 @@ export function createExecutionHostWssGateway(
             windowIndex: index,
             nextOffset: claimed.offset + payload.length,
             isFinal: claimed.isFinal,
+            lease: {
+              mode: "wss",
+              sessionId: current.sessionId,
+              generation: current.generation,
+              gatewayId: current.gatewayId,
+              attachmentId: current.attachmentId,
+            },
           });
           if (!advanced)
             throw unavailable(
@@ -1232,6 +1290,18 @@ export function createExecutionHostWssGateway(
         if (claimed.isFinal) break;
       }
 
+      const finalAttemptRemainingMs = await databaseRemainingMs(
+        db,
+        new Date(attemptExpiresAtMs),
+      );
+      const finalReplyBudgetMs = Math.floor(
+        Math.min(MULTI_WINDOW_FINAL_REPLY_DEADLINE_MS, finalAttemptRemainingMs),
+      );
+      if (finalReplyBudgetMs <= 0)
+        throw unavailable(
+          "execution_host_read_timeout",
+          "Execution host final upload reply timed out",
+        );
       const timeout = Promise.withResolvers<never>();
       const timer = setTimeout(
         () =>
@@ -1241,13 +1311,7 @@ export function createExecutionHostWssGateway(
               "Execution host final upload reply timed out",
             ),
           ),
-        Math.max(
-          1,
-          Math.min(
-            MULTI_WINDOW_FINAL_REPLY_DEADLINE_MS,
-            attemptExpiresAtMs - Date.now(),
-          ),
-        ),
+        finalReplyBudgetMs,
       );
       timer.unref();
       try {
@@ -1348,43 +1412,48 @@ export function createExecutionHostWssGateway(
       commandAttempts: witness.owner.command.attempts,
       readWindow:
         readWindow ??
-        (async (offset, length) => bytes!.subarray(offset, offset + length)),
+        (async (offset, length) => {
+          if (offset > 0) {
+            await assertUploadWitnessCurrent(hostId, upload, witness);
+          }
+          return bytes!.subarray(offset, offset + length);
+        }),
     };
+    const runUploadTransport = async <T>(
+      step: () => Promise<T>,
+    ): Promise<T> => {
+      try {
+        return await step();
+      } catch (error) {
+        if (
+          error instanceof MaisterError &&
+          error.details?.reason === OUTBOUND_RECEIPT_UNPROVEN
+        )
+          throw error;
+        throw unknownCommandOutcome("uploadRuntimeObject", "network", error);
+      }
+    };
+    const retained = await runUploadTransport(() =>
+      recoverLedgerReply(hostId, upload, witness),
+    );
     let result: ExecutionHostReadResult;
 
-    try {
-      const retained = await recoverLedgerReply(hostId, upload, witness);
-
-      if (retained) result = retained;
-      else if (useMultiWindow) {
-        result = await relay.requestMultiWindowUpload(
-          hostId,
-          lease,
-          upload,
-          source,
-        );
-      } else {
-        if (singleWindowBytes === undefined) {
-          singleWindowBytes = await readWindow!(0, sizeBytes);
-          checkedUpload(witness, singleWindowBytes, {
-            multiWindowV2: supportsMultiWindow,
-          });
-        }
-        result = await relay.requestObjectUpload(
-          hostId,
-          lease,
-          upload,
-          sha256,
-          singleWindowBytes,
-        );
+    if (retained) result = retained;
+    else if (useMultiWindow) {
+      result = await runUploadTransport(() =>
+        relay.requestMultiWindowUpload(hostId, lease, upload, source),
+      );
+    } else {
+      if (singleWindowBytes === undefined) {
+        singleWindowBytes = await readWindow!(0, sizeBytes);
+        checkedUpload(witness, singleWindowBytes, {
+          multiWindowV2: supportsMultiWindow,
+        });
       }
-    } catch (error) {
-      if (
-        error instanceof MaisterError &&
-        error.details?.reason === OUTBOUND_RECEIPT_UNPROVEN
-      )
-        throw error;
-      throw unknownCommandOutcome("uploadRuntimeObject", "network", error);
+      const uploadBytes = singleWindowBytes;
+      result = await runUploadTransport(() =>
+        relay.requestObjectUpload(hostId, lease, upload, sha256, uploadBytes),
+      );
     }
     if (result.status >= 400) {
       const error = supervisorErrorToMaister(
@@ -1645,7 +1714,19 @@ export function createExecutionHostWssGateway(
         arguments: row.request.arguments,
       };
       const witness = await readLedgerCommand(db, lease.hostId, upload);
-      const { attemptId } = row.request.multiWindow;
+      const { attemptId, assignmentId, commandAttempts } =
+        row.request.multiWindow;
+      if (
+        (commandAttempts !== undefined &&
+          witness.owner.command.attempts !== commandAttempts) ||
+        (assignmentId !== undefined &&
+          witness.owner.command.executionAssignmentId !== assignmentId)
+      ) {
+        throw unavailable(
+          "execution_host_command_not_owned",
+          "The upload command attempt or assignment changed before delivery",
+        );
+      }
       return sendWssMultiWindowUpload(lease, upload, witness, {
         correlationId: row.id,
         attemptId,
@@ -1930,6 +2011,7 @@ export function createExecutionHostWssGateway(
     const ticket = objectData.offerRead(lease, {
       ...range,
       signal: opts.signal,
+      nowMs: await databaseNowMs(db),
     });
 
     try {

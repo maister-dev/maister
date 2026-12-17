@@ -32,7 +32,11 @@ export async function GET(
         request,
         await ticketId(params),
       );
-    return new Response(new Uint8Array(bytes), {
+    const body =
+      bytes.buffer instanceof ArrayBuffer
+        ? new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+        : Uint8Array.from(bytes);
+    return new Response(body, {
       status: contentRange ? 206 : 200,
       headers: {
         "Cache-Control": "private, no-store, no-transform",

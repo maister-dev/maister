@@ -4,7 +4,7 @@ import type { Db } from "../db";
 import type { ExecutionCommand, ExecutionEvent } from "@/lib/db/schema";
 
 import { dirtyRecoverySchema } from "../../../../runtime/workspace-recovery";
-import { and, eq, inArray, isNull, lte } from "drizzle-orm";
+import { and, eq, inArray, isNull, lte, sql } from "drizzle-orm";
 import pino from "pino";
 
 import {
@@ -162,7 +162,13 @@ async function applyRetainedWorkspaceReceipt(
     throw inconsistent();
 
   if (receipt.phase === "rejected") {
-    await markFailed(tx, command.id, null, { ...receipt.refusal, eventId: event.id });
+    await markFailed(
+      tx,
+      command.id,
+      null,
+      { ...receipt.refusal, eventId: event.id },
+      { transportState: "acknowledged" },
+    );
     if (receipt.operationId === "stageCSync" && !command.payload.resolver)
       await settleAddressedSyncAttempt(tx, workspace.id, receipt);
 
@@ -431,12 +437,19 @@ export async function applyWorkspaceEvidence(
   const historical = run.executionAssignmentId !== assignment.id || assignment.state !== "active";
   const cleanupOnly = isPreparation && (historical || !!assignment.addressedStopRequestedAt || run.status !== "Pending");
   if (receipt.phase === "rejected") {
-    await markFailed(tx, command.id, null, {
-      ...receipt.refusal,
-      eventId: event.id,
-    });
+    await markFailed(
+      tx,
+      command.id,
+      null,
+      {
+        ...receipt.refusal,
+        eventId: event.id,
+      },
+      { transportState: "acknowledged" },
+    );
     if (cleanupOnly || assignment.addressedStopRequestedAt) return;
     const isPendingScratchPrepFailure =
+      assignment.addressedStopRequestedAt === null &&
       run.runKind === "scratch" &&
       run.status === "Pending" &&
       (isPreparation ||
@@ -573,7 +586,7 @@ export async function applyWorkspaceEvidence(
     });
     if (!transition.changed) throw inconsistent();
     if (
-      !assignment.addressedStopRequestedAt &&
+      assignment.addressedStopRequestedAt === null &&
       receipt.operationId === "stageCRunWorkload" &&
       (command.payload.workload === "requirementProbe" || command.payload.workload === "setup") &&
       run.status === "Pending" &&
@@ -686,7 +699,11 @@ export async function applyWorkspaceEvidence(
       outcomeSha256: receipt.outcomeSha256,
     });
     if (!transition.changed) throw inconsistent();
-    if (run.runKind === "scratch" && run.status === "Pending") {
+    if (
+      assignment.addressedStopRequestedAt === null &&
+      run.runKind === "scratch" &&
+      run.status === "Pending"
+    ) {
       const [pendingCapture] = await tx
         .select({ id: scratchTurnInputCaptures.id })
         .from(scratchTurnInputCaptures)
@@ -703,8 +720,8 @@ export async function applyWorkspaceEvidence(
         .update(scratchRuns)
         .set({
           preCreateStage: nextStage,
-          preCreateNextAttemptAt: new Date(event.occurredAt),
-          updatedAt: new Date(event.occurredAt),
+          preCreateNextAttemptAt: sql`clock_timestamp()`,
+          updatedAt: sql`clock_timestamp()`,
         })
         .where(
           and(

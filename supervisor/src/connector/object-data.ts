@@ -548,6 +548,8 @@ export async function receiveMultiWindowUpload(
   );
   const putPromise = writeWorkloadUpload({ command, hostKey }, feed, attemptSignal);
   let earlyResult: ExecutionHostReadResult | undefined;
+  const readEarlyResult = (): ExecutionHostReadResult | undefined => earlyResult;
+  let finalAckSent = false;
   let finalized = false;
   // Abort in-flight window work when the local PUT settles early or fails.
   void putPromise.then(
@@ -582,9 +584,14 @@ export async function receiveMultiWindowUpload(
       acceptedOffer = undefined;
       acceptedWindowIndex = -1;
       acceptedTransferId = "";
-      if (earlyResult !== undefined) {
+      const earlyBeforeWindow = readEarlyResult();
+      if (earlyBeforeWindow !== undefined) {
         feed.destroy();
-        return earlyResult;
+        if (earlyBeforeWindow.status >= 400) return earlyBeforeWindow;
+        // Strict { status, body } reply frames omit x-maister-command-replayed;
+        // recover a pre-final-ACK replayed 2xx via the retained receipt instead
+        // of sending a premature 2xx before awaiting_final_reply.
+        throw new Error("upload_early_replayed_reply");
       }
       attemptSignal.throwIfAborted();
       if (
@@ -741,9 +748,11 @@ export async function receiveMultiWindowUpload(
         }
       }
 
-      if (earlyResult !== undefined) {
+      const earlyBeforeAck = readEarlyResult();
+      if (earlyBeforeAck !== undefined) {
         feed.destroy();
-        return earlyResult;
+        if (earlyBeforeAck.status >= 400) return earlyBeforeAck;
+        throw new Error("upload_early_replayed_reply");
       }
       ackedAccepted = true;
       await sendWindowAck({
@@ -763,9 +772,11 @@ export async function receiveMultiWindowUpload(
       });
 
       if (isFinal) {
-        if (earlyResult !== undefined) {
+        finalAckSent = true;
+        const earlyAfterFinalAck = readEarlyResult();
+        if (earlyAfterFinalAck !== undefined) {
           feed.destroy();
-          return earlyResult;
+          return earlyAfterFinalAck;
         }
         finalized = true;
         feed.end();
@@ -818,9 +829,13 @@ export async function receiveMultiWindowUpload(
       );
     }
   } catch (error) {
-    if (earlyResult !== undefined) {
+    const earlyOnError = readEarlyResult();
+    if (earlyOnError !== undefined) {
       feed.destroy();
-      return earlyResult;
+      if (finalAckSent || earlyOnError.status >= 400) return earlyOnError;
+      const replayErr = new Error("upload_early_replayed_reply");
+      attemptAbort.abort(replayErr);
+      throw replayErr;
     }
     const err = error instanceof Error ? error : new Error("window_transfer_failed");
     const safeReason =

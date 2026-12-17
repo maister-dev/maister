@@ -12,7 +12,11 @@ import { RetainedWorkspaceReleaseSchema } from "./workspace-prepare-schema";
 import { lockConsensusDraftCommandHierarchy } from "./consensus-command-admission";
 import { storePrivateRequest, type PrivateCommandKind } from "./private-command-request";
 import { redactPayload } from "./redact";
-import { OPEN_COMMAND_STATES, TERMINAL_COMMAND_STATES } from "./types";
+import {
+  COMMAND_TRANSPORT_STATES,
+  OPEN_COMMAND_STATES,
+  TERMINAL_COMMAND_STATES,
+} from "./types";
 
 import {
   executionCommands,
@@ -46,7 +50,13 @@ export type InsertCommandInput = {
   now?: Date;
 };
 
-export type TransitionOptions = { logger?: Logger; now?: Date };
+export type CommandTransportState = (typeof COMMAND_TRANSPORT_STATES)[number];
+
+export type TransitionOptions = {
+  logger?: Logger;
+  now?: Date;
+  transportState?: CommandTransportState;
+};
 
 export type TransitionResult = {
   changed: boolean;
@@ -214,17 +224,6 @@ async function applyCommandTransition(
   const rows = await db
     .update(executionCommands)
     .set({
-      // A recovered upload can carry an old reconciliation marker. Its terminal
-      // receipt must settle that marker together with the command for Stop.
-      ...(typeof patch.state === "string" &&
-      isTerminalCommandState(patch.state) &&
-      patch.transportState === undefined
-        ? {
-            transportState: sql`CASE WHEN ${executionCommands.kind} = 'runtime_object.upload'
-              AND ${executionCommands.transportState} IN ('unknown', 'reconciliation_required')
-              THEN 'acknowledged' ELSE ${executionCommands.transportState} END`,
-          }
-        : {}),
       ...patch,
       updatedAt: now,
     })
@@ -444,7 +443,15 @@ export async function markSucceeded(
     id,
     ["delivering", "accepted"],
     attempts,
-    { state: "succeeded", completedAt: now, result },
+    {
+      state: "succeeded",
+      completedAt: now,
+      result,
+      transportState:
+        opts.transportState ??
+        sql`CASE WHEN ${executionCommands.transportState} IN ('unknown', 'reconciliation_required')
+          THEN 'acknowledged' ELSE ${executionCommands.transportState} END`,
+    },
     { ...opts, now },
   );
 }
@@ -463,7 +470,14 @@ export async function markFailed(
     id,
     [...OPEN_COMMAND_STATES],
     attempts,
-    { state: "failed", completedAt: now, lastError: error },
+    {
+      state: "failed",
+      completedAt: now,
+      lastError: error,
+      ...(opts.transportState !== undefined
+        ? { transportState: opts.transportState }
+        : {}),
+    },
     { ...opts, now },
   );
 }
@@ -482,7 +496,14 @@ export async function markFenced(
     id,
     [...OPEN_COMMAND_STATES],
     attempts,
-    { state: "fenced", completedAt: now, lastError: error },
+    {
+      state: "fenced",
+      completedAt: now,
+      lastError: error,
+      ...(opts.transportState !== undefined
+        ? { transportState: opts.transportState }
+        : {}),
+    },
     { ...opts, now },
   );
 }

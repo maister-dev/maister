@@ -32,6 +32,7 @@ import {
 import { EnrollmentProblem } from "../enrollment/problem";
 import { readActiveDeliveryLease } from "../enrollment/session-lease";
 import { runtimeObjectResponseIntegrityError } from "../runtime-object-response";
+import { databaseRemainingMs } from "./wss-read-relay";
 import { MaisterError } from "@/lib/errors";
 
 const log = pino({
@@ -110,6 +111,7 @@ export function createWssObjectDataGateway(db: Db) {
       resolve: (value: Value) => void,
     ) => void,
     signal?: AbortSignal,
+    nowMs: number = Date.now(),
   ) {
     assertTransferCapacity(lease.hostId);
     signal?.throwIfAborted();
@@ -122,7 +124,7 @@ export function createWssObjectDataGateway(db: Db) {
       payload: {
         ...payload,
         transferId,
-        expiresAt: new Date(Date.now() + OBJECT_DATA_WINDOW_MS).toISOString(),
+        expiresAt: new Date(nowMs + OBJECT_DATA_WINDOW_MS).toISOString(),
       },
     };
     const attached = Promise.withResolvers<Value>();
@@ -173,6 +175,7 @@ export function createWssObjectDataGateway(db: Db) {
       length: number;
       sha256: string;
       signal?: AbortSignal;
+      nowMs?: number;
     },
   ) {
     const { offer, attached, cancel } = registerTicket<
@@ -188,6 +191,7 @@ export function createWssObjectDataGateway(db: Db) {
       },
       receive,
       input.signal,
+      input.nowMs,
     );
     return { offer, body: attached, cancel };
   }
@@ -196,6 +200,7 @@ export function createWssObjectDataGateway(db: Db) {
     lease: ActiveDeliveryLease,
     sha256: string,
     bytes: Uint8Array,
+    nowMs?: number,
   ) {
     return registerTicket<void>(
       lease,
@@ -227,6 +232,8 @@ export function createWssObjectDataGateway(db: Db) {
           })
           .catch((error: Error) => ticket.stop(error));
       },
+      undefined,
+      nowMs,
     );
   }
 
@@ -239,9 +246,14 @@ export function createWssObjectDataGateway(db: Db) {
   ) {
     assertTransferCapacity(lease.hostId);
     signal?.throwIfAborted();
+    if (!Number.isFinite(ticketTimeoutMs) || ticketTimeoutMs <= 0)
+      throw transferError(
+        "object_transfer_timeout",
+        "The object transfer window expired",
+      );
     const effectiveTimeoutMs = Math.max(
       1,
-      Math.min(ticketTimeoutMs, OBJECT_DATA_WINDOW_MS),
+      Math.floor(Math.min(ticketTimeoutMs, OBJECT_DATA_WINDOW_MS)),
     );
     const transferId = windowOffer.payload.transferId;
     const attached = Promise.withResolvers<void>();
@@ -409,7 +421,28 @@ export function createWssObjectDataGateway(db: Db) {
         "invalid_delivery_proof",
         "Sign the active object ticket",
       );
-    if (ticket.controller.signal.aborted || ticket.claimed || socket.destroyed)
+    const offerExpiresAt = Date.parse(ticket.offer.payload.expiresAt);
+    const remainingMs = Number.isFinite(offerExpiresAt)
+      ? await databaseRemainingMs(db, new Date(offerExpiresAt))
+      : 0;
+    if (
+      remainingMs <= 0 &&
+      !ticket.claimed &&
+      !ticket.controller.signal.aborted
+    ) {
+      ticket.stop(
+        transferError(
+          "object_transfer_timeout",
+          "The object transfer ticket expired",
+        ),
+      );
+    }
+    if (
+      remainingMs <= 0 ||
+      ticket.controller.signal.aborted ||
+      ticket.claimed ||
+      socket.destroyed
+    )
       throw new EnrollmentProblem(
         409,
         "object_ticket_unavailable",

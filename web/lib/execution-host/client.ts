@@ -62,6 +62,7 @@ import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import pino, { type Logger } from "pino";
 
 import { canonicalCommandJson } from "../../../runtime/command-json";
+import { SCRATCH_UPLOAD_PREFIX } from "../../../runtime/passive-media-profile";
 import { hasSessionCreateQuiescence } from "../../../runtime/session-create-quiescence";
 import { GIT_OBJECT_ID } from "../../../runtime/wait-head";
 import { waitWorkspaceGeneration } from "./command-authority";
@@ -117,6 +118,10 @@ import {
   isAbandonedScratchAttachment,
 } from "./runtime-object-holds";
 import { readRuntimeObjectMetadata } from "./runtime-object-metadata";
+import {
+  isRuntimeObjectMissingError,
+  settleLostReserveDelete,
+} from "./runtime-objects";
 import { runEventWakeBus } from "./events/run-wake";
 import {
   defaultTransport,
@@ -182,6 +187,17 @@ export type PreparedSteer = {
 // ONE `issue → deliver` path; kind differences live in `COMMAND_POLICY`.
 /** Evaluated under the catalogue row lock inside the deletion claim; a throw
  * leaves the object untouched (S3.6 retention holds). */
+export type ReserveRuntimeObjectOptions = {
+  assertCommit?: (tx: Db) => Promise<void>;
+  onIntent?: (tx: Db) => Promise<void>;
+  /** Internal-only opt-in for Scratch upload reservations; never serialized to the wire. */
+  allowScratchUploadPrefix?: boolean;
+};
+
+export type UploadRuntimeObjectOptions = {
+  assertCommit?: (tx: Db) => Promise<void>;
+};
+
 export type RuntimeObjectDeleteOptions = {
   guard?: (tx: Db, object: ExecutionRuntimeObject) => Promise<void>;
 };
@@ -278,19 +294,19 @@ export interface BoundClient {
   ): Promise<{ outcome: DeleteSessionOutcome }>;
   reserveRuntimeObject(
     payload: ReserveRuntimeObjectPayload,
-    options?: {
-      assertCommit: (tx: Db) => Promise<void>;
-      onIntent: (tx: Db) => Promise<void>;
-    },
+    options?: ReserveRuntimeObjectOptions,
   ): Promise<RuntimeObjectMetadata>;
-  uploadRuntimeObject(input: {
-    objectId: string;
-    generation: number;
-    bytes?: Uint8Array;
-    sizeBytes?: number;
-    readWindow?: UploadReader;
-    sha256: string;
-  }): Promise<RuntimeObjectMetadata>;
+  uploadRuntimeObject(
+    input: {
+      objectId: string;
+      generation: number;
+      bytes?: Uint8Array;
+      sizeBytes?: number;
+      readWindow?: UploadReader;
+      sha256: string;
+    },
+    options?: UploadRuntimeObjectOptions,
+  ): Promise<RuntimeObjectMetadata>;
   deleteRuntimeObject(
     input: { objectId: string; generation: number },
     opts?: RuntimeObjectDeleteOptions,
@@ -1307,6 +1323,19 @@ export function createExecutionHosts(
         });
       },
       async reserveRuntimeObject(payload, options) {
+        const usesScratchUploadPrefix =
+          payload.logicalName.startsWith(SCRATCH_UPLOAD_PREFIX);
+
+        if (
+          usesScratchUploadPrefix &&
+          options?.allowScratchUploadPrefix !== true
+        ) {
+          throw new MaisterError(
+            "PRECONDITION",
+            "runtime object logical name uses a reserved scratch upload prefix",
+            { details: { reason: "runtime_object_logical_name_reserved" } },
+          );
+        }
         const expiresAt = payload.expiresAt
           ? new Date(payload.expiresAt)
           : null;
@@ -1324,7 +1353,22 @@ export function createExecutionHosts(
             "runtime object declaration is invalid",
           );
         const issued = await db.transaction(async (tx) => {
-          await options?.assertCommit(tx);
+          await options?.assertCommit?.(tx);
+          if (usesScratchUploadPrefix) {
+            const [run] = await tx
+              .select({ runKind: runs.runKind })
+              .from(runs)
+              .where(eq(runs.id, current.runId))
+              .limit(1);
+
+            if (run?.runKind !== "scratch") {
+              throw new MaisterError(
+                "PRECONDITION",
+                "runtime object logical name uses a reserved scratch upload prefix",
+                { details: { reason: "runtime_object_logical_name_reserved" } },
+              );
+            }
+          }
           await tx
             .insert(executionRuntimeObjects)
             .values({
@@ -1393,7 +1437,7 @@ export function createExecutionHosts(
             );
           }
 
-          await options?.onIntent(tx);
+          await options?.onIntent?.(tx);
           return issue(tx, "runtime_object.reserve", payload, payload.objectId);
         });
 
@@ -1425,7 +1469,7 @@ export function createExecutionHosts(
 
         return metadata;
       },
-      async uploadRuntimeObject(input) {
+      async uploadRuntimeObject(input, options) {
         const kind = "runtime_object.upload";
         const resolvedSizeBytes =
           input.bytes !== undefined ? input.bytes.byteLength : input.sizeBytes;
@@ -1463,6 +1507,7 @@ export function createExecutionHosts(
             },
           );
         const original = await db.transaction(async (tx) => {
+          await options?.assertCommit?.(tx);
           const [object] = await tx
             .select()
             .from(executionRuntimeObjects)
@@ -1615,6 +1660,7 @@ export function createExecutionHosts(
         return metadata;
       },
       async deleteRuntimeObject(input, opts) {
+        const binding = objectBinding(input.objectId, input.generation);
         const issued = await db.transaction(async (tx) => {
           const rows = await tx
             .select()
@@ -1639,7 +1685,9 @@ export function createExecutionHosts(
             );
           }
           const abandoned =
-            (object.state === "pending" || object.state === "available") &&
+            (object.state === "pending" ||
+              object.state === "available" ||
+              object.state === "deleting") &&
             object.kind === "attachment" &&
             (await isAbandonedScratchAttachment(tx, object.id));
 
@@ -1660,16 +1708,12 @@ export function createExecutionHosts(
           if (abandoned || object.state === "available")
             await assertRuntimeObjectHasNoMediaHold(tx as Db, object);
           await opts?.guard?.(tx as Db, object);
-          await reduceRuntimeObjectEvidence(
-            tx,
-            objectBinding(input.objectId, input.generation),
-            {
-              kind: "state",
-              source: abandoned ? "abandoned_scratch_input" : "delete_intent",
-              state: "deleting",
-              deletedAt: null,
-            },
-          );
+          await reduceRuntimeObjectEvidence(tx, binding, {
+            kind: "state",
+            source: abandoned ? "abandoned_scratch_input" : "delete_intent",
+            state: "deleting",
+            deletedAt: null,
+          });
 
           return issue(
             tx,
@@ -1679,30 +1723,42 @@ export function createExecutionHosts(
           );
         });
 
-        return deliver(
-          issued,
-          (env) =>
-            transport.deleteRuntimeObject(
-              input.objectId,
-              env as CommandEnvelope<{ generation: number }>,
-              timeoutFor("runtime_object.delete"),
-            ),
-          {
-            targetSessionId: input.objectId,
-            onAck: async (tx) => {
-              await reduceRuntimeObjectEvidence(
-                tx,
-                objectBinding(input.objectId, input.generation),
-                {
+        let settled = false;
+
+        try {
+          return await deliver(
+            issued,
+            (env) =>
+              transport.deleteRuntimeObject(
+                input.objectId,
+                env as CommandEnvelope<{ generation: number }>,
+                timeoutFor("runtime_object.delete"),
+              ),
+            {
+              targetSessionId: input.objectId,
+              onAck: async (tx) => {
+                await reduceRuntimeObjectEvidence(tx, binding, {
                   kind: "state",
                   source: "delete_ack",
                   state: "deleted",
                   deletedAt: deps.now?.() ?? new Date(),
-                },
-              );
+                });
+              },
+              onReject: async (tx, error) => {
+                settled = false;
+                settled = await settleLostReserveDelete(
+                  tx,
+                  binding,
+                  error,
+                  deps.now?.() ?? new Date(),
+                );
+              },
             },
-          },
-        );
+          );
+        } catch (error) {
+          if (settled && isRuntimeObjectMissingError(error)) return;
+          throw error;
+        }
       },
     };
 

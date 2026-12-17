@@ -13,7 +13,7 @@ import type { ExecutionHost, ExecutionRuntimeObject } from "@/lib/db/schema";
 
 import { randomUUID, createHash } from "node:crypto";
 
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 
 import {
   MAX_OBJECT_RESPONSE_BYTES,
@@ -21,9 +21,16 @@ import {
   objectEtag,
   parseObjectContentRange,
 } from "../../../runtime/object-integrity";
+import { SCRATCH_UPLOAD_PREFIX } from "../../../runtime/passive-media-profile";
 
 import { transportForExecutionHost } from "./default-transport";
 import { retryBusyRuntimeObjectRead } from "./runtime-object-content";
+import {
+  reduceRuntimeObjectEvidence,
+  runtimeObjectBindingMatches,
+  type RuntimeObjectBinding,
+} from "./runtime-object-evidence";
+import { isAbandonedScratchAttachment } from "./runtime-object-holds";
 import { openVerifiedMultiRangeStream } from "./runtime-object-multi-range";
 import {
   openQueuedRuntimeObjectResponse,
@@ -31,8 +38,14 @@ import {
 } from "./runtime-object-response";
 import { openSharedMediaContent } from "./shared-media-locations";
 
-import { executionHosts, executionRuntimeObjects, mediaPublications, runs } from "@/lib/db/schema";
-import { MaisterError } from "@/lib/errors";
+import {
+  executionCommands,
+  executionHosts,
+  executionRuntimeObjects,
+  mediaPublications,
+  runs,
+} from "@/lib/db/schema";
+import { isMaisterError, MaisterError } from "@/lib/errors";
 import { applicationLifecycle } from "@/lib/server-lifecycle";
 
 export const MAX_RUNTIME_OBJECT_BYTES = 26_214_400;
@@ -187,7 +200,19 @@ export async function publishRuntimeObject(input: {
   retentionClass: RuntimeObjectRetentionClass;
   expiresAt?: string | null;
   bytes: Uint8Array;
+  /** Internal-only opt-in for Scratch upload reservations; never serialized to the wire. */
+  allowScratchUploadPrefix?: boolean;
 }): Promise<{ objectId: string; metadata: RuntimeObjectMetadata }> {
+  if (
+    input.logicalName.startsWith(SCRATCH_UPLOAD_PREFIX) &&
+    input.allowScratchUploadPrefix !== true
+  ) {
+    throw new MaisterError(
+      "PRECONDITION",
+      "runtime object logical name uses a reserved scratch upload prefix",
+      { details: { reason: "runtime_object_logical_name_reserved" } },
+    );
+  }
   if (input.bytes.byteLength > MAX_RUNTIME_OBJECT_BYTES) {
     throw new MaisterError(
       "PRECONDITION",
@@ -198,7 +223,7 @@ export async function publishRuntimeObject(input: {
   const objectId = input.objectId ?? randomUUID();
   const generation = input.generation ?? 1;
   const sha256 = createHash("sha256").update(input.bytes).digest("hex");
-  const reserved = await input.client.reserveRuntimeObject({
+  const reservePayload = {
     objectId,
     kind: input.kind,
     logicalName: input.logicalName,
@@ -208,7 +233,12 @@ export async function publishRuntimeObject(input: {
     generation,
     retentionClass: input.retentionClass,
     expiresAt: input.expiresAt,
-  });
+  };
+  const reserved = input.allowScratchUploadPrefix
+    ? await input.client.reserveRuntimeObject(reservePayload, {
+        allowScratchUploadPrefix: true,
+      })
+    : await input.client.reserveRuntimeObject(reservePayload);
 
   if (reserved.state === "available") {
     if (
@@ -233,6 +263,87 @@ export async function publishRuntimeObject(input: {
   });
 
   return { objectId, metadata };
+}
+
+export function isRuntimeObjectMissingError(error: unknown): boolean {
+  return (
+    isMaisterError(error) &&
+    error.code === "PRECONDITION" &&
+    error.details?.reason === "runtime_object_missing"
+  );
+}
+
+/**
+ * Settle an unsealed `deleting` abandoned Scratch attachment whose reserve was
+ * never materialized on the host (host rejected delete with `runtime_object_missing`).
+ * Caller runs inside the same transaction that terminalizes `runtime_object.delete`.
+ */
+export async function settleLostReserveDelete(
+  tx: Db,
+  binding: RuntimeObjectBinding,
+  error: unknown,
+  now: Date,
+): Promise<boolean> {
+  if (!isRuntimeObjectMissingError(error)) return false;
+
+  const [object] = await tx
+    .select()
+    .from(executionRuntimeObjects)
+    .where(eq(executionRuntimeObjects.id, binding.objectId))
+    .for("update")
+    .limit(1);
+
+  if (
+    !object ||
+    !runtimeObjectBindingMatches(object, binding) ||
+    object.state !== "deleting" ||
+    object.sealedAt !== null
+  ) {
+    return false;
+  }
+
+  if (!(await isAbandonedScratchAttachment(tx, object.id))) {
+    return false;
+  }
+
+  const [blockingCommand] = await tx
+    .select({ id: executionCommands.id })
+    .from(executionCommands)
+    .where(
+      and(
+        eq(executionCommands.runId, binding.runId),
+        eq(
+          executionCommands.executionAssignmentId,
+          binding.executionAssignmentId,
+        ),
+        eq(executionCommands.executionHostId, binding.executionHostId),
+        eq(executionCommands.assignmentEpoch, binding.assignmentEpoch),
+        eq(executionCommands.targetSessionId, binding.objectId),
+        sql`${executionCommands.payload}->'generation' = to_jsonb(${binding.generation}::integer)`,
+        inArray(executionCommands.kind, [
+          "runtime_object.reserve",
+          "runtime_object.upload",
+        ]),
+        inArray(executionCommands.state, [
+          "queued",
+          "delivering",
+          "accepted",
+          "succeeded",
+        ]),
+      ),
+    )
+    .limit(1);
+
+  if (blockingCommand) return false;
+
+  await reduceRuntimeObjectEvidence(tx, binding, {
+    kind: "state",
+    source: "abandoned_scratch_input",
+    state: "deleted",
+    deletedAt: now,
+  });
+
+  return true;
 }
 
 // Object and project identity are loaded together from manager-owned state.
@@ -405,6 +516,12 @@ async function openCatalogueObject(
   const reqEnd = range ? (range.end ?? total - 1) : total - 1;
   const reqLength = total === 0 && !range ? 0 : reqEnd - reqStart + 1;
 
+  if (reqLength < 0 || (range && reqEnd < reqStart)) {
+    throw new MaisterError("PRECONDITION", "Runtime object range is invalid", {
+      details: { reason: "runtime_object_range_invalid", runId: input.runId },
+    });
+  }
+
   const recheck = async (): Promise<void> => {
     try {
       await input.authorizeWindow?.();
@@ -459,6 +576,7 @@ async function openCatalogueObject(
             );
           }
           const content = await openHostContent();
+
           try {
             if (
               content.reprDigest !== objectDigest(sha256) ||
@@ -495,16 +613,49 @@ async function openCatalogueObject(
       : await verifyContent();
   };
 
+
   try {
     if (loaded.sharedPrimary) {
       await recheck();
       // Single-pass verified S3 stream (no 4x25 MiB amplification).
-      const content = await openSharedMediaContent(
-        input.db,
-        loaded.object,
-        range,
-        input.signal,
-      );
+      const queued = verify === openQueuedRuntimeObjectResponse;
+      const openShared = async (): Promise<RuntimeObjectContentStream> => {
+        const opened = await openSharedMediaContent(
+          input.db,
+          loaded.object,
+          range,
+          input.signal,
+          { queued },
+        );
+
+        try {
+          if (
+            opened.reprDigest !== objectDigest(sha256) ||
+            opened.etag !== objectEtag(generation, sha256)
+          )
+            throw integrityError(
+              input.runId,
+              "runtime object representation differs from its manager catalogue",
+            );
+          assertRuntimeObjectContentHeaders({
+            runId: input.runId,
+            sizeBytes,
+            range,
+            contentLength: opened.contentLength,
+            contentRange: opened.contentRange,
+          });
+        } catch (error) {
+          await opened.body.cancel().catch(() => undefined);
+          throw error;
+        }
+
+        return opened;
+      };
+      const content =
+        reqLength <= MAX_OBJECT_RESPONSE_BYTES
+          ? await verify(openShared, { range, signal: input.signal })
+          : await openShared();
+
       return await release(content);
     }
     if (reqLength > MAX_OBJECT_RESPONSE_BYTES) {

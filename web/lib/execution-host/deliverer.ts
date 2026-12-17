@@ -338,7 +338,7 @@ async function terminalWithRejection<TResult>(
       opts.command.id,
       attempts,
       errorRecord(err),
-      transition,
+      { ...transition, transportState: "acknowledged" },
     );
 
   if (!opts.onReject) {
@@ -1116,6 +1116,10 @@ export async function startAsyncPrompt(
         await markFailed(opts.db, commandId, attempts, errorRecord(error), {
           logger,
           now: now(),
+          transportState:
+            attempts === 1 && current.transportState === "not_sent"
+              ? "not_sent"
+              : "acknowledged",
         });
         commandSignals.wake(commandId);
         logger.warn(
