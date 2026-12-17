@@ -231,7 +231,9 @@ test("remote project design keeps one closed profile separate from live Stage D 
     "acknowledgeRuntimeEvents", "applyProjectBinding", "checkProjectRunner"]);
   assert.ok(offers.has("workspace.git.recovery.v1"));
   assert.ok(spec["x-variants"].includes("workspace.artifacts.v1"));
-  assert.equal(spec["x-variants"].length, 11);
+  assert.ok(spec["x-variants"].includes("project.dependency-setup.v1"));
+  assert.ok(workloadTokens.includes("project.dependency-setup.v1"));
+  assert.equal(spec["x-variants"].length, 12);
   assert.ok(offers.size <= MAX_HOST_OPERATIONS, "profile exceeds 128 tokens");
   const direct = Object.keys(operations).filter((key) => operations[key].profile === "directOnly");
   const preserved = direct.filter((key) => key.includes("Stand") || key === "writeSharedMedia");

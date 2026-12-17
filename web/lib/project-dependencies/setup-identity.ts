@@ -92,12 +92,12 @@ async function isNewPublication(
   const history =
     await db.execute(sql`SELECT 1 FROM project_dependency_attempts a
     JOIN project_dependency_setup_receipts r ON r.material_key=a.checkpoint->>'setupMaterialKey'
-    WHERE r.physical_key IS NULL AND a.member_ref=${member} AND a.resolved_revision=${revision} LIMIT 1`);
+    WHERE r.execution_host_id IS NULL AND r.physical_key IS NULL AND a.member_ref=${member} AND a.resolved_revision=${revision} LIMIT 1`);
 
   if (history.rows.length) return false;
   const logicalId = basename(input.target).split("@")[0];
   const earlier = await db.execute(sql`WITH prior AS (
-    SELECT max(updated_at) AS latest FROM project_dependency_setup_receipts WHERE physical_key IS NULL
+    SELECT max(updated_at) AS latest FROM project_dependency_setup_receipts WHERE execution_host_id IS NULL AND physical_key IS NULL
   ) SELECT 1 FROM prior WHERE EXISTS (
     SELECT 1 FROM flow_revisions f WHERE ${input.kind}='flow' AND f.flow_ref_id=${logicalId}
       AND f.resolved_revision=${revision} AND f.installed_at<=prior.latest
@@ -120,7 +120,7 @@ export async function identifyHistoricalSetups(
   const pending = await db
     .select({ key: receipts.materialKey })
     .from(receipts)
-    .where(isNull(receipts.physicalKey));
+    .where(and(isNull(receipts.executionHostId), isNull(receipts.physicalKey)));
 
   if (!pending.length) return;
   const keys = new Set(pending.map((r) => r.key));
@@ -137,7 +137,10 @@ export async function identifyHistoricalSetups(
         contentWitness: input.contentWitness ?? null,
       })
       .where(
-        and(eq(receipts.materialKey, legacy), isNull(receipts.physicalKey)),
+        and(
+          eq(receipts.materialKey, legacy),
+          and(isNull(receipts.executionHostId), isNull(receipts.physicalKey)),
+        ),
       );
     keys.delete(legacy);
   }
@@ -146,7 +149,12 @@ export async function identifyHistoricalSetups(
   const [alreadyBound] = await db
     .select({ key: receipts.materialKey })
     .from(receipts)
-    .where(eq(receipts.physicalKey, physicalSetupKey(current)));
+    .where(
+      and(
+        isNull(receipts.executionHostId),
+        eq(receipts.physicalKey, physicalSetupKey(current)),
+      ),
+    );
 
   if (alreadyBound || (await isNewPublication(db, current))) return;
   const candidates = await db.execute<{
@@ -180,7 +188,12 @@ export async function identifyHistoricalSetups(
   const [bound] = await db
     .select({ key: receipts.materialKey })
     .from(receipts)
-    .where(eq(receipts.physicalKey, physicalSetupKey(current)));
+    .where(
+      and(
+        isNull(receipts.executionHostId),
+        eq(receipts.physicalKey, physicalSetupKey(current)),
+      ),
+    );
 
   if (bound) return;
   throw new MaisterError(

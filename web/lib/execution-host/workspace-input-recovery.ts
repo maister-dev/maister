@@ -240,7 +240,7 @@ export async function recoverWorkspacePreflight(
         isNull(executionAssignments.addressedStopRequestedAt),
         isNotNull(workspaces.workspaceMaterializationGeneration),
         isNull(workspaces.removedAt),
-        sql`${declaration} IS NOT NULL AND NOT EXISTS (
+        sql`NOT workspace_dependency_setup_pending(${workspaces.id}) AND ${declaration} IS NOT NULL AND NOT EXISTS (
         SELECT 1 FROM execution_commands command
         WHERE command.execution_assignment_id = ${executionAssignments.id}
           AND command.kind = 'workspace.run'

@@ -39,6 +39,7 @@ import {
   enqueueTrustedSetup,
   finishTrustedSetup,
 } from "@/lib/project-dependencies/post-trust-store";
+import { readProjectFlowSetupOwner } from "@/lib/execution-host/project-setup-owner";
 import { runMaterialSetup } from "@/lib/project-dependencies/setup";
 import { ADAPTER_IDS } from "@/lib/acp-runners/adapter-support";
 import { upsertCapabilitiesFromConfig } from "@/lib/capabilities/catalog";
@@ -714,6 +715,22 @@ export async function runCapabilityRevisionSetup(opts: {
     };
   }
 
+  if (
+    setupStatus !== "not_required" &&
+    (await readProjectFlowSetupOwner(db, row.projectId)) === "selectedHost"
+  ) {
+    await requireParentPackageTrust(db, row.packageInstallId);
+    log.info(
+      {
+        importRowId,
+        projectId: row.projectId,
+        trustStatus,
+        owner: "selectedHost",
+      },
+      "deferred capability setup to the selected host",
+    );
+    return { setupStatus: "pending" };
+  }
   // No-op for terminal states.
   if (setupStatus === "done" || setupStatus === "not_required") {
     log.debug(
@@ -738,6 +755,7 @@ export async function runCapabilityRevisionSetup(opts: {
 
   await requireParentPackageTrust(db, row.packageInstallId);
   const newSetupStatus = await runMaterialSetup({
+    projectId: row.projectId,
     kind: "capability",
     db,
     revision: row.resolvedRevision,

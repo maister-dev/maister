@@ -196,6 +196,7 @@ CREATE TRIGGER project_dependency_attempt_before_write BEFORE INSERT OR UPDATE O
 CREATE TRIGGER project_config_declaration_after_change AFTER INSERT OR DELETE OR UPDATE ON public.project_dependency_declarations FOR EACH ROW EXECUTE FUNCTION project_config_declaration_revision();
 CREATE TRIGGER project_dependency_head_before_update BEFORE UPDATE ON public.project_dependency_declarations FOR EACH ROW EXECUTE FUNCTION project_dependency_guard_head();
 CREATE TRIGGER project_dependency_source_before_write BEFORE INSERT OR UPDATE OF desired ON public.project_dependency_declarations FOR EACH ROW EXECUTE FUNCTION project_dependency_guard_source();
+CREATE TRIGGER dependency_setup_owner_guard BEFORE INSERT OR UPDATE ON public.project_dependency_setup_receipts FOR EACH ROW EXECUTE FUNCTION guard_dependency_setup_owner();
 CREATE TRIGGER flow_link_projection_guard BEFORE INSERT OR DELETE OR UPDATE ON public.project_flow_link_publications FOR EACH ROW EXECUTE FUNCTION guard_flow_link_projection();
 CREATE TRIGGER check_project_host_operations_writer BEFORE INSERT OR DELETE OR UPDATE ON public.project_host_operations FOR EACH ROW EXECUTE FUNCTION require_remote_project_writer('operation');
 CREATE TRIGGER project_operation_guard BEFORE INSERT OR UPDATE ON public.project_host_operations FOR EACH ROW EXECUTE FUNCTION guard_project_operation_source();

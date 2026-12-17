@@ -1,4 +1,5 @@
 import "server-only";
+import { activeSetup } from "./project-setup-authority";
 import { activeConfig, configSettlement } from "./project-config-authority";
 import { assembledRead, requireReadObject } from "./repository-transfer";
 import { activeInspection } from "@/lib/project-registration-intent";
@@ -62,7 +63,7 @@ async function authorizedResult(db: Db, id: string) {
   return { row, result: receipt.result, claim };
 }
 
-async function configInput(tx: Db, operationId: string) {
+async function projectInput(tx: Db, operationId: string) {
   const [owner] = await tx
     .select()
     .from(ops)
@@ -70,7 +71,8 @@ async function configInput(tx: Db, operationId: string) {
     .for("share");
   if (
     !owner ||
-    owner.purpose !== "config_commit" ||
+    (owner.purpose !== "config_commit" &&
+      owner.purpose !== "dependency_setup") ||
     owner.completedAt ||
     !owner.claimToken ||
     !owner.leaseExpiresAt ||
@@ -78,19 +80,20 @@ async function configInput(tx: Db, operationId: string) {
     owner.deadlineAt <= (await databaseNow(tx))
   )
     invalid();
+  if (owner.purpose === "dependency_setup") return activeSetup(tx, owner);
   const { command, bytes } = await activeConfig(tx, owner);
   if (!("projection" in command) || !bytes) invalid();
   return { command, bytes };
 }
 
 /** Each delivery has a separate sealed database record, including retries after losing the HTTP response. */
-async function issueConfigInput(
+async function issueProjectInput(
   tx: Db,
   operationId: string,
   current: ActiveDeliveryLease,
   correlationId: string,
 ) {
-  const { command, bytes } = await configInput(tx, operationId);
+  const { command, bytes } = await projectInput(tx, operationId);
   if (command.hostId !== current.hostId || command.storeId !== current.storeId)
     invalid();
   const { projection } = command;
@@ -143,8 +146,12 @@ export async function issueProjectWindow(
       .select({ purpose: ops.purpose, completedAt: ops.completedAt })
       .from(ops)
       .where(eq(ops.id, id));
-    if (operation?.purpose === "config_commit" && !operation.completedAt)
-      return issueConfigInput(tx, id, current, correlationId);
+    if (
+      (operation?.purpose === "config_commit" ||
+        operation?.purpose === "dependency_setup") &&
+      !operation.completedAt
+    )
+      return issueProjectInput(tx, id, current, correlationId);
     const { row, result, claim } = await authorizedResult(tx, id);
     if (
       row.executionHostId !== current.hostId ||
@@ -264,7 +271,7 @@ async function authorizedWindow(tx: Db, request: Request, ticketId: string) {
   const { object, ticket } = match;
   const input =
     object.direction === "toHost" && object.operationId
-      ? await configInput(tx, object.operationId)
+      ? await projectInput(tx, object.operationId)
       : null;
   if (
     object.direction === "toHost" &&

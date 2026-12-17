@@ -138,14 +138,16 @@ export async function executeTrustedSetup(
     }
     let status: Awaited<ReturnType<typeof runRevisionSetup>>;
 
+    if (
+      (await readProjectFlowSetupOwner(db, claim.projectId)) === "selectedHost"
+    ) {
+      await db.transaction(async (tx) => {
+        await authorize(tx);
+        await reconcileDependencyCatalog(tx, claim.projectId);
+      });
+      return;
+    }
     if (target.kind === "flow") {
-      if ((await readProjectFlowSetupOwner(db, claim.projectId)) === "selectedHost") {
-        await db.transaction(async (tx) => {
-          await authorize(tx);
-          await reconcileDependencyCatalog(tx, claim.projectId);
-        });
-        return;
-      }
       const [flow] = await db
         .select()
         .from(flowRevisions)

@@ -6,6 +6,7 @@ import {
 import type { DatabaseSync } from "node:sqlite";
 import type {
   ProjectMutation,
+  ProjectSetup,
   ProjectConfigCommand,
   ProjectDisposal,
   ProjectLookup,
@@ -23,6 +24,7 @@ import { join } from "node:path";
 import {
   configDestinationDigest,
   readConfigCommit,
+  readProjectSetup,
   readConfigPush,
   projectRemoteTargetDigest,
   isAcquisition,
@@ -309,6 +311,47 @@ export function projectReceiptStore(ctx: ReceiptContext) {
         )
         .map((row) => String(row.operation_id)),
     );
+  }
+  function requireSetup(claim: ProjectSetup): void {
+    ctx.assertPhysicalAdmission();
+    if (
+      now().toISOString() >= claim.deadline ||
+      !db
+        .prepare(
+          `SELECT 1 FROM host_project_bindings WHERE project_id=? AND revision=? AND source_revision=?`,
+        )
+        .get(claim.projectId, BigInt(claim.grantRevision), claim.sourceRevision)
+    )
+      throw new SupervisorError(
+        "PRECONDITION",
+        "Setup requires an active project binding",
+      );
+  }
+  function acceptSetup(input: ProjectSetup): ProjectReceipt | null {
+    const claim = readProjectSetup(input);
+    return write(() => {
+      const prior = lookup(claim);
+      if (prior) return prior;
+      requireSetup(claim);
+      const stamp = now().toISOString();
+      db.prepare(
+        `INSERT INTO non_run_command_receipts
+        (operation_id,purpose,host_key,host_id,store_id,project_id,authority_digest,request_sha256,phase,created_at,updated_at,expires_at)
+        VALUES (?,'dependency_setup',?,?,?,?,?,?,'accepted',?,?,?)`,
+      ).run(
+        claim.operationId,
+        ctx.hostKey,
+        claim.hostId,
+        claim.storeId,
+        claim.projectId,
+        claim.authorityDigest,
+        claim.requestDigest,
+        stamp,
+        stamp,
+        claim.deadline,
+      );
+      return null;
+    });
   }
   function acceptInspection(input: Discovery): ProjectReceipt | null {
     const claim = readDiscovery(input);
@@ -660,9 +703,12 @@ export function projectReceiptStore(ctx: ReceiptContext) {
         object.byteLength,
       );
   }
-  function retiredConfigInput(key: ProjectLookup): boolean {
+  function retiredProjectInput(key: ProjectLookup): boolean {
     const row = load(key);
-    return !!row?.retired_at && row.purpose === "config_commit";
+    return (
+      !!row?.retired_at &&
+      ["config_commit", "dependency_setup"].includes(row.purpose)
+    );
   }
   function retiredObject(key: ProjectLookup): ProjectObject | null {
     const row = load(key);
@@ -673,12 +719,14 @@ export function projectReceiptStore(ctx: ReceiptContext) {
   return {
     resultHeld,
     retiredObject,
-    retiredConfigInput,
+    retiredProjectInput,
     acceptFetch: (claim: ProjectMutation) => acceptWriter(claim),
     acceptConfig: (claim: ProjectConfigCommand) => acceptWriter(claim),
     acceptDisposal,
     requireDisposal,
     acceptInspection,
+    acceptSetup,
+    requireSetup,
     rejectInterruptedInspections,
     completeInspection: (receipt: ProjectReceipt) => {
       if (receipt.phase !== "completed" || !receipt.preview) conflict();

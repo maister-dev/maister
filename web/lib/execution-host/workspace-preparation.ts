@@ -1,4 +1,5 @@
 import "server-only";
+import { reserveDependencySetups } from "./project-setup-authority";
 
 import { recordCaptureRejection } from "./workspace-retained-capture";
 
@@ -590,7 +591,17 @@ export async function reserveHostWorkspace(
     workspaceGeneration: 1,
     workspaceInputDigest: payload.inputDigest,
   });
+  const dependencySetupKeys =
+    host.kind === "outbound"
+      ? await reserveDependencySetups(
+          tx,
+          assignment.runId,
+          host.id,
+          workspaceId,
+        )
+      : [];
   await tx.insert(workspaceInputCaptures).values({
+    dependencySetupKeys,
     workspaceId,
     originUserId: run.userId,
     ...preflight,
@@ -620,6 +631,7 @@ export function workspacePreparationReadySql(runId: SQL): SQL {
       AND preparation.ownership_kind = 'host_owned'
       AND preparation.removed_at IS NULL
       AND (preparation.workspace_materialization_generation IS NULL OR
+        workspace_dependency_setup_pending(preparation.id) OR
         ${workspaceSetupPendingSql(sql`preparation.preparation_assignment_id`, sql`capture.flow_setup_revision_id`)} OR
         ${nextWorkspaceRequirementProbeSql(sql`preparation.preparation_assignment_id`, sql`capture.requirement_probe_count`)} IS NOT NULL)
   )`;

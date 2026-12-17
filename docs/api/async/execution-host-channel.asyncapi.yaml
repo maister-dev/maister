@@ -103,6 +103,7 @@ components:
                 - checkProjectRunner
                 - manageProjectRemotes
                 - disposeProjectCheckout
+                - runProjectSetup
                 - persistProjectConfig
                 - pushProjectConfig
                 - inspectRegistrationSource
@@ -194,6 +195,7 @@ components:
                 - checkProjectRunner
                 - manageProjectRemotes
                 - disposeProjectCheckout
+                - runProjectSetup
                 - persistProjectConfig
                 - pushProjectConfig
                 - inspectRegistrationSource

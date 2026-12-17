@@ -122,7 +122,11 @@ export type ProjectFailure =
   | { status: 422; code: "CONFIG"; reason: "source_manifest_invalid" }
   | { status: 413; code: "PRECONDITION"; reason: "source_limit_exceeded" }
   | { status: 422; code: "CONFIG"; reason: "source_locator_unapproved" }
-  | { status: 409; code: "PRECONDITION"; reason: "project_binding_required" }
+  | {
+      status: 409;
+      code: "PRECONDITION";
+      reason: "project_binding_required" | "host_setup_unverified";
+    }
   | { status: 409; code: "CONFLICT"; reason: "non_run_operation_conflict" }
   | {
       status: 503;
@@ -370,7 +374,8 @@ export function readProjectReceipt(value: unknown): ProjectReceipt {
     if (
       e?.code === "PRECONDITION" &&
       e.status === 409 &&
-      e.reason === "project_binding_required"
+      (e.reason === "project_binding_required" ||
+        e.reason === "host_setup_unverified")
     )
       return {
         ...lookupFromFields(rejected),
@@ -538,7 +543,139 @@ export function readConfigPush(input: unknown): ProjectConfigPush {
   return claim;
 }
 
+export type ProjectSetup = ProjectLookup &
+  Readonly<{
+    authorityDigest: string;
+    projectId: string;
+    deadline: string;
+    grantRevision: string;
+    sourceRevision: string;
+    installGeneration: number;
+    trustRevision: number;
+    materialKey: string;
+    physicalKey: string;
+    scriptDigest: string;
+    packageId: string;
+    memberId: string;
+    memberRef: string;
+    runnerDigest: string;
+    projection: ProjectObject;
+  }>;
+
+export function setupResourceKey(projectId: string, memberRef: string): string {
+  return workspaceEvidenceDigest([
+    "capability-resource.v1",
+    projectId,
+    memberRef,
+  ]);
+}
+
+export function setupMaterialKey(
+  input: Omit<ProjectSetup, "requestDigest" | "materialKey">,
+): string {
+  return workspaceEvidenceDigest([
+    "capability-setup.v1",
+    input.projectId,
+    input.hostId,
+    input.storeId,
+    input.physicalKey,
+    input.grantRevision,
+    input.sourceRevision,
+    input.authorityDigest,
+    input.installGeneration,
+    input.trustRevision,
+    input.packageId,
+    input.memberId,
+    input.memberRef,
+    input.projection.sha256,
+    input.scriptDigest,
+    input.runnerDigest,
+  ]);
+}
+
+export function setupOperationDigest(
+  input: Omit<ProjectSetup, "requestDigest"> & { requestDigest?: string },
+): string {
+  const { requestDigest: _, ...payload } = input;
+  return workspaceEvidenceDigest([
+    "project-operation.v1",
+    "dependency_setup",
+    payload,
+  ]);
+}
+
+export function readProjectSetup(input: unknown): ProjectSetup {
+  const r = exactRecord(input, [
+    ...lookupFields,
+    "authorityDigest",
+    "deadline",
+    "projectId",
+    "grantRevision",
+    "sourceRevision",
+    "installGeneration",
+    "trustRevision",
+    "materialKey",
+    "scriptDigest",
+    "physicalKey",
+    "packageId",
+    "memberId",
+    "memberRef",
+    "runnerDigest",
+    "projection",
+  ]);
+  if (
+    !r ||
+    !matches(r.projectId, id) ||
+    !matches(r.packageId, id) ||
+    !matches(r.memberId, id) ||
+    !matches(r.memberRef, id) ||
+    !matches(r.authorityDigest, digest) ||
+    !matches(r.materialKey, digest) ||
+    !matches(r.scriptDigest, digest) ||
+    !matches(r.physicalKey, digest) ||
+    !matches(r.runnerDigest, digest) ||
+    !positive(r.installGeneration) ||
+    !positive(r.trustRevision) ||
+    !isRuntimeEventWatermark(r.grantRevision) ||
+    r.grantRevision === "0" ||
+    !isRuntimeEventWatermark(r.sourceRevision) ||
+    typeof r.deadline !== "string" ||
+    !Number.isFinite(Date.parse(r.deadline)) ||
+    new Date(r.deadline).toISOString() !== r.deadline
+  )
+    throw new Error("Invalid dependency setup scope");
+  const command: ProjectSetup = {
+    ...lookupFromFields(r),
+    projectId: r.projectId,
+    authorityDigest: r.authorityDigest,
+    deadline: r.deadline,
+    grantRevision: r.grantRevision,
+    sourceRevision: r.sourceRevision,
+    installGeneration: r.installGeneration,
+    trustRevision: r.trustRevision,
+    materialKey: r.materialKey,
+    scriptDigest: r.scriptDigest,
+    physicalKey: r.physicalKey,
+    packageId: r.packageId,
+    memberId: r.memberId,
+    memberRef: r.memberRef,
+    runnerDigest: r.runnerDigest,
+    projection: readProjectObject(r.projection),
+  };
+  if (
+    command.projection.objectId !== command.operationId ||
+    !command.projection.byteLength ||
+    command.physicalKey !==
+      setupResourceKey(command.projectId, command.memberRef) ||
+    command.materialKey !== setupMaterialKey(command) ||
+    command.requestDigest !== setupOperationDigest(command)
+  )
+    throw new Error("Invalid dependency setup proof");
+  return command;
+}
+
 const settlementPurposes = [
+  "dependency_setup",
   "remote_mutation",
   "registration_inspect",
   "config_commit",
@@ -578,6 +715,7 @@ export const projectOperationNames = [
   "transferProjectWindow",
   "manageProjectRemotes",
   "disposeProjectCheckout",
+  "runProjectSetup",
   "persistProjectConfig",
   "pushProjectConfig",
   "inspectRegistrationSource",
@@ -588,6 +726,7 @@ export const projectOperationNames = [
 export type ProjectControl =
   | { operation: "inspectRegistrationSource"; arguments: [Discovery] }
   | { operation: "transferProjectWindow"; arguments: [TransferWindow] }
+  | { operation: "runProjectSetup"; arguments: [ProjectSetup] }
   | { operation: "persistProjectConfig"; arguments: [ProjectConfigCommit] }
   | { operation: "pushProjectConfig"; arguments: [ProjectConfigPush] }
   | { operation: "disposeProjectCheckout"; arguments: [ProjectDisposal] }

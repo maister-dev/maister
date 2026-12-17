@@ -1916,6 +1916,15 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
       ],
     ),
     ...classified(
+      "lib/execution-host/project-setup-authority.ts",
+      "manager-flow-state",
+      "Verify and seal the reviewed capability in the manager package cache for execution by its assigned host.",
+      [
+        ["setupCandidate", "lib/execution-host/workspace-input-capture.ts#captureWorkspaceFlowAssets", "wrapper"],
+        ["setupCandidate", "lib/project-dependencies/content-digest.ts#localDirectoryContentDigest", "wrapper"],
+      ],
+    ),
+    ...classified(
       "lib/services/runs.ts",
       "manager-flow-state",
       "Read the retained revision installation resolved by admission for bounded workspace input capture.",

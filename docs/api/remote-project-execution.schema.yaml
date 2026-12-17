@@ -30,6 +30,7 @@ x-variants:
   - mcp.prepare.v1
   - project.remote-source.v1
   - project.managed-git.v1
+  - project.dependency-setup.v1
 x-operations:
   preview: {scope: web, method: POST, path: /api/projects/registrations, request: Inspection, response: Intent, status: 202}
   inspect: {scope: web, method: GET, path: "/api/projects/registrations/{intentId}", request: null, response: Intent, status: 200}
@@ -500,7 +501,7 @@ definitions:
   Setup:
     type: object
     additionalProperties: false
-    required: [operationId, hostId, storeId, requestDigest, authorityDigest, deadline, projectId, grantRevision, sourceRevision, installGeneration, trustRevision, materialKey, scriptDigest, physicalKey, packageId, memberId]
+    required: [operationId, hostId, storeId, requestDigest, authorityDigest, deadline, projectId, grantRevision, sourceRevision, installGeneration, trustRevision, materialKey, scriptDigest, physicalKey, packageId, memberId, memberRef, runnerDigest, projection]
     properties:
       operationId: {"$ref":"#/definitions/Uuid"}
       hostId: {"$ref":"#/definitions/Id"}
@@ -518,6 +519,9 @@ definitions:
       physicalKey: {"$ref":"#/definitions/Digest"}
       packageId: {"$ref":"#/definitions/Id"}
       memberId: {"$ref":"#/definitions/Id"}
+      memberRef: {"$ref":"#/definitions/Id"}
+      runnerDigest: {"$ref":"#/definitions/Digest"}
+      projection: {"$ref":"#/definitions/ProjectObject"}
   EnvRefProbe:
     type: object
     additionalProperties: false
@@ -1004,7 +1008,7 @@ x-examples:
   Commit: {"operationId":"11111111-1111-4111-8111-111111111111","hostId":"fixture","storeId":"fixture","requestDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","authorityDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","deadline":"2026-12-15T18:00:00Z","projectId":"fixture","grantRevision":"1","sourceRevision":"0","checkoutGeneration":1,"fence":1,"configRevision":1,"expectedHead":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","indexDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","projection":{"objectId":"11111111-1111-4111-8111-111111111111","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","byteLength":1024}}
   Push: {"operationId":"11111111-1111-4111-8111-111111111111","hostId":"fixture","storeId":"fixture","requestDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","authorityDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","deadline":"2026-12-15T18:00:00Z","projectId":"fixture","grantRevision":"1","sourceRevision":"0","checkoutGeneration":1,"fence":1,"commit":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","expectedRemote":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","ref":"fixture","destinationDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","decisionId":"fixture"}
   Projection: {"operationId":"11111111-1111-4111-8111-111111111111","hostId":"fixture","storeId":"fixture","requestDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","authorityDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","deadline":"2026-12-15T18:00:00Z","projectId":"fixture","grantRevision":"1","sourceRevision":"0","checkoutGeneration":1,"fence":1,"revision":1,"action":"publish","flowRefId":"fixture","pinDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
-  Setup: {"operationId":"11111111-1111-4111-8111-111111111111","hostId":"fixture","storeId":"fixture","requestDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","authorityDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","deadline":"2026-12-15T18:00:00Z","projectId":"fixture","grantRevision":"1","sourceRevision":"0","installGeneration":1,"trustRevision":1,"materialKey":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","scriptDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","physicalKey":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","packageId":"package","memberId":"member"}
+  Setup: {"operationId":"11111111-1111-4111-8111-111111111111","hostId":"fixture","storeId":"fixture","requestDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","authorityDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","deadline":"2026-12-15T18:00:00Z","projectId":"fixture","grantRevision":"1","sourceRevision":"0","installGeneration":1,"trustRevision":1,"materialKey":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","scriptDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","physicalKey":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","packageId":"package","memberId":"member","memberRef":"bundle","runnerDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","projection":{"objectId":"11111111-1111-4111-8111-111111111111","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","byteLength":1024}}
   Presence: {"present":{"TOKEN":true},"revision":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
   Models: {"models":{"objectId":"11111111-1111-4111-8111-111111111111","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","byteLength":1024},"revision":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
   Checks: {"operationId":"11111111-1111-4111-8111-111111111111","hostId":"fixture","storeId":"fixture","requestDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","authorityDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","deadline":"2026-12-15T18:00:00Z","projectId":"fixture","grantRevision":"1","sourceRevision":"0","commit":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","ref":"fixture","publicationGeneration":1,"checksDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}

@@ -6,8 +6,10 @@ DECLARE
   required_index integer;
   setup_revision text;
   setup_pending boolean;
+  dependency_pending boolean;
 BEGIN
-  IF NEW.kind NOT IN ('workspace.run', 'session.create', 'session.prompt') THEN
+  IF NEW.kind NOT IN ('workspace.run', 'session.create', 'session.prompt',
+      'workspace.checkpoint', 'workspace.restore', 'mcp.prepare') THEN
     RETURN NEW;
   END IF;
   IF NEW.kind = 'workspace.run' AND NEW.payload->>'workload' IN ('setup', 'requirementProbe') THEN
@@ -15,10 +17,20 @@ BEGIN
   END IF;
   SELECT next_workspace_requirement_probe(workspace.preparation_assignment_id, capture.requirement_probe_count),
     capture.flow_setup_revision_id,
-    workspace_flow_setup_pending(workspace.preparation_assignment_id, capture.flow_setup_revision_id)
-  INTO required_index, setup_revision, setup_pending
+    workspace_flow_setup_pending(workspace.preparation_assignment_id, capture.flow_setup_revision_id),
+    workspace_dependency_setup_pending(workspace.id)
+  INTO required_index, setup_revision, setup_pending, dependency_pending
   FROM workspaces workspace JOIN workspace_input_captures capture ON capture.workspace_id = workspace.id
-  WHERE workspace.run_id = NEW.run_id AND workspace.ownership_kind = 'host_owned' AND workspace.removed_at IS NULL;
+  JOIN execution_assignments owner ON owner.id=workspace.preparation_assignment_id
+  JOIN execution_assignments active_owner ON active_owner.id=NEW.execution_assignment_id
+  WHERE (workspace.run_id=NEW.run_id OR (owner.execution_workspace_id=active_owner.execution_workspace_id
+      AND owner.execution_host_id=active_owner.execution_host_id))
+    AND workspace.ownership_kind = 'host_owned' AND workspace.removed_at IS NULL
+  ORDER BY (workspace.run_id=NEW.run_id) DESC LIMIT 1;
+  IF dependency_pending THEN
+    RAISE EXCEPTION 'Execution requires successful selected host dependency setup'
+      USING ERRCODE='23514', CONSTRAINT='host_setup_unverified';
+  END IF;
   IF NEW.kind = 'workspace.run' AND NEW.payload->>'workload' = 'setup' THEN
     IF NOT COALESCE(setup_pending, false) OR NEW.payload->>'declarationId' IS DISTINCT FROM 'flow:setup' OR
       NOT EXISTS (

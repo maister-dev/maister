@@ -197,6 +197,7 @@ export function createLocalSlotAdmission(
       command.operation === "inspectRegistrationSource" ||
       command.operation === "manageProjectRemotes" ||
       command.operation === "disposeProjectCheckout" ||
+      command.operation === "runProjectSetup" ||
       command.operation === "persistProjectConfig" ||
       command.operation === "pushProjectConfig" ||
       command.operation === "getProjectOperationReceipt" ||
@@ -217,6 +218,7 @@ export function createLocalSlotAdmission(
       if (
         command.operation === "manageProjectRemotes" ||
         command.operation === "disposeProjectCheckout" ||
+        command.operation === "runProjectSetup" ||
         command.operation === "persistProjectConfig" ||
         command.operation === "pushProjectConfig" ||
         command.operation === "inspectRegistrationSource"

@@ -7486,6 +7486,7 @@ export const workspaceInputCaptures = pgTable(
       .default(0)
       .notNull(),
     flowSetupRevisionId: text("flow_setup_revision_id"),
+    dependencySetupKeys: text("dependency_setup_keys").array().notNull().default(sql`'{}'::text[]`),
   },
   (t) => ({
     boundedFiles: check(
@@ -11218,7 +11219,11 @@ export const projectDependencySetupReceipts = pgTable(
   "project_dependency_setup_receipts",
   {
     materialKey: text("material_key").primaryKey(),
-    physicalKey: text("physical_key").unique(),
+    physicalKey: text("physical_key"),
+    executionHostId: text("execution_host_id").references(() => executionHosts.id, { onDelete: "restrict" }),
+    hostStoreId: text("host_store_id"),
+    hostOperationId: uuid("host_operation_id").references(() => projectHostOperations.id, { onDelete: "restrict" }),
+    installGeneration: integer("install_generation"),
     scriptDigest: text("script_digest"),
     contentWitness: text("content_witness"),
     status: text("status", {
@@ -11232,6 +11237,16 @@ export const projectDependencySetupReceipts = pgTable(
       .defaultNow(),
   },
   (t) => ({
+    localResource: uniqueIndex("setup_local_resource").on(t.physicalKey).where(sql`${t.executionHostId} IS NULL`),
+    hostResource: uniqueIndex("setup_host_resource").on(t.executionHostId, t.hostStoreId, t.physicalKey).where(sql`${t.executionHostId} IS NOT NULL`),
+    hostOperation: uniqueIndex("setup_host_operation").on(t.hostOperationId).where(sql`${t.hostOperationId} IS NOT NULL`),
+    owner: check("dependency_setup_owner", sql`(
+      num_nonnulls(${t.executionHostId}, ${t.hostStoreId}, ${t.hostOperationId}, ${t.installGeneration}) = 0
+      OR (${t.executionHostId} IS NOT NULL AND ${t.hostStoreId} <> '' AND ${t.hostOperationId} IS NOT NULL
+        AND ${t.installGeneration} > 0 AND ${t.physicalKey} ~ '^[a-f0-9]{64}$'
+        AND ${t.scriptDigest} ~ '^[a-f0-9]{64}$' AND ${t.contentWitness} ~ '^[a-f0-9]{64}$'
+        AND ${t.ownerHost} IS NULL AND ${t.ownerPid} IS NULL)
+    ) IS TRUE`),
     shape: check(
       "dependency_setup_shape",
       sql`${t.status} IN ('running','succeeded','failed') AND (${t.ownerPid} IS NULL OR ${t.ownerPid} > 0)`,

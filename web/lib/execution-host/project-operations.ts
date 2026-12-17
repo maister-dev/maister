@@ -1,4 +1,5 @@
 import "server-only";
+import { activeSetup, settleDependencySetup } from "./project-setup-authority";
 import {
   activeConfig,
   configSettlement,
@@ -314,6 +315,8 @@ function writerMethod(row: Operation): ProjectOperationRelay["operation"] {
       return "inspectRegistrationSource";
     case "checkout_disposal":
       return "disposeProjectCheckout";
+    case "dependency_setup":
+      return "runProjectSetup";
     case "config_commit":
       return "persistProjectConfig";
     case "config_push":
@@ -326,6 +329,7 @@ function receiptStatus(operation: ProjectOperationRelay["operation"]): number {
   return [
     "manageProjectRemotes",
     "disposeProjectCheckout",
+    "runProjectSetup",
     "persistProjectConfig",
     "pushProjectConfig",
   ].includes(operation)
@@ -379,6 +383,8 @@ export async function claimProjectOperation(
     // Unknown delivery still goes through lookup on the original store.
     const send = row.state === "queued";
     if (send && (row.deadlineAt <= now || row.attempts >= row.maxAttempts)) {
+      if (row.purpose === "dependency_setup")
+        await settleDependencySetup(tx, row, "failed", now);
       await rejectConfig(tx, row, now);
       if (row.registrationIntentId)
         await failInspection(tx, row, {
@@ -467,7 +473,8 @@ function matchesClaim(
     (relay.operation === "transferProjectWindow" && row.completedAt)
       ? row.state === "reconciliation_required"
       : (relay.operation === writerMethod(row) ||
-          (row.purpose === "config_commit" &&
+          ((row.purpose === "config_commit" ||
+            row.purpose === "dependency_setup") &&
             relay.operation === "transferProjectWindow")) &&
         (row.state === "delivering" ||
           (row.state === "reconciliation_required" &&
@@ -533,6 +540,11 @@ export async function projectWorkloadControl(
       arguments: [{ ...lookup(row), appliedDigest: relay.arguments[2] }],
     };
   if (row.deadlineAt <= now) conflict();
+  if (relay.operation === "runProjectSetup")
+    return {
+      operation: relay.operation,
+      arguments: [(await activeSetup(db, row)).command],
+    };
   if (
     relay.operation === "persistProjectConfig" ||
     relay.operation === "pushProjectConfig"
@@ -593,7 +605,11 @@ async function applyProjectResult(
   const receipt = readProjectReceipt(row.receiptRef);
   if (receipt.phase !== "completed") conflict();
   let failure = null;
-  if (row.purpose === "checkout_disposal") {
+  if (row.purpose === "dependency_setup") {
+    if (receipt.result.byteLength !== 0 || receipt.result.objectId !== row.id)
+      conflict();
+    await settleDependencySetup(tx, row, "succeeded", now);
+  } else if (row.purpose === "checkout_disposal") {
     if (receipt.result.byteLength !== 0 || receipt.result.objectId !== row.id)
       conflict();
     await activeDisposal(tx, row);
@@ -682,6 +698,8 @@ export async function recordProjectReply(
       return;
     }
     if (receipt.phase === "retired") conflict();
+    if (receipt.phase === "rejected" && row.purpose === "dependency_setup")
+      await settleDependencySetup(tx, row, "failed", now);
     if (receipt.phase === "rejected") await rejectConfig(tx, row, now);
     if (receipt.phase === "rejected" && row.registrationIntentId)
       await failInspection(tx, row, {
@@ -908,7 +926,9 @@ export async function retryProjectOperation(
     if (row.appliedAt) return id;
     if (row.state === "queued") {
       if (row.deadlineAt <= now || row.attempts >= row.maxAttempts) conflict();
-      if (row.purpose === "checkout_disposal") await activeDisposal(tx, row);
+      if (row.purpose === "dependency_setup") await activeSetup(tx, row);
+      else if (row.purpose === "checkout_disposal")
+        await activeDisposal(tx, row);
       else if (row.purpose === "config_commit" || row.purpose === "config_push")
         await activeConfig(tx, row);
       else await activeFetch(tx, row);

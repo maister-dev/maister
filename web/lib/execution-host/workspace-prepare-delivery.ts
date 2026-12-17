@@ -24,7 +24,7 @@ import { reserveRunHostCapacity } from "./host-capacity";
 import { assertProjectLaunchFirstEffect } from "./project-placement";
 import type { ExecutionHostTransport } from "./contracts";
 
-import { and, eq, isNull, lte, or } from "drizzle-orm";
+import { and, eq, isNull, lte, or, sql } from "drizzle-orm";
 import { canReconcileWorkspaceCommand, workspaceCommandRequestDigest, workspacePrepareRequestDigest, workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
 
 import {
@@ -379,7 +379,35 @@ export async function recoverWorkspacePreparation(
     command,
     defaultHostTransport,
   );
-  if (command.kind === "workspace.prepare" && command.state === "queued" && command.attempts === 0) {
+  if (
+    command.kind === "workspace.prepare" &&
+    command.state === "queued" &&
+    command.attempts === 0
+  ) {
+    if (host.kind === "outbound") {
+      // Project setup owns a connector slot until receipt settlement. Starting
+      // the workspace first would strand a single-slot supervisor.
+      const {
+        rows: [setup],
+      } =
+        await db.execute(sql`SELECT workspace_dependency_setup_pending(${command.targetSessionId}) AS pending,
+        EXISTS (SELECT FROM workspace_input_captures c CROSS JOIN LATERAL unnest(c.dependency_setup_keys) k
+          LEFT JOIN project_dependency_setup_receipts proof ON proof.material_key=k
+          WHERE c.workspace_id=${command.targetSessionId} AND (proof.status IS NULL OR proof.status<>'succeeded' AND proof.status<>'running')) AS failed`);
+      if (setup?.failed)
+        throw new MaisterError(
+          "PRECONDITION",
+          "Dependency setup was not verified on this supervisor",
+          {
+            details: {
+              reason: "host_setup_unverified",
+              runId: command.runId,
+              hostId: host.id,
+            },
+          },
+        );
+      if (setup?.pending) return false;
+    }
     const reason = await db.transaction(async (tx) => {
       await takeSchedulerLock(tx);
       if (

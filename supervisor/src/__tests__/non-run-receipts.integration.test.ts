@@ -21,6 +21,9 @@ import { WebSocket, WebSocketServer } from "ws";
 import { expect, it, vi } from "vitest";
 
 import {
+  setupResourceKey,
+  setupOperationDigest,
+  setupMaterialKey,
   configDestinationDigest,
   configOperationDigest,
   disposalDigest,
@@ -68,6 +71,8 @@ import {
 } from "../connector/read-dispatch";
 import { bootHost, cleanupRuntimeRoot } from "./_fixtures/boot-host";
 import { HOST_STATE_FILE, openHostState } from "../host-state";
+import { readProjectInput, stageProjectInput } from "../managed-project-input";
+import { applyProjectSetup } from "../project-dependency-setup";
 import { acquireManagedCheckout } from "../managed-project-checkout";
 
 const binding = {
@@ -292,7 +297,7 @@ it("IT-EDGE-RPS-07 retains a single acceptance across workload restart, grant wi
 });
 
 it.each(["wss", "httpsPoll"] as const)(
-  "IT-RPS-07 IT-RPS-06 IT-EDGE-RPS-06 IT-RPS-08 IT-EDGE-RPS-07 %s reads pinned history without a Run, acquires a pinned checkout once, recovers the result after restart and refuses changed destinations",
+  "IT-RPW-02 IT-RPS-07 IT-RPS-06 IT-EDGE-RPS-06 IT-RPS-08 IT-EDGE-RPS-07 %s reads pinned history without a Run, acquires a pinned checkout once, recovers the result after restart and refuses changed destinations",
   async (mode) => {
     const root = await mkdtemp(join(tmpdir(), "maister-acquire-"));
     const key = join(root, "tls.key");
@@ -317,6 +322,8 @@ it.each(["wss", "httpsPoll"] as const)(
       ...repositoryReadOperations,
       "manageProjectRemotes",
       "disposeProjectCheckout",
+      "runProjectSetup",
+      "project.dependency-setup.v1",
       "persistProjectConfig",
       "pushProjectConfig",
       "inspectRegistrationSource",
@@ -1170,8 +1177,8 @@ it.each(["wss", "httpsPoll"] as const)(
         checkoutGeneration: claim.checkoutGeneration,
         fence: ++writerFence,
       });
-      const upload = async (operationId: string) => {
-        configBytes = proposed;
+      const upload = async (operationId: string, input = proposed) => {
+        configBytes = input;
         window = {
           ...scope,
           ticketId: randomUUID(),
@@ -1181,8 +1188,8 @@ it.each(["wss", "httpsPoll"] as const)(
           correlationId: randomUUID(),
           direction: "toHost",
           offset: 0,
-          length: projection.byteLength,
-          sha256: projection.sha256,
+          length: input.length,
+          sha256: createHash("sha256").update(input).digest("hex"),
           expiresAt: new Date(Date.now() + 25000).toISOString(),
         };
         expect(
@@ -1192,6 +1199,168 @@ it.each(["wss", "httpsPoll"] as const)(
           }),
         ).toEqual({ status: 204, body: null });
       };
+      const witness = join(root, "setup-witness");
+      const script = Buffer.from("cat peer.txt >> '" + witness + "'\n");
+      const setup = async (program: Buffer) => {
+        const content = Buffer.from(
+          JSON.stringify([
+            {
+              path: "setup.sh",
+              bytes: program.toString("base64"),
+              executable: false,
+            },
+            {
+              path: "peer.txt",
+              bytes: Buffer.from("prepared").toString("base64"),
+              executable: false,
+            },
+          ]),
+        );
+        const operationId = randomUUID();
+        const scope = {
+          operationId,
+          projectId: claim.projectId,
+          authorityDigest: claim.authorityDigest,
+          storeId,
+          hostId,
+          grantRevision: claim.grantRevision,
+          sourceRevision: claim.sourceRevision,
+          trustRevision: 1,
+          installGeneration: 1,
+          deadline: claim.deadline,
+          packageId: "package",
+          memberId: "member",
+          memberRef: "cap",
+          physicalKey: setupResourceKey(claim.projectId, "cap"),
+          runnerDigest: "c".repeat(64),
+          projection: {
+            objectId: operationId,
+            byteLength: content.length,
+            sha256: createHash("sha256").update(content).digest("hex"),
+          },
+          scriptDigest: createHash("sha256").update(program).digest("hex"),
+        };
+        const request = { ...scope, materialKey: setupMaterialKey(scope) };
+        await upload(operationId, content);
+        return {
+          operation: "runProjectSetup",
+          arguments: [
+            { ...request, requestDigest: setupOperationDigest(request) },
+          ],
+        } satisfies ProjectControl;
+      };
+      const initialSetup = await setup(script);
+      expect(
+        permitsExecutionHostControl(
+          effectiveOperations.filter(
+            (method) => method !== "project.dependency-setup.v1",
+          ),
+          initialSetup,
+        ),
+      ).toBe(false);
+      expect(
+        permitsExecutionHostControl(
+          effectiveOperations.filter(
+            (method) => method !== "project.managed-git.v1",
+          ),
+          initialSetup,
+        ),
+      ).toBe(true);
+      const original = initialSetup.arguments[0];
+      const prepareOnFreshStore = async (hostId: string) => {
+        const dir = await mkdtemp(join(root, "setup-store-"));
+        const fresh = openHostState({ stateDir: dir });
+        try {
+          fresh.applyProjectBinding({ ...binding, locator });
+          const operationId = randomUUID();
+          const target = {
+            ...original,
+            operationId,
+            projection: { ...original.projection, objectId: operationId },
+            hostId,
+            storeId: fresh.storeId,
+          };
+          const command = { ...target, materialKey: setupMaterialKey(target) };
+          expect(command.materialKey).not.toBe(original.materialKey);
+          await stageProjectInput(
+            fresh.stateDirReal!,
+            command.projection,
+            await readProjectInput(
+              workload.hostState.stateDirReal!,
+              original.projection,
+            ),
+          );
+          const result = await applyProjectSetup(fresh, {
+            ...command,
+            requestDigest: setupOperationDigest(command),
+          });
+          expect(result.phase).toBe("completed");
+        } finally {
+          fresh.close();
+        }
+      };
+      const [setupReply] = await Promise.all([
+        exchange(initialSetup),
+        prepareOnFreshStore("machine-c"),
+      ]);
+      expect(await readFile(witness, "utf8")).toBe("preparedprepared");
+      await prepareOnFreshStore(original.hostId);
+      expect(setupReply).toMatchObject({
+        status: 202,
+        body: { phase: "completed" },
+      });
+      expect(await exchange(initialSetup)).toEqual(setupReply);
+      expect(await exchange(await setup(script))).toMatchObject({
+        status: 202,
+        body: { phase: "completed" },
+      });
+      const prepared = "prepared".repeat(3);
+      expect(await readFile(witness, "utf8")).toBe(prepared);
+      const replacement = { ...original, storeId: randomUUID() };
+      expect(setupMaterialKey(replacement)).not.toBe(original.materialKey);
+      expect(setupMaterialKey({ ...original, hostId: randomUUID() })).not.toBe(
+        original.materialKey,
+      );
+      expect(() =>
+        workload.hostState.projectOperations.lookup(replacement),
+      ).toThrow("Different project operation store");
+
+      const crashed = await setup(
+        Buffer.from("echo crash >> '" + witness + "'\nkill -KILL $$\n"),
+      );
+      const failed = await exchange(crashed);
+      expect(failed).toMatchObject({
+        status: 202,
+        body: { phase: "rejected" },
+      });
+      expect(await exchange(crashed)).toEqual(failed);
+      expect(await readFile(witness, "utf8")).toBe(prepared + "crash\n");
+
+      // Lose the SQLite commit after the changed script durably wrote its marker.
+      const interrupted = await setup(
+        Buffer.from("echo changed >> '" + witness + "'\n"),
+      );
+      const lostCommit = vi
+        .spyOn(workload.hostState.projectOperations, "complete")
+        .mockImplementationOnce(() => {
+          throw new Error("interrupted setup commit");
+        });
+      await expect(
+        applyProjectSetup(workload.hostState, interrupted.arguments[0]),
+      ).rejects.toThrow("interrupted setup commit");
+      lostCommit.mockRestore();
+      await workload.stop();
+      workload = await boot();
+      expect(
+        await applyProjectSetup(workload.hostState, interrupted.arguments[0]),
+      ).toMatchObject({ phase: "indeterminate" });
+      const staleSetup = await setup(script);
+      await expect(
+        applyProjectSetup(workload.hostState, staleSetup.arguments[0]),
+      ).rejects.toThrow("Unresolved dependency setup");
+      expect(await readFile(witness, "utf8")).toBe(
+        prepared + "crash\nchanged\n",
+      );
       const configEnvelope = () => {
         const writer = configScope();
         const payload = {

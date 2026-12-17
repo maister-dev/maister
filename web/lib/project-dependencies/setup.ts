@@ -147,7 +147,7 @@ export async function authorizeDependencySetupRecovery(
   const [receipt] = await db
     .select()
     .from(receipts)
-    .where(eq(receipts.materialKey, key))
+    .where(and(isNull(receipts.executionHostId), eq(receipts.materialKey, key)))
     .for("update");
 
   if (!receipt) conflict("setup_evidence_missing");
@@ -195,6 +195,7 @@ export async function inheritSetupRecovery(
     .set({ claimToken: "recovery:" + failed.id, updatedAt: new Date() })
     .where(
       and(
+        isNull(receipts.executionHostId),
         eq(receipts.materialKey, key),
         eq(receipts.status, "running"),
         eq(receipts.claimToken, "recovery:" + failed.retryOfAttemptId),
@@ -236,7 +237,10 @@ export async function runMaterialSetup(input: {
   // Before v2 the material key included script bytes. Keep the stored key so
   // retained checkpoints and recovery decisions can use the same receipt.
   await identifyHistoricalSetups(db, identity, script);
-  const match = eq(receipts.physicalKey, key);
+  const match = and(
+    isNull(receipts.executionHostId),
+    eq(receipts.physicalKey, key),
+  );
   const [prior] = await db.select().from(receipts).where(match);
   const receiptKey = prior?.materialKey ?? key;
 
@@ -334,11 +338,21 @@ export async function runMaterialSetup(input: {
       )
         conflict("revision_mismatch");
       if (receipt?.status === "succeeded") return { acquired: false } as const;
-      if (input.kind === "flow" && input.projectId &&
-        (await readProjectFlowSetupOwner(tx, input.projectId)) === "selectedHost")
-        throw new MaisterError("EXECUTOR_UNAVAILABLE", "Flow setup now belongs to the project's execution host", {
-          details: { reason: "launch_settings_changed", projectId: input.projectId },
-        });
+      if (
+        input.projectId &&
+        (await readProjectFlowSetupOwner(tx, input.projectId)) ===
+          "selectedHost"
+      )
+        throw new MaisterError(
+          "EXECUTOR_UNAVAILABLE",
+          "Dependency setup now belongs to the project's execution host",
+          {
+            details: {
+              reason: "launch_settings_changed",
+              projectId: input.projectId,
+            },
+          },
+        );
       if (
         !receipt &&
         input.contentWitness &&
@@ -363,7 +377,7 @@ export async function runMaterialSetup(input: {
         (receipt?.scriptDigest && receipt.scriptDigest !== scriptDigest)
       )
         conflict("setup_material_changed");
-      await tx
+      const claimed = await tx
         .insert(receipts)
         .values({
           materialKey: receiptKey,
@@ -377,6 +391,10 @@ export async function runMaterialSetup(input: {
         })
         .onConflictDoUpdate({
           target: receipts.materialKey,
+          setWhere: and(
+            isNull(receipts.executionHostId),
+            eq(receipts.physicalKey, key),
+          ),
           set: {
             status: "running",
             claimToken,
@@ -384,7 +402,9 @@ export async function runMaterialSetup(input: {
             ownerPid: child.pid,
             updatedAt: new Date(),
           },
-        });
+        })
+        .returning({ key: receipts.materialKey });
+      if (claimed.length !== 1) conflict("setup_material_changed");
 
       return { acquired: true, previous: receipt } as const;
     });

@@ -48,14 +48,20 @@ export async function stageFlowSetup(
 
 export async function stageCapabilitySetup(
   db: Db,
+  projectId: string,
   material: PreparedCapability,
   memberRef: string,
   signal?: AbortSignal,
 ): Promise<void> {
-  if (!material.hasSetup) return;
+  if (
+    !material.hasSetup ||
+    (await readProjectFlowSetupOwner(db, projectId)) === "selectedHost"
+  )
+    return;
   await settle(
     {
       kind: "capability",
+      projectId,
       target: material.installedPath,
       revision: material.resolvedRevision,
       contentWitness: material.contentWitness,
@@ -77,6 +83,6 @@ export function settlePreparedPackageSetups(
     for (const [ref, flow] of members.flows)
       await stageFlowSetup(db, projectId, flow, ref, signal);
     for (const [ref, cap] of members.capabilities)
-      await stageCapabilitySetup(db, cap, ref, signal);
+      await stageCapabilitySetup(db, projectId, cap, ref, signal);
   });
 }

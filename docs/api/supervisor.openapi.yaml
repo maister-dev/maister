@@ -920,6 +920,31 @@ paths:
         "400": { description: Malformed project operation. }
         "403": { description: Incorrect workload identity. }
         "409": { description: Operation scope or digest conflict. }
+  /v1/projects/{id}/setup:
+    post:
+      tags: [execution-host]
+      operationId: runProjectSetup
+      summary: Prepare one trusted dependency on its approved execution host
+      description: Verify the store, project grant, sealed dependency tree and script digest before invoking setup.sh. A prior unresolved writer blocks replacement.
+      x-remote-project-request: remote-project-execution.schema.yaml#/definitions/Setup
+      x-remote-project-response: remote-project-execution.schema.yaml#/definitions/Receipt
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: X-Maister-Execution-Host-Key, in: header, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, x-json-schema: 'remote-project-execution.schema.yaml#/definitions/Setup' }
+      responses:
+        "202":
+          description: Scoped non-Run receipt.
+          content:
+            application/json:
+              schema: { type: object, x-json-schema: 'remote-project-execution.schema.yaml#/definitions/Receipt' }
+        "400": { description: Malformed project operation. }
+        "403": { description: Incorrect workload identity. }
+        "409": { description: Operation scope or digest conflict. }
   /v1/projects/{id}/config-commit:
     post:
       tags: [execution-host]

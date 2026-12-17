@@ -3599,6 +3599,20 @@
       "when": 1797476804052,
       "tag": "0517_remote_flow_projections",
       "breakpoints": true
+    },
+    {
+      "idx": 518,
+      "version": "7",
+      "when": 1797477559730,
+      "tag": "0518_host_dependency_setup",
+      "breakpoints": true
+    },
+    {
+      "idx": 519,
+      "version": "7",
+      "when": 1797478020721,
+      "tag": "0519_freeze_workspace_setups",
+      "breakpoints": true
     }
   ]
 }

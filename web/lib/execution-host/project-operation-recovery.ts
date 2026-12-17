@@ -1,4 +1,5 @@
 import "server-only";
+import { settleDependencySetup } from "./project-setup-authority";
 import {
   compactConfigReceipts,
   rejectConfig,
@@ -77,6 +78,7 @@ async function deferDelivery(
       !row.acceptedAt &&
       stage === "before_send" &&
       (request.operation === "manageProjectRemotes" ||
+        request.operation === "runProjectSetup" ||
         request.operation === "persistProjectConfig" ||
         request.operation === "pushProjectConfig" ||
         request.operation === "disposeProjectCheckout" ||
@@ -180,6 +182,7 @@ export async function reconcileProjectOperation(
       if (await applyStoredResult(db, request)) continue;
       if (
         request.operation === "manageProjectRemotes" ||
+        request.operation === "runProjectSetup" ||
         request.operation === "persistProjectConfig" ||
         request.operation === "pushProjectConfig" ||
         request.operation === "disposeProjectCheckout" ||
@@ -188,13 +191,16 @@ export async function reconcileProjectOperation(
         // Check current permission here and again when the delivering replica constructs the command.
         await projectWorkloadControl(db, lease, request);
       }
-      if (request.operation === "persistProjectConfig") {
+      if (
+        request.operation === "persistProjectConfig" ||
+        request.operation === "runProjectSetup"
+      ) {
         const input = await deliver(db, row.executionHostId, {
           operation: "transferProjectWindow",
           arguments: request.arguments,
         });
         if (input.status !== 204 || input.body !== null)
-          throw new Error("Configuration projection was not delivered");
+          throw new Error("Sealed project input was not delivered");
       }
       stage = "possibly_sent";
       const result = await deliver(db, row.executionHostId, request);
@@ -257,6 +263,9 @@ export async function recoverProjectOperations(db: Db): Promise<void> {
         ),
       )
       .returning();
+    for (const row of cancelled)
+      if (row.purpose === "dependency_setup")
+        await settleDependencySetup(tx, row, "failed", await databaseNow(tx));
     for (const row of cancelled)
       await rejectConfig(tx, row, await databaseNow(tx));
     for (const row of cancelled)

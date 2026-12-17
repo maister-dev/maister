@@ -22,6 +22,7 @@ import {
   readProjectMutation,
   readProjectDisposal,
   readConfigCommit,
+  readProjectSetup,
   readConfigPush,
   readProjectLookup,
   readProjectRetirement,
@@ -29,6 +30,7 @@ import {
 } from "../../runtime/execution-host-project-operation";
 
 import { registerRepositoryReads } from "./repository-read-spool";
+import { applyProjectSetup } from "./project-dependency-setup";
 import { applyManagedConfig } from "./managed-project-config";
 import { disposeManagedCheckout } from "./managed-checkout-disposal";
 import { acquireManagedCheckout } from "./managed-project-checkout";
@@ -181,6 +183,25 @@ export function registerProjectOperations(
       }
     },
   );
+  app.post<{ Params: { id: string } }>(
+    "/v1/projects/:id/setup",
+    { onRequest, bodyLimit: 4096 },
+    async (request, reply) => {
+      let claim;
+      try {
+        claim = readProjectSetup(request.body);
+      } catch {
+        return reply.code(400).send(invalid);
+      }
+      if (claim.projectId !== request.params.id)
+        return reply.code(409).send(conflict);
+      try {
+        return reply.code(202).send(await applyProjectSetup(state, claim));
+      } catch (error) {
+        return refuse(reply, error);
+      }
+    },
+  );
   for (const [path, parse] of [
     ["config-commit", readConfigCommit],
     ["config-push", readConfigPush],
@@ -309,7 +330,7 @@ export function registerProjectOperations(
         if (state.stateDirReal)
           await retireProjectEffect(state.stateDirReal, ack);
         if (
-          state.projectOperations.retiredConfigInput(ack) &&
+          state.projectOperations.retiredProjectInput(ack) &&
           state.stateDirReal
         ) {
           await rm(

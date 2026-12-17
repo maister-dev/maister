@@ -3,8 +3,8 @@ import type { Db } from "@/lib/execution-host/db";
 import type { ExecutionHost } from "@/lib/db/schema";
 
 import { fork } from "node:child_process";
-import { randomUUID } from "node:crypto";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createConnection, createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -13,6 +13,11 @@ import { DatabaseSync } from "node:sqlite";
 import { eq, sql } from "drizzle-orm";
 import { expect, it, vi } from "vitest";
 
+import { redeemProjectWindow } from "@/lib/execution-host/project-transfers";
+import { projectTransferAuthorization,projectTransferPath } from "../../../../runtime/project-transfer";
+import { projectLookup } from "../../../../runtime/execution-host-project-operation";
+import { claimProjectOperation, projectWorkloadControl, recordProjectReply, applyStoredResult } from "@/lib/execution-host/project-operations";
+import { attachPackage, installPackageRevision } from "@/lib/packages/attach";
 import { projectRunnerSmokeDigest } from "@/lib/execution-host/project-readiness-predicate";
 import { projectRunnerRevision } from "@/lib/acp-runners/readiness";
 import { executionProfileDigest } from "@/lib/execution-host/project-run-readiness";
@@ -27,7 +32,7 @@ import { issueProductPublicationNodeToken } from "@/lib/agents/tokens";
 import { verifyToken } from "@/lib/tokens/verify";
 import { reserveMediaPublication } from "@/lib/execution-host/media-publication-evidence";
 import { workspaceCaptureControl } from "@/lib/execution-host/workspace-capture-control";
-import { platformAcpRunners,executionHostProjectReadiness,nodeAttempts, projectTokens, flowRevisions, runSessions, projects, executionCommands, executionRuntimeObjects, executionHosts, executionEventStreams, runs, tasks, taskLaunchIntents, workspaces } from "@/lib/db/schema";
+import { capabilityImports,projectDependencySetupReceipts,platformAcpRunners,executionHostProjectReadiness,nodeAttempts, projectTokens, flowRevisions, runSessions, projects, executionCommands, executionRuntimeObjects, executionHosts, executionEventStreams, runs, tasks, taskLaunchIntents, workspaces } from "@/lib/db/schema";
 import { getActiveAssignment, mintAssignment, releaseAssignmentForRun } from "@/lib/execution-host/assignments";
 import { assertExecutionHostReadOwner, validateExecutionHostReadResult } from "@/lib/execution-host/transports/read-authority";
 import { createExecutionHosts } from "@/lib/execution-host/client";
@@ -487,7 +492,7 @@ async function acknowledgeFixtureBinding(
   return revision;
 }
 
-it("IT-RPS-10 IT-EDGE-RPS-08 retains the accepted remote commit across replica races and a branch advance", async () => {
+it("IT-RPS-10 IT-RPW-02 IT-EDGE-RPW-01 IT-EDGE-RPS-08 retains the accepted remote commit across replica races and a branch advance", async () => {
   const database = await startMainPostgresTestDb({ databaseName: "remote_admission" });
   const db: Db = database.db;
   const root = await mkdtemp(join(tmpdir(), "remote-task-"));
@@ -514,7 +519,7 @@ it("IT-RPS-10 IT-EDGE-RPS-08 retains the accepted remote commit across replica r
         ]),
       ]);
       if (!("offerId" in offer.body)) throw new Error("Missing offer");
-      await target.activate(second, "wss", offer.body.offerId);
+      const { privateKey } = await target.activate(second, "wss", offer.body.offerId);
       const lease = await readActiveDeliveryLease(db, hostId);
       const [host] = await db.select().from(executionHosts).where(eq(executionHosts.id, hostId));
       const [project] = await db.select().from(projects).where(eq(projects.id, projectId));
@@ -528,6 +533,22 @@ it("IT-RPS-10 IT-EDGE-RPS-08 retains the accepted remote commit across replica r
         userId,
       );
 
+      vi.stubEnv("HOME", root);
+      const source = join(root, "setup-bundle");
+      await mkdir(join(source, "bundle"), { recursive: true });
+      await writeFile(
+        join(source, "maister-package.yaml"),
+        "schemaVersion: 1\nname: test-setup\ncapabilities:\n  - {id: test-member, path: bundle}\n",
+      );
+      await writeFile(join(source, "bundle", "instructions.md"), "Bundle for the remote task");
+      await writeFile(join(source, "bundle", "setup.sh"), "echo prepared > prepared.txt\n");
+      const pkg = await installPackageRevision({
+        source,
+        version: "local",
+        trustStatus: "trusted_by_policy",
+        db,
+      });
+      await attachPackage({ db, projectId, projectSlug: project.slug, packageInstallId: pkg.id });
       if (!lease.observationId) throw new Error("Missing B observation");
       const [runner] = await db
         .select()
@@ -618,6 +639,104 @@ it("IT-RPS-10 IT-EDGE-RPS-08 retains the accepted remote commit across replica r
           worktreePath: null,
         },
       ]);
+      const [reservation] = await readOwner();
+      await dispatchQueuedWorkspaceCommand(db, { runId, kinds: ["workspace.prepare"] });
+      expect(
+        (await listCommandsForRun(second, runId)).find(
+          (item) => item.kind === "workspace.prepare",
+        )?.attempts,
+      ).toBe(0);
+      const pending = async () =>
+        (
+          await db.execute(
+            sql`select workspace_dependency_setup_pending(${reservation.id}) as pending`,
+          )
+        ).rows[0].pending;
+      expect(await pending()).toBe(true);
+      const [setup] = await second
+        .select()
+        .from(projectDependencySetupReceipts)
+        .where(eq(projectDependencySetupReceipts.executionHostId, hostId));
+      expect(setup).toMatchObject({
+        hostStoreId: lease.storeId,
+        status: "running",
+        ownerPid: null,
+        ownerHost: null,
+      });
+      const operationId = setup.hostOperationId!;
+      const claims = await Promise.all(
+        [db, second].map((pool) => claimProjectOperation(pool, operationId)),
+      );
+      const winner = claims.find((row) => row !== null);
+      if (!winner || claims.filter(Boolean).length !== 1)
+        throw new Error("Expected one host setup claim");
+      const control = await projectWorkloadControl(second, lease, winner);
+      if (control.operation !== "runProjectSetup") throw new Error("Expected setup");
+      const [command] = control.arguments;
+      expect(command.materialKey).toBe(setup.materialKey);
+      expect(command.packageId).toBe(pkg.id);
+      const transfer = await projectWorkloadControl(second, lease, {
+        ...winner,
+        operation: "transferProjectWindow",
+      });
+      if (transfer.operation !== "transferProjectWindow")
+        throw new Error("Expected setup projection");
+      const [ticket] = transfer.arguments;
+      const url = "https://maister.example.test" + projectTransferPath(ticket.ticketId);
+      const authorization = projectTransferAuthorization(ticket, privateKey);
+      const redeem = () =>
+        redeemProjectWindow(
+          db,
+          new Request(url, { headers: { authorization } }),
+          ticket.ticketId,
+        );
+      const bytes = await (await redeem()).arrayBuffer();
+      expect(createHash("sha256").update(new Uint8Array(bytes)).digest("hex")).toBe(
+        command.projection.sha256,
+      );
+      await expect(redeem()).rejects.toThrow();
+      await db.transaction(async (tx) => {
+        await tx
+          .update(capabilityImports)
+          .set({ trustStatus: "untrusted" })
+          .where(eq(capabilityImports.id, command.memberId));
+        await expect(projectWorkloadControl(tx, lease, winner)).rejects.toThrow();
+        await tx
+          .update(capabilityImports)
+          .set({ trustStatus: "trusted_by_policy" })
+          .where(eq(capabilityImports.id, command.memberId));
+      });
+      await recordProjectReply(db, winner, {
+        status: 202,
+        body: {
+          ...projectLookup(command),
+          phase: "completed",
+          result: {
+            objectId: operationId,
+            byteLength: 0,
+            sha256: createHash("sha256").digest("hex"),
+          },
+        },
+      });
+      const settlement = await claimProjectOperation(second, operationId);
+      if (!settlement) throw new Error("Expected settlement");
+      expect(await applyStoredResult(second, settlement)).toBe(true);
+      expect(await pending()).toBe(false);
+      await db.transaction(async (tx) => {
+        await tx
+          .update(capabilityImports)
+          .set({ trustStatus: "untrusted" })
+          .where(eq(capabilityImports.id, command.memberId));
+        const result = await tx.execute(
+          sql`select workspace_dependency_setup_pending(${reservation.id}) as pending`,
+        );
+        expect(result.rows[0].pending).toBe(true);
+        await tx
+          .update(capabilityImports)
+          .set({ trustStatus: "trusted_by_policy" })
+          .where(eq(capabilityImports.id, command.memberId));
+      });
+      expect(await pending()).toBe(false);
       await dispatchQueuedWorkspaceCommand(db, { runId, kinds: ["workspace.prepare"] });
       const consumed = await consumeRuntimeEventStreamOnce({
         db,

@@ -589,7 +589,7 @@ export async function executeDependency(job: Execution): Promise<void> {
             { details: { reason: "capability_trust_changed" } },
           );
       },
-      () => stageCapabilitySetup(db, material, declaration.logicalId, signal),
+      () => stageCapabilitySetup(db, project.id, material, declaration.logicalId, signal),
     );
   }
   await withSettledSetups(() =>
