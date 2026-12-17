@@ -1339,6 +1339,16 @@ it("IT-RPW-06 IT-RPW-07 IT-EDGE-RPW-04 reconciles one enrolled Git push and the 
     ).toMatchObject({ status: 200, body: { remoteHeadSha: source.head } });
     expect(writes.receivePacks).toBe(1);
     let created = 0;
+    const write = new AbortController();
+    const timeout = AbortSignal.timeout.bind(AbortSignal);
+    let intercepted = false;
+    const budget = vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+      if (!intercepted && ms === 16_000) {
+        intercepted = true;
+        return write.signal;
+      }
+      return timeout(ms);
+    });
     const pr = {
       url: "https://" + repoIdentity + "/pull/19",
       number: 19,
@@ -1353,11 +1363,22 @@ it("IT-RPW-06 IT-RPW-07 IT-EDGE-RPW-04 reconciles one enrolled Git push and the 
           targetBranch: "main",
           draft: true,
         });
-        if (created) return pr;
+        if (created) {
+          expect(input.signal?.aborted).toBe(false);
+          return pr;
+        }
         if (!input.beforeWrite) throw new Error("Expected publication fence");
         await input.beforeWrite();
         created++;
-        throw new Error("lost provider create response");
+        if (!input.signal) throw new Error("Expected a bounded PR write");
+        expect(input.signal).toBe(write.signal);
+        const expired = once(input.signal, "abort");
+        write.abort(
+          new DOMException("lost provider create response", "TimeoutError"),
+        );
+        await expired;
+        input.signal.throwIfAborted();
+        throw new Error("Expected write timeout");
       },
     });
     try {
@@ -1387,6 +1408,7 @@ it("IT-RPW-06 IT-RPW-07 IT-EDGE-RPW-04 reconciles one enrolled Git push and the 
       expect(created).toBe(1);
       expect(adapter).toHaveBeenCalledOnce();
     } finally {
+      budget.mockRestore();
       adapter.mockRestore();
     }
     const wait = { waitId: "c".repeat(64), workspaceGeneration: generation };

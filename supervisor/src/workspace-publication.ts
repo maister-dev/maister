@@ -343,7 +343,9 @@ export async function openWorkspacePullRequest(
       "Publication PR branch is invalid",
     );
 
-  const signal = AbortSignal.timeout(38_000);
+  // Keep a read-only confirmation window inside the 30-second outbound request.
+  const writeSignal = AbortSignal.timeout(handle.approved ? 16_000 : 38_000);
+  const signal = handle.approved ? AbortSignal.timeout(28_000) : writeSignal;
   const observeExactSource = async () => {
     const target = await readPublicationTarget(
       handle,
@@ -384,7 +386,7 @@ export async function openWorkspacePullRequest(
         : request.credential,
     });
 
-    await adapter.preflight(signal);
+    await adapter.preflight(writeSignal);
     let writeStarted = false;
     const intent = {
       ...(handle.approved ? { expectedHead: request.expectedHead } : {}),
@@ -399,10 +401,11 @@ export async function openWorkspacePullRequest(
       title: request.title,
       body: request.body,
       draft: request.draft,
-      signal,
+      signal: writeSignal,
       beforeWrite: async () => {
         await assertApprovedTarget?.();
         await observeExactSource();
+        writeSignal.throwIfAborted();
         writeStarted = true;
       },
     };
@@ -411,6 +414,7 @@ export async function openWorkspacePullRequest(
       await observeExactSource();
       const found = await adapter.createOrUpdatePr({
         ...intent,
+        signal,
         beforeWrite: async () => {
           throw new SupervisorError(
             "EXECUTOR_UNAVAILABLE",
