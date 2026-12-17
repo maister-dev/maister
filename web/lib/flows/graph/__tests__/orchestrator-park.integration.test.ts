@@ -161,6 +161,17 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  // Catch-up can finish the Run before its driver releases the claim. Deleting
+  // the parent during that transaction can deadlock with the release.
+  await expect
+    .poll(async () => {
+      const { rows } = await pool.query<{ id: string }>(
+        "SELECT id FROM runs WHERE flow_driver_token IS NOT NULL",
+      );
+
+      return rows;
+    }, RE_ENTRY_POLL)
+    .toEqual([]);
   await stopRuntimeEventConsumers();
   const { cancelLockedTaskLaunch } = await import("@/lib/tasks/launch-cancel");
   const intents = await db.select().from(fullSchema.taskLaunchIntents);
