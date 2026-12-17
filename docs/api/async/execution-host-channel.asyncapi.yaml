@@ -99,6 +99,8 @@ components:
                 - readRepositoryBlob
                 - readRepositoryHistory
                 - readRepositoryDiff
+                - probeProjectEnvRefs
+                - resolveProjectModels
                 - probeProjectFacade
                 - checkProjectRunner
                 - manageProjectRemotes
@@ -191,6 +193,8 @@ components:
                 - readRepositoryBlob
                 - readRepositoryHistory
                 - readRepositoryDiff
+                - probeProjectEnvRefs
+                - resolveProjectModels
                 - probeProjectFacade
                 - checkProjectRunner
                 - manageProjectRemotes

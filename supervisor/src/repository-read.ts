@@ -46,7 +46,7 @@ export function limit(): never {
 
 export function approvedSource(
   state: HostState,
-  q: RepositorySelection,
+  q: Pick<RepositorySelection, "storeId" | "projectId" | "grantRevision" | "sourceRevision">,
 ): string {
   if (q.storeId !== state.storeId) denied();
   const locator = state.boundRepository(

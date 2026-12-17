@@ -9,8 +9,14 @@ import type {
 
 import { randomUUID } from "node:crypto";
 import { and, eq, sql } from "drizzle-orm";
+import pino from "pino";
 import { z } from "zod";
 
+import { runnerEnvironmentRefs } from "./project-runner-probes";
+import {
+  type EnvironmentProbe,
+  readPresence,
+} from "../../../runtime/project-runner-probe";
 import { executionProfileDigest } from "./capability-evidence";
 import { projectRunnerSmokeDigest, runnerTransportRefusal } from "./project-readiness-predicate";
 import { facadeHttpsProbeCapability } from "../../../runtime/execution-host-facade-probe";
@@ -31,6 +37,7 @@ import { readActiveDeliveryLease } from "./enrollment/session-lease";
 import { requireAppliedProjectBinding } from "./project-binding-delivery";
 import { WorkspaceRevisionObservationSchema } from "./workspace-prepare-schema";
 
+const log = pino({ name: "project-run-readiness" });
 const readinessLifetimeMs = 60_000;
 const failedReadinessLifetimeMs = 20_000;
 const readinessRefreshLeadMs = 15_000;
@@ -149,7 +156,38 @@ async function observeCandidate(
   const adapter = diagnostic.data.adapters.find(({ id }) => id === runner.adapter);
   if (!adapter?.available)
     return adapter?.version && adapter.smoke.status === "error" ? "runner_configuration_unavailable" : "runner_adapter_unavailable";
-  if (evaluateRunnerReadiness({ runner, diagnostics: diagnostic.data }).status !== "Ready")
+  const names = runnerEnvironmentRefs(runner);
+  const envRefs = [];
+  if (names.length) {
+    if (!lease.effectiveOperations.includes("probeProjectEnvRefs"))
+      return "runner_diagnostics_unavailable";
+    const probe: EnvironmentProbe = {
+      operation: "probeProjectEnvRefs",
+      arguments: [
+        projectId,
+        {
+          hostId: lease.hostId,
+          storeId: lease.storeId,
+          projectId,
+          grantRevision: binding.revision,
+          sourceRevision: binding.sourceRevision,
+          runnerId: runner.id,
+          runnerRevision: projectRunnerRevision(runner),
+          approvedProfile: expectedDigest,
+          envRefNames: names,
+        },
+      ],
+    };
+    const result = await read(probe);
+    if (result.status !== 200) return "runner_diagnostics_unavailable";
+    envRefs.push(...readPresence(probe, result.body));
+  }
+  if (
+    evaluateRunnerReadiness({
+      runner,
+      diagnostics: { ...diagnostic.data, envRefs },
+    }).status !== "Ready"
+  )
     return "runner_configuration_unavailable";
   const observation = adapter.smoke.attestedRunnerProfiles?.find(({ profileDigest }) => profileDigest === expectedDigest);
   const checked = Date.parse(observation?.checkedAt ?? "");
@@ -220,6 +258,11 @@ export async function refreshProjectRunnerReadiness(
       sql`(${checks.inFlightUntil} > statement_timestamp() OR ${checks.lastCheckedAt} >= ${checkedAt.toISOString()}::timestamptz)`,
     ));
     if (superseded) return;
+    log.debug({
+      hostId, projectId, runnerId, runnerRevision,
+      observationAgeMs: checkedAt.getTime() - observation.observedAt.getTime(),
+      reason: reason ?? "ready",
+    }, "selected host runner observation");
     const values = {
       hostId,
       projectId,

@@ -1,4 +1,9 @@
 import "server-only";
+import {
+  type ModelProbe,
+  readRunnerProbe,
+} from "../../../runtime/project-runner-probe";
+import { requireRunnerProbe } from "./project-runner-probes";
 import type { Db } from "./db";
 import type {
   RepositoryRead,
@@ -25,6 +30,22 @@ import {
   invalidRepositoryReply as invalid,
 } from "./repository-read-authority";
 
+export function projectReadDigest(
+  request: RepositoryRead | ModelProbe,
+): string {
+  return request.operation === "resolveProjectModels"
+    ? workspaceEvidenceDigest(["model-catalog.v1", request])
+    : repositoryRequestDigest(request);
+}
+function requireRead(
+  tx: Db,
+  hostId: string,
+  request: RepositoryRead | ModelProbe,
+) {
+  return request.operation === "resolveProjectModels"
+    ? requireRunnerProbe(tx, hostId, request)
+    : requireRepositoryRead(tx, hostId, request);
+}
 type Stored = typeof objects.$inferSelect;
 function authority(
   digest: string,
@@ -54,8 +75,12 @@ export async function requireReadObject(tx: Db, object: Stored, now: Date) {
     object.expiresAt <= now
   )
     invalid();
-  const request = readRepositoryRequest(scope.operation, scope.arguments);
-  const digest = repositoryRequestDigest(request);
+  const request =
+    scope.operation === "resolveProjectModels"
+      ? readRunnerProbe(scope.operation, scope.arguments)
+      : readRepositoryRequest(scope.operation, scope.arguments);
+  if (request.operation === "probeProjectEnvRefs") invalid();
+  const digest = projectReadDigest(request);
   if (
     digest !== object.requestDigest ||
     object.authorityDigest !==
@@ -69,12 +94,12 @@ export async function requireReadObject(tx: Db, object: Stored, now: Date) {
       )
   )
     invalid();
-  return requireRepositoryRead(tx, object.executionHostId, request);
+  return requireRead(tx, object.executionHostId, request);
 }
 
 export async function reserveReadWindow(
   db: Db,
-  request: RepositoryRead,
+  request: RepositoryRead | ModelProbe,
   range: RepositoryRange,
 ): Promise<void> {
   const [, q] = request.arguments;
@@ -88,7 +113,7 @@ export async function reserveReadWindow(
     offset,
     ticketId,
   } = range;
-  const digest = repositoryRequestDigest(request);
+  const digest = projectReadDigest(request);
   const proof = authority(
     digest,
     objectId,
@@ -98,7 +123,7 @@ export async function reserveReadWindow(
     byteLength,
   );
   await db.transaction(async (tx) => {
-    const lease = await requireRepositoryRead(tx, q.hostId, request);
+    const lease = await requireRead(tx, q.hostId, request);
     const now = await databaseNow(tx);
     let expiresAt = new Date(now.getTime() + 300000);
     if (!offset) {
@@ -179,7 +204,7 @@ export async function reserveReadWindow(
 /** Retire an undelivered offer under lock or recognize a committed PUT whose ACK was lost. */
 export async function settleInterruptedRead(
   db: Db,
-  request: RepositoryRead,
+  request: RepositoryRead | ModelProbe,
   range: RepositoryRange,
 ): Promise<boolean> {
   const { ticketId, objectId } = range;
@@ -197,10 +222,7 @@ export async function settleInterruptedRead(
         ),
       )
       .for("update");
-    if (
-      !match ||
-      match.object.requestDigest !== repositoryRequestDigest(request)
-    )
+    if (!match || match.object.requestDigest !== projectReadDigest(request))
       invalid();
     await requireReadObject(tx, match.object, await databaseNow(tx));
     if (match.consumed) return true;
@@ -290,7 +312,7 @@ export async function assembledRead(tx: Db, object: Stored): Promise<Buffer> {
 
 export async function readRepositoryObject(
   tx: Db,
-  request: RepositoryRead,
+  request: RepositoryRead | ModelProbe,
   objectId: string,
 ): Promise<Buffer> {
   const [object] = await tx
@@ -298,10 +320,7 @@ export async function readRepositoryObject(
     .from(objects)
     .where(eq(objects.id, objectId))
     .for("share");
-  if (
-    !object?.sealedAt ||
-    object.requestDigest !== repositoryRequestDigest(request)
-  )
+  if (!object?.sealedAt || object.requestDigest !== projectReadDigest(request))
     invalid();
   await requireReadObject(tx, object, await databaseNow(tx));
   return assembledRead(tx, object);

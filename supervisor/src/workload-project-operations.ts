@@ -1,8 +1,17 @@
+import type { ApprovedRunner } from "./runner-smoke-engine";
+import {
+  readRunnerProbe,
+  providerEnvironmentNames,
+} from "../../runtime/project-runner-probe";
+import { createDefaultModelSourceRegistry } from "./model-catalog/sources";
+import { resolveModelCatalog } from "./model-catalog/resolve";
+import { ModelCatalogDraftSchema } from "./model-catalog/types";
 import { readDiscovery } from "../../runtime/execution-host-registration";
 import {
   inspectRegistration,
   recoverRegistrationInspections,
 } from "./registration-inspection";
+import pino from "pino";
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { settleProjectOperation } from "./managed-project-settlement";
@@ -62,6 +71,7 @@ function refuse(reply: FastifyReply, error: unknown) {
 export function registerProjectOperations(
   app: FastifyInstance,
   state: HostState,
+  approved: ApprovedRunner,
 ): void {
   app.addHook("onReady", async () => recoverRegistrationInspections(state));
   const onRequest = async (request: FastifyRequest, reply: FastifyReply) => {
@@ -72,7 +82,72 @@ export function registerProjectOperations(
         reason: "source_access_revoked",
       });
   };
-  const readRepositoryWindow = registerRepositoryReads(app, state, onRequest);
+  const { readWindow: readRepositoryWindow, stageModels } =
+    registerRepositoryReads(app, state, onRequest);
+  const sources = createDefaultModelSourceRegistry();
+  const logger = pino({ name: "project-model-catalog" });
+  for (const [path, operation] of [
+    ["env-refs", "probeProjectEnvRefs"],
+    ["model-suggestions", "resolveProjectModels"],
+  ] as const) {
+    app.post<{ Body: { projectId?: string } }>(
+      "/_workload/" + path,
+      { onRequest, bodyLimit: 32768 },
+      async (request, reply) => {
+        let probe;
+        try {
+          probe = readRunnerProbe(operation, [
+            request.body?.projectId,
+            request.body,
+          ]);
+        } catch (error) {
+          if (!(error instanceof Error)) throw error;
+          return reply.code(400).send(invalid);
+        }
+        const scope = probe.arguments[1];
+        const profile = approved(scope);
+        if (!profile) return reply.code(409).send(conflict);
+        const revision = scope.runnerRevision;
+        if (probe.operation === "probeProjectEnvRefs") {
+          const allowed = providerEnvironmentNames(profile.provider);
+          const names = probe.arguments[1].envRefNames;
+          if (!names.every((name) => allowed.includes(name)))
+            return reply.code(409).send(conflict);
+          const present = Object.fromEntries(
+            names.map((name) => [name, Boolean(process.env[name])]),
+          );
+          return reply.send({ present, revision });
+        }
+        const draft = ModelCatalogDraftSchema.parse(profile);
+        const {
+          models,
+          sources: statuses,
+          resolvedAt,
+          ttlSeconds,
+        } = await resolveModelCatalog(draft, sources, {
+          logger,
+          signal: AbortSignal.timeout(50_000),
+        });
+        if (approved(scope) !== profile) return reply.code(409).send(conflict);
+        // Error details from the provider never cross into model suggestions.
+        const bytes = Buffer.from(
+          JSON.stringify({
+            models,
+            sources: statuses.map(({ kind, status, count }) => ({
+              kind,
+              status,
+              count,
+            })),
+            resolvedAt,
+            ttlSeconds,
+          }),
+        );
+        const descriptor = await stageModels(probe, bytes);
+        if (approved(scope) !== profile) return reply.code(409).send(conflict);
+        return reply.send({ models: descriptor, revision });
+      },
+    );
+  }
 
   app.route<{ Params: { objectId: string } }>({
     method: ["GET", "PUT"],

@@ -86,6 +86,55 @@ test("EDGE-HCH-05 codec and published schema agree on commands, replies and sepa
   expect([...schema.HostReply.properties.payload.properties.operation.enum].sort()).toEqual(operations);
 });
 
+test("IT-RPW-04 IT-EDGE-RPW-03 negotiates separate named runner reads without a mutation identity", () => {
+  const scope = {
+    hostId: randomUUID(),
+    storeId: randomUUID(),
+    projectId: randomUUID(),
+    grantRevision: "1",
+    sourceRevision: "1",
+    runnerId: randomUUID(),
+    runnerRevision: "c".repeat(64),
+    approvedProfile: "d".repeat(64),
+  };
+  const frame = (operation: string, query: object) => ({
+    sessionId: randomUUID(),
+    generation: "2",
+    correlationId: randomUUID(),
+    kind: "command",
+    payload: { operation, arguments: [scope.projectId, query] },
+  });
+  for (const [name, query] of [
+    ["probeProjectEnvRefs", { ...scope, envRefNames: ["CLOUD_TOKEN"] }],
+    ["resolveProjectModels", scope],
+  ] as const) {
+    const command = readWssCommand(frame(name, query)).payload;
+    for (const channel of ["wss", "httpsPoll"] as const) {
+      const effective = effectiveExecutionHostOperations(channel, [
+        name,
+        "transferProjectWindow",
+        "project.remote-source.v1",
+        HTTPS_POLL_LEDGER_CAPABILITY,
+      ]);
+      expect(permitsExecutionHostControl(effective, command)).toBe(true);
+    }
+    expect(() =>
+      readWssCommand(frame(name, { ...query, operationId: randomUUID() })),
+    ).toThrow();
+    expect(() =>
+      readWssCommand(frame(name, { ...query, provider: { kind: "custom" } })),
+    ).toThrow();
+  }
+  expect(() =>
+    readWssCommand(
+      frame("probeProjectEnvRefs", {
+        ...scope,
+        envRefNames: ["TOKEN", "TOKEN"],
+      }),
+    ),
+  ).toThrow();
+});
+
 test("IT-RPW-03 IT-EDGE-RPW-02 requires independently negotiated sealed answer files on WSS and HTTPS", () => {
   const payload = {
     generation: 1,

@@ -118,6 +118,8 @@ export function createOutboundExecutionHostTransport(
 
   return {
     platformStatus,
+    probeProjectEnvRefs: (request) => gateway.read(hostId, request),
+    resolveProjectModels: (request) => gateway.read(hostId, request),
     listRepositoryTree: (request) => gateway.read(hostId, request),
     readRepositoryBlob: (request) => gateway.read(hostId, request),
     readRepositoryHistory: (request) => gateway.read(hostId, request),

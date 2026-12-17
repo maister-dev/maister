@@ -1,3 +1,7 @@
+import {
+  requireRunnerProbe,
+  validateRunnerReply,
+} from "../project-runner-probes";
 import { isRepositoryRead } from "../../../../runtime/repository-read";
 import { requireRepositoryRead, checkRepositoryReply } from "../repository-read-authority";
 import type { Db } from "../db";
@@ -55,6 +59,13 @@ export async function assertExecutionHostReadOwner(
   hostId: string,
   request: ExecutionHostRead,
 ): Promise<void> {
+  if (
+    request.operation === "probeProjectEnvRefs" ||
+    request.operation === "resolveProjectModels"
+  ) {
+    await db.transaction((tx) => requireRunnerProbe(tx, hostId, request));
+    return;
+  }
   if (isRepositoryRead(request)) {
     await db.transaction((tx) => requireRepositoryRead(tx, hostId, request));
     return;
@@ -131,6 +142,14 @@ export async function validateExecutionHostReadResult(
   request: ExecutionHostRead,
   result: ExecutionHostReadResult,
 ): Promise<void> {
+  if (
+    request.operation === "probeProjectEnvRefs" ||
+    request.operation === "resolveProjectModels"
+  ) {
+    await db.transaction((tx) => requireRunnerProbe(tx, hostId, request));
+    validateRunnerReply(request, result);
+    return;
+  }
   if (isRepositoryRead(request)) {
     await db.transaction((tx) => requireRepositoryRead(tx, hostId, request));
     checkRepositoryReply(request, result);

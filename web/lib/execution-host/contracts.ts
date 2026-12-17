@@ -1,3 +1,4 @@
+import type { EnvironmentProbe, ModelProbe } from "../../../runtime/project-runner-probe";
 import type { RepositoryRead } from "../../../runtime/repository-read";
 import type { ProjectOperationRelay } from "../../../runtime/execution-host-project-operation";
 import type { ProjectRunnerCheckRelay } from "../../../runtime/execution-host-runner-check";
@@ -275,6 +276,8 @@ export type RuntimeObjectReadOptions = {
 export type CommandCallOptions = { timeoutMs?: number | null };
 
 export interface ExecutionHostTransport {
+  probeProjectEnvRefs?(request: EnvironmentProbe): Promise<ExecutionHostReadResult>;
+  resolveProjectModels?(request: ModelProbe): Promise<ExecutionHostReadResult>;
   listRepositoryTree?(request: RepositoryRead): Promise<ExecutionHostReadResult>;
   readRepositoryBlob?(request: RepositoryRead): Promise<ExecutionHostReadResult>;
   readRepositoryHistory?(request: RepositoryRead): Promise<ExecutionHostReadResult>;

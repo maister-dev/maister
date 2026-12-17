@@ -32,6 +32,22 @@
     "upload": "delivery.https-poll.object-upload.v1"
   },
   "operations": {
+    "probeProjectEnvRefs": {
+      "profile": "control",
+      "direction": "webToHost",
+      "authority": "approvedRunner",
+      "owner": "host environment presence only",
+      "deadlineMs": 10000,
+      "outcome": "read"
+    },
+    "resolveProjectModels": {
+      "profile": "control",
+      "direction": "webToHost",
+      "authority": "approvedRunner",
+      "owner": "named runner model catalog and project_transfer_objects",
+      "deadlineMs": 60000,
+      "outcome": "read"
+    },
     "listRepositoryTree": {
       "profile": "control",
       "direction": "webToHost",

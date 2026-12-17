@@ -779,6 +779,11 @@ export function permitsExecutionHostControl(
     return effective.includes(workloadVariants.sendRetainedWorkspaceCommand.token);
   if (request.operation === "sendWorkspaceGitCommand")
     return effective.includes(workloadVariants.sendWorkspaceGitCommand.token);
+  if (request.operation === "resolveProjectModels")
+    return (
+      effective.includes("transferProjectWindow") &&
+      effective.includes(workloadVariants.transferProjectWindow.token)
+    );
   if (isRepositoryMethod(request.operation))
     return effective.includes(workloadVariants.transferProjectWindow.token) && effective.includes("transferProjectWindow");
   if (request.operation === "transferProjectWindow") return effective.includes(workloadVariants.transferProjectWindow.token);
@@ -799,7 +804,8 @@ export function executionHostControlTimeoutMs(
   operation: ExecutionHostControl["operation"],
   options?: { multiWindowV2?: boolean },
 ): number {
-  if (isRepositoryMethod(operation)) return 60_000;
+  if (isRepositoryMethod(operation) || operation === "resolveProjectModels")
+    return 60_000;
   if (operation === "transferProjectWindow") return 30_000;
   if (operation === "manageProjectRemotes" || operation === "disposeProjectCheckout" || operation === "runProjectSetup" || operation === "persistProjectConfig" || operation === "pushProjectConfig" || operation === "inspectRegistrationSource") return 60_000;
   if (operation === "checkProjectRunner") return PROJECT_RUNNER_CHECK_TIMEOUT_MS;

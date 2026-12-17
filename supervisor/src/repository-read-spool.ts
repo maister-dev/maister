@@ -5,6 +5,7 @@ import type {
   RepositoryPins,
   RepositoryPage,
 } from "../../runtime/repository-read";
+import type { ModelProbe } from "../../runtime/project-runner-probe";
 import type { TransferWindow } from "../../runtime/project-transfer";
 import type { HostState } from "./host-state";
 
@@ -31,7 +32,7 @@ import {
 } from "./repository-read";
 
 type Held = Readonly<{
-  scope: RepositoryRead;
+  scope: RepositoryRead | ModelProbe;
   path: string;
   pins: RepositoryPins;
   expires: number;
@@ -123,6 +124,57 @@ export function registerRepositoryReads(
     await purge(Infinity);
   });
 
+  async function hold(
+    request: Held["scope"],
+    pins: RepositoryPins,
+    bytes: Buffer,
+  ): Promise<Held> {
+    const { objectId } = pins;
+    const path = join(await root(), objectId);
+
+    if (
+      held.size >= 256 ||
+      [...held.values()].reduce(
+        (n, v) => n + v.pins.byteLength,
+        pins.byteLength,
+      ) >
+        256 * 1024 * 1024
+    )
+      limit();
+    const file = {
+      scope: request,
+      path,
+      pins,
+      expires: Date.now() + ttl,
+      next: 0,
+    };
+    held.set(objectId, file);
+    try {
+      await writeFile(path, bytes, { flag: "wx", mode: 0o600 });
+    } catch (error) {
+      held.delete(objectId);
+      throw error;
+    }
+    return file;
+  }
+  async function stageModels(request: ModelProbe, bytes: Buffer) {
+    if (!bytes.length || bytes.length > 1024 * 1024) limit();
+    const objectId = randomUUID();
+    const digest = sha256(bytes);
+    await hold(
+      request,
+      {
+        objectId,
+        generation: 1,
+        byteLength: bytes.length,
+        representation: digest,
+        etag: digest,
+      },
+      bytes,
+    );
+    return { objectId, sha256: digest, byteLength: bytes.length };
+  }
+
   async function stage(
     request: RepositoryRead,
   ): Promise<RepositoryPage | RepositoryRange> {
@@ -170,25 +222,7 @@ export function registerRepositoryReads(
 
       if (!pins.byteLength)
         return { ...pins, offset: 0, length: 0, sha256: result.sha256 };
-      const path = join(await root(), objectId);
-
-      if (
-        held.size >= 256 ||
-        [...held.values()].reduce(
-          (n, v) => n + v.pins.byteLength,
-          pins.byteLength,
-        ) >
-          256 * 1024 * 1024
-      )
-        limit();
-      file = { scope: request, path, pins, expires: Date.now() + ttl, next: 0 };
-      held.set(objectId, file);
-      try {
-        await writeFile(path, result.bytes, { flag: "wx", mode: 0o600 });
-      } catch (error) {
-        held.delete(objectId);
-        throw error;
-      }
+      file = await hold(request, pins, result.bytes);
       approvedSource(state, q);
       if (request.operation !== "readRepositoryBlob") {
         return {
@@ -283,7 +317,7 @@ export function registerRepositoryReads(
     );
   }
 
-  return async (window: TransferWindow) => {
+  const readWindow = async (window: TransferWindow) => {
     const file = held.get(window.objectId);
 
     if (!file) return null;
@@ -315,4 +349,5 @@ export function registerRepositoryReads(
 
     return bytes;
   };
+  return { readWindow, stageModels };
 }

@@ -920,6 +920,54 @@ paths:
         "400": { description: Malformed project operation. }
         "403": { description: Incorrect workload identity. }
         "409": { description: Operation scope or digest conflict. }
+  /_workload/env-refs:
+    post:
+      tags: [execution-host]
+      operationId: probeProjectEnvRefs
+      summary: Check presence of the approved runner environment references
+      description: A private workload read requires the active project binding, store and approved named runner profile. Credential values stay on the host.
+      x-remote-project-request: remote-project-execution.schema.yaml#/definitions/EnvRefProbe
+      x-remote-project-response: remote-project-execution.schema.yaml#/definitions/Presence
+      parameters:
+        - { name: X-Maister-Execution-Host-Key, in: header, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, x-json-schema: 'remote-project-execution.schema.yaml#/definitions/EnvRefProbe' }
+      responses:
+        "200":
+          description: One presence flag per requested name.
+          content:
+            application/json:
+              schema: { type: object, x-json-schema: 'remote-project-execution.schema.yaml#/definitions/Presence' }
+        "400": { description: Invalid read scope. }
+        "403": { description: Incorrect workload identity. }
+        "409": { description: Stale or unauthorized runner profile. }
+  /_workload/model-suggestions:
+    post:
+      tags: [execution-host]
+      operationId: resolveProjectModels
+      summary: Resolve models for the approved runner on this host
+      description: A private workload read requires the active project binding, store and approved named runner profile. Credential values stay on the host.
+      x-remote-project-request: remote-project-execution.schema.yaml#/definitions/ModelResolveProbe
+      x-remote-project-response: remote-project-execution.schema.yaml#/definitions/Models
+      parameters:
+        - { name: X-Maister-Execution-Host-Key, in: header, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, x-json-schema: 'remote-project-execution.schema.yaml#/definitions/ModelResolveProbe' }
+      responses:
+        "200":
+          description: Sealed object reference for the authorized project transfer.
+          content:
+            application/json:
+              schema: { type: object, x-json-schema: 'remote-project-execution.schema.yaml#/definitions/Models' }
+        "400": { description: Invalid read scope. }
+        "403": { description: Incorrect workload identity. }
+        "409": { description: Stale or unauthorized runner profile. }
   /v1/projects/{id}/setup:
     post:
       tags: [execution-host]

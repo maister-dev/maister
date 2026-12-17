@@ -6,6 +6,7 @@ import type {
   WorkspacePublicationTarget,
 } from "./workspace-prepare";
 
+import { readRunnerProbe, type RunnerProbe } from "./project-runner-probe";
 import { repositoryReadOperations } from "./repository-methods";
 import { type RepositoryRead, isRepositoryMethod, readRepositoryRequest, readRepositoryRange, readRepositoryPage } from "./repository-read";
 import { isPublicChangePath } from "./workspace-change-preview";
@@ -35,6 +36,8 @@ export const executionHostReadOperations = [
   "resolveWorkspaceRevision",
   "listWorkspaceSourceRefs",
   ...repositoryReadOperations,
+  "probeProjectEnvRefs",
+  "resolveProjectModels",
   "probeProjectFacade",
 ] as const;
 export type ExecutionHostReadOperation =
@@ -46,6 +49,7 @@ export type ProjectFacadeProbe = Readonly<{
 }>;
 
 export type ExecutionHostRead =
+  | RunnerProbe
   | RepositoryRead
   | { operation: "health"; arguments: [] }
   | { operation: "capabilities"; arguments: [] }
@@ -341,6 +345,15 @@ export function readCommand(value: unknown): ExecutionHostReadCommand {
   if (!payload || !Array.isArray(payload.arguments))
     throw new Error("Invalid execution-host read arguments");
   const { operation, arguments: args } = payload;
+  if (
+    operation === "probeProjectEnvRefs" ||
+    operation === "resolveProjectModels"
+  )
+    return {
+      ...context,
+      kind: "command",
+      payload: readRunnerProbe(operation, args),
+    };
   if (isRepositoryMethod(operation))
     return { ...context, kind: "command", payload: readRepositoryRequest(operation, args) };
   if (

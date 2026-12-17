@@ -1,3 +1,5 @@
+import { createHash, randomUUID } from "node:crypto";
+import { EXECUTION_HOST_KEY_HEADER } from "../../../runtime/execution-host-address";
 import { execFile } from "node:child_process";
 import { chmod, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -11,6 +13,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { runnerSmokeProfileDigest } from "../../../runtime/runner-smoke-profile";
 import { executeWorkloadControl } from "../connector/read-dispatch";
 import { openHostState } from "../host-state";
+import {
+  readModels,
+  type ModelProbe,
+} from "../../../runtime/project-runner-probe";
+import { registerProjectOperations } from "../workload-project-operations";
 import { registerProjectRunnerCheck } from "../runner-smoke-engine";
 import { adapterSmokeCachePath, readAdapterSmokeCache } from "../adapter-smoke-cache";
 import {
@@ -168,7 +175,7 @@ describe("smoke ACP adapter CLI helpers", () => {
     });
   }, 15_000);
 
-  it("checks the approved named Claude runner over the private workload handler", async () => {
+  it("IT-RPW-04 IT-EDGE-RPW-03 checks the approved named Claude runner over the private workload handler", async () => {
     const binaryPath = await fixtureBinary(fixturePath, [
       "--named-runner-access",
     ]);
@@ -182,11 +189,12 @@ describe("smoke ACP adapter CLI helpers", () => {
     const credentialPath = join(runtimeRoot, "anthropic-api-key");
 
     await writeFile(credentialPath, "fixture-claude-key\n", { mode: 0o644 });
-    const host = openHostState({ inMemory: true });
+    const host = openHostState({ stateDir: join(runtimeRoot, "host") });
     const workload = Fastify();
 
     try {
       const checks = registerProjectRunnerCheck(workload, host, runtimeRoot);
+      registerProjectOperations(workload, host, checks.approved);
       const runner = {
         version: 1,
         runnerId: "named-claude",
@@ -216,7 +224,7 @@ describe("smoke ACP adapter CLI helpers", () => {
       expect((await check()).status).toBe(409);
       host.applyProjectBinding({
         kind: "install",
-        projectId: "project",
+        projectId: "repo",
         repositoryId: "repo",
         revision: "1",
         sourceRevision: "1",
@@ -246,6 +254,105 @@ describe("smoke ACP adapter CLI helpers", () => {
         readiness: "ready",
         runnerSmokeProfileDigest: profileDigest,
         checkedAt: expect.any(String),
+      });
+      const scope = {
+        projectId: "repo",
+        runnerId: runner.runnerId,
+        grantRevision: "1",
+        sourceRevision: "1",
+        runnerRevision: "c".repeat(64),
+        approvedProfile: profileDigest,
+        hostId: "executor",
+        storeId: host.storeId,
+      };
+      const models: ModelProbe = {
+        operation: "resolveProjectModels",
+        arguments: ["operator", scope],
+      };
+      const catalog = await executeWorkloadControl(
+        models,
+        AbortSignal.timeout(10_000),
+        host.hostKey,
+      );
+      expect(catalog.status).toBe(200);
+      const object = readModels(models, catalog.body);
+      const window = {
+        ticketId: randomUUID(),
+        objectId: object.objectId,
+        sessionId: randomUUID(),
+        generation: "1",
+        correlationId: randomUUID(),
+        hostId: scope.hostId,
+        storeId: scope.storeId,
+        direction: "fromHost",
+        offset: 0,
+        length: object.byteLength,
+        sha256: object.sha256,
+        expiresAt: new Date(Date.now() + 30000).toISOString(),
+      };
+      const responseBytes = await workload.inject({
+        url: "/_workload/project-objects/" + object.objectId,
+        headers: {
+          [EXECUTION_HOST_KEY_HEADER]: host.hostKey,
+          "x-maister-project-window": Buffer.from(
+            JSON.stringify(window),
+          ).toString("base64url"),
+        },
+      });
+      expect(responseBytes.statusCode).toBe(200);
+      expect(
+        createHash("sha256").update(responseBytes.rawPayload).digest("hex"),
+      ).toBe(object.sha256);
+      expect(responseBytes.json().models).toHaveLength(2);
+      expect(responseBytes.body).not.toContain(runner.env.FIXTURE_SECRET);
+      const authTokenEnv = "FIXTURE_REMOTE_KEY";
+      vi.stubEnv(authTokenEnv, "never-forward-this");
+      const configured = {
+        ...runner,
+        provider: { kind: "anthropic_compatible", authTokenEnv },
+      };
+      const approvedProfile = runnerSmokeProfileDigest(configured);
+      const presence = (name: string) =>
+        executeWorkloadControl(
+          {
+            operation: "probeProjectEnvRefs",
+            arguments: [
+              "repo",
+              { ...scope, approvedProfile, envRefNames: [name] },
+            ],
+          },
+          AbortSignal.timeout(5000),
+          host.hostKey,
+        );
+      expect((await presence(authTokenEnv)).status).toBe(409);
+      const updated = await executeWorkloadControl(
+        {
+          operation: "checkProjectRunner",
+          arguments: [
+            { ...payload, runner: configured, profileDigest: approvedProfile },
+          ],
+        },
+        AbortSignal.timeout(10_000),
+      );
+      expect(updated.body).toMatchObject({ readiness: "ready" });
+      expect(
+        (
+          await executeWorkloadControl(
+            models,
+            AbortSignal.timeout(10_000),
+            host.hostKey,
+          )
+        ).status,
+      ).toBe(409);
+      expect((await presence("HOME")).status).toBe(409);
+      expect((await presence(authTokenEnv)).body).toEqual({
+        revision: scope.runnerRevision,
+        present: { [authTokenEnv]: true },
+      });
+      vi.stubEnv(authTokenEnv, undefined);
+      expect((await presence(authTokenEnv)).body).toEqual({
+        revision: scope.runnerRevision,
+        present: { [authTokenEnv]: false },
       });
       const cache = adapterSmokeCachePath(runtimeRoot);
       const evidence = await readFile(cache, "utf8");

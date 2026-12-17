@@ -267,8 +267,11 @@ export async function start(
   }
   const app = Fastify({ logger: loggerConfig });
   const hostState = bootExecutionHost({ runtimeRoot: root, logger });
-  if (listener.kind === "workload") {
-    const runnerChecks = registerProjectRunnerCheck(app, hostState, root);
+  const runnerChecks =
+    listener.kind === "workload"
+      ? registerProjectRunnerCheck(app, hostState, root)
+      : undefined;
+  if (runnerChecks) {
     const executionEnvironment = await observeProcessEnvironment();
     const identity = {
       hostKey: hostState.hostKey,
@@ -348,8 +351,8 @@ export async function start(
       workspaceRoots,
       producerPauseMaxMs: testProducerPauseMaxMs(),
       softwareRelease: release?.release,
-      workspaceSources: listener.kind === "workload"
-        ? registerWorkloadProjectBindings(app, hostState)
+      workspaceSources: runnerChecks
+        ? registerWorkloadProjectBindings(app, hostState, runnerChecks.approved)
         : undefined,
       dispatchStandRestart: standTransport?.dispatch,
       readStandReceipt: standTransport?.readReceipt,

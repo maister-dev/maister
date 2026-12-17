@@ -1,6 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import type { ProjectBindingUpdate } from "../../runtime/execution-host-project-binding";
 
+import type { ApprovedRunner } from "./runner-smoke-engine";
 import type { HostState } from "./host-state";
 import type { WorkspaceSources } from "./workspace-source";
 import { z } from "zod";
@@ -27,8 +28,9 @@ const privateFacadeProbe = z.strictObject({
 export function registerWorkloadProjectBindings(
   app: FastifyInstance,
   state: HostState,
+  approved: ApprovedRunner,
 ): WorkspaceSources {
-  registerProjectOperations(app, state);
+  registerProjectOperations(app, state, approved);
   app.get<{ Params: { repositoryId: string } }>(
     "/_workload/project-facade/:repositoryId",
     async (_request, reply) => reply.send({ state: "unready", reason: "facade_https_proof_required" }),

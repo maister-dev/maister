@@ -2512,9 +2512,13 @@ paths:
   /api/admin/acp-runners/model-suggestions:
     post:
       tags: [admin]
-      summary: Resolve model suggestions for a runner draft
+      summary: Resolve model suggestions for a local draft or an approved project runner
       description: |
-        Admin-only. Proxies a runner **draft** to the supervisor's
+        Admin-only. A project request requires settings authorization, a matching
+        runner revision, an acknowledged provider check and a fresh successful
+        check on that exact host and project grant. The selected host resolves
+        its retained provider profile. Web verifies the signed catalog transfer.
+        A draft stays local and uses the local supervisor's
         `POST /model-catalog/resolve` and returns model suggestions **grouped by
         source** for the runner modal's combobox. Secret material is accepted
         ONLY as `env:NAME` references — converted to bare names via `envRefName()`
@@ -2528,7 +2532,10 @@ paths:
         required: true
         content:
           application/json:
-            schema: { $ref: "#/components/schemas/ModelSuggestionsRequest" }
+            schema:
+              oneOf:
+                - { $ref: "#/components/schemas/ModelSuggestionsRequest" }
+                - { $ref: "#/components/schemas/ProjectModelSuggestionsRequest" }
       responses:
         "200":
           description: Model suggestions grouped by source.
@@ -52205,6 +52212,16 @@ components:
           type: string
           nullable: true
           description: Failure or refusal reason (e.g. `platform-untrusted`, `timeout`).
+    ProjectModelSuggestionsRequest:
+      type: object
+      additionalProperties: false
+      required: [projectId, hostId, runnerId, runnerRevision, acknowledgeProviderCheck]
+      properties:
+        projectId: { type: string, minLength: 1, maxLength: 128 }
+        hostId: { type: string, minLength: 1, maxLength: 128 }
+        runnerId: { type: string, minLength: 1, maxLength: 128 }
+        runnerRevision: { type: string, pattern: '^[a-f0-9]{64}$' }
+        acknowledgeProviderCheck: { type: boolean, enum: [true] }
     ModelSuggestionsRequest:
       type: object
       additionalProperties: false

@@ -26,6 +26,7 @@ import {
   tasks,
 } from "@/lib/db/schema";
 import { declareStageDHostRegistryWriter } from "@/lib/db/stage-d-writer-capability";
+import { currentRunnerProbe,requireRunnerProbe,validateRunnerReply } from "@/lib/execution-host/project-runner-probes";
 import { checkProjectRunner, runnerCheckWorkloadControl } from "@/lib/execution-host/project-runner-check";
 import { readActiveDeliveryLease } from "@/lib/execution-host/enrollment/session-lease";
 import { bindingDigest } from "@/lib/execution-host/project-bindings";
@@ -65,7 +66,7 @@ afterAll(async () => {
   await database?.stop();
 });
 
-it("IT-ONB-10 IT-EDGE-ONB-08 IT-EDGE-HBA-08 authorizes only the approved project source and rechecks owner and offer authority", async () => {
+it("IT-RPW-04 IT-EDGE-RPW-03 IT-ONB-10 IT-EDGE-ONB-08 IT-EDGE-HBA-08 authorizes only the approved project source and rechecks owner and offer authority", async () => {
   const { GET, PATCH } = await import("../route");
   const { PUT: offer, DELETE: withdraw } =
     await import("@/app/api/me/execution-hosts/[id]/offers/[projectId]/route");
@@ -303,7 +304,7 @@ it("IT-ONB-10 IT-EDGE-ONB-08 IT-EDGE-HBA-08 authorizes only the approved project
       sessionId: randomUUID(), bootId: randomUUID(), gatewayId: "gateway-fixture", mode: "httpsPoll",
       attemptId: randomUUID(), attemptDigest: "a".repeat(64), successorPublicKey: "fixture",
       effectiveOperations: [...requiredProjectRunOperations, "checkpointSession", facadeHttpsProbeCapability,
-        "checkProjectRunner", "project.runner.smoke-check.v1"],
+        "checkProjectRunner", "project.runner.smoke-check.v1", "probeProjectEnvRefs", "resolveProjectModels", "transferProjectWindow", "project.remote-source.v1"],
       expiresAt: new Date(Date.now() + 40_000), lastContactAt: new Date() });
     await tx.insert(executionHostObservations).values({ hostId, observationId, observedAt: new Date(),
       ownerSlots: 2, descriptor: { source: "enrolled" } });
@@ -443,6 +444,27 @@ it("IT-ONB-10 IT-EDGE-ONB-08 IT-EDGE-HBA-08 authorizes only the approved project
   // A failure before local cache invalidation must supersede the old positive attestation.
   const clearCooldown = () => database.db.update(executionHostRunnerCheckLocks).set({ cooldownUntil: null })
     .where(eq(executionHostRunnerCheckLocks.runnerId, runnerId));
+  const {scope} = await currentRunnerProbe(database.db,hostId,project.id,runnerId);
+  const discovery = {operation:"resolveProjectModels" as const, arguments:[projectAdmin,scope] as [string,typeof scope]};
+  await expect(requireRunnerProbe(database.db,hostId,discovery)).resolves.toMatchObject({storeId:lease.storeId});
+  await expect(requireRunnerProbe(database.db,hostId,{...discovery,arguments:[projectAdmin,{...scope,storeId:randomUUID()}]})).rejects.toThrow();
+  const env = { ...scope,envRefNames:["HOME"] };
+  const arbitrary = {operation:"probeProjectEnvRefs" as const, arguments:[project.id,env] as [string,typeof env]};
+  await expect(requireRunnerProbe(database.db,hostId,arbitrary)).rejects.toThrow();
+  for(const present of [{}, {HOME:true,UNKNOWN:true}, {HOME:"secret"}])
+    expect(()=>validateRunnerReply(arbitrary,{status:200,body:{revision:scope.runnerRevision,present}})).toThrow();
+  await clearCooldown();
+  let sent = false;
+  await expect(checkProjectRunner(database.db,actor,checkTag,input,async(id,relay)=>{
+    const result=await dispatch(id,relay);
+    sent=true;
+    await database.db.update(platformAcpRunners).set({model:"replacement-model"}).where(eq(platformAcpRunners.id,runnerId));
+    return result;
+  })).rejects.toThrow();
+  expect(sent).toBe(true);
+  expect(dispatch).toHaveBeenCalledTimes(2);
+  await expect(requireRunnerProbe(database.db,hostId,discovery)).rejects.toThrow();
+  await database.db.update(platformAcpRunners).set({model:currentRunner.model}).where(eq(platformAcpRunners.id,runnerId));
   await clearCooldown();
   await expect(checkProjectRunner(database.db, actor, checkTag, input, async () => ({
     status: 200, body: { runnerId, readiness: "runner_configuration_unavailable",
@@ -493,7 +515,7 @@ it("IT-ONB-10 IT-EDGE-ONB-08 IT-EDGE-HBA-08 authorizes only the approved project
   expect(unsupported.status).toBe(426);
   expect(await unsupported.json()).toEqual({ reason: "runner_check_unsupported" });
   gateway.mockRestore();
-  expect(dispatch).toHaveBeenCalledTimes(2);
+  expect(dispatch).toHaveBeenCalledTimes(3);
   const credential = await issueOrchestratorRunToken({ projectId: project.id, runId });
   await expect(verifyToken(credential.secret)).resolves.toMatchObject({ boundRunId: runId });
   const approvedTag = (await settings()).headers.get("etag");

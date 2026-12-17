@@ -73,7 +73,13 @@ type JsonControl = Exclude<
 function workloadReadPath(
   request: Exclude<
     ExecutionHostRead,
-    { operation: "resolveWorkspaceRevision" } | RepositoryRead
+    | {
+        operation:
+          | "resolveWorkspaceRevision"
+          | "probeProjectEnvRefs"
+          | "resolveProjectModels";
+      }
+    | RepositoryRead
   >,
 ): string {
   switch (request.operation) {
@@ -348,6 +354,16 @@ function workloadRequest(request: Exclude<JsonControl, { operation: "transferPro
   receiptLocation?: string;
 } {
   switch (request.operation) {
+    case "probeProjectEnvRefs":
+      return {
+        path: "/_workload/env-refs",
+        body: JSON.stringify(request.arguments[1]),
+      };
+    case "resolveProjectModels":
+      return {
+        path: "/_workload/model-suggestions",
+        body: JSON.stringify(request.arguments[1]),
+      };
     case "listRepositoryTree":
     case "readRepositoryBlob":
     case "readRepositoryHistory":

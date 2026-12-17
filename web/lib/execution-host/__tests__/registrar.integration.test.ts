@@ -61,6 +61,8 @@ import {
   executionHostWssOperations,
   PROTECTED_WORKSPACE_INPUTS,
 } from "../../../../runtime/execution-host-control";
+import { evaluateOperationDemand } from "../operation-demand";
+import { WORKSPACE_ANSWER_FILES } from "../../../../runtime/execution-host-profile";
 import { PROJECT_RUNNER_CHECK_CAPABILITY } from "../../../../runtime/execution-host-runner-check";
 import { facadeHttpsProbeCapability } from "../../../../runtime/execution-host-facade-probe";
 import {
@@ -1660,6 +1662,7 @@ it("IT-RPC-04 IT-SID-04: placement filters Flow v2 AI vs CLI/check form consumer
     PROJECT_RUNNER_CHECK_CAPABILITY,
     facadeHttpsProbeCapability,
     PROTECTED_WORKSPACE_INPUTS,
+    WORKSPACE_ANSWER_FILES,
   ];
   const qualOps = [...baseOps, "getWorkspaceLog", MULTI_WINDOW_OBJECT_UPLOAD_CAPABILITY];
   const baseProfileDigest = executionProfileDigest({
@@ -2011,6 +2014,14 @@ it("IT-RPC-04 IT-SID-04: placement filters Flow v2 AI vs CLI/check form consumer
       { flowRevisionId: cliFlowRevId },
     );
     expect(cliCandidate.hostId).toBe(hostUnqualId);
+    const baseLease = await readActiveDeliveryLease(db, hostUnqualId);
+    const [baseHost] = await db.select().from(fullSchema.executionHosts)
+      .where(eq(fullSchema.executionHosts.id, hostUnqualId));
+    if (!baseLease || !baseHost) throw new Error("Missing CLI fixture owner");
+    const withoutFiles = baseOps.filter((name) => name !== WORKSPACE_ANSWER_FILES);
+    await expect(evaluateOperationDemand(db, baseHost, { ...baseLease, effectiveOperations: withoutFiles }, {
+      projectId: projId, runnerIds: [runnerId], flowRevisionId: cliFlowRevId,
+    })).resolves.toMatchObject({ reason: "host_transport_operations_unavailable", missing: WORKSPACE_ANSWER_FILES });
 
     // 2. AI Flow v2 form pinned to hostUnqualId MUST be refused!
     await expect(
