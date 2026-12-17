@@ -67,6 +67,27 @@ export async function currentRunnerProbe(
   return { lease, runner, scope };
 }
 
+export async function requireRunnerApproval(
+  db: Db,
+  q: RunnerProbeScope,
+): Promise<void> {
+  const [approval] = await db
+    .select({ reason: checks.lastReason })
+    .from(checks)
+    .where(
+      and(
+        eq(checks.hostId, q.hostId),
+        eq(checks.projectId, q.projectId),
+        eq(checks.runnerId, q.runnerId),
+        eq(checks.grantRevision, BigInt(q.grantRevision)),
+        eq(checks.profileDigest, q.approvedProfile),
+        sql`${checks.lastCheckedAt} BETWEEN statement_timestamp()-interval '24 hours' AND statement_timestamp() AND ${checks.inFlightToken} IS NULL`,
+      ),
+    )
+    .for("share");
+  if (approval?.reason !== "ready") unavailable();
+}
+
 export async function requireRunnerProbe(
   db: Db,
   hostId: string,
@@ -90,21 +111,7 @@ export async function requireRunnerProbe(
     !lease.effectiveOperations.includes(request.operation)
   )
     unavailable();
-  const [approval] = await db
-    .select({ reason: checks.lastReason })
-    .from(checks)
-    .where(
-      and(
-        eq(checks.hostId, hostId),
-        eq(checks.projectId, q.projectId),
-        eq(checks.runnerId, q.runnerId),
-        eq(checks.grantRevision, BigInt(q.grantRevision)),
-        eq(checks.profileDigest, q.approvedProfile),
-        sql`${checks.lastCheckedAt} BETWEEN statement_timestamp()-interval '24 hours' AND statement_timestamp() AND ${checks.inFlightToken} IS NULL`,
-      ),
-    )
-    .for("share");
-  if (approval?.reason !== "ready") unavailable();
+  await requireRunnerApproval(db, scope);
   if (request.operation === "resolveProjectModels") {
     await assertTaskLaunchUserAuthority(db, q.projectId, request.arguments[0], [
       "editSettings",

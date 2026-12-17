@@ -17,6 +17,9 @@ import {
   readModels,
   type ModelProbe,
 } from "../../../runtime/project-runner-probe";
+import { stageProjectInput } from "../managed-project-input";
+import { readWssCommand } from "../../../runtime/execution-host-control";
+import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
 import { registerProjectOperations } from "../workload-project-operations";
 import { registerProjectRunnerCheck } from "../runner-smoke-engine";
 import { adapterSmokeCachePath, readAdapterSmokeCache } from "../adapter-smoke-cache";
@@ -194,7 +197,7 @@ describe("smoke ACP adapter CLI helpers", () => {
 
     try {
       const checks = registerProjectRunnerCheck(workload, host, runtimeRoot);
-      registerProjectOperations(workload, host, checks.approved);
+      registerProjectOperations(workload, host, checks.approved, runtimeRoot);
       const runner = {
         version: 1,
         runnerId: "named-claude",
@@ -305,6 +308,176 @@ describe("smoke ACP adapter CLI helpers", () => {
       ).toBe(object.sha256);
       expect(responseBytes.json().models).toHaveLength(2);
       expect(responseBytes.body).not.toContain(runner.env.FIXTURE_SECRET);
+      const operationId = randomUUID();
+      const probeInput = Buffer.from(
+        JSON.stringify({
+          transport: "stdio",
+          command: process.execPath,
+          args: [
+            fileURLToPath(
+              new URL("./_fixtures/fake-mcp-server.mjs", import.meta.url),
+            ),
+            "ok",
+          ],
+        }),
+      );
+      const projection = {
+        objectId: operationId,
+        byteLength: probeInput.length,
+        sha256: createHash("sha256").update(probeInput).digest("hex"),
+      };
+      const request = {
+        ...scope,
+        operationId,
+        authorityDigest: "f".repeat(64),
+        deadline: new Date(Date.now() + 30000).toISOString(),
+        bindingId: "binding",
+        serverId: "server",
+        transport: "stdio",
+        projection,
+      };
+      const command = readWssCommand({
+        sessionId: randomUUID(),
+        generation: "1",
+        correlationId: randomUUID(),
+        kind: "command",
+        payload: {
+          operation: "probeProjectMcp",
+          arguments: [
+            {
+              ...request,
+              requestDigest: workspaceEvidenceDigest([
+                "project-operation.v1",
+                "mcp_probe",
+                request,
+              ]),
+            },
+          ],
+        },
+      }).payload;
+      if (command.operation !== "probeProjectMcp" || !host.stateDirReal)
+        throw new Error("Missing MCP probe");
+      await stageProjectInput(host.stateDirReal, projection, probeInput);
+      const probeReply = await executeWorkloadControl(
+        command,
+        AbortSignal.timeout(10000),
+        host.hostKey,
+      );
+      expect(probeReply).toMatchObject({
+        status: 202,
+        body: { phase: "completed", operationId },
+      });
+      expect(
+        await executeWorkloadControl(
+          command,
+          AbortSignal.timeout(10000),
+          host.hostKey,
+        ),
+      ).toEqual(probeReply);
+      const network = Fastify();
+      let starts = 0;
+      vi.stubEnv("FIXTURE_MCP_BEARER", "executor-only-value");
+      network.post<{
+        Body: {
+          id?: number;
+          method: string;
+          params?: { protocolVersion: string };
+        };
+      }>("/mcp", async (req, reply) => {
+        if (
+          req.headers.authorization !== "Bearer executor-only-value" ||
+          req.headers["x-fixture"] !== "executor-only-value"
+        )
+          return reply.code(403).send();
+        if (req.body.method !== "initialize") return reply.code(202).send();
+        starts++;
+        return {
+          jsonrpc: "2.0",
+          id: req.body.id,
+          result: {
+            protocolVersion: req.body.params?.protocolVersion,
+            capabilities: {},
+            serverInfo: { name: "fixture", version: "1" },
+          },
+        };
+      });
+      const url = await network.listen({ port: 0, host: "127.0.0.1" });
+      try {
+        const input = Buffer.from(
+          JSON.stringify({
+            transport: "http",
+            url: url + "/mcp",
+            headers: { "X-Fixture": "env:FIXTURE_MCP_BEARER" },
+            bearerTokenEnv: "env:FIXTURE_MCP_BEARER",
+          }),
+        );
+        const objectId = randomUUID();
+        const file = {
+          objectId,
+          byteLength: input.length,
+          sha256: createHash("sha256").update(input).digest("hex"),
+        };
+        const payload = {
+          ...request,
+          operationId: objectId,
+          projection: file,
+          transport: "http",
+        };
+        const frame = {
+          sessionId: randomUUID(),
+          generation: "1",
+          correlationId: randomUUID(),
+          kind: "command",
+          payload: {
+            operation: "probeProjectMcp",
+            arguments: [
+              {
+                ...payload,
+                requestDigest: workspaceEvidenceDigest([
+                  "project-operation.v1",
+                  "mcp_probe",
+                  payload,
+                ]),
+              },
+            ],
+          },
+        };
+        const probe = readWssCommand(frame).payload;
+        if (probe.operation !== "probeProjectMcp")
+          throw new Error("Expected HTTP probe");
+        expect(() =>
+          readWssCommand({
+            ...frame,
+            payload: {
+              ...frame.payload,
+              arguments: [
+                { ...frame.payload.arguments[0], bindingId: "other" },
+              ],
+            },
+          }),
+        ).toThrow();
+        await stageProjectInput(host.stateDirReal, file, input);
+        const result = await executeWorkloadControl(
+          probe,
+          AbortSignal.timeout(10000),
+          host.hostKey,
+        );
+        expect(result).toMatchObject({
+          status: 202,
+          body: { phase: "completed", operationId: objectId },
+        });
+        expect(JSON.stringify(result)).not.toContain("executor-only-value");
+        expect(
+          await executeWorkloadControl(
+            probe,
+            AbortSignal.timeout(10000),
+            host.hostKey,
+          ),
+        ).toEqual(result);
+        expect(starts).toBe(1);
+      } finally {
+        await network.close();
+      }
       const authTokenEnv = "FIXTURE_REMOTE_KEY";
       vi.stubEnv(authTokenEnv, "never-forward-this");
       const configured = {

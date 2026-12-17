@@ -1197,6 +1197,7 @@ Concealed sources respond with the existing generic 404. The preview outcome `in
 | 409 | `CONFLICT` | `registration_preview_stale` | Review a fresh HEAD, manifest and consent epoch. |
 | 409 | `CONFLICT` | `non_run_operation_conflict` | Reload the original decision for a reused key or stale fence. |
 | 409 | `PRECONDITION` | `project_binding_required` | Complete approval and binding acknowledgement. |
+| 409 | `PRECONDITION` | `mcp_probe_failed` | Check the selected host's MCP configuration, environment references and connectivity. |
 | 409 | `PRECONDITION` | `host_setup_unverified` | Verify setup for this store and material. |
 | 413 | `PRECONDITION` | `source_limit_exceeded` | Request a bounded range or reduce manifest size. |
 | 422 | `CONFIG` | `source_locator_unapproved` | Review the approved credential-free Git destination. |

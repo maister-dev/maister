@@ -112,6 +112,14 @@
       "deadlineMs": 60000,
       "outcome": "reconcileReceipt"
     },
+    "probeProjectMcp": {
+      "profile": "control",
+      "direction": "webToHost",
+      "authority": "approvedRunner",
+      "owner": "project_host_operations and non_run_command_receipts",
+      "deadlineMs": 60000,
+      "outcome": "reconcileReceipt"
+    },
     "runProjectSetup": {
       "profile": "control",
       "direction": "webToHost",

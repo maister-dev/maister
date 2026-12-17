@@ -1846,6 +1846,8 @@ export async function dispatchProjectOperation(
     return transport.disposeProjectCheckout({ ...request, operation: method });
   if (method === "runProjectSetup" && transport.runProjectSetup)
     return transport.runProjectSetup({ ...request, operation: method });
+  if (method === "probeProjectMcp" && transport.probeProjectMcp)
+    return transport.probeProjectMcp({ ...request, operation: method });
   if (method === "persistProjectConfig" && transport.persistProjectConfig)
     return transport.persistProjectConfig({ ...request, operation: method });
   if (method === "pushProjectConfig" && transport.pushProjectConfig)

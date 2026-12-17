@@ -1,4 +1,5 @@
 import "server-only";
+import { activeMcpProbe } from "./project-mcp-authority";
 import { activeSetup, settleDependencySetup } from "./project-setup-authority";
 import {
   activeConfig,
@@ -33,7 +34,7 @@ import type { ExecutionHostReadResult } from "../../../runtime/execution-host-re
 import type { Db } from "./db";
 import type { ActiveDeliveryLease } from "./enrollment/session-lease";
 
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 
 import { and, eq, isNull, lte, sql } from "drizzle-orm";
 import pino from "pino";
@@ -315,6 +316,8 @@ function writerMethod(row: Operation): ProjectOperationRelay["operation"] {
       return "inspectRegistrationSource";
     case "checkout_disposal":
       return "disposeProjectCheckout";
+    case "mcp_probe":
+      return "probeProjectMcp";
     case "dependency_setup":
       return "runProjectSetup";
     case "config_commit":
@@ -329,6 +332,7 @@ function receiptStatus(operation: ProjectOperationRelay["operation"]): number {
   return [
     "manageProjectRemotes",
     "disposeProjectCheckout",
+    "probeProjectMcp",
     "runProjectSetup",
     "persistProjectConfig",
     "pushProjectConfig",
@@ -474,6 +478,7 @@ function matchesClaim(
       ? row.state === "reconciliation_required"
       : (relay.operation === writerMethod(row) ||
           ((row.purpose === "config_commit" ||
+            row.purpose === "mcp_probe" ||
             row.purpose === "dependency_setup") &&
             relay.operation === "transferProjectWindow")) &&
         (row.state === "delivering" ||
@@ -540,6 +545,11 @@ export async function projectWorkloadControl(
       arguments: [{ ...lookup(row), appliedDigest: relay.arguments[2] }],
     };
   if (row.deadlineAt <= now) conflict();
+  if (relay.operation === "probeProjectMcp")
+    return {
+      operation: relay.operation,
+      arguments: [(await activeMcpProbe(db, row)).command],
+    };
   if (relay.operation === "runProjectSetup")
     return {
       operation: relay.operation,
@@ -594,6 +604,14 @@ function matchingReply(
     workspaceEvidenceDigest(lookup(row))
   )
     conflict();
+  if (
+    row.purpose === "mcp_probe" &&
+    receipt.phase === "completed" &&
+    (receipt.result.objectId !== row.id ||
+      receipt.result.byteLength !== 0 ||
+      receipt.result.sha256 !== createHash("sha256").digest("hex"))
+  )
+    conflict();
   return receipt;
 }
 
@@ -605,10 +623,11 @@ async function applyProjectResult(
   const receipt = readProjectReceipt(row.receiptRef);
   if (receipt.phase !== "completed") conflict();
   let failure = null;
-  if (row.purpose === "dependency_setup") {
+  if (row.purpose === "mcp_probe" || row.purpose === "dependency_setup") {
     if (receipt.result.byteLength !== 0 || receipt.result.objectId !== row.id)
       conflict();
-    await settleDependencySetup(tx, row, "succeeded", now);
+    if (row.purpose === "dependency_setup")
+      await settleDependencySetup(tx, row, "succeeded", now);
   } else if (row.purpose === "checkout_disposal") {
     if (receipt.result.byteLength !== 0 || receipt.result.objectId !== row.id)
       conflict();
@@ -926,7 +945,8 @@ export async function retryProjectOperation(
     if (row.appliedAt) return id;
     if (row.state === "queued") {
       if (row.deadlineAt <= now || row.attempts >= row.maxAttempts) conflict();
-      if (row.purpose === "dependency_setup") await activeSetup(tx, row);
+      if (row.purpose === "mcp_probe") await activeMcpProbe(tx, row);
+      else if (row.purpose === "dependency_setup") await activeSetup(tx, row);
       else if (row.purpose === "checkout_disposal")
         await activeDisposal(tx, row);
       else if (row.purpose === "config_commit" || row.purpose === "config_push")

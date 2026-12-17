@@ -968,6 +968,30 @@ paths:
         "400": { description: Invalid read scope. }
         "403": { description: Incorrect workload identity. }
         "409": { description: Stale or unauthorized runner profile. }
+  /_workload/mcp-probe:
+    post:
+      tags: [execution-host]
+      operationId: probeProjectMcp
+      summary: Initialize an approved external MCP server on the selected host
+      description: Require a durable claim for the exact binding, runner and sealed material before process creation or network access. Resolve references on the host and return only the scoped receipt.
+      x-remote-project-request: remote-project-execution.schema.yaml#/definitions/McpProbe
+      x-remote-project-response: remote-project-execution.schema.yaml#/definitions/Receipt
+      parameters:
+        - { name: X-Maister-Execution-Host-Key, in: header, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, x-json-schema: 'remote-project-execution.schema.yaml#/definitions/McpProbe' }
+      responses:
+        "202":
+          description: Scoped non-Run receipt.
+          content:
+            application/json:
+              schema: { type: object, x-json-schema: 'remote-project-execution.schema.yaml#/definitions/Receipt' }
+        "400": { description: Malformed project operation. }
+        "403": { description: Incorrect workload identity. }
+        "409": { description: Operation scope or digest conflict. }
   /v1/projects/{id}/setup:
     post:
       tags: [execution-host]

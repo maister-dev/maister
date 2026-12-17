@@ -29,8 +29,9 @@ export function registerWorkloadProjectBindings(
   app: FastifyInstance,
   state: HostState,
   approved: ApprovedRunner,
+  runtimeRoot: string,
 ): WorkspaceSources {
-  registerProjectOperations(app, state, approved);
+  registerProjectOperations(app, state, approved, runtimeRoot);
   app.get<{ Params: { repositoryId: string } }>(
     "/_workload/project-facade/:repositoryId",
     async (_request, reply) => reply.send({ state: "unready", reason: "facade_https_proof_required" }),

@@ -151,6 +151,7 @@ export async function bootHost(
           app,
           hostState,
           registerProjectRunnerCheck(app, hostState, runtimeRoot).approved,
+          runtimeRoot,
         )
       : undefined,
     workspaceRoots,

@@ -1,3 +1,4 @@
+import type { RunnerProbeScope } from "./project-runner-probe";
 import { remoteChange, type RemoteChange } from "./managed-remote";
 import {
   discoveryReceipt,
@@ -125,7 +126,10 @@ export type ProjectFailure =
   | {
       status: 409;
       code: "PRECONDITION";
-      reason: "project_binding_required" | "host_setup_unverified";
+      reason:
+        | "project_binding_required"
+        | "host_setup_unverified"
+        | "mcp_probe_failed";
     }
   | { status: 409; code: "CONFLICT"; reason: "non_run_operation_conflict" }
   | {
@@ -375,7 +379,8 @@ export function readProjectReceipt(value: unknown): ProjectReceipt {
       e?.code === "PRECONDITION" &&
       e.status === 409 &&
       (e.reason === "project_binding_required" ||
-        e.reason === "host_setup_unverified")
+        e.reason === "host_setup_unverified" ||
+        e.reason === "mcp_probe_failed")
     )
       return {
         ...lookupFromFields(rejected),
@@ -674,7 +679,90 @@ export function readProjectSetup(input: unknown): ProjectSetup {
   return command;
 }
 
+export type ProjectMcpProbe = ProjectLookup &
+  RunnerProbeScope &
+  Readonly<{
+    authorityDigest: string;
+    deadline: string;
+    bindingId: string;
+    serverId: string;
+    transport: "stdio" | "sse" | "http";
+    projection: ProjectObject;
+  }>;
+
+export function projectMcpProbeDigest(
+  input: Omit<ProjectMcpProbe, "requestDigest"> & { requestDigest?: string },
+): string {
+  const { requestDigest: _, ...payload } = input;
+  return workspaceEvidenceDigest([
+    "project-operation.v1",
+    "mcp_probe",
+    payload,
+  ]);
+}
+export function readProjectMcpProbe(value: unknown): ProjectMcpProbe {
+  const r = exactRecord(value, [
+    ...lookupFields,
+    "authorityDigest",
+    "deadline",
+    "projectId",
+    "sourceRevision",
+    "grantRevision",
+    "runnerId",
+    "runnerRevision",
+    "approvedProfile",
+    "bindingId",
+    "serverId",
+    "transport",
+    "projection",
+  ]);
+  if (
+    !r ||
+    !matches(r.authorityDigest, digest) ||
+    !matches(r.projectId, id) ||
+    !matches(r.bindingId, id) ||
+    !matches(r.serverId, id) ||
+    !matches(r.runnerId, id) ||
+    !matches(r.runnerRevision, digest) ||
+    !matches(r.approvedProfile, digest) ||
+    !isRuntimeEventWatermark(r.sourceRevision) ||
+    !isRuntimeEventWatermark(r.grantRevision) ||
+    r.grantRevision === "0" ||
+    (r.transport !== "stdio" &&
+      r.transport !== "sse" &&
+      r.transport !== "http") ||
+    typeof r.deadline !== "string" ||
+    !Number.isFinite(Date.parse(r.deadline)) ||
+    new Date(r.deadline).toISOString() !== r.deadline
+  )
+    throw new Error("Invalid project MCP probe");
+  const command: ProjectMcpProbe = {
+    ...lookupFromFields(r),
+    authorityDigest: r.authorityDigest,
+    deadline: r.deadline,
+    projectId: r.projectId,
+    grantRevision: r.grantRevision,
+    sourceRevision: r.sourceRevision,
+    runnerId: r.runnerId,
+    runnerRevision: r.runnerRevision,
+    approvedProfile: r.approvedProfile,
+    bindingId: r.bindingId,
+    serverId: r.serverId,
+    transport: r.transport,
+    projection: readProjectObject(r.projection),
+  };
+  if (
+    command.projection.objectId !== command.operationId ||
+    !command.projection.byteLength ||
+    command.projection.byteLength > 65536 ||
+    command.requestDigest !== projectMcpProbeDigest(command)
+  )
+    throw new Error("Invalid MCP probe material");
+  return command;
+}
+
 const settlementPurposes = [
+  "mcp_probe",
   "dependency_setup",
   "remote_mutation",
   "registration_inspect",
@@ -715,6 +803,7 @@ export const projectOperationNames = [
   "transferProjectWindow",
   "manageProjectRemotes",
   "disposeProjectCheckout",
+  "probeProjectMcp",
   "runProjectSetup",
   "persistProjectConfig",
   "pushProjectConfig",
@@ -726,6 +815,7 @@ export const projectOperationNames = [
 export type ProjectControl =
   | { operation: "inspectRegistrationSource"; arguments: [Discovery] }
   | { operation: "transferProjectWindow"; arguments: [TransferWindow] }
+  | { operation: "probeProjectMcp"; arguments: [ProjectMcpProbe] }
   | { operation: "runProjectSetup"; arguments: [ProjectSetup] }
   | { operation: "persistProjectConfig"; arguments: [ProjectConfigCommit] }
   | { operation: "pushProjectConfig"; arguments: [ProjectConfigPush] }

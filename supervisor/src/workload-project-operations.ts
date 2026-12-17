@@ -32,6 +32,7 @@ import {
   readProjectDisposal,
   readConfigCommit,
   readProjectSetup,
+  readProjectMcpProbe,
   readConfigPush,
   readProjectLookup,
   readProjectRetirement,
@@ -39,6 +40,7 @@ import {
 } from "../../runtime/execution-host-project-operation";
 
 import { registerRepositoryReads } from "./repository-read-spool";
+import { applyProjectMcpProbe } from "./project-mcp-probe";
 import { applyProjectSetup } from "./project-dependency-setup";
 import { applyManagedConfig } from "./managed-project-config";
 import { disposeManagedCheckout } from "./managed-checkout-disposal";
@@ -72,6 +74,7 @@ export function registerProjectOperations(
   app: FastifyInstance,
   state: HostState,
   approved: ApprovedRunner,
+  runtimeRoot: string,
 ): void {
   app.addHook("onReady", async () => recoverRegistrationInspections(state));
   const onRequest = async (request: FastifyRequest, reply: FastifyReply) => {
@@ -253,6 +256,38 @@ export function registerProjectOperations(
         if (receipt.phase === "rejected")
           return reply.code(receipt.error.status).send(receipt.error);
         return reply.code(409).send(conflict);
+      } catch (error) {
+        return refuse(reply, error);
+      }
+    },
+  );
+  app.post(
+    "/_workload/mcp-probe",
+    { onRequest, bodyLimit: 4096 },
+    async (request, reply) => {
+      let claim;
+      try {
+        claim = readProjectMcpProbe(request.body);
+      } catch {
+        return reply.code(400).send(invalid);
+      }
+      try {
+        const receipt = await applyProjectMcpProbe(
+          state,
+          claim,
+          approved,
+          runtimeRoot,
+        );
+        request.log.info(
+          {
+            operationId: claim.operationId,
+            projectId: claim.projectId,
+            transport: claim.transport,
+            phase: receipt.phase,
+          },
+          "scoped MCP probe settled",
+        );
+        return reply.code(202).send(receipt);
       } catch (error) {
         return refuse(reply, error);
       }

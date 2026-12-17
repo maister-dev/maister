@@ -138,7 +138,20 @@ export async function probeMcpServer(
   } catch (err) {
     return { ok: false, reason: errorMessage(err) };
   } finally {
-    // Deferred-release on EVERY path — SDK close() escalates SIGTERM → SIGKILL.
-    await transport.close().catch(() => {});
+    // The SDK may return from close immediately after sending SIGKILL.
+    // A scoped receipt must wait for positive evidence that the child exited.
+    if (transport instanceof StdioClientTransport && transport.pid) {
+      const previous = transport.onclose;
+      const closed = new Promise<void>((resolve) => {
+        transport.onclose = () => {
+          resolve();
+          previous?.();
+        };
+      });
+      await transport.close();
+      await withTimeout(2_000, closed);
+    } else {
+      await transport.close();
+    }
   }
 }

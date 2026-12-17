@@ -1,4 +1,5 @@
 import "server-only";
+import { activeMcpProbe } from "./project-mcp-authority";
 import { activeSetup } from "./project-setup-authority";
 import { activeConfig, configSettlement } from "./project-config-authority";
 import { assembledRead, requireReadObject } from "./repository-transfer";
@@ -72,6 +73,7 @@ async function projectInput(tx: Db, operationId: string) {
   if (
     !owner ||
     (owner.purpose !== "config_commit" &&
+      owner.purpose !== "mcp_probe" &&
       owner.purpose !== "dependency_setup") ||
     owner.completedAt ||
     !owner.claimToken ||
@@ -80,6 +82,7 @@ async function projectInput(tx: Db, operationId: string) {
     owner.deadlineAt <= (await databaseNow(tx))
   )
     invalid();
+  if (owner.purpose === "mcp_probe") return activeMcpProbe(tx, owner);
   if (owner.purpose === "dependency_setup") return activeSetup(tx, owner);
   const { command, bytes } = await activeConfig(tx, owner);
   if (!("projection" in command) || !bytes) invalid();
@@ -148,6 +151,7 @@ export async function issueProjectWindow(
       .where(eq(ops.id, id));
     if (
       (operation?.purpose === "config_commit" ||
+        operation?.purpose === "mcp_probe" ||
         operation?.purpose === "dependency_setup") &&
       !operation.completedAt
     )

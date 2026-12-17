@@ -10,7 +10,7 @@ import { projectRunnerSmokeDigest } from "@/lib/execution-host/project-readiness
 import { readPersonalHostInventory } from "@/lib/execution-host/personal-inventory";
 import { enrolledLaunchRunnerPreview } from "@/lib/execution-host/project-placement";
 import { executionProfileDigest, noteInteractiveRunnerDemand, pendingProjectRunnerReadiness, refreshProjectRunnerReadiness } from "@/lib/execution-host/project-run-readiness";
-import { closeDb } from "@/lib/db/client";
+import { closeDb, getDb } from "@/lib/db/client";
 import {
   executionHostEnrollments,
   executionHostCredentials,
@@ -23,9 +23,15 @@ import {
   executionHosts,
   projectMembers,
   projects,
+  projectMcpBindings,
+  platformMcpServers,
+  projectHostOperations,
   tasks,
 } from "@/lib/db/schema";
 import { declareStageDHostRegistryWriter } from "@/lib/db/stage-d-writer-capability";
+import { projectLookup } from "../../../../../../../../../runtime/execution-host-project-operation";
+import { reserveMcpProbe } from "@/lib/execution-host/project-mcp-authority";
+import { claimProjectOperation,projectWorkloadControl,recordProjectReply,applyStoredResult } from "@/lib/execution-host/project-operations";
 import { currentRunnerProbe,requireRunnerProbe,validateRunnerReply } from "@/lib/execution-host/project-runner-probes";
 import { checkProjectRunner, runnerCheckWorkloadControl } from "@/lib/execution-host/project-runner-check";
 import { readActiveDeliveryLease } from "@/lib/execution-host/enrollment/session-lease";
@@ -303,7 +309,7 @@ it("IT-RPW-04 IT-EDGE-RPW-03 IT-ONB-10 IT-EDGE-ONB-08 IT-EDGE-HBA-08 authorizes 
     await tx.insert(executionHostDelivery).values({ hostId, generation: 1n, credentialGeneration: 1n,
       sessionId: randomUUID(), bootId: randomUUID(), gatewayId: "gateway-fixture", mode: "httpsPoll",
       attemptId: randomUUID(), attemptDigest: "a".repeat(64), successorPublicKey: "fixture",
-      effectiveOperations: [...requiredProjectRunOperations, "checkpointSession", facadeHttpsProbeCapability,
+      effectiveOperations: [...new Set([...requiredProjectRunOperations,"probeProjectMcp","capacity.local-claims.v1","getProjectOperationReceipt","settleProjectOperation","retireProjectOperation"]), "checkpointSession", facadeHttpsProbeCapability,
         "checkProjectRunner", "project.runner.smoke-check.v1", "probeProjectEnvRefs", "resolveProjectModels", "transferProjectWindow", "project.remote-source.v1"],
       expiresAt: new Date(Date.now() + 40_000), lastContactAt: new Date() });
     await tx.insert(executionHostObservations).values({ hostId, observationId, observedAt: new Date(),
@@ -448,6 +454,38 @@ it("IT-RPW-04 IT-EDGE-RPW-03 IT-ONB-10 IT-EDGE-ONB-08 IT-EDGE-HBA-08 authorizes 
   const discovery = {operation:"resolveProjectModels" as const, arguments:[projectAdmin,scope] as [string,typeof scope]};
   await expect(requireRunnerProbe(database.db,hostId,discovery)).resolves.toMatchObject({storeId:lease.storeId});
   await expect(requireRunnerProbe(database.db,hostId,{...discovery,arguments:[projectAdmin,{...scope,storeId:randomUUID()}]})).rejects.toThrow();
+  const rollbackProbe=Error("rollback MCP probe fixture");
+  await expect(getDb().transaction(async tx=>{
+    const targetId=randomUUID(),bindingId=randomUUID();
+    await tx.update(projects).set({defaultRunnerId:runnerId,executionHostAutoPlacement:true}).where(eq(projects.id,project.id));
+    await tx.insert(platformMcpServers).values({id:targetId,enabled:true,transport:"http",url:"https://external.example.test/mcp",headers:{"X-API":"env:SECRET_REF"},trustStatus:"trusted"});
+    await tx.insert(projectMcpBindings).values({id:bindingId,projectId:project.id,refId:targetId,targetKind:"platform",targetId});
+    const reserve=()=>reserveMcpProbe(tx,project.id,projectAdmin,hostId,{refId:targetId});
+    const id=await reserve();
+    expect(await reserve()).toBe(id);
+    const [owner]=await tx.select().from(projectHostOperations).where(eq(projectHostOperations.id,id));
+    expect(JSON.stringify(owner.requestPayload)).not.toMatch(/SECRET_REF|external\.example/);
+    const claim=await claimProjectOperation(tx,id);
+    if(!claim||claim.operation!=="probeProjectMcp")throw new Error("Missing probe claim");
+    expect(await claimProjectOperation(tx,id)).toBeNull();
+    const control=await projectWorkloadControl(tx,lease,claim);
+    if(control.operation!=="probeProjectMcp")throw new Error("Missing probe command");
+    expect(await projectWorkloadControl(tx,lease,{...claim,operation:"transferProjectWindow"})).toMatchObject({operation:"transferProjectWindow"});
+    await tx.update(projectMcpBindings).set({configOverlay:{headerRemap:{"X-API":"env:OTHER"}}}).where(eq(projectMcpBindings.id,bindingId));
+    await expect(projectWorkloadControl(tx,lease,claim)).rejects.toThrow();
+    await tx.update(projectMcpBindings).set({configOverlay:{}}).where(eq(projectMcpBindings.id,bindingId));
+    await tx.update(platformMcpServers).set({supportedAgents:["codex"]}).where(eq(platformMcpServers.id,targetId));
+    await expect(projectWorkloadControl(tx,lease,claim)).rejects.toThrow();
+    await tx.update(platformMcpServers).set({supportedAgents:["claude"]}).where(eq(platformMcpServers.id,targetId));
+    await tx.update(projectHostOperations).set({leaseExpiresAt:new Date(Date.now()-1000),nextAttemptAt:new Date(Date.now()-1000)}).where(eq(projectHostOperations.id,id));
+    const lookup=await claimProjectOperation(tx,id);
+    if(lookup?.operation!=="getProjectOperationReceipt")throw Error("Must reconcile lost response without another initialize");
+    await recordProjectReply(tx,lookup,{status:200,body:{...projectLookup(control.arguments[0]),phase:"completed",result:{objectId:id,byteLength:0,sha256:createHash("sha256").digest("hex")}}});
+    const settle=await claimProjectOperation(tx,id);
+    if(!settle)throw Error("Missing probe settlement");
+    expect(await applyStoredResult(tx,settle)).toBe(true);
+    throw rollbackProbe;
+  })).rejects.toBe(rollbackProbe);
   const env = { ...scope,envRefNames:["HOME"] };
   const arbitrary = {operation:"probeProjectEnvRefs" as const, arguments:[project.id,env] as [string,typeof env]};
   await expect(requireRunnerProbe(database.db,hostId,arbitrary)).rejects.toThrow();

@@ -7,6 +7,7 @@ import type { DatabaseSync } from "node:sqlite";
 import type {
   ProjectMutation,
   ProjectSetup,
+  ProjectMcpProbe,
   ProjectConfigCommand,
   ProjectDisposal,
   ProjectLookup,
@@ -25,6 +26,7 @@ import {
   configDestinationDigest,
   readConfigCommit,
   readProjectSetup,
+  readProjectMcpProbe,
   readConfigPush,
   projectRemoteTargetDigest,
   isAcquisition,
@@ -312,7 +314,7 @@ export function projectReceiptStore(ctx: ReceiptContext) {
         .map((row) => String(row.operation_id)),
     );
   }
-  function requireSetup(claim: ProjectSetup): void {
+  function requireSetup(claim: ProjectSetup | ProjectMcpProbe): void {
     ctx.assertPhysicalAdmission();
     if (
       now().toISOString() >= claim.deadline ||
@@ -324,11 +326,18 @@ export function projectReceiptStore(ctx: ReceiptContext) {
     )
       throw new SupervisorError(
         "PRECONDITION",
-        "Setup requires an active project binding",
+        "A project workload requires an active binding",
       );
   }
   function acceptSetup(input: ProjectSetup): ProjectReceipt | null {
-    const claim = readProjectSetup(input);
+    return acceptBoundInput(readProjectSetup(input));
+  }
+  function acceptMcpProbe(input: ProjectMcpProbe): ProjectReceipt | null {
+    return acceptBoundInput(readProjectMcpProbe(input));
+  }
+  function acceptBoundInput(
+    claim: ProjectSetup | ProjectMcpProbe,
+  ): ProjectReceipt | null {
     return write(() => {
       const prior = lookup(claim);
       if (prior) return prior;
@@ -337,9 +346,10 @@ export function projectReceiptStore(ctx: ReceiptContext) {
       db.prepare(
         `INSERT INTO non_run_command_receipts
         (operation_id,purpose,host_key,host_id,store_id,project_id,authority_digest,request_sha256,phase,created_at,updated_at,expires_at)
-        VALUES (?,'dependency_setup',?,?,?,?,?,?,'accepted',?,?,?)`,
+        VALUES (?,?,?,?,?,?,?,?,'accepted',?,?,?)`,
       ).run(
         claim.operationId,
+        "bindingId" in claim ? "mcp_probe" : "dependency_setup",
         ctx.hostKey,
         claim.hostId,
         claim.storeId,
@@ -707,7 +717,7 @@ export function projectReceiptStore(ctx: ReceiptContext) {
     const row = load(key);
     return (
       !!row?.retired_at &&
-      ["config_commit", "dependency_setup"].includes(row.purpose)
+      ["config_commit", "dependency_setup", "mcp_probe"].includes(row.purpose)
     );
   }
   function retiredObject(key: ProjectLookup): ProjectObject | null {
@@ -726,6 +736,7 @@ export function projectReceiptStore(ctx: ReceiptContext) {
     requireDisposal,
     acceptInspection,
     acceptSetup,
+    acceptMcpProbe,
     requireSetup,
     rejectInterruptedInspections,
     completeInspection: (receipt: ProjectReceipt) => {

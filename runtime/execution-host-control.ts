@@ -2,7 +2,19 @@ import { readDiscovery, readDiscoveryPreview } from "./execution-host-registrati
 import { readTransferWindow } from "./project-transfer";
 import type { ProjectControl, ProjectOperationRelay } from "./execution-host-project-operation";
 import { isRepositoryMethod } from "./repository-read";
-import { readProjectSetup, readConfigCommit, readConfigPush, readProjectDisposal, readProjectMutation, readProjectLookup, readProjectSettlement, readProjectRetirement, readProjectReceipt, projectOperationNames } from "./execution-host-project-operation";
+import {
+  readProjectMcpProbe,
+  readProjectSetup,
+  readConfigCommit,
+  readConfigPush,
+  readProjectDisposal,
+  readProjectMutation,
+  readProjectLookup,
+  readProjectSettlement,
+  readProjectRetirement,
+  readProjectReceipt,
+  projectOperationNames,
+} from "./execution-host-project-operation";
 import type { WorkspaceAttachmentCapture } from "./workspace-change-preview";
 import type {
   ExecutionHostRead,
@@ -788,7 +800,12 @@ export function permitsExecutionHostControl(
     return effective.includes(workloadVariants.transferProjectWindow.token) && effective.includes("transferProjectWindow");
   if (request.operation === "transferProjectWindow") return effective.includes(workloadVariants.transferProjectWindow.token);
   if (request.operation === "inspectRegistrationSource")
-    return effective.includes(workloadVariants.inspectRegistrationSource.token) && effective.includes(connectorCapabilities.slots);
+    return (
+      effective.includes(workloadVariants.inspectRegistrationSource.token) &&
+      effective.includes(connectorCapabilities.slots)
+    );
+  if (request.operation === "probeProjectMcp")
+    return effective.includes(connectorCapabilities.slots);
   if (request.operation === "runProjectSetup")
     return effective.includes(workloadVariants.runProjectSetup.token) && effective.includes(connectorCapabilities.slots);
   if (request.operation === "manageProjectRemotes" || request.operation === "disposeProjectCheckout" || request.operation === "persistProjectConfig" || request.operation === "pushProjectConfig")
@@ -807,8 +824,18 @@ export function executionHostControlTimeoutMs(
   if (isRepositoryMethod(operation) || operation === "resolveProjectModels")
     return 60_000;
   if (operation === "transferProjectWindow") return 30_000;
-  if (operation === "manageProjectRemotes" || operation === "disposeProjectCheckout" || operation === "runProjectSetup" || operation === "persistProjectConfig" || operation === "pushProjectConfig" || operation === "inspectRegistrationSource") return 60_000;
-  if (operation === "checkProjectRunner") return PROJECT_RUNNER_CHECK_TIMEOUT_MS;
+  if (
+    operation === "manageProjectRemotes" ||
+    operation === "disposeProjectCheckout" ||
+    operation === "runProjectSetup" ||
+    operation === "probeProjectMcp" ||
+    operation === "persistProjectConfig" ||
+    operation === "pushProjectConfig" ||
+    operation === "inspectRegistrationSource"
+  )
+    return 60_000;
+  if (operation === "checkProjectRunner")
+    return PROJECT_RUNNER_CHECK_TIMEOUT_MS;
   if (operation === "createSession") return 30_000;
   if (operation === "deleteSession" || operation === "checkpointSession") return 30_000;
   if (operation === "diagnostics") return 15_000;
@@ -921,6 +948,15 @@ export function readWssCommand(value: unknown): ExecutionHostControlCommand {
     }
     if (projectMethod === "inspectRegistrationSource")
       return { ...context, kind: "command", payload: { operation: projectMethod, arguments: [readDiscovery(value)] } };
+    if (projectMethod === "probeProjectMcp")
+      return {
+        ...context,
+        kind: "command",
+        payload: {
+          operation: projectMethod,
+          arguments: [readProjectMcpProbe(value)],
+        },
+      };
     if (projectMethod === "runProjectSetup")
       return { ...context, kind:"command", payload:{ operation:projectMethod,arguments:[readProjectSetup(value)] } };
     if (projectMethod === "persistProjectConfig")
@@ -1408,8 +1444,21 @@ export function readWssReply(value: unknown): ExecutionHostControlReply {
   } else if (operation === "transferProjectWindow" && result.status < 300) {
     if (result.status !== 204 || result.body !== null)
       throw new Error("Unexpected transfer acknowledgement");
-  } else if (projectOperationNames.some((method) => method === operation) && result.status < 300) {
-    if (result.status !== (operation === "manageProjectRemotes" || operation === "disposeProjectCheckout" || operation === "runProjectSetup" || operation === "persistProjectConfig" || operation === "pushProjectConfig" ? 202 : 200))
+  } else if (
+    projectOperationNames.some((method) => method === operation) &&
+    result.status < 300
+  ) {
+    if (
+      result.status !==
+      (operation === "manageProjectRemotes" ||
+      operation === "disposeProjectCheckout" ||
+      operation === "runProjectSetup" ||
+      operation === "probeProjectMcp" ||
+      operation === "persistProjectConfig" ||
+      operation === "pushProjectConfig"
+        ? 202
+        : 200)
+    )
       throw new Error("Unexpected project operation status");
     readProjectReceipt(result.body);
   }

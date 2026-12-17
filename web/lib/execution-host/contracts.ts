@@ -278,21 +278,56 @@ export type CommandCallOptions = { timeoutMs?: number | null };
 export interface ExecutionHostTransport {
   probeProjectEnvRefs?(request: EnvironmentProbe): Promise<ExecutionHostReadResult>;
   resolveProjectModels?(request: ModelProbe): Promise<ExecutionHostReadResult>;
-  listRepositoryTree?(request: RepositoryRead): Promise<ExecutionHostReadResult>;
-  readRepositoryBlob?(request: RepositoryRead): Promise<ExecutionHostReadResult>;
-  readRepositoryHistory?(request: RepositoryRead): Promise<ExecutionHostReadResult>;
-  readRepositoryDiff?(request: RepositoryRead): Promise<ExecutionHostReadResult>;
-  inspectRegistrationSource?(request: ProjectOperationRelay & { operation: "inspectRegistrationSource" }): Promise<ExecutionHostReadResult>;
-  manageProjectRemotes?(request: ProjectOperationRelay & { operation: "manageProjectRemotes" }): Promise<ExecutionHostReadResult>;
-  disposeProjectCheckout?(request: ProjectOperationRelay & { operation: "disposeProjectCheckout" }): Promise<ExecutionHostReadResult>;
-  runProjectSetup?(request: ProjectOperationRelay & { operation: "runProjectSetup" }): Promise<ExecutionHostReadResult>;
-  persistProjectConfig?(request: ProjectOperationRelay & { operation: "persistProjectConfig" }): Promise<ExecutionHostReadResult>;
-  pushProjectConfig?(request: ProjectOperationRelay & { operation: "pushProjectConfig" }): Promise<ExecutionHostReadResult>;
-  transferProjectWindow?(request: ProjectOperationRelay & { operation: "transferProjectWindow" }): Promise<ExecutionHostReadResult>;
-  getProjectOperationReceipt?(request: ProjectOperationRelay & { operation: "getProjectOperationReceipt" }): Promise<ExecutionHostReadResult>;
-  settleProjectOperation?(request: ProjectOperationRelay & { operation: "settleProjectOperation" }): Promise<ExecutionHostReadResult>;
-  retireProjectOperation?(request: ProjectOperationRelay & { operation: "retireProjectOperation" }): Promise<ExecutionHostReadResult>;
-  checkProjectRunner?(request: ProjectRunnerCheckRelay): Promise<ExecutionHostReadResult>;
+  listRepositoryTree?(
+    request: RepositoryRead,
+  ): Promise<ExecutionHostReadResult>;
+  readRepositoryBlob?(
+    request: RepositoryRead,
+  ): Promise<ExecutionHostReadResult>;
+  readRepositoryHistory?(
+    request: RepositoryRead,
+  ): Promise<ExecutionHostReadResult>;
+  readRepositoryDiff?(
+    request: RepositoryRead,
+  ): Promise<ExecutionHostReadResult>;
+  inspectRegistrationSource?(
+    request: ProjectOperationRelay & { operation: "inspectRegistrationSource" },
+  ): Promise<ExecutionHostReadResult>;
+  manageProjectRemotes?(
+    request: ProjectOperationRelay & { operation: "manageProjectRemotes" },
+  ): Promise<ExecutionHostReadResult>;
+  disposeProjectCheckout?(
+    request: ProjectOperationRelay & { operation: "disposeProjectCheckout" },
+  ): Promise<ExecutionHostReadResult>;
+  runProjectSetup?(
+    request: ProjectOperationRelay & { operation: "runProjectSetup" },
+  ): Promise<ExecutionHostReadResult>;
+  probeProjectMcp?(
+    request: ProjectOperationRelay & { operation: "probeProjectMcp" },
+  ): Promise<ExecutionHostReadResult>;
+  persistProjectConfig?(
+    request: ProjectOperationRelay & { operation: "persistProjectConfig" },
+  ): Promise<ExecutionHostReadResult>;
+  pushProjectConfig?(
+    request: ProjectOperationRelay & { operation: "pushProjectConfig" },
+  ): Promise<ExecutionHostReadResult>;
+  transferProjectWindow?(
+    request: ProjectOperationRelay & { operation: "transferProjectWindow" },
+  ): Promise<ExecutionHostReadResult>;
+  getProjectOperationReceipt?(
+    request: ProjectOperationRelay & {
+      operation: "getProjectOperationReceipt";
+    },
+  ): Promise<ExecutionHostReadResult>;
+  settleProjectOperation?(
+    request: ProjectOperationRelay & { operation: "settleProjectOperation" },
+  ): Promise<ExecutionHostReadResult>;
+  retireProjectOperation?(
+    request: ProjectOperationRelay & { operation: "retireProjectOperation" },
+  ): Promise<ExecutionHostReadResult>;
+  checkProjectRunner?(
+    request: ProjectRunnerCheckRelay,
+  ): Promise<ExecutionHostReadResult>;
   prepareMcp?(
     envelope: CommandEnvelope<McpPreparationRequest>,
     opts: CommandCallOptions,

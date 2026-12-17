@@ -20293,12 +20293,11 @@ paths:
       tags: [mcp-management]
       summary: (ADR-129) Test-connection probe (web→supervisor proxy, trust-gated)
       description: |
-        (ADR-132 — Implemented.) Requires `editSettings`. Resolves the target's
-        material NAMES, enforces the WEB-SIDE trust gate — probing an
-        untrusted-source stdio MCP is refused with a typed `CONFIG` reason
-        (**no override in v1**) — then calls supervisor `POST /mcp-probe` and
-        caches `last_probe_*` (platform) / `material.lastProbe` (project/package).
-        No secret VALUE is ever sent to the client or persisted.
+        Requires `manageCatalog`. The project trust gate rejects untrusted stdio sources.
+        Direct probes use the supervisor's /mcp-probe endpoint and cache the result.
+        Outbound probes require an enabled project binding, an approved named runner
+        and a durable operation on the selected store. The executor resolves environment
+        references. Only the scoped result is returned and the shared cache is unchanged.
       operationId: probeProjectMcp
       parameters:
         - name: slug

@@ -6,17 +6,20 @@ import type {
   McpReadinessInput,
 } from "@/lib/mcp/readiness";
 
-import { eq } from "drizzle-orm";
+import type { EnvironmentProbe } from "../../../runtime/project-runner-probe";
+import { readPresence } from "../../../runtime/project-runner-probe";
 import pino from "pino";
 
 import { getDb } from "@/lib/db/client";
-import { projects } from "@/lib/db/schema";
-import { isMaisterError, MaisterError } from "@/lib/errors";
+
+import { MaisterError } from "@/lib/errors";
 import { executionHosts } from "@/lib/execution-host";
 import { transportForSelectedHostId } from "@/lib/execution-host/default-transport";
-import { resolveTaskLaunchPlacement } from "@/lib/execution-host/project-preference";
-import { getHostById } from "@/lib/execution-host/hosts";
-import { launchSourceHostIds, readLaunchSourceHost } from "@/lib/tasks/launch-source-authority";
+import { projectMcpPlacement } from "@/lib/execution-host/project-mcp-placement";
+import {
+  currentRunnerProbe,
+  requireRunnerProbe,
+} from "@/lib/execution-host/project-runner-probes";
 import { referencedEnvNames } from "@/lib/mcp/value-grammar";
 
 // ADR-179 (D18): the ONE place the two host READS behind MCP readiness happen.
@@ -47,49 +50,55 @@ export async function mcpAdminForProject(
   projectId: string,
 ): Promise<Pick<HostAdminClient, "diagnostics" | "checkEnvRefs" | "probeMcp">> {
   const db = getDb();
-  const [project] = await db
-    .select({
-      id: projects.id,
-      defaultExecutionHostId: projects.defaultExecutionHostId,
-      executionHostPreferenceRevision: projects.executionHostPreferenceRevision,
-      executionHostAutoPlacement: projects.executionHostAutoPlacement,
-    })
-    .from(projects)
-    .where(eq(projects.id, projectId))
-    .limit(1);
-
-  if (!project)
-    throw new MaisterError(
-      "PRECONDITION",
-      "Project not found for the MCP host probe",
-      {
-        details: { projectId },
-      },
-    );
-  const pinned = project.defaultExecutionHostId ? await getHostById(db, project.defaultExecutionHostId) : null;
-  if (project.executionHostAutoPlacement || pinned?.kind === "outbound") {
-    const ids = await launchSourceHostIds(db, project.id, pinned?.kind === "outbound"
-      ? { kind: "pinned", executionHostId: pinned.id } : { kind: "anyEligible" });
-    for (const id of ids) {
-      try {
-        await readLaunchSourceHost(db, project.id, id);
-        return await transportForSelectedHostId(db, id);
-      } catch (error) {
-        if (!isMaisterError(error) || error.code !== "EXECUTOR_UNAVAILABLE") throw error;
-      }
-    }
-    throw new MaisterError("EXECUTOR_UNAVAILABLE", "No authorized project supervisor can check MCP readiness", {
-      details: { reason: "launch_source_host_unavailable", projectId },
-    });
-  }
-  const placement = await resolveTaskLaunchPlacement(db, project, undefined);
-
-  return placement
-    ? transportForSelectedHostId(
-        db,
-        placement.selection.effectiveExecutionHostId,
-      )
-    : executionHosts.local();
+  const selection = await db.transaction((tx) =>
+    projectMcpPlacement(tx, projectId),
+  );
+  if (!selection) return executionHosts.local();
+  const { hostId, runnerId } = selection;
+  const transport = await transportForSelectedHostId(db, hostId);
+  if (!runnerId) return transport;
+  return {
+    diagnostics: (opts) => transport.diagnostics(opts),
+    async probeMcp() {
+      throw new MaisterError(
+        "PRECONDITION",
+        "An outbound MCP probe requires a scoped project claim",
+      );
+    },
+    async checkEnvRefs(names) {
+      if (!names.length) return [];
+      if (!transport.probeProjectEnvRefs)
+        throw new MaisterError(
+          "EXECUTOR_UNAVAILABLE",
+          "Environment observation unsupported",
+        );
+      const request = await db.transaction(async (tx) => {
+        const { scope } = await currentRunnerProbe(
+          tx,
+          hostId,
+          projectId,
+          runnerId,
+        );
+        const probe: EnvironmentProbe = {
+          operation: "probeProjectEnvRefs",
+          arguments: [
+            projectId,
+            { ...scope, envRefNames: [...new Set(names)] },
+          ],
+        };
+        await requireRunnerProbe(tx, hostId, probe);
+        return probe;
+      });
+      const result = await transport.probeProjectEnvRefs(request);
+      await db.transaction((tx) => requireRunnerProbe(tx, hostId, request));
+      if (result.status !== 200)
+        throw new MaisterError(
+          "EXECUTOR_UNAVAILABLE",
+          "Environment observation unavailable",
+        );
+      return readPresence(request, result.body);
+    },
+  };
 }
 
 // `rows` is every row whose readiness this write recomputes — one chunked

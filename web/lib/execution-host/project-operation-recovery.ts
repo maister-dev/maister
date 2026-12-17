@@ -78,6 +78,7 @@ async function deferDelivery(
       !row.acceptedAt &&
       stage === "before_send" &&
       (request.operation === "manageProjectRemotes" ||
+        request.operation === "probeProjectMcp" ||
         request.operation === "runProjectSetup" ||
         request.operation === "persistProjectConfig" ||
         request.operation === "pushProjectConfig" ||
@@ -182,6 +183,7 @@ export async function reconcileProjectOperation(
       if (await applyStoredResult(db, request)) continue;
       if (
         request.operation === "manageProjectRemotes" ||
+        request.operation === "probeProjectMcp" ||
         request.operation === "runProjectSetup" ||
         request.operation === "persistProjectConfig" ||
         request.operation === "pushProjectConfig" ||
@@ -193,6 +195,7 @@ export async function reconcileProjectOperation(
       }
       if (
         request.operation === "persistProjectConfig" ||
+        request.operation === "probeProjectMcp" ||
         request.operation === "runProjectSetup"
       ) {
         const input = await deliver(db, row.executionHostId, {

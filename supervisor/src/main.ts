@@ -352,7 +352,12 @@ export async function start(
       producerPauseMaxMs: testProducerPauseMaxMs(),
       softwareRelease: release?.release,
       workspaceSources: runnerChecks
-        ? registerWorkloadProjectBindings(app, hostState, runnerChecks.approved)
+        ? registerWorkloadProjectBindings(
+            app,
+            hostState,
+            runnerChecks.approved,
+            root,
+          )
         : undefined,
       dispatchStandRestart: standTransport?.dispatch,
       readStandReceipt: standTransport?.readReceipt,
