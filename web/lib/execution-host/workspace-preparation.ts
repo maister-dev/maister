@@ -1,4 +1,5 @@
 import "server-only";
+import { projectNeedsDependencySetup } from "./project-setup-demand";
 import { reserveDependencySetups } from "./project-setup-authority";
 
 import { recordCaptureRejection } from "./workspace-retained-capture";
@@ -569,7 +570,7 @@ export async function reserveHostWorkspace(
   const workspaceId = randomUUID();
   const capture = encodeWorkspaceInputCapture(files);
   const [run] = await tx
-    .select({ userId: runs.createdByUserId })
+    .select({ userId: runs.createdByUserId, projectId: runs.projectId })
     .from(runs)
     .where(eq(runs.id, assignment.runId));
   if (!run)
@@ -578,6 +579,25 @@ export async function reserveHostWorkspace(
       "Workspace reservation requires its admitted Run",
       {
         details: { reason: "workspace_preparation_changed" },
+      },
+    );
+
+  // Pinned direct launches can bypass automatic placement, but cannot
+  // consume a manager's proof in place of a confirmed supervisor setup.
+  if (
+    host.kind === "local_direct" &&
+    run.projectId &&
+    (await projectNeedsDependencySetup(tx, run.projectId))
+  )
+    throw new MaisterError(
+      "PRECONDITION",
+      "This supervisor cannot verify project dependency setup",
+      {
+        details: {
+          reason: "host_setup_unverified",
+          hostId: host.id,
+          runId: assignment.runId,
+        },
       },
     );
 

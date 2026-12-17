@@ -182,7 +182,7 @@ it.each([
   { probe: "maister-executor-only", probeExit: 0 },
   { probe: "maister-manager-only", probeExit: 127 },
 ])(
-  "IT-RPW-03 IT-EDGE-RPW-02 IT-MP-02 IT-MP-03 IT-MRV-02 QL-MRV-07 RPE RPC-05 IT-EDGE-RPC-04 C-06/C-08 applies one checkout and the owning host's requirement result ($probeExit)",
+  "IT-RPW-02 IT-RPW-03 IT-EDGE-RPW-02 IT-MP-02 IT-MP-03 IT-MRV-02 QL-MRV-07 RPE RPC-05 IT-EDGE-RPC-04 C-06/C-08 applies one checkout and the owning host's requirement result ($probeExit)",
   assertAddressedRequirement,
   120_000,
 );
@@ -1197,14 +1197,14 @@ async function assertAddressedRequirement({
       ),
     },
   ];
-  const assignment = await db.transaction(async (tx) => {
-    const placed = await mintPlacement(tx as unknown as Db, {
+  const place = async (tx: Db) => {
+    const placed = await mintPlacement(tx, {
       runId,
       reason: "launch",
       host,
     });
     await reserveHostWorkspace(
-      tx as unknown as Db,
+      tx,
       { host, assignment: placed },
       { projectId: project.id, branch: "fixture", baseCommit: commit },
       {
@@ -1217,7 +1217,29 @@ async function assertAddressedRequirement({
       { requirementProbeCount: 1 },
     );
     return placed;
-  });
+  };
+  expect(host.kind).toBe("local_direct");
+  await expect(
+    db.transaction(async (tx) => {
+      await tx.insert(capabilityImports).values({
+        id: randomUUID(),
+        projectId: project.id,
+        capabilityRefId: "direct-setup",
+        source: "local",
+        versionTag: "v1",
+        resolvedRevision: "a".repeat(40),
+        manifestDigest: "a".repeat(64),
+        manifest: {},
+        installedPath: installed,
+        packageStatus: "Installed",
+        trustStatus: "trusted",
+        setupStatus: "pending",
+      });
+      return place(tx);
+    }),
+  ).rejects.toMatchObject({ details: { reason: "host_setup_unverified" } });
+  expect(await listCommandsForRun(db, runId)).toHaveLength(0);
+  const assignment = await db.transaction(place);
   const [queued] = await listCommandsForRun(db, runId);
   const dropAcceptance = {
     ...transport,

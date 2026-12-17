@@ -13,7 +13,7 @@ import { PROTECTED_WORKSPACE_INPUTS } from "../../../runtime/execution-host-cont
 import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
 import {
   dependencySetupOperations,
-  requiresDependencySetup,
+  projectNeedsDependencySetup,
 } from "./project-setup-demand";
 import { evaluateHostCapability } from "./capability-decision";
 import { flowFormConsumerKinds, placementUploadCapabilityRefusal } from "./project-readiness-predicate";
@@ -22,7 +22,6 @@ import { compiledRunnerSlots } from "@/lib/acp-runners/runner-slots";
 import { normalizeNodeMcps } from "@/lib/config.schema";
 import {
   agentProjectLinks,
-  capabilityImports,
   capabilityRecords,
   projects,
   flowRevisions,
@@ -102,16 +101,7 @@ export async function compileOperationDemand(db: Reader, input: PlacementDemand)
       .where(eq(projects.id, input.projectId));
     if (!project || project.source === "remote") return null;
   }
-  const [setup] = await db
-    .select({ id: capabilityImports.id })
-    .from(capabilityImports)
-    .where(
-      and(
-        eq(capabilityImports.projectId, input.projectId),
-        requiresDependencySetup(),
-      ),
-    )
-    .limit(1);
+  const setup = await projectNeedsDependencySetup(db, input.projectId);
   const traversal = graph && flowTraversalRequirements(graph);
   const forms = flowFormConsumerKinds(nodes);
   const operations = new Set(ownerOperations);
