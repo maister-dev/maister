@@ -55,7 +55,7 @@ static int write_all(int fd, const void *buf, size_t len) {
   return 0;
 }
 
-static void fail_token(int code, const char *token) {
+static _Noreturn void fail_token(int code, const char *token) {
   char line[64];
   int n = snprintf(line, sizeof(line), "%s\n", token);
   if (n > 0 && (size_t)n < sizeof(line)) {
@@ -64,7 +64,7 @@ static void fail_token(int code, const char *token) {
   _exit(code);
 }
 
-static void fail_errno(int err) {
+static _Noreturn void fail_errno(int err) {
   switch (err) {
     case ENOENT:
     case ENOTDIR:
