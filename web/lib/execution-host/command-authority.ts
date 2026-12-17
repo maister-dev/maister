@@ -13,6 +13,7 @@ import {
   STRUCTURED_ASK_UPLOAD_OBJECT_NAME,
 } from "../../../runtime/object-integrity";
 
+import { admitsBudgetExport, admitsBudgetPreservation } from "./budget-park-authority";
 import { admitsRecovery } from "./workspace-recovery-authority";
 import { lockProjectWriteGrant } from "@/lib/project-action-authority";
 import { authorizedFlowPublication } from "@/lib/workbench-git/flow-publication-grant";
@@ -646,6 +647,12 @@ export async function admitsCommandEffect(
             ),
       ));
 
+    if (claim && (claim.status === "NeedsInput" || claim.status === "NeedsInputIdle")) {
+      if (kind === "workspace.publish")
+        return !!claim.actor && admitsBudgetExport(db, command, claim.actor);
+      if (kind === "workspace.preserve" || kind === "workspace.release")
+        return admitsBudgetPreservation(db, command);
+    }
     if (kind === "workspace.publish" && command.payload.reviewDigest)
       return (
         !!claim?.actor &&

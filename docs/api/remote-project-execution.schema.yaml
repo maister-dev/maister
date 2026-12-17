@@ -979,10 +979,12 @@ definitions:
       generation: {"$ref":"#/definitions/Positive"}
       base: {"$ref":"#/definitions/Sha"}
       checkpointId: {"$ref":"#/definitions/Uuid"}
-      fingerprint: {"const":"review"}
+      fingerprint: {"enum":["review","restart","current"]}
     allOf:
       - {"not":{"required":["checkpointId","base"]}}
-      - {"if":{"required":["fingerprint"]},"then":{"required":["base"]}}
+      - {"if":{"required":["fingerprint"],"properties":{"fingerprint":{"const":"review"}}},"then":{"required":["base"]}}
+      - {"if":{"required":["fingerprint"],"properties":{"fingerprint":{"const":"restart"}}},"then":{"required":["checkpointId"]}}
+      - {"if":{"required":["fingerprint"],"properties":{"fingerprint":{"const":"current"}}},"then":{"not":{"anyOf":[{"required":["base"]},{"required":["checkpointId"]}]}}}
   ChangePreview:
     type: object
     additionalProperties: false

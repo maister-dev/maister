@@ -37,7 +37,7 @@ import {
 } from "../../../runtime/execution-host-object-transfer";
 import { decodeControlJson } from "../../../runtime/execution-host-reads";
 import { objectDigest, STRUCTURED_ASK_UPLOAD_OBJECT_NAME } from "../../../runtime/object-integrity";
-import { WORKSPACE_WORKLOAD_FILE } from "../../../runtime/workspace-prepare";
+import { WORKSPACE_WORKLOAD_FILE, workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
 import { reviewedArchive } from "./_fixtures/mcp-distribution";
 import { prepareMcpDistribution } from "../mcp-distribution";
 import { bindWorkloadControl } from "../connector/read-dispatch";
@@ -1139,7 +1139,7 @@ it("IT-RPW-06 IT-EDGE-RPW-04 IT-RPW-03 IT-EDGE-RPW-02 IT-RPC-03 IT-EDGE-RPC-02 r
   }
 }, 20_000);
 
-it("IT-RPW-06 IT-RPW-07 IT-EDGE-RPW-04 reconciles one enrolled Git push and the retained wait over WSS and HTTPS", async () => {
+it("IT-RPW-08 IT-EDGE-RPW-05 IT-RPW-06 IT-RPW-07 IT-EDGE-RPW-04 reconciles one enrolled Git push and the retained wait over WSS and HTTPS", async () => {
   const root = await mkdtemp(join(tmpdir(), "eh-publish-"));
   const repo = join(root, "seed");
   const key = join(root, "loopback.key");
@@ -1202,6 +1202,10 @@ it("IT-RPW-06 IT-RPW-07 IT-EDGE-RPW-04 reconciles one enrolled Git push and the 
     if (!address || typeof address === "string")
       throw new Error("Expected a loopback channel");
     const effectiveOperations = [
+      "sendWorkspaceGitCommand",
+      "workspace.git.v1",
+      "workspace.git.recovery.v1",
+      "getWorkspaceChangeSummary",
       "observeProjectChecks",
       "sendRetainedWorkspaceCommand",
       "workspace.retained.v1",
@@ -1632,6 +1636,58 @@ it("IT-RPW-06 IT-RPW-07 IT-EDGE-RPW-04 reconciles one enrolled Git push and the 
       body: { headSha: source.head },
     });
     expect(await poll(inspectAs(owner))).toMatchObject({ status: 409 });
+    const checkout = host.hostState.getWorkspace(handle);
+    if (!checkout) throw new Error("Missing retained checkout on B");
+    const note = join(checkout.realPath, "recovery-note.txt");
+    const checkpointId = randomUUID();
+    const checkpoint = {
+      operation: "sendWorkspaceGitCommand",
+      arguments: [handle, {
+        workspaceProtocol: 1, owner: resumed, payload: { generation },
+        command: { id: checkpointId, kind: "workspace.checkpoint", issuedAt: new Date().toISOString() },
+      }],
+    };
+    expect(await wss(checkpoint)).toMatchObject({ status: 202 });
+    await vi.waitFor(async () => {
+      expect(await poll(receipt(checkpointId))).toMatchObject({ body: { phase: "completed" } });
+    }, { timeout: 5000 });
+    await writeFile(note, "failed attempt");
+    const preview = await wss({
+      operation: "getWorkspaceChangeSummary",
+      arguments: [handle, { generation, checkpointId, fingerprint: "restart" }],
+    });
+    expect(preview).toMatchObject({ status: 200, body: { restart: { tree: expect.any(String) } } });
+    const { restart } = preview.body as { restart: { tree: string } };
+    const restoreId = randomUUID();
+    const restartCommand = {
+      operation: "sendWorkspaceGitCommand",
+      arguments: [handle, {
+        workspaceProtocol: 1,
+        command: { id: restoreId, kind: "workspace.restore", issuedAt: new Date().toISOString() },
+        owner: resumed,
+        payload: {
+          generation, checkpointId,
+          recovery: {
+            variant: "workspace.git.recovery.v1", action: "restart", actorId: randomUUID(),
+            claimId: workspaceEvidenceDigest([resumed.runId, checkpointId, restart]), fence: 3,
+            runId: resumed.runId, assignmentId: resumed.assignmentId, assignmentEpoch: resumed.assignmentEpoch,
+            hostId: randomUUID(), storeId: host.hostState.storeId, checkpointId, expectedTree: restart.tree,
+          },
+        },
+      }],
+    };
+    expect(await poll(restartCommand)).toMatchObject({ status: 202 });
+    await vi.waitFor(async () => {
+      expect(await wss(receipt(restoreId))).toMatchObject({ body: { phase: "completed" } });
+    }, { timeout: 5000 });
+    await expect(readFile(note)).rejects.toMatchObject({ code: "ENOENT" });
+    const rescue = "refs/maister/recovery-rescues/" + handle + "/" + generation + "/" + restoreId;
+    expect((await exec("git", ["-C", checkout.realPath, "show", rescue + ":recovery-note.txt"])).stdout).toBe("failed attempt");
+    await writeFile(note, "next attempt");
+    expect(await wss(restartCommand)).toMatchObject({ status: 202 });
+    expect(await poll(receipt(restoreId))).toMatchObject({ body: { phase: "completed" } });
+    expect(await readFile(note, "utf8")).toBe("next attempt");
+
     expect(host.hostState.getWorkspaceExecutionState(handle)?.generation).toBe(
       generation,
     );

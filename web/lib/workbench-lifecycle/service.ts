@@ -23,6 +23,7 @@ import pino from "pino";
 import { WorkspacePreservationSchema, WorkspaceRemovalSchema } from "@/lib/execution-host/workspace-prepare-schema";
 
 import { deleteRunCheckpointRefs } from "@/lib/flows/graph/workspace-checkpoint";
+import { activeBudgetExport, budgetExportConflict, type BudgetExport } from "@/lib/execution-host/budget-park-authority";
 import { assertCodeDeliveryAllowed } from "@/lib/agents/operational-guard";
 import {
   assertNativeProjectPublication,
@@ -1061,8 +1062,13 @@ type AddressedDisposalReceipt = Pick<
 > & { preservationOutcome: "snapshot_created" | "not_needed" };
 
 type AddressedDisposalOwner =
-  | { kind: "archive" | "drop" | "discard"; actorUserId: string | null }
+  | { kind: "archive"; actorUserId: string | null; budget?: BudgetExport }
+  | { kind: "drop" | "discard"; actorUserId: string | null }
   | { kind: "retention_gc"; now: Date };
+
+export async function disposeBudgetWorkbench(client: ExecutionDb, workspace: Workspace, budget: BudgetExport): Promise<void> {
+  await disposeAddressedWorkbench(client, workspace, { kind: "archive", actorUserId: budget.actorId, budget });
+}
 
 export async function archiveExpiredAddressedWorkbench(
   client: ExecutionDb,
@@ -1114,7 +1120,7 @@ async function lockAddressedDisposalRun(
     (run.runKind !== "flow" &&
       run.runKind !== "agent" &&
       run.runKind !== "scratch") ||
-    !WORKTREE_ACTION_STATUSES.has(run.status) ||
+    (!WORKTREE_ACTION_STATUSES.has(run.status) && !(owner.kind === "archive" && owner.budget)) ||
     run.workspaceMode === "shared"
   )
     throw gitActionRefusal(
@@ -1126,6 +1132,13 @@ async function lockAddressedDisposalRun(
     run,
     owner.kind === "retention_gc" ? "archive" : owner.kind,
   );
+  if (owner.kind === "archive" && owner.budget) {
+    const budget = await activeBudgetExport(tx, runId, owner.budget.actorId);
+    if (!budget || budget.claimId !== owner.budget.claimId ||
+      workspace.executionWorkspaceId !== budget.handle || workspace.executionHostId !== budget.hostId ||
+      workspace.workspaceGeneration !== budget.target.generation || workspace.handoffRemote !== "origin" ||
+      "refs/heads/" + workspace.handoffBranch !== budget.target.targetRef) budgetExportConflict();
+  }
   if (owner.kind === "retention_gc" && !workspace.removedAt) {
     const fallbackDeadline =
       run.endedAt && new Date(run.endedAt.getTime() + gcAgeDays() * 86_400_000);

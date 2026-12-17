@@ -16,7 +16,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, sql, TransactionRollbackError } from "drizzle-orm";
 import { NextRequest } from "next/server";
 import { afterEach, expect, it, vi } from "vitest";
 
@@ -579,6 +579,87 @@ function privateCheckoutPath(
   }
 }
 
+it("IT-RPW-08 IT-EDGE-RPW-05 exports a clean budget park from its owner without committing dirty work", async () => {
+  const {
+    db,
+    runId,
+    repository,
+    readWorkspace,
+    supervisor: owner,
+  } = await prepareWorkspaceFixture();
+  const workspace = await readWorkspace();
+  if (!workspace.executionWorkspaceId)
+    throw new Error("Missing budget workspace");
+  const checkout = privateCheckoutPath(owner, workspace.executionWorkspaceId);
+  const file = join(checkout, "README.md");
+  await writeFile(file, "work for handoff\n");
+  const before = await git(checkout, "rev-parse", "HEAD");
+  const hitlRequestId = randomUUID();
+  const branchName = "maister/handoff/" + runId;
+  await db.transaction(async (tx) => {
+    await tx
+      .update(runs)
+      .set({ status: "NeedsInputIdle", currentStepId: "work" })
+      .where(eq(runs.id, runId));
+    await releaseAssignmentForRun(tx, runId, "checkpointed");
+    await tx.insert(hitlRequests).values({
+      id: hitlRequestId,
+      runId,
+      stepId: "work",
+      kind: "budget_breach",
+      prompt: "Budget breach",
+      schema: {
+        kind: "budget_breach",
+        scope: "run",
+        meter: "tokens",
+        current: 1200,
+        limit: 1000,
+        decisions: ["park"],
+      },
+    });
+  });
+  startCanonicalProjectionWorker();
+  const { respondToHitl } = await import("@/lib/services/hitl");
+  const respond = () =>
+    respondToHitl(
+      {
+        runId,
+        hitlRequestId,
+        body: { optionId: "park", response: { mode: "export", branchName } },
+      },
+      { kind: "user", userId: session.userId, label: "Operator" },
+      { db },
+    );
+  await expect(respond()).rejects.toMatchObject({
+    code: "PRECONDITION",
+    details: { reason: "workspace_dirty" },
+  });
+  expect(await git(checkout, "rev-parse", "HEAD")).toBe(before);
+  expect(await readFile(file, "utf8")).toBe("work for handoff\n");
+  await git(checkout, "commit", "-am", "explicit handoff");
+  const head = await git(checkout, "rev-parse", "HEAD");
+  const response = await respond();
+  expect(response.status, await response.clone().text()).toBe(200);
+  expect(await response.json()).toMatchObject({
+    runStatus: "Abandoned",
+    ref: "origin/" + branchName,
+  });
+  expect(await git(repository, "rev-parse", "refs/heads/" + branchName)).toBe(
+    head,
+  );
+  expect(await readWorkspace()).toMatchObject({
+    handoffBranch: branchName,
+    handoffRemote: "origin",
+    removalKind: "archive",
+  });
+  expect((await respond()).status).toBe(200);
+  expect(
+    (await listCommandsForRun(db, runId)).filter(
+      (row) => row.kind === "workspace.publish",
+    ),
+  ).toHaveLength(1);
+}, 90_000);
+
 it("IT-RPW-08 IT-EDGE-RPW-05 previews a released failed attempt on its owner and preserves a dirty rescue", async () => {
   const {
     db,
@@ -682,7 +763,7 @@ it("IT-RPW-08 IT-EDGE-RPW-05 previews a released failed attempt on its owner and
     },
   });
   const { preview: confirmed } = await inspect();
-  const { prepareRestartRecovery } =
+  const { consumeRestartSettlement, prepareRestartRecovery } =
     await import("@/lib/execution-host/workspace-recovery");
   const restore = async () =>
     db.transaction(
@@ -742,6 +823,16 @@ it("IT-RPW-08 IT-EDGE-RPW-05 previews a released failed attempt on its owner and
     ),
   ).toBe("failed attempt");
   expect((await restore()).id).toBe(command.id);
+  await expect(
+    db.transaction(async (tx) => {
+      await tx
+        .update(nodeAttempts)
+        .set({ status: "Reworked" })
+        .where(eq(nodeAttempts.id, attemptId));
+      expect(await consumeRestartSettlement(tx, runId, command.id)).toBe(false);
+      tx.rollback();
+    }),
+  ).rejects.toBeInstanceOf(TransactionRollbackError);
   await expect(
     restartFailedFlowNode(runId, attemptId, { db }),
   ).resolves.toEqual({ state: "conflict" });

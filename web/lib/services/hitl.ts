@@ -2,6 +2,8 @@ import "server-only";
 
 
 import type { Db } from "@/lib/execution-host/db";
+import { budgetExportConflict, budgetExportSchema, type BudgetExport } from "@/lib/execution-host/budget-park-authority";
+import { exportBudgetPark, reviewBudgetExport } from "@/lib/workbench-lifecycle/budget-park";
 import type {
   BudgetAxis,
   BudgetScope,
@@ -5019,19 +5021,16 @@ async function markBudgetParkedRun(args: {
 }
 
 async function preflightParkExportBranch(args: {
-  db: any;
+  db: Db;
   runId: string;
   branchName: string;
-}): Promise<void> {
-  const rows = await args.db
-    .select({
-      worktreePath: workspaces.worktreePath,
-      parentRepoPath: workspaces.parentRepoPath,
-      removedAt: workspaces.removedAt,
-    })
-    .from(workspaces)
-    .where(eq(workspaces.runId, args.runId));
-  const workspace = rows[0] ?? null;
+  pauseId: string;
+  actorId: string;
+}): Promise<BudgetExport | undefined> {
+  const [workspace] = await args.db
+    .select()
+    .from(schemaModule.workspaces)
+    .where(eq(schemaModule.workspaces.runId, args.runId));
 
   if (!workspace || workspace.removedAt) {
     throw new MaisterError(
@@ -5039,6 +5038,9 @@ async function preflightParkExportBranch(args: {
       `workspace unavailable for budget park export: ${args.runId}`,
     );
   }
+  if (workspace.ownershipKind === "host_owned")
+    return reviewBudgetExport(args.db, workspace, args.pauseId, args.actorId, args.branchName);
+
   if (!workspace.worktreePath || !workspace.parentRepoPath) {
     throw new MaisterError(
       "PRECONDITION",
@@ -5419,16 +5421,15 @@ async function handleBudgetBreachResponse(args: {
     assertBudgetBreachOptionAvailable(decision.optionId, availabilityContext);
   }
 
-  if (
-    needsPreClaimChecks &&
-    decision.optionId === "park" &&
-    decision.mode === "export"
-  ) {
-    await preflightParkExportBranch({
-      db,
-      runId,
-      branchName: decision.branchName ?? "",
-    });
+  let reviewedExport: BudgetExport | undefined;
+  if (decision.optionId === "park" && decision.mode === "export") {
+    if (args.actor.kind !== "user" || args.actor.personalTokenId)
+      throw new MaisterError("UNAUTHORIZED", "Budget export requires an interactive user");
+    if (needsPreClaimChecks)
+      reviewedExport = await preflightParkExportBranch({
+        db, runId, pauseId: hitlRequestId, actorId: args.actor.userId,
+        branchName: decision.branchName ?? "",
+      });
   }
 
   const outcome = await db.transaction(async (tx: any) => {
@@ -5486,6 +5487,8 @@ async function handleBudgetBreachResponse(args: {
       if (decision.optionId === "park") {
         return {
           transition: "park-claimed",
+          parkExport: locked.response?.parkExport === undefined ? undefined :
+            budgetExportSchema.parse(locked.response.parkExport),
           reDrive: true,
           stage: claim.stage,
           ref: budgetBreachClaimRef(locked.response),
@@ -5497,13 +5500,17 @@ async function handleBudgetBreachResponse(args: {
       await tx
         .update(hitlRequests)
         .set({
-          response: stagedBudgetDecision(decision, "preserving"),
+          response: {
+            ...stagedBudgetDecision(decision, "preserving"),
+            ...(reviewedExport ? { parkExport: reviewedExport } : {}),
+          },
           respondedAt: null,
         })
         .where(eq(hitlRequests.id, hitlRequestId));
 
       return {
         transition: "park-claimed",
+        parkExport: reviewedExport,
         reDrive: false,
         stage: "preserving",
         ref: null,
@@ -5633,10 +5640,15 @@ async function handleBudgetBreachResponse(args: {
         throw new MaisterError("CONFIG", "budget park decision lost narrowing");
       }
 
+      if (outcome.parkExport && (args.actor.kind !== "user" ||
+        outcome.parkExport.actorId !== args.actor.userId ||
+        outcome.parkExport.pauseId !== hitlRequestId)) budgetExportConflict();
       const parked =
         outcome.reDrive && outcome.stage === "terminalized"
           ? { runStatus: "Abandoned", ref: outcome.ref ?? null }
-          : await performBudgetPark({
+          : outcome.parkExport
+            ? await exportBudgetPark(db, runId, outcome.parkExport)
+            : await performBudgetPark({
               db,
               executionHosts,
               decision,
@@ -5697,7 +5709,8 @@ async function handleBudgetBreachResponse(args: {
         { status: 200 },
       );
     } catch (err) {
-      if (preservationRecorded) {
+      if (preservationRecorded || (outcome.parkExport &&
+        !(err instanceof MaisterError && err.details?.reason === "budget_export_rejected"))) {
         log.warn(
           {
             runId,
