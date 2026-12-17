@@ -65,6 +65,7 @@ import { declareExecutionHostRegistryWriter } from "@/lib/execution-host/hosts";
 import { resetRegistrarStateForTests } from "@/lib/execution-host/registrar";
 import { resetResolverForTests } from "@/lib/execution-host/resolver";
 import { issueInvitation } from "@/lib/execution-host/enrollment/invitations";
+import { evidenceMatchesActiveLease } from "@/lib/execution-host/capability-evidence";
 import { readActiveDeliveryLease } from "@/lib/execution-host/enrollment/session-lease";
 import { stopRuntimeEventConsumers } from "@/lib/execution-host/events/consumer";
 import {
@@ -989,26 +990,45 @@ async function startHarness(
     .set({ defaultExecutionHostId: hostId })
     .where(eq(schema.projects.id, projectId));
 
-  // Wait for outbound capability refresh to populate capabilities on execution_hosts
-  await vi.waitFor(
-    async () => {
-      const [hostRow] = await db
-        .select({ capabilities: schema.executionHosts.capabilities })
-        .from(schema.executionHosts)
-        .where(eq(schema.executionHosts.id, hostId));
-      expect(Object.keys(hostRow?.capabilities ?? {}).length).toBeGreaterThan(0);
-    },
-    { timeout: 15_000, interval: 150 },
-  );
-
-  const upsertProjectReadinessForCurrentLease = async () => {
-    const lease = await readActiveDeliveryLease(db, hostId);
-    if (!lease) throw new Error("No active lease for readiness upsert");
-    const [obs] = await db
-      .select()
-      .from(schema.executionHostObservations)
-      .where(eq(schema.executionHostObservations.hostId, hostId))
-      .limit(1);
+  const setFixtureReadinessForCurrentLease = async () => {
+    // Binding ACK precedes the asynchronous gateway probe. Wait for the
+    // observation of this boot before installing the fixture runner result.
+    const readiness = schema.executionHostProjectReadiness;
+    const lease = await vi.waitFor(
+      async () => {
+        const active = await readActiveDeliveryLease(db, hostId);
+        if (!active?.observationId)
+          throw new Error("Missing current delivery observation");
+        const [host] = await db
+          .select()
+          .from(schema.executionHosts)
+          .where(eq(schema.executionHosts.id, hostId));
+        expect(
+          evidenceMatchesActiveLease(
+            host.capabilities.capabilityEvidence,
+            active,
+          ),
+        ).toBe(true);
+        const [probe] = await db
+          .select()
+          .from(readiness)
+          .where(
+            and(
+              eq(readiness.hostId, hostId),
+              eq(readiness.projectId, projectId),
+              eq(readiness.runnerId, runnerId),
+              eq(readiness.observationId, active.observationId),
+              eq(
+                readiness.effectiveProfileDigest,
+                executionProfileDigest(active),
+              ),
+            ),
+          );
+        expect(probe).toBeDefined();
+        return active;
+      },
+      { timeout: 25_000, interval: 150 },
+    );
     const [runner] = await db
       .select()
       .from(schema.platformAcpRunners)
@@ -1025,35 +1045,34 @@ async function startHarness(
       )
       .orderBy(desc(schema.executionHostProjectGrants.revision))
       .limit(1);
-    if (!obs || !runner || !grant) {
+    if (!lease.observationId || !runner || !grant) {
       throw new Error("Missing observation, runner or grant for readiness");
     }
     const now = new Date();
-    await db
-      .delete(schema.executionHostProjectReadiness)
+    const rows = await db
+      .update(readiness)
+      .set({
+        runnerRevision: projectRunnerRevision(runner),
+        runnerSmokeProfileDigest: projectRunnerSmokeDigest(runner),
+        reason: null,
+        checkedAt: now,
+        expiresAt: new Date(now.getTime() + 300_000),
+      })
       .where(
         and(
-          eq(schema.executionHostProjectReadiness.hostId, hostId),
-          eq(schema.executionHostProjectReadiness.projectId, projectId),
-          eq(schema.executionHostProjectReadiness.runnerId, runner.id),
+          eq(readiness.hostId, hostId),
+          eq(readiness.projectId, projectId),
+          eq(readiness.grantRevision, grant.revision),
+          eq(readiness.runnerId, runner.id),
+          eq(readiness.observationId, lease.observationId),
+          eq(readiness.effectiveProfileDigest, executionProfileDigest(lease)),
         ),
-      );
-    await db.insert(schema.executionHostProjectReadiness).values({
-      hostId,
-      projectId,
-      grantRevision: grant.revision,
-      runnerId: runner.id,
-      runnerRevision: projectRunnerRevision(runner),
-      runnerSmokeProfileDigest: projectRunnerSmokeDigest(runner),
-      observationId: obs.observationId,
-      effectiveProfileDigest: executionProfileDigest(lease),
-      reason: null,
-      checkedAt: now,
-      expiresAt: new Date(now.getTime() + 300_000),
-    });
+      )
+      .returning({ id: readiness.runnerId });
+    expect(rows).toHaveLength(1);
   };
 
-  await upsertProjectReadinessForCurrentLease();
+  await setFixtureReadinessForCurrentLease();
   expect(initialLease.mode).toBe(expectedDeliveryMode);
 
   startCanonicalProjectionWorker();
@@ -1106,7 +1125,7 @@ async function startHarness(
         await gateway.reconcileHttpsBindings(hostId, resumedLease.sessionId);
       }
       await waitForBindingAckForGeneration(resumedLease.generation);
-      await upsertProjectReadinessForCurrentLease();
+      await setFixtureReadinessForCurrentLease();
       startCanonicalProjectionWorker();
     },
     async restartSupervisor() {
@@ -1138,7 +1157,7 @@ async function startHarness(
         await gateway.reconcileHttpsBindings(hostId, restartedLease.sessionId);
       }
       await waitForBindingAckForGeneration(restartedLease.generation);
-      await upsertProjectReadinessForCurrentLease();
+      await setFixtureReadinessForCurrentLease();
     },
     async stop() {
       await stopCanonicalProjectionWorker();
@@ -1772,7 +1791,9 @@ describe.each<TransportMode>(["L", "D", "W", "H"])(
           await stopScratchWorkbench(id, { db, requestedBy: harness.userId }).catch(() => undefined);
         }
       }
-    }, 120_000);
+    // The poll journey includes two launches, six prompts and two reconnects.
+    // Keep each operation's deadline independent of the whole journey budget.
+    }, mode === "H" ? 180_000 : 120_000);
 
     it("Scenario 6: Credential usability after takeover / recovery", async () => {
       const { db, projectId, userId, runnerId } = harness;
