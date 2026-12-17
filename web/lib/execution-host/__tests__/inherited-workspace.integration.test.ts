@@ -33,6 +33,7 @@ import {
 import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
 import { closeDb } from "@/lib/db/client";
 import {
+  agentProjectLinks,
   artifactInstances,
   executionAssignments,
   executionHosts,
@@ -459,11 +460,23 @@ async function reserveWorkspaceFixture(options?: {
 async function prepareWorkspaceFixture(options?: Parameters<typeof reserveWorkspaceFixture>[0]) {
   const fixture = await reserveWorkspaceFixture(options);
   const { db, runId, readWorkspace, projectEvidence } = fixture;
+  // Checkout creation and input materialization have independent receipts.
+  const advance = async () => {
+    await advanceAddressedWorkspaceAdmission(db, runId);
+    await projectEvidence();
+    return readWorkspace();
+  };
   await vi.waitFor(
     async () => {
-      await advanceAddressedWorkspaceAdmission(db, runId);
-      await projectEvidence();
-      expect(await readWorkspace()).toMatchObject({
+      expect((await advance()).executionWorkspaceId).toEqual(
+        expect.any(String),
+      );
+    },
+    { timeout: 10_000 },
+  );
+  await vi.waitFor(
+    async () => {
+      expect(await advance()).toMatchObject({
         worktreePath: null,
         workspaceMaterializationGeneration: 1,
       });
@@ -877,6 +890,75 @@ it("IT-RPW-09 IT-EDGE-RPW-06 prepares consensus drafts on the parent host and re
       { participantId: "writer", prompt: "Review independently." },
     ],
   };
+  const { resolveAgentLaunchRuntime } = await import("@/lib/agents/launch");
+  const writerId = "consensus-fixture:writer";
+  const { resolution: pinned } = await resolveAgentLaunchRuntime({
+    projectId,
+    agentId: writerId,
+    trigger: { source: "flow" },
+    db,
+  });
+  await db.insert(runSessions).values({
+    id: randomUUID(),
+    runId,
+    sessionName: "consensus:decide:writer",
+    runnerId: pinned.runnerId,
+    runnerSnapshot: pinned.runnerSnapshot,
+    runnerResolutionTier: pinned.runnerResolutionTier,
+  });
+  await expect(launchConsensusDraftRuns(input)).rejects.toMatchObject({
+    details: { reason: "launch_input_snapshot_incomplete" },
+  });
+  const { resolveConsensusRunnerSlot } = await import("@/lib/flows/graph/consensus/roles");
+  const qa = await resolveConsensusRunnerSlot({
+    db,
+    projectId,
+    flowRevisionId: parent.flowRevisionId,
+    runDefaultRunnerId: runner.runnerId,
+    runnerProfiles: undefined,
+    slotKey: "consensus:decide:qa",
+    slot: runner.runnerId,
+    roleLabel: "qa",
+  });
+  await db.insert(runSessions).values({
+    id: randomUUID(),
+    runId,
+    sessionName: "consensus:decide:qa",
+    runnerId: qa.runnerId,
+    runnerSnapshot: qa.runnerSnapshot,
+    runnerResolutionTier: qa.runnerResolutionTier,
+  });
+  const replacement = randomUUID();
+  await db
+    .insert(platformAcpRunners)
+    .values(testPlatformRunnerRow(replacement, "codex"));
+  const setRunner = (runnerOverrideId: string) =>
+    db
+      .update(agentProjectLinks)
+      .set({ runnerOverrideId })
+      .where(
+        and(
+          eq(agentProjectLinks.agentId, writerId),
+          eq(agentProjectLinks.projectId, projectId),
+        ),
+      );
+  await setRunner(replacement);
+  await expect(
+    launchConsensusDraftRuns({
+      ...round,
+      participants: round.participants.filter(({ id }) => id === "writer"),
+      prompts: round.prompts.filter(
+        ({ participantId }) => participantId === "writer",
+      ),
+    }),
+  ).rejects.toMatchObject({ details: { reason: "launch_runner_changed" } });
+  expect(
+    await db
+      .select({ id: runs.id })
+      .from(runs)
+      .where(eq(runs.parentRunId, runId)),
+  ).toEqual([]);
+  await setRunner(pinned.runnerId);
   const children = await launchConsensusDraftRuns(round);
   expect(children.map((child) => child.participantKind)).toEqual([
     "runner",
@@ -1044,17 +1126,19 @@ it("IT-RPW-08 IT-EDGE-RPW-05 Gate Chat restores the sealed pause after each host
     .from(gateChatTurns)
     .where(eq(gateChatTurns.hitlRequestId, hitlRequestId));
   const proof = recoveryClaimSchema.parse(baseline?.payload.recovery);
+  if (proof.action !== "gate_chat_baseline")
+    throw new Error("Missing pause baseline");
+  const { expectedHead, indexDigest, ...identity } = proof;
   const rejectSwappedActions = async () => {
     const fence = (await readWorkspace()).retainedFence + 1;
     for (const kind of ["workspace.checkpoint", "workspace.restore"] as const) {
       const id = randomUUID();
       const recovery = recoveryClaimSchema.parse({
-        ...proof,
+        ...identity,
         fence,
-        action:
-          kind === "workspace.restore"
-            ? "gate_chat_baseline"
-            : "gate_chat_rollback",
+        ...(kind === "workspace.restore"
+          ? { action: "gate_chat_baseline", expectedHead, indexDigest }
+          : { action: "gate_chat_rollback" }),
       });
       await expect(
         db.transaction(async (tx) => {
@@ -1233,6 +1317,22 @@ it("IT-RPW-08 IT-EDGE-RPW-05 Gate Chat restores the sealed pause after each host
         recovery: { action: "gate_chat_rollback", claimId: hitlRequestId },
       },
     });
+  // Neither staging an existing edit nor an empty commit changes the captured worktree tree.
+  const stale = {
+    code: "CONFLICT",
+    details: { reason: "restart_checkpoint_workspace_changed" },
+  };
+  await git(checkout, "add", "--", "README.md");
+  const staged = await git(checkout, "write-tree");
+  await expect(ask("Review after staging")).rejects.toMatchObject(stale);
+  expect(await git(checkout, "write-tree")).toBe(staged);
+  await git(checkout, "restore", "--staged", "--", "README.md");
+  await git(checkout, "commit", "--allow-empty", "-m", "review checkpoint");
+  const committed = await git(checkout, "rev-parse", "HEAD");
+  await expect(ask("Review after commit")).rejects.toMatchObject(stale);
+  expect(await git(checkout, "rev-parse", "HEAD")).toBe(committed);
+  expect(await listCommandsForRun(db, runId)).toHaveLength(commands.length);
+  await assertRestored();
 }, 150_000);
 
 it("IT-RPW-08 IT-EDGE-RPW-05 exports a clean budget park from its owner without committing dirty work", async () => {
@@ -3331,6 +3431,27 @@ it("IT-RPW-10 IT-EDGE-RPW-07 reworks a failed CLI on its retained owner with exp
       origin: "supervisor",
     },
   ]);
+  const handoff = await import("@/lib/runs/takeover-context");
+  const loadEvidence = handoff.readAddressedTakeoverReturn;
+  const revoke = vi
+    .spyOn(handoff, "readAddressedTakeoverReturn")
+    .mockImplementationOnce(async (input) => {
+      const proof = await loadEvidence(input);
+      await db.execute(sql`UPDATE project_members SET role='viewer'
+      WHERE user_id=${user.id} AND project_id=${workspace.projectId}`);
+      return proof;
+    });
+  try {
+    await expect(submit(true)).rejects.toMatchObject({
+      code: "UNAUTHORIZED",
+      details: { reason: "handoff_authority_revoked" },
+    });
+    expect(revoke).toHaveBeenCalledOnce();
+  } finally {
+    revoke.mockRestore();
+    await db.execute(sql`UPDATE project_members SET role='member'
+      WHERE user_id=${user.id} AND project_id=${workspace.projectId}`);
+  }
   expect(await submit(true)).toMatchObject({
     ok: true,
     returnedCommitCount: 0,

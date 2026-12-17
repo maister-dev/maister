@@ -620,7 +620,7 @@ export async function claimRunForRework(args: {
       ? loaded.workspace.preparationAssignmentId
       : null;
     if (addressed)
-      await lockHandoffWorkspace(tx, loaded.workspace, preparationId);
+      await lockHandoffWorkspace(tx, loaded.workspace, preparationId, user.id);
     let takeover: { id: string; attempt: number };
 
     try {
@@ -1599,6 +1599,7 @@ export async function returnRunFromReworkClaim(args: {
           tx,
           loaded.workspace,
           active.executionAssignmentId,
+          user.id,
         );
         await assertRuntimeObjectsReferenceable(tx, [
           ...[evidence.commitArtifact, evidence.diffArtifact].flatMap(

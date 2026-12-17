@@ -270,7 +270,12 @@ async function defaultCreateRunnerDraftRun(
     if (existing) return { existing };
     if (source) {
       await admitDelegatedChild(tx, { parentRunId: input.parentRunId });
-      await lockDraftSource(tx, input, source, snapshot);
+      await lockDraftSource(
+        tx,
+        { ...input, participantId: participant.id },
+        source,
+        snapshot,
+      );
     }
     const admission =
       input.taskId === null

@@ -5,6 +5,7 @@ import type { Db as ExecutionHostDb } from "@/lib/execution-host/db";
 
 import { and, eq, isNull, sql } from "drizzle-orm";
 import pino from "pino";
+import { lockProjectWriteGrant } from "@/lib/project-action-authority";
 import { countOperatorCommits } from "./claim-head";
 import {
   DIFF_TRUNCATED_MARKER,
@@ -68,13 +69,29 @@ export async function lockHandoffWorkspace(
   tx: ExecutionHostDb,
   observed: Workspace,
   preparationId: string | null,
+  actorId: string,
 ): Promise<void> {
+  if (
+    !observed.projectId ||
+    !(await lockProjectWriteGrant(tx, observed.projectId, actorId, [
+      "answerHitl",
+      "readRepoFiles",
+    ]))
+  )
+    throw new MaisterError(
+      "UNAUTHORIZED",
+      "The project handoff is no longer authorized",
+      {
+        details: { reason: "handoff_authority_revoked" },
+      },
+    );
   const [current] = await tx
     .select()
     .from(workspaces)
     .where(
       and(
         eq(workspaces.id, observed.id),
+        eq(workspaces.projectId, observed.projectId),
         eq(workspaces.runId, observed.runId),
         eq(workspaces.ownershipKind, "host_owned"),
         isNull(workspaces.removedAt),

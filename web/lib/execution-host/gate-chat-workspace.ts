@@ -178,9 +178,11 @@ async function reserve(db: Db, turn: Turn, action: Action) {
     )
       staleRecovery();
     const base = await pauseBaseline(tx, turn);
+    let reverted = false;
     if (base) {
       const proof = recoveryClaimSchema.parse(base.payload.recovery);
       if (
+        proof.action !== "gate_chat_baseline" ||
         base.targetSessionId !== w.executionWorkspaceId ||
         base.executionHostId !== host.id ||
         base.payload.generation !== w.workspaceGeneration ||
@@ -188,8 +190,12 @@ async function reserve(db: Db, turn: Turn, action: Action) {
         base.result?.tree !== proof.expectedTree
       )
         staleRecovery();
+      reverted =
+        current.tree !== proof.expectedTree ||
+        current.head !== proof.expectedHead ||
+        current.indexDigest !== proof.indexDigest;
       if (action === "gate_chat_baseline") {
-        if (current.tree !== proof.expectedTree) staleRecovery();
+        if (reverted) staleRecovery();
         return { command: base, reverted: false };
       }
     } else if (action === "gate_chat_rollback") staleRecovery();
@@ -206,9 +212,11 @@ async function reserve(db: Db, turn: Turn, action: Action) {
       storeId,
       checkpointId: base?.id ?? id,
       expectedTree: base?.result?.tree ?? current.tree,
+      ...(action === "gate_chat_baseline"
+        ? { expectedHead: current.head, indexDigest: current.indexDigest }
+        : {}),
       fence: w.retainedFence + 1,
     });
-    const reverted = current.tree !== recovery.expectedTree;
     await tx
       .update(workspaces)
       .set({

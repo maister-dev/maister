@@ -20,16 +20,19 @@ const identity = {
   checkpointId,
   expectedTree: sha,
 };
-const checkpointRecovery = z.strictObject({
+const observedState = {
   ...identity,
+  expectedHead: sha,
+  indexDigest: z.string().regex(/^[0-9a-f]{64}$/u),
+};
+const checkpointRecovery = z.strictObject({
+  ...observedState,
   action: z.literal("gate_chat_baseline"),
 });
 export const dirtyRecoverySchema = z.strictObject({
-  ...identity,
+  ...observedState,
   action: z.literal("dirty_resolution"),
   choice: z.enum(["commit", "discard", "proceed"]),
-  expectedHead: sha,
-  indexDigest: z.string().regex(/^[0-9a-f]{64}$/u),
 });
 export type DirtyRecovery = z.infer<typeof dirtyRecoverySchema>;
 const restoreRecovery = z.strictObject({

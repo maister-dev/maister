@@ -15,6 +15,7 @@ import {
 } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import { mintPlacement } from "./placement";
+import { assertParentRunnerSlot } from "@/lib/flows/graph/consensus/agent-slots";
 import { assertChildPlacement } from "./project-placement";
 import {
   reserveHostWorkspace,
@@ -120,7 +121,7 @@ export type DraftSource = NonNullable<
 
 export async function lockDraftSource(
   tx: Db,
-  input: DraftIdentity,
+  input: DraftIdentity & { participantId: string },
   observed: DraftSource,
   runner: RunnerSnapshot,
   agentId?: string,
@@ -145,6 +146,12 @@ export async function lockDraftSource(
     current.createdByUserId !== observed.createdByUserId
   )
     invalidDraft();
+  await assertParentRunnerSlot(
+    tx,
+    input.parentRunId,
+    `consensus:${input.nodeId}:${input.participantId}`,
+    runner,
+  );
   await assertChildPlacement(tx, current.host, {
     projectId: input.projectId,
     policyKind: "pinned",

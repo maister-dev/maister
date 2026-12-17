@@ -1,10 +1,39 @@
 import "server-only";
 
-import type { RunnerCatalogEntry, ResolvedRunnerSlot } from "@/lib/acp-runners/resolve";
+import type {
+  RunnerCatalogEntry,
+  ResolvedRunnerSlot,
+  RunnerSnapshot,
+} from "@/lib/acp-runners/resolve";
 import type { FlowYamlV1 } from "@/lib/config.schema";
 import type { Db } from "@/lib/execution-host/db";
 
+import { loadParentRunnerSlot } from "@/lib/acp-runners/catalog";
+import { workspaceEvidenceDigest } from "../../../../../runtime/workspace-prepare";
 import { MaisterError } from "@/lib/errors";
+
+export async function assertParentRunnerSlot(
+  db: Db,
+  parentRunId: string,
+  slotKey: string,
+  snapshot: RunnerSnapshot,
+): Promise<void> {
+  const slot = await loadParentRunnerSlot(db, parentRunId, slotKey);
+  if (
+    slot &&
+    (slot.runnerId !== snapshot.id ||
+      !slot.runnerSnapshot ||
+      workspaceEvidenceDigest(slot.runnerSnapshot) !==
+        workspaceEvidenceDigest(snapshot))
+  )
+    throw new MaisterError(
+      "CONFLICT",
+      "The consensus runner changed after parent admission",
+      {
+        details: { reason: "launch_runner_changed", slotKey },
+      },
+    );
+}
 
 type AgentRole = Readonly<{ slotKey: string; agentId: string }>;
 

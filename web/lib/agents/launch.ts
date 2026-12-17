@@ -1783,6 +1783,7 @@ async function launchAgentRunWithAdmission(
           rootRunId: input.rootRunId,
           taskId: input.taskId ?? null,
           nodeId: participant.nodeId,
+          participantId: participant.participantId,
           nodeAttemptId: participant.nodeAttemptId,
         }
       : null;

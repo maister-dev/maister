@@ -90,7 +90,31 @@ export async function loadParentRunnerSlot(
         eq(runSessions.runId, parentRunId),
         eq(runSessions.sessionName, slotKey),
       ),
-    );
+    )
+    .for("share");
+  if (!slot) {
+    // Host-owned graphs persist every role at admission. Only legacy manager runs
+    // may resolve a missing slot from the current catalog.
+    const { workspaces } = schemaModule;
+    const [owned] = await db
+      .select({ id: workspaces.id })
+      .from(workspaces)
+      .where(
+        and(
+          eq(workspaces.runId, parentRunId),
+          eq(workspaces.ownershipKind, "host_owned"),
+        ),
+      )
+      .limit(1);
+    if (owned)
+      throw new MaisterError(
+        "PRECONDITION",
+        "The admitted consensus session is missing",
+        {
+          details: { reason: "launch_input_snapshot_incomplete", slotKey },
+        },
+      );
+  }
   return slot;
 }
 

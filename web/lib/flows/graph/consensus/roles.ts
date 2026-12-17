@@ -28,6 +28,7 @@ import {
   mergeRunnerAdapterLaunch,
   runnerSupervisorInput,
 } from "@/lib/acp-runners/spawn-intent";
+import { assertParentRunnerSlot } from "./agent-slots";
 import { resolveAgentLaunchRuntime } from "@/lib/agents/launch";
 import { MaisterError } from "@/lib/errors";
 import { runs, taskLaunchIntents } from "@/lib/db/schema";
@@ -183,22 +184,6 @@ async function parentConsensusSettings(
   return intent.settingsSnapshot;
 }
 
-export async function assertConsensusAgentRunner(
-  db: Db,
-  parentRunId: string,
-  slotKey: string,
-  resolution: RunnerResolution,
-): Promise<void> {
-  const slot = await loadParentRunnerSlot(db, parentRunId, slotKey);
-  if (
-    slot &&
-    (slot.runnerId !== resolution.runnerId ||
-      retryDigest(slot.runnerSnapshot) !==
-        retryDigest(resolution.runnerSnapshot))
-  )
-    throw launchRefusal("launch_runner_changed");
-}
-
 /** Accepted roles use their original settings. Live bindings only resolve legacy runs. */
 export async function resolveConsensusRunnerForParent(
   args: ParentRunnerSlotInput,
@@ -316,11 +301,11 @@ export async function resolveConsensusRoleRuntime(args: {
       await loadParentRunnerCatalog(args.db, args.parentRunId),
     );
 
-    await assertConsensusAgentRunner(
+    await assertParentRunnerSlot(
       args.db,
       args.parentRunId,
       args.slotKey,
-      runtime.resolution,
+      runtime.resolution.runnerSnapshot,
     );
     return {
       ...roleRuntimeFromResolution(

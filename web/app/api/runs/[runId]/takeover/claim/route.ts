@@ -222,6 +222,7 @@ export async function POST(
             tx,
             workspace,
             workspace.preparationAssignmentId,
+            user.id,
           );
           const [current] = await tx
             .select({

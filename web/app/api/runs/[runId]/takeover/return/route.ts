@@ -320,7 +320,12 @@ export async function POST(
 
       await db.transaction(async (tx: Db) => {
         if (addressed) {
-          await lockHandoffWorkspace(tx, workspace, intent.preparationId);
+          await lockHandoffWorkspace(
+            tx,
+            workspace,
+            intent.preparationId,
+            user.id,
+          );
           const [current] = await tx
             .select({
               status: runs.status,

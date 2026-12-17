@@ -79,7 +79,15 @@ test("remote project design keeps one closed profile separate from live Stage D 
   assert.equal(check("Workspace", { ...examples.Workspace, recovery: examples.Recovery }), false);
   assert.equal(check("Restore", { ...examples.Restore, recovery: examples.Recovery }), false);
   for (const schema of ["Workspace", "Restore"]) {
-    const recovery = schema === "Workspace" ? { ...examples.Recovery, action: "gate_chat_baseline" } : examples.Recovery;
+    const recovery = schema === "Workspace" ? { ...examples.Recovery, action: "gate_chat_baseline",
+      expectedHead: dirty.expectedHead, indexDigest: dirty.indexDigest } : examples.Recovery;
+    if (schema === "Workspace") {
+      for (const key of ["expectedHead", "indexDigest"]) {
+        assert.equal(check("Recovery", { ...recovery, [key]: undefined }), false);
+        assert.equal(check("Recovery", { ...examples.Recovery, [key]: recovery[key] }), false);
+      }
+      assert.equal(check("Recovery", { ...recovery, choice: "discard" }), false);
+    }
     const command = { ...examples[schema], recovery };
     delete command.policy;
     assert.equal(check(schema, { ...command, recovery: { ...recovery, action:

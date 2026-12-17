@@ -801,11 +801,14 @@ definitions:
     if: { required: [action], properties: { action: { const: dirty_resolution } } }
     then: { required: [choice, expectedHead, indexDigest] }
     else:
-      not:
-        anyOf:
-          - { required: [choice] }
-          - { required: [expectedHead] }
-          - { required: [indexDigest] }
+      not: { required: [choice] }
+      if: { properties: { action: { const: gate_chat_baseline } } }
+      then: { required: [expectedHead, indexDigest] }
+      else:
+        not:
+          anyOf:
+            - { required: [expectedHead] }
+            - { required: [indexDigest] }
   CheckpointPayload:
     type: object
     additionalProperties: false

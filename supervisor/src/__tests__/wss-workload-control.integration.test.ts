@@ -36,8 +36,15 @@ import {
   type ObjectWindowOffer,
 } from "../../../runtime/execution-host-object-transfer";
 import { decodeControlJson } from "../../../runtime/execution-host-reads";
-import { objectDigest, STRUCTURED_ASK_UPLOAD_OBJECT_NAME } from "../../../runtime/object-integrity";
-import { WORKSPACE_WORKLOAD_FILE, workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
+import {
+  objectDigest,
+  STRUCTURED_ASK_UPLOAD_OBJECT_NAME,
+} from "../../../runtime/object-integrity";
+import {
+  WORKSPACE_WORKLOAD_FILE,
+  workspaceEvidenceDigest,
+  type WorkspaceRestartState,
+} from "../../../runtime/workspace-prepare";
 import { reviewedArchive } from "./_fixtures/mcp-distribution";
 import { prepareMcpDistribution } from "../mcp-distribution";
 import { bindWorkloadControl } from "../connector/read-dispatch";
@@ -1754,7 +1761,11 @@ it("IT-RPW-08 IT-EDGE-RPW-05 IT-RPW-06 IT-RPW-07 IT-EDGE-RPW-04 reconciles one e
       operation: "getWorkspaceChangeSummary",
       arguments: [handle, { generation, fingerprint: "current" }],
     });
-    const { tree } = (current.body as { restart: { tree: string } }).restart;
+    const {
+      tree,
+      head: expectedHead,
+      indexDigest,
+    } = (current.body as { restart: WorkspaceRestartState }).restart;
     const chatClaim = {
       variant: "workspace.git.recovery.v1",
       actorId: randomUUID(),
@@ -1781,7 +1792,13 @@ it("IT-RPW-08 IT-EDGE-RPW-05 IT-RPW-06 IT-RPW-07 IT-EDGE-RPW-04 reconciles one e
           },
           payload: {
             generation,
-            recovery: { ...chatClaim, action: "gate_chat_baseline", fence: 4 },
+            recovery: {
+              ...chatClaim,
+              action: "gate_chat_baseline",
+              fence: 4,
+              expectedHead,
+              indexDigest,
+            },
           },
         },
       ],

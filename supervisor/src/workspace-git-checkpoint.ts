@@ -4,7 +4,10 @@ import type {
   WorkspaceGitCheckpointResult,
   WorkspaceRestoreRequest,
 } from "../../runtime/workspace-prepare";
-import type { DirtyRecovery } from "../../runtime/workspace-recovery";
+import type {
+  DirtyRecovery,
+  RecoveryClaim,
+} from "../../runtime/workspace-recovery";
 import type { HostState, WorkspaceRow } from "./host-state";
 
 import { createHash } from "node:crypto";
@@ -161,6 +164,16 @@ export async function inspectOwnedRestart(
   return inspectOwnedGitState(owned, checkpointHead, snapshot);
 }
 
+async function readIndexDigest(git: readonly string[]): Promise<string> {
+  const entries = await executeWorkspaceGitBytes([
+    ...git,
+    "ls-files",
+    "--stage",
+    "-z",
+  ]);
+  return createHash("sha256").update(entries).digest("hex");
+}
+
 export async function inspectOwnedGitState(
   owned: Pick<OwnedGit, "workspace" | "git">,
   checkpointHead: string,
@@ -173,21 +186,22 @@ export async function inspectOwnedGitState(
     new TextDecoder("utf-8", { fatal: true }).decode(
       await executeWorkspaceGitBytes([...git, ...args]),
     );
-  const [head, tree, index, ignored, baseline, target] = await Promise.all([
-    observePreparedGitHead(workspace),
-    captureOwnedTree(owned),
-    executeWorkspaceGitBytes([...git, "ls-files", "--stage", "-z"]),
-    readPaths([
-      "ls-files",
-      "--others",
-      "--ignored",
-      "--exclude-standard",
-      "--directory",
-      "-z",
-    ]),
-    readPaths(["ls-tree", "-r", "--name-only", "-z", checkpointHead]),
-    readPaths(["ls-tree", "-r", "--name-only", "-z", snapshot]),
-  ]);
+  const [head, tree, indexDigest, ignored, baseline, target] =
+    await Promise.all([
+      observePreparedGitHead(workspace),
+      captureOwnedTree(owned),
+      readIndexDigest(git),
+      readPaths([
+        "ls-files",
+        "--others",
+        "--ignored",
+        "--exclude-standard",
+        "--directory",
+        "-z",
+      ]),
+      readPaths(["ls-tree", "-r", "--name-only", "-z", checkpointHead]),
+      readPaths(["ls-tree", "-r", "--name-only", "-z", snapshot]),
+    ]);
   if (overwritesIgnoredPath(ignored, baseline, target))
     throw new SupervisorError(
       "PRECONDITION",
@@ -200,7 +214,7 @@ export async function inspectOwnedGitState(
     checkpointHead,
     head: head.commit,
     tree,
-    indexDigest: createHash("sha256").update(index).digest("hex"),
+    indexDigest,
   };
 }
 
@@ -242,9 +256,7 @@ export async function checkpointOwnedWorkspace(
     owned,
     checkpointId,
     generation,
-    recovery?.action === "gate_chat_baseline"
-      ? recovery.expectedTree
-      : undefined,
+    recovery?.action === "gate_chat_baseline" ? recovery : undefined,
   );
   if (recovery?.action !== "dirty_resolution") return result;
   return resolveOwnedDirt(input, owned, recovery, result);
@@ -255,7 +267,7 @@ async function pinWorkspaceSnapshot(
   owned: OwnedGit,
   checkpointId: string,
   generation: number,
-  chatTree?: string,
+  chat?: Extract<RecoveryClaim, { action: "gate_chat_baseline" }>,
 ): Promise<WorkspaceGitCheckpointResult> {
   const { git, workspace } = owned;
   const ref = checkpointRef(input.handle, generation, checkpointId);
@@ -269,13 +281,28 @@ async function pinWorkspaceSnapshot(
       ["^{tree}", "^1^{tree}", "^1"].map((suffix) =>
         executeWorkspaceGit([...git, "rev-parse", "--verify", pinned + suffix])),
     );
-    if (!GIT_OBJECT_ID.test(tree) || !GIT_OBJECT_ID.test(baseTree)) throw invalidCheckpoint();
-    if (chatTree && tree !== chatTree) throw invalidCheckpoint();
-    if (!existing) {
-      if ((await observePreparedGitHead(workspace)).commit !== parent || await captureOwnedTree(owned) !== tree)
-        throw invalidCheckpoint();
-      await publishCheckpoint(input, git, ref, pinned);
-    }
+    if (!GIT_OBJECT_ID.test(tree) || !GIT_OBJECT_ID.test(baseTree))
+      throw invalidCheckpoint();
+    if (
+      chat &&
+      (tree !== chat.expectedTree ||
+        parent !== chat.expectedHead ||
+        (await readIndexDigest(git)) !== chat.indexDigest ||
+        (await executeWorkspaceGit([
+          ...git,
+          "rev-parse",
+          "--verify",
+          pinned + "^2^{tree}",
+        ])) !== (await executeWorkspaceGit([...git, "write-tree"])))
+    )
+      throw invalidCheckpoint();
+    if (
+      (!existing || chat) &&
+      ((await observePreparedGitHead(workspace)).commit !== parent ||
+        (await captureOwnedTree(owned)) !== tree)
+    )
+      throw invalidCheckpoint();
+    if (!existing) await publishCheckpoint(input, git, ref, pinned);
     return { generation, checkpointId, tree, baseTree };
   }
   const head = await observePreparedGitHead(workspace);
@@ -287,7 +314,13 @@ async function pinWorkspaceSnapshot(
   ]);
   if (!GIT_OBJECT_ID.test(baseTree)) throw invalidCheckpoint();
   const tree = await captureOwnedTree(owned);
-  if (chatTree && tree !== chatTree) throw invalidCheckpoint();
+  if (
+    chat &&
+    (tree !== chat.expectedTree ||
+      head.commit !== chat.expectedHead ||
+      (await readIndexDigest(git)) !== chat.indexDigest)
+  )
+    throw invalidCheckpoint();
   const identity = [
     "-c",
     "user.name=MAIster checkpoint",
@@ -297,7 +330,7 @@ async function pinWorkspaceSnapshot(
     "commit.gpgSign=false",
   ];
   // Pin the index in a second parent so a chat rollback preserves staged and unstaged edits independently.
-  const stage = chatTree
+  const stage = chat
     ? await executeWorkspaceGit([
         ...git,
         ...identity,
@@ -322,7 +355,10 @@ async function pinWorkspaceSnapshot(
   if (
     !GIT_OBJECT_ID.test(snapshot) ||
     verified.commit !== head.commit ||
-    verified.ref !== head.ref
+    verified.ref !== head.ref ||
+    (chat &&
+      ((await readIndexDigest(git)) !== chat.indexDigest ||
+        (await captureOwnedTree(owned)) !== tree))
   )
     throw invalidCheckpoint();
   input.assertOwner();
