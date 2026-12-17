@@ -200,6 +200,8 @@ describe("squashRunBranch (C2 — squash-on-promote, tree-preserving)", () => {
     expect(result.reason).toBe("git-error");
   });
 
+  // Spawns over a dozen git processes. On a loaded CI runner this case alone
+  // has taken over 10 s, twice the 5 s unit default.
   it("preserves uncommitted (unstaged) worktree changes through the squash", async () => {
     const base = await git(["rev-parse", "HEAD"]);
 
@@ -220,5 +222,5 @@ describe("squashRunBranch (C2 — squash-on-promote, tree-preserving)", () => {
     const porcelain = await git(["status", "--porcelain"]);
 
     expect(porcelain).toContain("a.txt");
-  });
+  }, 30_000);
 });
