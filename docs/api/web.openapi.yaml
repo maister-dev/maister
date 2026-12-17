@@ -3609,8 +3609,8 @@ paths:
           schema: { type: string, minLength: 1, maxLength: 256 }
         - name: placement
           in: query
-          description: Select any eligible host. Mutually exclusive with executionHostId.
-          schema: { type: string, enum: [anyEligible] }
+          schema: { type: string, enum: [anyEligible, pinned] }
+          description: Preview versioned placement. Omit executionHostId for anyEligible and supply it for pinned.
         - name: branchCursor
           in: query
           schema: { type: string, minLength: 1, maxLength: 512 }
@@ -45945,6 +45945,9 @@ components:
           description: Present for addressed repository pages. Null marks the last page.
         executionHostSelection:
           $ref: "#/components/schemas/TaskLaunchHostSelection"
+        executionHostSlotLimitMissing:
+          type: boolean
+          description: The selected direct supervisor has no configured run limit. Versioned placement requires that limit. The scheduler still checks current capacity at admission.
         executionHostOptions:
           type: object
           additionalProperties: false

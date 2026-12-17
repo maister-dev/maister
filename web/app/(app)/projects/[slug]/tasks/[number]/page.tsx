@@ -25,6 +25,7 @@ import { TaskBacklogAdmission } from "@/components/agents/task-backlog-admission
 import { TaskQualificationControl } from "@/components/agents/task-qualification-control";
 import { getTaskQualificationSummaries } from "@/lib/tasks/qualification-queries";
 import { LaunchPopover } from "@/components/board/launch-popover";
+import { TaskQueuedLaunch } from "@/components/board/task-queued-launch";
 import { TaskLaunchHoldControl } from "@/components/board/task-launch-hold-control";
 import { isManualTriageHold } from "@/lib/tasks/manual-launch-hold";
 import {
@@ -62,6 +63,8 @@ import { getRunNodeStatuses } from "@/lib/queries/run-node-status";
 import { getProjectAgentsView } from "@/lib/agents/project-links";
 import { listMentionCandidateAgents } from "@/lib/agents/summonability";
 import { getTaskDetail } from "@/lib/queries/task-detail";
+import { assertTaskLaunchReadAuthority } from "@/lib/tasks/launch-authority";
+import { activeVersionedTaskLaunch } from "@/lib/tasks/launch-v2";
 import { countOpenBlockingClarifications } from "@/lib/tasks/clarification-gate";
 import { expandExecutionPolicy } from "@/lib/runs/execution-policy";
 import {
@@ -189,13 +192,21 @@ export default async function TaskDetailPage({
 
   // Hide existence from non-members (mirrors the project board page).
   if (!role) notFound();
-  const [tProduct, reviewed, initiatives] = await Promise.all([
+  const canAct = role === "owner" || role === "admin" || role === "member";
+  const [tProduct, reviewed, initiatives, queuedLaunches] = await Promise.all([
     getTranslations("productWorkspace"),
     readProductTaskMaterials(detail.task.id, detail.project.id, user.id),
     listTaskSpaceInitiatives(getDb(), user, detail.task.id),
+    canAct
+      ? getDb().transaction(async (tx) => {
+          await assertTaskLaunchReadAuthority(tx, detail.project.id, user.id);
+          return Promise.all([
+            activeVersionedTaskLaunch(tx, detail.project.id, detail.task.id),
+            activeVersionedTaskLaunch(tx, detail.project.id, detail.task.id, "concurrent"),
+          ]);
+        })
+      : null,
   ]);
-
-  const canAct = role === "owner" || role === "admin" || role === "member";
   const clarificationUserIds = [
     ...new Set(
       detail.task.clarifications.flatMap((row) =>
@@ -993,6 +1004,12 @@ export default async function TaskDetailPage({
           taskNumber={detail.task.number}
         />
       </header>
+      {queuedLaunches ? (
+        <>
+          <TaskQueuedLaunch initial={queuedLaunches[0]} taskId={detail.task.id} />
+          <TaskQueuedLaunch initial={queuedLaunches[1]} taskId={detail.task.id} lane="concurrent" />
+        </>
+      ) : null}
       {isManualTriageHold(detail.task) ? (
         <TaskLaunchHoldControl
           canAct={canAct}

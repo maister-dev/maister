@@ -353,9 +353,7 @@ function HostsPanel({
                     </Badge>
                     {configuredHosts.map((entry) =>
                       entry?.kind === "registered" &&
-                      entry.hostId === host.id &&
-                      (entry.draining ||
-                        entry.maxConcurrentRuns !== undefined) ? (
+                      entry.hostId === host.id ? (
                         <div
                           key={entry.hostId}
                           className="mt-1 flex flex-wrap items-center gap-1"
@@ -363,7 +361,9 @@ function HostsPanel({
                           {entry.draining ? (
                             <Badge>{t("hosts.draining")}</Badge>
                           ) : null}
-                          {entry.maxConcurrentRuns === undefined ? null : (
+                          {entry.maxConcurrentRuns === undefined ? (
+                            <span className="text-xs text-amber">{t("hosts.slotLimitMissing")}</span>
+                          ) : (
                             <span className="text-xs text-mute">
                               {t("hosts.slotLimit", {
                                 count: entry.maxConcurrentRuns,

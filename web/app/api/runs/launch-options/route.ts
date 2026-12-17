@@ -12,6 +12,8 @@ import { NextRequest, NextResponse } from "next/server";
 import pino from "pino";
 import { z } from "zod";
 import { bindTaskLaunchPlacementToken, resolveTaskLaunchPlacement } from "@/lib/execution-host/project-preference";
+import { configuredExecutionEndpointForHost } from "@/lib/execution-host/selected-endpoint";
+import { executionHosts } from "@/lib/db/schema";
 import { listAddressedWorkspaceRefs } from "@/lib/execution-host/workspace-preparation";
 
 import {
@@ -121,7 +123,7 @@ const querySchema = z
     taskId: z.string().min(1).max(256),
     flowId: z.string().min(1).max(256).optional(),
     executionHostId: z.string().min(1).max(256).optional(),
-    placement: z.literal("anyEligible").optional(),
+    placement: z.enum(["anyEligible", "pinned"]).optional(),
     branchCursor: z.string().min(1).max(512).optional(),
     runnerId: z.string().min(1).max(256).optional(),
     relaunchOfRunId: z.string().min(1).max(256).optional(),
@@ -333,11 +335,14 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
       );
     }
 
-    const { placement, ...values } = parsed.data;
-    if (placement && values.executionHostId) throw launchRefusal("launch_options_invalid", "CONFIG");
+    const { placement, executionHostId, ...values } = parsed.data;
+    if ((placement === "anyEligible" && executionHostId) || (placement === "pinned" && !executionHostId))
+      throw launchRefusal("launch_options_invalid", "CONFIG");
     const selection = {
       ...values,
-      ...(placement ? { placement: { kind: placement } } : {}),
+      ...(placement === "anyEligible" ? { placement: { kind: "anyEligible" as const } }
+        : placement === "pinned" && executionHostId ? { placement: { kind: "pinned" as const, executionHostId } }
+        : { executionHostId }),
       packageVersions: packagePreviewSelection(parsed.data.packageVersions),
     };
     const db = getDb() as Db;
@@ -950,6 +955,16 @@ async function readLaunchOptions(
   };
 }
 
+async function executionHostSlotLimitMissing(db: Db, hostId: string | undefined) {
+  if (!hostId) return false;
+
+  const [host] = await db.select({ hostKey: executionHosts.hostKey })
+    .from(executionHosts)
+    .where(and(eq(executionHosts.id, hostId), eq(executionHosts.kind, "local_direct")));
+  const direct = host && configuredExecutionEndpointForHost(host.hostKey);
+  return Boolean(direct && direct.maxConcurrentRuns === undefined);
+}
+
 async function finalizeLaunchOptions(
   db: Db,
   {
@@ -974,7 +989,10 @@ async function finalizeLaunchOptions(
     : null;
   const verifiedSource = versionedPreview && (await launchSourceHostIds(db, projectId, versionedPreview.placement))[0];
   const branchHostId = verifiedSource || placement?.selection.effectiveExecutionHostId;
-  const [branchPage, availablePackageVersions, assets] = await Promise.all([
+  const pinnedHostId = versionedPreview?.placement.kind === "pinned"
+    ? versionedPreview.placement.executionHostId
+    : placement?.selection.effectiveExecutionHostId;
+  const [branchPage, availablePackageVersions, assets, slotLimitMissing] = await Promise.all([
     branchHostId
       ? transportForSelectedHostId(db, branchHostId)
         .then((transport) => listAddressedWorkspaceRefs(projectId, branchCursor, transport))
@@ -997,6 +1015,7 @@ async function finalizeLaunchOptions(
     previewFence?.revision
       ? captureTaskLaunchFlowAssetsFromRevision(previewFence.revision)
       : null,
+    executionHostSlotLimitMissing(db, pinnedHostId),
   ]);
   const { activeVersionedLaunch, assignedHost } = await db.transaction(async (tx) => {
     await assertTaskLaunchUserAuthority(tx, projectId, viewer.userId, ["launchRun"]);
@@ -1014,6 +1033,7 @@ async function finalizeLaunchOptions(
       ...options,
       ...(activeVersionedLaunch ? { activeVersionedLaunch } : {}),
       ...(assignedHost ? { assignedHost } : {}),
+      ...(slotLimitMissing ? { executionHostSlotLimitMissing: true } : {}),
       ...(previewFence && !versioned
         ? {
             settingsToken: bindTaskLaunchPlacementToken(

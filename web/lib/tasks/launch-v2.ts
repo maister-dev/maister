@@ -9,7 +9,7 @@ import type { TaskLaunchLifecycle, TaskLaunchV2Receipt } from "./launch-v2-recei
 
 import { randomUUID } from "node:crypto";
 
-import { and, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 
@@ -329,16 +329,18 @@ async function requestReceipt(db: Db, row: LaunchEnvelope): Promise<TaskLaunchV2
   return (await requestLifecycle(db, row)).receipt;
 }
 
-/** Called only after the current project's launch authority has been checked. */
-export async function activeVersionedTaskLaunch(db: Db, projectId: string, taskId: string): Promise<TaskLaunchLifecycle | null> {
+/** Called only after the viewer's project authority has been checked. */
+export async function activeVersionedTaskLaunch(
+  db: Db, projectId: string, taskId: string, lane: LaunchEnvelope["reservationLane"] = "ordinary",
+): Promise<TaskLaunchLifecycle | null> {
   const [row] = await db.select({ envelope: taskLaunchRequests }).from(taskLaunchRequests)
     .leftJoin(taskLaunchIntents, eq(taskLaunchIntents.id, taskLaunchRequests.id))
     .where(and(
       eq(taskLaunchRequests.projectId, projectId), eq(taskLaunchRequests.taskId, taskId),
-      eq(taskLaunchRequests.policyVersion, 2), eq(taskLaunchRequests.reservationLane, "ordinary"),
+      eq(taskLaunchRequests.policyVersion, 2), eq(taskLaunchRequests.reservationLane, lane),
       sql`(${taskLaunchRequests.state} IN ('pending_source','held') OR ${taskLaunchRequests.state} = 'accepted'
         AND ${taskLaunchIntents.state} IN ('queued','preparing','run_bound','held'))`,
-    )).limit(1);
+    )).orderBy(desc(taskLaunchRequests.requestedAt), desc(taskLaunchRequests.id)).limit(1);
   return row ? requestLifecycle(db, row.envelope) : null;
 }
 

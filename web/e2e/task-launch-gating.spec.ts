@@ -116,8 +116,11 @@ test.describe("Manual task admission through the real browser and controlled pro
     });
     try {
       const second = await secondContext.newPage();
-      await second.goto(`/projects/${fixture.slug}`);
-      const reopened = await openLaunch(second, selected.title);
+      await second.goto(`/projects/${fixture.slug}/tasks/${selected.number}`);
+      const detail = second.getByRole("main");
+      await expect(detail.getByText("Queued · waiting for repository verification")).toBeVisible();
+      await detail.getByRole("button", { name: "Review existing launch status" }).click();
+      const reopened = second.getByRole("dialog");
       await expect(reopened.getByText("Queued · waiting for repository verification")).toBeVisible();
       await expect(reopened.getByText(/verification deadline/u)).toBeVisible();
       const replacementPath = `/api/task-launch-intents/${receipt.requestId}/replace`;
@@ -141,7 +144,7 @@ test.describe("Manual task admission through the real browser and controlled pro
         `/api/task-launch-intents/${replacementId}/cancel`);
       await reopened.getByRole("button", { name: "Cancel launch" }).click();
       expect((await cancellation).status()).toBe(200);
-      await expect(reopened.getByText("Launch cancelled", { exact: true })).toBeVisible();
+      await expect(detail.getByRole("button", { name: "Review existing launch status" })).toHaveCount(0);
     } finally {
       await secondContext.close();
     }
