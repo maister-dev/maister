@@ -1846,13 +1846,14 @@ describe.each<TransportMode>(["L", "D", "W", "H"])(
         );
 
         const supRestartReply = `REPLY-SUP-RESTART-${mode}`;
+        const recoverOrigin = process.env.AUTH_URL || "http://localhost";
         const recover = () => postRecover(
           new NextRequest(
-            `http://localhost/api/scratch-runs/${run2Id}/recover`,
+            `${recoverOrigin}/api/scratch-runs/${run2Id}/recover`,
             {
               method: "POST",
               headers: {
-                origin: mode === "W" || mode === "H" ? ENROLL_ORIGIN : "http://localhost",
+                origin: recoverOrigin,
                 "content-type": "application/json",
               },
               body: JSON.stringify({ prompt: fixturePrompt(supRestartReply) }),

@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import path, { join } from "node:path";
 
 import { and, asc, eq, sql } from "drizzle-orm";
+import pino from "pino";
 import {
   afterAll,
   afterEach,
@@ -20,13 +21,22 @@ import {
 import { STRUCTURED_ASK_UPLOAD_OBJECT_NAME } from "../../../../runtime/object-integrity";
 import { MULTI_WINDOW_OBJECT_UPLOAD_CAPABILITY } from "../../../../runtime/object-transfer-windows";
 import { CAPABILITY_EVIDENCE_VERSION } from "../../../../runtime/structured-ask-capability";
+import { WORKSPACE_TERMINAL_EVENT } from "../../../../runtime/workspace-prepare";
 
+import {
+  runnerExecutorInput,
+  runnerSupervisorInput,
+} from "@/lib/acp-runners/spawn-intent";
 import { POST as postScratchDiscard } from "@/app/api/scratch-runs/[runId]/discard/route";
 import { closeDb } from "@/lib/db/client";
 import * as schema from "@/lib/db/schema";
 import { declareStageDHostRegistryWriter } from "@/lib/db/stage-d-writer-capability";
 import { createExecutionHosts, mintPlacement } from "@/lib/execution-host";
 import { readTransportCommandReceipt } from "@/lib/execution-host/command-receipt";
+import { applyWorkspaceEvidence } from "@/lib/execution-host/events/workspace-prepare-projector";
+import { createOwnedSession } from "@/lib/execution-host/owned-session-create";
+import { encodeWorkspaceInputCapture } from "@/lib/execution-host/workspace-input-capture";
+import { claimAddressedRunStop } from "@/lib/execution-host/workspace-stop";
 import { MaisterError } from "@/lib/errors";
 import { recoverExecutionCommands } from "@/lib/execution-host/recovery";
 import { readActiveDeliveryLease } from "@/lib/execution-host/enrollment/session-lease";
@@ -50,7 +60,9 @@ import {
 } from "@/lib/scratch-runs/launch-commit";
 import { startTaskLaunchWorker } from "@/lib/tasks/launch-worker";
 import { publishScratchTurnInputCaptureById } from "@/lib/scratch-runs/input-publication";
+import { dispatchOwnedScratchCreate } from "@/lib/scratch-runs/owned-create-dispatch";
 import { abandonActiveScratchCapturesInTx } from "@/lib/scratch-runs/pending-settlement";
+import { promoteNextPending } from "@/lib/scheduler";
 import {
   readScratchQuestionMediaForPrompt,
   scratchAskRebindObjectId,
@@ -74,7 +86,6 @@ import {
   sendScratchUserMessage,
   stopScratchWorkbench,
 } from "@/lib/scratch-runs/service";
-import { encodeWorkspaceInputCapture } from "@/lib/execution-host/workspace-input-capture";
 import { decoratePromptForPlanMode } from "@/lib/scratch-runs/launch";
 import { runnerCatalogEntry } from "@/lib/acp-runners/catalog";
 import { snapshotRunner } from "@/lib/acp-runners/resolve";
@@ -459,7 +470,7 @@ describe("Phase 5 — Follow-Up Turns, Queue/Steer, Resume/Recover & Settlement 
         workspaceId,
         originUserId: ownerId,
         files: [],
-        contentDigest: encodeWorkspaceInputCapture([]).contentDigest,
+        contentDigest: seededBundleDigest,
       });
       await tx
         .update(schema.workspaces)
@@ -1512,11 +1523,11 @@ describe("Phase 5 — Follow-Up Turns, Queue/Steer, Resume/Recover & Settlement 
   });
 
   // -------------------------------------------------------------------------
-  // T27 — IT-SID-12: Idle resume (C3), Recover epoch rebinding, host profile
+  // T27 — IT-SID-11(c): Idle resume (C3), Recover epoch rebinding, host profile
   // rehydration (materializedPath: null), temporary GC holds, and fail-closed
   // guards for completed/uncertain turns & changed workspace evidence
   // -------------------------------------------------------------------------
-  describe("T27 — IT-SID-12: Idle resume & Recover epoch rebinding with capability rehydration", () => {
+  describe("T27 — IT-SID-11(c): Idle resume & Recover epoch rebinding with capability rehydration", () => {
     it.each(["failed", "succeeded", "accepted"] as const)("resumes only interrupted delivery after a permission checkpoint (prompt state %s) (C3)", async (state) => {
       const env = await seedHostOwnedActiveScratchRun({
         dialogStatus: "NeedsInput",
@@ -2128,11 +2139,11 @@ describe("Phase 5 — Follow-Up Turns, Queue/Steer, Resume/Recover & Settlement 
   });
 
   // -------------------------------------------------------------------------
-  // T28 — IT-SID-13 & IT-EDGE-SID-09: Generalized Pending/Running cancellation,
+  // T28 — IT-SID-11(d) & IT-EDGE-SID-09: Generalized Pending/Running cancellation,
   // quiescence-gated debit release, publication race, markScratchCrashed on
   // Pending, discard on Pending & idempotent reconnect, retained history holds
   // -------------------------------------------------------------------------
-  describe("T28 — IT-SID-13 & IT-EDGE-SID-09: Generalized cancellation, quiescence-gated stop, crash & discard", () => {
+  describe("T28 — IT-SID-11(d) & IT-EDGE-SID-09: Generalized cancellation, quiescence-gated stop, crash & discard", () => {
     async function seedPendingHostOwnedScratch(
       opts: {
         preCreateStage?:
@@ -2142,6 +2153,7 @@ describe("Phase 5 — Follow-Up Turns, Queue/Steer, Resume/Recover & Settlement 
           | "claimed_for_create";
         prepareCommandState?: "queued" | "delivering";
         withStagedUpload?: boolean;
+        workspaceInputCapture?: ReturnType<typeof encodeWorkspaceInputCapture>;
       } = {},
     ) {
       const seeded = await seedReadyProjectSupervisor(db, {
@@ -2238,8 +2250,8 @@ describe("Phase 5 — Follow-Up Turns, Queue/Steer, Resume/Recover & Settlement 
         await tx.insert(schema.workspaceInputCaptures).values({
           workspaceId,
           originUserId: userId,
-          contentDigest: "a".repeat(64),
-          files: [],
+          contentDigest: opts.workspaceInputCapture?.contentDigest ?? "a".repeat(64),
+          files: opts.workspaceInputCapture?.files ?? [],
         });
         if (opts.prepareCommandState) {
           await tx.insert(schema.executionCommands).values({
@@ -2623,7 +2635,7 @@ describe("Phase 5 — Follow-Up Turns, Queue/Steer, Resume/Recover & Settlement 
         manifestDigest: provSha,
         state: "publishing",
         leaseToken: randomUUID(),
-        leaseExpiresAt: new Date(Date.now() + 30_000),
+        leaseExpiresAt: new Date(Date.now() + 60_000),
         deadlineAt: new Date(Date.now() + 60_000),
       });
       await db.insert(schema.scratchTurnInputItems).values({
@@ -2675,6 +2687,869 @@ describe("Phase 5 — Follow-Up Turns, Queue/Steer, Resume/Recover & Settlement 
           JSON.stringify(call).includes(retainedObjId),
         ),
       ).toBe(false);
+    });
+
+    it("C13a: fenced driver and aborted signal in dispatchQueuedScratchMessages do not mutate scratch_runs", async () => {
+      const env = await seedHostOwnedActiveScratchRun({
+        dialogStatus: "WaitingForUser",
+      });
+      const queuedMsgId = randomUUID();
+
+      await db.insert(schema.runMessages).values({
+        id: queuedMsgId,
+        runId: env.runId,
+        sequence: 1,
+        role: "user",
+        content: "Queued follow-up",
+        delivery: "queued",
+        senderUserId: userId,
+      });
+      const [before] = await db
+        .select({
+          dialogStatus: schema.scratchRuns.dialogStatus,
+          errorCode: schema.scratchRuns.errorCode,
+          errorMessage: schema.scratchRuns.errorMessage,
+          errorMetadata: schema.scratchRuns.errorMetadata,
+        })
+        .from(schema.scratchRuns)
+        .where(eq(schema.scratchRuns.runId, env.runId));
+
+      const fencedHosts: ExecutionHosts = {
+        ...env.hosts,
+        async executionFor() {
+          throw new MaisterError("CONFLICT", "Assignment fenced", {
+            details: { reason: "assignment_fenced" },
+          });
+        },
+        async forRun() {
+          throw new MaisterError("CONFLICT", "Assignment fenced", {
+            details: { reason: "assignment_fenced" },
+          });
+        },
+      };
+
+      await expect(
+        dispatchQueuedScratchMessages(db, env.runId, fencedHosts),
+      ).rejects.toMatchObject({
+        code: "CONFLICT",
+        details: { reason: "assignment_fenced" },
+      });
+
+      const [afterFence] = await db
+        .select({
+          dialogStatus: schema.scratchRuns.dialogStatus,
+          errorCode: schema.scratchRuns.errorCode,
+          errorMessage: schema.scratchRuns.errorMessage,
+          errorMetadata: schema.scratchRuns.errorMetadata,
+        })
+        .from(schema.scratchRuns)
+        .where(eq(schema.scratchRuns.runId, env.runId));
+
+      expect(afterFence).toEqual(before);
+
+      const abort = new AbortController();
+      const abortedHosts: ExecutionHosts = {
+        ...env.hosts,
+        async executionFor() {
+          abort.abort(new Error("caller gone"));
+          throw new Error("aborted");
+        },
+        async forRun() {
+          abort.abort(new Error("caller gone"));
+          throw new Error("aborted");
+        },
+      };
+
+      await expect(
+        dispatchQueuedScratchMessages(db, env.runId, abortedHosts, {
+          signal: abort.signal,
+        }),
+      ).resolves.toEqual({ dispatched: false });
+
+      const [afterAbort] = await db
+        .select({
+          dialogStatus: schema.scratchRuns.dialogStatus,
+          errorCode: schema.scratchRuns.errorCode,
+          errorMessage: schema.scratchRuns.errorMessage,
+          errorMetadata: schema.scratchRuns.errorMetadata,
+        })
+        .from(schema.scratchRuns)
+        .where(eq(schema.scratchRuns.runId, env.runId));
+
+      expect(afterAbort).toEqual(before);
+    });
+
+    it("C13b: enforces legacy_path pre-create Stop quiescence, Pending create_issued vs claimed_for_create gating, and Stop races with C1, create_issued, and projector", async () => {
+      // 1. legacy_path pre-create Stop waits for quiescence, then settles to Abandoned (never Review)
+      const [localHostRow] = await db
+        .select()
+        .from(schema.executionHosts)
+        .where(eq(schema.executionHosts.kind, "local_direct"))
+        .limit(1);
+      const legacyRunId = randomUUID();
+      const legacyAssignId = randomUUID();
+      const legacyWsId = randomUUID();
+      const legacyUploadCmdId = randomUUID();
+      const now = new Date();
+      const legacyFake = createFakeExecutionHost({
+        hostKey: localHostRow!.hostKey,
+      });
+      const legacyHosts = createExecutionHosts({
+        db,
+        transport: legacyFake.transport,
+      });
+
+      await db.transaction(async (tx) => {
+        await tx.insert(schema.runs).values({
+          id: legacyRunId,
+          projectId,
+          runKind: "scratch",
+          flowVersion: "scratch",
+          status: "Pending",
+          createdByUserId: userId,
+          currentStepId: "scratch",
+          startedAt: now,
+        });
+        await tx.insert(schema.executionAssignments).values({
+          id: legacyAssignId,
+          runId: legacyRunId,
+          executionHostId: localHostRow!.id,
+          epoch: 1,
+          state: "active",
+          placementReason: "launch",
+          createdAt: now,
+        });
+        await tx
+          .update(schema.runs)
+          .set({ executionAssignmentId: legacyAssignId })
+          .where(eq(schema.runs.id, legacyRunId));
+        await tx.insert(schema.workspaces).values({
+          id: legacyWsId,
+          runId: legacyRunId,
+          projectId,
+          ownershipKind: "legacy_path",
+          worktreePath: join(tmpRoot, `wt-legacy-${legacyRunId.slice(0, 8)}`),
+          parentRepoPath: repoPath,
+          branch: `maister/scratch/legacy-${legacyRunId.slice(0, 8)}`,
+          baseBranch: "main",
+          baseCommit,
+        });
+        await tx.insert(schema.scratchRuns).values({
+          runId: legacyRunId,
+          projectId,
+          name: "Legacy Pre-Create",
+          visibility: "project",
+          createdByUserId: userId,
+          dialogStatus: "Starting",
+          preCreateStage: "pending_inputs",
+          initialPrompt: "legacy upload prompt",
+          baseBranch: "main",
+          baseCommit,
+          workMode: "auto",
+          reasoningEffort: "high",
+          planMode: "off",
+        });
+        await tx.insert(schema.executionCommands).values({
+          id: legacyUploadCmdId,
+          runId: legacyRunId,
+          executionHostId: localHostRow!.id,
+          executionAssignmentId: legacyAssignId,
+          assignmentEpoch: 1,
+          kind: "runtime_object.upload",
+          state: "delivering",
+          attempts: 1,
+          maxAttempts: 3,
+          transportState: "dispatching",
+          payload: { objectId: randomUUID() },
+        });
+      });
+
+      await expect(
+        stopScratchWorkbench(legacyRunId, {
+          db,
+          executionHosts: legacyHosts,
+          requestedBy: userId,
+          settleTimeoutMs: 50,
+        }),
+      ).rejects.toMatchObject({
+        code: "EXECUTOR_UNAVAILABLE",
+        details: { reason: "addressed_stop_pending" },
+      });
+
+      const [legacyFenced] = await db
+        .select({ preCreateStage: schema.scratchRuns.preCreateStage })
+        .from(schema.scratchRuns)
+        .where(eq(schema.scratchRuns.runId, legacyRunId));
+
+      expect(legacyFenced?.preCreateStage).toBe("blocked");
+
+      await db
+        .update(schema.executionCommands)
+        .set({
+          state: "failed",
+          transportState: "acknowledged",
+          completedAt: new Date(),
+        })
+        .where(eq(schema.executionCommands.id, legacyUploadCmdId));
+
+      const legacyStopped = await stopScratchWorkbench(legacyRunId, {
+        db,
+        executionHosts: legacyHosts,
+        requestedBy: userId,
+      });
+
+      expect(legacyStopped.stopped).toBe(true);
+      expect(legacyStopped.runStatus).toBe("Abandoned");
+      expect(legacyStopped.dialogStatus).toBe("Abandoned");
+
+      // 2. Pending Stop refused during unresolved create_issued handoff, allowed during claimed_for_create without session.create
+      const inHandoff = await seedPendingHostOwnedScratch({
+        preCreateStage: "ready_for_create",
+      });
+
+      const inHandoffHandle = asExecutionWorkspaceId(
+        `ws_${randomUUID().replaceAll("-", "")}`,
+      );
+
+      await db.transaction(async (tx) => {
+        await tx
+          .update(schema.workspaces)
+          .set({
+            executionWorkspaceId: inHandoffHandle,
+            workspaceMaterializationGeneration: 1,
+          })
+          .where(eq(schema.workspaces.id, inHandoff.workspaceId));
+        await tx
+          .update(schema.executionAssignments)
+          .set({ executionWorkspaceId: inHandoffHandle })
+          .where(eq(schema.executionAssignments.id, inHandoff.assignmentId));
+        await tx
+          .update(schema.scratchRuns)
+          .set({ preCreateStage: "create_issued", dialogStatus: "Starting" })
+          .where(eq(schema.scratchRuns.runId, inHandoff.runId));
+        await tx.insert(schema.executionCommands).values({
+          id: randomUUID(),
+          runId: inHandoff.runId,
+          executionHostId: inHandoff.hostId,
+          executionAssignmentId: inHandoff.assignmentId,
+          assignmentEpoch: 1,
+          kind: "session.create",
+          state: "delivering",
+          attempts: 1,
+          maxAttempts: 3,
+          transportState: "dispatching",
+          payload: { stepId: "scratch" },
+        });
+      });
+
+      await expect(
+        stopScratchWorkbench(inHandoff.runId, {
+          db,
+          executionHosts: inHandoff.hosts,
+          requestedBy: userId,
+        }),
+      ).rejects.toMatchObject({
+        code: "CONFLICT",
+        details: { reason: "addressed_stop_pending" },
+      });
+
+      const claimedOnly = await seedPendingHostOwnedScratch({
+        preCreateStage: "ready_for_create",
+      });
+
+      await db
+        .update(schema.scratchRuns)
+        .set({
+          preCreateStage: "claimed_for_create",
+          preCreateLeaseToken: randomUUID(),
+          preCreateLeaseExpiresAt: new Date(Date.now() + 60_000),
+          preCreateAttempts: 1,
+        })
+        .where(eq(schema.scratchRuns.runId, claimedOnly.runId));
+
+      const claimedStopped = await stopScratchWorkbench(claimedOnly.runId, {
+        db,
+        executionHosts: claimedOnly.hosts,
+        requestedBy: userId,
+      });
+
+      expect(claimedStopped.runStatus).toBe("Abandoned");
+      expect(claimedStopped.dialogStatus).toBe("Abandoned");
+
+      // 3. Stop-vs-C1 scheduler promotion race (EPQ-safe runs + execution_assignments lock)
+      await db
+        .update(schema.runs)
+        .set({ status: "Done", endedAt: new Date() })
+        .where(sql`${schema.runs.status} IN ('Pending', 'Running')`);
+      const c1Target = await seedPendingHostOwnedScratch({
+        preCreateStage: "ready_for_create",
+      });
+      const c1Handle = asExecutionWorkspaceId(
+        `ws_${randomUUID().replaceAll("-", "")}`,
+      );
+
+      await db.transaction(async (tx) => {
+        await tx
+          .update(schema.workspaces)
+          .set({
+            executionWorkspaceId: c1Handle,
+            workspaceMaterializationGeneration: 1,
+          })
+          .where(eq(schema.workspaces.id, c1Target.workspaceId));
+        await tx
+          .update(schema.executionAssignments)
+          .set({ executionWorkspaceId: c1Handle })
+          .where(eq(schema.executionAssignments.id, c1Target.assignmentId));
+        await tx
+          .update(schema.scratchRuns)
+          .set({ preCreateDeadlineAt: new Date(Date.now() + 600_000) })
+          .where(eq(schema.scratchRuns.runId, c1Target.runId));
+      });
+
+      const lockHeld = Promise.withResolvers<void>();
+      const releaseLock = Promise.withResolvers<void>();
+      const stopWriter = db.transaction(async (tx) => {
+        await tx.execute(
+          sql`SELECT id FROM ${schema.runs} WHERE id = ${c1Target.runId} FOR NO KEY UPDATE`,
+        );
+        lockHeld.resolve();
+        await releaseLock.promise;
+        await tx
+          .update(schema.executionAssignments)
+          .set({
+            addressedStopRequestedAt: new Date(),
+            addressedStopRequestedBy: userId,
+          })
+          .where(eq(schema.executionAssignments.id, c1Target.assignmentId));
+      });
+
+      await lockHeld.promise;
+      const createSpy = vi.fn(async () => undefined);
+      const promoPromise = promoteNextPending({
+        db,
+        pool: "flow",
+        runFlow: vi.fn(async () => undefined),
+        createScratchRun: createSpy,
+      });
+
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      releaseLock.resolve();
+      await stopWriter;
+      const promoResult = await promoPromise;
+
+      expect(promoResult.promotedRunId).not.toBe(c1Target.runId);
+      expect(createSpy).not.toHaveBeenCalled();
+      const [c1After] = await db
+        .select({
+          status: schema.runs.status,
+          preCreateStage: schema.scratchRuns.preCreateStage,
+        })
+        .from(schema.runs)
+        .innerJoin(
+          schema.scratchRuns,
+          eq(schema.scratchRuns.runId, schema.runs.id),
+        )
+        .where(eq(schema.runs.id, c1Target.runId));
+
+      expect(c1After?.status).toBe("Pending");
+      expect(c1After?.preCreateStage).toBe("ready_for_create");
+
+      // 4. Stop-vs-create_issued race via onBeforePreparePayload barrier
+      const raceEnv = await seedHostOwnedActiveScratchRun({
+        dialogStatus: "WaitingForUser",
+        workspaceFileRefV1: true,
+      });
+      const raceLease = randomUUID();
+
+      await db.transaction(async (tx) => {
+        await tx
+          .delete(schema.runSessionIncarnations)
+          .where(eq(schema.runSessionIncarnations.runId, raceEnv.runId));
+        await tx
+          .update(schema.runSessions)
+          .set({ hostSessionId: null, acpSessionId: null })
+          .where(eq(schema.runSessions.runId, raceEnv.runId));
+        await tx
+          .update(schema.scratchRuns)
+          .set({
+            initialPrompt: "",
+            dialogStatus: "Starting",
+            preCreateStage: "claimed_for_create",
+            preCreateLeaseToken: raceLease,
+            preCreateLeaseExpiresAt: new Date(Date.now() + 120_000),
+            preCreateDeadlineAt: new Date(Date.now() + 600_000),
+            preCreateAttempts: 1,
+          })
+          .where(eq(schema.scratchRuns.runId, raceEnv.runId));
+        await tx
+          .insert(schema.scratchCapabilityProfiles)
+          .values({
+            id: randomUUID(),
+            runId: raceEnv.runId,
+            profileDigest: "a".repeat(64),
+            materializedPath: null,
+            selectedMcpIds: [],
+            selectedSkillIds: [],
+            selectedRuleIds: [],
+            restrictions: {},
+            adapterLaunch: {},
+            downgradeNotes: {},
+          })
+          .onConflictDoNothing();
+      });
+
+      const enteredPrepare = Promise.withResolvers<void>();
+      const releasePrepare = Promise.withResolvers<void>();
+      const dispatchPromise = dispatchOwnedScratchCreate(raceEnv.runId, {
+        db,
+        leaseToken: raceLease,
+        executionHosts: raceEnv.hosts,
+        onBeforePreparePayload: async () => {
+          enteredPrepare.resolve();
+          await releasePrepare.promise;
+        },
+      }).catch((err: unknown) => err);
+
+      const entered = await Promise.race([
+        enteredPrepare.promise.then(() => "entered" as const),
+        dispatchPromise.then((res) => ({ early: res })),
+      ]);
+
+      expect(entered).toBe("entered");
+      const raceStopped = await stopScratchWorkbench(raceEnv.runId, {
+        db,
+        executionHosts: raceEnv.hosts,
+        requestedBy: userId,
+      });
+
+      expect(raceStopped.runStatus).toBe("Abandoned");
+      releasePrepare.resolve();
+      await dispatchPromise;
+      expect(raceEnv.fake.callsOf("createSession")).toHaveLength(0);
+      const raceCreates = await db
+        .select({ id: schema.executionCommands.id })
+        .from(schema.executionCommands)
+        .where(
+          and(
+            eq(schema.executionCommands.runId, raceEnv.runId),
+            eq(schema.executionCommands.kind, "session.create"),
+          ),
+        );
+
+      expect(raceCreates).toHaveLength(0);
+      const [raceRunAfter] = await db
+        .select({ status: schema.runs.status })
+        .from(schema.runs)
+        .where(eq(schema.runs.id, raceEnv.runId));
+
+      expect(raceRunAfter?.status).toBe("Abandoned");
+
+      // 5. Stop-vs-workspace-prepare-projector race (receipt recorded, run stays Pending & stage does not advance)
+      const emptyCapture = encodeWorkspaceInputCapture([]);
+      const projTarget = await seedPendingHostOwnedScratch({
+        preCreateStage: "pending_workspace",
+        prepareCommandState: "delivering",
+        workspaceInputCapture: emptyCapture,
+      });
+      const matHandle = asExecutionWorkspaceId(
+        `ws_${randomUUID().replaceAll("-", "")}`,
+      );
+      const matCmdId = randomUUID();
+
+      await db.transaction(async (tx) => {
+        await tx
+          .update(schema.executionCommands)
+          .set({ state: "succeeded", completedAt: new Date() })
+          .where(eq(schema.executionCommands.id, projTarget.prepareCmdId));
+        await tx
+          .update(schema.workspaces)
+          .set({ executionWorkspaceId: matHandle })
+          .where(eq(schema.workspaces.id, projTarget.workspaceId));
+        await tx
+          .update(schema.executionAssignments)
+          .set({ executionWorkspaceId: matHandle })
+          .where(eq(schema.executionAssignments.id, projTarget.assignmentId));
+        await tx.insert(schema.executionCommands).values({
+          id: matCmdId,
+          runId: projTarget.runId,
+          executionHostId: projTarget.hostId,
+          executionAssignmentId: projTarget.assignmentId,
+          assignmentEpoch: 1,
+          kind: "workspace.materialize",
+          targetSessionId: matHandle,
+          state: "accepted",
+          attempts: 1,
+          maxAttempts: 3,
+          transportState: "acknowledged",
+          payload: {
+            generation: 1,
+            manifestDigest: emptyCapture.contentDigest,
+            objects: [{ objectId: randomUUID(), sha256: "3".repeat(64) }],
+          },
+        });
+      });
+
+      await claimAddressedRunStop(db, projTarget.runId, userId);
+      const evId = randomUUID();
+      const [projHost] = await db
+        .select({ hostKey: schema.executionHosts.hostKey })
+        .from(schema.executionHosts)
+        .where(eq(schema.executionHosts.id, projTarget.hostId));
+
+      await db.transaction(async (tx) => {
+        await applyWorkspaceEvidence(tx as never, {
+          id: evId,
+          runId: projTarget.runId,
+          executionHostId: projTarget.hostId,
+          executionAssignmentId: projTarget.assignmentId,
+          assignmentEpoch: 1,
+          source: "host",
+          ingestDisposition: "accepted",
+          eventType: WORKSPACE_TERMINAL_EVENT,
+          occurredAt: new Date(),
+          payload: {
+            workspaceReceipt: {
+              operationId: "stageCMaterialize",
+              commandId: matCmdId,
+              requestSha256: "4".repeat(64),
+              phase: "completed",
+              streamId: randomUUID(),
+              eventId: evId,
+              outcomeSha256: "1".repeat(64),
+              owner: {
+                kind: "assignment",
+                hostKey: projHost!.hostKey,
+                runId: projTarget.runId,
+                assignmentId: projTarget.assignmentId,
+                assignmentEpoch: 1,
+              },
+              target: { kind: "workspace", handle: matHandle, generation: 1 },
+              result: {
+                generation: 1,
+                inputGeneration: 1,
+                manifestDigest: emptyCapture.contentDigest,
+              },
+            },
+          },
+        } as never);
+      });
+
+      const [matCmdAfter] = await db
+        .select({ state: schema.executionCommands.state })
+        .from(schema.executionCommands)
+        .where(eq(schema.executionCommands.id, matCmdId));
+
+      expect(matCmdAfter?.state).toBe("succeeded");
+      const [projStateAfter] = await db
+        .select({
+          status: schema.runs.status,
+          preCreateStage: schema.scratchRuns.preCreateStage,
+          dialogStatus: schema.scratchRuns.dialogStatus,
+        })
+        .from(schema.runs)
+        .innerJoin(
+          schema.scratchRuns,
+          eq(schema.scratchRuns.runId, schema.runs.id),
+        )
+        .where(eq(schema.runs.id, projTarget.runId));
+
+      expect(projStateAfter).toEqual({
+        status: "Pending",
+        preCreateStage: "blocked",
+        dialogStatus: "Starting",
+      });
+    });
+
+    it("C5: generation-1 replacement session.create does not re-run afterIssueCommand", async () => {
+      const env = await seedHostOwnedActiveScratchRun({
+        dialogStatus: "Running",
+        workspaceFileRefV1: true,
+      });
+
+      await db.transaction(async (tx) => {
+        await tx
+          .delete(schema.runSessionIncarnations)
+          .where(eq(schema.runSessionIncarnations.runId, env.runId));
+        await tx
+          .update(schema.runSessions)
+          .set({ hostSessionId: null, acpSessionId: null })
+          .where(eq(schema.runSessions.runId, env.runId));
+      });
+      env.fake.sessions.clear();
+
+      let createAttempts = 0;
+      const transport = {
+        ...env.fake.transport,
+        createSession: async (
+          envelope: Parameters<FakeExecutionHost["transport"]["createSession"]>[0],
+          options?: Parameters<FakeExecutionHost["transport"]["createSession"]>[1],
+        ) => {
+          createAttempts += 1;
+          if (createAttempts === 1) {
+            throw new MaisterError("PRECONDITION", "turn lost during create", {
+              details: { reason: "turn_lost" },
+            });
+          }
+
+          return env.fake.transport.createSession(envelope, options);
+        },
+        getCommandReceipt: async (commandId: string) => ({
+          commandId,
+          runId: env.runId,
+          kind: "session.create" as const,
+          assignmentEpoch: 1,
+          phase: "rejected" as const,
+          inflight: false,
+          httpStatus: 409,
+          receivedAt: new Date().toISOString(),
+          completedAt: new Date().toISOString(),
+          eventId: null,
+          body: {
+            code: "PRECONDITION",
+            details: {
+              reason: "turn_lost",
+              sessionCreateQuiescence: { version: 1, process: "not_started" },
+            },
+          },
+        }),
+      };
+      const prevC5Transport = hostTransports.get(env.hostId);
+
+      hostTransports.set(env.hostId, transport);
+      const hosts = createExecutionHosts({ db, transport });
+      const client = await hosts.forAssignment({ id: env.assignmentId });
+      let afterIssueCalls = 0;
+      let prepareCalls = 0;
+      let created: Awaited<ReturnType<typeof createOwnedSession>>;
+
+      try {
+        created = await createOwnedSession({
+          db,
+          client,
+          transport,
+          owner: {
+            variant: "scratch",
+            scratchRunId: env.runId,
+            turnId: env.assignmentId,
+            promptOrdinal: 0,
+          },
+          preparePayload: async () => {
+            prepareCalls += 1;
+
+            return {
+              stepId: "scratch",
+              sessionName: "default",
+              executor: runnerExecutorInput(runnerSnapshot),
+              runner: runnerSupervisorInput({ snapshot: runnerSnapshot }),
+            };
+          },
+          options: {
+            prepareContinuation: async () => ({
+              version: 1,
+              kind: "initial",
+              sourceMessageId: null,
+              payload: null,
+            }),
+            afterIssueCommand: async () => {
+              afterIssueCalls += 1;
+            },
+          },
+          logger: pino({ level: "warn" }),
+        });
+      } finally {
+        if (prevC5Transport) {
+          hostTransports.set(env.hostId, prevC5Transport);
+        } else {
+          hostTransports.delete(env.hostId);
+        }
+      }
+
+      expect(created.sessionId).toBeTruthy();
+      expect(createAttempts).toBe(2);
+      expect(prepareCalls).toBe(1);
+      expect(afterIssueCalls).toBe(1);
+      const cmds = await db
+        .select({
+          state: schema.executionCommands.state,
+          createIntent: schema.executionCommands.createIntent,
+        })
+        .from(schema.executionCommands)
+        .where(
+          and(
+            eq(schema.executionCommands.runId, env.runId),
+            eq(schema.executionCommands.kind, "session.create"),
+          ),
+        );
+
+      expect(cmds).toHaveLength(2);
+      expect(
+        cmds
+          .map((c) => (c.createIntent as { generation?: number } | null)?.generation)
+          .sort(),
+      ).toEqual([0, 1]);
+    });
+
+    it("refuses mid-window actor revocation between window 0 and window 1 and rejects uploadRuntimeObject when assertCommit fails", async () => {
+      const env = await seedHostOwnedActiveScratchRun({
+        dialogStatus: "WaitingForUser",
+        multiWindowUploadV2: true,
+        workspaceFileRefV1: true,
+      });
+      const memberId = randomUUID();
+
+      await db.insert(schema.users).values({
+        id: memberId,
+        email: `p5-midwin-${memberId.slice(0, 8)}@example.test`,
+        name: "Mid-Window Member",
+        role: "member",
+        accountStatus: "active",
+        mustChangePassword: false,
+      });
+      await db.insert(schema.projectMembers).values({
+        projectId,
+        userId: memberId,
+        role: "member",
+      });
+
+      const windowBytes = 8 * 1024 * 1024;
+      const payload = Buffer.alloc(windowBytes + 16, 0x4b);
+      const sha256 = createHash("sha256").update(payload).digest("hex");
+      const now = new Date();
+      const { captureId } = await db.transaction((tx) =>
+        persistScratchTurnInputCaptureInTx(tx, {
+          runId: env.runId,
+          messageId: null,
+          turnScopeKey: `message:midwin-${randomUUID()}`,
+          actorUserId: memberId,
+          executionAssignmentId: env.assignmentId,
+          assignmentEpoch: 1,
+          workspaceId: env.workspaceId,
+          requestId: null,
+          requestDigest: null,
+          items: [
+            {
+              ordinal: 0,
+              kind: "uploaded_file",
+              fileName: "two-windows.bin",
+              originalFileName: "two-windows.bin",
+              mimeType: "application/octet-stream",
+              byteSize: payload.byteLength,
+              sha256,
+              sourceProvenance: null,
+              bytes: payload,
+            },
+          ],
+          now,
+        }),
+      );
+
+      let window0Read = false;
+      const multiWindowTransport = {
+        ...env.fake.transport,
+        uploadRuntimeObject: async (
+          input: Parameters<
+            FakeExecutionHost["transport"]["uploadRuntimeObject"]
+          >[0],
+        ) => {
+          expect(input.readWindow).toBeDefined();
+          const first = await input.readWindow!(0, windowBytes);
+
+          expect(first.byteLength).toBe(windowBytes);
+          window0Read = true;
+          await db
+            .delete(schema.projectMembers)
+            .where(
+              and(
+                eq(schema.projectMembers.projectId, projectId),
+                eq(schema.projectMembers.userId, memberId),
+              ),
+            );
+          await input.readWindow!(windowBytes, 16);
+
+          return env.fake.transport.uploadRuntimeObject(input);
+        },
+      };
+      if (!captureId) {
+        throw new Error("Expected captureId to be persisted");
+      }
+      const prevMwTransport = hostTransports.get(env.hostId);
+
+      hostTransports.set(env.hostId, multiWindowTransport);
+      try {
+        await expect(
+          publishScratchTurnInputCaptureById(db, captureId, {
+            executionHosts: env.hosts,
+          }),
+        ).rejects.toThrow();
+      } finally {
+        if (prevMwTransport) {
+          hostTransports.set(env.hostId, prevMwTransport);
+        } else {
+          hostTransports.delete(env.hostId);
+        }
+      }
+      expect(window0Read).toBe(true);
+      expect(
+        await db
+          .select({ id: schema.scratchAttachments.id })
+          .from(schema.scratchAttachments)
+          .where(eq(schema.scratchAttachments.runId, env.runId)),
+      ).toHaveLength(0);
+
+      // Direct client.uploadRuntimeObject assertCommit fence prevents inserting upload command
+      const client = await env.hosts.forAssignment({ id: env.assignmentId });
+      const fencedObjId = randomUUID();
+      const small = Buffer.from("fenced-upload");
+      const smallSha = createHash("sha256").update(small).digest("hex");
+
+      await client.reserveRuntimeObject({
+        objectId: fencedObjId,
+        kind: "attachment",
+        logicalName: "fenced.txt",
+        mimeType: "text/plain",
+        sizeBytes: small.byteLength,
+        sha256: smallSha,
+        generation: 1,
+        retentionClass: "run",
+      });
+      const uploadsBefore = env.fake.callsOf("uploadRuntimeObject").length;
+
+      await expect(
+        client.uploadRuntimeObject(
+          {
+            objectId: fencedObjId,
+            generation: 1,
+            sha256: smallSha,
+            sizeBytes: small.byteLength,
+            bytes: small,
+          },
+          {
+            assertCommit: async () => {
+              throw new MaisterError("CONFLICT", "Lease lost", {
+                details: { reason: "assignment_fenced" },
+              });
+            },
+          },
+        ),
+      ).rejects.toMatchObject({
+        code: "CONFLICT",
+        details: { reason: "assignment_fenced" },
+      });
+      expect(env.fake.callsOf("uploadRuntimeObject")).toHaveLength(
+        uploadsBefore,
+      );
+      const uploadCmds = await db
+        .select({ id: schema.executionCommands.id })
+        .from(schema.executionCommands)
+        .where(
+          and(
+            eq(schema.executionCommands.runId, env.runId),
+            eq(schema.executionCommands.kind, "runtime_object.upload"),
+            sql`${schema.executionCommands.payload}->>'objectId' = ${fencedObjId}`,
+          ),
+        );
+
+      expect(uploadCmds).toHaveLength(0);
     });
   });
 

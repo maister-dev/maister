@@ -964,7 +964,10 @@ it.each(["succeeded", "refused", "private_sql_failure"] as const)(
       const response = await recoverRoute(
         new NextRequest(`http://localhost/api/scratch-runs/${runId}/recover`, {
           method: "POST",
-          headers: { origin: "http://localhost", "content-type": "application/json" },
+          headers: {
+            origin: "http://localhost",
+            "content-type": "application/json",
+          },
           body: JSON.stringify({ prompt }),
         }),
         { params: Promise.resolve({ runId }) },
@@ -1309,7 +1312,10 @@ describe("scratch run placement (ADR-166 Q1–Q3)", () => {
     const response = await recoverRoute(
       new NextRequest(`http://localhost/api/scratch-runs/${runId}/recover`, {
         method: "POST",
-        headers: { origin: "http://localhost", "content-type": "application/json" },
+        headers: {
+          origin: "http://localhost",
+          "content-type": "application/json",
+        },
         body: JSON.stringify({ prompt: "continue" }),
       }),
       { params: Promise.resolve({ runId }) },
@@ -1402,7 +1408,10 @@ describe("scratch run placement (ADR-166 Q1–Q3)", () => {
     return recoverRoute(
       new NextRequest(`http://localhost/api/scratch-runs/${runId}/recover`, {
         method: "POST",
-        headers: { origin: "http://localhost", "content-type": "application/json" },
+        headers: {
+          origin: "http://localhost",
+          "content-type": "application/json",
+        },
         body: JSON.stringify({ prompt: "continue" }),
       }),
       { params: Promise.resolve({ runId }) },
@@ -1604,7 +1613,10 @@ describe("scratch run placement (ADR-166 Q1–Q3)", () => {
     const response = await recoverRoute(
       new NextRequest(`http://localhost/api/scratch-runs/${runId}/recover`, {
         method: "POST",
-        headers: { origin: "http://localhost", "content-type": "application/json" },
+        headers: {
+          origin: "http://localhost",
+          "content-type": "application/json",
+        },
         body: JSON.stringify({ prompt: "continue after the crash" }),
       }),
       { params: Promise.resolve({ runId }) },
@@ -2324,6 +2336,8 @@ describe("Addressed Scratch preparation", () => {
     const first = await seedReadyProjectSupervisor(db, scope);
     const second = await seedReadyProjectSupervisor(db, scope);
     const heads: string[] = [];
+    let onObserve: ((hostId: string) => void) | null = null;
+    let pauseObserve: Promise<void> | null = null;
     const transport = vi
       .spyOn(lifecycle, "applicationLifecycle")
       .mockReturnValue({
@@ -2334,6 +2348,10 @@ describe("Addressed Scratch preparation", () => {
           async observeWorkspaceRevision(repositoryId, ref) {
             expect(repositoryId).toBe(projectId);
             heads.push(hostId);
+            const wait = pauseObserve;
+
+            onObserve?.(hostId);
+            if (wait) await wait;
 
             return (await git(join(tmpRoot, "repo"), "rev-parse", ref)).trim();
           },
@@ -2347,16 +2365,26 @@ describe("Addressed Scratch preparation", () => {
           userId: USER_ID,
         });
       const starts = [launch(), launch()];
+      const bothObserved = Promise.withResolvers<void>();
+      const releaseBoth = Promise.withResolvers<void>();
 
-      await expect(
-        Promise.all(starts.map((staged) => staged.next())),
-      ).resolves.toMatchObject([
-        { done: false, value: { stage: "precondition" } },
-        { done: false, value: { stage: "precondition" } },
-      ]);
+      pauseObserve = releaseBoth.promise;
+      onObserve = () => {
+        if (heads.length === 2) bothObserved.resolve();
+      };
+      const firstSteps = Promise.all(starts.map((staged) => staged.next()));
+
+      await bothObserved.promise;
       expect(heads).toEqual(
         Array(2).fill([first.hostId, second.hostId].sort()[0]),
       );
+      pauseObserve = null;
+      onObserve = null;
+      releaseBoth.resolve();
+      await expect(firstSteps).resolves.toMatchObject([
+        { done: false, value: { stage: "precondition" } },
+        { done: false, value: { stage: "precondition" } },
+      ]);
       const finishStaged = async (
         gen: ReturnType<typeof launchScratchRunStaged>,
       ) => {
@@ -2403,11 +2431,14 @@ describe("Addressed Scratch preparation", () => {
       // An Auto selection can lose runner evidence between its base observation and slot reservation.
       const stale = await seedReadyProjectSupervisor(db, scope);
       const staged = launch();
+      const staleObserved = Promise.withResolvers<void>();
+      const releaseStale = Promise.withResolvers<void>();
 
-      expect(await staged.next()).toMatchObject({
-        done: false,
-        value: { stage: "precondition" },
-      });
+      pauseObserve = releaseStale.promise;
+      onObserve = () => staleObserved.resolve();
+      const stagedFirst = staged.next();
+
+      await staleObserved.promise;
       expect(heads.at(-1)).toBe(stale.hostId);
       await db.transaction(async (tx) => {
         await declareStageDHostRegistryWriter(tx);
@@ -2417,6 +2448,14 @@ describe("Addressed Scratch preparation", () => {
           .where(eq(schema.executionHostProjectReadiness.hostId, stale.hostId));
       });
       const replacement = await seedReadyProjectSupervisor(db, scope);
+
+      pauseObserve = null;
+      onObserve = null;
+      releaseStale.resolve();
+      expect(await stagedFirst).toMatchObject({
+        done: false,
+        value: { stage: "precondition" },
+      });
       const result = await finishStaged(staged);
 
       expect(heads.at(-1)).toBe(replacement.hostId);
@@ -2855,12 +2894,16 @@ describe("Addressed Scratch preparation", () => {
     resetResolverForTests();
 
     try {
+      const observed = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
       const selectedHosts = createExecutionHosts({
         db,
         transport: {
           ...fake.transport,
           async observeWorkspaceRevision(repositoryId, ref) {
             expect(repositoryId).toBe(projectId);
+            observed.resolve();
+            await release.promise;
 
             return (await git(join(tmpRoot, "repo"), "rev-parse", ref)).trim();
           },
@@ -2871,18 +2914,18 @@ describe("Addressed Scratch preparation", () => {
         { executionHosts: selectedHosts },
       );
 
-      // Pause right after the precondition yield (before durable commit) and disable the runner.
-      const first = await gen.next();
+      // Pause after base observation (before durable commit) and disable the runner.
+      const firstPromise = gen.next();
 
-      expect(first.done).toBe(false);
-      expect(first.value).toMatchObject({ stage: "precondition" });
+      await observed.promise;
 
       await db
         .update(schema.platformAcpRunners)
         .set({ enabled: false })
         .where(eq(schema.platformAcpRunners.id, runnerId));
 
-      await expect(gen.next()).rejects.toMatchObject({
+      release.resolve();
+      await expect(firstPromise).rejects.toMatchObject({
         code: "EXECUTOR_UNAVAILABLE",
         details: { reason: "launch_runner_readiness_required" },
       });

@@ -192,7 +192,9 @@ async function invoke(action: typeof stop, runId: string): Promise<Response> {
       method: "POST",
       headers: { origin: "http://localhost" },
     }),
-    { params: Promise.resolve({ runId }) },
+    {
+      params: Promise.resolve({ runId }),
+    },
   );
 }
 

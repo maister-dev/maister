@@ -271,6 +271,142 @@ describe("T31 — IT-EDGE-SID-02 & IT-SID-12: Shared non-Scratch consumers, capa
     );
 
     expect(forgedRes.status).toBe(403);
+
+    const askPayload = JSON.stringify({
+      requestKey: "forged-key-scope",
+      question: "forged",
+      schema: {
+        kind: "structured_ask",
+        version: 2,
+        sections: [
+          {
+            title: "S",
+            questions: [{ id: "q1", type: "file", label: "F", required: true }],
+          },
+        ],
+      },
+    });
+    const forgedScratchScopeNullOrigin = generateToken();
+
+    await db.insert(schema.projectTokens).values({
+      id: randomUUID(),
+      project_id: projectId,
+      created_by: userId,
+      name: `forged-scratch-scope-${randomUUID().slice(0, 8)}`,
+      token_kind: "project",
+      origin_kind: null,
+      prefix: forgedScratchScopeNullOrigin.prefix,
+      token_hash: forgedScratchScopeNullOrigin.hash,
+      scopes: ["scratch:question"],
+      expires_at: new Date(Date.now() + 3_600_000),
+    });
+
+    const forgedNullOriginRes = await postScratchHumanAsks(
+      new NextRequest("http://localhost/api/v1/ext/scratch/human-asks", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          authorization: `Bearer ${forgedScratchScopeNullOrigin.secret}`,
+        },
+        body: askPayload,
+      }),
+    );
+
+    expect(forgedNullOriginRes.status).toBe(403);
+
+    const scratchRunId = randomUUID();
+
+    await db.transaction(async (tx) => {
+      await tx.insert(schema.runs).values({
+        id: scratchRunId,
+        projectId,
+        runKind: "scratch",
+        status: "Running",
+        flowVersion: "scratch",
+        createdByUserId: userId,
+      });
+      await tx.insert(schema.scratchRuns).values({
+        runId: scratchRunId,
+        projectId,
+        name: "Product scratch scope isolation",
+        visibility: "private",
+        createdByUserId: userId,
+        dialogStatus: "Running",
+        initialPrompt: "hello",
+        launchKey: `lk-${randomUUID()}`,
+        launchDigest: "a".repeat(64),
+        baseBranch: "main",
+        baseCommit: "1".repeat(40),
+        workMode: "auto",
+        reasoningEffort: "high",
+        planMode: "off",
+      });
+    });
+
+    const forgedProductScratch = generateToken();
+
+    await expect(
+      db.insert(schema.projectTokens).values({
+        id: randomUUID(),
+        project_id: projectId,
+        bound_run_id: scratchRunId,
+        owner_user_id: userId,
+        name: `forged-product-scratch-${randomUUID().slice(0, 8)}`,
+        token_kind: "project",
+        origin_kind: "product_scratch",
+        prefix: forgedProductScratch.prefix,
+        token_hash: forgedProductScratch.hash,
+        scopes: ["scratch:question"],
+        expires_at: new Date(Date.now() + 3_600_000),
+      }),
+    ).rejects.toThrow();
+
+    const forgedProductScratchHitlScope = generateToken();
+
+    await expect(
+      db.insert(schema.projectTokens).values({
+        id: randomUUID(),
+        project_id: projectId,
+        bound_run_id: scratchRunId,
+        owner_user_id: userId,
+        name: `forged-product-scratch-hitl-${randomUUID().slice(0, 8)}`,
+        token_kind: "project",
+        origin_kind: "product_scratch",
+        prefix: forgedProductScratchHitlScope.prefix,
+        token_hash: forgedProductScratchHitlScope.hash,
+        scopes: ["hitl:scratch:request"],
+        expires_at: new Date(Date.now() + 3_600_000),
+      }),
+    ).rejects.toThrow();
+
+    const validProductScratch = generateToken();
+
+    await db.insert(schema.projectTokens).values({
+      id: randomUUID(),
+      project_id: projectId,
+      bound_run_id: scratchRunId,
+      owner_user_id: userId,
+      name: `valid-product-scratch-${randomUUID().slice(0, 8)}`,
+      token_kind: "project",
+      origin_kind: "product_scratch",
+      prefix: validProductScratch.prefix,
+      token_hash: validProductScratch.hash,
+      scopes: ["product_artifact:publish"],
+      expires_at: new Date(Date.now() + 3_600_000),
+    });
+
+    const validProductScratchRes = await postScratchHumanAsks(
+      new NextRequest("http://localhost/api/v1/ext/scratch/human-asks", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          authorization: `Bearer ${validProductScratch.secret}`,
+        },
+        body: askPayload,
+      }),
+    );
+
+    expect(validProductScratchRes.status).toBe(403);
   });
 
   it("IT-SID-12: verifies >8 MiB workspace asset materialization within 64 MiB total, unchanged Ask/dialogue/workspace domain limits, and refusal after downgrade", async () => {

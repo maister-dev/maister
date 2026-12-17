@@ -3,11 +3,12 @@
 // Phase 0 RED witnesses are marked `it.fails(...)` and promoted to normal
 // `it(...)` cases carrying `IT-SID-*` / `IT-EDGE-SID-*` titles in Phases 3–5.
 
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
+import { STRUCTURED_ASK_UPLOAD_OBJECT_NAME } from "../../../../runtime/object-integrity";
 import { WORKSPACE_TERMINAL_EVENT } from "../../../../runtime/workspace-prepare";
 
 import { contentDigest } from "@/lib/evaluations/digest";
@@ -19,7 +20,12 @@ import { encodeWorkspaceInputCapture } from "@/lib/execution-host/workspace-inpu
 import { runEventWakeBus } from "@/lib/execution-host/events/run-wake";
 import { applyWorkspaceEvidence } from "@/lib/execution-host/events/workspace-prepare-projector";
 import { startTaskLaunchWorker } from "@/lib/tasks/launch-worker";
-import { mintPlacement, type ExecutionHosts } from "@/lib/execution-host";
+import {
+  mintPlacement,
+  type ExecutionHosts,
+  type ExecutionHostTransport,
+} from "@/lib/execution-host";
+import { deterministicRuntimeObjectId } from "@/lib/execution-host/runtime-objects";
 import { reserveRunHostCapacity } from "@/lib/execution-host/host-capacity";
 import {
   formatScratchLaunchErrorFrame,
@@ -49,9 +55,23 @@ import {
 } from "@/lib/scratch-runs/pending-recovery";
 import * as knowledgeCredential from "@/lib/scratch-runs/knowledge-credential";
 import {
+  assertScratchTurnProvenUnsent,
+  rebindScratchQuestionMediaForEpoch,
+  rebindScratchTurnUploadsForEpoch,
+} from "@/lib/scratch-runs/epoch-rebind";
+import {
+  readScratchQuestionMediaForPrompt,
+  scratchAskRebindObjectId,
+} from "@/lib/scratch-runs/question-media-delivery";
+import {
+  launchScratchRun,
   markScratchCrashed,
   sendScratchUserMessage,
 } from "@/lib/scratch-runs/service";
+import {
+  applicationLifecycle,
+  registerApplicationLifecycle,
+} from "@/lib/server-lifecycle";
 import {
   filterAddressedScratchBranches,
   resolveScratchLaunchPlacementOptions,
@@ -68,7 +88,10 @@ import {
   type FakeExecutionHost,
 } from "@/test-support/fake-execution-host";
 import { seedReadyProjectSupervisor } from "@/test-support/retained-outbound-host";
-import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
+import {
+  testPlatformRunnerRow,
+  testRunnerSnapshot,
+} from "@/lib/__tests__/runner-fixtures";
 import {
   startMainPostgresTestDb,
   type StartedPostgresTestDb,
@@ -98,15 +121,25 @@ let hosts: ExecutionHosts;
 let hostRow: schema.ExecutionHost;
 let runnerRow: ReturnType<typeof testPlatformRunnerRow>;
 
+const authState = vi.hoisted(() => ({ userId: "" }));
+
+vi.mock("@/auth", () => ({
+  auth: async () =>
+    authState.userId ? { user: { id: authState.userId } } : null,
+}));
 vi.mock("@/lib/db/client", () => ({
   getDb: () => testDb.db,
 }));
+
+const outboundTransports = new Map<string, ExecutionHostTransport>();
+let priorLifecycle: ReturnType<typeof applicationLifecycle>;
 
 beforeAll(async () => {
   testDb = await startMainPostgresTestDb({
     databaseName: "scratch_input_delivery",
   });
   userId = randomUUID();
+  authState.userId = userId;
   projectId = randomUUID();
   runnerRow = testPlatformRunnerRow("sid-claude", "claude");
   await testDb.db.insert(schema.users).values({
@@ -138,9 +171,26 @@ beforeAll(async () => {
 
   hosts = setup.hosts;
   hostRow = setup.host;
+  priorLifecycle = applicationLifecycle();
+  registerApplicationLifecycle({
+    quiesce: () => {},
+    drain: async () => {},
+    outboundExecutionHostTransport: (targetHostId) => {
+      const transport = outboundTransports.get(targetHostId);
+
+      if (!transport) {
+        throw new Error(`Unexpected outbound transport: ${targetHostId}`);
+      }
+
+      return transport;
+    },
+    openExecutionHostObject: async (_hostId, objectId, options) =>
+      fake.transport.openRuntimeObjectContent(objectId, options),
+  });
 });
 
 afterAll(async () => {
+  if (priorLifecycle) registerApplicationLifecycle(priorLifecycle);
   await testDb?.stop();
 });
 
@@ -187,8 +237,8 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
     await testDb.db.delete(schema.runs).where(eq(schema.runs.id, runId));
   });
 
-  // T16 RED -> GREEN: placement validation & premature requestId refusal (M3)
-  it("IT-SID-07(a): scratchLaunchInputSchema accepts taskLaunchPlacementSchema placement, rejects malformed placement, and rejects premature requestId until Phase 4", () => {
+  // T16/T21: placement validation & requestId / launchKey mutual exclusion
+  it("IT-SID-07(a): scratchLaunchInputSchema accepts taskLaunchPlacementSchema placement, rejects malformed placement, accepts requestId, and rejects launchKey + requestId", () => {
     const parsedAny = scratchLaunchInputSchema.parse({
       projectId,
       baseBranch: "main",
@@ -318,7 +368,7 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
         { id: hostId, displayName: "Remote Scratch Host" },
       ]);
 
-      // Ungranted/unknown pinned executionHostId MUST NOT authorize ref probe
+      // Ungranted/unknown pinned executionHostId MUST refuse uniformly with host_ineligible
       await expect(
         resolveScratchLaunchPlacementOptions(
           testDb.db as never,
@@ -329,6 +379,7 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
       ).rejects.toMatchObject({
         code: "PRECONDITION",
         message: "The selected execution host is not eligible for this project",
+        details: { reason: "host_ineligible" },
       });
 
       // Explicit anyEligible overrides inherited default
@@ -3273,5 +3324,1331 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
         .set({ status: "Done", endedAt: new Date() })
         .where(inArray(schema.runs.id, allIds));
     }
+  });
+
+  async function seedTwoEpochScratchRun(opts?: {
+    creatorUserId?: string;
+    senderUserId?: string;
+    visibility?: "private" | "project";
+    releaseReason?: "checkpointed" | "crashed";
+    incarnationState?: "checkpointed" | "active";
+  }) {
+    const db = testDb.db as never as Parameters<
+      typeof assertScratchTurnProvenUnsent
+    >[0];
+    const creator = opts?.creatorUserId ?? userId;
+    const sender = opts?.senderUserId ?? creator;
+    const runId = randomUUID();
+    const workspaceId = randomUUID();
+    const sessionId = randomUUID();
+    const hostSessionId = `host-sess-${randomUUID().slice(0, 8)}`;
+    const acpSessionId = `acp-sess-${randomUUID().slice(0, 8)}`;
+    const incarnationId = randomUUID();
+    const digest = "d".repeat(64);
+    const now = new Date();
+    const localFake = fake;
+    const localHosts = hosts;
+
+    const { assignment1 } = await db.transaction(async (tx) => {
+      await tx.insert(schema.runs).values({
+        id: runId,
+        projectId,
+        runKind: "scratch",
+        flowVersion: "scratch",
+        flowRevision: "manual",
+        status: "Running",
+        createdByUserId: creator,
+        startedAt: now,
+      });
+      await tx.insert(schema.scratchRuns).values({
+        runId,
+        projectId,
+        name: "Two-Epoch Rebind",
+        visibility: opts?.visibility ?? "project",
+        createdByUserId: creator,
+        dialogStatus: "WaitingForUser",
+        initialPrompt: "rebind test",
+        baseBranch: "main",
+        baseCommit: "1".repeat(40),
+        workMode: "auto",
+        reasoningEffort: "high",
+        planMode: "off",
+      });
+      await tx.insert(schema.workspaces).values({
+        id: workspaceId,
+        runId,
+        projectId,
+        ownershipKind: "legacy_path",
+        worktreePath: `/tmp/sid-wt-${runId.slice(0, 8)}`,
+        parentRepoPath: `/tmp/sid-proj-${projectId.slice(0, 8)}`,
+        branch: `maister/scratch/sid-${runId.slice(0, 8)}`,
+        baseBranch: "main",
+        baseCommit: "1".repeat(40),
+      });
+      const a1 = await mintPlacement(tx as never, {
+        runId,
+        reason: "launch",
+        host: hostRow,
+      });
+
+      await tx.insert(schema.runSessions).values({
+        id: sessionId,
+        runId,
+        sessionName: "default",
+        executionAssignmentId: a1.id,
+        hostSessionId,
+        acpSessionId,
+        runnerId: runnerRow.id,
+        capabilityAgent: "claude",
+        runnerSnapshot: testRunnerSnapshot(runnerRow.id, "claude"),
+      });
+      await tx.insert(schema.runSessionIncarnations).values({
+        id: incarnationId,
+        runSessionId: sessionId,
+        runId,
+        executionHostId: hostRow.id,
+        executionAssignmentId: a1.id,
+        assignmentEpoch: a1.epoch,
+        hostSessionId,
+        acpSessionId,
+        state: opts?.incarnationState ?? "checkpointed",
+        origin: "native",
+        createdAt: now,
+      });
+      return { assignment1: a1 };
+    });
+
+    const client1 = await localHosts.forAssignment({ id: assignment1.id });
+    const advanceToEpoch2 = async (
+      reason: "scratch_recover" | "resume" = "scratch_recover",
+    ) => {
+      const releaseNow = new Date();
+      const assignment2 = await db.transaction(async (tx) => {
+        await tx
+          .update(schema.executionAssignments)
+          .set({
+            state: "released",
+            releasedReason: opts?.releaseReason ?? "checkpointed",
+            endedAt: releaseNow,
+          })
+          .where(eq(schema.executionAssignments.id, assignment1.id));
+
+        return mintPlacement(tx as never, {
+          runId,
+          reason,
+          host: hostRow,
+        });
+      });
+      const client2 = await localHosts.forAssignment({ id: assignment2.id });
+
+      return { assignment2, client2 };
+    };
+
+    return {
+      db,
+      runId,
+      workspaceId,
+      sessionId,
+      hostSessionId,
+      incarnationId,
+      assignment1,
+      client1,
+      advanceToEpoch2,
+      localFake,
+      localHosts,
+      sender,
+      digest,
+    };
+  }
+
+  it("C10: accepts ACK-sealed pending runtime objects, bumps attemptCount on tombstone retry, and preserves available object on transient failure", async () => {
+    const env = await seedTwoEpochScratchRun();
+    const bytes = Buffer.from("c10-rebind-payload", "utf8");
+    const sha256 = createHash("sha256").update(bytes).digest("hex");
+    const srcObjId = randomUUID();
+
+    await env.client1.reserveRuntimeObject({
+      objectId: srcObjId,
+      kind: "attachment",
+      logicalName: "doc.txt",
+      mimeType: "text/plain",
+      sizeBytes: bytes.byteLength,
+      sha256,
+      generation: 1,
+      retentionClass: "run",
+    });
+    await env.client1.uploadRuntimeObject({
+      objectId: srcObjId,
+      generation: 1,
+      sha256,
+      sizeBytes: bytes.byteLength,
+      bytes,
+    });
+    const askSrcObjId = randomUUID();
+
+    await env.client1.reserveRuntimeObject({
+      objectId: askSrcObjId,
+      kind: "attachment",
+      logicalName: STRUCTURED_ASK_UPLOAD_OBJECT_NAME,
+      mimeType: "text/plain",
+      sizeBytes: bytes.byteLength,
+      sha256,
+      generation: 1,
+      retentionClass: "run",
+    });
+    await env.client1.uploadRuntimeObject({
+      objectId: askSrcObjId,
+      generation: 1,
+      sha256,
+      sizeBytes: bytes.byteLength,
+      bytes,
+    });
+    const { assignment2, client2 } = await env.advanceToEpoch2();
+
+    // 1. ACK-sealed pending object accepted by rebindScratchTurnUploadsForEpoch (zero upload)
+    const msgId = randomUUID();
+    const attId = randomUUID();
+
+    await env.db.transaction(async (tx) => {
+      await tx.insert(schema.runMessages).values({
+        id: msgId,
+        runId: env.runId,
+        sequence: 1,
+        role: "user",
+        content: "ack-sealed rebind",
+        delivery: "queued",
+        senderUserId: userId,
+      });
+      await tx.insert(schema.scratchAttachments).values({
+        id: attId,
+        runId: env.runId,
+        messageId: msgId,
+        ordinal: 0,
+        runtimeObjectId: srcObjId,
+        kind: "uploaded_file",
+        label: "doc.txt",
+        value: srcObjId,
+        fileName: "doc.txt",
+        mimeType: "text/plain",
+        byteSize: bytes.byteLength,
+        sha256,
+        storagePath: null,
+      });
+    });
+
+    const targetAttempt0 = deterministicRuntimeObjectId({
+      runId: env.runId,
+      sourceKey: `scratch-rebind:${assignment2.id}:${assignment2.epoch}:${msgId}:${attId}`,
+      sha256,
+    });
+
+    await client2.reserveRuntimeObject({
+      objectId: targetAttempt0,
+      kind: "attachment",
+      logicalName: "doc.txt",
+      mimeType: "text/plain",
+      sizeBytes: bytes.byteLength,
+      sha256,
+      generation: 1,
+      retentionClass: "run",
+    });
+    await env.db
+      .update(schema.executionRuntimeObjects)
+      .set({
+        state: "pending",
+        sizeBytes: BigInt(bytes.byteLength),
+        sha256,
+        sealedAt: new Date(),
+      })
+      .where(eq(schema.executionRuntimeObjects.id, targetAttempt0));
+
+    const uploadsBeforeAck = env.localFake.callsOf("uploadRuntimeObject").length;
+    const ackRebound = await rebindScratchTurnUploadsForEpoch({
+      db: env.db,
+      runId: env.runId,
+      messageId: msgId,
+      client: client2,
+      executionHosts: env.localHosts,
+      expectedWorkspaceInputDigest: env.digest,
+    });
+
+    expect(ackRebound.reboundObjectIds).toEqual([targetAttempt0]);
+    expect(env.localFake.callsOf("uploadRuntimeObject")).toHaveLength(
+      uploadsBeforeAck,
+    );
+
+    // 2. ACK-sealed pending object accepted by readScratchQuestionMediaForPrompt
+    const hitlRequestId = randomUUID();
+    const publicationId = randomUUID();
+    const askReboundId = scratchAskRebindObjectId({
+      runId: env.runId,
+      assignmentId: assignment2.id,
+      assignmentEpoch: assignment2.epoch,
+      hitlRequestId,
+      publicationId,
+      sha256,
+    });
+    const now = new Date();
+    const askCapId = randomUUID();
+
+    await client2.reserveRuntimeObject({
+      objectId: askReboundId,
+      kind: "attachment",
+      logicalName: STRUCTURED_ASK_UPLOAD_OBJECT_NAME,
+      mimeType: "text/plain",
+      sizeBytes: bytes.byteLength,
+      sha256,
+      generation: 1,
+      retentionClass: "run",
+    });
+    await env.db.transaction(async (tx) => {
+      await tx
+        .update(schema.executionRuntimeObjects)
+        .set({
+          state: "pending",
+          sizeBytes: BigInt(bytes.byteLength),
+          sha256,
+          sealedAt: now,
+        })
+        .where(eq(schema.executionRuntimeObjects.id, askReboundId));
+      await tx.insert(schema.hitlRequests).values({
+        id: hitlRequestId,
+        runId: env.runId,
+        stepId: "scratch",
+        kind: "form",
+        prompt: "Upload",
+        schema: { version: 2, fields: [] },
+        response: { f: { upload: true } },
+        respondedAt: now,
+        answerAttribution: {
+          version: 1,
+          answeredVia: "session",
+          ownerUserId: userId,
+        },
+        createdAt: now,
+      });
+      await tx.insert(schema.mediaQuestionSubjects).values({
+        id: hitlRequestId,
+        runId: env.runId,
+        hitlRequestId,
+      });
+      await tx.insert(schema.mediaPublications).values({
+        id: publicationId,
+        runId: env.runId,
+        producerScope: "responder_upload",
+        intentKey: `ask-${hitlRequestId}`,
+        requestDigest: sha256,
+        objectId: askSrcObjId,
+        reservedObjectId: askSrcObjId,
+        generation: 1,
+        sourceKind: "responder_upload",
+        sourceWitness: {
+          name: "ans.txt",
+          requestId: hitlRequestId,
+          fieldId: "f",
+          responderId: userId,
+        },
+        verifiedMediaType: "text/plain",
+        sizeBytes: BigInt(bytes.byteLength),
+        sha256,
+        state: "available",
+        createdAt: now,
+      });
+      await tx.insert(schema.hitlMediaUses).values({
+        requestId: hitlRequestId,
+        fieldId: "f",
+        role: "answer",
+        ordinal: 0,
+        sourceKind: "publication",
+        sourceId: publicationId,
+        publicationId,
+      });
+      await tx.insert(schema.scratchTurnInputCaptures).values({
+        id: askCapId,
+        runId: env.runId,
+        turnScopeKey: `rebind-ask:${assignment2.id}:${hitlRequestId}:${publicationId}`,
+        actorUserId: userId,
+        executionAssignmentId: assignment2.id,
+        assignmentEpoch: assignment2.epoch,
+        workspaceId: env.workspaceId,
+        manifestDigest: sha256,
+        state: "published",
+        attemptCount: 0,
+        deadlineAt: new Date(now.getTime() + 60_000),
+      });
+      await tx.insert(schema.scratchTurnInputItems).values({
+        id: randomUUID(),
+        captureId: askCapId,
+        runId: env.runId,
+        ordinal: 0,
+        kind: "uploaded_file",
+        label: "ans.txt",
+        value: askReboundId,
+        fileName: "ans.txt",
+        mimeType: "text/plain",
+        byteSize: bytes.byteLength,
+        sha256,
+        runtimeObjectId: askReboundId,
+        runtimeObjectGeneration: 1,
+        publicationState: "verified",
+      });
+    });
+
+    const askAttachments = await env.db.transaction((tx) =>
+      readScratchQuestionMediaForPrompt(tx, {
+        runId: env.runId,
+        assignmentId: assignment2.id,
+        assignmentEpoch: assignment2.epoch,
+        operationId: `scratch-ask:${hitlRequestId}`,
+      }),
+    );
+
+    expect(askAttachments).toHaveLength(1);
+    expect(askAttachments[0]?.value).toBe(askReboundId);
+
+    // 3. Same-epoch tombstone (deleted) retry bumps attemptCount to 1 and derives :attempt:1 ID
+    const msg2Id = randomUUID();
+    const att2Id = randomUUID();
+
+    await env.db.transaction(async (tx) => {
+      await tx.insert(schema.runMessages).values({
+        id: msg2Id,
+        runId: env.runId,
+        sequence: 2,
+        role: "user",
+        content: "tombstone retry",
+        delivery: "queued",
+        senderUserId: userId,
+      });
+      await tx.insert(schema.scratchAttachments).values({
+        id: att2Id,
+        runId: env.runId,
+        messageId: msg2Id,
+        ordinal: 0,
+        runtimeObjectId: srcObjId,
+        kind: "uploaded_file",
+        label: "doc.txt",
+        value: srcObjId,
+        fileName: "doc.txt",
+        mimeType: "text/plain",
+        byteSize: bytes.byteLength,
+        sha256,
+        storagePath: null,
+      });
+    });
+    const tombId0 = deterministicRuntimeObjectId({
+      runId: env.runId,
+      sourceKey: `scratch-rebind:${assignment2.id}:${assignment2.epoch}:${msg2Id}:${att2Id}`,
+      sha256,
+    });
+    const expectedAttempt1 = deterministicRuntimeObjectId({
+      runId: env.runId,
+      sourceKey: `scratch-rebind:${assignment2.id}:${assignment2.epoch}:${msg2Id}:${att2Id}:attempt:1`,
+      sha256,
+    });
+
+    await client2.reserveRuntimeObject({
+      objectId: tombId0,
+      kind: "attachment",
+      logicalName: "doc.txt",
+      mimeType: "text/plain",
+      sizeBytes: bytes.byteLength,
+      sha256,
+      generation: 1,
+      retentionClass: "run",
+    });
+    const tombCapId = randomUUID();
+    const tombScopeKey = `rebind:${assignment2.id}:${msg2Id}:${att2Id}`;
+
+    await env.db.transaction(async (tx) => {
+      await tx
+        .update(schema.executionRuntimeObjects)
+        .set({ state: "deleted", deletedAt: now })
+        .where(eq(schema.executionRuntimeObjects.id, tombId0));
+      await tx.insert(schema.scratchTurnInputCaptures).values({
+        id: tombCapId,
+        runId: env.runId,
+        turnScopeKey: tombScopeKey,
+        actorUserId: userId,
+        executionAssignmentId: assignment2.id,
+        assignmentEpoch: assignment2.epoch,
+        workspaceId: env.workspaceId,
+        manifestDigest: sha256,
+        state: "staged",
+        attemptCount: 0,
+        deadlineAt: new Date(now.getTime() + 60_000),
+      });
+      await tx.insert(schema.scratchTurnInputItems).values({
+        id: randomUUID(),
+        captureId: tombCapId,
+        runId: env.runId,
+        ordinal: 0,
+        kind: "uploaded_file",
+        label: "doc.txt",
+        value: tombId0,
+        fileName: "doc.txt",
+        mimeType: "text/plain",
+        byteSize: bytes.byteLength,
+        sha256,
+        runtimeObjectId: tombId0,
+        runtimeObjectGeneration: 1,
+        publicationState: "failed",
+      });
+    });
+
+    const retried = await rebindScratchTurnUploadsForEpoch({
+      db: env.db,
+      runId: env.runId,
+      messageId: msg2Id,
+      client: client2,
+      executionHosts: env.localHosts,
+      expectedWorkspaceInputDigest: env.digest,
+    });
+
+    expect(retried.reboundObjectIds).toEqual([expectedAttempt1]);
+    const [capAfterRetry] = await env.db
+      .select({ attemptCount: schema.scratchTurnInputCaptures.attemptCount })
+      .from(schema.scratchTurnInputCaptures)
+      .where(eq(schema.scratchTurnInputCaptures.id, tombCapId));
+
+    expect(capAfterRetry?.attemptCount).toBe(1);
+
+    // 4. Transient failure preserves the available rebound object
+    const msg3Id = randomUUID();
+    const att3Id = randomUUID();
+
+    await env.db.transaction(async (tx) => {
+      await tx.insert(schema.runMessages).values({
+        id: msg3Id,
+        runId: env.runId,
+        sequence: 3,
+        role: "user",
+        content: "transient preserve",
+        delivery: "queued",
+        senderUserId: userId,
+      });
+      await tx.insert(schema.scratchAttachments).values({
+        id: att3Id,
+        runId: env.runId,
+        messageId: msg3Id,
+        ordinal: 0,
+        runtimeObjectId: srcObjId,
+        kind: "uploaded_file",
+        label: "doc.txt",
+        value: srcObjId,
+        fileName: "doc.txt",
+        mimeType: "text/plain",
+        byteSize: bytes.byteLength,
+        sha256,
+        storagePath: null,
+      });
+    });
+    let preservedObjId = "";
+    const deletesBefore = env.localFake.callsOf("deleteRuntimeObject").length;
+
+    await expect(
+      rebindScratchTurnUploadsForEpoch({
+        db: env.db,
+        runId: env.runId,
+        messageId: msg3Id,
+        client: client2,
+        executionHosts: env.localHosts,
+        expectedWorkspaceInputDigest: env.digest,
+        onBeforeRebindCommit: async (targetId) => {
+          preservedObjId = targetId;
+          throw new MaisterError("EXECUTOR_UNAVAILABLE", "transient blip");
+        },
+      }),
+    ).rejects.toMatchObject({ code: "EXECUTOR_UNAVAILABLE" });
+    expect(preservedObjId).toBeTruthy();
+    expect(env.localFake.callsOf("deleteRuntimeObject")).toHaveLength(
+      deletesBefore,
+    );
+    const [preservedObj] = await env.db
+      .select({ state: schema.executionRuntimeObjects.state })
+      .from(schema.executionRuntimeObjects)
+      .where(eq(schema.executionRuntimeObjects.id, preservedObjId));
+
+    expect(preservedObj?.state).toBe("available");
+  });
+
+  it("C11: enforces permission resume restrictions and admits checkpoint-interrupted scratch-ask rebind", async () => {
+    const env = await seedTwoEpochScratchRun({
+      releaseReason: "checkpointed",
+      incarnationState: "checkpointed",
+    });
+    const bytes = Buffer.from("c11-ask-answer", "utf8");
+    const sha256 = createHash("sha256").update(bytes).digest("hex");
+    const askObjId = randomUUID();
+
+    await env.client1.reserveRuntimeObject({
+      objectId: askObjId,
+      kind: "attachment",
+      logicalName: STRUCTURED_ASK_UPLOAD_OBJECT_NAME,
+      mimeType: "text/plain",
+      sizeBytes: bytes.byteLength,
+      sha256,
+      generation: 1,
+      retentionClass: "run",
+    });
+    await env.client1.uploadRuntimeObject({
+      objectId: askObjId,
+      generation: 1,
+      sha256,
+      sizeBytes: bytes.byteLength,
+      bytes,
+    });
+    const resumeAfterPermission = async (target: typeof env) => {
+      await target.db.transaction(async (tx) => {
+        await tx.update(schema.runs)
+          .set({ checkpointAt: new Date() })
+          .where(eq(schema.runs.id, target.runId));
+        await tx.update(schema.scratchRuns)
+          .set({ dialogStatus: "NeedsInput" })
+          .where(eq(schema.scratchRuns.runId, target.runId));
+        await tx.insert(schema.hitlRequests).values({
+          id: randomUUID(),
+          runId: target.runId,
+          stepId: "scratch",
+          kind: "permission",
+          prompt: "Allow this action?",
+          response: { optionId: "allow" },
+          schema: { supervisorSessionId: target.hostSessionId },
+        });
+      });
+
+      return target.advanceToEpoch2("resume");
+    };
+    const { assignment2, client2 } = await resumeAfterPermission(env);
+    let seq = 1;
+    const makeMsgWithCmd = async (
+      overrides: Partial<typeof schema.executionCommands.$inferInsert>,
+      opts?: {
+        runId?: string;
+        assignmentId?: string;
+        hostSessionId?: string;
+        sessionId?: string;
+        incarnationId?: string;
+      },
+    ) => {
+      const mId = randomUUID();
+      const cId = randomUUID();
+      const targetRunId = opts?.runId ?? env.runId;
+      const targetAssignId = opts?.assignmentId ?? env.assignment1.id;
+      const targetSession = opts?.hostSessionId ?? env.hostSessionId;
+      const targetSessionId = opts?.sessionId ?? env.sessionId;
+      const targetIncarnationId = opts?.incarnationId ?? env.incarnationId;
+
+      await env.db.insert(schema.runMessages).values({
+        id: mId,
+        runId: targetRunId,
+        sequence: seq++,
+        role: "user",
+        content: `c11-${seq}`,
+        delivery: "prompted",
+        senderUserId: userId,
+      });
+      const cmdState = overrides.state ?? "accepted";
+
+      await env.db.insert(schema.executionCommands).values({
+        id: cId,
+        runId: targetRunId,
+        executionHostId: hostRow.id,
+        executionAssignmentId: targetAssignId,
+        assignmentEpoch: 1,
+        kind: "session.prompt",
+        targetSessionId: targetSession,
+        state: cmdState,
+        completedAt: ["succeeded", "failed", "fenced"].includes(cmdState)
+          ? new Date()
+          : null,
+        acceptedAt: new Date(),
+        transportState: "acknowledged",
+        applicationState: "pending",
+        attempts: 1,
+        maxAttempts: 3,
+        ownerKind: "scratch_message",
+        ownerRef: {
+          version: 1,
+          variant: "message",
+          runId: targetRunId,
+          runSessionId: targetSessionId,
+          incarnationId: targetIncarnationId,
+          assignmentId: targetAssignId,
+          assignmentEpoch: 1,
+          scratchRunId: targetRunId,
+          turnId: mId,
+          messageId: mId,
+          promptOrdinal: 0,
+        },
+        logicalOperationKey: `scratch_message:${mId}`,
+        requestSchema: "maister.command.request.v1",
+        requestSha256: "a".repeat(64),
+        payload: { prompt: "x" },
+        ...overrides,
+      });
+      if (overrides.kind === "session.steer") {
+        await env.db
+          .update(schema.runMessages)
+          .set({ steerCommandId: cId })
+          .where(eq(schema.runMessages.id, mId));
+      }
+
+      return { messageId: mId, commandId: cId };
+    };
+
+    const negatives: Array<
+      [string, Partial<typeof schema.executionCommands.$inferInsert>]
+    > = [
+      [
+        "succeeded/end_turn",
+        {
+          state: "succeeded",
+          applicationState: "applied",
+          completionAppliedAt: new Date(),
+          result: { stopReason: "end_turn" },
+        },
+      ],
+      [
+        "succeeded/superseded",
+        { state: "succeeded", applicationState: "superseded" },
+      ],
+      ["delivering", { state: "delivering", transportState: "dispatching" }],
+      ["unknown", { state: "queued", transportState: "unknown" }],
+      [
+        "reconciliation_required",
+        { state: "failed", transportState: "reconciliation_required" },
+      ],
+      ["poisoned", { applicationState: "poisoned" }],
+      ["session.steer", { kind: "session.steer" }],
+    ];
+
+    for (const [label, overrides] of negatives) {
+      const { messageId } = await makeMsgWithCmd(overrides);
+
+      await expect(
+        assertScratchTurnProvenUnsent(env.db, env.runId, messageId, {
+          permissionResumeAssignmentId: assignment2.id,
+        }),
+        label,
+      ).rejects.toMatchObject({
+        code: "CONFLICT",
+        details: { reason: "unsafe_to_retry" },
+      });
+    }
+
+    // Un-folded accepted session.command completed event
+    const { messageId: unfoldedMsgId, commandId: unfoldedCmdId } =
+      await makeMsgWithCmd({});
+    const completedPayload = { commandId: unfoldedCmdId, phase: "completed" };
+
+    await env.db.insert(schema.executionEvents).values({
+      id: randomUUID(),
+      source: "manager",
+      sourceKey: randomUUID(),
+      runId: env.runId,
+      executionHostId: hostRow.id,
+      hostSessionId: env.hostSessionId,
+      eventType: "session.command",
+      payloadSchema: "maister.session.command.v1",
+      payload: completedPayload,
+      payloadBytes: Buffer.byteLength(JSON.stringify(completedPayload)),
+      occurredAt: new Date(),
+      runSequence: 999n,
+      ingestDisposition: "accepted",
+    });
+    await expect(
+      assertScratchTurnProvenUnsent(env.db, env.runId, unfoldedMsgId, {
+        permissionResumeAssignmentId: assignment2.id,
+      }),
+    ).rejects.toMatchObject({
+      code: "CONFLICT",
+      details: { reason: "unsafe_to_retry" },
+    });
+
+    // Non-checkpointed assignment (releasedReason = crashed)
+    const crashedEnv = await seedTwoEpochScratchRun({
+      releaseReason: "crashed",
+      incarnationState: "checkpointed",
+    });
+    const crashed = await resumeAfterPermission(crashedEnv);
+    const { messageId: crashedMsgId } = await makeMsgWithCmd(
+      {},
+      {
+        runId: crashedEnv.runId,
+        assignmentId: crashedEnv.assignment1.id,
+        hostSessionId: crashedEnv.hostSessionId,
+        sessionId: crashedEnv.sessionId,
+        incarnationId: crashedEnv.incarnationId,
+      },
+    );
+
+    await expect(
+      assertScratchTurnProvenUnsent(env.db, crashedEnv.runId, crashedMsgId, {
+        permissionResumeAssignmentId: crashed.assignment2.id,
+      }),
+    ).rejects.toMatchObject({
+      code: "CONFLICT",
+      details: { reason: "unsafe_to_retry" },
+    });
+
+    // Only the active permission successor can rebind the interrupted answer.
+    const hitlRequestId = randomUUID();
+    const publicationId = randomUUID();
+    const askMsgId = randomUUID();
+    const now = new Date();
+
+    await env.db.transaction(async (tx) => {
+      await tx.insert(schema.hitlRequests).values({
+        id: hitlRequestId,
+        runId: env.runId,
+        stepId: "scratch",
+        kind: "form",
+        prompt: "Provide file",
+        schema: { version: 2, fields: [] },
+        response: { report: { upload: true } },
+        respondedAt: now,
+        answerAttribution: {
+          version: 1,
+          answeredVia: "session",
+          ownerUserId: userId,
+        },
+        createdAt: now,
+      });
+      await tx.insert(schema.mediaQuestionSubjects).values({
+        id: hitlRequestId,
+        runId: env.runId,
+        hitlRequestId,
+      });
+      await tx.insert(schema.mediaPublications).values({
+        id: publicationId,
+        runId: env.runId,
+        producerScope: "responder_upload",
+        intentKey: `ask-${hitlRequestId}`,
+        requestDigest: sha256,
+        objectId: askObjId,
+        reservedObjectId: askObjId,
+        generation: 1,
+        sourceKind: "responder_upload",
+        sourceWitness: {
+          name: "report.txt",
+          requestId: hitlRequestId,
+          fieldId: "report",
+          responderId: userId,
+        },
+        verifiedMediaType: "text/plain",
+        sizeBytes: BigInt(bytes.byteLength),
+        sha256,
+        state: "available",
+        createdAt: now,
+      });
+      await tx.insert(schema.hitlMediaUses).values({
+        requestId: hitlRequestId,
+        fieldId: "report",
+        role: "answer",
+        ordinal: 0,
+        sourceKind: "publication",
+        sourceId: publicationId,
+        publicationId,
+      });
+      await tx.insert(schema.runMessages).values({
+        id: askMsgId,
+        runId: env.runId,
+        sequence: seq++,
+        role: "user",
+        content: "Answer submitted",
+        delivery: "prompted",
+        viaOperationId: `scratch-ask:${hitlRequestId}`,
+        senderUserId: userId,
+      });
+      await tx.insert(schema.executionCommands).values({
+        id: randomUUID(),
+        runId: env.runId,
+        executionHostId: hostRow.id,
+        executionAssignmentId: env.assignment1.id,
+        assignmentEpoch: 1,
+        kind: "session.prompt",
+        targetSessionId: env.hostSessionId,
+        state: "accepted",
+        acceptedAt: new Date(),
+        transportState: "acknowledged",
+        applicationState: "pending",
+        attempts: 1,
+        maxAttempts: 3,
+        ownerKind: "scratch_message",
+        ownerRef: {
+          version: 1,
+          variant: "message",
+          runId: env.runId,
+          runSessionId: env.sessionId,
+          incarnationId: env.incarnationId,
+          assignmentId: env.assignment1.id,
+          assignmentEpoch: 1,
+          scratchRunId: env.runId,
+          turnId: askMsgId,
+          messageId: askMsgId,
+          promptOrdinal: 0,
+        },
+        logicalOperationKey: `scratch_message:${askMsgId}`,
+        requestSchema: "maister.command.request.v1",
+        requestSha256: "a".repeat(64),
+        payload: { prompt: "answer" },
+      });
+    });
+
+    await expect(
+      rebindScratchQuestionMediaForEpoch({
+        db: env.db,
+        runId: env.runId,
+        messageId: askMsgId,
+        operationId: `scratch-ask:${hitlRequestId}`,
+        client: client2,
+        executionHosts: env.localHosts,
+        expectedWorkspaceInputDigest: env.digest,
+      }),
+    ).rejects.toMatchObject({
+      code: "CONFLICT",
+      details: { reason: "unsafe_to_retry" },
+    });
+
+    const reboundAsk = await rebindScratchQuestionMediaForEpoch({
+      db: env.db,
+      runId: env.runId,
+      messageId: askMsgId,
+      operationId: `scratch-ask:${hitlRequestId}`,
+      client: client2,
+      executionHosts: env.localHosts,
+      expectedWorkspaceInputDigest: env.digest,
+      permissionResumeAssignmentId: assignment2.id,
+    });
+
+    expect(reboundAsk).not.toBeNull();
+    expect(reboundAsk?.attachments).toHaveLength(1);
+    expect(reboundAsk?.attachments[0]?.value).not.toBe(askObjId);
+  });
+
+  it("C12: turn upload rebind authorizes run_messages.senderUserId (revoked sender fails; removed creator with authorized sender succeeds)", async () => {
+    const creatorId = randomUUID();
+    const senderId = randomUUID();
+
+    await testDb.db.insert(schema.users).values([
+      {
+        id: creatorId,
+        email: `c12-creator-${creatorId.slice(0, 8)}@example.test`,
+        name: "Creator",
+        role: "member",
+        accountStatus: "active",
+        mustChangePassword: false,
+      },
+      {
+        id: senderId,
+        email: `c12-sender-${senderId.slice(0, 8)}@example.test`,
+        name: "Sender",
+        role: "member",
+        accountStatus: "active",
+        mustChangePassword: false,
+      },
+    ]);
+    await testDb.db.insert(schema.projectMembers).values([
+      { projectId, userId: creatorId, role: "owner" },
+      { projectId, userId: senderId, role: "member" },
+    ]);
+
+    try {
+      const env = await seedTwoEpochScratchRun({
+        creatorUserId: creatorId,
+        senderUserId: senderId,
+        visibility: "project",
+      });
+      const bytes = Buffer.from("c12-sender-bytes", "utf8");
+      const sha256 = createHash("sha256").update(bytes).digest("hex");
+      const srcObjId = randomUUID();
+
+      await env.client1.reserveRuntimeObject({
+        objectId: srcObjId,
+        kind: "attachment",
+        logicalName: "sender.txt",
+        mimeType: "text/plain",
+        sizeBytes: bytes.byteLength,
+        sha256,
+        generation: 1,
+        retentionClass: "run",
+      });
+      await env.client1.uploadRuntimeObject({
+        objectId: srcObjId,
+        generation: 1,
+        sha256,
+        sizeBytes: bytes.byteLength,
+        bytes,
+      });
+      const { client2 } = await env.advanceToEpoch2();
+      const msgId = randomUUID();
+
+      await env.db.transaction(async (tx) => {
+        await tx.insert(schema.runMessages).values({
+          id: msgId,
+          runId: env.runId,
+          sequence: 1,
+          role: "user",
+          content: "sender message",
+          delivery: "queued",
+          senderUserId: senderId,
+        });
+        await tx.insert(schema.scratchAttachments).values({
+          id: randomUUID(),
+          runId: env.runId,
+          messageId: msgId,
+          ordinal: 0,
+          runtimeObjectId: srcObjId,
+          kind: "uploaded_file",
+          label: "sender.txt",
+          value: srcObjId,
+          fileName: "sender.txt",
+          mimeType: "text/plain",
+          byteSize: bytes.byteLength,
+          sha256,
+          storagePath: null,
+        });
+      });
+
+      // 1. Revoked sender fails even while creator remains project owner
+      await testDb.db
+        .delete(schema.projectMembers)
+        .where(
+          and(
+            eq(schema.projectMembers.projectId, projectId),
+            eq(schema.projectMembers.userId, senderId),
+          ),
+        );
+      const uploadsBefore = env.localFake.callsOf("uploadRuntimeObject").length;
+
+      let revokedErr: unknown;
+
+      try {
+        await rebindScratchTurnUploadsForEpoch({
+          db: env.db,
+          runId: env.runId,
+          messageId: msgId,
+          client: client2,
+          executionHosts: env.localHosts,
+          expectedWorkspaceInputDigest: env.digest,
+        });
+      } catch (err) {
+        revokedErr = err;
+      }
+      expect(revokedErr).toBeInstanceOf(MaisterError);
+      expect(["UNAUTHORIZED", "PRECONDITION"]).toContain(
+        (revokedErr as MaisterError).code,
+      );
+      expect((revokedErr as MaisterError).details?.reason).not.toBe(
+        "runtime_object_missing",
+      );
+      expect(env.localFake.callsOf("uploadRuntimeObject")).toHaveLength(
+        uploadsBefore,
+      );
+
+      // 2. Restore sender and remove creator -> rebind succeeds under sender's authority
+      await testDb.db
+        .insert(schema.projectMembers)
+        .values({ projectId, userId: senderId, role: "member" });
+      await testDb.db
+        .delete(schema.projectMembers)
+        .where(
+          and(
+            eq(schema.projectMembers.projectId, projectId),
+            eq(schema.projectMembers.userId, creatorId),
+          ),
+        );
+
+      const rebound = await rebindScratchTurnUploadsForEpoch({
+        db: env.db,
+        runId: env.runId,
+        messageId: msgId,
+        client: client2,
+        executionHosts: env.localHosts,
+        expectedWorkspaceInputDigest: env.digest,
+      });
+
+      expect(rebound.reboundObjectIds).toHaveLength(1);
+    } finally {
+      await testDb.db
+        .delete(schema.projectMembers)
+        .where(
+          and(
+            eq(schema.projectMembers.projectId, projectId),
+            inArray(schema.projectMembers.userId, [creatorId, senderId]),
+          ),
+        );
+    }
+  });
+
+  it("M13: deduplicates concurrent mixed-case requestId, replays after host loss, and enforces local-package (project_id IS NULL) requestId replay/conflict", async () => {
+    const m13ProjectId = randomUUID();
+
+    await testDb.db.insert(schema.projects).values({
+      id: m13ProjectId,
+      slug: `m13-proj-${m13ProjectId.slice(0, 8)}`,
+      name: "M13 Project",
+      repoPath: `/nonexistent/local/path/${m13ProjectId}`,
+      repoUrl: "https://git.example.test/sid/m13.git",
+      mainBranch: "main",
+      taskKey: "M13",
+    });
+    await testDb.db.insert(schema.projectMembers).values({
+      projectId: m13ProjectId,
+      userId,
+      role: "owner",
+    });
+    const seeded = await seedReadyProjectSupervisor(testDb.db, {
+      projectId: m13ProjectId,
+      adminId: userId,
+      runnerId: runnerRow.id,
+      slots: 2,
+    });
+    const outFake = createFakeExecutionHost({
+      hostKey: seeded.hostKey,
+      bootId: seeded.bootId,
+    });
+    const baseCommit = "9".repeat(40);
+
+    outboundTransports.set(seeded.hostId, {
+      ...outFake.transport,
+      observeWorkspaceRevision: async () => baseCommit,
+    });
+    await testDb.db
+      .insert(schema.platformRuntimeSettings)
+      .values({ id: "singleton", defaultRunnerId: runnerRow.id })
+      .onConflictDoUpdate({
+        target: schema.platformRuntimeSettings.id,
+        set: { defaultRunnerId: runnerRow.id },
+      });
+
+    const reqId = randomUUID();
+    const buildLaunchBody = (overrides: {
+      prompt?: string;
+      requestId: string;
+    }) =>
+      scratchLaunchInputSchema.parse({
+        projectId: m13ProjectId,
+        baseBranch: "main",
+        runnerId: runnerRow.id,
+        prompt: overrides.prompt ?? "mixed-case dedup",
+        requestId: overrides.requestId,
+        placement: { kind: "pinned" as const, executionHostId: seeded.hostId },
+      });
+    const [resLower, resUpper] = await Promise.all([
+      launchScratchRun({
+        body: buildLaunchBody({ requestId: reqId.toLowerCase() }),
+        userId,
+      }),
+      launchScratchRun({
+        body: buildLaunchBody({ requestId: reqId.toUpperCase() }),
+        userId,
+      }),
+    ]);
+
+    expect(resUpper.runId).toBe(resLower.runId);
+    await expect(
+      launchScratchRun({
+        body: buildLaunchBody({
+          prompt: "conflicting prompt",
+          requestId: reqId.toUpperCase(),
+        }),
+        userId,
+      }),
+    ).rejects.toMatchObject({
+      code: "CONFLICT",
+      details: { reason: "request_id_conflict" },
+    });
+
+    // 2. Launch replay after host loss (retire host + drop transport) still returns original runId
+    await testDb.db.transaction(async (tx) => {
+      await declareStageDHostRegistryWriter(tx as never);
+      await tx
+        .update(schema.executionHosts)
+        .set({ retiredAt: new Date() })
+        .where(eq(schema.executionHosts.id, seeded.hostId));
+      await tx
+        .delete(schema.executionHostProjectGrants)
+        .where(eq(schema.executionHostProjectGrants.hostId, seeded.hostId));
+    });
+    outboundTransports.delete(seeded.hostId);
+
+    const replayedAfterLoss = await launchScratchRun({
+      body: buildLaunchBody({ requestId: reqId }),
+      userId,
+    });
+
+    expect(replayedAfterLoss.runId).toBe(resLower.runId);
+
+    // 3. project_id IS NULL (local-package) requestId replay/conflict & unique index enforcement
+    const pkgId = randomUUID();
+    const pkgRun1 = randomUUID();
+    const pkgRun2 = randomUUID();
+    const pkgLaunchReqId = randomUUID();
+    const pkgDigest = "e".repeat(64);
+    const now = new Date();
+    const pkgHostSessionId = `pkg-sess-${randomUUID().slice(0, 8)}`;
+    const pkgAcpSessionId = `pkg-acp-${randomUUID().slice(0, 8)}`;
+    const pkgSessionId = randomUUID();
+
+    fake.sessions.set(pkgHostSessionId, {
+      sessionId: pkgHostSessionId,
+      runId: pkgRun1,
+      stepId: "scratch",
+      acpSessionId: pkgAcpSessionId,
+      executionWorkspaceId: `ws_${randomUUID().replaceAll("-", "")}` as never,
+      assignmentId: "",
+      assignmentEpoch: 1,
+      createdByCommandId: randomUUID(),
+      status: "live",
+      steeringSupported: false,
+    });
+
+    await testDb.db.transaction(async (tx) => {
+      await tx.insert(schema.localPackages).values({
+        id: pkgId,
+        name: "M13 Local Pkg",
+        slug: `m13-pkg-${pkgId.slice(0, 8)}`,
+        workingDir: `/tmp/m13-pkg-${pkgId.slice(0, 8)}`,
+        lockedByUserId: userId,
+        lockedBySession: `lock-${pkgId.slice(0, 8)}`,
+        lockExpiresAt: new Date(now.getTime() + 3_600_000),
+      });
+      await tx.insert(schema.runs).values({
+        id: pkgRun1,
+        runKind: "scratch",
+        projectId: null,
+        localPackageId: pkgId,
+        flowVersion: "scratch",
+        flowRevision: "manual",
+        status: "Running",
+        createdByUserId: userId,
+      });
+      const placement = await mintPlacement(tx as never, {
+        runId: pkgRun1,
+        reason: "launch",
+        host: hostRow,
+      });
+
+      fake.sessions.get(pkgHostSessionId)!.assignmentId = placement.id;
+      await tx.insert(schema.scratchRuns).values({
+        runId: pkgRun1,
+        projectId: null,
+        localPackageId: pkgId,
+        name: "Local Pkg Scratch",
+        visibility: "private",
+        createdByUserId: userId,
+        dialogStatus: "WaitingForUser",
+        initialPrompt: "hello pkg",
+        launchRequestId: pkgLaunchReqId,
+        launchRequestDigest: pkgDigest,
+        baseBranch: "main",
+        baseCommit,
+        workMode: "auto",
+        reasoningEffort: "high",
+        planMode: "off",
+      });
+      await tx.insert(schema.runSessions).values({
+        id: pkgSessionId,
+        runId: pkgRun1,
+        sessionName: "default",
+        executionAssignmentId: placement.id,
+        hostSessionId: pkgHostSessionId,
+        acpSessionId: pkgAcpSessionId,
+        runnerId: runnerRow.id,
+        capabilityAgent: "claude",
+        runnerSnapshot: testRunnerSnapshot(runnerRow.id, "claude"),
+      });
+      await tx.insert(schema.runSessionIncarnations).values({
+        id: randomUUID(),
+        runSessionId: pkgSessionId,
+        runId: pkgRun1,
+        executionHostId: hostRow.id,
+        executionAssignmentId: placement.id,
+        assignmentEpoch: placement.epoch,
+        hostSessionId: pkgHostSessionId,
+        acpSessionId: pkgAcpSessionId,
+        state: "active",
+        origin: "native",
+        createdAt: now,
+      });
+    });
+
+    // Duplicate (local_package_id, created_by_user_id, launch_request_id) rejected by DB unique index
+    await testDb.db.insert(schema.runs).values({
+      id: pkgRun2,
+      runKind: "scratch",
+      projectId: null,
+      localPackageId: pkgId,
+      flowVersion: "scratch",
+      flowRevision: "manual",
+      status: "Running",
+      createdByUserId: userId,
+    });
+    await expect(
+      testDb.db.insert(schema.scratchRuns).values({
+        runId: pkgRun2,
+        projectId: null,
+        localPackageId: pkgId,
+        name: "Duplicate Local Pkg Scratch",
+        visibility: "private",
+        createdByUserId: userId,
+        dialogStatus: "Starting",
+        initialPrompt: "dup",
+        launchRequestId: pkgLaunchReqId,
+        launchRequestDigest: pkgDigest,
+        baseBranch: "main",
+        baseCommit,
+        workMode: "auto",
+        reasoningEffort: "high",
+        planMode: "off",
+      }),
+    ).rejects.toThrow();
+
+    // Message requestId replay & conflict on project_id IS NULL Scratch run
+    const msgReqId = randomUUID();
+    const firstMsg = await sendScratchUserMessage({
+      runId: pkgRun1,
+      body: {
+        content: "local pkg follow-up",
+        attachments: [],
+        requestId: msgReqId,
+      },
+      operatorUserId: userId,
+      executionHosts: hosts,
+    });
+    const replayMsg = await sendScratchUserMessage({
+      runId: pkgRun1,
+      body: {
+        content: "local pkg follow-up",
+        attachments: [],
+        requestId: msgReqId,
+      },
+      operatorUserId: userId,
+      executionHosts: hosts,
+    });
+
+    expect(replayMsg.messageId).toBe(firstMsg.messageId);
+    await expect(
+      sendScratchUserMessage({
+        runId: pkgRun1,
+        body: {
+          content: "different local pkg follow-up",
+          attachments: [],
+          requestId: msgReqId,
+        },
+        operatorUserId: userId,
+        executionHosts: hosts,
+      }),
+    ).rejects.toMatchObject({
+      code: "CONFLICT",
+      details: { reason: "request_id_conflict" },
+    });
+
+    await testDb.db
+      .update(schema.runs)
+      .set({ status: "Done", endedAt: new Date() })
+      .where(sql`${schema.runs.id} IN (${resLower.runId}, ${pkgRun1}, ${pkgRun2})`);
   });
 });

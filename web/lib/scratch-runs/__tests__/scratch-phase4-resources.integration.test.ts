@@ -379,7 +379,10 @@ describe("Phase 4 — Durable Scratch Launch Resources (T22–T24)", () => {
     // 3. Same via HTTP route BEFORE SSE -> JSON 409 with sanitized reason
     const conflictReq = new Request("http://localhost:3000/api/scratch-runs", {
       method: "POST",
-      headers: { origin: "http://localhost:3000", "content-type": "application/json" },
+      headers: {
+        origin: "http://localhost:3000",
+        "content-type": "application/json",
+      },
       body: JSON.stringify(
         buildBody({
           requestId,
@@ -403,7 +406,10 @@ describe("Phase 4 — Durable Scratch Launch Resources (T22–T24)", () => {
     // 4. launchKey + requestId combined -> 400 CONFIG
     const bothReq = new Request("http://localhost:3000/api/scratch-runs", {
       method: "POST",
-      headers: { origin: "http://localhost:3000", "content-type": "application/json" },
+      headers: {
+        origin: "http://localhost:3000",
+        "content-type": "application/json",
+      },
       body: JSON.stringify(
         buildBody({
           launchKey: randomUUID(),
@@ -582,9 +588,41 @@ describe("Phase 4 — Durable Scratch Launch Resources (T22–T24)", () => {
     });
 
     // Configure hostMultiWindow with negotiated multiWindowUploadV2 + matching evidence,
-    // while leaving hostSingleWindow single-window only so > 8 MiB upload MUST skip it.
+    // and hostSingleWindow with matching fresh evidence (without multiWindowUploadV2)
+    // so > 8 MiB upload refuses with multi_window_upload_unsupported and Auto skips it.
     await db.transaction(async (tx) => {
       await declareStageDHostRegistryWriter(tx as never);
+      const lease1 = await readActiveDeliveryLease(tx, hostSingleWindow.hostId);
+      const [enrollment1] = await tx
+        .select()
+        .from(schema.executionHostEnrollments)
+        .where(
+          eq(schema.executionHostEnrollments.hostId, hostSingleWindow.hostId),
+        );
+
+      await tx
+        .update(schema.executionHosts)
+        .set({
+          capabilities: {
+            runtimeObjects: true,
+            dataPlane: { runtimeObjects: true },
+            multiWindowUploadV2: false,
+            capabilityEvidence: {
+              evidenceVersion: CAPABILITY_EVIDENCE_VERSION,
+              sourceMode: "outbound",
+              bootId: hostSingleWindow.bootId,
+              storeId: enrollment1?.storeId ?? null,
+              observationId: hostSingleWindow.observationId,
+              deliveryGeneration: lease1!.generation.toString(),
+              credentialGeneration: lease1!.credentialGeneration.toString(),
+              sessionId: lease1!.sessionId,
+              mode: lease1!.mode,
+              effectiveProfileDigest: executionProfileDigest(lease1!),
+              observedAt: new Date().toISOString(),
+            },
+          },
+        })
+        .where(eq(schema.executionHosts.id, hostSingleWindow.hostId));
       const lease2 = await readActiveDeliveryLease(tx, hostMultiWindow.hostId);
       const [enrollment2] = await tx
         .select()
@@ -1522,6 +1560,12 @@ describe("Phase 4 — Durable Scratch Launch Resources (T22–T24)", () => {
         .where(eq(schema.runs.id, runId));
 
       expect(row?.status).toBe("Failed");
+      const [scratchRow] = await db
+        .select({ dialogStatus: schema.scratchRuns.dialogStatus })
+        .from(schema.scratchRuns)
+        .where(eq(schema.scratchRuns.runId, runId));
+
+      expect(scratchRow?.dialogStatus).toBe("Crashed");
       const [assignment] = await db
         .select()
         .from(schema.executionAssignments)
@@ -1633,9 +1677,39 @@ describe("Phase 4 — Durable Scratch Launch Resources (T22–T24)", () => {
       slots: 2,
     });
 
-    // Enable workspaceFileRefV1 on hostModern only
+    // Enable workspaceFileRefV1 on hostModern only; stamp fresh evidence on hostLegacy without workspaceFileRefV1
     await db.transaction(async (tx) => {
       await declareStageDHostRegistryWriter(tx as never);
+      const legacyLease = await readActiveDeliveryLease(tx, hostLegacy.hostId);
+      const [legacyEnrollment] = await tx
+        .select()
+        .from(schema.executionHostEnrollments)
+        .where(eq(schema.executionHostEnrollments.hostId, hostLegacy.hostId));
+
+      await tx
+        .update(schema.executionHosts)
+        .set({
+          capabilities: {
+            runtimeObjects: true,
+            dataPlane: { runtimeObjects: true },
+            workspaceFileRefV1: false,
+            capabilityEvidence: {
+              evidenceVersion: CAPABILITY_EVIDENCE_VERSION,
+              sourceMode: "outbound",
+              bootId: hostLegacy.bootId,
+              storeId: legacyEnrollment?.storeId ?? null,
+              observationId: hostLegacy.observationId,
+              deliveryGeneration: legacyLease!.generation.toString(),
+              credentialGeneration:
+                legacyLease!.credentialGeneration.toString(),
+              sessionId: legacyLease!.sessionId,
+              mode: legacyLease!.mode,
+              effectiveProfileDigest: executionProfileDigest(legacyLease!),
+              observedAt: new Date().toISOString(),
+            },
+          },
+        })
+        .where(eq(schema.executionHosts.id, hostLegacy.hostId));
       const lease = await readActiveDeliveryLease(tx, hostModern.hostId);
       const [enrollment] = await tx
         .select()

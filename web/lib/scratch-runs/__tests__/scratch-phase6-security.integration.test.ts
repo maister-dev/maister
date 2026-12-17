@@ -1,4 +1,5 @@
 import type { LoggerOptions } from "pino";
+import type { ExecutionHostTransport } from "@/lib/execution-host";
 import type { Db } from "@/lib/execution-host/db";
 import type { StartedPostgresTestDb } from "@/test-support/pg-container";
 
@@ -20,6 +21,8 @@ import {
   vi,
 } from "vitest";
 
+import { CAPABILITY_EVIDENCE_VERSION } from "../../../../runtime/structured-ask-capability";
+
 import { closeDb } from "@/lib/db/client";
 import * as schema from "@/lib/db/schema";
 import { declareStageDHostRegistryWriter } from "@/lib/db/stage-d-writer-capability";
@@ -27,6 +30,8 @@ import {
   authorizeRuntimeObjectActor,
   authorizeRuntimeObjectContentActor,
 } from "@/lib/execution-host/runtime-object-access";
+import { readActiveDeliveryLease } from "@/lib/execution-host/enrollment/session-lease";
+import { executionProfileDigest } from "@/lib/execution-host/project-run-readiness";
 import { getRuntimeObjectForRun } from "@/lib/execution-host/runtime-objects";
 import {
   applicationLifecycle,
@@ -34,14 +39,16 @@ import {
 } from "@/lib/server-lifecycle";
 import { scratchUploadLogicalName } from "@/lib/scratch-runs/attachments";
 import { readScratchTranscript } from "@/lib/scratch-runs/message-page";
+import { stopScratchWorkbench } from "@/lib/scratch-runs/service";
 import { startTaskLaunchWorker } from "@/lib/tasks/launch-worker";
 import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
 import {
   createFakeExecutionHost,
   fakeExecutionHosts,
 } from "@/test-support/fake-execution-host";
-import { initRepo } from "@/test-support/git-fixture";
+import { git, initRepo } from "@/test-support/git-fixture";
 import { startMainPostgresTestDb } from "@/test-support/pg-container";
+import { seedReadyProjectSupervisor } from "@/test-support/retained-outbound-host";
 
 const state = vi.hoisted(() => ({
   userId: "",
@@ -71,13 +78,16 @@ let testDb: StartedPostgresTestDb;
 let db: Db;
 let tmpRoot: string;
 let repoPath: string;
+let baseCommit: string;
 let projectId: string;
 let authorId: string;
 let teammateId: string;
 let adminId: string;
 let runnerRow: ReturnType<typeof testPlatformRunnerRow>;
 let fakeHost: ReturnType<typeof createFakeExecutionHost>;
+let localHostId: string;
 let hosts: Awaited<ReturnType<typeof fakeExecutionHosts>>["hosts"];
+const outboundTransports = new Map<string, ExecutionHostTransport>();
 let priorLifecycle: ReturnType<typeof applicationLifecycle>;
 let tinyPng: Buffer;
 
@@ -86,6 +96,7 @@ let postScratchRuns: typeof import("@/app/api/scratch-runs/route").POST;
 let getScratchDetail: typeof import("@/app/api/scratch-runs/[runId]/route").GET;
 let postScratchMessages: typeof import("@/app/api/scratch-runs/[runId]/messages/route").POST;
 let getScratchPreview: typeof import("@/app/api/scratch-runs/[runId]/attachments/[attachmentId]/preview/route").GET;
+let getRuntimeObjectContent: typeof import("@/app/api/runs/[runId]/runtime-objects/[objectId]/content/route").GET;
 let getRunStream: typeof import("@/app/api/runs/[runId]/stream/route").GET;
 let formatScratchLaunchErrorFrame: typeof import("@/lib/runs/launch-progress").formatScratchLaunchErrorFrame;
 let sanitizeScratchLaunchError: typeof import("@/lib/runs/launch-progress").sanitizeScratchLaunchError;
@@ -131,6 +142,7 @@ describe("T30 — IT-EDGE-SID-10: Privacy canaries, provisional object concealme
 
     tmpRoot = await mkdtemp(path.join(tmpdir(), "scratch-p6-sec-"));
     repoPath = await initRepo(path.join(tmpRoot, "repo"));
+    baseCommit = await git(repoPath, "rev-parse", "HEAD");
 
     authorId = randomUUID();
     teammateId = randomUUID();
@@ -193,10 +205,20 @@ describe("T30 — IT-EDGE-SID-10: Privacy canaries, provisional object concealme
     const seededHosts = await fakeExecutionHosts(db, { fake: fakeHost });
 
     hosts = seededHosts.hosts;
+    localHostId = seededHosts.host.id;
     priorLifecycle = applicationLifecycle();
     registerApplicationLifecycle({
       quiesce: () => {},
       drain: async () => {},
+      outboundExecutionHostTransport: (targetHostId) => {
+        const transport = outboundTransports.get(targetHostId);
+
+        if (!transport) {
+          throw new Error(`Unexpected outbound host transport: ${targetHostId}`);
+        }
+
+        return transport;
+      },
       openExecutionHostObject: async (_hostId, objectId, options) =>
         fakeHost.transport.openRuntimeObjectContent(objectId, options),
     });
@@ -210,6 +232,8 @@ describe("T30 — IT-EDGE-SID-10: Privacy canaries, provisional object concealme
       await import("@/app/api/scratch-runs/[runId]/messages/route"));
     ({ GET: getScratchPreview } =
       await import("@/app/api/scratch-runs/[runId]/attachments/[attachmentId]/preview/route"));
+    ({ GET: getRuntimeObjectContent } =
+      await import("@/app/api/runs/[runId]/runtime-objects/[objectId]/content/route"));
     ({ GET: getRunStream } =
       await import("@/app/api/runs/[runId]/stream/route"));
     ({ formatScratchLaunchErrorFrame, sanitizeScratchLaunchError } =
@@ -331,19 +355,22 @@ describe("T30 — IT-EDGE-SID-10: Privacy canaries, provisional object concealme
 
     const provisionalObjId = randomUUID();
 
-    await client.reserveRuntimeObject({
-      objectId: provisionalObjId,
-      kind: "attachment",
-      logicalName: scratchUploadLogicalName({
-        scope: messageId,
-        fileName: CANARY_FILENAME,
-      }),
-      mimeType: "text/plain",
-      sizeBytes: Buffer.byteLength(CANARY_BODY),
-      sha256: CANARY_SHA256,
-      generation: 1,
-      retentionClass: "run",
-    }, { allowScratchUploadPrefix: true });
+    await client.reserveRuntimeObject(
+      {
+        objectId: provisionalObjId,
+        kind: "attachment",
+        logicalName: scratchUploadLogicalName({
+          scope: messageId,
+          fileName: CANARY_FILENAME,
+        }),
+        mimeType: "text/plain",
+        sizeBytes: Buffer.byteLength(CANARY_BODY),
+        sha256: CANARY_SHA256,
+        generation: 1,
+        retentionClass: "run",
+      },
+      { allowScratchUploadPrefix: true },
+    );
     await client.uploadRuntimeObject({
       objectId: provisionalObjId,
       generation: 1,
@@ -488,16 +515,94 @@ describe("T30 — IT-EDGE-SID-10: Privacy canaries, provisional object concealme
       code: "PRECONDITION",
       details: { reason: "runtime_object_not_found" },
     });
-    // A later file failed and object deletion has not yet reached the host.
-    await db
-      .update(schema.scratchTurnInputCaptures)
-      .set({ state: "blocked" })
-      .where(eq(schema.scratchTurnInputCaptures.id, seeded.captureId));
-    await expect(
-      authorizeRuntimeObjectContentActor(loadedProvisional!, teammateId),
-    ).rejects.toMatchObject({
-      details: { reason: "runtime_object_not_found" },
-    });
+    // Author and global admin MUST also be blocked from reading provisional objects,
+    // including across blocked and abandoned capture states, with HTTP 404 parity.
+    for (const actor of [authorId, adminId]) {
+      await expect(
+        authorizeRuntimeObjectActor(loadedProvisional!, actor),
+      ).rejects.toMatchObject({ code: "PRECONDITION" });
+      await expect(
+        authorizeRuntimeObjectContentActor(loadedProvisional!, actor),
+      ).rejects.toMatchObject({ code: "PRECONDITION" });
+    }
+    const fetchContentShape = async (
+      actor: string,
+      targetRunId: string,
+      objectId: string,
+    ) => {
+      state.userId = actor;
+      const res = await getRuntimeObjectContent(
+        new Request(
+          `http://localhost/api/runs/${targetRunId}/runtime-objects/${objectId}/content`,
+        ),
+        { params: Promise.resolve({ runId: targetRunId, objectId }) },
+      );
+
+      return {
+        status: res.status,
+        body: await res.text(),
+        headers: [...res.headers.entries()].sort(([a], [b]) =>
+          a.localeCompare(b),
+        ),
+      };
+    };
+    const priv = await seedScratchWithObjects("private");
+    const unauthorizedShape = await fetchContentShape(
+      adminId,
+      priv.runId,
+      priv.committedObjId,
+    );
+    const missingShape = await fetchContentShape(
+      authorId,
+      seeded.runId,
+      randomUUID(),
+    );
+
+    expect(unauthorizedShape.status).toBe(404);
+    expect(missingShape).toEqual(unauthorizedShape);
+    for (const actor of [teammateId, authorId, adminId]) {
+      expect(
+        await fetchContentShape(actor, seeded.runId, seeded.provisionalObjId),
+      ).toEqual(unauthorizedShape);
+    }
+    expect(
+      await fetchContentShape(authorId, priv.runId, priv.provisionalObjId),
+    ).toEqual(unauthorizedShape);
+    expect(
+      await fetchContentShape(adminId, priv.runId, priv.provisionalObjId),
+    ).toEqual(unauthorizedShape);
+
+    // A later file failed or the capture was abandoned before host deletion completed.
+    for (const captureState of ["blocked", "abandoned"] as const) {
+      await db
+        .update(schema.scratchTurnInputCaptures)
+        .set({
+          state: captureState,
+          leaseToken: null,
+          leaseExpiresAt: null,
+        })
+        .where(eq(schema.scratchTurnInputCaptures.id, seeded.captureId));
+      await expect(
+        authorizeRuntimeObjectContentActor(loadedProvisional!, teammateId),
+      ).rejects.toMatchObject({
+        details: { reason: "runtime_object_not_found" },
+      });
+      await expect(
+        authorizeRuntimeObjectContentActor(loadedProvisional!, authorId),
+      ).rejects.toMatchObject({
+        details: { reason: "runtime_object_not_found" },
+      });
+      expect(
+        await fetchContentShape(
+          authorId,
+          seeded.runId,
+          seeded.provisionalObjId,
+        ),
+      ).toEqual(unauthorizedShape);
+      expect(
+        await fetchContentShape(adminId, seeded.runId, seeded.provisionalObjId),
+      ).toEqual(unauthorizedShape);
+    }
   });
 
   it("retires an interrupted follow-up after its deadline without other pending launches", async () => {
@@ -517,6 +622,7 @@ describe("T30 — IT-EDGE-SID-10: Privacy canaries, provisional object concealme
       .update(schema.scratchTurnInputCaptures)
       .set({
         deadlineAt: new Date(Date.now() - 1000),
+        leaseToken: randomUUID(),
         leaseExpiresAt: new Date(Date.now() - 1000),
       })
       .where(eq(schema.scratchTurnInputCaptures.id, seeded.captureId));
@@ -704,7 +810,10 @@ describe("T30 — IT-EDGE-SID-10: Privacy canaries, provisional object concealme
         `http://localhost/api/scratch-runs/${priv.runId}/messages`,
         {
           method: "POST",
-          headers: { origin: "http://localhost", "content-type": "application/json" },
+          headers: {
+            origin: "http://localhost",
+            "content-type": "application/json",
+          },
           body: JSON.stringify({ content: "admin probe" }),
         },
       ),
@@ -772,7 +881,7 @@ describe("T30 — IT-EDGE-SID-10: Privacy canaries, provisional object concealme
         projectId,
         baseBranch: "main",
         runnerId: runnerRow.id,
-        prompt: "",
+        prompt: CANARY_PROMPT,
         launchKey: randomUUID(),
         requestId: randomUUID(),
         attachments: [
@@ -807,6 +916,192 @@ describe("T30 — IT-EDGE-SID-10: Privacy canaries, provisional object concealme
 
     assertNoCanary("POST /api/scratch-runs 400 body", launchText);
 
+    // 1b. Real failing launch past schema validation (single requestId, real CANARY_PROMPT)
+    const failingForm = new FormData();
+
+    failingForm.set(
+      "payload",
+      JSON.stringify({
+        projectId,
+        baseBranch: "main",
+        runnerId: runnerRow.id,
+        prompt: CANARY_PROMPT,
+        requestId: randomUUID(),
+        placement: { kind: "pinned", executionHostId: randomUUID() },
+        attachments: [
+          {
+            kind: "issue_url",
+            label: CANARY_FILENAME,
+            value: CANARY_URI,
+          },
+        ],
+      }),
+    );
+    failingForm.append(
+      "files",
+      new File([CANARY_BODY], CANARY_FILENAME, { type: "text/plain" }),
+    );
+    const realFailRes = await postScratchRuns(
+      new NextRequest("http://localhost/api/scratch-runs", {
+        method: "POST",
+        headers: { origin: "http://localhost" },
+        body: failingForm,
+      }),
+    );
+
+    expect(realFailRes.status).toBe(409);
+    assertNoCanary(
+      "POST /api/scratch-runs real failing 409 body",
+      await realFailRes.text(),
+    );
+
+    // 1c. Real succeeding addressed launch producing SSE stream + GET /api/runs/[runId]/stream
+    const outbound = await seedReadyProjectSupervisor(db, {
+      projectId,
+      adminId,
+      runnerId: runnerRow.id,
+      slots: 2,
+    });
+    const outboundFake = createFakeExecutionHost({
+      hostKey: outbound.hostKey,
+      bootId: outbound.bootId,
+    });
+
+    await db.transaction(async (tx) => {
+      await declareStageDHostRegistryWriter(tx as never);
+      const lease = await readActiveDeliveryLease(tx, outbound.hostId);
+      const [enrollment] = await tx
+        .select()
+        .from(schema.executionHostEnrollments)
+        .where(eq(schema.executionHostEnrollments.hostId, outbound.hostId));
+
+      await tx
+        .update(schema.executionHosts)
+        .set({
+          capabilities: {
+            runtimeObjects: true,
+            dataPlane: { runtimeObjects: true },
+            workspaceFileRefV1: true,
+            capabilityEvidence: {
+              evidenceVersion: CAPABILITY_EVIDENCE_VERSION,
+              sourceMode: "outbound",
+              bootId: outbound.bootId,
+              storeId: enrollment?.storeId ?? null,
+              observationId: outbound.observationId,
+              deliveryGeneration: lease!.generation.toString(),
+              credentialGeneration: lease!.credentialGeneration.toString(),
+              sessionId: lease!.sessionId,
+              mode: lease!.mode,
+              effectiveProfileDigest: executionProfileDigest(lease!),
+              observedAt: new Date().toISOString(),
+            },
+          },
+        })
+        .where(eq(schema.executionHosts.id, outbound.hostId));
+    });
+    outboundTransports.set(outbound.hostId, {
+      ...outboundFake.transport,
+      observeWorkspaceRevision: async () => baseCommit,
+    });
+    let launchedRunId: string | null = null;
+
+    try {
+      const okForm = new FormData();
+
+      okForm.set(
+        "payload",
+        JSON.stringify({
+          projectId,
+          baseBranch: "main",
+          runnerId: runnerRow.id,
+          name: "Safe Scratch Title",
+          prompt: CANARY_PROMPT,
+          requestId: randomUUID(),
+          placement: { kind: "pinned", executionHostId: outbound.hostId },
+          attachments: [
+            {
+              kind: "text_note",
+              label: CANARY_FILENAME,
+              value: CANARY_BODY,
+            },
+          ],
+        }),
+      );
+      okForm.append(
+        "files",
+        new File([CANARY_BODY], CANARY_FILENAME, { type: "text/plain" }),
+      );
+      const okRes = await postScratchRuns(
+        new NextRequest("http://localhost/api/scratch-runs", {
+          method: "POST",
+          headers: { origin: "http://localhost" },
+          body: okForm,
+        }),
+      );
+
+      expect(okRes.status).toBe(200);
+      expect(okRes.headers.get("content-type")).toContain("text/event-stream");
+      const launchSse = await okRes.text();
+
+      expect(launchSse).toContain('"type":"scratch.launch_result"');
+      assertNoCanary("POST /api/scratch-runs real SSE stream", launchSse);
+      const runIdMatch = launchSse.match(/"runId":"([0-9a-f-]{36})"/);
+
+      expect(runIdMatch?.[1]).toBeTruthy();
+      launchedRunId = runIdMatch![1];
+
+      const streamAbort = new AbortController();
+      const liveStreamRes = await getRunStream(
+        new NextRequest(
+          `http://localhost/api/runs/${launchedRunId}/stream?replay=0`,
+          { signal: streamAbort.signal },
+        ),
+        { params: Promise.resolve({ runId: launchedRunId }) },
+      );
+
+      expect(liveStreamRes.status).toBe(200);
+      expect(liveStreamRes.headers.get("content-type")).toContain(
+        "text/event-stream",
+      );
+      const reader = liveStreamRes.body!.getReader();
+      let streamSample = "";
+
+      try {
+        const firstChunk = await reader.read();
+
+        if (firstChunk.value) {
+          streamSample += new TextDecoder().decode(firstChunk.value);
+        }
+      } finally {
+        streamAbort.abort();
+        await reader.cancel().catch(() => undefined);
+      }
+      expect(streamSample).toContain("session.stream_ready");
+      assertNoCanary("GET /api/runs/[runId]/stream live SSE", streamSample);
+
+      await stopScratchWorkbench(launchedRunId, { db });
+      const stoppedRunId = launchedRunId;
+
+      launchedRunId = null;
+      const replayStreamRes = await getRunStream(
+        new NextRequest(`http://localhost/api/runs/${stoppedRunId}/stream`),
+        { params: Promise.resolve({ runId: stoppedRunId }) },
+      );
+
+      expect(replayStreamRes.status).toBe(200);
+      assertNoCanary(
+        "GET /api/runs/[runId]/stream replay SSE",
+        await replayStreamRes.text(),
+      );
+    } finally {
+      if (launchedRunId) {
+        await stopScratchWorkbench(launchedRunId, { db }).catch(
+          () => undefined,
+        );
+      }
+      outboundTransports.delete(outbound.hostId);
+    }
+
     // 2. Unhandled internal error containing all canaries MUST NOT leak into logs or HTTP body
     const pinoMod = await import("pino");
     const testLog = pinoMod.default({ name: "canary-test", level: "debug" });
@@ -838,8 +1133,116 @@ describe("T30 — IT-EDGE-SID-10: Privacy canaries, provisional object concealme
     assertNoCanary("SSE launch error frame", sseFrame);
 
     // 3. Assert ZERO canaries across ALL captured pino logs (DEBUG through ERROR)
+    expect(state.logLines.length).toBeGreaterThan(0);
     const allLogs = state.logLines.join("\n");
 
     assertNoCanary("pino DEBUG-ERROR logs", allLogs);
+  });
+
+  it("IT-EDGE-SID-10: returns uniform 409 PRECONDITION host_ineligible for unknown, foreign, revoked, retired, and out-of-scope local pinned hosts", async () => {
+    state.userId = authorId;
+    const otherProjectId = randomUUID();
+
+    await db.insert(schema.projects).values({
+      id: otherProjectId,
+      slug: `p6-other-${otherProjectId.slice(0, 8)}`,
+      name: "Foreign Project",
+      repoPath: path.join(tmpRoot, "other-repo"),
+      repoUrl: "https://git.example.test/p6/other.git",
+      mainBranch: "main",
+      taskKey: "P6O",
+    });
+    const foreign = await seedReadyProjectSupervisor(db, {
+      projectId: otherProjectId,
+      adminId,
+      runnerId: runnerRow.id,
+      slots: 1,
+    });
+    const revoked = await seedReadyProjectSupervisor(db, {
+      projectId,
+      adminId,
+      runnerId: runnerRow.id,
+      slots: 1,
+    });
+    const retired = await seedReadyProjectSupervisor(db, {
+      projectId,
+      adminId,
+      runnerId: runnerRow.id,
+      slots: 1,
+    });
+
+    await db.transaction(async (tx) => {
+      await declareStageDHostRegistryWriter(tx as never);
+      await tx
+        .update(schema.executionHostEnrollments)
+        .set({ credentialRevokedAt: new Date() })
+        .where(eq(schema.executionHostEnrollments.hostId, revoked.hostId));
+      await tx
+        .delete(schema.executionHostProjectGrants)
+        .where(eq(schema.executionHostProjectGrants.hostId, revoked.hostId));
+      await tx
+        .update(schema.executionHosts)
+        .set({ retiredAt: new Date() })
+        .where(eq(schema.executionHosts.id, retired.hostId));
+    });
+
+    try {
+      const candidates = [
+        ["unknown", randomUUID()],
+        ["foreign", foreign.hostId],
+        ["revoked", revoked.hostId],
+        ["retired", retired.hostId],
+        ["out_of_scope_local", localHostId],
+      ] as const;
+      const responses: Array<{
+        label: string;
+        status: number;
+        body: string;
+        json: Record<string, unknown>;
+      }> = [];
+
+      for (const [label, executionHostId] of candidates) {
+        const res = await postScratchRuns(
+          new NextRequest("http://localhost/api/scratch-runs", {
+            method: "POST",
+            headers: {
+              origin: "http://localhost",
+              "content-type": "application/json",
+            },
+            body: JSON.stringify({
+              projectId,
+              baseBranch: "main",
+              runnerId: runnerRow.id,
+              prompt: "Pin check",
+              requestId: randomUUID(),
+              placement: { kind: "pinned", executionHostId },
+            }),
+          }),
+        );
+        const body = await res.text();
+
+        responses.push({
+          label,
+          status: res.status,
+          body,
+          json: JSON.parse(body) as Record<string, unknown>,
+        });
+      }
+
+      const baseline = responses[0]!;
+
+      for (const entry of responses) {
+        expect(entry.status, entry.label).toBe(409);
+        expect(entry.json, entry.label).toMatchObject({
+          code: "PRECONDITION",
+          details: { reason: "host_ineligible" },
+        });
+        expect(entry.body, entry.label).toBe(baseline.body);
+      }
+    } finally {
+      await db
+        .delete(schema.projects)
+        .where(eq(schema.projects.id, otherProjectId));
+    }
   });
 });
