@@ -478,7 +478,10 @@ afterEach(async () => {
 function request(content = "Continue"): NextRequest {
   return new Request("http://x/api/scratch-runs/run/messages", {
     method: "POST",
-    headers: { "content-type": "application/json", origin: "http://x" },
+    headers: {
+      "content-type": "application/json",
+      origin: "http://x",
+    },
     body: JSON.stringify({ content, attachments: [] }),
   }) as NextRequest;
 }
@@ -545,7 +548,10 @@ describe("POST /api/scratch-runs/[runId]/messages", () => {
     const response = await POST(
       new Request("http://x/api/scratch-runs/run/messages", {
         method: "POST",
-        headers: { "content-type": "application/json", origin: "http://x" },
+        headers: {
+          "content-type": "application/json",
+          origin: "http://x",
+        },
         body: JSON.stringify({
           content: "",
           attachments: [{ kind: "file_path", value: "README.md" }],
@@ -713,5 +719,24 @@ describe("POST /api/scratch-runs/[runId]/messages", () => {
     expect(state.updates).not.toContainEqual(
       expect.objectContaining({ dialogStatus: "Crashed" }),
     );
+  });
+
+  it("rejects JSON requests without Origin with 403 launch_interactive_origin_required", async () => {
+    const res = await POST(
+      new Request("http://x/api/scratch-runs/run/messages", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ content: "Continue", attachments: [] }),
+      }) as NextRequest,
+      ctx(),
+    );
+
+    expect(res.status).toBe(403);
+    expect(await res.json()).toMatchObject({
+      code: "UNAUTHORIZED",
+      details: { reason: "launch_interactive_origin_required" },
+    });
+    expect(state.inserts).toHaveLength(0);
+    expect(mocks.sendScratchPromptAndProjectEvents).not.toHaveBeenCalled();
   });
 });

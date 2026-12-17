@@ -587,4 +587,140 @@ describe("ScratchComposer while the agent is busy", () => {
     expect(seenRequestIds[3]).toMatch(/^[0-9a-f-]{36}$/i);
     expect(seenRequestIds[3]).not.toBe(seenRequestIds[2]);
   });
+
+  it("hides metadata attach control and guards submit() when sendPending is true", async () => {
+    const onSend = vi.fn<ScratchComposerProps["onSend"]>(async () => true);
+    const container = document.createElement("div");
+    const root = createRoot(container);
+
+    document.body.appendChild(container);
+    roots.push(root);
+
+    const render = (pending: boolean) =>
+      act(() => {
+        root.render(
+          createElement(ScratchComposer, {
+            status: "WaitingForUser",
+            runStatus: "Running",
+            pending,
+            quickReplies: [],
+            onRecover: async () => true,
+            onSend,
+          }),
+        );
+      });
+
+    render(false);
+    const textarea = container.querySelector<HTMLTextAreaElement>(
+      '[data-testid="scratch-message-composer"]',
+    )!;
+
+    setTextarea(textarea, "pending guard check");
+    expect(
+      [...container.querySelectorAll("button")].some((btn) =>
+        btn.textContent?.includes("scratch.attachment"),
+      ),
+    ).toBe(true);
+
+    render(true);
+    expect(
+      [...container.querySelectorAll("button")].some((btn) =>
+        btn.textContent?.includes("scratch.attachment"),
+      ),
+    ).toBe(false);
+    expect(sendButton(container).disabled).toBe(true);
+
+    // Direct form requestSubmit() and Cmd+Enter shortcut must both be no-ops while sendPending is true.
+    act(() => {
+      container.querySelector("form")!.requestSubmit();
+      textarea.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "Enter",
+          metaKey: true,
+          bubbles: true,
+        }),
+      );
+    });
+    await flush();
+    expect(onSend).not.toHaveBeenCalled();
+    expect(textarea.value).toBe("pending guard check");
+  });
+
+  it("reads draftRef.current on double-submit before re-render and ignores blank attachment rows in requestId fingerprint", async () => {
+    const calls: Array<{ content: string; requestId?: string }> = [];
+    const onSend = vi.fn<ScratchComposerProps["onSend"]>(async (payload) => {
+      calls.push({ content: payload.content, requestId: payload.requestId });
+
+      return false;
+    });
+    const container = document.createElement("div");
+    const root = createRoot(container);
+
+    document.body.appendChild(container);
+    roots.push(root);
+
+    act(() => {
+      root.render(
+        createElement(ScratchComposer, {
+          status: "WaitingForUser",
+          runStatus: "Running",
+          pending: false,
+          quickReplies: [],
+          onRecover: async () => true,
+          onSend,
+        }),
+      );
+    });
+
+    const textarea = container.querySelector<HTMLTextAreaElement>(
+      '[data-testid="scratch-message-composer"]',
+    )!;
+    const form = container.querySelector("form")!;
+
+    setTextarea(textarea, "single shot");
+    // Two synchronous form submissions before React commits the cleared state:
+    // the second submit reads draftRef.current (already cleared by clearDraft()) and bails out.
+    act(() => {
+      form.dispatchEvent(
+        new Event("submit", { bubbles: true, cancelable: true }),
+      );
+      form.dispatchEvent(
+        new Event("submit", { bubbles: true, cancelable: true }),
+      );
+    });
+    await flush();
+    expect(calls).toHaveLength(1);
+    const firstRequestId = calls[0]?.requestId;
+
+    expect(firstRequestId).toMatch(/^[0-9a-f-]{36}$/i);
+
+    // Add a blank attachment row (only whitespace in label/value) and retry -> requestId stays identical.
+    const addMetaBtn = [...container.querySelectorAll("button")].find((btn) =>
+      btn.textContent?.includes("scratch.attachment"),
+    )!;
+
+    await act(async () => addMetaBtn.click());
+    const labelInput = container.querySelector<HTMLInputElement>(
+      'input[aria-label="scratch.attachmentLabel"]',
+    )!;
+    const valueInput = container.querySelector<HTMLInputElement>(
+      'input[aria-label="scratch.attachmentValue"]',
+    )!;
+    const inputSetter = Object.getOwnPropertyDescriptor(
+      window.HTMLInputElement.prototype,
+      "value",
+    )!.set!;
+
+    act(() => {
+      inputSetter.call(labelInput, "   ");
+      labelInput.dispatchEvent(new Event("input", { bubbles: true }));
+      inputSetter.call(valueInput, "   ");
+      valueInput.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => sendButton(container).click());
+    await flush();
+
+    expect(calls).toHaveLength(2);
+    expect(calls[1]?.requestId).toBe(firstRequestId);
+  });
 });

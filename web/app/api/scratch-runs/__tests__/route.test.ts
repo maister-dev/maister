@@ -15,9 +15,12 @@ const mocks = vi.hoisted(() => ({
   assertScratchCapacityAvailableInTransaction: vi.fn(),
   branchExists: vi.fn(),
   checkSupervisorHealth: vi.fn(),
+  claimLocalScratchCreate: vi.fn(),
   createSession: vi.fn(),
   loadSelectableCapabilities: vi.fn(),
   materializeCapabilityProfile: vi.fn(),
+  prepareOwnedScratchCreate: vi.fn(),
+  publishScratchTurnInputCaptureById: vi.fn(),
   removeBranch: vi.fn(),
   removeWorktree: vi.fn(),
   requireActiveSession: vi.fn(),
@@ -440,6 +443,19 @@ vi.mock("@/lib/capabilities/adapter-home", () => ({
     materializedRoots: [],
   })),
 }));
+vi.mock("@/lib/scratch-runs/input-publication", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/lib/scratch-runs/input-publication")
+  >()),
+  publishScratchTurnInputCaptureById: mocks.publishScratchTurnInputCaptureById,
+}));
+vi.mock("@/lib/scratch-runs/owned-create-dispatch", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/lib/scratch-runs/owned-create-dispatch")
+  >()),
+  claimLocalScratchCreate: mocks.claimLocalScratchCreate,
+  prepareOwnedScratchCreate: mocks.prepareOwnedScratchCreate,
+}));
 vi.mock("@/lib/scratch-runs/events", () => ({
   sendScratchPromptAndProjectEvents: mocks.sendScratchPromptAndProjectEvents,
   normalizeScratchPrompt: (prompt: string) => prompt,
@@ -585,7 +601,10 @@ function launchPayload(overrides: Record<string, unknown> = {}) {
 function launchRequest(overrides: Record<string, unknown> = {}): NextRequest {
   return new Request("http://x/api/scratch-runs", {
     method: "POST",
-    headers: { "content-type": "application/json", origin: "http://x" },
+    headers: {
+      "content-type": "application/json",
+      origin: "http://x",
+    },
     body: JSON.stringify(launchPayload(overrides)),
   }) as NextRequest;
 }
@@ -609,7 +628,10 @@ function multipartLaunchRequest(args: {
 function cancelableLaunchRequest(controller: AbortController): NextRequest {
   return new Request("http://x/api/scratch-runs", {
     method: "POST",
-    headers: { "content-type": "application/json", origin: "http://x" },
+    headers: {
+      "content-type": "application/json",
+      origin: "http://x",
+    },
     body: JSON.stringify(launchPayload()),
     signal: controller.signal,
   }) as NextRequest;
@@ -748,6 +770,120 @@ describe("POST /api/scratch-runs", () => {
     expect(res.headers.get("content-type")).toContain("text/event-stream");
     expect(body.runId).toBeTruthy();
     expect(addArgs?.branch).toBe(`maister/private-scratch/${body.runId}`);
+  });
+
+  it("rejects missing Origin on JSON and multipart launch requests with 403 launch_interactive_origin_required", async () => {
+    const jsonNoOrigin = new Request("http://x/api/scratch-runs", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(launchPayload()),
+    }) as NextRequest;
+    const jsonRes = await POST(jsonNoOrigin);
+
+    expect(jsonRes.status).toBe(403);
+    expect(await jsonRes.json()).toMatchObject({
+      code: "UNAUTHORIZED",
+      details: { reason: "launch_interactive_origin_required" },
+    });
+
+    const formData = new FormData();
+
+    formData.set("payload", JSON.stringify(launchPayload()));
+    formData.append("files", new File(["x"], "notes.txt", { type: "text/plain" }));
+    const mpNoOrigin = new Request("http://x/api/scratch-runs", {
+      method: "POST",
+      body: formData,
+    }) as NextRequest;
+    const mpRes = await POST(mpNoOrigin);
+
+    expect(mpRes.status).toBe(403);
+    expect(await mpRes.json()).toMatchObject({
+      code: "UNAUTHORIZED",
+      details: { reason: "launch_interactive_origin_required" },
+    });
+    expect(mocks.addWorktree).not.toHaveBeenCalled();
+    expect(state.inserts).toHaveLength(0);
+  });
+
+  it("launches a multipart scratch run with an uploaded file through capture publication and owned create dispatch", async () => {
+    mocks.publishScratchTurnInputCaptureById.mockResolvedValueOnce({
+      outcome: "published",
+      captureId: "cap-1",
+      runId: "run-mp",
+      uploaded: [],
+    });
+    mocks.claimLocalScratchCreate.mockResolvedValueOnce("create-lease-1");
+    mocks.prepareOwnedScratchCreate.mockResolvedValueOnce({
+      outcome: "prepared",
+      sessionId: "supervisor-mp-1",
+      continuation: {
+        version: 1,
+        kind: "initial",
+        sourceMessageId: "msg-mp-1",
+        payload: {
+          stepId: "dialog",
+          prompt: "Investigate with upload",
+          contentBlocks: [
+            { type: "text", text: "Investigate with upload" },
+            {
+              type: "runtime_object",
+              objectId: "44444444-4444-4444-8444-444444444444",
+              name: "notes.txt",
+              mimeType: "text/plain",
+            },
+          ],
+        },
+      },
+    });
+
+    const file = new File(["hello"], "notes.txt", { type: "text/plain" });
+    const res = await POST(
+      multipartLaunchRequest({
+        overrides: { prompt: "Investigate with upload" },
+        files: [file],
+      }),
+    );
+    const frames = parseSseFrames(await res.text());
+    const result = frames.find((f) => f.type === "scratch.launch_result")
+      ?.result as { runId?: string; status?: { dialogStatus?: string } } | undefined;
+
+    expect(res.headers.get("content-type")).toContain("text/event-stream");
+    expect(result?.runId).toBeTruthy();
+    expect(result?.status?.dialogStatus).toBe("WaitingForUser");
+    expect(
+      frames
+        .filter((f) => f.type === "scratch.launch_progress")
+        .map((f) => f.stage),
+    ).toEqual([
+      "precondition",
+      "worktree_created",
+      "materializing",
+      "spawning",
+      "session_ready",
+    ]);
+    expect(insertedRows("scratch_turn_input_captures")).toHaveLength(1);
+    expect(insertedRows("scratch_turn_input_items")).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          kind: "uploaded_file",
+          fileName: "notes.txt",
+          byteSize: 5,
+        }),
+      ]),
+    );
+    expect(mocks.publishScratchTurnInputCaptureById).toHaveBeenCalledTimes(1);
+    expect(mocks.claimLocalScratchCreate).toHaveBeenCalledTimes(1);
+    expect(mocks.prepareOwnedScratchCreate).toHaveBeenCalledWith(
+      result?.runId,
+      expect.objectContaining({ leaseToken: "create-lease-1" }),
+    );
+    expect(mocks.sendScratchPromptAndProjectEvents).toHaveBeenCalledWith(
+      expect.objectContaining({
+        runId: result?.runId,
+        sessionId: "supervisor-mp-1",
+        prompt: "Investigate with upload",
+      }),
+    );
   });
 
   it("rejects multipart upload count limits before worktree side effects", async () => {

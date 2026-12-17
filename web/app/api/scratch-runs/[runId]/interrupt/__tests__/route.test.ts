@@ -266,4 +266,24 @@ describe("POST /api/scratch-runs/[runId]/interrupt", () => {
     expect(res.status).toBe(403);
     expect(cancelPrompt).not.toHaveBeenCalled();
   });
+
+  it("rejects missing Origin with 403 launch_interactive_origin_required", async () => {
+    const runId = seedScratchRun();
+    const req = new NextRequest(
+      new Request(`http://localhost/api/scratch-runs/${runId}/interrupt`, {
+        method: "POST",
+      }),
+    );
+
+    const res = await routeMod.POST(req, {
+      params: Promise.resolve({ runId }),
+    });
+
+    expect(res.status).toBe(403);
+    expect(await res.json()).toMatchObject({
+      code: "UNAUTHORIZED",
+      details: { reason: "launch_interactive_origin_required" },
+    });
+    expect(cancelPrompt).not.toHaveBeenCalled();
+  });
 });

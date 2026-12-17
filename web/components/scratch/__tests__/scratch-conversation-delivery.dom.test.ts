@@ -27,7 +27,7 @@ const TestIntlProvider = NextIntlClientProvider as ComponentType<{
   children?: ReactNode;
 }>;
 
-const { router, stream } = vi.hoisted(() => ({
+const { router, stream, transcriptProps } = vi.hoisted(() => ({
   router: { refresh: vi.fn(), push: vi.fn() },
   stream: {
     eventCount: 0,
@@ -35,7 +35,25 @@ const { router, stream } = vi.hoisted(() => ({
       "connecting" | "live" | "reconnecting" | "disconnected" | "closed",
     reconnect: vi.fn(),
   },
+  transcriptProps: { running: undefined as boolean | undefined },
 }));
+
+vi.mock("@/components/run-transcript/transcript-canvas", async (importOriginal) => {
+  const actual = await importOriginal<
+    typeof import("@/components/run-transcript/transcript-canvas")
+  >();
+
+  return {
+    ...actual,
+    TranscriptCanvas: (
+      props: Parameters<typeof actual.TranscriptCanvas>[0],
+    ) => {
+      transcriptProps.running = props.running;
+
+      return actual.TranscriptCanvas(props);
+    },
+  };
+});
 
 vi.mock("next/navigation", () => ({
   useRouter: () => router,
@@ -102,6 +120,9 @@ let runStatus: string;
 let recoverRefusal: string | null;
 let terminalCause: TerminalCause | null;
 let errorMetadata: ScratchDetail["scratch"]["errorMetadata"] = null;
+let preCreateStage: ScratchDetail["scratch"]["preCreateStage"] = null;
+let errorCode: string | null = null;
+let detailAttachments: ScratchDetail["attachments"] = [];
 const headerInfo = vi.fn();
 
 function detail(): ScratchDetail {
@@ -114,7 +135,7 @@ function detail(): ScratchDetail {
       createdByDisplayName: "Operator",
       status: runStatus,
     },
-    scratch: { dialogStatus, errorMetadata },
+    scratch: { dialogStatus, preCreateStage, errorCode, errorMetadata },
     messages: [
       {
         id: "m-1",
@@ -126,7 +147,7 @@ function detail(): ScratchDetail {
         delivery: "queued",
       },
     ],
-    attachments: [],
+    attachments: detailAttachments,
     workspace: null,
     capabilityProfile: null,
     pendingHitl: null,
@@ -190,6 +211,10 @@ beforeEach(() => {
   recoverRefusal = null;
   terminalCause = null;
   errorMetadata = null;
+  preCreateStage = null;
+  errorCode = null;
+  detailAttachments = [];
+  transcriptProps.running = undefined;
   vi.useFakeTimers();
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal(
@@ -251,6 +276,10 @@ describe("scratch host pause (ADR-183)", () => {
     expect(paused()).toBeNull();
     // A plain retryable failure carries no host cause.
     errorMetadata = null;
+  preCreateStage = null;
+  errorCode = null;
+  detailAttachments = [];
+  transcriptProps.running = undefined;
     await refresh("WaitingForUser");
     expect(paused()).toBeNull();
   });
@@ -848,5 +877,125 @@ describe("T29 ScratchConversation localized error reasons (EN & RU)", () => {
         expect(alertText).not.toBe(messages.scratch.errorGeneric);
       }
     }
+  });
+
+  it("renders scratch-startup-blocked banner and passes running={false} when startup is blocked", async () => {
+    dialogStatus = "Starting";
+    runStatus = "Pending";
+    preCreateStage = "pending_inputs";
+    errorCode = null;
+    await render();
+    await act(async () => {});
+
+    expect(
+      container.querySelector('[data-testid="scratch-startup-blocked"]'),
+    ).toBeNull();
+    expect(transcriptProps.running).toBe(true);
+
+    preCreateStage = "blocked";
+    errorCode = null;
+    await refresh("Starting", "Pending");
+
+    const banner = container.querySelector(
+      '[data-testid="scratch-startup-blocked"]',
+    );
+
+    expect(banner).not.toBeNull();
+    expect(banner?.getAttribute("role")).toBe("alert");
+    expect(banner?.textContent).toContain(en.scratch.startupBlockedNotice);
+    expect(transcriptProps.running).toBe(false);
+  });
+
+  it("falls back >8 MiB images to a ?view=original download link while keeping exact 8 MiB images inline", async () => {
+    const limit = 8 * 1024 * 1024;
+
+    detailAttachments = [
+      {
+        id: "a-exact",
+        runId: "run-1",
+        messageId: "m-1",
+        kind: "uploaded_file",
+        label: null,
+        value: "obj-exact",
+        fileName: "exact.png",
+        mimeType: "image/png",
+        byteSize: limit,
+        sha256: "a".repeat(64),
+        artifactRef: "obj-exact",
+      },
+      {
+        id: "a-over",
+        runId: "run-1",
+        messageId: "m-1",
+        kind: "uploaded_file",
+        label: null,
+        value: "obj-over",
+        fileName: "huge.png",
+        mimeType: "image/png",
+        byteSize: limit + 1,
+        sha256: "b".repeat(64),
+        artifactRef: "obj-over",
+      },
+    ];
+    dialogStatus = "WaitingForUser";
+    runStatus = "Running";
+    await render();
+    await act(async () => {});
+
+    const overLink = container.querySelector<HTMLAnchorElement>(
+      'a[href="/api/scratch-runs/run-1/attachments/a-over/preview?view=original"]',
+    );
+    const exactLink = container.querySelector<HTMLAnchorElement>(
+      'a[href="/api/scratch-runs/run-1/attachments/a-exact/preview?view=original"]',
+    );
+
+    expect(overLink).not.toBeNull();
+    expect(overLink?.getAttribute("download")).toBe("huge.png");
+    expect(
+      container.querySelector(
+        'img[src="/api/scratch-runs/run-1/attachments/a-over/preview"]',
+      ),
+    ).toBeNull();
+    expect(exactLink).toBeNull();
+    expect(
+      container.querySelector(
+        'img[src="/api/scratch-runs/run-1/attachments/a-exact/preview"]',
+      ),
+    ).not.toBeNull();
+  });
+
+  it("falls back to apiErrorText for unmapped error codes on send instead of raw server text or errorGeneric", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (init?.method === "POST" && url.endsWith("/messages")) {
+          return new Response(
+            JSON.stringify({
+              code: "INTERNAL",
+              message: "secret internal traceback",
+              details: { reason: "unmapped_internal_reason" },
+            }),
+            { status: 500 },
+          );
+        }
+
+        return new Response(JSON.stringify(detail()), { status: 200 });
+      }),
+    );
+
+    await render();
+    await act(async () => {});
+    const sendBtn = [...container.querySelectorAll("button")].find(
+      (btn) => btn.textContent === "send",
+    )!;
+
+    await act(async () => sendBtn.click());
+    await act(async () => {});
+
+    const alertText =
+      container.querySelector('[role="alert"]')?.textContent ?? "";
+
+    expect(alertText).toBe(en.apiErrors.CRASH);
+    expect(alertText).not.toContain("secret internal traceback");
   });
 });

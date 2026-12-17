@@ -300,7 +300,7 @@ describe("IT-CLIP-05 & IT-EDGE-CLIP-02 Scratch attachment preview route", () => 
 
     // Knowledge disclosure refusal with knowledge_reference_unavailable also normalizes to identical 404 shape
     authorizeProjectRef.value = vi.fn(async () => {});
-    authorizeDisclosureRef.value = vi.fn(async () => {
+    authorizeMediaRef.value = vi.fn(async () => {
       throw new MaisterError("PRECONDITION", "Knowledge unavailable", {
         details: { reason: "knowledge_reference_unavailable" },
       });
@@ -315,6 +315,7 @@ describe("IT-CLIP-05 & IT-EDGE-CLIP-02 Scratch attachment preview route", () => 
     expect(await disclosure404.json()).toEqual({
       message: "Attachment unavailable",
     });
+    authorizeMediaRef.value = vi.fn(async () => {});
   });
 
   it("IT-EDGE-CLIP-02 handles 4 concurrent Scratch preview requests without 503 decoder_busy and returns 415 for opaque files", async () => {
@@ -450,7 +451,7 @@ describe("IT-CLIP-05 & IT-EDGE-CLIP-02 Scratch attachment preview route", () => 
       (
         await GET(
           new Request(
-            `http://localhost/api/scratch-runs/${runId}/attachments/${attachmentId}/preview`,
+            `http://localhost/api/scratch-runs/${runId}/attachments/${attachmentId}/preview?view=original`,
           ),
           { params: Promise.resolve({ runId, attachmentId }) },
         )
@@ -607,5 +608,96 @@ describe("IT-CLIP-05 & IT-EDGE-CLIP-02 Scratch attachment preview route", () => 
     expect(openRuntimeObjectCallsRef.value).toBe(1);
     const downloaded = new Uint8Array(await originalRes.arrayBuffer());
     expect(downloaded.byteLength).toBe(oversizedBytes);
+  });
+
+  it("allows exact 8 MiB previews, resolves null byteSize from the runtime object catalogue, and returns 404 (not 413) to unauthorized callers", async () => {
+    const exactLimit = 8 * 1024 * 1024;
+    const png = await makePng();
+    // Pad a valid PNG with trailing bytes so byteSize is exactly 8 MiB while sniffRasterMediaType matches PNG.
+    const exactPng = Buffer.concat([
+      png,
+      Buffer.alloc(exactLimit - png.byteLength, 0),
+    ]);
+    const exactSha = createHash("sha256").update(exactPng).digest("hex");
+
+    objectBytesRef.value = exactPng;
+    attachmentRowRef.value = {
+      ...attachmentRowRef.value!,
+      byteSize: exactLimit,
+      sha256: exactSha,
+      fileName: "exact-8mib.png",
+      mimeType: "image/png",
+    };
+
+    const exactRes = await GET(
+      new Request(
+        `http://localhost/api/scratch-runs/${runId}/attachments/${attachmentId}/preview`,
+      ),
+      { params: Promise.resolve({ runId, attachmentId }) },
+    );
+
+    expect(exactRes.status).toBe(200);
+    expect(readRuntimeObjectCallsRef.value).toBe(1);
+
+    // byteSize === null falls back to getRuntimeObjectForRun; >8 MiB catalogue size returns 413 without reading bytes.
+    readRuntimeObjectCallsRef.value = 0;
+    objectBytesRef.value = Buffer.alloc(exactLimit + 1, 0x01);
+    attachmentRowRef.value = {
+      ...attachmentRowRef.value!,
+      byteSize: null as unknown as number,
+      sha256: createHash("sha256").update(objectBytesRef.value).digest("hex"),
+    };
+    const nullSizeOver = await GET(
+      new Request(
+        `http://localhost/api/scratch-runs/${runId}/attachments/${attachmentId}/preview`,
+      ),
+      { params: Promise.resolve({ runId, attachmentId }) },
+    );
+
+    expect(nullSizeOver.status).toBe(413);
+    expect(await nullSizeOver.json()).toMatchObject({
+      code: "PRECONDITION",
+      details: { reason: "preview_too_large" },
+    });
+    expect(readRuntimeObjectCallsRef.value).toBe(0);
+
+    // byteSize === null with <=8 MiB catalogue size proceeds to preview.
+    objectBytesRef.value = png;
+    attachmentRowRef.value = {
+      ...attachmentRowRef.value!,
+      byteSize: null as unknown as number,
+      sha256: createHash("sha256").update(png).digest("hex"),
+    };
+    const nullSizeOk = await GET(
+      new Request(
+        `http://localhost/api/scratch-runs/${runId}/attachments/${attachmentId}/preview`,
+      ),
+      { params: Promise.resolve({ runId, attachmentId }) },
+    );
+
+    expect(nullSizeOk.status).toBe(200);
+    expect(readRuntimeObjectCallsRef.value).toBe(1);
+
+    // Unauthorized caller requesting an >8 MiB attachment receives uniform 404, not 413 oracle.
+    readRuntimeObjectCallsRef.value = 0;
+    attachmentRowRef.value = {
+      ...attachmentRowRef.value!,
+      byteSize: exactLimit + 1,
+    };
+    authorizeProjectRef.value = vi.fn(async () => {
+      throw new MaisterError("UNAUTHORIZED", "no access");
+    });
+    const unauthOversized = await GET(
+      new Request(
+        `http://localhost/api/scratch-runs/${runId}/attachments/${attachmentId}/preview`,
+      ),
+      { params: Promise.resolve({ runId, attachmentId }) },
+    );
+
+    expect(unauthOversized.status).toBe(404);
+    expect(await unauthOversized.json()).toEqual({
+      message: "Attachment unavailable",
+    });
+    expect(readRuntimeObjectCallsRef.value).toBe(0);
   });
 });

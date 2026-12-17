@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 // The sweep's logger is module-scoped, so the only way to assert a LINE (as
 // opposed to the value behind it) is to own the pino factory for this file.
@@ -304,6 +304,12 @@ function emptyLagModel() {
 }
 
 describe("scheduler system sweeps", () => {
+  beforeAll(async () => {
+    // Warm the module transform graph once so the first test stays under the 5 s
+    // timeout; beforeEach still calls vi.resetModules() for per-test isolation.
+    await import("../system-sweeps");
+  }, 20_000);
+
   beforeEach(() => {
     runPrivateScratchLessonSweepMock.mockClear();
     runPersonalMemoryEmbeddingSweepMock.mockClear();
@@ -744,7 +750,8 @@ describe("scheduler system sweeps", () => {
     const summary = await runSystemSweep({});
 
     expect(recoverAddressedScratchStopMock).toHaveBeenCalledOnce();
-    expect(summary.errors).toContain("Flow Stop recovery failed: pending retirement");
+    expect(summary.errors).toContain("addressed flow stop recovery failed");
+    expect(summary.errors.join(" ")).not.toContain("pending retirement");
   });
 
   it("records an unknown impasse when command reconciliation fails", async () => {
@@ -928,6 +935,43 @@ describe("scheduler system sweeps", () => {
       hintsRemoved: 3,
     });
     expect(summary.errors).toEqual([]);
+  });
+
+  it("isolates addressed flow stop and scratch stop recovery failures from each other", async () => {
+    recoverAddressedFlowStopMock.mockRejectedValueOnce(
+      new Error("flow stop recovery exploded"),
+    );
+    const { runSystemSweep } = await import("../system-sweeps");
+    const flowFailed = await runSystemSweep();
+
+    expect(recoverAddressedFlowStopMock).toHaveBeenCalledTimes(1);
+    expect(recoverAddressedScratchStopMock).toHaveBeenCalledTimes(1);
+    expect(flowFailed.errors).toContain("addressed flow stop recovery failed");
+    expect(flowFailed.bundleErrors).toContain(
+      "addressed flow stop recovery failed",
+    );
+    expect(flowFailed.errors).not.toContain(
+      "addressed scratch stop recovery failed",
+    );
+
+    recoverAddressedFlowStopMock.mockClear();
+    recoverAddressedScratchStopMock.mockClear();
+    recoverAddressedScratchStopMock.mockRejectedValueOnce(
+      new Error("scratch stop recovery exploded"),
+    );
+    const scratchFailed = await runSystemSweep();
+
+    expect(recoverAddressedFlowStopMock).toHaveBeenCalledTimes(1);
+    expect(recoverAddressedScratchStopMock).toHaveBeenCalledTimes(1);
+    expect(scratchFailed.errors).toContain(
+      "addressed scratch stop recovery failed",
+    );
+    expect(scratchFailed.bundleErrors).toContain(
+      "addressed scratch stop recovery failed",
+    );
+    expect(scratchFailed.errors).not.toContain(
+      "addressed flow stop recovery failed",
+    );
   });
 
   it("ADR-231: isolates pruneExpiredOidcLogoutRows errors into summary.errors without aborting the sweep", async () => {

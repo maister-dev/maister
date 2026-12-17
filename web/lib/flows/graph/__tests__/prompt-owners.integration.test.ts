@@ -443,6 +443,39 @@ it.each([
 
         return attempt?.status;
       }, { timeout: 15_000 }).toBe("Failed");
+      const [failedAttempt] = await db.select().from(nodeAttempts)
+        .where(and(eq(nodeAttempts.runId, seeded.runId), eq(nodeAttempts.nodeId, "consumer")));
+
+      expect(failedAttempt).toMatchObject({
+        nodeId: "consumer",
+        status: "Failed",
+        errorCode: "PRECONDITION",
+      });
+      await expect
+        .poll(
+          async () => {
+            const [event] = await db
+              .select({ payload: domainEvents.payload })
+              .from(domainEvents)
+              .where(
+                and(
+                  eq(domainEvents.runId, seeded.runId),
+                  eq(domainEvents.kind, "run.failed"),
+                ),
+              );
+
+            return event?.payload;
+          },
+          { timeout: 15_000 },
+        )
+        .toMatchObject({
+          cause: {
+            code: "PRECONDITION",
+            reason: "structured_ask_version_unavailable",
+            source: "graph",
+          },
+          reason: "PRECONDITION",
+        });
       expect(await db.select({ id: executionCommands.id }).from(executionCommands).where(and(
         eq(executionCommands.runId, seeded.runId),
         eq(executionCommands.kind, "session.prompt"),

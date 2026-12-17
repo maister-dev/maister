@@ -368,6 +368,79 @@ describe("ADR-181 D1 — workbench git policy", () => {
     ).toEqual(["stop"]);
   });
 
+  it("allows Stop on Pending Starting scratch runs except during an unresolved create handoff", () => {
+    const pendingStarting = (over: Partial<WorkbenchGitPolicyInput> = {}) =>
+      usableParked({
+        runKind: "scratch",
+        runStatus: "Pending",
+        scratchDialogStatus: "Starting",
+        hasWorkspace: false,
+        ...over,
+      });
+
+    for (const stage of [
+      null,
+      "pending_workspace",
+      "pending_inputs",
+      "ready_for_create",
+      "claimed_for_create",
+      "blocked",
+    ] as const) {
+      expect(
+        enabledIds(pendingStarting({ scratchPreCreateStage: stage })),
+      ).toEqual(["stop"]);
+    }
+
+    // `create_issued` while still Starting disables Stop (and exposes no other action).
+    const createIssued = byId(
+      deriveWorkbenchGitActions(
+        pendingStarting({ scratchPreCreateStage: "create_issued" }),
+      ),
+    );
+
+    expect(createIssued.stop.enabled).toBe(false);
+    expect(createIssued.stop.disabledReason).toBe("unsupported-status");
+    expect(
+      enabledIds(pendingStarting({ scratchPreCreateStage: "create_issued" })),
+    ).toEqual([]);
+
+    // `claimed_for_create` disables Stop only while `scratchCreateInFlight` is true.
+    const claimedInFlight = byId(
+      deriveWorkbenchGitActions(
+        pendingStarting({
+          scratchPreCreateStage: "claimed_for_create",
+          scratchCreateInFlight: true,
+        }),
+      ),
+    );
+
+    expect(claimedInFlight.stop.enabled).toBe(false);
+    expect(claimedInFlight.stop.disabledReason).toBe("unsupported-status");
+    expect(
+      enabledIds(
+        pendingStarting({
+          scratchPreCreateStage: "claimed_for_create",
+          scratchCreateInFlight: false,
+        }),
+      ),
+    ).toEqual(["stop"]);
+
+    // Once the dialog leaves Starting, Stop is re-enabled even with `create_issued`.
+    for (const dialogStatus of ["WaitingForUser", "Running"] as const) {
+      expect(
+        enabledIds(
+          usableParked({
+            runKind: "scratch",
+            runStatus: "Running",
+            scratchDialogStatus: dialogStatus,
+            scratchPreCreateStage: "create_issued",
+            scratchCreateInFlight: true,
+          }),
+        ),
+      ).toEqual(["stop"]);
+    }
+  });
+
   it("admits nothing for an unknown status — an allow-list, never a deny-list", () => {
     const actions = deriveWorkbenchGitActions(
       usableParked({ runStatus: "PausedByPolicy" }),

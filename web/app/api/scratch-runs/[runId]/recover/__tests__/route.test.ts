@@ -586,7 +586,10 @@ async function invokePost(runId: string, body: unknown) {
   const req = new NextRequest(
     new Request(`http://localhost/api/scratch-runs/${runId}/recover`, {
       method: "POST",
-      headers: { "content-type": "application/json", origin: "http://localhost" },
+      headers: {
+        "content-type": "application/json",
+        origin: "http://localhost",
+      },
       body: JSON.stringify(body),
     }),
   );
@@ -963,6 +966,50 @@ describe("POST /api/scratch-runs/[runId]/recover", () => {
 
     expect(res.status).toBe(403);
     expect(body.code).toBe("UNAUTHORIZED");
+    expect(createSession).not.toHaveBeenCalled();
+  });
+
+  it("rejects missing Origin with 403 launch_interactive_origin_required", async () => {
+    const runId = seedScratchRun();
+    const req = new NextRequest(
+      new Request(`http://localhost/api/scratch-runs/${runId}/recover`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ prompt: "continue" }),
+      }),
+    );
+
+    const res = await routeModule.POST(req, {
+      params: Promise.resolve({ runId }),
+    });
+
+    expect(res.status).toBe(403);
+    expect(await res.json()).toMatchObject({
+      code: "UNAUTHORIZED",
+      details: { reason: "launch_interactive_origin_required" },
+    });
+    expect(createSession).not.toHaveBeenCalled();
+  });
+
+  it("rejects oversized JSON body (>512 KiB) with 413 after authorization and rejects unauthorized oversized bodies with 403", async () => {
+    const { requireProjectAction } = await import("@/lib/authz");
+    const runId = seedScratchRun();
+    const oversized = { prompt: "x".repeat(520 * 1024) };
+
+    vi.mocked(requireProjectAction).mockRejectedValueOnce(
+      new MaisterError("UNAUTHORIZED", "not a member"),
+    );
+    const unauthRes = await invokePost(runId, oversized);
+
+    expect(unauthRes.status).toBe(403);
+
+    const overRes = await invokePost(runId, oversized);
+
+    expect(overRes.status).toBe(413);
+    expect(await overRes.json()).toMatchObject({
+      code: "CONFIG",
+      details: { reason: "json_body_too_large" },
+    });
     expect(createSession).not.toHaveBeenCalled();
   });
 });

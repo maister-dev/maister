@@ -56,14 +56,20 @@ describe("IT-CLIP-04 & IT-EDGE-CLIP-01 Scratch multipart message parsing, CSRF g
       "http://localhost:3000/api/scratch-runs/run/messages",
       {
         method: "POST",
-        headers: { "content-type": "application/json", origin: "http://localhost:3000" },
+        headers: {
+          "content-type": "application/json",
+          origin: "http://localhost:3000",
+        },
         body: JSON.stringify({ content: "", attachments: [] }),
       },
     ) as NextRequest;
 
     await expect(
       parseScratchRequest(emptyJson, scratchMessageInputSchema),
-    ).rejects.toMatchObject({ code: "CONFIG" });
+    ).rejects.toMatchObject({
+      code: "CONFIG",
+      details: { reason: "validation_error" },
+    });
   });
 
   it("IT-EDGE-CLIP-01 refuses cross-site multipart requests with FORBIDDEN before parsing files", async () => {

@@ -326,6 +326,33 @@ describe("WorkbenchLifecycleActions dialogs", () => {
     },
   );
 
+  it("formats details.reason addressed_stop_pending on a refused stop without leaking server text", async () => {
+    const fetchMock = vi.fn<FetchLike>(async () =>
+      jsonResponse(
+        {
+          code: "CONFLICT",
+          message: "raw stop pending internal text",
+          details: { reason: "addressed_stop_pending" },
+        },
+        { status: 409 },
+      ),
+    );
+
+    vi.stubGlobal("fetch", fetchMock);
+    renderActions(["stop"]);
+    await click(findButton(document.body, "workbenchLifecycle.action.stop"));
+    await click(findButton(document.body, "workbenchLifecycle.dialog.confirm"));
+    await flushPromises();
+
+    expect(textOf(document.body)).toContain(
+      "Stop requested. Waiting for the execution host to finish retiring active work.",
+    );
+    expect(textOf(document.body)).not.toContain(
+      "raw stop pending internal text",
+    );
+    expect(refreshMock).not.toHaveBeenCalled();
+  });
+
   // ADR-181 C30: the handoff form moved, unchanged, into the git panel's
   // Publish section.
   it("validates handoff fields, renders backend errors, and copies checkout commands", async () => {

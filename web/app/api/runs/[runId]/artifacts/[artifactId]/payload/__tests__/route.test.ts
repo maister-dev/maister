@@ -39,7 +39,10 @@ import {
   hitlRequests as hitlRequestsTable,
 } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
-import { openRuntimeObjectContent } from "@/lib/execution-host/runtime-objects";
+import {
+  getRuntimeObjectForRun,
+  openRuntimeObjectContent,
+} from "@/lib/execution-host/runtime-objects";
 import { getRunDetail } from "@/lib/queries/run";
 import { diffRange, logRange } from "@/lib/worktree";
 
@@ -145,6 +148,7 @@ vi.mock("@/lib/worktree", () => ({
 }));
 
 vi.mock("@/lib/execution-host/runtime-objects", () => ({
+  getRuntimeObjectForRun: vi.fn(),
   openRuntimeObjectContent: vi.fn(),
 }));
 
@@ -243,6 +247,8 @@ beforeEach(() => {
   });
   vi.mocked(logRange).mockClear();
   vi.mocked(logRange).mockResolvedValue("abc1234 commit one\n");
+  vi.mocked(getRuntimeObjectForRun).mockReset();
+  vi.mocked(getRuntimeObjectForRun).mockResolvedValue(null);
   vi.mocked(openRuntimeObjectContent).mockReset();
 });
 
@@ -578,14 +584,20 @@ describe("GET /api/runs/[runId]/artifacts/[artifactId]/payload", () => {
       locator: { kind: "execution-object", objectId },
     });
 
+    vi.mocked(getRuntimeObjectForRun).mockResolvedValueOnce({
+      object: { sizeBytes: 128n },
+    } as never);
     const res = await invokeGet("art-object-invalid-range", RUN_ID, {
       range: "bytes=-64",
     });
 
     expect(res.status).toBe(416);
+    expect(res.headers.get("cache-control")).toBe("private, no-store");
+    expect(res.headers.get("content-range")).toBe("bytes */128");
     expect(await res.json()).toEqual({
       code: "PRECONDITION",
       message: "artifact payload Range must be one bounded byte range",
+      details: { reason: "runtime_object_range_invalid" },
     });
     expect(openRuntimeObjectContent).not.toHaveBeenCalled();
   });

@@ -214,6 +214,17 @@ describe("openRuntimeObjectContent range clamping", () => {
     });
   });
 
+  it("rejects inverted end < start ranges before consulting the host", async () => {
+    const bytes = new Uint8Array(8).fill(1);
+    const f = fixture(bytes);
+
+    await expect(read(f, { start: 5, end: 2 })).rejects.toMatchObject({
+      code: "PRECONDITION",
+      details: { reason: "runtime_object_range_invalid" },
+    });
+    expect(f.seen).toHaveLength(0);
+  });
+
   it("IT-SID-06(a): assembles 25 MiB full read and open-ended Range: bytes=0- over sequential <=8 MiB windows with pinned digest", async () => {
     const total = 25 * 1024 * 1024;
     const bytes = Buffer.alloc(total);

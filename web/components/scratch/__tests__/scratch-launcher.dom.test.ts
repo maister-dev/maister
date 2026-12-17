@@ -9,11 +9,15 @@ import {
   type ScratchLauncherProps,
 } from "@/components/scratch/scratch-launcher";
 
-const translate = vi.hoisted(() => (key: string) => key);
+const translate = vi.hoisted(
+  () => (key: string, values?: Record<string, unknown>) =>
+    values ? `${key}:${JSON.stringify(values)}` : key,
+);
+const router = vi.hoisted(() => ({ refresh: vi.fn(), push: vi.fn() }));
 
 vi.mock("next-intl", () => ({ useTranslations: () => translate }));
 vi.mock("next/navigation", () => ({
-  useRouter: () => ({ refresh: vi.fn(), push: vi.fn() }),
+  useRouter: () => router,
   useSearchParams: () => new URLSearchParams(),
 }));
 
@@ -384,6 +388,594 @@ it("T29: supports inherited/Auto/pinned placement surviving validation errors, o
     });
   } finally {
     streamHold.release();
+    act(() => root.unmount());
+    host.remove();
+    vi.unstubAllGlobals();
+  }
+});
+
+function makeOptions(overrides: Record<string, unknown> = {}) {
+  return {
+    machine: { id: "local", label: "Local machine", readOnly: true },
+    projects: [
+      { id: "project", slug: "fixture", name: "Fixture", mainBranch: "main" },
+    ],
+    selectedProjectId: "project",
+    defaultBaseBranch: "main",
+    defaultRunnerId: "runner-a",
+    branches: ["main"],
+    runners: [
+      {
+        id: "runner-a",
+        displayLabel: "Runner A",
+        adapter: "claude",
+        capabilityAgent: "claude",
+        model: "sonnet",
+        providerKind: "anthropic",
+        permissionPolicy: "default",
+        enabled: true,
+        ready: true,
+      },
+    ],
+    workModes: [{ id: "auto", label: "Auto", selectedByDefault: true }],
+    reasoningEfforts: [{ id: "high", label: "High", selectedByDefault: true }],
+    capabilities: {
+      mcps: [],
+      skills: [],
+      rules: [],
+      agentDefinitions: [],
+      restrictions: [],
+      defaultSelectedMcpIds: [],
+    },
+    ...overrides,
+  };
+}
+
+function setTextInput(input: HTMLInputElement, value: string): void {
+  const setter = Object.getOwnPropertyDescriptor(
+    window.HTMLInputElement.prototype,
+    "value",
+  )!.set!;
+
+  act(() => {
+    setter.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+
+it("retains scratch-accepted-run-receipt on post-commit stream drop and error, disables Stop during spawning, and keeps Cancel on worktree_created/materializing", async () => {
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  const enc = new TextEncoder();
+  const onLaunched = vi.fn();
+  let controllerRef: ReadableStreamDefaultController<Uint8Array> | null = null;
+  const getController = (): ReadableStreamDefaultController<Uint8Array> | null =>
+    controllerRef;
+  let postSignal: AbortSignal | undefined;
+
+  router.push.mockReset();
+  router.refresh.mockReset();
+
+  const fetcher = vi.fn(async (url: string, init?: RequestInit) => {
+    if (url.startsWith("/api/scratch-runs/launch-options")) {
+      return Response.json(makeOptions());
+    }
+    if (url === "/api/scratch-runs") {
+      postSignal = init?.signal ?? undefined;
+
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controllerRef = controller;
+        },
+      });
+
+      return new Response(stream, {
+        status: 200,
+        headers: { "Content-Type": "text/event-stream" },
+      });
+    }
+
+    return Response.json({ capabilities: [] });
+  });
+
+  document.body.append(host);
+  vi.stubGlobal("fetch", fetcher);
+  try {
+    await act(async () => {
+      root.render(
+        createElement<ScratchLauncherProps>(ScratchLauncher, {
+          initialProjectId: "project",
+          initialPrompt: "Check stream lifecycle",
+          onLaunched,
+        }),
+      );
+    });
+
+    const submit = () =>
+      host.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+    const findBtn = (label: string) =>
+      [...host.querySelectorAll("button")].find(
+        (btn) => btn.textContent === label,
+      );
+
+    // 1. Pre-commit stages worktree_created and materializing expose Cancel; clicking Cancel aborts fetch.
+    await act(async () => {
+      submit().click();
+    });
+    await act(async () => {
+      controllerRef?.enqueue(
+        enc.encode(
+          `data: ${JSON.stringify({ type: "scratch.launch_progress", stage: "worktree_created" })}\n\n`,
+        ),
+      );
+    });
+    expect(findBtn("cancel")).toBeDefined();
+    await act(async () => {
+      controllerRef?.enqueue(
+        enc.encode(
+          `data: ${JSON.stringify({ type: "scratch.launch_progress", stage: "materializing" })}\n\n`,
+        ),
+      );
+    });
+    expect(findBtn("cancel")).toBeDefined();
+    await act(async () => {
+      findBtn("cancel")!.click();
+      controllerRef?.error(new DOMException("aborted", "AbortError"));
+    });
+    expect(postSignal?.aborted).toBe(true);
+    expect(
+      host.querySelector('[data-testid="scratch-accepted-run-receipt"]'),
+    ).toBeNull();
+
+    // 2. Post-commit spawning disables Stop; abrupt stream drop retains receipt with Open run / Stop / Dismiss.
+    await act(async () => {
+      submit().click();
+    });
+    await act(async () => {
+      controllerRef?.enqueue(
+        enc.encode(
+          `data: ${JSON.stringify({
+            type: "scratch.launch_progress",
+            stage: "spawning",
+            runId: "run-drop-1",
+            dialogUrl: "/scratch-runs/run-drop-1",
+          })}\n\n`,
+        ),
+      );
+    });
+    expect(findBtn("cancel")).toBeUndefined();
+    expect(findBtn("stop")?.disabled).toBe(true);
+
+    // Drop stream without a terminal result frame.
+    await act(async () => {
+      controllerRef?.close();
+    });
+    const receipt = host.querySelector(
+      '[data-testid="scratch-accepted-run-receipt"]',
+    );
+
+    expect(receipt).not.toBeNull();
+    expect(receipt?.textContent).toContain("launchAcceptedDisconnected");
+    expect(findBtn("openRun")).toBeDefined();
+    expect(findBtn("stop")?.disabled).toBe(false);
+    expect(findBtn("dismiss")).toBeDefined();
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe(
+      "launchInterrupted",
+    );
+
+    // Dismiss clears the receipt.
+    await act(async () => {
+      findBtn("dismiss")!.click();
+    });
+    expect(
+      host.querySelector('[data-testid="scratch-accepted-run-receipt"]'),
+    ).toBeNull();
+
+    // 3. Post-commit SSE error frame retains receipt; Open run invokes onLaunched and clears receipt.
+    await act(async () => {
+      submit().click();
+    });
+    await act(async () => {
+      controllerRef?.enqueue(
+        enc.encode(
+          `data: ${JSON.stringify({
+            type: "scratch.launch_progress",
+            stage: "workspace_preparing",
+            runId: "run-err-2",
+            dialogUrl: "/scratch-runs/run-err-2",
+          })}\n\n`,
+        ),
+      );
+      controllerRef?.enqueue(
+        enc.encode(
+          `data: ${JSON.stringify({
+            type: "error",
+            code: "EXECUTOR_UNAVAILABLE",
+            reason: "host_unavailable",
+            message: "down",
+          })}\n\n`,
+        ),
+      );
+      controllerRef?.close();
+    });
+    expect(
+      host.querySelector('[data-testid="scratch-accepted-run-receipt"]'),
+    ).not.toBeNull();
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe(
+      "errors.host_unavailable",
+    );
+    await act(async () => {
+      findBtn("openRun")!.click();
+    });
+    expect(onLaunched).toHaveBeenCalledWith({
+      runId: "run-err-2",
+      dialogUrl: "/scratch-runs/run-err-2",
+    });
+    expect(
+      host.querySelector('[data-testid="scratch-accepted-run-receipt"]'),
+    ).toBeNull();
+  } finally {
+    try {
+      getController()?.close();
+    } catch {
+      // already closed
+    }
+    act(() => root.unmount());
+    host.remove();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("handles machine selector precedence, duplicate anyEligible suppression, testId, 409 host_ineligible pin reset, and localized read-only labels", async () => {
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  let placementConfig: Record<string, unknown> | undefined;
+  let machineConfig = { id: "local", label: "Local machine", readOnly: true };
+  let rejectPinnedHostA = false;
+  const optionsUrls: string[] = [];
+
+  const fetcher = vi.fn(async (url: string) => {
+    if (url.startsWith("/api/scratch-runs/launch-options")) {
+      optionsUrls.push(url);
+      if (rejectPinnedHostA && url.includes("executionHostId=host-a")) {
+        rejectPinnedHostA = false;
+
+        return Response.json(
+          {
+            code: "PRECONDITION",
+            message: "ineligible",
+            details: { reason: "host_ineligible" },
+          },
+          { status: 409 },
+        );
+      }
+
+      return Response.json(
+        makeOptions({
+          machine: machineConfig,
+          ...(placementConfig ? { placement: placementConfig } : {}),
+        }),
+      );
+    }
+
+    return Response.json({ capabilities: [] });
+  });
+
+  document.body.append(host);
+  vi.stubGlobal("fetch", fetcher);
+  try {
+    // 1. Read-only "Local machine" uses localized key.
+    await act(async () => {
+      root.render(
+        createElement<ScratchLauncherProps>(ScratchLauncher, {
+          initialProjectId: "project",
+        }),
+      );
+    });
+    expect(host.textContent).toContain("localMachine");
+    expect(host.textContent).not.toContain("Local machine");
+
+    // 2. Read-only "Auto" uses localized key.
+    machineConfig = { id: "auto", label: "Auto", readOnly: true };
+    await act(async () => {
+      root.render(
+        createElement<ScratchLauncherProps>(ScratchLauncher, {
+          initialProjectId: "project-auto",
+        }),
+      );
+    });
+    expect(host.textContent).toContain("—"); // selectedProjectId mismatch fails cleanly
+
+    // Remount with matching projectId for read-only Auto.
+    await act(async () => root.unmount());
+    const root2 = createRoot(host);
+
+    fetcher.mockImplementation(async (url: string) => {
+      if (url.startsWith("/api/scratch-runs/launch-options")) {
+        optionsUrls.push(url);
+        if (rejectPinnedHostA && url.includes("executionHostId=host-a")) {
+          rejectPinnedHostA = false;
+
+          return Response.json(
+            {
+              code: "PRECONDITION",
+              message: "ineligible",
+              details: { reason: "host_ineligible" },
+            },
+            { status: 409 },
+          );
+        }
+
+        return Response.json(
+          makeOptions({
+            machine: machineConfig,
+            ...(placementConfig ? { placement: placementConfig } : {}),
+          }),
+        );
+      }
+
+      return Response.json({ capabilities: [] });
+    });
+
+    await act(async () => {
+      root2.render(
+        createElement<ScratchLauncherProps>(ScratchLauncher, {
+          initialProjectId: "project",
+        }),
+      );
+    });
+    expect(host.textContent).toContain("machineAutoShort");
+
+    // 3. autoPlacementEnabled: true + defaultExecutionHostId: null suppresses duplicate anyEligible.
+    placementConfig = {
+      policy: null,
+      inherited: true,
+      autoPlacementEnabled: true,
+      defaultExecutionHostId: null,
+      choices: [{ id: "host-a", displayName: "Host A" }],
+    };
+    await act(async () => root2.unmount());
+    const root3 = createRoot(host);
+
+    await act(async () => {
+      root3.render(
+        createElement<ScratchLauncherProps>(ScratchLauncher, {
+          initialProjectId: "project",
+        }),
+      );
+    });
+    const selector3 = host.querySelector<HTMLElement>(
+      '[data-testid="scratch-machine-selector"]',
+    );
+
+    expect(selector3).not.toBeNull();
+    const trigger3 = selector3!.querySelector<HTMLButtonElement>(
+      'button[aria-haspopup="listbox"]',
+    )!;
+
+    await act(async () => trigger3.click());
+    expect(
+      document.querySelector('[role="option"][data-key="v:anyEligible"]'),
+    ).toBeNull();
+    expect(
+      document.querySelector('[role="option"][data-key="v:inherit"]')
+        ?.textContent,
+    ).toContain("machineAuto");
+    await act(async () => trigger3.click());
+
+    // 4. autoPlacementEnabled: true takes precedence over defaultExecutionHostId, and anyEligible is kept.
+    placementConfig = {
+      policy: null,
+      inherited: true,
+      autoPlacementEnabled: true,
+      defaultExecutionHostId: "host-a",
+      choices: [
+        { id: "host-a", displayName: "Host A" },
+        { id: "host-b", displayName: "Host B" },
+      ],
+    };
+    await act(async () => root3.unmount());
+    const root4 = createRoot(host);
+
+    await act(async () => {
+      root4.render(
+        createElement<ScratchLauncherProps>(ScratchLauncher, {
+          initialProjectId: "project",
+        }),
+      );
+    });
+    const selector4 = host.querySelector<HTMLButtonElement>(
+      '[data-testid="scratch-machine-selector"] button[aria-haspopup="listbox"]',
+    )!;
+
+    await act(async () => selector4.click());
+    const inheritText =
+      document.querySelector('[role="option"][data-key="v:inherit"]')
+        ?.textContent ?? "";
+
+    expect(inheritText).toContain("machineAuto");
+    expect(inheritText).not.toContain("Host A");
+    expect(
+      document.querySelector('[role="option"][data-key="v:anyEligible"]'),
+    ).not.toBeNull();
+
+    // 5. Selecting a pinned host that returns 409 host_ineligible resets to inherit, shows machinePinReset, and refetches default options.
+    rejectPinnedHostA = true;
+    const countBefore = optionsUrls.length;
+
+    await act(async () => {
+      document
+        .querySelector<HTMLElement>('[role="option"][data-key="v:pinned:host-a"]')!
+        .click();
+    });
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe(
+      "machinePinReset",
+    );
+    const addedUrls = optionsUrls.slice(countBefore);
+
+    expect(addedUrls.some((u) => u.includes("executionHostId=host-a"))).toBe(
+      true,
+    );
+    expect(
+      addedUrls.at(-1)?.includes("executionHostId="),
+    ).toBe(false);
+
+    await act(async () => root4.unmount());
+  } finally {
+    act(() => root.unmount());
+    host.remove();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("fetches launch-options once on mount without projectId, ignores stale responses, rotates requestId on payload change, and guards double submit", async () => {
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  const optionsCalls: string[] = [];
+  const staleHostA = Promise.withResolvers<Response>();
+  const posted: Array<Record<string, unknown>> = [];
+  let holdPost = false;
+  const postHold = Promise.withResolvers<Response>();
+
+  const fetcher = vi.fn(async (url: string, init?: RequestInit) => {
+    if (url.startsWith("/api/scratch-runs/launch-options")) {
+      optionsCalls.push(url);
+      if (url.includes("executionHostId=host-a")) {
+        return staleHostA.promise;
+      }
+      if (url.includes("executionHostId=host-b")) {
+        return Response.json(
+          makeOptions({
+            branches: ["branch-b"],
+            defaultBaseBranch: "branch-b",
+            placement: {
+              policy: { kind: "pinned", executionHostId: "host-b" },
+              inherited: false,
+              autoPlacementEnabled: false,
+              defaultExecutionHostId: null,
+              choices: [
+                { id: "host-a", displayName: "Host A" },
+                { id: "host-b", displayName: "Host B" },
+              ],
+            },
+          }),
+        );
+      }
+
+      return Response.json(
+        makeOptions({
+          placement: {
+            policy: null,
+            inherited: true,
+            autoPlacementEnabled: false,
+            defaultExecutionHostId: null,
+            choices: [
+              { id: "host-a", displayName: "Host A" },
+              { id: "host-b", displayName: "Host B" },
+            ],
+          },
+        }),
+      );
+    }
+    if (url === "/api/scratch-runs") {
+      posted.push(JSON.parse(String(init?.body ?? "{}")));
+      if (holdPost) {
+        holdPost = false;
+
+        return postHold.promise;
+      }
+
+      return Response.json(
+        { code: "CONFLICT", details: { reason: "busy" } },
+        { status: 409 },
+      );
+    }
+
+    return Response.json({ capabilities: [] });
+  });
+
+  document.body.append(host);
+  vi.stubGlobal("fetch", fetcher);
+  try {
+    // 1. Single mount fetch when requestedProjectId === "".
+    await act(async () => {
+      root.render(
+        createElement<ScratchLauncherProps>(ScratchLauncher, {
+          initialPrompt: "first prompt",
+        }),
+      );
+    });
+    expect(optionsCalls).toEqual(["/api/scratch-runs/launch-options"]);
+
+    // 2. Stale launch-options response (host-a) resolving after host-b is ignored.
+    const selector = host.querySelector<HTMLButtonElement>(
+      '[data-testid="scratch-machine-selector"] button[aria-haspopup="listbox"]',
+    )!;
+
+    await act(async () => selector.click());
+    await act(async () =>
+      document
+        .querySelector<HTMLElement>('[role="option"][data-key="v:pinned:host-a"]')!
+        .click(),
+    );
+    await act(async () => selector.click());
+    await act(async () =>
+      document
+        .querySelector<HTMLElement>('[role="option"][data-key="v:pinned:host-b"]')!
+        .click(),
+    );
+    await act(async () => {
+      staleHostA.resolve(
+        Response.json(
+          makeOptions({
+            branches: ["stale-branch-a"],
+            defaultBaseBranch: "stale-branch-a",
+          }),
+        ),
+      );
+    });
+
+    // 3. submittingRef double-submit guard before re-render sends only one POST (with branch-b, not stale-branch-a).
+    const form = host.querySelector("form")!;
+
+    holdPost = true;
+    await act(async () => {
+      form.dispatchEvent(
+        new Event("submit", { bubbles: true, cancelable: true }),
+      );
+      form.dispatchEvent(
+        new Event("submit", { bubbles: true, cancelable: true }),
+      );
+    });
+    expect(posted).toHaveLength(1);
+    expect(posted[0]?.baseBranch).toBe("branch-b");
+
+    await act(async () => {
+      postHold.resolve(
+        Response.json(
+          { code: "CONFLICT", details: { reason: "busy" } },
+          { status: 409 },
+        ),
+      );
+    });
+
+    // 4. Changing payload rotates requestId UUID.
+    const workspaceNameInput = host.querySelector<HTMLInputElement>(
+      'input[aria-label="workspaceName"]',
+    )!;
+
+    setTextInput(workspaceNameInput, "Renamed workspace");
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('button[type="submit"]')!.click();
+    });
+    expect(posted).toHaveLength(2);
+    expect(posted[1]?.name).toBe("Renamed workspace");
+    expect(posted[0]?.requestId).toMatch(/^[0-9a-f-]{36}$/i);
+    expect(posted[1]?.requestId).toMatch(/^[0-9a-f-]{36}$/i);
+    expect(posted[1]?.requestId).not.toBe(posted[0]?.requestId);
+  } finally {
+    staleHostA.resolve(Response.json(makeOptions()));
+    postHold.resolve(Response.json({ code: "CONFLICT" }, { status: 409 }));
     act(() => root.unmount());
     host.remove();
     vi.unstubAllGlobals();

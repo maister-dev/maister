@@ -17,6 +17,7 @@ import {
   SCRATCH_MAX_JSON_BODY_BYTES,
   SCRATCH_MAX_METADATA_ATTACHMENTS,
   SCRATCH_MAX_MULTIPART_BODY_BYTES,
+  SCRATCH_MAX_ORIGINAL_FILENAME_LENGTH,
   SCRATCH_MAX_PROMPT_LENGTH,
   SCRATCH_MAX_SAFE_FILENAME_LENGTH,
   SCRATCH_MAX_UPLOAD_FILE_BYTES,
@@ -30,6 +31,7 @@ import {
   computeScratchMessageRequestDigest,
   computeScratchTurnManifestDigest,
   normalizeScratchTurnInputs,
+  sanitizeScratchUploadFileName,
 } from "@/lib/scratch-runs/canonical-input";
 import { parseScratchRequest } from "@/lib/scratch-runs/request";
 import {
@@ -194,7 +196,10 @@ describe("UT-SID-09 canonical Scratch input validation, limits, replay digests, 
     );
     const exactJsonReq = new Request("http://localhost:3000/api/scratch-runs", {
       method: "POST",
-      headers: { "content-type": "application/json", origin: "http://localhost:3000" },
+      headers: {
+        "content-type": "application/json",
+        origin: "http://localhost:3000",
+      },
       body: exactJsonBody,
     }) as NextRequest;
     const parsedExact = await parseScratchRequest(
@@ -206,7 +211,10 @@ describe("UT-SID-09 canonical Scratch input validation, limits, replay digests, 
 
     const overJsonReq = new Request("http://localhost:3000/api/scratch-runs", {
       method: "POST",
-      headers: { "content-type": "application/json", origin: "http://localhost:3000" },
+      headers: {
+        "content-type": "application/json",
+        origin: "http://localhost:3000",
+      },
       body: `${exactJsonBody} `,
     }) as NextRequest;
 
@@ -260,12 +268,18 @@ describe("UT-SID-09 canonical Scratch input validation, limits, replay digests, 
 
     await expect(
       parseScratchRequest(emptyLaunchReq, scratchLaunchInputSchema),
-    ).rejects.toMatchObject({ code: "CONFIG" });
+    ).rejects.toMatchObject({
+      code: "CONFIG",
+      details: { reason: "validation_error" },
+    });
 
     // launchKey + requestId mutual exclusion -> 400 CONFIG
     const bothKeysReq = new Request("http://localhost:3000/api/scratch-runs", {
       method: "POST",
-      headers: { "content-type": "application/json", origin: "http://localhost:3000" },
+      headers: {
+        "content-type": "application/json",
+        origin: "http://localhost:3000",
+      },
       body: JSON.stringify(
         baseLaunchPayload({
           launchKey: randomUUID(),
@@ -276,7 +290,10 @@ describe("UT-SID-09 canonical Scratch input validation, limits, replay digests, 
 
     await expect(
       parseScratchRequest(bothKeysReq, scratchLaunchInputSchema),
-    ).rejects.toMatchObject({ code: "CONFIG" });
+    ).rejects.toMatchObject({
+      code: "CONFIG",
+      details: { reason: "validation_error" },
+    });
     expect(() =>
       assertScratchLaunchIdempotencyKeys({
         launchKey: randomUUID(),
@@ -529,6 +546,7 @@ describe("UT-SID-09 canonical Scratch input validation, limits, replay digests, 
         storedDigest: d1,
         incomingDigest: dChangedPlacement,
       });
+      expect.unreachable("expected request_id conflict");
     } catch (err) {
       expect((err as MaisterError).code).toBe("CONFLICT");
       expect((err as MaisterError).details?.reason).toBe("request_id_conflict");
@@ -540,6 +558,7 @@ describe("UT-SID-09 canonical Scratch input validation, limits, replay digests, 
         storedDigest: d1,
         incomingDigest: dChangedPlacement,
       });
+      expect.unreachable("expected launch_key conflict");
     } catch (err) {
       expect((err as MaisterError).code).toBe("CONFLICT");
       expect((err as MaisterError).details?.reason).toBe("launch_key_conflict");
@@ -601,7 +620,10 @@ describe("UT-SID-09 canonical Scratch input validation, limits, replay digests, 
       await parseScratchRequest(
         new Request("http://localhost:3000/api/scratch-runs", {
           method: "POST",
-          headers: { "content-type": "application/json", origin: "http://localhost:3000" },
+          headers: {
+            "content-type": "application/json",
+            origin: "http://localhost:3000",
+          },
           body: JSON.stringify({
             projectId: pathCanary,
             baseBranch: filenameCanary,
@@ -610,7 +632,12 @@ describe("UT-SID-09 canonical Scratch input validation, limits, replay digests, 
         }) as NextRequest,
         scratchLaunchInputSchema,
       );
+      expect.unreachable("expected validation error");
     } catch (err) {
+      expect(err).toMatchObject({
+        code: "CONFIG",
+        details: { reason: "validation_error" },
+      });
       errors.push(err);
     }
 
@@ -663,6 +690,149 @@ describe("UT-SID-09 canonical Scratch input validation, limits, replay digests, 
       expect(text).not.toContain(filenameCanary);
       expect(text).not.toContain(pathCanary);
       expect(text).not.toContain(hashCanary);
+    }
+  });
+
+  it("wraps lone UTF-16 surrogates in canonical digests as 400 CONFIG validation_error", () => {
+    const silentLog = pino({ enabled: false });
+    const badPrompt = "prefix-\ud800-suffix";
+    const launchBody = scratchLaunchInputSchema.parse(
+      baseLaunchPayload({ prompt: badPrompt }),
+    );
+
+    let caught: unknown;
+
+    try {
+      computeScratchLaunchRequestDigest({
+        body: launchBody,
+        effectiveVisibility: "private",
+      });
+      expect.unreachable("expected CONFIG for lone UTF-16 surrogate");
+    } catch (err) {
+      caught = err;
+    }
+
+    expect(caught).toBeInstanceOf(MaisterError);
+    expect(caught).toMatchObject({
+      code: "CONFIG",
+      details: { reason: "validation_error" },
+    });
+    const res = scratchRouteErrorResponse(caught, {
+      log: silentLog,
+      route: "POST /api/scratch-runs",
+    });
+
+    expect(res.status).toBe(400);
+  });
+
+  it("rejects >10 multipart files before scanning livePreviewCapture parts", async () => {
+    const queriedKeys: string[] = [];
+    const manyFiles = Array.from({ length: SCRATCH_MAX_UPLOAD_FILES + 5 }, (_, i) =>
+      new File(["x"], `f-${i}.txt`, { type: "text/plain" }),
+    );
+    const fakeForm = {
+      getAll: (key: string) => {
+        queriedKeys.push(key);
+        if (key === "payload") return [JSON.stringify(baseLaunchPayload())];
+        if (key === "files") return manyFiles;
+
+        return [];
+      },
+    } as unknown as FormData;
+    const req = {
+      headers: new Headers({
+        "content-type": "multipart/form-data; boundary=----many",
+        origin: "http://localhost:3000",
+      }),
+      url: "http://localhost:3000/api/scratch-runs",
+      formData: async () => fakeForm,
+    } as unknown as NextRequest;
+
+    await expect(
+      parseScratchRequest(req, scratchLaunchInputSchema),
+    ).rejects.toMatchObject({
+      code: "PRECONDITION",
+      details: { reason: "file_limit_exceeded" },
+    });
+    expect(queriedKeys.some((k) => k.startsWith("livePreviewCapture."))).toBe(
+      false,
+    );
+  });
+
+  it("checks control characters before trimming and enforces the 255-char originalFileName bound", () => {
+    expect(SCRATCH_MAX_ORIGINAL_FILENAME_LENGTH).toBe(255);
+
+    for (const bad of ["\nfoo.txt", "foo.txt\t", "\rbar.txt", "a\u0000b.txt", "a\u007fb.txt"]) {
+      expect(() => sanitizeScratchUploadFileName(bad)).toThrow(MaisterError);
+      try {
+        sanitizeScratchUploadFileName(bad);
+        expect.unreachable("expected control character rejection");
+      } catch (err) {
+        expect(err).toMatchObject({
+          code: "PRECONDITION",
+          details: { reason: "invalid_file_reference" },
+        });
+      }
+    }
+
+    const exact255 = `${"a".repeat(251)}.txt`;
+
+    expect(exact255).toHaveLength(255);
+    expect(sanitizeScratchUploadFileName(exact255)).toHaveLength(
+      SCRATCH_MAX_SAFE_FILENAME_LENGTH,
+    );
+
+    const over256 = `${"a".repeat(252)}.txt`;
+    const padded256 = ` ${exact255}`;
+    const trailingPadded256 = `${exact255} `;
+
+    for (const tooLong of [over256, padded256, trailingPadded256]) {
+      expect(tooLong).toHaveLength(256);
+      try {
+        sanitizeScratchUploadFileName(tooLong);
+        expect.unreachable("expected 256-char filename rejection");
+      } catch (err) {
+        expect(err).toMatchObject({
+          code: "PRECONDITION",
+          details: { reason: "invalid_file_reference" },
+        });
+      }
+    }
+  });
+
+  it("rejects root '.' and nested worktree root aliases while allowing dotfiles like '..env'", () => {
+    expect(() =>
+      resolveScratchAttachmentPath({
+        value: ".",
+        projectRepoPath: "/tmp/repo",
+        worktreePath: "/tmp/wt",
+      }),
+    ).toThrow(MaisterError);
+
+    expect(
+      resolveScratchAttachmentPath({
+        value: "..env",
+        projectRepoPath: "/tmp/repo",
+        worktreePath: "/tmp/wt",
+      }),
+    ).toBe("/tmp/wt/..env");
+
+    // Nested worktree inside repo must still reject '.' and '../wt' aliases to its root
+    // as well as the enclosing repo root itself.
+    for (const bad of [".", "./", "../wt", "..", "../.git/config", ".git/HEAD"]) {
+      try {
+        resolveScratchAttachmentPath({
+          value: bad,
+          projectRepoPath: "/tmp/repo",
+          worktreePath: "/tmp/repo/wt",
+        });
+        expect.unreachable(`expected rejection for ${bad}`);
+      } catch (err) {
+        expect(err).toMatchObject({
+          code: "PRECONDITION",
+          details: { reason: "invalid_file_reference" },
+        });
+      }
     }
   });
 });

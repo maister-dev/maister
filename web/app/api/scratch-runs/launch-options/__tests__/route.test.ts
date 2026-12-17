@@ -273,10 +273,16 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-function request(projectId?: string): NextRequest {
+function request(
+  projectId?: string,
+  params?: Record<string, string>,
+): NextRequest {
   const url = new URL("http://x/api/scratch-runs/launch-options");
 
   if (projectId) url.searchParams.set("projectId", projectId);
+  for (const [key, value] of Object.entries(params ?? {})) {
+    url.searchParams.set(key, value);
+  }
 
   return new Request(url) as NextRequest;
 }
@@ -364,10 +370,84 @@ describe("GET /api/scratch-runs/launch-options", () => {
     const body = (await res.json()) as { code?: string; message?: string };
 
     expect(res.status).toBe(409);
+    expect(res.headers.get("cache-control")).toBe("private, no-store");
     expect(body.code).toBe("PRECONDITION");
     expect(body.message).toBe("Project is not available");
     expect(body.message).not.toContain(projectB.id);
     expect(mocks.listBranches).not.toHaveBeenCalled();
+  });
+
+  it("excludes viewer-only memberships, returns 409 for requestedProjectId with zero launchable projects, sets Cache-Control: private, no-store, and forwards placement error reasons", async () => {
+    // 1. Viewer membership is excluded because launchRun requires member+.
+    state.memberships = [{ projectId: projectA.id, role: "viewer" }];
+    state.visibleProjects = [projectA];
+
+    const emptyRes = await GET(request());
+    const emptyBody = (await emptyRes.json()) as {
+      projects: unknown[];
+      selectedProjectId: string | null;
+    };
+
+    expect(emptyRes.status).toBe(200);
+    expect(emptyRes.headers.get("cache-control")).toBe("private, no-store");
+    expect(emptyBody.projects).toEqual([]);
+    expect(emptyBody.selectedProjectId).toBeNull();
+    expect(mocks.listBranches).not.toHaveBeenCalled();
+
+    // 2. Requesting a specific projectId when user has zero launchable projects returns 409 without echoing the id.
+    const missingReqRes = await GET(request(projectB.id));
+    const missingReqBody = (await missingReqRes.json()) as {
+      code?: string;
+      message?: string;
+    };
+
+    expect(missingReqRes.status).toBe(409);
+    expect(missingReqRes.headers.get("cache-control")).toBe(
+      "private, no-store",
+    );
+    expect(missingReqBody.code).toBe("PRECONDITION");
+    expect(missingReqBody.message).not.toContain(projectB.id);
+
+    // 3. Invalid placement selector returns 400 CONFIG with details.reason = invalid_placement.
+    state.memberships = [{ projectId: projectA.id, role: "member" }];
+    const invalidPlacementRes = await GET(
+      request(projectA.id, { placementKind: "pinned" }),
+    );
+    const invalidPlacementBody = (await invalidPlacementRes.json()) as {
+      code?: string;
+      details?: { reason?: string };
+    };
+
+    expect(invalidPlacementRes.status).toBe(400);
+    expect(invalidPlacementRes.headers.get("cache-control")).toBe(
+      "private, no-store",
+    );
+    expect(invalidPlacementBody).toMatchObject({
+      code: "CONFIG",
+      details: { reason: "invalid_placement" },
+    });
+
+    // 4. Pinned unknown/ineligible host returns 409 PRECONDITION with details.reason = host_ineligible.
+    const unknownHostId = "99999999-9999-4999-8999-999999999999";
+    const ineligibleRes = await GET(
+      request(projectA.id, {
+        placementKind: "pinned",
+        executionHostId: unknownHostId,
+      }),
+    );
+    const ineligibleBody = (await ineligibleRes.json()) as {
+      code?: string;
+      details?: { reason?: string };
+    };
+
+    expect(ineligibleRes.status).toBe(409);
+    expect(ineligibleRes.headers.get("cache-control")).toBe(
+      "private, no-store",
+    );
+    expect(ineligibleBody).toMatchObject({
+      code: "PRECONDITION",
+      details: { reason: "host_ineligible" },
+    });
   });
 
   it("surfaces branch listing failures without leaking another repo path", async () => {
@@ -502,6 +582,7 @@ describe("GET /api/scratch-runs/launch-options", () => {
     };
 
     expect(response.status).toBe(200);
+    expect(response.headers.get("cache-control")).toBe("private, no-store");
     expect(mocks.listBranches).not.toHaveBeenCalled();
     expect(mocks.listAddressedWorkspaceRefs).toHaveBeenCalledTimes(2);
     expect(body.branches).toContain("main");

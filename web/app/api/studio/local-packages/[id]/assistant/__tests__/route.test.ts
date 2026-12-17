@@ -42,7 +42,10 @@ function launchRequest(overrides: Record<string, unknown> = {}): NextRequest {
     `http://x/api/studio/local-packages/${packageId}/assistant`,
     {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: {
+        "content-type": "application/json",
+        origin: "http://x",
+      },
       body: JSON.stringify({
         sessionId: "sess-1",
         prompt: "add a flow",

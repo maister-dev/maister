@@ -11,6 +11,7 @@ const router = { push: vi.fn(), refresh: vi.fn() };
 const launcherProps: Array<{
   embedded?: boolean;
   initialProjectId?: string | null;
+  onBusyChange?: (busy: boolean) => void;
 }> = [];
 
 vi.mock("next-intl", () => ({
@@ -34,11 +35,13 @@ vi.mock("@/components/scratch/scratch-launcher", () => ({
   ScratchLauncher: (props: {
     embedded?: boolean;
     initialProjectId?: string | null;
+    onBusyChange?: (busy: boolean) => void;
     onLaunched: (response: { runId: string; dialogUrl?: string }) => void;
   }) => {
     launcherProps.push({
       embedded: props.embedded,
       initialProjectId: props.initialProjectId,
+      onBusyChange: props.onBusyChange,
     });
 
     return createElement(
@@ -221,7 +224,7 @@ describe("UIA-13 web/components/chrome/scratch-launch-popover.tsx", () => {
     expect(dialogOpen()).toBe(false);
   });
 
-  it("the embedded launcher owns refresh while the popover closes and navigates once", () => {
+  it("a launch from the embedded launcher closes the dialog and navigates without a duplicate router.refresh", () => {
     const host = mount(
       createElement(ScratchLaunchPopover, {
         label: "New scratch",
@@ -232,9 +235,10 @@ describe("UIA-13 web/components/chrome/scratch-launch-popover.tsx", () => {
     );
 
     act(() => host.querySelector<HTMLButtonElement>("button")!.click());
-    expect(launcherProps.at(-1)).toEqual({
+    expect(launcherProps.at(-1)).toMatchObject({
       embedded: true,
       initialProjectId: "proj-1",
+      onBusyChange: expect.any(Function),
     });
 
     act(() =>
@@ -246,6 +250,32 @@ describe("UIA-13 web/components/chrome/scratch-launch-popover.tsx", () => {
     expect(dialogOpen()).toBe(false);
     expect(router.push).toHaveBeenCalledWith("/scratch-runs/run-42");
     expect(router.push).toHaveBeenCalledTimes(1);
+    // ScratchLauncher.openRun already calls router.refresh(); the popover must not double-refresh.
     expect(router.refresh).not.toHaveBeenCalled();
+  });
+
+  it("blocks Escape dismissal while onBusyChange(true) is active and restores dismissal once idle", () => {
+    const host = mount(
+      createElement(ScratchLaunchPopover, {
+        label: "New scratch",
+        title: "Launch scratch session",
+        variant: "icon",
+      }),
+    );
+
+    act(() => host.querySelector<HTMLButtonElement>("button")!.click());
+    expect(dialogOpen()).toBe(true);
+
+    act(() => launcherProps.at(-1)?.onBusyChange?.(true));
+    act(() => {
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    });
+    expect(dialogOpen()).toBe(true);
+
+    act(() => launcherProps.at(-1)?.onBusyChange?.(false));
+    act(() => {
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    });
+    expect(dialogOpen()).toBe(false);
   });
 });
