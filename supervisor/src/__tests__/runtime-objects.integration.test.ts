@@ -11,6 +11,7 @@ import * as filesystem from "node:fs/promises";
 import { DatabaseSync } from "node:sqlite";
 import { createHash, randomUUID } from "node:crypto";
 import {
+  link,
   mkdtemp,
   rename,
   symlink,
@@ -1599,5 +1600,172 @@ describe("runtime object crash-gap recovery", () => {
       phase: "completed",
       httpStatus: 200,
     });
+  });
+
+  it("DELETE /runtime-objects/:id on a missing object checks hostKey before recording a replayable 409 runtime_object_missing receipt", async () => {
+    const host = await bootHost({ runtimeRoot: await tempRoot() });
+
+    booted.push(host);
+    const missingId = randomUUID();
+    const wrongHostKey = host.hostState.hostKey.replace(/.$/u, (ch) =>
+      ch === "a" ? "b" : "a",
+    );
+    const mismatchCommandId = randomUUID();
+    const mismatch = await postJson(
+      `${host.url}/runtime-objects/${missingId}`,
+      envelope(
+        "runtime_object.delete",
+        {
+          hostKey: wrongHostKey,
+          runId: `run-${randomUUID().slice(0, 8)}`,
+          assignmentId: randomUUID(),
+          assignmentEpoch: 1,
+        },
+        { generation: 1 },
+        mismatchCommandId,
+      ),
+      "DELETE",
+    );
+
+    expect(mismatch.status).toBe(409);
+    expect(mismatch.headers.get("x-maister-command-replayed")).toBeNull();
+    expect(mismatch.body).toMatchObject({
+      code: "PRECONDITION",
+      details: { reason: "host_mismatch" },
+    });
+    expect(host.hostState.getReceipt(mismatchCommandId)).toBeNull();
+    expect(
+      (await fetch(`${host.url}/commands/${mismatchCommandId}`)).status,
+    ).toBe(404);
+
+    const fence = {
+      hostKey: host.hostState.hostKey,
+      runId: `run-${randomUUID().slice(0, 8)}`,
+      assignmentId: randomUUID(),
+      assignmentEpoch: 1,
+    };
+    const matchCommandId = randomUUID();
+    const deleteBody = envelope(
+      "runtime_object.delete",
+      fence,
+      { generation: 1 },
+      matchCommandId,
+    );
+    const first = await postJson(
+      `${host.url}/runtime-objects/${missingId}`,
+      deleteBody,
+      "DELETE",
+    );
+
+    expect(first.status).toBe(409);
+    expect(first.headers.get("x-maister-command-replayed")).toBeNull();
+    expect(first.body).toMatchObject({
+      code: "PRECONDITION",
+      details: { reason: "runtime_object_missing" },
+    });
+    expect(host.hostState.getReceipt(matchCommandId)).toMatchObject({
+      commandId: matchCommandId,
+      kind: "runtime_object.delete",
+      phase: "rejected",
+      httpStatus: 409,
+      body: {
+        code: "PRECONDITION",
+        details: { reason: "runtime_object_missing" },
+      },
+    });
+    const lookup = await fetch(`${host.url}/commands/${matchCommandId}`);
+
+    expect(lookup.status).toBe(200);
+    expect(await lookup.json()).toMatchObject({
+      commandId: matchCommandId,
+      phase: "rejected",
+      httpStatus: 409,
+    });
+    expect(objectEvents(host, missingId)).toEqual([]);
+
+    const replay = await postJson(
+      `${host.url}/runtime-objects/${missingId}`,
+      deleteBody,
+      "DELETE",
+    );
+
+    expect(replay.status).toBe(409);
+    expect(replay.headers.get("x-maister-command-replayed")).toBe("true");
+    expect(replay.body).toMatchObject({
+      code: "PRECONDITION",
+      details: { reason: "runtime_object_missing" },
+    });
+  });
+
+  it("rejects hardlinked (nlink > 1) runtime objects in resolvePromptReference", async () => {
+    const host = await bootHost({ runtimeRoot: await tempRoot() });
+
+    booted.push(host);
+    const fence = {
+      hostKey: host.hostState.hostKey,
+      assignmentId: randomUUID(),
+      assignmentEpoch: 1,
+      runId: `run-${randomUUID().slice(0, 8)}`,
+    };
+    const objectId = randomUUID();
+    const reserved = await postJson(
+      `${host.url}/runtime-objects`,
+      envelope("runtime_object.reserve", fence, {
+        objectId,
+        kind: "attachment",
+        logicalName: "note.txt",
+        mimeType: "text/plain",
+        sizeBytes: payload.byteLength,
+        sha256: checksum,
+        generation: 1,
+        retentionClass: "run",
+      }),
+    );
+
+    expect(reserved.status).toBe(201);
+    const uploaded = await upload(
+      host,
+      objectId,
+      uploadHeaders(fence, randomUUID()),
+    );
+
+    expect(uploaded.status).toBe(200);
+    await uploaded.body?.cancel();
+
+    const row = host.hostState.getRuntimeObject(objectId)!;
+    const objects = new RuntimeObjectRegistry(
+      host.hostState,
+      dirname(row.privatePath),
+    );
+    const hardlinkPath = join(host.runtimeRoot, "object-hardlink-alias");
+
+    await link(row.privatePath, hardlinkPath);
+    try {
+      await expect(
+        objects.resolvePromptReference({
+          objectId,
+          runId: fence.runId,
+          assignmentId: fence.assignmentId,
+          assignmentEpoch: fence.assignmentEpoch,
+          expectedKind: "attachment",
+        }),
+      ).rejects.toMatchObject({
+        code: "PRECONDITION",
+        details: { reason: "runtime_object_integrity_mismatch" },
+      });
+    } finally {
+      await unlink(hardlinkPath).catch(() => {});
+    }
+
+    const resolved = await objects.resolvePromptReference({
+      objectId,
+      runId: fence.runId,
+      assignmentId: fence.assignmentId,
+      assignmentEpoch: fence.assignmentEpoch,
+      expectedKind: "attachment",
+    });
+
+    expect(resolved.metadata.objectId).toBe(objectId);
+    expect(resolved.metadata.sha256).toBe(checksum);
   });
 });

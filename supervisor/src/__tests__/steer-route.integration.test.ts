@@ -270,31 +270,86 @@ describe("POST /sessions/:id/steer (ADR-182)", () => {
   });
 
   it("honors an interrupt accepted while a prompt is waiting at the steer barrier", async () => {
-    const stack = await boot(["--steering"]);
+    const root = await mkdtemp(join(tmpdir(), "steer-route-"));
+    const hold = join(root, "steer.release");
+    const stack = await boot(
+      ["--steering", "--controlled-prompt", "--steer-hold-file", hold],
+      { root },
+    );
     const session = await openSession(stack);
     const entry = stack.host.registry.get(session.sessionId)!;
-    let release!: () => void;
+    const first = await startPrompt(stack, session, "first");
 
-    entry.record.steerInFlight = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    const parentCommandId = await startPrompt(stack, session);
-    const cancel = await postJson(
-      `${stack.host.url}/sessions/${session.sessionId}/cancel`,
-      envelope("session.cancel", session.fence, {}),
+    await waitForInvocations(
+      stack.log,
+      (rows) => count(rows, "session/prompt") === 1,
     );
+    const steered = steer(stack, session, steerBody(session, first, "held"));
 
-    release();
-    expect(cancel.body.cancelled).toBe(true);
-    await waitFor(
-      () =>
-        stack.host.hostState.getReceipt(parentCommandId)?.phase === "completed",
-      5_000,
-    );
-    expect(
-      stack.host.hostState.getReceipt(parentCommandId)?.body,
-    ).toMatchObject({ stopReason: "cancelled" });
-    expect(count(await invocations(stack.log), "session/prompt")).toBe(0);
+    try {
+      await waitForInvocations(
+        stack.log,
+        (rows) => count(rows, "_session/steering/received") === 1,
+      );
+      await releasePrompt(stack, session, first);
+      const realBarrier = entry.record.steerInFlight;
+
+      if (!realBarrier) {
+        throw new Error("Expected steerInFlight barrier to be active");
+      }
+      let markBarrierReached!: () => void;
+      const barrierReached = new Promise<void>((resolve) => {
+        markBarrierReached = resolve;
+      });
+      const originalThen = realBarrier.then.bind(realBarrier);
+
+      realBarrier.then = ((onFulfilled, onRejected) => {
+        realBarrier.then = originalThen;
+        markBarrierReached();
+
+        return originalThen(onFulfilled, onRejected);
+      }) as typeof realBarrier.then;
+
+      const parentCommandId = await startPrompt(stack, session, "second");
+
+      // Wait until executePromptTurn has actually awaited entry.record.steerInFlight.
+      await barrierReached;
+      expect(
+        stack.host.hostState.getReceipt(parentCommandId)?.phase,
+      ).toBe("accepted");
+
+      const cancel = await postJson(
+        `${stack.host.url}/sessions/${session.sessionId}/cancel`,
+        envelope("session.cancel", session.fence, {}),
+      );
+
+      expect(cancel.body.cancelled).toBe(true);
+      await waitForInvocations(
+        stack.log,
+        (rows) => count(rows, "session/cancel") === 1,
+      );
+      expect(
+        stack.host.hostState.getReceipt(parentCommandId)?.phase,
+      ).toBe("accepted");
+
+      await writeFile(hold, "");
+      const steerReply = await steered;
+
+      expect(steerReply.status).toBe(409);
+      await waitFor(
+        () =>
+          stack.host.hostState.getReceipt(parentCommandId)?.phase ===
+          "completed",
+        5_000,
+      );
+      expect(
+        stack.host.hostState.getReceipt(parentCommandId)?.body,
+      ).toMatchObject({ stopReason: "cancelled" });
+      expect(count(await invocations(stack.log), "session/prompt")).toBe(1);
+    } finally {
+      await writeFile(hold, "").catch(() => {});
+      await steered.catch(() => {});
+    }
   });
 
   it("refuses a bare body by name and an unknown session as retryable", async () => {

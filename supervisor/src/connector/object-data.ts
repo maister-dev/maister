@@ -644,7 +644,7 @@ export async function receiveMultiWindowUpload(
       }
       const ticketSignal = AbortSignal.any([
         attemptSignal,
-        AbortSignal.timeout(ticketBudgetMs),
+        AbortSignal.timeout(Math.max(1, Math.floor(ticketBudgetMs))),
       ]);
 
       if (mode === "wss") {
@@ -792,7 +792,7 @@ export async function receiveMultiWindowUpload(
             const timeoutError = new Error("window_final_reply_timeout");
             attemptAbort.abort(timeoutError);
             reject(timeoutError);
-          }, finalReplyBudgetMs);
+          }, Math.max(1, Math.floor(finalReplyBudgetMs)));
           timer.unref();
           putPromise.then(
             (value) => {
@@ -821,7 +821,7 @@ export async function receiveMultiWindowUpload(
       }
       const nextSignal = AbortSignal.any([
         attemptSignal,
-        AbortSignal.timeout(nextWindowBudget),
+        AbortSignal.timeout(Math.max(1, Math.floor(nextWindowBudget))),
       ]);
       currentOffer = await nextWindowOffer(
         currentOffer.payload.windowIndex + 1,
@@ -923,6 +923,31 @@ async function writeWorkloadUpload(
 
   return new Promise<ExecutionHostReadResult>((resolve, reject) => {
     let settled = false;
+    let responseStarted = false;
+    let deferredWriteTimer: ReturnType<typeof setTimeout> | undefined;
+    let resolveDelivered!: () => void;
+    let rejectDelivered!: (error: unknown) => void;
+    let deliveredSettled = false;
+    const delivered = new Promise<void>((res, rej) => {
+      resolveDelivered = () => {
+        if (deliveredSettled) return;
+        deliveredSettled = true;
+        res();
+      };
+      rejectDelivered = (error: unknown) => {
+        if (deliveredSettled) return;
+        deliveredSettled = true;
+        rej(error);
+      };
+    });
+    void delivered.catch(() => undefined);
+    const cleanup = (): void => {
+      if (deferredWriteTimer !== undefined) {
+        clearTimeout(deferredWriteTimer);
+        deferredWriteTimer = undefined;
+      }
+      signal.removeEventListener("abort", onAbort);
+    };
     const settle = (
       outcome:
         | Readonly<{ ok: true; value: ExecutionHostReadResult }>
@@ -930,8 +955,17 @@ async function writeWorkloadUpload(
     ): void => {
       if (settled) return;
       settled = true;
+      cleanup();
       if (outcome.ok) resolve(outcome.value);
       else reject(outcome.error);
+    };
+    const isEarlyWriteClose = (error: unknown): boolean => {
+      const code = (error as NodeJS.ErrnoException | null | undefined)?.code;
+      return (
+        code === "EPIPE" ||
+        code === "ECONNRESET" ||
+        code === "ERR_STREAM_PREMATURE_CLOSE"
+      );
     };
     const request = httpRequest(
       {
@@ -954,6 +988,11 @@ async function writeWorkloadUpload(
         },
       },
       (response) => {
+        responseStarted = true;
+        if (deferredWriteTimer !== undefined) {
+          clearTimeout(deferredWriteTimer);
+          deferredWriteTimer = undefined;
+        }
         const chunks: Buffer[] = [];
         let replyLength = 0;
         let responseComplete = false;
@@ -1007,12 +1046,50 @@ async function writeWorkloadUpload(
         });
       },
     );
-    request.once("error", (error) => settle({ ok: false, error }));
-    const delivered = pipeline(source, checked, request, { signal });
-    void delivered.catch((err: unknown) => {
+    const onAbort = (): void => {
+      const error = signal.reason ?? new Error("Upload aborted");
+      rejectDelivered(error);
+      checked.unpipe(request);
+      checked.destroy();
+      request.destroy(error instanceof Error ? error : new Error("Upload aborted"));
+      settle({ ok: false, error });
+    };
+    const onWriteError = (error: unknown): void => {
+      rejectDelivered(error);
       if (settled) return;
-      request.destroy(err instanceof Error ? err : new Error("Upload stream failed"));
+      checked.unpipe(request);
+      checked.destroy();
+      // When the workload closes early after writing a 409 or replayed 200 and
+      // the request body exceeds SO_SNDBUF, EPIPE can beat the "response" event.
+      if (isEarlyWriteClose(error) && !signal.aborted) {
+        if (responseStarted) return;
+        if (deferredWriteTimer === undefined) {
+          deferredWriteTimer = setTimeout(() => {
+            if (settled || responseStarted) return;
+            const err = error instanceof Error ? error : new Error("Upload stream failed");
+            request.destroy(err);
+            settle({ ok: false, error: err });
+          }, 50);
+          deferredWriteTimer.unref();
+        }
+        return;
+      }
+      const err = error instanceof Error ? error : new Error("Upload stream failed");
+      request.destroy(err);
       settle({ ok: false, error: err });
-    });
+    };
+    if (signal.aborted) {
+      onAbort();
+      return;
+    }
+    signal.addEventListener("abort", onAbort, { once: true });
+    request.on("error", onWriteError);
+    request.once("finish", resolveDelivered);
+    source.once("error", onWriteError);
+    checked.once("error", onWriteError);
+    // Flush headers immediately so early 409 / replayed 200 responses arrive
+    // before a 64 KiB body chunk fills the Unix-domain socket send buffer.
+    request.flushHeaders();
+    source.pipe(checked).pipe(request);
   });
 }

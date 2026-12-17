@@ -642,7 +642,7 @@ export function bindWorkloadControl(
     if (!Number.isFinite(parsed))
       throw new Error("Execution host lease received an invalid serverTime");
     const started = performance.now();
-    return () => parsed + performance.now() - started;
+    return () => Math.trunc(parsed + performance.now() - started);
   });
   void clock.catch(() => undefined);
   socket.once("close", () => {

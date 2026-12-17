@@ -1,3 +1,10 @@
+import type { SessionEvent } from "../types";
+import type {
+  WorkspacePrepareInput,
+  WorkspacePrepareReceipt,
+} from "../../../runtime/workspace-prepare";
+
+import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import {
@@ -5,6 +12,7 @@ import {
   link,
   mkdir,
   mkdtemp,
+  open,
   readFile,
   realpath,
   rename,
@@ -14,12 +22,19 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { promisify } from "node:util";
 
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { HOST_STATE_FILE } from "../host-state";
-import { TurnWorkspaceViewStore } from "../prompt-confinement";
+import { EXECUTION_HOST_KEY_HEADER } from "../../../runtime/execution-host-address";
+import { HOST_STATE_FILE, openHostState, type HostState } from "../host-state";
+import {
+  TurnWorkspaceViewStore,
+  readConfinedWorkspaceFile,
+} from "../prompt-confinement";
+import { SESSION_EVENT_CHANNEL } from "../registry";
+import { MAX_RUNTIME_OBJECT_BYTES } from "../runtime-objects";
 
 import {
   adoptDirectory,
@@ -29,10 +44,18 @@ import {
   createBody,
   envelope,
   postJson,
+  silentLogger,
+  waitFor,
   type BootedHost,
 } from "./_fixtures/boot-host";
 
+const exec = promisify(execFile);
+const IMAGE_PROBE_FIXTURE = fileURLToPath(
+  new URL("./_fixtures/mock-acp-image-probe.mjs", import.meta.url),
+);
+
 const booted: BootedHost[] = [];
+const extraStates: HostState[] = [];
 const tempDirs: string[] = [];
 
 // Minimal valid 2x3 RGBA PNG generated deterministically (IHDR + IDAT + IEND)
@@ -43,10 +66,15 @@ const VALID_PNG_BYTES = Buffer.from(
     "0000000049454e44ae426082",
   "hex",
 );
+const VALID_JPEG_BYTES = Buffer.from(
+  "ffd8ffe000104a46494600010100000100010000ffd9",
+  "hex",
+);
 
 afterEach(async () => {
   delete process.env.MAISTER_ACP_INVOCATION_LOG;
   for (const host of booted.splice(0)) await host.stop();
+  for (const state of extraStates.splice(0)) state.close();
   for (const dir of tempDirs.splice(0)) {
     await chmod(dir, 0o700).catch(() => {});
     await cleanupRuntimeRoot(dir);
@@ -773,5 +801,1036 @@ describe("T24 — Host-confined workspace_file_ref & ordered ACP resource verifi
     });
 
     await store.releaseTurnViews("run-edge");
+  });
+
+  it("rejects FIFO, intra-workspace symlinks, and >25 MiB sparse files without reading or invoking ACP, and accepts ..env", async () => {
+    const root = await makeTempDir("sid10-confined-");
+    const ws = join(root, "ws");
+
+    await mkdir(join(ws, "inside-dir"), { recursive: true });
+    await writeFile(join(ws, "inside-target.txt"), "inside-only");
+    await writeFile(join(ws, "inside-dir", "leaf.txt"), "nested-inside");
+    await symlink("inside-target.txt", join(ws, "intra-sym-file.txt"));
+    await symlink(join(ws, "inside-target.txt"), join(ws, "intra-abs-sym.txt"));
+    await symlink(join(ws, "inside-dir"), join(ws, "intra-sym-dir"));
+    const dotDotEnvBytes = Buffer.from("DOTDOT_ENV=accepted\n", "utf8");
+
+    await writeFile(join(ws, "..env"), dotDotEnvBytes);
+
+    const oversizedPath = join(ws, "too-big.bin");
+    const oversizedSize = MAX_RUNTIME_OBJECT_BYTES + 1;
+    const fh = await open(oversizedPath, "w");
+
+    try {
+      await fh.truncate(oversizedSize);
+    } finally {
+      await fh.close();
+    }
+
+    const rejectedPaths = [
+      "intra-sym-file.txt",
+      "intra-abs-sym.txt",
+      "intra-sym-dir/leaf.txt",
+      "too-big.bin",
+    ];
+
+    if (process.platform !== "win32") {
+      await exec("mkfifo", [join(ws, "pipe.fifo")]);
+      rejectedPaths.push("pipe.fifo");
+    }
+
+    const logFile = join(root, "acp.jsonl");
+
+    process.env.MAISTER_ACP_INVOCATION_LOG = logFile;
+    const host = await bootHost({
+      runtimeRoot: join(root, "runtime"),
+      workspaceRoots: [root],
+      fixture: "mock-acp-resource-reader.mjs",
+    });
+
+    booted.push(host);
+    const sess = await createReaderSession({
+      host,
+      workspaceDir: ws,
+      runId: `run-confined-${randomUUID().slice(0, 8)}`,
+      assignmentId: randomUUID(),
+    });
+
+    const fileRoot = host.hostState.getWorkspace(sess.executionWorkspaceId)!
+      .fileRoots!.workspace;
+    let chunksRead = 0;
+
+    await expect(
+      readConfinedWorkspaceFile({
+        root: fileRoot,
+        relativePath: "too-big.bin",
+        onChunk: () => {
+          chunksRead += 1;
+        },
+      }),
+    ).rejects.toMatchObject({
+      code: "PRECONDITION",
+      details: { reason: "invalid_file_reference" },
+    });
+    expect(chunksRead).toBe(0);
+
+    for (const relativePath of rejectedPaths) {
+      const res = await completePrompt(
+        host,
+        sess.sessionId,
+        envelope("session.prompt", sess.fence, {
+          stepId: "scratch-dialog",
+          prompt: "reject bad file",
+          contentBlocks: [
+            { type: "workspace_file_ref", relativePath, ordinal: 0 },
+          ],
+        }),
+      );
+
+      expect(res.status, `expected 409 for ${relativePath}`).toBe(409);
+      expect(res.body.details).toMatchObject({
+        reason: "invalid_file_reference",
+      });
+    }
+    expect(existsSync(logFile)).toBe(false);
+
+    // `..env` is a valid filename (not `..`) for both workspace_file_ref and file:// link.
+    const dotDotRef = await completePrompt(
+      host,
+      sess.sessionId,
+      envelope("session.prompt", sess.fence, {
+        stepId: "scratch-dialog",
+        prompt: "read ..env",
+        contentBlocks: [
+          {
+            type: "workspace_file_ref",
+            relativePath: "..env",
+            ordinal: 0,
+            name: "..env",
+          },
+          {
+            type: "resource_link",
+            uri: pathToFileURL(join(ws, "..env")).href,
+            name: "..env",
+          },
+        ],
+      }),
+    );
+
+    expect(dotDotRef.status).toBe(200);
+    const lines = (await readFile(logFile, "utf8"))
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as { blocks: Array<Record<string, unknown>> });
+
+    expect(lines).toHaveLength(1);
+    const expectedSha = createHash("sha256").update(dotDotEnvBytes).digest("hex");
+
+    expect(lines[0]!.blocks[1]).toMatchObject({
+      type: "resource_link",
+      name: "..env",
+      byteSize: dotDotEnvBytes.byteLength,
+      sha256: expectedSha,
+      readOnly: true,
+    });
+    expect(lines[0]!.blocks[2]).toMatchObject({
+      type: "resource_link",
+      name: "..env",
+      byteSize: dotDotEnvBytes.byteLength,
+      sha256: expectedSha,
+      readOnly: true,
+    });
+  });
+
+  it("enforces forbidCallerFileLinks on host-owned workspaces while still allowing workspace_file_ref", async () => {
+    const root = await makeTempDir("sid10-host-owned-");
+    const logFile = join(root, "acp.jsonl");
+
+    process.env.MAISTER_ACP_INVOCATION_LOG = logFile;
+    const host = await bootHost({
+      runtimeRoot: join(root, "runtime"),
+      workspaceRoots: [root],
+      fixture: "mock-acp-resource-reader.mjs",
+    });
+
+    booted.push(host);
+    const owner = {
+      kind: "assignment" as const,
+      hostKey: host.hostState.hostKey,
+      runId: randomUUID(),
+      assignmentId: randomUUID(),
+      assignmentEpoch: 1,
+    };
+    const addressed = (path: string, body?: unknown) =>
+      fetch(`${host.url}${path}`, {
+        method: body === undefined ? "GET" : "POST",
+        headers: {
+          [EXECUTION_HOST_KEY_HEADER]: host.hostState.hostKey,
+          ...(body === undefined ? {} : { "content-type": "application/json" }),
+        },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+    const waitWsReceipt = (id: string) =>
+      vi.waitFor(
+        async () => {
+          const res = await addressed(`/v1/commands/${id}`);
+
+          expect(res.status).toBe(200);
+          const json = (await res.json()) as { phase: string };
+
+          expect(json.phase).not.toBe("accepted");
+
+          return json;
+        },
+        { timeout: 10_000 },
+      );
+
+    const inputDigest = "a".repeat(64);
+    const prepareId = randomUUID();
+    const prepareRes = await addressed("/v1/workspaces/prepare", {
+      workspaceProtocol: 1,
+      command: {
+        id: prepareId,
+        kind: "workspace.prepare",
+        issuedAt: new Date().toISOString(),
+      },
+      owner,
+      payload: {
+        mode: "emptyDirectory",
+        inputDigest,
+      } satisfies WorkspacePrepareInput,
+    });
+
+    expect(prepareRes.status).toBe(202);
+    const prepared = (await waitWsReceipt(prepareId)) as WorkspacePrepareReceipt;
+
+    if (prepared.phase !== "completed") {
+      throw new Error(`prepare failed: ${JSON.stringify(prepared)}`);
+    }
+    const { handle, generation } = prepared.result.workspace;
+    const fence = {
+      hostKey: owner.hostKey,
+      runId: owner.runId,
+      assignmentId: owner.assignmentId,
+      assignmentEpoch: owner.assignmentEpoch,
+    };
+    const seal = async (
+      kind: "capability_profile" | "capability_instructions",
+      logicalName: string,
+      content: string,
+    ) => {
+      const objectId = randomUUID();
+      const sha256 = createHash("sha256").update(content).digest("hex");
+      const reserved = await postJson(
+        `${host.url}/runtime-objects`,
+        envelope("runtime_object.reserve", fence, {
+          objectId,
+          kind,
+          logicalName,
+          mimeType:
+            kind === "capability_profile" ? "application/json" : "text/markdown",
+          sizeBytes: Buffer.byteLength(content),
+          sha256,
+          generation: 1,
+          retentionClass: "run",
+        }),
+      );
+
+      expect(reserved.status).toBe(201);
+      const uploaded = await fetch(
+        `${host.url}/runtime-objects/${objectId}/content`,
+        {
+          method: "PUT",
+          headers: {
+            "content-type": "application/octet-stream",
+            "content-length": String(Buffer.byteLength(content)),
+            "content-digest": `sha-256=:${Buffer.from(sha256, "hex").toString("base64")}:`,
+            "x-maister-command-id": randomUUID(),
+            "x-maister-command-issued-at": new Date().toISOString(),
+            "x-maister-assignment-id": owner.assignmentId,
+            "x-maister-assignment-epoch": String(owner.assignmentEpoch),
+            "x-maister-object-generation": "1",
+            "x-maister-sha256": sha256,
+          },
+          body: content,
+        },
+      );
+
+      expect(uploaded.status).toBe(200);
+      await uploaded.body?.cancel();
+
+      return { objectId, sha256 };
+    };
+    const workload = await seal(
+      "capability_instructions",
+      "workload-declarations.json",
+      "[]",
+    );
+    const manifest = await seal(
+      "capability_profile",
+      "workspace-inputs.json",
+      JSON.stringify({
+        version: 1,
+        workspaceInputDigest: inputDigest,
+        files: [{ path: "workload-declarations.json", ...workload }],
+      }),
+    );
+    const matId = randomUUID();
+    const matRes = await addressed(`/v1/workspaces/${handle}/materialization`, {
+      workspaceProtocol: 1,
+      command: {
+        id: matId,
+        kind: "workspace.materialize",
+        issuedAt: new Date().toISOString(),
+      },
+      owner,
+      payload: {
+        generation,
+        manifestDigest: manifest.sha256,
+        objects: [manifest, workload],
+      },
+    });
+
+    expect(matRes.status).toBe(202);
+    expect(await waitWsReceipt(matId)).toMatchObject({ phase: "completed" });
+
+    const owned = host.hostState.getWorkspace(handle)!;
+    const noteBytes = Buffer.from("host-owned-file-content\n", "utf8");
+    const notePath = join(owned.realPath, "note.txt");
+
+    await writeFile(notePath, noteBytes);
+
+    const created = await postJson(
+      `${host.url}/sessions`,
+      envelope("session.create", fence, {
+        executionWorkspaceId: handle,
+        stepId: "scratch-dialog",
+        executor: { agent: "claude", model: "test" },
+      }),
+    );
+
+    expect(created.status).toBe(201);
+    const sessionId = (created.body as { sessionId: string }).sessionId;
+    const entry = host.registry.get(sessionId)!;
+
+    expect(entry.record.workspaceOwnershipKind).toBe("host_owned");
+    const readerChunks: string[] = [];
+
+    entry.emitter.on(SESSION_EVENT_CHANNEL, (event: SessionEvent) => {
+      if (event.type !== "session.update") return;
+      const update = event.update as {
+        sessionUpdate?: string;
+        content?: { type?: string; text?: string };
+      } | null;
+
+      if (
+        update?.sessionUpdate === "agent_message_chunk" &&
+        update.content?.type === "text" &&
+        typeof update.content.text === "string"
+      ) {
+        readerChunks.push(update.content.text);
+      }
+    });
+
+    for (const block of [
+      {
+        type: "resource_link",
+        uri: pathToFileURL(notePath).href,
+        name: "note.txt",
+      },
+      {
+        type: "resource",
+        resource: {
+          uri: pathToFileURL(notePath).href,
+          text: "inline",
+        },
+      },
+    ]) {
+      const rejected = await completePrompt(
+        host,
+        sessionId,
+        envelope("session.prompt", fence, {
+          stepId: "scratch-dialog",
+          prompt: "raw link forbidden",
+          contentBlocks: [block],
+        }),
+      );
+
+      expect(rejected.status).toBe(409);
+      expect(rejected.body.details).toMatchObject({
+        reason: "invalid_file_reference",
+      });
+    }
+    expect(existsSync(logFile)).toBe(false);
+    expect(readerChunks).toEqual([]);
+
+    const allowed = await completePrompt(
+      host,
+      sessionId,
+      envelope("session.prompt", fence, {
+        stepId: "scratch-dialog",
+        prompt: "negotiated ref allowed",
+        contentBlocks: [
+          {
+            type: "workspace_file_ref",
+            relativePath: "note.txt",
+            ordinal: 0,
+            name: "note.txt",
+          },
+        ],
+      }),
+    );
+
+    expect(allowed.status).toBe(200);
+    expect(allowed.body).toMatchObject({ stopReason: "end_turn" });
+    expect(readerChunks).toHaveLength(1);
+    const report = JSON.parse(readerChunks[0]!) as {
+      blocks: Array<Record<string, unknown>>;
+    };
+
+    expect(report.blocks[1]).toMatchObject({
+      type: "resource_link",
+      name: "note.txt",
+      byteSize: noteBytes.byteLength,
+      sha256: createHash("sha256").update(noteBytes).digest("hex"),
+    });
+  });
+
+  it("refuses adopting <stateDir>/turn-views and in-memory <runtimeRoot>/turn-views", async () => {
+    const root = await makeTempDir("sid10-turn-views-adopt-");
+    const runtimeRoot = join(root, "runtime");
+    const stateDir = join(root, "state");
+
+    await mkdir(runtimeRoot, { recursive: true });
+    await mkdir(stateDir, { recursive: true });
+    const host = await bootHost({
+      runtimeRoot,
+      stateDir,
+      workspaceRoots: [root],
+    });
+
+    booted.push(host);
+    const stateTurnViews = join(stateDir, "turn-views");
+    const stateTurnViewsNested = join(stateTurnViews, "nested");
+
+    await mkdir(stateTurnViewsNested, { recursive: true });
+    const fence = {
+      hostKey: host.hostState.hostKey,
+      runId: "adopt-turn-views-disk",
+      assignmentId: randomUUID(),
+      assignmentEpoch: 1,
+    };
+
+    for (const candidate of [stateTurnViews, stateTurnViewsNested]) {
+      const res = await postJson(
+        `${host.url}/workspaces/adopt`,
+        envelope("workspace.adopt", fence, {
+          runId: fence.runId,
+          projectSlug: "demo",
+          kind: "directory",
+          path: candidate,
+        }),
+      );
+
+      expect(res.status).toBe(409);
+      expect(res.body.details).toMatchObject({
+        reason: "workspace_rejected",
+        rule: "inside_state_dir",
+      });
+    }
+
+    const memRuntime = join(root, "mem-runtime");
+
+    await mkdir(memRuntime, { recursive: true });
+    const memState = openHostState({ inMemory: true, logger: silentLogger });
+
+    extraStates.push(memState);
+    const memHost = await bootHost({
+      runtimeRoot: memRuntime,
+      hostState: memState,
+      workspaceRoots: [root, memRuntime],
+    });
+
+    booted.push(memHost);
+    const memTurnViews = join(memRuntime, "turn-views");
+    const memTurnViewsNested = join(memTurnViews, "nested");
+
+    await mkdir(memTurnViewsNested, { recursive: true });
+    const memFence = {
+      hostKey: memHost.hostState.hostKey,
+      runId: "adopt-turn-views-mem",
+      assignmentId: randomUUID(),
+      assignmentEpoch: 1,
+    };
+
+    for (const candidate of [memTurnViews, memTurnViewsNested]) {
+      const res = await postJson(
+        `${memHost.url}/workspaces/adopt`,
+        envelope("workspace.adopt", memFence, {
+          runId: memFence.runId,
+          projectSlug: "demo",
+          kind: "directory",
+          path: candidate,
+        }),
+      );
+
+      expect(res.status).toBe(409);
+      expect(res.body.details).toMatchObject({
+        reason: "workspace_rejected",
+        rule: "inside_state_dir",
+      });
+    }
+  });
+
+  it("isolates turn views across sibling sessions and workspaces, and tracks turn-view: spool reservations", async () => {
+    const root = await makeTempDir("sid10-isolation-");
+    const wsA = join(root, "ws-a");
+    const wsB = join(root, "ws-b");
+    const wsC = join(root, "ws-c");
+
+    await Promise.all([
+      mkdir(wsA, { recursive: true }),
+      mkdir(wsB, { recursive: true }),
+      mkdir(wsC, { recursive: true }),
+    ]);
+    const bytesA = Buffer.alloc(4_096, 0x61);
+    const bytesB = Buffer.alloc(8_192, 0x62);
+    const bytesC = Buffer.alloc(12_288, 0x63);
+
+    await Promise.all([
+      writeFile(join(wsA, "a.txt"), bytesA),
+      writeFile(join(wsB, "b.txt"), bytesB),
+      writeFile(join(wsC, "c.txt"), bytesC),
+    ]);
+
+    const logFile = join(root, "probe.jsonl");
+
+    process.env.MAISTER_ACP_INVOCATION_LOG = logFile;
+    const host = await bootHost({
+      runtimeRoot: join(root, "runtime"),
+      workspaceRoots: [root],
+      spawnOverrides: {
+        binary: process.execPath,
+        preArgs: [IMAGE_PROBE_FIXTURE, "--controlled-prompt"],
+      },
+    });
+
+    booted.push(host);
+    const runId = `run-iso-${randomUUID().slice(0, 8)}`;
+    const fence = {
+      hostKey: host.hostState.hostKey,
+      runId,
+      assignmentId: randomUUID(),
+      assignmentEpoch: 1,
+    };
+    const adoptFresh = async (dir: string) => {
+      const res = await postJson(
+        `${host.url}/workspaces/adopt`,
+        envelope("workspace.adopt", fence, {
+          runId,
+          projectSlug: "demo",
+          kind: "directory",
+          path: dir,
+        }),
+      );
+
+      expect(res.status).toBe(200);
+
+      return (res.body as { executionWorkspaceId: string }).executionWorkspaceId;
+    };
+    const wsAId = await adoptFresh(wsA);
+    const wsBId = await adoptFresh(wsB);
+    const wsCId = await adoptFresh(wsC);
+
+    const openProbeSession = async (executionWorkspaceId: string) => {
+      const res = await postJson(
+        `${host.url}/sessions`,
+        envelope("session.create", fence, {
+          executionWorkspaceId,
+          stepId: "scratch-dialog",
+          executor: { agent: "claude", model: "test" },
+        }),
+      );
+
+      expect(res.status).toBe(201);
+
+      return (res.body as { sessionId: string }).sessionId;
+    };
+    const readProbeRows = async () => {
+      try {
+        return (await readFile(logFile, "utf8"))
+          .trim()
+          .split("\n")
+          .filter(Boolean)
+          .map(
+            (line) =>
+              JSON.parse(line) as {
+                method: string;
+                blocks: Array<{ type: string; fsPath?: string; name?: string }>;
+              },
+          );
+      } catch {
+        return [];
+      }
+    };
+    const turnViewSpools = () => {
+      const db = new DatabaseSync(join(host.stateDir, HOST_STATE_FILE), {
+        readOnly: true,
+      });
+
+      try {
+        return db
+          .prepare(
+            "SELECT file_id, kind, capacity_bytes, written_bytes, sealed FROM runtime_files WHERE file_id LIKE 'turn-view:%' ORDER BY written_bytes ASC",
+          )
+          .all() as Array<{
+          file_id: string;
+          kind: string;
+          capacity_bytes: number;
+          written_bytes: number;
+          sealed: number;
+        }>;
+      } finally {
+        db.close();
+      }
+    };
+    const startRefPrompt = async (sessionId: string, relativePath: string) => {
+      const body = envelope("session.prompt", fence, {
+        stepId: "scratch-dialog",
+        prompt: `hold ${relativePath}`,
+        contentBlocks: [{ type: "workspace_file_ref", relativePath, ordinal: 0 }],
+      });
+      const res = await postJson(
+        `${host.url}/sessions/${sessionId}/prompts`,
+        body,
+      );
+
+      expect(res.status).toBe(202);
+
+      return body.command.id;
+    };
+
+    const sessA = await openProbeSession(wsAId);
+    const sessB = await openProbeSession(wsBId);
+    const sessC = await openProbeSession(wsCId);
+    const budgetBefore = host.hostState.runtimeFileBudget().chargedBytes;
+
+    expect(turnViewSpools()).toEqual([]);
+
+    const cmdA = await startRefPrompt(sessA, "a.txt");
+    const cmdB = await startRefPrompt(sessB, "b.txt");
+    const cmdC = await startRefPrompt(sessC, "c.txt");
+
+    await vi.waitFor(async () => {
+      expect(await readProbeRows()).toHaveLength(3);
+    });
+    const rows = await readProbeRows();
+    const viewPathFor = (name: string) => {
+      const row = rows.find((r) => r.blocks.some((b) => b.name === name));
+      const block = row?.blocks.find((b) => b.name === name);
+
+      if (!block?.fsPath) throw new Error(`Missing view path for ${name}`);
+
+      return block.fsPath;
+    };
+    const viewA = viewPathFor("a.txt");
+    const viewB = viewPathFor("b.txt");
+    const viewC = viewPathFor("c.txt");
+
+    expect(existsSync(viewA)).toBe(true);
+    expect(existsSync(viewB)).toBe(true);
+    expect(existsSync(viewC)).toBe(true);
+    expect(turnViewSpools()).toEqual([
+      expect.objectContaining({
+        kind: "spool",
+        capacity_bytes: bytesA.byteLength,
+        written_bytes: bytesA.byteLength,
+        sealed: 1,
+      }),
+      expect.objectContaining({
+        kind: "spool",
+        capacity_bytes: bytesB.byteLength,
+        written_bytes: bytesB.byteLength,
+        sealed: 1,
+      }),
+      expect.objectContaining({
+        kind: "spool",
+        capacity_bytes: bytesC.byteLength,
+        written_bytes: bytesC.byteLength,
+        sealed: 1,
+      }),
+    ]);
+    expect(host.hostState.runtimeFileBudget().chargedBytes).toBeGreaterThanOrEqual(
+      budgetBefore + bytesA.byteLength + bytesB.byteLength + bytesC.byteLength,
+    );
+
+    // Deleting session A releases only session A's pinned view & spool.
+    const delSessA = await postJson(
+      `${host.url}/sessions/${sessA}`,
+      envelope("session.delete", fence, {}),
+      "DELETE",
+    );
+
+    expect(delSessA.status).toBe(204);
+    expect(existsSync(viewA)).toBe(false);
+    expect(existsSync(viewB)).toBe(true);
+    expect(existsSync(viewC)).toBe(true);
+    expect(turnViewSpools()).toHaveLength(2);
+    expect(cmdA).toBeTruthy();
+
+    // Deleting workspace B releases only workspace B's pinned view & spool (workspace C survives).
+    const delWsB = await postJson(
+      `${host.url}/workspaces/${wsBId}`,
+      envelope("workspace.release", fence, {}),
+      "DELETE",
+    );
+
+    expect(delWsB.status).toBe(200);
+    expect(existsSync(viewB)).toBe(false);
+    expect(existsSync(viewC)).toBe(true);
+    expect(turnViewSpools()).toHaveLength(1);
+    expect(turnViewSpools()[0]!.written_bytes).toBe(bytesC.byteLength);
+    const budgetWithC = host.hostState.runtimeFileBudget().chargedBytes;
+
+    // Completing session C's prompt releases the final turn view & spool reservation.
+    const pidC = host.registry.get(sessC)!.record.adapterPid!;
+
+    process.kill(pidC, "SIGUSR1");
+    await waitFor(
+      () => host.hostState.getReceipt(cmdC)?.phase === "completed",
+      10_000,
+    );
+    await waitFor(() => !existsSync(viewC) && turnViewSpools().length === 0, 5_000);
+    expect(host.hostState.runtimeFileBudget().chargedBytes).toBe(
+      budgetWithC - bytesC.byteLength,
+    );
+
+    // Finish session B cleanly.
+    const pidB = host.registry.get(sessB)!.record.adapterPid!;
+
+    process.kill(pidB, "SIGUSR1");
+    await waitFor(
+      () => host.hostState.getReceipt(cmdB)?.phase === "completed",
+      10_000,
+    );
+  });
+
+  it("enforces native ACP image boundaries (393_216 vs 393_217, JPEG, MIME/magic mismatch, non-image child, and steer image)", async () => {
+    const root = await makeTempDir("sid10-images-");
+    const ws = join(root, "ws");
+
+    await mkdir(ws, { recursive: true });
+    const exactBytes = Buffer.alloc(393_216, 0x00);
+
+    VALID_PNG_BYTES.copy(exactBytes, 0);
+    const overBytes = Buffer.alloc(393_217, 0x00);
+
+    VALID_PNG_BYTES.copy(overBytes, 0);
+    const fakePngBytes = Buffer.from("not-really-a-png-payload", "utf8");
+
+    // 1. Image-capable mock-acp-resource-reader.mjs
+    const readerLog = join(root, "reader.jsonl");
+
+    process.env.MAISTER_ACP_INVOCATION_LOG = readerLog;
+    const readerHost = await bootHost({
+      runtimeRoot: join(root, "rt-reader"),
+      workspaceRoots: [root],
+      fixture: "mock-acp-resource-reader.mjs",
+    });
+
+    booted.push(readerHost);
+    const readerSess = await createReaderSession({
+      host: readerHost,
+      workspaceDir: ws,
+      runId: `run-img-${randomUUID().slice(0, 8)}`,
+      assignmentId: randomUUID(),
+    });
+    const exactPng = await uploadAttachmentObject({
+      host: readerHost,
+      fence: readerSess.fence,
+      logicalName: "scratch-upload-exact.png",
+      mimeType: "image/png",
+      bytes: exactBytes,
+    });
+    const overPng = await uploadAttachmentObject({
+      host: readerHost,
+      fence: readerSess.fence,
+      logicalName: "scratch-upload-over.png",
+      mimeType: "image/png",
+      bytes: overBytes,
+    });
+    const jpegImg = await uploadAttachmentObject({
+      host: readerHost,
+      fence: readerSess.fence,
+      logicalName: "scratch-upload-photo.jpg",
+      mimeType: "image/jpeg",
+      bytes: VALID_JPEG_BYTES,
+    });
+    const spoofedPng = await uploadAttachmentObject({
+      host: readerHost,
+      fence: readerSess.fence,
+      logicalName: "scratch-upload-spoof.png",
+      mimeType: "image/png",
+      bytes: fakePngBytes,
+    });
+    const wrongBlockMime = await uploadAttachmentObject({
+      host: readerHost,
+      fence: readerSess.fence,
+      logicalName: "scratch-upload-mismatch.png",
+      mimeType: "image/png",
+      bytes: VALID_PNG_BYTES,
+    });
+
+    const runReaderTurn = async (blocks: Array<Record<string, unknown>>) => {
+      const res = await completePrompt(
+        readerHost,
+        readerSess.sessionId,
+        envelope("session.prompt", readerSess.fence, {
+          stepId: "scratch-dialog",
+          prompt: "inspect image",
+          contentBlocks: blocks,
+        }),
+      );
+
+      expect(res.status).toBe(200);
+    };
+
+    // Exact 393_216 bytes -> inline image
+    await runReaderTurn([
+      {
+        type: "runtime_object",
+        objectId: exactPng.objectId,
+        name: "exact.png",
+        mimeType: "image/png",
+      },
+    ]);
+    // 393_217 bytes -> stays resource_link
+    await runReaderTurn([
+      {
+        type: "runtime_object",
+        objectId: overPng.objectId,
+        name: "over.png",
+        mimeType: "image/png",
+      },
+    ]);
+    // Valid JPEG -> inline image; magic mismatch & block MIME mismatch -> stay resource_link
+    await runReaderTurn([
+      {
+        type: "runtime_object",
+        objectId: jpegImg.objectId,
+        name: "photo.jpg",
+        mimeType: "image/jpeg",
+      },
+      {
+        type: "runtime_object",
+        objectId: spoofedPng.objectId,
+        name: "spoof.png",
+        mimeType: "image/png",
+      },
+      {
+        type: "runtime_object",
+        objectId: wrongBlockMime.objectId,
+        name: "mismatch.jpg",
+        mimeType: "image/jpeg",
+      },
+    ]);
+
+    const readerReports = (await readFile(readerLog, "utf8"))
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as { blocks: Array<Record<string, unknown>> });
+
+    expect(readerReports).toHaveLength(3);
+    expect(readerReports[0]!.blocks[1]).toMatchObject({
+      type: "image",
+      mimeType: "image/png",
+      byteSize: 393_216,
+      sha256: exactPng.sha256,
+    });
+    expect(readerReports[1]!.blocks[1]).toMatchObject({
+      type: "resource_link",
+      name: "over.png",
+      byteSize: 393_217,
+      sha256: overPng.sha256,
+    });
+    expect(readerReports[2]!.blocks[1]).toMatchObject({
+      type: "image",
+      mimeType: "image/jpeg",
+      byteSize: VALID_JPEG_BYTES.byteLength,
+      sha256: jpegImg.sha256,
+    });
+    expect(readerReports[2]!.blocks[2]).toMatchObject({
+      type: "resource_link",
+      name: "spoof.png",
+      sha256: spoofedPng.sha256,
+    });
+    expect(readerReports[2]!.blocks[3]).toMatchObject({
+      type: "resource_link",
+      name: "mismatch.jpg",
+      sha256: wrongBlockMime.sha256,
+    });
+
+    // 2. Non-image-capable child -> eligible Scratch PNG stays resource_link
+    const noImgLog = join(root, "no-img.jsonl");
+
+    process.env.MAISTER_ACP_INVOCATION_LOG = noImgLog;
+    const noImgHost = await bootHost({
+      runtimeRoot: join(root, "rt-no-img"),
+      workspaceRoots: [root],
+      spawnOverrides: {
+        binary: process.execPath,
+        preArgs: [IMAGE_PROBE_FIXTURE, "--no-image"],
+      },
+    });
+
+    booted.push(noImgHost);
+    const noImgSess = await createReaderSession({
+      host: noImgHost,
+      workspaceDir: ws,
+      runId: `run-noimg-${randomUUID().slice(0, 8)}`,
+      assignmentId: randomUUID(),
+    });
+    const smallPng = await uploadAttachmentObject({
+      host: noImgHost,
+      fence: noImgSess.fence,
+      logicalName: "scratch-upload-small.png",
+      mimeType: "image/png",
+      bytes: VALID_PNG_BYTES,
+    });
+    const noImgRes = await completePrompt(
+      noImgHost,
+      noImgSess.sessionId,
+      envelope("session.prompt", noImgSess.fence, {
+        stepId: "scratch-dialog",
+        prompt: "no image support",
+        contentBlocks: [
+          {
+            type: "runtime_object",
+            objectId: smallPng.objectId,
+            name: "small.png",
+            mimeType: "image/png",
+          },
+        ],
+      }),
+    );
+
+    expect(noImgRes.status).toBe(200);
+    const noImgReport = JSON.parse((await readFile(noImgLog, "utf8")).trim()) as {
+      blocks: Array<Record<string, unknown>>;
+    };
+
+    expect(noImgReport.blocks[1]).toMatchObject({
+      type: "resource_link",
+      name: "small.png",
+      sha256: smallPng.sha256,
+    });
+
+    // 3. Steer image on an image-capable steering child
+    const steerLog = join(root, "steer.jsonl");
+
+    process.env.MAISTER_ACP_INVOCATION_LOG = steerLog;
+    const steerHost = await bootHost({
+      runtimeRoot: join(root, "rt-steer"),
+      workspaceRoots: [root],
+      spawnOverrides: {
+        binary: process.execPath,
+        preArgs: [IMAGE_PROBE_FIXTURE, "--steering", "--controlled-prompt"],
+      },
+    });
+
+    booted.push(steerHost);
+    const steerSess = await createReaderSession({
+      host: steerHost,
+      workspaceDir: ws,
+      runId: `run-steer-${randomUUID().slice(0, 8)}`,
+      assignmentId: randomUUID(),
+    });
+    const steerJpeg = await uploadAttachmentObject({
+      host: steerHost,
+      fence: steerSess.fence,
+      logicalName: "scratch-upload-steer.jpg",
+      mimeType: "image/jpeg",
+      bytes: VALID_JPEG_BYTES,
+    });
+    const steerOver = await uploadAttachmentObject({
+      host: steerHost,
+      fence: steerSess.fence,
+      logicalName: "scratch-upload-steer-over.png",
+      mimeType: "image/png",
+      bytes: overBytes,
+    });
+    const parentBody = envelope("session.prompt", steerSess.fence, {
+      stepId: "scratch-dialog",
+      prompt: "hold for steer",
+    });
+    const admitted = await postJson(
+      `${steerHost.url}/sessions/${steerSess.sessionId}/prompts`,
+      parentBody,
+    );
+
+    expect(admitted.status).toBe(202);
+    await vi.waitFor(async () => {
+      const content = await readFile(steerLog, "utf8").catch(() => "");
+
+      expect(content.trim().split("\n").filter(Boolean)).toHaveLength(1);
+    });
+    const steered = await postJson(
+      `${steerHost.url}/sessions/${steerSess.sessionId}/steer`,
+      envelope("session.steer", steerSess.fence, {
+        parentCommandId: parentBody.command.id,
+        contentBlocks: [
+          { type: "text", text: "check this screenshot" },
+          {
+            type: "runtime_object",
+            objectId: steerJpeg.objectId,
+            name: "steer.jpg",
+            mimeType: "image/jpeg",
+          },
+          {
+            type: "runtime_object",
+            objectId: steerOver.objectId,
+            name: "steer-over.png",
+            mimeType: "image/png",
+          },
+        ],
+      }),
+    );
+
+    expect(steered.status).toBe(200);
+    process.kill(
+      steerHost.registry.get(steerSess.sessionId)!.record.adapterPid!,
+      "SIGUSR1",
+    );
+    await waitFor(
+      () => steerHost.hostState.getReceipt(parentBody.command.id)?.phase === "completed",
+      10_000,
+    );
+    const steerRows = (await readFile(steerLog, "utf8"))
+      .trim()
+      .split("\n")
+      .map(
+        (line) =>
+          JSON.parse(line) as {
+            method: string;
+            blocks: Array<Record<string, unknown>>;
+          },
+      );
+    const steerRow = steerRows.find((r) => r.method === "_session/steering");
+
+    expect(steerRow?.blocks).toEqual([
+      { type: "text", text: "check this screenshot" },
+      {
+        type: "image",
+        mimeType: "image/jpeg",
+        byteSize: VALID_JPEG_BYTES.byteLength,
+        sha256: steerJpeg.sha256,
+      },
+      expect.objectContaining({
+        type: "resource_link",
+        name: "steer-over.png",
+        byteSize: 393_217,
+        sha256: steerOver.sha256,
+      }),
+    ]);
   });
 });

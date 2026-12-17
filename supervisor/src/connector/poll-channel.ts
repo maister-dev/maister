@@ -97,7 +97,7 @@ export async function runHttpsControlChannel(
   const serverEpoch = Date.parse(input.serverTime);
   if (!Number.isFinite(serverEpoch))
     throw new Error("HTTPS control channel received an invalid serverTime");
-  const serverClock = (): number => serverEpoch + performance.now() - started;
+  const serverClock = (): number => Math.trunc(serverEpoch + performance.now() - started);
   const windowScope = { ...scope, effectiveOperations: input.effectiveOperations };
   const windowUploads = new WindowUploadCoordinator();
   const close = new AbortController();
