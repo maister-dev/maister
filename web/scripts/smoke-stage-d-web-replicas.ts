@@ -29,7 +29,7 @@ import { startMockOidcIdp, type StartedMockOidcIdp } from "../e2e/_fixtures/mock
 import { seedAdmin, seedMember, WORKER_ADMIN, WORKER_MEMBER } from "../test-support/durable-workers-seed";
 import { startMainAndBrainPostgresTestDb } from "../test-support/pg-container";
 import {
-  activateWorkload, approveInstalledHost, observeEntryCheckpoint, observeMutationGates, bulkAssetTaskTitle, checkpointGateTaskTitle, pollingTaskTitle, prepareInstalledHost, prepareInstalledRun, questionTaskTitle, readInstalledHostArtifact, refuseInstalledRunnerAccess, restoreInstalledRunnerAccess, seedBusyHostTasks, seedCheckpointGateTask, seedControlQualificationTasks, seedQuestionTask, seedUngrantedProjectTask,
+  activateWorkload, approveInstalledHost, observeEntryCheckpoint, observeMutationGates, bulkAssetTaskTitle, checkpointGateTaskTitle, pollingTaskTitle, prepareInstalledHost, prepareInstalledRun, questionTaskTitle, readInstalledHostArtifact, refuseInstalledRunnerAccess, restoreInstalledRunnerAccess, seedInstalledSkill, seedBusyHostTasks, seedCheckpointGateTask, seedControlQualificationTasks, seedQuestionTask, seedUngrantedProjectTask,
   startQueuedInstalledRun, submitInstalledRun, taskTitle, verifyInstalledRun, verifyInstalledRunDiff, waitForOccupiedSlot, waitingPinnedTitle,
   type InstalledRunFixture,
 } from "./stage-d-installed-run";
@@ -337,11 +337,16 @@ async function qualifyBetweenReplicas(): Promise<string> {
           installed.env.HOME,
           cert,
           key,
+          "wss",
         )
       : null;
   if (values["rpe-registration"])
     assert(registration, "Project registration needs an installed release");
   if (registration) servers.push(registration.server);
+  const pollSource = registration && installed && installed.env.HOME
+    ? await registrationSource(root, installed.fixture.repo, installed.env.HOME, cert, key, "httpsPoll")
+    : null;
+  if (pollSource) servers.push(pollSource.server);
   const [firstPort, secondPort, unusedDirectPort] = await Promise.all([
     freePort(),
     freePort(),
@@ -1958,6 +1963,7 @@ async function qualifyBetweenReplicas(): Promise<string> {
         registration,
       )
     : null;
+  if (values["rpe-rewind"] && installed) await seedInstalledSkill(database, root, installed.fixture.projectId);
   const wssEntry =
     values["rpe-rewind"] && installed
       ? await observeEntryCheckpoint(
@@ -2036,6 +2042,9 @@ async function qualifyBetweenReplicas(): Promise<string> {
     assert.equal(createHash("sha256").update(retained).digest("hex"), directCoexistence.diffSha256);
   }
   let polledRunId: string | undefined;
+  const verifiedPollRegistration = pollSource
+    ? await verifyRegistration(page, database, polledLease.host_id, origin, pollSource)
+    : null;
   let lostAcceptanceRecoveryMode: "httpsPoll" | "wss" | undefined;
   if (projectId && !values["incompatible-release-dir"]) {
     if (values["lose-https-acceptance"]) loseAcceptanceSession = polledLease;
@@ -2583,7 +2592,7 @@ async function qualifyBetweenReplicas(): Promise<string> {
     hostId: lease.host_id, previousGeneration: lease.generation, recoveredGeneration: successor?.generation,
     polledGeneration, capacityGeneration,
     ...(projectEffects.length ? { projectEffects } : {}),
-    ...(verifiedRegistration ? { verifiedRegistration } : {}),
+    ...(verifiedRegistration ? { verifiedRegistration, verifiedPollRegistration } : {}),
     tls: true,
     crossReplicaDiagnostics: true,
     proxyRejectedUpgrade: true,

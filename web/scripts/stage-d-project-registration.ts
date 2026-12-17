@@ -8,6 +8,7 @@ import { readFile } from "node:fs/promises";
 import { createServer } from "node:https";
 import { join } from "node:path";
 import { expect } from "@playwright/test";
+import { approveInstalledHost } from "./stage-d-installed-run";
 
 /** The installed supervisor fetches a fresh disposable repository via TLS. */
 export async function registrationSource(
@@ -16,8 +17,9 @@ export async function registrationSource(
   home: string,
   cert: string,
   key: string,
+  mode: "wss" | "httpsPoll",
 ) {
-  const remote = "registration.git";
+  const remote = `registration-${mode}.git`;
   execFileSync("git", ["clone", "--bare", "--quiet", repo, join(root, remote)]);
   const head = execFileSync("git", ["-C", repo, "rev-parse", "HEAD"], {
     encoding: "utf8",
@@ -28,10 +30,9 @@ export async function registrationSource(
       const url = new URL(req.url ?? "/", "https://127.0.0.1");
       if (!(
         (req.method === "GET" &&
-          url.pathname === "/registration.git/info/refs" &&
+          url.pathname === `/${remote}/info/refs` &&
           url.search === "?service=git-upload-pack") ||
-        (req.method === "POST" &&
-          url.pathname === "/registration.git/git-upload-pack")
+        (req.method === "POST" && url.pathname === `/${remote}/git-upload-pack`)
       )) {
         res.writeHead(404).end();
         return;
@@ -71,7 +72,7 @@ export async function registrationSource(
     "http." + locator + ".sslCAInfo",
     cert,
   ]);
-  return { locator, head, server };
+  return { locator, head, server, mode };
 }
 
 export async function verifyRegistration(
@@ -79,7 +80,7 @@ export async function verifyRegistration(
   database: StartedPostgresTestDb,
   hostId: string,
   origin: string,
-  source: { locator: string; head: string },
+  source: { locator: string; head: string; mode: "wss" | "httpsPoll" },
 ) {
   const headers = { origin };
   const base = "/api/projects/registrations";
@@ -104,16 +105,18 @@ export async function verifyRegistration(
     intentId,
     previewRevision,
     previewDigest: preview.previewDigest,
-    name: "Remote Qualification",
-    slug: "remote-qualification",
-    taskKey: "RQ",
+    name: `Remote Qualification ${source.mode.toLowerCase()}`,
+    slug: `remote-qualification-${source.mode.toLowerCase()}`,
+    taskKey: source.mode === "wss" ? "RQ" : "RH",
     manifestDecision: "defaults",
   };
   const confirm = () => page.request.post("/api/projects", { headers, data });
   const result = await confirm();
   assert.equal(result.status(), 201, await result.text());
-  const { projectId } = await result.json();
+  const { projectId, binding } = await result.json();
   assert(projectId);
+  assert.equal(binding, "pending");
+  await approveInstalledHost(page, projectId, hostId, origin, data.slug);
   await expect
     .poll(async () => (await confirm()).json(), { timeout: 60000 })
     .toEqual({ projectId, binding: "applied" });
@@ -125,5 +128,11 @@ export async function verifyRegistration(
   assert.deepEqual(rows, [
     { source_kind: "remote", repo_path: null, host_id: hostId },
   ]);
-  return { projectId, hostId, commit: source.head, binding: "applied" };
+  return {
+    projectId,
+    hostId,
+    mode: source.mode,
+    commit: source.head,
+    binding: "applied",
+  };
 }

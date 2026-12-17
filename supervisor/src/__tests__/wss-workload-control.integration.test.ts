@@ -47,6 +47,68 @@ import {
 
 const exec = promisify(execFile);
 
+async function pollWorkloadOnce(
+  root: string,
+  hostKey: string,
+  effectiveOperations: readonly string[],
+  payload: unknown,
+) {
+  const trust = getCACertificates("default");
+  const cert = await readFile(join(root, "loopback.crt"), "utf8");
+  const key = await readFile(join(root, "loopback.key"));
+  const scope = { sessionId: randomUUID(), generation: "4" };
+  const stop = new AbortController();
+  const correlationId = randomUUID();
+  const replies: ReturnType<typeof readWssReply>[] = [];
+  let sent = false;
+  const endpoint = createHttpsServer({ key, cert }, async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const { pollNonce, frames } = JSON.parse(Buffer.concat(chunks).toString());
+    if (req.url === deliveryRequestPaths.receive && !sent) {
+      sent = true;
+      res.end(
+        JSON.stringify({
+          pollNonce,
+          frames: [{ ...scope, kind: "command", correlationId, payload }],
+        }),
+      );
+      return;
+    }
+    if (req.url === deliveryRequestPaths.send && frames.length) {
+      replies.push(...frames.map((frame: unknown) => readWssReply(frame)));
+      res.once("finish", () => stop.abort());
+    }
+    res.writeHead(204).end();
+  });
+  try {
+    setDefaultCACertificates([...trust, cert]);
+    endpoint.listen(0, "127.0.0.1");
+    await once(endpoint, "listening");
+    const address = endpoint.address();
+    if (!address || typeof address === "string")
+      throw new Error("Expected HTTPS fixture");
+    await runHttpsControlChannel({
+      origin: `https://127.0.0.1:${address.port}`,
+      hostKey,
+      scope,
+      privateKey: generateKeyPairSync("ed25519").privateKey,
+      serverTime: new Date().toISOString(),
+      heartbeatInterval: 10_000,
+      effectiveOperations,
+      signal: AbortSignal.any([stop.signal, AbortSignal.timeout(8_000)]),
+      admitLocalSlot: async () =>
+        assertConnectorPreparationCapacity(join(root, "connector"), 1),
+    });
+    expect(replies).toMatchObject([{ correlationId }]);
+    return replies[0].payload.result;
+  } finally {
+    setDefaultCACertificates(trust);
+    endpoint.closeAllConnections();
+    await new Promise<void>((resolve) => endpoint.close(() => resolve()));
+  }
+}
+
 async function verifyPollFaultRecovery(
   root: string,
   hostKey: string,
@@ -371,6 +433,23 @@ it("IT-RPW-03 IT-EDGE-RPW-02 IT-RPC-03 IT-EDGE-RPC-02 recovers a discarded WSS a
       });
       return readWssReply(decodeControlJson(message)).payload.result;
     };
+    const poll = (payload: unknown) =>
+      pollWorkloadOnce(
+        root,
+        host.hostState.hostKey,
+        qualified.effectiveOperations,
+        payload,
+      );
+    const pollMcp = () =>
+      poll({
+        operation: "prepareMcp",
+        arguments: [
+          {
+            ...prepareServer,
+            command: { ...prepareServer.command, id: randomUUID() },
+          },
+        ],
+      });
     const receipt = await initialize(prepareServer);
     expect(receipt).toMatchObject({
       status: 200,
@@ -383,6 +462,10 @@ it("IT-RPW-03 IT-EDGE-RPW-02 IT-RPC-03 IT-EDGE-RPC-02 recovers a discarded WSS a
       },
     });
     expect(await initialize(prepareServer)).toEqual(receipt);
+    expect(await pollMcp()).toMatchObject({
+      status: 200,
+      body: { cacheHit: true, artifactDigest: distribution.artifactDigest },
+    });
     expect(
       (
         await initialize({
@@ -392,6 +475,7 @@ it("IT-RPW-03 IT-EDGE-RPW-02 IT-RPC-03 IT-EDGE-RPC-02 recovers a discarded WSS a
       ).status,
     ).toBe(409);
     vi.stubEnv("MAISTER_MCP_ALLOWED_DIGESTS", "");
+    expect((await pollMcp()).status).toBe(409);
     expect(
       (
         await initialize({
@@ -599,29 +683,62 @@ it("IT-RPW-03 IT-EDGE-RPW-02 IT-RPC-03 IT-EDGE-RPC-02 recovers a discarded WSS a
         },
       });
     });
-    const attachment = await sealInput("sealed correction", "attachment", STRUCTURED_ASK_UPLOAD_OBJECT_NAME);
-    for (const alias of ["OTHER", "LAYOUT"]) {
-      const id = randomUUID();
-      const request = {
-        operation: "sendWorkspaceWorkload",
-        arguments: [handle, {
-          workspaceProtocol: 1,
-          command: { id, kind: "workspace.run", issuedAt: new Date().toISOString() },
-          owner: preparation.owner,
-          payload: {
-            generation, workload: "check", declarationId: "read-answer",
-            inputGeneration: 1, inputDigest: sha256, answerFiles: [{ ...attachment.object, alias }],
+    const attachment = await sealInput(
+      "sealed correction",
+      "attachment",
+      STRUCTURED_ASK_UPLOAD_OBJECT_NAME,
+    );
+    for (const submit of [invoke, poll])
+      for (const alias of ["OTHER", "LAYOUT"]) {
+        const id = randomUUID();
+        const request = {
+          operation: "sendWorkspaceWorkload",
+          arguments: [
+            handle,
+            {
+              workspaceProtocol: 1,
+              command: {
+                id,
+                kind: "workspace.run",
+                issuedAt: new Date().toISOString(),
+              },
+              owner: preparation.owner,
+              payload: {
+                generation,
+                workload: "check",
+                declarationId: "read-answer",
+                inputGeneration: 1,
+                inputDigest: sha256,
+                answerFiles: [{ ...attachment.object, alias }],
+              },
+            },
+          ],
+        };
+        expect(await submit(request)).toMatchObject({
+          status: 202,
+          body: { commandId: id },
+        });
+        await vi.waitFor(
+          async () => {
+            const receipt = await invoke({
+              operation: "getWorkspaceCommandReceipt",
+              arguments: [id],
+            });
+            expect(receipt.body).toMatchObject(
+              alias === "LAYOUT"
+                ? {
+                    phase: "completed",
+                    result: { exitCode: 0, quiescence: "proved" },
+                  }
+                : {
+                    phase: "rejected",
+                    refusal: { details: { reason: "tool_not_declared" } },
+                  },
+            );
           },
-        }],
-      };
-      expect(await invoke(request)).toMatchObject({ status: 202, body: { commandId: id } });
-      await vi.waitFor(async () => {
-        const receipt = await invoke({ operation: "getWorkspaceCommandReceipt", arguments: [id] });
-        expect(receipt.body).toMatchObject(alias === "LAYOUT"
-          ? { phase: "completed", result: { exitCode: 0, quiescence: "proved" } }
-          : { phase: "rejected", refusal: { details: { reason: "tool_not_declared" } } });
-      }, { timeout: 10_000 });
-    }
+          { timeout: 10_000 },
+        );
+      }
     const workloadId = randomUUID();
     const workload = {
       operation: "sendWorkspaceWorkload",

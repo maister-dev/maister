@@ -235,6 +235,14 @@ class CompatibilityAgent {
     if (text.includes("RPE fixture changes tracked input then fails once")) {
       const { cwd } = this.workspaces.get(params.sessionId);
       const proof = path.join(cwd, "stage-d-proof.txt");
+      const root = text.match(/verified input root ("[^"\n]+")\. Resolve companion/u)?.[1];
+      const location = text.match(/- reentry-proof: `(bundles\/\d+\/skills\/reentry-proof\/SKILL\.md)`/u)?.[1];
+      if (!root || !location) throw new Error("Packaged skill was not delivered");
+      const file = path.join(JSON.parse(root), location);
+      if (await readFile(file, "utf8") !== "Use references/marker.txt\n")
+        throw new Error("Unexpected skill instructions");
+      const marker = await readFile(path.join(path.dirname(file), "references", "marker.txt"), "utf8");
+      await appendFile(path.join(cwd, "rpe-skill-use.txt"), marker + "\n");
       const attempts = path.join(cwd, "rpe-attempts.txt");
       await appendFile(attempts, "attempt\n");
       const history = await readFile(attempts, "utf8");

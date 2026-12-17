@@ -4,6 +4,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { chmod, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { attachPackage, installPackageRevision } from "@/lib/packages/attach";
 import { observeInstalledRun } from "./stage-d-run-proof";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
@@ -430,6 +431,43 @@ async function verifyRetainedReview(page: Page, runId: string, expectedBase: str
 }
 
 /** IT-RPC-05. Correlate both Git commands with B's private receipt and Web's projected event. */
+/** Install a real local package under the disposable qualification home. */
+export async function seedInstalledSkill(
+  database: StartedPostgresTestDb,
+  root: string,
+  projectId: string,
+) {
+  const source = join(root, "rpe-package");
+  const skill = join(source, "bundle", "skills", "reentry-proof");
+  await mkdir(join(skill, "references"), { recursive: true });
+  await writeFile(
+    join(source, "maister-package.yaml"),
+    "schemaVersion: 1\nname: reentry-proof\ncapabilities:\n  - {id: reentry-proof, path: bundle}\n",
+  );
+  await writeFile(join(skill, "SKILL.md"), "Use references/marker.txt\n");
+  await writeFile(join(skill, "references", "marker.txt"), randomUUID());
+  const previous = process.env.HOME;
+  try {
+    process.env.HOME = join(root, "package-home");
+    const db = database.db;
+    const pkg = await installPackageRevision({
+      db,
+      source,
+      version: "local",
+      trustStatus: "trusted_by_policy",
+    });
+    await attachPackage({
+      db,
+      projectId,
+      projectSlug: projectId,
+      packageInstallId: pkg.id,
+    });
+  } finally {
+    if (previous === undefined) delete process.env.HOME;
+    else process.env.HOME = previous;
+  }
+}
+
 export async function observeEntryCheckpoint(
   page: Page, database: StartedPostgresTestDb, host: InstalledRunFixture, hostId: string, mode: "wss" | "httpsPoll",
 ) {
@@ -496,7 +534,32 @@ export async function observeEntryCheckpoint(
       assert.equal(native.prepare("SELECT count(*) AS n FROM command_receipts WHERE run_id=? AND kind='session.prompt'").get(runId)?.n, 2);
       const review = await verifyRetainedReview(page, runId, String(rows[2].snapshot));
       const media = await verifyWorkspaceMedia(page, runId, worktree.real_path);
-      return { mode, checkpoint, restore, tree: rows[0].tree, attempts, review, media };
+      const marker = await readFile(
+        join(
+          host.root,
+          "rpe-package",
+          "bundle",
+          "skills",
+          "reentry-proof",
+          "references",
+          "marker.txt",
+        ),
+        "utf8",
+      );
+      assert.equal(
+        await readFile(join(worktree.real_path, "rpe-skill-use.txt"), "utf8"),
+        (marker + "\n").repeat(2),
+      );
+      return {
+        mode,
+        checkpoint,
+        restore,
+        tree: rows[0].tree,
+        attempts,
+        review,
+        media,
+        skillReads: 2,
+      };
     } finally {
       native.close();
     }
@@ -676,8 +739,14 @@ export async function startQueuedInstalledRun(page: Page, projectId: string): Pr
   return receipt.requestId;
 }
 
-export async function approveInstalledHost(page: Page, projectId: string, hostId: string, origin: string): Promise<void> {
-  const settingsPath = `/api/projects/${projectId}/settings/execution-host/v2`;
+export async function approveInstalledHost(
+  page: Page,
+  projectId: string,
+  hostId: string,
+  origin: string,
+  slug = projectId,
+): Promise<void> {
+  const settingsPath = `/api/projects/${encodeURIComponent(slug)}/settings/execution-host/v2`;
   const settings = await page.request.get(settingsPath);
   assert.equal(settings.status(), 200, await settings.text());
   const binding = await settings.json();
