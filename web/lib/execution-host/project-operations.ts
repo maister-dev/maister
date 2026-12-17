@@ -1,6 +1,7 @@
 import "server-only";
 import {
   activeConfig,
+  configSettlement,
   retireConfig,
   rejectConfig,
   verifyConfigResult,
@@ -38,9 +39,12 @@ import pino from "pino";
 
 import {
   isProjectRelay,
+  readProjectDisposal,
+  disposalDigest,
   projectOperationDigest,
   projectRemoteTargetDigest,
   readProjectMutation,
+  readProjectSettlement,
   isAcquisition,
   readProjectReceipt,
   projectReceiptDigest,
@@ -167,7 +171,14 @@ async function queueRemoteOperation(
         and(
           eq(ops.projectId, projectId),
           eq(ops.purpose, "checkout_disposal"),
-          sql`${ops.state} <> 'succeeded'`,
+          sql`${ops.state} <> 'succeeded' AND NOT EXISTS (
+            SELECT FROM project_host_operations done
+            WHERE done.project_id=${ops.projectId} AND done.purpose='checkout_disposal' AND done.state='succeeded'
+              AND done.execution_host_id=${ops.executionHostId} AND done.host_store_id=${ops.hostStoreId}
+              AND done.checkout_generation=${ops.checkoutGeneration}
+              AND done.request_payload->>'quiescenceId'=${ops.requestPayload}->>'quiescenceId'
+              AND done.request_payload->>'authorityDigest'=${ops.requestPayload}->>'authorityDigest'
+          )`,
         ),
       )
       .limit(1);
@@ -179,6 +190,7 @@ async function queueRemoteOperation(
       ![
         "manageProjectRemotes",
         "getProjectOperationReceipt",
+        "settleProjectOperation",
         "retireProjectOperation",
         "project.managed-git.v1",
         "capacity.local-claims.v1",
@@ -403,7 +415,13 @@ export async function claimProjectOperation(
           ? writerMethod(row)
           : row.completedAt
             ? "transferProjectWindow"
-            : "getProjectOperationReceipt",
+            : row.acceptedAt &&
+                row.deadlineAt <= now &&
+                ["config_commit", "config_push", "remote_mutation"].includes(
+                  row.purpose,
+                )
+              ? "settleProjectOperation"
+              : "getProjectOperationReceipt",
       arguments: [id, row.requestDigest, claimToken],
     };
   });
@@ -445,6 +463,7 @@ function matchesClaim(
     !!row.leaseExpiresAt &&
     row.leaseExpiresAt > now &&
     (relay.operation === "getProjectOperationReceipt" ||
+    relay.operation === "settleProjectOperation" ||
     (relay.operation === "transferProjectWindow" && row.completedAt)
       ? row.state === "reconciliation_required"
       : (relay.operation === writerMethod(row) ||
@@ -492,6 +511,20 @@ export async function projectWorkloadControl(
       operation: relay.operation,
       arguments: [await issueProjectWindow(db, row.id, lease, correlationId)],
     };
+  if (relay.operation === "settleProjectOperation") {
+    if (row.completedAt || row.appliedAt) conflict();
+    return {
+      operation: relay.operation,
+      arguments: [
+        readProjectSettlement({
+          ...lookup(row),
+          purpose: row.purpose,
+          ownerId: row.projectId ?? row.registrationIntentId,
+          authorityDigest: row.requestPayload.authorityDigest,
+        }),
+      ],
+    };
+  }
   if (relay.operation === "getProjectOperationReceipt")
     return { operation: relay.operation, arguments: [lookup(row)] };
   if (relay.operation === "retireProjectOperation")
@@ -612,7 +645,7 @@ export async function applyStoredResult(
       if (row.purpose === "registration_inspect")
         await activeInspection(tx, row);
       else if (row.purpose === "config_commit" || row.purpose === "config_push")
-        await activeConfig(tx, row);
+        await configSettlement(tx, row);
       else await activeFetch(tx, row);
       return false;
     }
@@ -762,8 +795,89 @@ export function checkedProjectRelayReply(
   return { status: result.status, body: receipt };
 }
 
-export async function retryProjectOperation(db: Db, owner: Owner, id: string) {
-  await db.transaction(async (tx) => {
+/** Chain only proven non-admissions. Each attempt keeps the same physical generation and fence. */
+export async function renewCancelledDisposal(
+  tx: Db,
+  original: Operation,
+): Promise<string> {
+  if (
+    original.purpose !== "checkout_disposal" ||
+    !original.projectId ||
+    !original.actorUserId
+  )
+    conflict();
+  let previous = original;
+  for (;;) {
+    if (
+      previous.state !== "cancelled" &&
+      !(
+        previous.state === "failed" &&
+        previous.errorReason === "source_unavailable" &&
+        previous.retiredAt
+      )
+    )
+      return previous.id;
+    const [locked] = await tx
+      .select()
+      .from(ops)
+      .where(eq(ops.id, previous.id))
+      .for("update");
+    if (!locked || locked.state !== previous.state) conflict();
+    const scopedKey = "retry:" + previous.id;
+    const [next] = await tx
+      .select()
+      .from(ops)
+      .where(
+        and(
+          eq(ops.projectId, original.projectId),
+          eq(ops.purpose, "checkout_disposal"),
+          eq(ops.scopedKey, scopedKey),
+        ),
+      );
+    if (next) {
+      previous = next;
+      continue;
+    }
+    const claim = await activeDisposal(tx, locked);
+    const now = await databaseNow(tx);
+    const deadlineAt = new Date(now.getTime() + 86_400_000);
+    const data = {
+      ...claim,
+      operationId: randomUUID(),
+      deadline: deadlineAt.toISOString(),
+    };
+    const request = readProjectDisposal({
+      ...data,
+      requestDigest: disposalDigest(data),
+    });
+    await tx.insert(ops).values({
+      id: request.operationId,
+      projectId: request.projectId,
+      scopedKey,
+      purpose: "checkout_disposal",
+      actorUserId: original.actorUserId,
+      executionHostId: request.hostId,
+      hostStoreId: request.storeId,
+      grantRevision: locked.grantRevision,
+      sourceRevision: locked.sourceRevision,
+      checkoutGeneration: request.checkoutGeneration,
+      requestDigest: request.requestDigest,
+      requestPayload: request,
+      state: "queued",
+      maxAttempts: locked.maxAttempts,
+      nextAttemptAt: now,
+      deadlineAt,
+    });
+    return request.operationId;
+  }
+}
+
+export async function retryProjectOperation(
+  db: Db,
+  owner: Owner,
+  id: string,
+): Promise<string> {
+  return db.transaction(async (tx) => {
     await assertTaskLaunchUserAuthority(tx, owner.projectId, owner.actorId, [
       "editSettings",
     ]);
@@ -780,13 +894,18 @@ export async function retryProjectOperation(db: Db, owner: Owner, id: string) {
       .for("update");
     const now = await databaseNow(tx);
     if (
+      row?.purpose === "checkout_disposal" &&
+      (row.state === "cancelled" || (row.state === "failed" && row.retiredAt))
+    )
+      return renewCancelledDisposal(tx, row);
+    if (
       !row ||
       row.retiredAt ||
       row.state === "cancelled" ||
       (row.leaseExpiresAt && row.leaseExpiresAt > now)
     )
       conflict();
-    if (row.appliedAt) return;
+    if (row.appliedAt) return id;
     if (row.state === "queued") {
       if (row.deadlineAt <= now || row.attempts >= row.maxAttempts) conflict();
       if (row.purpose === "checkout_disposal") await activeDisposal(tx, row);
@@ -798,5 +917,6 @@ export async function retryProjectOperation(db: Db, owner: Owner, id: string) {
       .update(ops)
       .set({ updatedAt: now, nextAttemptAt: now })
       .where(eq(ops.id, id));
+    return id;
   });
 }

@@ -1852,6 +1852,8 @@ export async function dispatchProjectOperation(
     return transport.manageProjectRemotes({ ...request, operation: method });
   if (method === "getProjectOperationReceipt" && transport.getProjectOperationReceipt)
     return transport.getProjectOperationReceipt({ ...request, operation: method });
+  if (method === "settleProjectOperation" && transport.settleProjectOperation)
+    return transport.settleProjectOperation({ ...request, operation: method });
   if (method === "retireProjectOperation" && transport.retireProjectOperation)
     return transport.retireProjectOperation({ ...request, operation: method });
   if (method === "transferProjectWindow" && transport.transferProjectWindow)

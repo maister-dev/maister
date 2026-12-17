@@ -9,6 +9,7 @@ import type {
   ProjectConfigCommand,
   ProjectDisposal,
   ProjectLookup,
+  ProjectSettlement,
   ProjectObject,
   ProjectReceipt,
   ProjectRetirement,
@@ -30,6 +31,7 @@ import {
   readProjectMutation,
   readProjectDisposal,
   readProjectReceipt,
+  readProjectSettlement,
 } from "../../runtime/execution-host-project-operation";
 import { SupervisorError } from "./types";
 
@@ -63,6 +65,9 @@ CREATE UNIQUE INDEX IF NOT EXISTS managed_project_current ON managed_project_che
 `;
 
 type StoredReceipt = {
+  authority_digest: string;
+  project_id: string | null;
+  registration_intent_id: string | null;
   purpose: string;
   host_id: string;
   host_key: string;
@@ -235,6 +240,52 @@ export function projectReceiptStore(ctx: ReceiptContext) {
     return row.retired_at
       ? { ...projectLookup(key), phase: "retired" }
       : receiptOf(row, key);
+  }
+  // Serialize a negative acknowledgement against every admission on this store.
+  // Delayed delivery will find this exact terminal identity before any checkout access.
+  function settleMissing(input: ProjectSettlement): ProjectReceipt {
+    const key = readProjectSettlement(input);
+    return write(() => {
+      const row = load(key);
+      if (row) {
+        if (
+          row.purpose !== key.purpose ||
+          row.authority_digest !== key.authorityDigest ||
+          (row.project_id ?? row.registration_intent_id) !== key.ownerId
+        )
+          conflict();
+        const previous = lookup(key);
+        if (!previous) conflict();
+        return previous;
+      }
+      const stamp = now().toISOString();
+      const inspection = key.purpose === "registration_inspect";
+      const error: ProjectFailure = {
+        status: 503,
+        code: "EXECUTOR_UNAVAILABLE",
+        reason: "source_unavailable",
+      };
+      db.prepare(
+        `INSERT INTO non_run_command_receipts
+        (operation_id,purpose,host_key,host_id,store_id,project_id,registration_intent_id,authority_digest,request_sha256,phase,error_json,created_at,updated_at,expires_at)
+        VALUES (?,?,?,?,?,?,?,?,?,'rejected',?,?,?,?)`,
+      ).run(
+        key.operationId,
+        key.purpose,
+        ctx.hostKey,
+        key.hostId,
+        key.storeId,
+        inspection ? null : key.ownerId,
+        inspection ? key.ownerId : null,
+        key.authorityDigest,
+        key.requestDigest,
+        JSON.stringify(error),
+        stamp,
+        stamp,
+        stamp,
+      );
+      return { ...projectLookup(key), phase: "rejected", error };
+    });
   }
   function rejectInterruptedInspections(): readonly string[] {
     const failure: ProjectFailure = {
@@ -495,10 +546,14 @@ export function projectReceiptStore(ctx: ReceiptContext) {
   }
 
   function assertWriter(claim: Writer | ProjectDisposal): void {
+    if (now().toISOString() >= claim.deadline)
+      throw new SupervisorError("PRECONDITION", "Writer deadline expired");
+    assertOriginalWriter(claim);
+  }
+  function assertOriginalWriter(claim: Writer | ProjectDisposal): void {
     const active = lookup(claim);
     if (
       (active?.phase !== "accepted" && active?.phase !== "indeterminate") ||
-      now().toISOString() >= claim.deadline ||
       !db
         .prepare(
           `SELECT 1 FROM managed_project_checkouts
@@ -630,8 +685,13 @@ export function projectReceiptStore(ctx: ReceiptContext) {
       return settle(receipt);
     },
     lookup,
+    settleMissing,
     retire,
     requireWriter,
+    settlementCheckout(claim: Writer): Checkout {
+      assertOriginalWriter(claim);
+      return checkoutForClaim(ctx, validateWriter(claim));
+    },
     complete: (
       key: ProjectLookup,
       result: ProjectObject,

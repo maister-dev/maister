@@ -200,6 +200,7 @@ export function createLocalSlotAdmission(
       command.operation === "persistProjectConfig" ||
       command.operation === "pushProjectConfig" ||
       command.operation === "getProjectOperationReceipt" ||
+      command.operation === "settleProjectOperation" ||
       command.operation === "retireProjectOperation"
     ) {
       const key = projectLookup(command.arguments[0]);

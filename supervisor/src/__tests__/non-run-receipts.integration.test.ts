@@ -322,6 +322,7 @@ it.each(["wss", "httpsPoll"] as const)(
       "inspectRegistrationSource",
       "transferProjectWindow",
       "getProjectOperationReceipt",
+      "settleProjectOperation",
       "retireProjectOperation",
       "project.managed-git.v1",
       "project.remote-source.v1",
@@ -600,6 +601,42 @@ it.each(["wss", "httpsPoll"] as const)(
         },
       });
       expect(await exchange(refused)).toEqual(rejected);
+      expect(fetches).toBe(0);
+      // A worker can disappear after claiming delivery, before the command arrives.
+      const missing = { ...claim, operationId: randomUUID() };
+      missing.requestDigest = projectOperationDigest(missing);
+      const lost = projectLookup(missing);
+      expect(
+        await exchange({
+          operation: "getProjectOperationReceipt",
+          arguments: [lost],
+        }),
+      ).toMatchObject({ status: 404 });
+      const close = {
+        operation: "settleProjectOperation",
+        arguments: [
+          {
+            ...lost,
+            purpose: "remote_mutation",
+            ownerId: claim.projectId,
+            authorityDigest: claim.authorityDigest,
+          },
+        ],
+      } satisfies ProjectControl;
+      const absent = await exchange(close);
+      expect(absent).toMatchObject({
+        status: 200,
+        body: { phase: "rejected" },
+      });
+      await workload.stop();
+      workload = await boot();
+      expect(await exchange(close)).toEqual(absent);
+      expect(
+        await exchange({
+          operation: "manageProjectRemotes",
+          arguments: [missing],
+        }),
+      ).toEqual({ status: 202, body: absent.body });
       expect(fetches).toBe(0);
       // Simulate a workload loss after the writer reservation, before mkdir.
       const accepted = workload.hostState.projectOperations.acceptFetch(claim);
@@ -951,7 +988,29 @@ it.each(["wss", "httpsPoll"] as const)(
           // The peer has the commit but the workload lost its local completion.
           receipts.markIndeterminate(request);
         }
-        const result = await exchange(envelope);
+        let result = await exchange(envelope);
+        if (
+          ["add", "replace", "remove", "upstream", "pull"].includes(
+            change.action,
+          ) &&
+          readProjectReceipt(result.body).phase === "completed"
+        ) {
+          await workload.stop();
+          db.prepare(
+            "UPDATE non_run_command_receipts SET phase='indeterminate',result_json=NULL WHERE operation_id=?",
+          ).run(request.operationId);
+          db.prepare(
+            "UPDATE managed_project_checkouts SET writer_claim_id=? WHERE real_path=?",
+          ).run(request.operationId, path);
+          workload = await boot();
+          const traffic = [fetches, posts];
+          result = await exchange(envelope);
+          expect(result).toMatchObject({
+            status: 202,
+            body: { phase: "completed" },
+          });
+          expect([fetches, posts]).toEqual(traffic);
+        }
         expect(await exchange(envelope)).toEqual(result);
         expect(result.status).toBe(202);
         const receipt = readProjectReceipt(result.body);
@@ -1183,8 +1242,24 @@ it.each(["wss", "httpsPoll"] as const)(
         "UPDATE managed_project_checkouts SET writer_claim_id=? WHERE real_path=?",
       ).run(writeId, path);
       workload = await boot();
-      const resumed = await exchange(commit);
-      expect(await exchange(commit)).toEqual(resumed);
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(
+        new Date(Date.parse(commit.arguments[0].deadline) + 5000),
+      );
+      const resumed = await exchange({
+        operation: "settleProjectOperation",
+        arguments: [
+          {
+            ...projectLookup(commit.arguments[0]),
+            purpose: "config_commit",
+            ownerId: claim.projectId,
+            authorityDigest: claim.authorityDigest,
+          },
+        ],
+      });
+      vi.useRealTimers();
+      expect(resumed.status).toBe(200);
+      expect((await exchange(commit)).body).toEqual(resumed.body);
       const recovered = readProjectReceipt(resumed.body);
       if (recovered.phase !== "completed")
         throw new Error("Missing recovered config commit");
@@ -1232,6 +1307,34 @@ it.each(["wss", "httpsPoll"] as const)(
         body: { phase: "completed" },
       });
       expect(await exchange(pushConfig)).toEqual(publishedConfig);
+      const publishedPosts = posts;
+      await workload.stop();
+      db.prepare(
+        "UPDATE non_run_command_receipts SET phase='accepted',result_json=NULL WHERE operation_id=?",
+      ).run(publishConfig.operationId);
+      db.prepare(
+        "UPDATE managed_project_checkouts SET writer_claim_id=? WHERE real_path=?",
+      ).run(publishConfig.operationId, path);
+      workload = await boot();
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(new Date(Date.parse(publishConfig.deadline) + 5000));
+      const recoveredPush = await exchange({
+        operation: "settleProjectOperation",
+        arguments: [
+          {
+            ...projectLookup(pushConfig.arguments[0]),
+            purpose: "config_push",
+            ownerId: claim.projectId,
+            authorityDigest: claim.authorityDigest,
+          },
+        ],
+      });
+      vi.useRealTimers();
+      expect(recoveredPush).toMatchObject({
+        status: 200,
+        body: { phase: "completed" },
+      });
+      expect(posts).toBe(publishedPosts);
       expect(git("-C", repo, "rev-parse", "HEAD")).toBe(configSha);
       local = configSha;
       const finalFetches = fetches,
@@ -1341,6 +1444,7 @@ it.each(["wss", "httpsPoll"] as const)(
       server.close();
       ipc.close();
       await workload.stop();
+      vi.useRealTimers();
       vi.unstubAllEnvs();
       setDefaultCACertificates(trust);
       await rm(root, { recursive: true, force: true });

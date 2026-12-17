@@ -14,6 +14,7 @@ import {
   stageProjectResult,
   verifyEffectiveSource,
 } from "./managed-project-checkout";
+import { recordProjectEffect } from "./managed-project-effect";
 import { readProjectInput } from "./managed-project-input";
 import {
   checkoutSnapshot,
@@ -147,6 +148,11 @@ async function publishConfig(
     )
       stale();
     // A two-tree update refuses unrelated changes and leaves other paths alone.
+    await recordProjectEffect(root, {
+      kind: "config_commit",
+      claim,
+      commit: next.commit,
+    });
     await git(["read-tree", "-u", "-m", claim.expectedHead, next.commit]);
   } else if (!replay) stale();
   if (
@@ -274,6 +280,7 @@ export async function applyManagedConfig(
         );
       } else {
         if (snapshot.head !== claim.commit || !snapshot.clean) stale();
+        await recordProjectEffect(root, { kind: "config_push", claim });
         const observed = await pushConfigHead(
           git,
           locator,

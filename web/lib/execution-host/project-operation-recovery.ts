@@ -198,6 +198,23 @@ export async function reconcileProjectOperation(
       }
       stage = "possibly_sent";
       const result = await deliver(db, row.executionHostId, request);
+      if (
+        request.operation === "getProjectOperationReceipt" &&
+        result.status === 404 &&
+        !row.acceptedAt
+      ) {
+        // A lookup miss alone cannot exclude delayed delivery. Fence it on the enrolled store.
+        const settle = {
+          ...request,
+          operation: "settleProjectOperation",
+        } as const;
+        await recordProjectReply(
+          db,
+          settle,
+          await deliver(db, row.executionHostId, settle),
+        );
+        continue;
+      }
       await recordProjectReply(db, request, result);
       if (request.operation === "retireProjectOperation") return;
     } catch (error) {

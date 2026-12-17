@@ -538,6 +538,42 @@ export function readConfigPush(input: unknown): ProjectConfigPush {
   return claim;
 }
 
+const settlementPurposes = [
+  "remote_mutation",
+  "registration_inspect",
+  "config_commit",
+  "config_push",
+  "checkout_disposal",
+] as const;
+export type ProjectSettlement = ProjectLookup &
+  Readonly<{
+    purpose: (typeof settlementPurposes)[number];
+    ownerId: string;
+    authorityDigest: string;
+  }>;
+export function readProjectSettlement(value: unknown): ProjectSettlement {
+  const row = exactRecord(value, [
+    ...lookupFields,
+    "purpose",
+    "ownerId",
+    "authorityDigest",
+  ]);
+  const purpose = settlementPurposes.find((item) => item === row?.purpose);
+  if (
+    !row ||
+    !purpose ||
+    !matches(row.ownerId, id) ||
+    !matches(row.authorityDigest, digest)
+  )
+    throw new Error("Invalid project settlement identity");
+  return {
+    ...lookupFromFields(row),
+    purpose,
+    ownerId: row.ownerId,
+    authorityDigest: row.authorityDigest,
+  };
+}
+
 export const projectOperationNames = [
   "transferProjectWindow",
   "manageProjectRemotes",
@@ -546,6 +582,7 @@ export const projectOperationNames = [
   "pushProjectConfig",
   "inspectRegistrationSource",
   "getProjectOperationReceipt",
+  "settleProjectOperation",
   "retireProjectOperation",
 ] as const;
 export type ProjectControl =
@@ -556,6 +593,7 @@ export type ProjectControl =
   | { operation: "disposeProjectCheckout"; arguments: [ProjectDisposal] }
   | { operation: "manageProjectRemotes"; arguments: [ProjectMutation] }
   | { operation: "getProjectOperationReceipt"; arguments: [ProjectLookup] }
+  | { operation: "settleProjectOperation"; arguments: [ProjectSettlement] }
   | { operation: "retireProjectOperation"; arguments: [ProjectRetirement] };
 export type ProjectOperationRelay = Readonly<{
   operation: ProjectControl["operation"];

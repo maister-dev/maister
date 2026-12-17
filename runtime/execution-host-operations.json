@@ -116,6 +116,14 @@
       "deadlineMs": 5000,
       "outcome": "read"
     },
+    "settleProjectOperation": {
+      "profile": "control",
+      "direction": "webToHost",
+      "authority": "projectSettings",
+      "owner": "project_host_operations and non_run_command_receipts",
+      "deadlineMs": 30000,
+      "outcome": "reconcileReceipt"
+    },
     "retireProjectOperation": {
       "profile": "control",
       "direction": "webToHost",

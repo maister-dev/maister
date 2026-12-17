@@ -43,7 +43,7 @@ export function configAuthority(
   ]);
 }
 
-export async function activeConfig(db: Db, row: Operation) {
+async function configOwner(db: Db, row: Operation) {
   const {
     projectId,
     actorUserId: actorId,
@@ -56,40 +56,15 @@ export async function activeConfig(db: Db, row: Operation) {
     !["config_commit", "config_push"].includes(row.purpose)
   )
     conflict();
-  await assertTaskLaunchUserAuthority(db, projectId, actorId, [
-    "editSettings",
-    "readRepoFiles",
-  ]);
-  const [project] = await db
-    .select()
-    .from(projects)
-    .where(eq(projects.id, projectId))
-    .for("share");
-  const binding = await requireAppliedProjectBinding(db, hostId, projectId);
-  await assertAddressedScratchBaseVisible({
-    db,
-    projectId,
-    viewerUserId: null,
-    baseBranch: binding.ref,
-  });
-  const lease = await readActiveDeliveryLease(db, hostId);
   const command =
     row.purpose === "config_commit"
       ? readConfigCommit(row.requestPayload)
       : readConfigPush(row.requestPayload);
   if (
-    !project ||
-    project.archivedAt ||
-    project.sourceKind !== "remote" ||
-    !lease ||
-    lease.storeId !== storeId ||
     command.hostId !== hostId ||
     command.storeId !== storeId ||
     command.operationId !== row.id ||
     command.projectId !== projectId ||
-    command.grantRevision !== binding.revision ||
-    command.sourceRevision !== binding.sourceRevision ||
-    command.checkoutGeneration !== project.managedCheckoutGeneration ||
     command.checkoutGeneration !== row.checkoutGeneration ||
     command.requestDigest !== row.requestDigest ||
     command.deadline !== row.deadlineAt.toISOString() ||
@@ -122,17 +97,14 @@ export async function activeConfig(db: Db, row: Operation) {
       (snapshot.repository.indexDigest !== null &&
         snapshot.repository.indexDigest !== command.indexDigest) ||
       snapshot.repository.head !== command.expectedHead ||
-      "refs/heads/" + snapshot.repository.branch !== binding.ref ||
+      owner.state !== "preparing" ||
       command.projection.sha256 !== snapshot.proposedDigest ||
       command.projection.byteLength !== Buffer.byteLength(snapshot.proposed) ||
       sha256(snapshot.proposed) !== snapshot.proposedDigest ||
-      command.configRevision !== Number(snapshot.exportRevision) + 1 ||
-      (!row.acceptedAt &&
-        row.state === "delivering" &&
-        project.configExportRevision.toString() !== snapshot.exportRevision)
+      command.configRevision !== Number(snapshot.exportRevision) + 1
     )
       conflict();
-    return { command, bytes: Buffer.from(snapshot.proposed) };
+    return { command, snapshot };
   }
   const [owner] = await db
     .select()
@@ -157,11 +129,80 @@ export async function activeConfig(db: Db, row: Operation) {
     command.decisionId !== owner.id ||
     command.authorityDigest !==
       configAuthority(projectId, actorId, owner.id, snapshot) ||
-    command.destinationDigest !==
-      configDestinationDigest(binding.locator, binding.ref) ||
-    command.ref !== binding.ref ||
+    command.destinationDigest !== snapshot.destinationFingerprint ||
+    command.ref !== snapshot.destination ||
+    !["pending", "unknown"].includes(owner.state) ||
     command.commit !== snapshot.commitSha ||
     command.expectedRemote !== snapshot.remoteBase
+  )
+    conflict();
+  return { command, snapshot };
+}
+
+/** Only the result of a completed effect can settle after its original actor loses access. */
+export async function configSettlement(db: Db, row: Operation) {
+  if (
+    !row.completedAt ||
+    row.appliedAt ||
+    !row.receiptDigest ||
+    !row.acceptedAt
+  )
+    conflict();
+  const { command } = await configOwner(db, row);
+  return command;
+}
+
+export async function activeConfig(db: Db, row: Operation) {
+  const {
+    projectId,
+    actorUserId: actorId,
+    executionHostId: hostId,
+    hostStoreId: storeId,
+  } = row;
+  if (!projectId || !actorId) conflict();
+  await assertTaskLaunchUserAuthority(db, projectId, actorId, [
+    "editSettings",
+    "readRepoFiles",
+  ]);
+  const [project] = await db
+    .select()
+    .from(projects)
+    .where(eq(projects.id, projectId))
+    .for("share");
+  const binding = await requireAppliedProjectBinding(db, hostId, projectId);
+  await assertAddressedScratchBaseVisible({
+    db,
+    projectId,
+    viewerUserId: null,
+    baseBranch: binding.ref,
+  });
+  const lease = await readActiveDeliveryLease(db, hostId);
+  const { command, snapshot } = await configOwner(db, row);
+  if (
+    !project ||
+    project.archivedAt ||
+    project.sourceKind !== "remote" ||
+    !lease ||
+    lease.storeId !== storeId ||
+    command.grantRevision !== binding.revision ||
+    command.sourceRevision !== binding.sourceRevision ||
+    command.checkoutGeneration !== project.managedCheckoutGeneration
+  )
+    conflict();
+  if (snapshot.version === 3) {
+    if (
+      "refs/heads/" + snapshot.repository.branch !== binding.ref ||
+      (!row.acceptedAt &&
+        row.state === "delivering" &&
+        project.configExportRevision.toString() !== snapshot.exportRevision)
+    )
+      conflict();
+    return { command, bytes: Buffer.from(snapshot.proposed) };
+  }
+  if (
+    snapshot.destination !== binding.ref ||
+    snapshot.destinationFingerprint !==
+      configDestinationDigest(binding.locator, binding.ref)
   )
     conflict();
   return { command };

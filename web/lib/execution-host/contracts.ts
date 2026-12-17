@@ -286,6 +286,7 @@ export interface ExecutionHostTransport {
   pushProjectConfig?(request: ProjectOperationRelay & { operation: "pushProjectConfig" }): Promise<ExecutionHostReadResult>;
   transferProjectWindow?(request: ProjectOperationRelay & { operation: "transferProjectWindow" }): Promise<ExecutionHostReadResult>;
   getProjectOperationReceipt?(request: ProjectOperationRelay & { operation: "getProjectOperationReceipt" }): Promise<ExecutionHostReadResult>;
+  settleProjectOperation?(request: ProjectOperationRelay & { operation: "settleProjectOperation" }): Promise<ExecutionHostReadResult>;
   retireProjectOperation?(request: ProjectOperationRelay & { operation: "retireProjectOperation" }): Promise<ExecutionHostReadResult>;
   checkProjectRunner?(request: ProjectRunnerCheckRelay): Promise<ExecutionHostReadResult>;
   prepareMcp?(

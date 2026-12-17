@@ -5,6 +5,8 @@ import {
 } from "./registration-inspection";
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
+import { settleProjectOperation } from "./managed-project-settlement";
+import { retireProjectEffect } from "./managed-project-effect";
 import { stageProjectInput } from "./managed-project-input";
 import { open, rm } from "node:fs/promises";
 import { join } from "node:path";
@@ -23,6 +25,7 @@ import {
   readConfigPush,
   readProjectLookup,
   readProjectRetirement,
+  readProjectSettlement,
 } from "../../runtime/execution-host-project-operation";
 
 import { registerRepositoryReads } from "./repository-read-spool";
@@ -270,6 +273,26 @@ export function registerProjectOperations(
     },
   );
   app.post<{ Params: { operationId: string } }>(
+    "/non-run-commands/:operationId/settle",
+    { onRequest, bodyLimit: 2048 },
+    async (request, reply) => {
+      let key;
+      try {
+        key = readProjectSettlement(request.body);
+      } catch {
+        return reply.code(400).send(invalid);
+      }
+      if (key.operationId !== request.params.operationId)
+        return reply.code(409).send(conflict);
+      try {
+        const receipt = await settleProjectOperation(state, key);
+        return reply.send(receipt);
+      } catch (error) {
+        return refuse(reply, error);
+      }
+    },
+  );
+  app.post<{ Params: { operationId: string } }>(
     "/non-run-commands/:operationId/retire",
     { onRequest, bodyLimit: 2048 },
     async (request, reply) => {
@@ -283,6 +306,8 @@ export function registerProjectOperations(
         return reply.code(409).send(conflict);
       try {
         const receipt = state.projectOperations.retire(ack);
+        if (state.stateDirReal)
+          await retireProjectEffect(state.stateDirReal, ack);
         if (
           state.projectOperations.retiredConfigInput(ack) &&
           state.stateDirReal

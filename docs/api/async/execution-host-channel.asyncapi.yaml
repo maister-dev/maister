@@ -108,6 +108,7 @@ components:
                 - inspectRegistrationSource
                 - transferProjectWindow
                 - getProjectOperationReceipt
+                - settleProjectOperation
                 - retireProjectOperation
                 - cancelPrompt
                 - checkpointSession
@@ -198,6 +199,7 @@ components:
                 - inspectRegistrationSource
                 - transferProjectWindow
                 - getProjectOperationReceipt
+                - settleProjectOperation
                 - retireProjectOperation
                 - cancelPrompt
                 - checkpointSession

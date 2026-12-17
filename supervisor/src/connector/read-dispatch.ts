@@ -401,6 +401,11 @@ function workloadRequest(request: Exclude<JsonControl, { operation: "transferPro
       };
     case "getProjectOperationReceipt":
       return { path: "/non-run-commands/" + encodeURIComponent(request.arguments[0].operationId) };
+    case "settleProjectOperation":
+      return {
+        path: "/non-run-commands/" + encodeURIComponent(request.arguments[0].operationId) + "/settle",
+        body: JSON.stringify(request.arguments[0]),
+      };
     case "retireProjectOperation":
       return {
         path: "/non-run-commands/" + encodeURIComponent(request.arguments[0].operationId) + "/retire",

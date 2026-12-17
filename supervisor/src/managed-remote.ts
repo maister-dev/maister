@@ -8,6 +8,11 @@ import { approvedGitLocator } from "../../runtime/execution-host-project-binding
 import { validRemoteName } from "../../runtime/managed-remote";
 import { workspaceEvidenceDigest } from "../../runtime/workspace-prepare";
 import { GIT_OBJECT_ID } from "../../runtime/wait-head";
+import {
+  readProjectEffect,
+  recordProjectEffect,
+  type CheckoutState,
+} from "./managed-project-effect";
 import { SupervisorError } from "./types";
 import { executeWorkspaceGitBytes } from "./workspace-source";
 
@@ -34,7 +39,7 @@ async function remoteAddress(git: Git, name: string) {
   return raw;
 }
 
-async function observe(
+export async function observe(
   git: Git,
   locator: string,
   ref: string,
@@ -173,7 +178,74 @@ export async function pushConfigHead(
   );
 }
 
+/** Reconstruct the reviewed pre-image from the current tree and the exact requested change. */
+export async function completedRemoteChange(
+  git: Git,
+  claim: ManagedChange,
+  prior: CheckoutState,
+  current: CheckoutState,
+) {
+  if (claim.action === "inspect" || prior.snapshot !== claim.snapshot)
+    return null;
+  const { action, remoteId, expectedHead, branch } = claim;
+  const old = prior.remotes.find((r) => r.name === remoteId);
+  const destination = current.remotes.find((r) => r.name === remoteId);
+  const { snapshot, ...expected } = prior;
+  let observed: string | null = expectedHead;
+  if (action === "add" || action === "replace" || action === "remove") {
+    if (remoteId === "origin" || Boolean(old) !== (action !== "add"))
+      return null;
+    expected.remotes = expected.remotes.filter((r) => r.name !== remoteId);
+    if ("locator" in claim) {
+      if (
+        !destination ||
+        (await remoteAddress(git, remoteId)) !== claim.locator
+      )
+        return null;
+      expected.remotes = [...expected.remotes, destination].sort((a, b) =>
+        a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
+      );
+    }
+    observed = prior.head;
+  } else if (action === "push") {
+    if (
+      snapshot !== current.snapshot ||
+      (await observe(git, await remoteAddress(git, remoteId), branch)) !==
+        prior.head
+    )
+      return null;
+    observed = prior.head;
+  } else {
+    const target = action === "upstream" ? claim.upstream : branch;
+    const ref =
+      "refs/remotes/" + remoteId + "/" + target.slice("refs/heads/".length);
+    if (
+      (await git(["for-each-ref", "--format=%(objectname)", ref])) !==
+      expectedHead
+    )
+      return null;
+    if (action === "upstream") expected.upstream = ref;
+    if (action === "pull") {
+      if (
+        !prior.clean ||
+        !current.clean ||
+        (await git(["merge-base", prior.head, current.head])) !== prior.head
+      )
+        return null;
+      expected.head = expectedHead;
+      expected.indexDigest = current.indexDigest;
+    }
+  }
+  if (
+    workspaceEvidenceDigest(["managed-checkout.v1", expected]) !==
+    current.snapshot
+  )
+    return null;
+  return { ...current, observed, action };
+}
+
 export async function runRemoteChange(
+  root: string,
   path: string,
   git: Git,
   origin: string,
@@ -196,7 +268,17 @@ export async function runRemoteChange(
     );
     return changed(observed);
   }
-  if (claim.snapshot !== before.snapshot) stale();
+  if (claim.snapshot !== before.snapshot) {
+    const effect = await readProjectEffect(root, claim);
+    if (effect?.kind !== "remote_mutation" || !effect.before) stale();
+    const done = await completedRemoteChange(git, claim, effect.before, before);
+    if (done) return done;
+    throw new SupervisorError(
+      "PRECONDITION",
+      "Interrupted change has an unverified checkout",
+    );
+  }
+  await recordProjectEffect(root, { kind: "remote_mutation", claim, before });
   switch (claim.action) {
     case "add":
     case "replace": {

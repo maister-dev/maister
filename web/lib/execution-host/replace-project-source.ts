@@ -30,6 +30,7 @@ import { databaseNow } from "./enrollment/invitations";
 import { readActiveDeliveryLease } from "./enrollment/session-lease";
 import { readManagedRemote } from "./managed-remotes";
 import { conflict } from "./project-operation-authority";
+import { renewCancelledDisposal } from "./project-operations";
 import { reconcileProjectOperation } from "./project-operation-recovery";
 
 const log = pino({ name: "replace-project-source" });
@@ -84,7 +85,10 @@ async function lockedDecision(
         authorityDigest
     )
       conflict();
-    return { completed: true as const, id: prior.id };
+    return {
+      completed: true as const,
+      id: await renewCancelledDisposal(db, prior),
+    };
   }
   if (
     intent.state !== "reviewed" ||
@@ -225,26 +229,24 @@ export async function replaceProjectSource(
       ...data,
       requestDigest: disposalDigest(data),
     });
-    await tx
-      .insert(ops)
-      .values({
-        id: data.operationId,
-        projectId,
-        scopedKey: body.decisionId,
-        purpose: "checkout_disposal",
-        actorUserId: actorId,
-        executionHostId: data.hostId,
-        hostStoreId: data.storeId,
-        grantRevision: BigInt(data.grantRevision),
-        sourceRevision,
-        checkoutGeneration: data.checkoutGeneration,
-        requestDigest: payload.requestDigest,
-        requestPayload: payload,
-        state: "queued",
-        maxAttempts: 12,
-        nextAttemptAt: now,
-        deadlineAt,
-      });
+    await tx.insert(ops).values({
+      id: data.operationId,
+      projectId,
+      scopedKey: body.decisionId,
+      purpose: "checkout_disposal",
+      actorUserId: actorId,
+      executionHostId: data.hostId,
+      hostStoreId: data.storeId,
+      grantRevision: BigInt(data.grantRevision),
+      sourceRevision,
+      checkoutGeneration: data.checkoutGeneration,
+      requestDigest: payload.requestDigest,
+      requestPayload: payload,
+      state: "queued",
+      maxAttempts: 12,
+      nextAttemptAt: now,
+      deadlineAt,
+    });
     // The source trigger revokes every old grant and drops readiness in this transaction.
     await tx
       .update(projects)

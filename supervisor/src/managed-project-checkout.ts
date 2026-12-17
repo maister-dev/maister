@@ -17,6 +17,7 @@ import { privateDirectory, realDirectory } from "./prepare-owned-workspace";
 import { executeWorkspaceGit } from "./workspace-source";
 import { withSqliteFileLock } from "./sqlite-file-lock";
 import { isAcquisition } from "../../runtime/execution-host-project-operation";
+import { recordProjectEffect } from "./managed-project-effect";
 import { runRemoteChange } from "./managed-remote";
 import { SupervisorError } from "./types";
 
@@ -156,9 +157,14 @@ export async function acquireManagedCheckout(
         )
           return current;
         receipts.requireWriter(claim);
-        if (isAcquisition(claim))
+        if (isAcquisition(claim)) {
+          await recordProjectEffect(root, {
+            kind: "remote_mutation",
+            claim,
+            before: null,
+          });
           await prepareDirectory(root, path, claim.branch);
-        else if (
+        } else if (
           !(await realDirectory(path)) ||
           !(await realDirectory(join(path, ".git")))
         )
@@ -191,7 +197,7 @@ export async function acquireManagedCheckout(
           );
         };
         if (!isAcquisition(claim)) {
-          const result = await runRemoteChange(path, git, locator, claim);
+          const result = await runRemoteChange(root, path, git, locator, claim);
           receipts.requireWriter(claim);
           const object = await stageProjectResult(
             state,

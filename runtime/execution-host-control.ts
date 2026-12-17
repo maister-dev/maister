@@ -2,7 +2,7 @@ import { readDiscovery, readDiscoveryPreview } from "./execution-host-registrati
 import { readTransferWindow } from "./project-transfer";
 import type { ProjectControl, ProjectOperationRelay } from "./execution-host-project-operation";
 import { isRepositoryMethod } from "./repository-read";
-import { readConfigCommit, readConfigPush, readProjectDisposal, readProjectMutation, readProjectLookup, readProjectRetirement, readProjectReceipt, projectOperationNames } from "./execution-host-project-operation";
+import { readConfigCommit, readConfigPush, readProjectDisposal, readProjectMutation, readProjectLookup, readProjectSettlement, readProjectRetirement, readProjectReceipt, projectOperationNames } from "./execution-host-project-operation";
 import type { WorkspaceAttachmentCapture } from "./workspace-change-preview";
 import type {
   ExecutionHostRead,
@@ -894,6 +894,8 @@ export function readWssCommand(value: unknown): ExecutionHostControlCommand {
       return { ...context, kind:"command", payload:{ operation:projectMethod,arguments:[readConfigCommit(value)] } };
     if (projectMethod === "pushProjectConfig")
       return { ...context, kind:"command", payload:{ operation:projectMethod,arguments:[readConfigPush(value)] } };
+    if (projectMethod === "settleProjectOperation")
+      return { ...context, kind: "command", payload: { operation: projectMethod, arguments: [readProjectSettlement(value)] } };
     if (projectMethod === "disposeProjectCheckout")
       return { ...context, kind: "command", payload: { operation: projectMethod, arguments: [readProjectDisposal(value)] } };
     const request: ProjectControl =

@@ -73,6 +73,7 @@ import {
 import {
   applyStoredResult,
   queueProjectFetch,
+  retryProjectOperation,
   queueManagedRemote,
   claimProjectOperation,
   renewProjectClaim,
@@ -398,7 +399,43 @@ async function checkManagedAuthority(
                     throw new Error("Web stopped after host push");
                   },
                   async getProjectOperationReceipt(q) {
-                    return { status: 200, body: receipts.get(q.arguments[0]) };
+                    const body = receipts.get(q.arguments[0]);
+                    return body
+                      ? { status: 200, body }
+                      : {
+                          status: 404,
+                          body: {
+                            status: 404,
+                            code: "PRECONDITION",
+                            reason: "source_not_visible",
+                          },
+                        };
+                  },
+                  async settleProjectOperation(q) {
+                    const control = await projectWorkloadControl(
+                      second,
+                      lease,
+                      q,
+                    );
+                    if (control.operation !== "settleProjectOperation")
+                      throw new Error("Expected original store fence");
+                    const [key] = control.arguments;
+                    expect(key).toMatchObject({
+                      purpose: "remote_mutation",
+                      ownerId: projectId,
+                    });
+                    return {
+                      status: 200,
+                      body: {
+                        ...projectLookup(key),
+                        phase: "rejected",
+                        error: {
+                          status: 503,
+                          code: "EXECUTOR_UNAVAILABLE",
+                          reason: "source_unavailable",
+                        },
+                      },
+                    };
                   },
                   async retireProjectOperation(q) {
                     const control = await projectWorkloadControl(
@@ -451,6 +488,19 @@ async function checkManagedAuthority(
                 sql`UPDATE project_host_operations SET next_attempt_at=now() WHERE project_id=${projectId} AND state='reconciliation_required'`,
               );
             await wake();
+            await second.execute(
+              sql`UPDATE users SET role='viewer' WHERE id=${actorId}`,
+            );
+            await reconcileProjectOperation(second, accepted.hostOperationId!);
+            expect((await configOperation(db, identity)).state).toBe(
+              "committed",
+            );
+            await expect(
+              readProjectStatus(second, authority, accepted.hostOperationId!),
+            ).rejects.toThrow();
+            await second.execute(
+              sql`UPDATE users SET role='admin' WHERE id=${actorId}`,
+            );
             const settled = await confirmProjectConfiguration(
               second,
               identity,
@@ -535,6 +585,18 @@ async function checkManagedAuthority(
               hostOperationId: expect.any(String),
             });
             await wake();
+            await second.execute(
+              sql`UPDATE users SET role='viewer' WHERE id=${actorId}`,
+            );
+            await reconcileProjectOperation(second, unknown.hostOperationId!);
+            const [resolved] = await second
+              .select()
+              .from(projectConfigPushIntents)
+              .where(eq(projectConfigPushIntents.id, push.pushPreviewId));
+            expect(resolved.state).toBe("succeeded");
+            await second.execute(
+              sql`UPDATE users SET role='admin' WHERE id=${actorId}`,
+            );
             await recoverConfigurationPushes(second, identity, authorize);
             expect(
               await confirmConfigurationPush(
@@ -581,6 +643,30 @@ async function checkManagedAuthority(
                 .committedSha,
             ).toBe(localHead);
             expect([commits, pushes]).toEqual([4, 1]);
+
+            const missing = await queueProjectFetch(db, {
+              ...request,
+              expectedHead: remoteHead,
+            });
+            const lost = await claimProjectOperation(db, missing);
+            if (!lost) throw new Error("Expected claimed delivery");
+            await db.execute(
+              sql`UPDATE project_host_operations SET lease_expires_at=now()-interval '1 second',next_attempt_at=now()-interval '1 second' WHERE id=${missing}`,
+            );
+            await reconcileProjectOperation(second, missing);
+            expect(
+              await readProjectStatus(db, authority, missing),
+            ).toMatchObject({ state: "failed" });
+            await expect(
+              projectWorkloadControl(db, lease, lost),
+            ).rejects.toThrow();
+            expect(
+              await queueProjectFetch(second, {
+                ...request,
+                expectedHead: remoteHead,
+                decisionId: randomUUID(),
+              }),
+            ).not.toBe(missing);
           } finally {
             if (previous) registerApplicationLifecycle(previous);
           }
@@ -741,6 +827,23 @@ async function checkManagedAuthority(
         const delivery = await claimProjectOperation(second, id);
         if (!delivery || delivery.operation !== "transferProjectWindow")
           throw new Error("Missing result transfer");
+        if (scenario === "revoke") {
+          if (payload.operation !== "manageProjectRemotes")
+            throw new Error("Expected remote writer");
+          await db.insert(projectTransferObjects).values({
+            id: result.objectId,
+            projectId,
+            operationId: id,
+            executionHostId: hostId,
+            hostStoreId: lease.storeId,
+            direction: "fromHost",
+            authorityDigest: payload.arguments[0].authorityDigest,
+            requestDigest: payload.arguments[0].requestDigest,
+            sha256,
+            byteLength: BigInt(data.length),
+            expiresAt: sql`now()-interval '1 day'`,
+          });
+        }
         const transfer = await projectWorkloadControl(db, lease, delivery);
         if (transfer.operation !== "transferProjectWindow")
           throw new Error("Missing transfer window");
@@ -1057,7 +1160,7 @@ async function checkManagedAuthority(
             } finally {
               resume.resolve();
             }
-            const operationId = await confirmation;
+            let operationId = await confirmation;
             expect(
               await replaceProjectSource(second, authority, decision),
             ).toBe(operationId);
@@ -1085,6 +1188,21 @@ async function checkManagedAuthority(
             await expect(
               readManagedRemote(db, authority, inspectId),
             ).rejects.toThrow();
+            // A queued cleanup expired while its original store was disconnected.
+            const expiredId = operationId;
+            await db.execute(
+              sql`UPDATE project_host_operations SET state='cancelled',next_attempt_at=NULL,error_reason='project_operation_expired' WHERE id=${expiredId}`,
+            );
+            const renewed = await Promise.all([
+              retryProjectOperation(db, authority, expiredId),
+              retryProjectOperation(second, authority, expiredId),
+            ]);
+            expect(new Set(renewed).size).toBe(1);
+            expect(renewed[0]).not.toBe(expiredId);
+            operationId = renewed[0];
+            expect(await replaceProjectSource(db, authority, decision)).toBe(
+              operationId,
+            );
             const issue = await claimProjectOperation(second, operationId);
             if (!issue || issue.operation !== "disposeProjectCheckout")
               throw new Error("Missing cleanup operation");

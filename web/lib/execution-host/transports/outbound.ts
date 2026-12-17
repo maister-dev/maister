@@ -129,6 +129,7 @@ export function createOutboundExecutionHostTransport(
     persistProjectConfig: (request) => gateway.projectOperation(hostId, request),
     pushProjectConfig: (request) => gateway.projectOperation(hostId, request),
     getProjectOperationReceipt: (request) => gateway.projectOperation(hostId, request),
+    settleProjectOperation: (request) => gateway.projectOperation(hostId, request),
     retireProjectOperation: (request) => gateway.projectOperation(hostId, request),
     checkProjectRunner: (request) =>
       gateway.checkProjectRunner(hostId, request),

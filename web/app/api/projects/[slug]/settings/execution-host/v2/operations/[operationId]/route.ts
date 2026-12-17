@@ -43,9 +43,9 @@ export async function POST(
     assertInteractiveLaunchOrigin(request);
     const { owner, id } = await operationScope(request, context);
     const db = getDb();
-    await retryProjectOperation(db, owner, id);
-    await reconcileProjectOperation(db, id);
-    return privateJson(await readProjectStatus(db, owner, id));
+    const current = await retryProjectOperation(db, owner, id);
+    await reconcileProjectOperation(db, current);
+    return privateJson(await readProjectStatus(db, owner, current));
   } catch (error) {
     return privateErrorResponse(error, route);
   }

@@ -58,6 +58,7 @@ const inspectionCapabilities = [
   "project.remote-source.v1",
   "capacity.local-claims.v1",
   "getProjectOperationReceipt",
+  "settleProjectOperation",
   "transferProjectWindow",
   "retireProjectOperation",
 ];

@@ -993,6 +993,30 @@ paths:
         "403": { description: Incorrect workload identity. }
         "404": { description: Missing receipt on this store. }
         "409": { description: Operation scope or digest conflict. }
+  /non-run-commands/{operationId}/settle:
+    post:
+      tags: [execution-host]
+      operationId: settleProjectOperation
+      summary: Return the accepted result or atomically record a refusal before delayed admission. Settlement cannot initiate a Git mutation.
+      x-remote-project-request: remote-project-execution.schema.yaml#/definitions/Settlement
+      x-remote-project-response: remote-project-execution.schema.yaml#/definitions/Receipt
+      parameters:
+        - { name: operationId, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: X-Maister-Execution-Host-Key, in: header, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, x-json-schema: 'remote-project-execution.schema.yaml#/definitions/Settlement' }
+      responses:
+        "200":
+          description: Scoped non-Run receipt.
+          content:
+            application/json:
+              schema: { type: object, x-json-schema: 'remote-project-execution.schema.yaml#/definitions/Receipt' }
+        "400": { description: Malformed project operation. }
+        "403": { description: Incorrect workload identity. }
+        "409": { description: Operation scope or digest conflict. }
   /non-run-commands/{operationId}/retire:
     post:
       tags: [execution-host]

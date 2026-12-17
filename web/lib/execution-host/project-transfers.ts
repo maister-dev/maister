@@ -1,5 +1,5 @@
 import "server-only";
-import { activeConfig } from "./project-config-authority";
+import { activeConfig, configSettlement } from "./project-config-authority";
 import { assembledRead, requireReadObject } from "./repository-transfer";
 import { activeInspection } from "@/lib/project-registration-intent";
 
@@ -57,7 +57,7 @@ async function authorizedResult(db: Db, id: string) {
     row.purpose === "registration_inspect"
       ? await activeInspection(db, row)
       : row.purpose === "config_commit" || row.purpose === "config_push"
-        ? (await activeConfig(db, row)).command
+        ? await configSettlement(db, row)
         : await activeFetch(db, row);
   return { row, result: receipt.result, claim };
 }
@@ -170,7 +170,7 @@ export async function issueProjectWindow(
         expiresAt: new Date(now.getTime() + 86_400_000),
       })
       .onConflictDoNothing();
-    const [object] = await tx
+    let [object] = await tx
       .select()
       .from(objects)
       .where(eq(objects.id, result.objectId))
@@ -182,9 +182,17 @@ export async function issueProjectWindow(
       object.sha256 !== result.sha256 ||
       object.byteLength !== BigInt(result.byteLength) ||
       object.sealedAt ||
-      object.expiresAt <= now
+      object.direction !== "fromHost" ||
+      object.requestDigest !== row.requestDigest
     )
       invalid();
+    if (object.expiresAt <= now) {
+      [object] = await tx
+        .update(objects)
+        .set({ expiresAt: sql`statement_timestamp()+interval '24 hours'` })
+        .where(eq(objects.id, object.id))
+        .returning();
+    }
     const [prior] = await tx
       .select()
       .from(windows)

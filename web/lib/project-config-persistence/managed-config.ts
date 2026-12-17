@@ -100,6 +100,7 @@ async function selectedStore(
     !lease ||
     ![
       "persistProjectConfig",
+      "settleProjectOperation",
       "pushProjectConfig",
       "transferProjectWindow",
       "capacity.local-claims.v1",

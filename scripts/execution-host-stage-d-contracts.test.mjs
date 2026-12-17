@@ -202,7 +202,10 @@ test("remote project design keeps one closed profile separate from live Stage D 
   assert.equal(check("AnswerFiles", { answerFiles: [{ ...examples.AnswerFiles.answerFiles[0], alias: "bad" }] }), false);
   const { operations } = JSON.parse(read("runtime/execution-host-operations.json"));
   const proposed = Object.keys(spec["x-operations"]).filter((name) => spec["x-operations"][name].scope === "project");
-  assert.equal(proposed.length, 17);
+  assert.equal(proposed.length, 18);
+  assert.equal(operationsByName.settleProjectOperation.method, "POST");
+  assert.equal(operations.settleProjectOperation.outcome, "reconcileReceipt");
+  assert.equal(check("Settlement", { ...examples.Settlement, purpose: "run" }), false);
   // Conservative union includes even direct-only methods and connector-only offers.
   const capabilities = [...workloadTokens, ...Object.values(connectorCapabilities)];
   assert.equal(new Set(capabilities).size, capabilities.length);
