@@ -72,6 +72,7 @@ async function deferDelivery(
       !row.acceptedAt &&
       stage === "before_send" &&
       (request.operation === "manageProjectRemotes" ||
+        request.operation === "disposeProjectCheckout" ||
         request.operation === "inspectRegistrationSource");
     const withdrawn =
       isMaisterError(error) &&
@@ -162,6 +163,7 @@ export async function reconcileProjectOperation(
       if (await applyStoredResult(db, request)) continue;
       if (
         request.operation === "manageProjectRemotes" ||
+        request.operation === "disposeProjectCheckout" ||
         request.operation === "inspectRegistrationSource"
       ) {
         // Check current permission here and again when the delivering replica constructs the command.

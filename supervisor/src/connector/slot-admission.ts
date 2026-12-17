@@ -196,6 +196,7 @@ export function createLocalSlotAdmission(
     if (
       command.operation === "inspectRegistrationSource" ||
       command.operation === "manageProjectRemotes" ||
+      command.operation === "disposeProjectCheckout" ||
       command.operation === "getProjectOperationReceipt" ||
       command.operation === "retireProjectOperation"
     ) {
@@ -212,6 +213,7 @@ export function createLocalSlotAdmission(
         throw new Error("Project claim belongs to another enrollment");
       if (
         command.operation === "manageProjectRemotes" ||
+        command.operation === "disposeProjectCheckout" ||
         command.operation === "inspectRegistrationSource"
       )
         await acquire(

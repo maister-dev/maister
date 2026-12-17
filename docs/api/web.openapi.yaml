@@ -4741,6 +4741,39 @@ paths:
               schema: { $ref: "#/components/schemas/ProjectHostOperationStatus" }
         "403": { description: Project settings access is required }
         "409": { description: Stale decision or conflicting writer }
+    patch:
+      operationId: replaceManagedProjectOrigin
+      summary: Confirm a replacement Git source and retire the preserved checkout
+      description: Requires the same editor, a retired clean origin inspection and current owner consent for the new locator on the same store. Confirmation rechecks the selected ref, commit and manifest before advancing the source revision. All old bindings are revoked. A fresh approval and host acknowledgement are required.
+      security: [{ sessionCookie: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [hostId, decisionId, reviewId, snapshot, checkoutGeneration, grantRevision, sourceRevision, intentId, previewRevision, previewDigest]
+              properties:
+                hostId: { type: string, minLength: 1, maxLength: 128 }
+                decisionId: { type: string, format: uuid }
+                reviewId: { type: string, format: uuid }
+                snapshot: { type: string, pattern: '^[a-f0-9]{64}$' }
+                checkoutGeneration: { type: integer, minimum: 1 }
+                grantRevision: { type: string, pattern: '^[1-9][0-9]{0,18}$' }
+                sourceRevision: { type: string, pattern: '^(0|[1-9][0-9]{0,18})$' }
+                intentId: { type: string, minLength: 1, maxLength: 128 }
+                previewRevision: { type: integer, minimum: 1 }
+                previewDigest: { type: string, pattern: '^[a-f0-9]{64}$' }
+      responses:
+        "202":
+          description: Cleanup operation for the previous checkout generation
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ProjectHostOperationStatus" }
+        "403": { description: Project settings access and current administrative authority are required }
+        "409": { description: "Prior inspection, source, grant or checkout changed" }
+        "503": { description: Confirmation pending on the selected store }
   /api/projects/{slug}/remotes:
     get:
       tags: [git]

@@ -9,6 +9,7 @@ import { validRemoteName } from "../../runtime/managed-remote";
 import { workspaceEvidenceDigest } from "../../runtime/workspace-prepare";
 import { GIT_OBJECT_ID } from "../../runtime/wait-head";
 import { SupervisorError } from "./types";
+import { executeWorkspaceGitBytes } from "./workspace-source";
 
 type Git = (args: string[]) => Promise<string>;
 type ManagedChange = Exclude<ProjectMutation, ProjectFetch>;
@@ -44,7 +45,19 @@ async function observe(
   if (name !== ref || extra.length || !GIT_OBJECT_ID.test(head)) stale();
   return head;
 }
+export async function managedIndexDigest(path: string): Promise<string> {
+  const bytes = await executeWorkspaceGitBytes(
+    ["-C", path, "ls-files", "--stage", "-z"],
+    { maxBuffer: 16 * 1024 * 1024 },
+  );
+  return createHash("sha256")
+    .update("managed-index.v2\0")
+    .update(bytes)
+    .digest("hex");
+}
+
 export async function checkoutSnapshot(
+  path: string,
   git: Git,
   origin: string,
   branch: string,
@@ -60,10 +73,7 @@ export async function checkoutSnapshot(
     "--untracked-files=all",
     "--ignore-submodules=none",
   ]));
-  const indexDigest = workspaceEvidenceDigest([
-    "managed-index.v1",
-    await git(["ls-files", "--stage", "-z"]),
-  ]);
+  const indexDigest = await managedIndexDigest(path);
   const names = (await git(["remote"])).split("\n").sort();
   if (!names.includes("origin") || names.length > 32) stale();
   const remotes = [];
@@ -109,15 +119,16 @@ async function refresh(
 }
 
 export async function runRemoteChange(
+  path: string,
   git: Git,
   origin: string,
   claim: ManagedChange,
 ) {
   const { remoteId, expectedHead, branch } = claim;
-  const before = await checkoutSnapshot(git, origin, branch);
+  const before = await checkoutSnapshot(path, git, origin, branch);
   const found = before.remotes.find((remote) => remote.name === remoteId);
   const changed = async (observed: string | null) => ({
-    ...(await checkoutSnapshot(git, origin, branch)),
+    ...(await checkoutSnapshot(path, git, origin, branch)),
     observed,
     action: claim.action,
   });

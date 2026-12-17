@@ -895,6 +895,31 @@ paths:
         "400": { description: Malformed project operation. }
         "403": { description: Incorrect workload identity. }
         "409": { description: Operation scope or digest conflict. }
+  /v1/projects/{id}/checkout-disposal:
+    post:
+      tags: [execution-host]
+      operationId: disposeProjectCheckout
+      summary: Dispose of a preserved managed checkout under its original generation
+      description: The receipt binds a previously acknowledged clean origin inspection. A changed checkout, stale writer fence or different generation blocks removal.
+      x-remote-project-request: remote-project-execution.schema.yaml#/definitions/Disposal
+      x-remote-project-response: remote-project-execution.schema.yaml#/definitions/Receipt
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: X-Maister-Execution-Host-Key, in: header, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, x-json-schema: 'remote-project-execution.schema.yaml#/definitions/Disposal' }
+      responses:
+        "202":
+          description: Scoped non-Run receipt.
+          content:
+            application/json:
+              schema: { type: object, x-json-schema: 'remote-project-execution.schema.yaml#/definitions/Receipt' }
+        "400": { description: Malformed project operation. }
+        "403": { description: Incorrect workload identity. }
+        "409": { description: Operation scope or digest conflict. }
   /non-run-commands/{operationId}:
     get:
       tags: [execution-host]

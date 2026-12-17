@@ -45,6 +45,79 @@ export type ProjectFetch = ProjectLookup &
 export type ProjectMutation =
   | ProjectFetch
   | (Omit<ProjectFetch, "action" | "remoteId" | "expectedHead"> & RemoteChange);
+export type ProjectDisposal = Pick<
+  ProjectFetch,
+  | keyof ProjectLookup
+  | "authorityDigest"
+  | "deadline"
+  | "projectId"
+  | "grantRevision"
+  | "sourceRevision"
+  | "checkoutGeneration"
+  | "fence"
+> &
+  Readonly<{ quiescenceId: string; preservationDigest: string }>;
+
+export function disposalDigest(
+  input: Omit<ProjectDisposal, "requestDigest"> & { requestDigest?: string },
+): string {
+  const { requestDigest: _, ...payload } = input;
+  return workspaceEvidenceDigest([
+    "project-operation.v1",
+    "checkout_disposal",
+    payload,
+  ]);
+}
+
+export function readProjectDisposal(value: unknown): ProjectDisposal {
+  const r = exactRecord(value, [
+    ...lookupFields,
+    "authorityDigest",
+    "deadline",
+    "projectId",
+    "grantRevision",
+    "sourceRevision",
+    "checkoutGeneration",
+    "fence",
+    "quiescenceId",
+    "preservationDigest",
+  ]);
+  if (
+    !r ||
+    !matches(r.projectId, id) ||
+    !matches(r.authorityDigest, digest) ||
+    !matches(r.preservationDigest, digest) ||
+    !matches(r.quiescenceId, uuid) ||
+    !isRuntimeEventWatermark(r.grantRevision) ||
+    r.grantRevision === "0" ||
+    !isRuntimeEventWatermark(r.sourceRevision) ||
+    !positive(r.checkoutGeneration) ||
+    !positive(r.fence) ||
+    typeof r.deadline !== "string" ||
+    !Number.isFinite(Date.parse(r.deadline)) ||
+    new Date(r.deadline).toISOString() !== r.deadline
+  )
+    throw new Error("Invalid managed checkout disposal");
+  const claim = {
+    ...lookupFromFields(r),
+    projectId: r.projectId,
+    authorityDigest: r.authorityDigest,
+    deadline: r.deadline,
+    grantRevision: r.grantRevision,
+    sourceRevision: r.sourceRevision,
+    checkoutGeneration: r.checkoutGeneration,
+    fence: r.fence,
+    quiescenceId: r.quiescenceId,
+    preservationDigest: r.preservationDigest,
+  };
+  if (
+    claim.operationId === claim.quiescenceId ||
+    disposalDigest(claim) !== claim.requestDigest
+  )
+    throw new Error("Invalid disposal identity");
+  return claim;
+}
+
 export type ProjectFailure =
   | { status: 422; code: "CONFIG"; reason: "source_manifest_invalid" }
   | { status: 413; code: "PRECONDITION"; reason: "source_limit_exceeded" }
@@ -331,6 +404,7 @@ export function readProjectReceipt(value: unknown): ProjectReceipt {
 export const projectOperationNames = [
   "transferProjectWindow",
   "manageProjectRemotes",
+  "disposeProjectCheckout",
   "inspectRegistrationSource",
   "getProjectOperationReceipt",
   "retireProjectOperation",
@@ -338,6 +412,7 @@ export const projectOperationNames = [
 export type ProjectControl =
   | { operation: "inspectRegistrationSource"; arguments: [Discovery] }
   | { operation: "transferProjectWindow"; arguments: [TransferWindow] }
+  | { operation: "disposeProjectCheckout"; arguments: [ProjectDisposal] }
   | { operation: "manageProjectRemotes"; arguments: [ProjectMutation] }
   | { operation: "getProjectOperationReceipt"; arguments: [ProjectLookup] }
   | { operation: "retireProjectOperation"; arguments: [ProjectRetirement] };

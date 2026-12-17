@@ -9,6 +9,17 @@ import {
 } from "@/lib/execution-host/project-operation-recovery";
 import { sourceLocatorDigest } from "@/lib/project-source";
 import { workspaceEvidenceDigest } from "../../../../runtime/workspace-prepare";
+import { replaceProjectSource } from "@/lib/execution-host/replace-project-source";
+import {
+  beginRegistration,
+  readRegistration,
+} from "@/lib/project-registration-intent";
+import {
+  applicationLifecycle,
+  registerApplicationLifecycle,
+} from "@/lib/server-lifecycle";
+import { pinnedExecutionHostTransport } from "@/lib/execution-host/default-transport";
+import { buildDiscoveryPreview } from "../../../../runtime/execution-host-registration";
 import { readManagedRemote } from "@/lib/execution-host/managed-remotes";
 import { objectDigest } from "../../../../runtime/object-integrity";
 import {
@@ -48,6 +59,7 @@ import {
   bindingControl,
 } from "@/lib/execution-host/project-binding-delivery";
 import {
+  applyStoredResult,
   queueProjectFetch,
   queueManagedRemote,
   claimProjectOperation,
@@ -60,7 +72,15 @@ import { startMainPostgresTestDb } from "@/test-support/pg-container";
 import { withEnrolledSupervisors } from "@/test-support/enrolled-supervisor";
 import { seedTaskLaunchFixture } from "@/test-support/task-launch-admission";
 
-it("IT-RPS-07 IT-EDGE-RPS-07 rehydrates one authorized operation on B and reconciles an expired delivery lease without replaying effects", async () => {
+it.each(["replace", "revoke"] as const)(
+  "IT-RPS-07 IT-EDGE-RPS-07 reconciles the original writer and checks source authority on %s",
+  checkManagedAuthority,
+  180_000,
+);
+
+async function checkManagedAuthority(
+  scenario: "replace" | "revoke",
+): Promise<void> {
   const database = await startMainPostgresTestDb({
     databaseName: "rpe_project_operations",
   });
@@ -426,7 +446,10 @@ it("IT-RPS-07 IT-EDGE-RPS-07 rehydrates one authorized operation on B and reconc
           },
         };
         await expect(
-          queueManagedRemote(second, { ...inspection, checkoutGeneration: 2 }),
+          queueManagedRemote(second, {
+            ...inspection,
+            checkoutGeneration: 2,
+          }),
         ).rejects.toMatchObject({ code: "CONFLICT" });
         const inspectId = await queueManagedRemote(db, inspection);
         const deliveryClaim = await claimProjectOperation(second, inspectId);
@@ -517,6 +540,168 @@ it("IT-RPS-07 IT-EDGE-RPS-07 rehydrates one authorized operation on B and reconc
             },
           }),
         ).rejects.toMatchObject({ code: "CONFLICT" });
+        if (scenario === "replace") {
+          const previous = applicationLifecycle();
+          const locator = "https://example.test/replacement.git";
+          const observing = Promise.withResolvers<void>();
+          const resume = Promise.withResolvers<void>();
+          try {
+            registerApplicationLifecycle({
+              quiesce() {},
+              async drain() {},
+              outboundExecutionHostTransport() {
+                return {
+                  ...pinnedExecutionHostTransport({
+                    hostKey: target.hostKey,
+                    url: target.host.url,
+                  }),
+                  async inspectRegistrationSource(request) {
+                    const command = await projectWorkloadControl(
+                      second,
+                      lease,
+                      request,
+                    );
+                    if (command.operation !== "inspectRegistrationSource")
+                      throw new Error("Expected inspection");
+                    const [q] = command.arguments;
+                    expect(q.locator).toBe(locator);
+                    if (q.step === "confirm") {
+                      observing.resolve();
+                      await resume.promise;
+                    }
+                    return {
+                      status: 200,
+                      body: buildDiscoveryPreview(
+                        q.intentId,
+                        q.previewRevision,
+                        "refs/heads/reviewed",
+                        "d".repeat(40),
+                      ),
+                    };
+                  },
+                };
+              },
+            });
+            const retire = await claimProjectOperation(second, inspectId);
+            if (!retire || retire.operation !== "retireProjectOperation")
+              throw new Error("Inspection not applied");
+            await recordProjectReply(db, retire, {
+              status: 200,
+              body: { ...projectLookup(inspect), phase: "retired" },
+            });
+            const { intentId } = await beginRegistration(db, actorId, {
+              hostId,
+              locator,
+              idempotencyKey: randomUUID(),
+            });
+            const pending = await db.execute<{ id: string }>(
+              sql`SELECT id FROM project_host_operations WHERE registration_intent_id=${intentId}`,
+            );
+            await reconcileProjectOperation(second, pending.rows[0].id);
+            const view = await readRegistration(db, actorId, intentId);
+            if (!view.preview) throw new Error("Inspection missing");
+            const decision = {
+              intentId,
+              hostId,
+              decisionId: randomUUID(),
+              previewRevision: view.previewRevision,
+              previewDigest: view.preview.previewDigest,
+              reviewId: inspectId,
+              snapshot,
+              checkoutGeneration: 1,
+              grantRevision: revision,
+              sourceRevision: source.sourceRevision,
+            };
+
+            await expect(
+              replaceProjectSource(second, authority, {
+                ...decision,
+                snapshot: "a".repeat(64),
+              }),
+            ).rejects.toMatchObject({ code: "CONFLICT" });
+            const confirmation = replaceProjectSource(db, authority, decision);
+            await Promise.race([observing.promise, confirmation]);
+            try {
+              // A second replica can read the project and join the same pending confirmation.
+              await second.execute(
+                sql`SELECT id FROM projects WHERE id=${projectId} FOR UPDATE NOWAIT`,
+              );
+              await expect(
+                replaceProjectSource(second, authority, decision),
+              ).rejects.toMatchObject({ code: "EXECUTOR_UNAVAILABLE" });
+            } finally {
+              resume.resolve();
+            }
+            const operationId = await confirmation;
+            expect(
+              await replaceProjectSource(second, authority, decision),
+            ).toBe(operationId);
+            await expect(
+              replaceProjectSource(second, authority, {
+                ...decision,
+                decisionId: randomUUID(),
+              }),
+            ).rejects.toMatchObject({ code: "CONFLICT" });
+            const [changed] = await db
+              .select()
+              .from(projects)
+              .where(eq(projects.id, projectId));
+            expect(changed).toMatchObject({
+              repoUrl: locator,
+              sourceLocatorDigest: sourceLocatorDigest(locator),
+              mainBranch: "reviewed",
+              managedCheckoutGeneration: 2,
+              executionHostSourceRevision:
+                project.executionHostSourceRevision + 1n,
+            });
+            await expect(
+              queueProjectFetch(db, { ...request, decisionId: randomUUID() }),
+            ).rejects.toThrow();
+            await expect(
+              readManagedRemote(db, authority, inspectId),
+            ).rejects.toThrow();
+            const issue = await claimProjectOperation(second, operationId);
+            if (!issue || issue.operation !== "disposeProjectCheckout")
+              throw new Error("Missing cleanup operation");
+            const payload = await projectWorkloadControl(db, lease, issue);
+            if (payload.operation !== "disposeProjectCheckout")
+              throw new Error("Invalid cleanup");
+            const [disposal] = payload.arguments;
+            expect(disposal).toMatchObject({
+              quiescenceId: inspectId,
+              checkoutGeneration: 1,
+              preservationDigest: snapshot,
+              sourceRevision: source.sourceRevision,
+            });
+            await expect(
+              projectWorkloadControl(second, lease, {
+                ...issue,
+                operation: "manageProjectRemotes",
+              }),
+            ).rejects.toThrow();
+            await recordProjectReply(second, issue, {
+              status: 202,
+              body: {
+                ...projectLookup(disposal),
+                phase: "completed",
+                result: {
+                  objectId: operationId,
+                  byteLength: 0,
+                  sha256: createHash("sha256").digest("hex"),
+                },
+              },
+            });
+            const final = await claimProjectOperation(db, operationId);
+            if (!final) throw new Error("Missing cleanup receipt");
+            expect(await applyStoredResult(second, final)).toBe(true);
+            expect(
+              await readProjectStatus(db, authority, operationId),
+            ).toMatchObject({ state: "succeeded" });
+          } finally {
+            if (previous) registerApplicationLifecycle(previous);
+          }
+          return;
+        }
         const withheld = await queueProjectFetch(db, {
           ...request,
           decisionId: randomUUID(),
@@ -594,4 +779,4 @@ it("IT-RPS-07 IT-EDGE-RPS-07 rehydrates one authorized operation on B and reconc
     await database.stop();
     await rm(root, { recursive: true, force: true });
   }
-}, 180_000);
+}

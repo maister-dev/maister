@@ -50,6 +50,7 @@ import { requireAppliedProjectBinding } from "./project-binding-authority";
 
 import {
   activeFetch,
+  activeDisposal,
   authorityDigest,
   conflict,
 } from "./project-operation-authority";
@@ -153,6 +154,18 @@ async function queueRemoteOperation(
         conflict();
       return prior.id;
     }
+    const [disposal] = await tx
+      .select({ id: ops.id })
+      .from(ops)
+      .where(
+        and(
+          eq(ops.projectId, projectId),
+          eq(ops.purpose, "checkout_disposal"),
+          sql`${ops.state} <> 'succeeded'`,
+        ),
+      )
+      .limit(1);
+    if (disposal) conflict();
     const lease = await readActiveDeliveryLease(tx, hostId);
     const binding = await requireAppliedProjectBinding(tx, hostId, projectId);
     if (
@@ -277,7 +290,8 @@ async function queueRemoteOperation(
 
 function resumableWriter(row: Operation, now: Date): boolean {
   return (
-    row.purpose === "remote_mutation" &&
+    (row.purpose === "remote_mutation" ||
+      row.purpose === "checkout_disposal") &&
     row.acceptedAt !== null &&
     !row.completedAt &&
     row.deadlineAt > now &&
@@ -350,7 +364,9 @@ export async function claimProjectOperation(
         send || resumableWriter(row, now)
           ? row.purpose === "registration_inspect"
             ? "inspectRegistrationSource"
-            : "manageProjectRemotes"
+            : row.purpose === "checkout_disposal"
+              ? "disposeProjectCheckout"
+              : "manageProjectRemotes"
           : row.completedAt
             ? "transferProjectWindow"
             : "getProjectOperationReceipt",
@@ -395,12 +411,17 @@ function matchesClaim(
     !!row.leaseExpiresAt &&
     row.leaseExpiresAt > now &&
     (relay.operation === "manageProjectRemotes" ||
+    relay.operation === "disposeProjectCheckout" ||
     relay.operation === "inspectRegistrationSource"
       ? (row.state === "delivering" ||
           (row.state === "reconciliation_required" &&
             resumableWriter(row, now))) &&
-        (relay.operation === "inspectRegistrationSource") ===
-          (row.purpose === "registration_inspect")
+        ((relay.operation === "disposeProjectCheckout" &&
+          row.purpose === "checkout_disposal") ||
+          (relay.operation === "manageProjectRemotes" &&
+            row.purpose === "remote_mutation") ||
+          (relay.operation === "inspectRegistrationSource" &&
+            row.purpose === "registration_inspect"))
       : row.state === "reconciliation_required")
   );
 }
@@ -449,6 +470,11 @@ export async function projectWorkloadControl(
       arguments: [{ ...lookup(row), appliedDigest: relay.arguments[2] }],
     };
   if (row.deadlineAt <= now) conflict();
+  if (relay.operation === "disposeProjectCheckout")
+    return {
+      operation: relay.operation,
+      arguments: [await activeDisposal(db, row)],
+    };
   if (relay.operation === "inspectRegistrationSource")
     return {
       operation: relay.operation,
@@ -465,7 +491,13 @@ function matchingReply(
   relay: ProjectOperationRelay,
   reply: ExecutionHostReadResult,
 ): ProjectReceipt {
-  if (reply.status !== (relay.operation === "manageProjectRemotes" ? 202 : 200))
+  if (
+    reply.status !==
+    (relay.operation === "manageProjectRemotes" ||
+    relay.operation === "disposeProjectCheckout"
+      ? 202
+      : 200)
+  )
     conflict();
   const receipt =
     relay.operation === "inspectRegistrationSource"
@@ -493,14 +525,20 @@ async function applyProjectResult(
 ): Promise<void> {
   const receipt = readProjectReceipt(row.receiptRef);
   if (receipt.phase !== "completed") conflict();
-  const bytes = await readSealedProjectObject(tx, row.id, receipt.result);
   let failure = null;
-  if (row.purpose === "registration_inspect") {
-    if (!receipt.preview) conflict();
-    failure = await applyInspection(tx, row, receipt.preview, bytes);
+  if (row.purpose === "checkout_disposal") {
+    if (receipt.result.byteLength !== 0 || receipt.result.objectId !== row.id)
+      conflict();
+    await activeDisposal(tx, row);
   } else {
-    const claim = await activeFetch(tx, row);
-    await checkedManagedResult(tx, claim, bytes);
+    const bytes = await readSealedProjectObject(tx, row.id, receipt.result);
+    if (row.purpose === "registration_inspect") {
+      if (!receipt.preview) conflict();
+      failure = await applyInspection(tx, row, receipt.preview, bytes);
+    } else {
+      const claim = await activeFetch(tx, row);
+      await checkedManagedResult(tx, claim, bytes);
+    }
   }
   await tx
     .update(ops)
@@ -679,7 +717,11 @@ export function checkedProjectRelayReply(
     receipt.storeId !== lease.storeId ||
     receipt.requestDigest !== request.arguments[1] ||
     receipt.operationId !== request.arguments[0] ||
-    result.status !== (request.operation === "manageProjectRemotes" ? 202 : 200)
+    result.status !==
+      (request.operation === "manageProjectRemotes" ||
+      request.operation === "disposeProjectCheckout"
+        ? 202
+        : 200)
   )
     conflict();
   return { status: result.status, body: receipt };
@@ -712,7 +754,8 @@ export async function retryProjectOperation(db: Db, owner: Owner, id: string) {
     if (row.appliedAt) return;
     if (row.state === "queued") {
       if (row.deadlineAt <= now || row.attempts >= row.maxAttempts) conflict();
-      await activeFetch(tx, row);
+      if (row.purpose === "checkout_disposal") await activeDisposal(tx, row);
+      else await activeFetch(tx, row);
     }
     await tx
       .update(ops)

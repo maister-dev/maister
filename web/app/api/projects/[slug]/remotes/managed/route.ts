@@ -1,3 +1,4 @@
+import { replaceProjectSource } from "@/lib/execution-host/replace-project-source";
 import { z } from "zod";
 import { privateErrorResponse, privateJson } from "@/lib/api/private-json";
 import { getDb } from "@/lib/db/client";
@@ -41,6 +42,26 @@ export async function GET(
       return privateJson(await readManagedRemote(getDb(), owner, id.data));
     if (!host.success) throw new MaisterError("CONFIG", "Specify one host");
     return privateJson(await previewManagedSource(getDb(), owner, host.data));
+  } catch (error) {
+    return privateErrorResponse(error, route);
+  }
+}
+
+export async function PATCH(
+  request: Request,
+  { params }: ProjectBindingRouteContext,
+): Promise<Response> {
+  try {
+    assertInteractiveLaunchOrigin(request);
+    const owner = await projectBindingRouteAuthority(params, request);
+    const db = getDb();
+    const id = await replaceProjectSource(
+      db,
+      owner,
+      await readInteractiveLaunchPreview(request),
+    );
+    await reconcileProjectOperation(db, id);
+    return privateJson(await readProjectStatus(db, owner, id), 202);
   } catch (error) {
     return privateErrorResponse(error, route);
   }

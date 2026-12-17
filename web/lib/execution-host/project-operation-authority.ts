@@ -9,6 +9,7 @@ import { and, eq, isNull } from "drizzle-orm";
 import {
   projectRemoteTargetDigest,
   readProjectMutation,
+  readProjectDisposal,
   isAcquisition,
 } from "../../../runtime/execution-host-project-operation";
 import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
@@ -131,6 +132,54 @@ export async function activeFetch(
   )
     conflict();
   return request;
+}
+
+export async function activeDisposal(db: Db, row: Operation) {
+  const { projectId, actorUserId: actorId } = row;
+  if (!projectId || !actorId || row.purpose !== "checkout_disposal") conflict();
+  const claim = readProjectDisposal(row.requestPayload);
+  await assertTaskLaunchUserAuthority(db, projectId, actorId, ["editSettings"]);
+  const [current] = await db
+    .select({
+      generation: projects.managedCheckoutGeneration,
+      revision: projects.executionHostSourceRevision,
+    })
+    .from(projects)
+    .where(eq(projects.id, projectId))
+    .for("share");
+  const [review] = await db
+    .select()
+    .from(ops)
+    .where(eq(ops.id, claim.quiescenceId));
+  if (
+    !current ||
+    current.generation !== claim.checkoutGeneration + 1 ||
+    current.revision !== BigInt(claim.sourceRevision) + 1n ||
+    claim.projectId !== projectId ||
+    claim.hostId !== row.executionHostId ||
+    claim.storeId !== row.hostStoreId ||
+    claim.operationId !== row.id ||
+    claim.requestDigest !== row.requestDigest ||
+    claim.deadline !== row.deadlineAt.toISOString() ||
+    BigInt(claim.grantRevision) !== row.grantRevision ||
+    BigInt(claim.sourceRevision) !== row.sourceRevision ||
+    claim.checkoutGeneration !== row.checkoutGeneration ||
+    !review?.retiredAt ||
+    review.state !== "succeeded" ||
+    review.projectId !== projectId ||
+    review.actorUserId !== actorId ||
+    review.executionHostId !== row.executionHostId ||
+    review.hostStoreId !== row.hostStoreId ||
+    review.checkoutGeneration !== row.checkoutGeneration ||
+    review.grantRevision !== row.grantRevision ||
+    review.sourceRevision !== row.sourceRevision ||
+    review.purpose !== "remote_mutation" ||
+    review.requestPayload.action !== "inspect" ||
+    review.requestPayload.remoteId !== "origin" ||
+    Number(review.requestPayload.fence) + 1 !== claim.fence
+  )
+    conflict();
+  return claim;
 }
 
 export async function currentProjectLease(

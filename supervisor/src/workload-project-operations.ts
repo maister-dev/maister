@@ -17,11 +17,13 @@ import type { HostState } from "./host-state";
 import { EXECUTION_HOST_KEY_HEADER } from "../../runtime/execution-host-address";
 import {
   readProjectMutation,
+  readProjectDisposal,
   readProjectLookup,
   readProjectRetirement,
 } from "../../runtime/execution-host-project-operation";
 
 import { registerRepositoryReads } from "./repository-read-spool";
+import { disposeManagedCheckout } from "./managed-checkout-disposal";
 import { acquireManagedCheckout } from "./managed-project-checkout";
 import { SupervisorError } from "./types";
 
@@ -173,6 +175,25 @@ export function registerProjectOperations(
     },
   );
   app.post<{ Params: { id: string } }>(
+    "/v1/projects/:id/checkout-disposal",
+    { onRequest, bodyLimit: 4096 },
+    async (request, reply) => {
+      let claim;
+      try {
+        claim = readProjectDisposal(request.body);
+      } catch {
+        return reply.code(400).send(invalid);
+      }
+      if (claim.projectId !== request.params.id)
+        return reply.code(409).send(conflict);
+      try {
+        return reply.code(202).send(await disposeManagedCheckout(state, claim));
+      } catch (error) {
+        return refuse(reply, error);
+      }
+    },
+  );
+  app.post<{ Params: { id: string } }>(
     "/v1/projects/:id/remotes",
     { onRequest, bodyLimit: 8192 },
     async (request, reply) => {
@@ -235,7 +256,7 @@ export function registerProjectOperations(
       try {
         const receipt = state.projectOperations.retire(ack);
         const object = state.projectOperations.retiredObject(ack);
-        if (object && state.stateDirReal)
+        if (object?.byteLength && state.stateDirReal)
           await rm(
             join(
               await privateDirectory(state.stateDirReal, "project-results"),

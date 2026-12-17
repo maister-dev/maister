@@ -1842,6 +1842,8 @@ export async function dispatchProjectOperation(
   const method = request.operation;
   if (method === "inspectRegistrationSource" && transport.inspectRegistrationSource)
     return transport.inspectRegistrationSource({ ...request, operation: method });
+  if (method === "disposeProjectCheckout" && transport.disposeProjectCheckout)
+    return transport.disposeProjectCheckout({ ...request, operation: method });
   if (method === "manageProjectRemotes" && transport.manageProjectRemotes)
     return transport.manageProjectRemotes({ ...request, operation: method });
   if (method === "getProjectOperationReceipt" && transport.getProjectOperationReceipt)

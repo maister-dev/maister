@@ -2,7 +2,7 @@ import { readDiscovery, readDiscoveryPreview } from "./execution-host-registrati
 import { readTransferWindow } from "./project-transfer";
 import type { ProjectControl, ProjectOperationRelay } from "./execution-host-project-operation";
 import { isRepositoryMethod } from "./repository-read";
-import { readProjectMutation, readProjectLookup, readProjectRetirement, readProjectReceipt, projectOperationNames } from "./execution-host-project-operation";
+import { readProjectDisposal, readProjectMutation, readProjectLookup, readProjectRetirement, readProjectReceipt, projectOperationNames } from "./execution-host-project-operation";
 import type { WorkspaceAttachmentCapture } from "./workspace-change-preview";
 import type {
   ExecutionHostRead,
@@ -761,7 +761,7 @@ export function permitsExecutionHostControl(
   if (request.operation === "transferProjectWindow") return effective.includes(workloadVariants.transferProjectWindow.token);
   if (request.operation === "inspectRegistrationSource")
     return effective.includes(workloadVariants.inspectRegistrationSource.token) && effective.includes(connectorCapabilities.slots);
-  if (request.operation === "manageProjectRemotes")
+  if (request.operation === "manageProjectRemotes" || request.operation === "disposeProjectCheckout")
     return effective.includes(workloadVariants.manageProjectRemotes.token) && effective.includes(connectorCapabilities.slots);
   if (request.operation === "checkProjectRunner")
     return effective.includes(workloadVariants.checkProjectRunner.token);
@@ -776,7 +776,7 @@ export function executionHostControlTimeoutMs(
 ): number {
   if (isRepositoryMethod(operation)) return 60_000;
   if (operation === "transferProjectWindow") return 30_000;
-  if (operation === "manageProjectRemotes" || operation === "inspectRegistrationSource") return 60_000;
+  if (operation === "manageProjectRemotes" || operation === "disposeProjectCheckout" || operation === "inspectRegistrationSource") return 60_000;
   if (operation === "checkProjectRunner") return PROJECT_RUNNER_CHECK_TIMEOUT_MS;
   if (operation === "createSession") return 30_000;
   if (operation === "deleteSession" || operation === "checkpointSession") return 30_000;
@@ -890,6 +890,8 @@ export function readWssCommand(value: unknown): ExecutionHostControlCommand {
     }
     if (projectMethod === "inspectRegistrationSource")
       return { ...context, kind: "command", payload: { operation: projectMethod, arguments: [readDiscovery(value)] } };
+    if (projectMethod === "disposeProjectCheckout")
+      return { ...context, kind: "command", payload: { operation: projectMethod, arguments: [readProjectDisposal(value)] } };
     const request: ProjectControl =
       projectMethod === "manageProjectRemotes"
         ? { operation: projectMethod, arguments: [readProjectMutation(value)] }
@@ -1368,7 +1370,7 @@ export function readWssReply(value: unknown): ExecutionHostControlReply {
     if (result.status !== 204 || result.body !== null)
       throw new Error("Unexpected transfer acknowledgement");
   } else if (projectOperationNames.some((method) => method === operation) && result.status < 300) {
-    if (result.status !== (operation === "manageProjectRemotes" ? 202 : 200))
+    if (result.status !== (operation === "manageProjectRemotes" || operation === "disposeProjectCheckout" ? 202 : 200))
       throw new Error("Unexpected project operation status");
     readProjectReceipt(result.body);
   }

@@ -5,6 +5,7 @@ import {
   mkdir,
   mkdtemp,
   readFile,
+  rename,
   rm,
   symlink,
   writeFile,
@@ -20,6 +21,7 @@ import { WebSocket, WebSocketServer } from "ws";
 import { expect, it, vi } from "vitest";
 
 import {
+  disposalDigest,
   projectOperationDigest,
   readProjectMutation,
   projectLookup,
@@ -312,6 +314,7 @@ it.each(["wss", "httpsPoll"] as const)(
     const effectiveOperations = [
       ...repositoryReadOperations,
       "manageProjectRemotes",
+      "disposeProjectCheckout",
       "inspectRegistrationSource",
       "transferProjectWindow",
       "getProjectOperationReceipt",
@@ -915,12 +918,32 @@ it.each(["wss", "httpsPoll"] as const)(
           operation: "manageProjectRemotes",
           arguments: [request],
         } satisfies ProjectControl;
+        if (
+          change.action === "push" &&
+          git("-C", repo, "rev-parse", "HEAD") === local
+        ) {
+          const receipts = workload.hostState.projectOperations;
+          expect(receipts.acceptFetch(request).kind).toBe("execute");
+          // The peer has the commit but the workload lost its local completion.
+          receipts.markIndeterminate(request);
+        }
         const result = await exchange(envelope);
         expect(await exchange(envelope)).toEqual(result);
         expect(result.status).toBe(202);
         const receipt = readProjectReceipt(result.body);
         if (receipt.phase !== "completed") return receipt;
-        return JSON.parse((await download(receipt.result)).toString("utf8"));
+        const bytes = await download(receipt.result);
+        if (change.action === "inspect")
+          await exchange({
+            operation: "retireProjectOperation",
+            arguments: [
+              {
+                ...projectLookup(request),
+                appliedDigest: projectReceiptDigest(receipt),
+              },
+            ],
+          });
+        return JSON.parse(bytes.toString("utf8"));
       };
       const preview = await manage({
         action: "inspect",
@@ -1030,6 +1053,16 @@ it.each(["wss", "httpsPoll"] as const)(
       });
       expect(pushed.observed).toBe(local);
       expect(git("-C", repo, "rev-parse", "HEAD")).toBe(local);
+      const confirmedPosts = posts;
+      expect(
+        await manage({
+          action: "push",
+          remoteId: "origin",
+          expectedHead: observed,
+          snapshot: beforePush.snapshot,
+        }),
+      ).toMatchObject({ observed: local });
+      expect(posts).toBe(confirmedPosts);
       const finalFetches = fetches,
         finalPosts = posts;
       git(
@@ -1058,6 +1091,76 @@ it.each(["wss", "httpsPoll"] as const)(
       });
       expect(fetches).toBe(finalFetches);
       expect(posts).toBe(finalPosts);
+      git(
+        "config",
+        "--file",
+        join(root, ".gitconfig"),
+        "--unset",
+        "url.file:///unapproved/.insteadOf",
+      );
+      const inspectOrigin = () =>
+        manage({ action: "inspect", remoteId: "origin", expectedHead: local });
+      const disposal = (proof: { operationId: string; snapshot: string }) => {
+        const payload = {
+          operationId: randomUUID(),
+          hostId,
+          storeId,
+          projectId: claim.projectId,
+          authorityDigest: claim.authorityDigest,
+          deadline: claim.deadline,
+          grantRevision: claim.grantRevision,
+          sourceRevision: claim.sourceRevision,
+          checkoutGeneration: claim.checkoutGeneration,
+          fence: ++writerFence,
+          quiescenceId: proof.operationId,
+          preservationDigest: proof.snapshot,
+        };
+        return {
+          operation: "disposeProjectCheckout",
+          arguments: [{ ...payload, requestDigest: disposalDigest(payload) }],
+        } satisfies ProjectControl;
+      };
+      const staleRemoval = disposal(await inspectOrigin());
+      await writeFile(join(path, "new-file"), "preserve");
+      expect(await exchange(staleRemoval)).toMatchObject({
+        status: 202,
+        body: { phase: "rejected" },
+      });
+      expect(await readFile(join(path, "new-file"), "utf8")).toBe("preserve");
+      await rm(join(path, "new-file"));
+      const removal = disposal(await inspectOrigin());
+      const receipts = workload.hostState.projectOperations;
+      expect(receipts.acceptDisposal(removal.arguments[0]).kind).toBe(
+        "execute",
+      );
+      // Restart after the exclusive rename, before the physical deletion.
+      await rename(
+        path,
+        path + ".retiring-" + removal.arguments[0].operationId,
+      );
+      receipts.markIndeterminate(removal.arguments[0]);
+      await workload.stop();
+      workload = await boot();
+      const removedCheckout = await exchange(removal);
+      expect(removedCheckout).toMatchObject({
+        status: 202,
+        body: { phase: "completed", result: { byteLength: 0 } },
+      });
+      expect(await exchange(removal)).toEqual(removedCheckout);
+      await expect(readFile(join(path, "manifest"))).rejects.toMatchObject({
+        code: "ENOENT",
+      });
+      expect(
+        db
+          .prepare(
+            "SELECT removed_at, writer_claim_id FROM managed_project_checkouts",
+          )
+          .get(),
+      ).toMatchObject({
+        removed_at: expect.any(String),
+        writer_claim_id: null,
+      });
+      expect(git("-C", repo, "rev-parse", "HEAD")).toBe(local);
     } finally {
       stop.abort();
       connector?.terminate();

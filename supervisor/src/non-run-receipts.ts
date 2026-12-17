@@ -6,6 +6,7 @@ import {
 import type { DatabaseSync } from "node:sqlite";
 import type {
   ProjectMutation,
+  ProjectDisposal,
   ProjectLookup,
   ProjectObject,
   ProjectReceipt,
@@ -23,6 +24,7 @@ import {
   projectReceiptDigest,
   projectLookup,
   readProjectMutation,
+  readProjectDisposal,
   readProjectReceipt,
 } from "../../runtime/execution-host-project-operation";
 import { SupervisorError } from "./types";
@@ -57,6 +59,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS managed_project_current ON managed_project_che
 `;
 
 type StoredReceipt = {
+  purpose: string;
   host_id: string;
   host_key: string;
   store_id: string;
@@ -75,6 +78,10 @@ type ReceiptContext = {
   now: () => Date;
   assertPhysicalAdmission: () => void;
 };
+type OriginProof = Pick<
+  ProjectMutation,
+  "checkoutGeneration" | "grantRevision" | "sourceRevision" | "branch" | "fence"
+> & { snapshot: string };
 type Checkout = Readonly<{ locator: string; path: string }>;
 type Acceptance =
   | { kind: "execute"; checkout: Checkout }
@@ -98,7 +105,7 @@ function receiptOf(row: StoredReceipt, key: ProjectLookup): ProjectReceipt {
     ...(result
       ? result.preview
         ? { result: result.result, preview: result.preview }
-        : { result }
+        : { result: result.proof ? result.result : result }
       : {}),
     ...(row.error_json !== null ? { error: JSON.parse(row.error_json) } : {}),
   });
@@ -348,7 +355,123 @@ export function projectReceiptStore(ctx: ReceiptContext) {
       return { kind: "execute", checkout };
     });
   }
-  function requireWriter(claim: ProjectMutation): Checkout {
+  function disposalOwner(claim: ProjectDisposal) {
+    if (!ctx.stateDirReal) conflict();
+    const projectKey = createHash("sha256")
+      .update(claim.projectId)
+      .digest("hex");
+    const path = join(
+      ctx.stateDirReal,
+      "managed-projects",
+      projectKey,
+      String(claim.checkoutGeneration),
+    );
+    const row = db
+      .prepare(
+        `SELECT c.source_locator_digest AS locatorDigest, json_extract(r.result_json,'$.proof.branch') AS branch
+    FROM managed_project_checkouts c JOIN non_run_command_receipts r ON r.project_id=c.project_id
+    WHERE c.project_id=? AND c.checkout_generation=? AND c.real_path=? AND c.source_revision=? AND c.removed_at IS NULL
+      AND r.operation_id=? AND r.purpose='remote_mutation' AND r.phase='completed' AND r.acknowledged_at IS NOT NULL
+      AND r.host_key=? AND r.host_id=? AND r.store_id=?
+      AND json_extract(r.result_json,'$.proof.grantRevision')=? AND json_extract(r.result_json,'$.proof.sourceRevision')=?
+      AND json_extract(r.result_json,'$.proof.checkoutGeneration')=? AND json_extract(r.result_json,'$.proof.fence')=?
+      AND json_extract(r.result_json,'$.proof.snapshot')=?`,
+      )
+      .get(
+        claim.projectId,
+        claim.checkoutGeneration,
+        path,
+        BigInt(claim.sourceRevision),
+        claim.quiescenceId,
+        ctx.hostKey,
+        claim.hostId,
+        claim.storeId,
+        claim.grantRevision,
+        claim.sourceRevision,
+        claim.checkoutGeneration,
+        claim.fence - 1,
+        claim.preservationDigest,
+      );
+    if (
+      typeof row?.branch !== "string" ||
+      typeof row.locatorDigest !== "string"
+    )
+      conflict();
+    return { path, branch: row.branch, locatorDigest: row.locatorDigest };
+  }
+  function acceptDisposal(input: ProjectDisposal) {
+    const claim = readProjectDisposal(input);
+    return write(() => {
+      const previous = lookup(claim);
+      if (previous) return { kind: "replay" as const, receipt: previous };
+      ctx.assertPhysicalAdmission();
+      const stamp = now().toISOString();
+      let refused = false;
+      try {
+        if (stamp >= claim.deadline) conflict();
+        disposalOwner(claim);
+        if (
+          db
+            .prepare(
+              `UPDATE managed_project_checkouts SET writer_claim_id=?,writer_fence=?
+        WHERE project_id=? AND checkout_generation=? AND writer_claim_id IS NULL AND writer_fence=? AND removed_at IS NULL`,
+            )
+            .run(
+              claim.operationId,
+              claim.fence,
+              claim.projectId,
+              claim.checkoutGeneration,
+              claim.fence - 1,
+            ).changes !== 1
+        )
+          conflict();
+      } catch (error) {
+        if (!(error instanceof SupervisorError) || error.code !== "CONFLICT")
+          throw error;
+        refused = true;
+      }
+      const failure = {
+        status: 409,
+        code: "CONFLICT",
+        reason: "non_run_operation_conflict",
+      } as const;
+      db.prepare(
+        `INSERT INTO non_run_command_receipts
+        (operation_id,purpose,host_key,host_id,store_id,project_id,authority_digest,request_sha256,phase,error_json,created_at,updated_at,expires_at)
+        VALUES (?,'checkout_disposal',?,?,?,?,?,?,?,?,?,?,?)`,
+      ).run(
+        claim.operationId,
+        ctx.hostKey,
+        claim.hostId,
+        ctx.storeId,
+        claim.projectId,
+        claim.authorityDigest,
+        claim.requestDigest,
+        refused ? "rejected" : "accepted",
+        refused ? JSON.stringify(failure) : null,
+        stamp,
+        stamp,
+        claim.deadline,
+      );
+      if (refused)
+        return {
+          kind: "replay" as const,
+          receipt: {
+            ...projectLookup(claim),
+            phase: "rejected" as const,
+            error: failure,
+          },
+        };
+      return { kind: "execute" as const };
+    });
+  }
+  function requireDisposal(input: ProjectDisposal) {
+    const claim = readProjectDisposal(input);
+    assertWriter(claim);
+    return disposalOwner(claim);
+  }
+
+  function assertWriter(claim: ProjectMutation | ProjectDisposal): void {
     const active = lookup(claim);
     if (
       (active?.phase !== "accepted" && active?.phase !== "indeterminate") ||
@@ -366,9 +489,12 @@ export function projectReceiptStore(ctx: ReceiptContext) {
         )
     )
       conflict();
+  }
+  function requireWriter(claim: ProjectMutation): Checkout {
+    assertWriter(claim);
     return checkoutForClaim(ctx, readProjectMutation(claim));
   }
-  function settle(value: ProjectReceipt): ProjectReceipt {
+  function settle(value: ProjectReceipt, proof?: OriginProof): ProjectReceipt {
     const receipt = readProjectReceipt(value);
     return write(() => {
       const previous = lookup(receipt);
@@ -386,13 +512,28 @@ export function projectReceiptStore(ctx: ReceiptContext) {
           ? JSON.stringify(
               receipt.preview
                 ? { result: receipt.result, preview: receipt.preview }
-                : receipt.result,
+                : proof
+                  ? { result: receipt.result, proof }
+                  : receipt.result,
             )
           : null,
         receipt.phase === "rejected" ? JSON.stringify(receipt.error) : null,
         now().toISOString(),
         receipt.operationId,
       );
+      if (
+        receipt.phase === "completed" &&
+        load(receipt)?.purpose === "checkout_disposal"
+      ) {
+        if (
+          db
+            .prepare(
+              "UPDATE managed_project_checkouts SET removed_at=? WHERE writer_claim_id=? AND removed_at IS NULL",
+            )
+            .run(now().toISOString(), receipt.operationId).changes !== 1
+        )
+          conflict();
+      }
       if (receipt.phase !== "indeterminate")
         db.prepare(
           "UPDATE managed_project_checkouts SET writer_claim_id=NULL WHERE writer_claim_id=?",
@@ -451,6 +592,8 @@ export function projectReceiptStore(ctx: ReceiptContext) {
     resultHeld,
     retiredObject,
     acceptFetch,
+    acceptDisposal,
+    requireDisposal,
     acceptInspection,
     rejectInterruptedInspections,
     completeInspection: (receipt: ProjectReceipt) => {
@@ -460,8 +603,11 @@ export function projectReceiptStore(ctx: ReceiptContext) {
     lookup,
     retire,
     requireWriter,
-    complete: (key: ProjectLookup, result: ProjectObject) =>
-      settle({ ...projectLookup(key), phase: "completed", result }),
+    complete: (
+      key: ProjectLookup,
+      result: ProjectObject,
+      proof?: OriginProof,
+    ) => settle({ ...projectLookup(key), phase: "completed", result }, proof),
     reject: (key: ProjectLookup, error: ProjectFailure) =>
       settle({ ...projectLookup(key), phase: "rejected", error }),
     markIndeterminate: (key: ProjectLookup) =>

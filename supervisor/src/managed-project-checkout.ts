@@ -191,7 +191,7 @@ export async function acquireManagedCheckout(
           );
         };
         if (!isAcquisition(claim)) {
-          const result = await runRemoteChange(git, locator, claim);
+          const result = await runRemoteChange(path, git, locator, claim);
           receipts.requireWriter(claim);
           const object = await stageProjectResult(
             state,
@@ -209,7 +209,32 @@ export async function acquireManagedCheckout(
             { ...fields, action: claim.action, verified: true },
             "managed remote readback",
           );
-          return receipts.complete(claim, object);
+          const {
+            branch,
+            grantRevision,
+            sourceRevision,
+            checkoutGeneration,
+            fence,
+          } = claim;
+          const preserved =
+            claim.action === "inspect" &&
+            claim.remoteId === "origin" &&
+            result.clean &&
+            result.observed === result.head;
+          return receipts.complete(
+            claim,
+            object,
+            preserved
+              ? {
+                  branch,
+                  grantRevision,
+                  sourceRevision,
+                  checkoutGeneration,
+                  fence,
+                  snapshot: result.snapshot,
+                }
+              : undefined,
+          );
         }
         const branch = claim.branch.slice("refs/heads/".length);
         const tracking = "refs/remotes/origin/" + branch;

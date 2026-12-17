@@ -102,6 +102,7 @@ components:
                 - probeProjectFacade
                 - checkProjectRunner
                 - manageProjectRemotes
+                - disposeProjectCheckout
                 - inspectRegistrationSource
                 - transferProjectWindow
                 - getProjectOperationReceipt
@@ -189,6 +190,7 @@ components:
                 - probeProjectFacade
                 - checkProjectRunner
                 - manageProjectRemotes
+                - disposeProjectCheckout
                 - inspectRegistrationSource
                 - transferProjectWindow
                 - getProjectOperationReceipt
