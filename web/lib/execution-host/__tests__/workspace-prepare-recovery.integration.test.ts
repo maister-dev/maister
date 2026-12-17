@@ -647,7 +647,8 @@ async function assertAddressedGraph({ refusedRoot, output }: {
     const childCommands = await listCommandsForRun(db, childRunId);
     expect(childCommands.filter(({ kind }) => kind === "session.create")).toHaveLength(1);
     expect(childCommands.filter(({ kind }) => kind === "session.prompt")).toHaveLength(1);
-    expect(childCommands.find(({ kind }) => kind === "session.prompt")).toMatchObject({ state: "succeeded" });
+    const childPrompt = childCommands.find(({ kind }) => kind === "session.prompt");
+    expect(childPrompt, JSON.stringify(childPrompt?.lastError)).toMatchObject({ state: "succeeded" });
     const preparedWorkspace = childCommands.find(({ kind }) => kind === "workspace.prepare");
     const materializedWorkspace = childCommands.find(({ kind }) => kind === "workspace.materialize");
     const manifestDigest = materializedWorkspace?.payload.manifestDigest;

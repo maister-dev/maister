@@ -92,7 +92,6 @@ import {
   applyFence,
   evictLowerEpochSessions,
   terminateSessionProcess,
-  signalOwnedSessionProcess,
   requestOwnedSessionTermination,
   waitForChildExit,
 } from "./execution-fence";
@@ -2124,7 +2123,11 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
     }
     if (entry.record.reapOnEndTurn && response.stopReason === "end_turn") {
       entry.intentionalShutdown = true;
-      signalOwnedSessionProcess(entry, "SIGTERM");
+      const refusal = requestOwnedSessionTermination(entry, "SIGTERM", logger);
+      // Darwin may refuse a signal while the adapter is already exiting.
+      // Accept the turn only after positively confirming that lifetime ended.
+      if (refusal && (await terminateSessionProcess(entry, killGraceMs, logger)) !== "confirmed")
+        throw refusal;
     }
 
     return {
