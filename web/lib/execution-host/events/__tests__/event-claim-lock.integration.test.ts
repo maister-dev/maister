@@ -313,6 +313,141 @@ describe("Event ingestion and assignment claim locks", () => {
     }
   });
 
+  it("heals a lost stream when the host's replay reaches fresh events", async () => {
+    // A quiet host with an open prompt reads as stalled and its stream is
+    // marked `lost`. The host keeps the same stream: a bootstrap pass replays
+    // from the floor, where every early batch is a duplicate.
+    const targetStreamId = randomUUID();
+    const frames = ["0", "1", "2", "3"].map((sequence) =>
+      event(sequence, {
+        streamId: targetStreamId,
+        runId: randomUUID(),
+        assignmentId: randomUUID(),
+        hostSessionId: randomUUID(),
+        eventType: "session.update",
+        payloadSchema: "maister.session.update.v1",
+        payload: { update: { state: `working ${sequence}` } },
+      }),
+    );
+
+    for (const frame of frames.slice(0, 2))
+      await ingestRuntimeEvent({
+        db,
+        executionHostId: hostId,
+        envelope: frame,
+      });
+    const [row] = await db
+      .update(executionEventStreams)
+      .set({
+        state: "lost",
+        claimOwner: "stalled-consumer",
+        claimExpiresAt: new Date(Date.now() - 60_000),
+      })
+      .where(eq(executionEventStreams.streamId, targetStreamId))
+      .returning({ id: executionEventStreams.id });
+    const acknowledged: string[] = [];
+    const fake = createFakeExecutionHost().transport;
+    const transport: ExecutionHostTransport = {
+      ...fake,
+      async *streamRuntimeEvents() {
+        for (const frame of frames) {
+          yield frame as never;
+          // One frame per batch: the first two batches carry only duplicates.
+          await delay(INGEST_BATCH_WAIT_MS + 250);
+        }
+      },
+      async acknowledgeRuntimeEvents(input) {
+        acknowledged.push(input.throughSequence);
+
+        return fake.acknowledgeRuntimeEvents(input);
+      },
+    };
+
+    try {
+      const summary = await consumeRuntimeEventStreamOnce({
+        db,
+        executionHostId: hostId,
+        transport,
+        owner: "healing-consumer",
+      });
+
+      expect(summary).toMatchObject({
+        received: 4,
+        duplicates: 2,
+        reconnectRequired: false,
+        reconnectReason: null,
+      });
+      expect(acknowledged.at(-1)).toBe("3");
+      const [healed] = await db
+        .select({
+          state: executionEventStreams.state,
+          contiguous: executionEventStreams.lastContiguousSequence,
+          acked: executionEventStreams.lastAckConfirmedSequence,
+          owner: executionEventStreams.claimOwner,
+        })
+        .from(executionEventStreams)
+        .where(eq(executionEventStreams.id, row.id));
+
+      expect(healed).toEqual({
+        state: "active",
+        contiguous: 3n,
+        acked: 3n,
+        owner: "healing-consumer",
+      });
+    } finally {
+      await db
+        .delete(executionEventStreams)
+        .where(eq(executionEventStreams.id, row.id));
+    }
+  });
+
+  it("still yields a replay to another manager's live claim", async () => {
+    const targetStreamId = randomUUID();
+    const streamRowId = randomUUID();
+    const frame = event("0", {
+      streamId: targetStreamId,
+      runId: randomUUID(),
+      assignmentId: randomUUID(),
+      hostSessionId: randomUUID(),
+      eventType: "session.update",
+      payloadSchema: "maister.session.update.v1",
+      payload: { update: { state: "working" } },
+    });
+    const transport: ExecutionHostTransport = {
+      ...createFakeExecutionHost().transport,
+      async *streamRuntimeEvents() {
+        yield frame as never;
+      },
+    };
+
+    await db.insert(executionEventStreams).values({
+      id: streamRowId,
+      executionHostId: hostId,
+      streamId: targetStreamId,
+      state: "active",
+      claimOwner: "live-consumer",
+      claimExpiresAt: new Date(Date.now() + 60_000),
+    });
+    try {
+      const summary = await consumeRuntimeEventStreamOnce({
+        db,
+        executionHostId: hostId,
+        transport,
+        owner: "second-consumer",
+      });
+
+      expect(summary).toMatchObject({
+        received: 1,
+        reconnectRequired: true,
+        reconnectReason: "claim_lost",
+      });
+    } finally {
+      await db
+        .delete(executionEventStreams)
+        .where(eq(executionEventStreams.id, streamRowId));
+    }
+  });
+
   it("concurrent object projection validates one committed catalogue row", async () => {
     const targetRunId = randomUUID();
     const targetAssignmentId = randomUUID();

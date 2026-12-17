@@ -155,6 +155,29 @@ export async function claimRuntimeEventStream(input: {
   });
 }
 
+// `lost` is not an ownership state. Ingest re-activates the row once it walks a
+// fresh event, so a pass replaying such a stream keeps reading until it gets
+// there. Only another manager's claim on an `active` row ends the pass.
+async function replayingLostStream(input: {
+  db: Db;
+  executionHostId: string;
+  streamId: string;
+}): Promise<boolean> {
+  const rows = await input.db
+    .select({
+      streamId: executionEventStreams.streamId,
+      state: executionEventStreams.state,
+    })
+    .from(executionEventStreams)
+    .where(eq(executionEventStreams.executionHostId, input.executionHostId));
+
+  return (
+    rows.some(
+      (row) => row.streamId === input.streamId && row.state === "lost",
+    ) && !rows.some((row) => row.state === "active")
+  );
+}
+
 // A stopped consumer must not keep its lease: the successor (another process
 // after a restart) would otherwise replay from the floor for CLAIM_LEASE_MS.
 async function releaseRuntimeEventStreamClaim(input: {
@@ -459,6 +482,18 @@ export async function consumeRuntimeEventStreamOnce(input: {
           owner: input.owner,
           now: now(),
         });
+        if (
+          !claim &&
+          (await replayingLostStream({
+            db: input.db,
+            executionHostId: input.executionHostId,
+            streamId: result.streamId,
+          }))
+        ) {
+          // Nothing is ours to acknowledge yet: the host keeps its outbox.
+          if (summary.received >= maxEvents) break;
+          continue;
+        }
         if (!claim || claim.streamId !== result.streamId) {
           summary.reconnectRequired = true;
           summary.reconnectReason = "claim_lost";

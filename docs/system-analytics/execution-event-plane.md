@@ -200,6 +200,14 @@ still cannot advance is degraded to `state='lost'`. Degrading is the admission
 that automatic repair failed, never the first move. A `lost` stream is what the
 command-impasse signal reads.
 
+A `lost` stream heals itself once its host speaks again (Implemented —
+2026-12-14). A pass with no claim on it keeps reading while no other stream of
+the host is `active`: the host replays from its retained floor, so the first
+batches are all duplicates, and ingest re-activates the row when it walks a
+fresh event. Ending that pass as `claim_lost` after the first duplicate batch
+would leave the stream lost for good. Another manager's claim on an `active`
+row still ends the pass.
+
 Two supporting corrections make that predicate honest: a `duplicate` ingest now
 advances `last_seen_at` (it proves the stream is alive even though no watermark
 moves, so a replay loop is no longer indistinguishable from an idle host), and
