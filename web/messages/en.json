@@ -2406,7 +2406,7 @@
   },
   "projects": {
     "addTitle": "New project",
-    "addSub": "Clone from a Git URL, point at an existing local repo, or start a new empty project. maister.yaml is optional — without one, the project is configured from these fields.",
+    "addSub": "Register a repository on a remote host, clone a Git URL locally, use a local repository, or start an empty project. The maister.yaml file is optional.",
     "pathLabel": "Project directory",
     "pathPlaceholder": "/repos/myapp",
     "urlLabel": "Git URL",

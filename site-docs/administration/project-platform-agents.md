@@ -150,6 +150,12 @@ token usage, cost, and terminal result. MAIster quarantines a writable agent if
 the dirty-workspace guard detects edits outside its declared contract; a
 project administrator must inspect and release it.
 
+## Check a delivery agent on a remote project
+
+Verify the execution host in the Run and confirm which workspace the agent requested. After a successful turn, a delivery agent with `none` or `repo_read` can finish as **Done**. Work in a writable worktree follows the project's review process. For a shared workspace, inspect the parent Run's changes. Check the result and Git delivery separately before relying on a commit or pull request.
+
+This workflow covers project delivery agents. Remote operational agents are outside its scope.
+
 ## Deliverable kind
 
 The package sets `kind: code_delivery` (the default) or `kind: operational`

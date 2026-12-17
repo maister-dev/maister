@@ -481,7 +481,7 @@ test("a personal host owner offers and withdraws offline project access through 
   }
 });
 
-test("a personal owner can refuse inspection, while only the creator sees registration status after reload", async ({ page, browser }) => {
+test("E2E-RPW-12 a personal owner can refuse inspection, while only the creator sees registration status after reload", async ({ page, browser }) => {
   const hostId = randomUUID();
   const label = "Registration host " + hostId;
   const owner = loadFixtures().users.member;
@@ -514,10 +514,12 @@ test("a personal owner can refuse inspection, while only the creator sees regist
     await ownerPage.getByRole("button", { name: "Revoke permission" }).click();
     await expect(ownerPage.getByText("Permission revoked")).toBeVisible();
     await page.getByRole("button", { name: "Refresh status" }).click();
-    await expect(page.getByText("Registration cancelled.")).toBeVisible();
+    const cancelled = page.getByRole("status").filter({ hasText: "Registration cancelled." });
+    await expect(cancelled).toBeVisible();
+    await expect(cancelled).toBeFocused();
     await page.context().addCookies([{ name: "NEXT_LOCALE", value: "ru", url: page.url() }]);
     await page.reload();
-    await expect(page.getByText("Регистрация отменена.")).toBeVisible();
+    await expect(page.getByRole("status").filter({ hasText: "Регистрация отменена." })).toBeVisible();
   } finally {
     await ownerPage.context().close();
     await withStageDHostFixtureTransaction(async (client) => {

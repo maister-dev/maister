@@ -1362,16 +1362,17 @@ export function ScratchLauncher({
             {options?.branchesUnavailable ? (
               <span role="status">
                 {t("branchesUnavailable")}{" "}
-                <button
+                <Button
+                  size="sm"
                   type="button"
-                  className="underline"
+                  variant="ghost"
                   onClick={() => {
                     setOptionsState("loading");
                     setReloadOptions((value) => value + 1);
                   }}
                 >
                   {common("retry")}
-                </button>
+                </Button>
               </span>
             ) : null}
           </div>

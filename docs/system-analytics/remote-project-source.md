@@ -1,6 +1,6 @@
 # Remote project source and registration
 
-**Designed** under [ADR-246](../decisions/adr-246.md). The [matrix](remote-project-execution-traceability.md) records implementation status.
+Web registers a private origin through an eligible host. Source reads and writes use that host’s repository binding. See [ADR-246](../decisions/adr-246.md) and the [acceptance matrix](remote-project-execution-traceability.md).
 
 ## Purpose
 

@@ -2,7 +2,7 @@
 
 ## Purpose
 
-See the [remote project design](remote-project-source.md) for managed checkout commit and push receipts (Designed).
+See the [remote project contract](remote-project-source.md) for managed checkout commit and push receipts.
 
 (Implemented) Separate runtime application of project configuration from explicit,
 reviewed repository persistence. This domain owns export status, review intent,

@@ -8,9 +8,20 @@ Connect a repository so your team can run agents and workflows against its code 
 ## Prerequisites
 
 - Administrator access to MAIster
-- A Git repository reachable from the MAIster server
+- A Git repository reachable from the host that will check it out
 - A clean default branch
-- Server credentials for cloning or fetching the repository
+- Git access configured on that host
+
+## Register a repository on an execution host
+
+Use **Remote host** when only an [enrolled host](/operations/execution-hosts) can reach the repository. The web service stores the Git address and reviewed revision. It needs no local directory or shared mount.
+
+1. In **Add project**, choose **Remote host**, select the host and enter its Git address without credentials.
+2. Choose **Inspect repository**. For a personal host, send the consent link to its owner. Wait for the owner to approve inspection, then choose **Refresh status**.
+3. Check the branch and commit. Choose the project configuration, review the name and task key, then choose **Confirm and register**. Inspect again if the source has changed.
+4. Check that the host confirmed access. If setup is paused, open project settings and review the host binding. For a personal host, add its owner to the project so they can offer the host for approval.
+
+Keep the registration page until the result is known. If the connection drops, reopen it and refresh the status before starting another registration.
 
 ## Register an existing directory
 

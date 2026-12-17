@@ -8,7 +8,7 @@ import type {
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
-import { useState, useRef, useTransition } from "react";
+import { useEffect, useState, useRef, useTransition } from "react";
 import { Button } from "@/components/ui/button";
 import { TextField } from "@/components/ui/text-field";
 import { SelectField } from "@/components/ui/select-field";
@@ -328,6 +328,13 @@ function ConsentLink({ id }: { id: string }) {
 export function RemoteRegistration({ hosts, intent }: RemoteOptions) {
   const t = useTranslations("projects.remote");
   const { pending, send, error, refresh } = useRegistrationRequest();
+  const lastState = useRef(intent?.state);
+  const status = useRef<HTMLParagraphElement>(null);
+  useEffect(() => {
+    const changed = lastState.current !== intent?.state;
+    lastState.current = intent?.state;
+    if (changed && document.activeElement === document.body) status.current?.focus();
+  }, [intent?.state]);
   if (!intent) return <StartInspection hosts={hosts} />;
   const { state, hostId, intentId } = intent;
   const url = base + "/" + encodeURIComponent(intentId);
@@ -340,14 +347,14 @@ export function RemoteRegistration({ hosts, intent }: RemoteOptions) {
         {t("host")} · {host?.label} <code>{hostId}</code>
       </p>
       {state === "pending_consent" ? <ConsentLink id={intentId} /> : null}
-      {state === "inspecting" ? <p role="status">{t("inspecting")}</p> : null}
+      {state === "inspecting" ? <p role="status" ref={status} tabIndex={-1}>{t("inspecting")}</p> : null}
       {state === "reviewed" ? (
         <PreviewForm key={intent.previewRevision} view={intent} />
       ) : null}
       {state === "failed" || state === "reviewed" ? (
         <>
           {state === "failed" ? (
-            <p role="alert">
+            <p role="alert" ref={status} tabIndex={-1}>
               {t("failed")} <code>{intent.errorReason}</code>
             </p>
           ) : null}
@@ -363,10 +370,10 @@ export function RemoteRegistration({ hosts, intent }: RemoteOptions) {
       ) : null}
       {state === "committed" && "projectSlug" in intent ? (
         <>
-          <p role="status">
+          <p role="status" ref={status} tabIndex={-1}>
             {t("created")} <code>{intent.committedProjectId}</code>
           </p>
-          <p>{intent.binding === "applied" ? t("applied") : t("pending")}</p>
+          <p role="status">{intent.binding === "applied" ? t("applied") : t("pending")}</p>
           {intent.consentRequired && intent.binding !== "applied" ? (
             <>
               <p className={note}>{t("offer")}</p>
@@ -387,7 +394,7 @@ export function RemoteRegistration({ hosts, intent }: RemoteOptions) {
         </>
       ) : null}
       {state === "expired" || state === "cancelled" ? (
-        <p role="status">
+        <p role="status" ref={status} tabIndex={-1}>
           {state === "expired" ? t("expired") : t("cancelled")}
         </p>
       ) : null}

@@ -1,4 +1,4 @@
-# Designed fragments only. An existing operation keeps its current envelope and authentication.
+# Remote project operations retain their existing envelopes and authentication. The schema ID is stable.
 $schema: http://json-schema.org/draft-07/schema#
 $id: https://maister.dev/contracts/designed/remote-project/v1
 title: Remote project execution

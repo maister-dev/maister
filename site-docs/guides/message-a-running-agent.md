@@ -16,13 +16,17 @@ for a later turn. Reloading the page keeps queued messages intact.
 | Label | Meaning |
 | --- | --- |
 | Steered | MAIster sends the instruction through the active turn's steering path. While delivery reconciles, the label can change to **Queued**. |
-| Queued | The server saved the instruction for a later turn and dispatches queued messages oldest first. |
+| Queued | The server saved the instruction for a later turn. Answers to an open Structured Ask take priority over ordinary follow-ups. |
 | Not sent | The dialog ended before MAIster dispatched the queued instruction. |
 
-Steering depends on the capabilities advertised by that specific adapter
-session. If the session lacks steering support or declines the attempt, MAIster
-queues the message. A **Steered** label does not guarantee instant compliance or
-cancel a tool call in progress; inspect the transcript and resulting files.
+For a remote project, the host that started the scratch dialog also delivers
+the message and its attachments. If the host or the active adapter session
+cannot steer that message, MAIster queues it. After reconnecting, check the
+delivery label before sending another copy.
+
+**Steered** means the session accepted the message. A tool call already in
+progress can still finish. Check the transcript and resulting files to see
+how the agent applied your correction.
 
 The scratch composer rejects messages during initial setup, during an open
 permission prompt, and after the dialog ends. Answer permission prompts through

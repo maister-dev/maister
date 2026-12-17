@@ -121,6 +121,10 @@ servers directly from the official MCP Registry or approved GitHub repos (see
   `env:MAISTER_MCP_SECRET_<NAME>`. See
   [Prepare the selected MCP servers](/operations/execution-hosts#prepare-the-selected-mcp-servers).
 
+## Check a remote project's tools
+
+Run the project check on the intended execution host. Configure the referenced environment variables and any required command on that host. Check the approved server binding and whether the selected adapter supports its transport. For a platform tool such as `ask_human`, verify that the workload can reach the approved HTTPS API address. Keep credentials out of Git URLs and project files.
+
 ## Use MCP from Flow Studio
 
 In a node's settings, pick MCP references from the package- and project-aware

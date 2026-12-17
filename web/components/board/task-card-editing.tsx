@@ -868,13 +868,14 @@ export function TaskCardEditModal({
           {options?.branchesUnavailable ? (
             <p role="status">
               {tLaunch("branchesUnavailable")}{" "}
-              <button
+              <Button
+                size="sm"
                 type="button"
-                className="underline"
+                variant="ghost"
                 onClick={() => setOptions(null)}
               >
                 {tLaunch("retryPreview")}
-              </button>
+              </Button>
             </p>
           ) : null}
           {optionsError ? (

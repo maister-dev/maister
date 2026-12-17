@@ -196,7 +196,15 @@ identity stable across service restarts, and never clear supervisor state to fix
 a stalled stream. Use the reported recovery action and retain diagnostics as
 described in [Troubleshooting](/operations/troubleshooting).
 
+## Run a project through an outbound connection
+
+[Register the repository](/guides/register-a-project) on a host with Git access. Web can manage the project without mounting its files. Check the project grant, the host's confirmation of the source and runner readiness. A connected host can still lack a required operation or tool.
+
+Choose an eligible host or use automatic placement. A pinned launch waits for its selected host when that host is unavailable. Keep the host's state and workspace intact during an interruption. Reconnect the original host and check the operation result before trying again. An existing Run keeps its owner across WebSocket and HTTPS polling reconnects.
+
 ## Route a Run to a remote supervisor
+
+The following settings apply to a supervisor reachable through a direct endpoint.
 
 1. Give each supervisor a stable `MAISTER_EXECUTION_HOST_KEY` and private
    persistent state. Confirm its key in `GET /health`. Set

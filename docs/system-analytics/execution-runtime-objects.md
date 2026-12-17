@@ -7,7 +7,7 @@ The [Stage D extension](execution-host-channel.md) defines the outbound executio
 
 ## Purpose
 
-See the [remote project design](remote-project-channel-parity.md) for sealed outputs and retained capture (Designed).
+See the [remote project contract](remote-project-channel-parity.md) for sealed outputs and retained capture.
 
 Define opaque, fenced access to ACP runtime files without exposing a host path
 to the web tier, browser, or manager database. The host owns private bytes and

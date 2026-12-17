@@ -1,6 +1,6 @@
 # Remote project workloads and delivery
 
-**Designed** under [ADR-246](../decisions/adr-246.md). The [matrix](remote-project-execution-traceability.md) records implementation status.
+The selected workload owns checkout, execution and publication. The installed, physical and external provider checks remain open. See [ADR-246](../decisions/adr-246.md) and the [acceptance matrix](remote-project-execution-traceability.md).
 
 ## Purpose
 

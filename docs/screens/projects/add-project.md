@@ -2,7 +2,7 @@
 
 - **Type:** screen (admin).
 - **Route:** `/projects/new` (global admin only).
-Local modes are implemented under [ADR-093](../../decisions.md#adr-093-project-onboarding--optional-maisteryaml-host-ambient-git-auth-onboarding-modes-advisory-clone-reasons). Remote creation is available only in isolated qualification deployments through Gate 5. The [registration contract](../../system-analytics/remote-project-source.md#authority-and-lifetime) governs confirmation and recovery.
+Local modes are implemented under [ADR-093](../../decisions.md#adr-093-project-onboarding--optional-maisteryaml-host-ambient-git-auth-onboarding-modes-advisory-clone-reasons). Remote creation requires an eligible execution host and an approved source. The [registration contract](../../system-analytics/remote-project-source.md#authority-and-lifetime) governs confirmation and recovery.
 
 ## JTBD
 
@@ -50,7 +50,7 @@ flowchart TD
 
 Choose an enrolled machine and its approved Git address. The remote form has no Web path or token field. Personal machines require the owner to review the administrator, machine, locator, scope and expiry. Only the initiating administrator can review the resulting branch, commit and optional manifest name.
 
-Choose import or supply a name for defaults. Review the slug and task key, then confirm. Reload `/projects/new?registration={intentId}` or use **Refresh status** to recover the result. A fresh inspection invalidates the previous revision. Cancelling after commitment keeps the project.
+Choose import or supply a name for defaults. Review the slug and task key, then confirm. Reload `/projects/new?registration={intentId}` or use **Refresh status** to recover the result. The page announces status changes. When an action removes the focused control, focus moves to the new status. A fresh inspection invalidates the previous revision. Cancelling after commitment keeps the project.
 
 The registration receipt shows the project ID and current binding state. For a personal machine, open Members to add its owner. The owner offers the host from personal settings. Project settings handles approval for both shared machines and offered personal machines. Setup waits for the host to acknowledge the binding.
 
