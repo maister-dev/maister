@@ -69,6 +69,7 @@ async function deferDelivery(
     if (!row) return;
     const now = await databaseNow(tx);
     const unsent =
+      !row.acceptedAt &&
       stage === "before_send" &&
       (request.operation === "manageProjectRemotes" ||
         request.operation === "inspectRegistrationSource");

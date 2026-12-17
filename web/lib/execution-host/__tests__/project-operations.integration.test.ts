@@ -3,7 +3,10 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { reconcileProjectOperation, recoverProjectOperations } from "@/lib/execution-host/project-operation-recovery";
+import {
+  reconcileProjectOperation,
+  recoverProjectOperations,
+} from "@/lib/execution-host/project-operation-recovery";
 import { objectDigest } from "../../../../runtime/object-integrity";
 import {
   projectTransferAuthorization,
@@ -266,8 +269,12 @@ it("IT-RPS-07 IT-EDGE-RPS-07 rehydrates one authorized operation on B and reconc
           .where(eq(projectHostOperations.id, id));
         const poll = await claimProjectOperation(db, id);
         if (!poll) throw new Error("Receipt lookup missing");
+        expect(poll.operation).toBe("manageProjectRemotes");
+        expect(await projectWorkloadControl(second, lease, poll)).toEqual(
+          payload,
+        );
         await recordProjectReply(second, poll, {
-          status: 200,
+          status: 202,
           body: { ...receipt, phase: "completed", result },
         });
         const delivery = await claimProjectOperation(second, id);

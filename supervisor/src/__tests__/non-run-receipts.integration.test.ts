@@ -569,6 +569,17 @@ it.each(["wss", "httpsPoll"] as const)(
       });
       expect(await exchange(refused)).toEqual(rejected);
       expect(fetches).toBe(0);
+      // Simulate a workload loss after the writer reservation, before mkdir.
+      const accepted = workload.hostState.projectOperations.acceptFetch(claim);
+      if (accepted.kind !== "execute") throw new Error("Expected a new writer");
+      await workload.stop();
+      workload = await boot();
+      expect(
+        await exchange({
+          operation: "getProjectOperationReceipt",
+          arguments: [projectLookup(claim)],
+        }),
+      ).toMatchObject({ status: 200, body: { phase: "accepted" } });
       const first = await exchange(command);
       expect(first).toMatchObject({
         status: 202,
@@ -820,7 +831,9 @@ it.each(["wss", "httpsPoll"] as const)(
           operation: "readRepositoryBlob",
           arguments: ["admin", query],
         });
-      const empty = readRepositoryRange((await blob({ ...file, path: "empty" })).body);
+      const empty = readRepositoryRange(
+        (await blob({ ...file, path: "empty" })).body,
+      );
       expect(empty.byteLength).toBe(0);
       expect(empty.ticketId).toBeUndefined();
       const firstPart = readRepositoryRange((await blob(file)).body);

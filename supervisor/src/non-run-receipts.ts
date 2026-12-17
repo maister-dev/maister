@@ -335,7 +335,7 @@ export function projectReceiptStore(ctx: ReceiptContext) {
   function requireWriter(claim: ProjectFetch): Checkout {
     const active = lookup(claim);
     if (
-      active?.phase !== "accepted" ||
+      (active?.phase !== "accepted" && active?.phase !== "indeterminate") ||
       now().toISOString() >= claim.deadline ||
       !db
         .prepare(

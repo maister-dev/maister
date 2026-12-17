@@ -205,6 +205,19 @@ export async function queueProjectFetch(
   });
 }
 
+function resumableWriter(row: Operation, now: Date): boolean {
+  return (
+    row.purpose === "remote_mutation" &&
+    row.acceptedAt !== null &&
+    !row.completedAt &&
+    row.deadlineAt > now &&
+    row.receiptRef !== null &&
+    ["accepted", "indeterminate"].includes(
+      readProjectReceipt(row.receiptRef).phase,
+    )
+  );
+}
+
 export async function claimProjectOperation(
   db: Db,
   id: string,
@@ -229,6 +242,8 @@ export async function claimProjectOperation(
         arguments: [id, row.requestDigest, row.receiptDigest],
       };
     }
+    // Only a matching receipt can authorize resuming an interrupted checkout.
+    // Unknown delivery still goes through lookup on the original store.
     const send = row.state === "queued";
     if (send && (row.deadlineAt <= now || row.attempts >= row.maxAttempts)) {
       if (row.registrationIntentId)
@@ -261,13 +276,14 @@ export async function claimProjectOperation(
       })
       .where(eq(ops.id, id));
     return {
-      operation: send
-        ? row.purpose === "registration_inspect"
-          ? "inspectRegistrationSource"
-          : "manageProjectRemotes"
-        : row.completedAt
-          ? "transferProjectWindow"
-          : "getProjectOperationReceipt",
+      operation:
+        send || resumableWriter(row, now)
+          ? row.purpose === "registration_inspect"
+            ? "inspectRegistrationSource"
+            : "manageProjectRemotes"
+          : row.completedAt
+            ? "transferProjectWindow"
+            : "getProjectOperationReceipt",
       arguments: [id, row.requestDigest, claimToken],
     };
   });
@@ -310,7 +326,9 @@ function matchesClaim(
     row.leaseExpiresAt > now &&
     (relay.operation === "manageProjectRemotes" ||
     relay.operation === "inspectRegistrationSource"
-      ? row.state === "delivering" &&
+      ? (row.state === "delivering" ||
+          (row.state === "reconciliation_required" &&
+            resumableWriter(row, now))) &&
         (relay.operation === "inspectRegistrationSource") ===
           (row.purpose === "registration_inspect")
       : row.state === "reconciliation_required")
@@ -329,8 +347,16 @@ export async function projectWorkloadControl(
     .from(ops)
     .where(eq(ops.id, relay.arguments[0]));
   if (!row && relay.operation === "transferProjectWindow") {
-    const { object, ticket } = await repositoryWindow(db, lease, relay, correlationId);
-    return {operation: relay.operation, arguments: [windowOffer(object, ticket)]};
+    const { object, ticket } = await repositoryWindow(
+      db,
+      lease,
+      relay,
+      correlationId,
+    );
+    return {
+      operation: relay.operation,
+      arguments: [windowOffer(object, ticket)],
+    };
   }
   const now = await databaseNow(db);
   if (

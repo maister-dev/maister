@@ -6,7 +6,7 @@ import type {
 import type { HostState } from "./host-state";
 
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readdir, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 
 import pino from "pino";
@@ -71,6 +71,11 @@ async function prepareDirectory(
     );
   if (!(await realDirectory(path))) {
     await mkdir(path, { mode: 0o700 });
+  }
+  if (
+    !(await realDirectory(join(path, ".git"))) &&
+    !(await readdir(path)).length
+  ) {
     await executeWorkspaceGit([
       ...gitPolicy,
       "-C",
@@ -106,15 +111,23 @@ export async function verifyEffectiveSource(
   return effective === locator;
 }
 
-/** Only the first durable acceptance can acquire a new checkout. A lost reply is a lookup. */
+/** An interrupted writer can resume only under its original physical claim. */
 export async function acquireManagedCheckout(
   state: HostState,
   claim: ProjectFetch,
 ): Promise<ProjectReceipt> {
   const receipts = state.projectOperations;
   const admission = receipts.acceptFetch(claim);
-  if (admission.kind === "replay") return admission.receipt;
-  const { locator, path } = admission.checkout;
+  if (
+    admission.kind === "replay" &&
+    admission.receipt.phase !== "accepted" &&
+    admission.receipt.phase !== "indeterminate"
+  )
+    return admission.receipt;
+  const { locator, path } =
+    admission.kind === "execute"
+      ? admission.checkout
+      : receipts.requireWriter(claim);
   const fields = {
     operationId: claim.operationId,
     projectId: claim.projectId,
@@ -133,6 +146,13 @@ export async function acquireManagedCheckout(
     return await withSqliteFileLock(
       join(locks, basename(dirname(path))),
       async () => {
+        const current = receipts.lookup(claim);
+        if (
+          current &&
+          current.phase !== "accepted" &&
+          current.phase !== "indeterminate"
+        )
+          return current;
         receipts.requireWriter(claim);
         await prepareDirectory(root, path, claim.branch);
         if (!(await verifyEffectiveSource(path, locator))) {
@@ -178,21 +198,32 @@ export async function acquireManagedCheckout(
             reason: "source_locator_unapproved",
           });
         }
+        if ((await git(["symbolic-ref", "HEAD"])) !== claim.branch)
+          return receipts.reject(claim, {
+            status: 409,
+            code: "CONFLICT",
+            reason: "non_run_operation_conflict",
+          });
         const existing = await git([
           "for-each-ref",
           "--format=%(objectname)",
           claim.branch,
         ]);
-        await git([
-          "fetch",
-          "--no-tags",
-          "--no-recurse-submodules",
-          "--no-write-fetch-head",
-          "--depth=1",
-          "--",
-          locator,
-          claim.branch + ":" + tracking,
-        ]);
+        const recovered =
+          admission.kind === "replay" &&
+          (await git(["for-each-ref", "--format=%(objectname)", tracking])) ===
+            claim.expectedHead;
+        if (!recovered)
+          await git([
+            "fetch",
+            "--no-tags",
+            "--no-recurse-submodules",
+            "--no-write-fetch-head",
+            "--depth=1",
+            "--",
+            locator,
+            claim.branch + ":" + tracking,
+          ]);
         const observed = await git([
           "rev-parse",
           "--verify",
