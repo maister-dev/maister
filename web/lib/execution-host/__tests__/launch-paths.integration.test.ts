@@ -38,6 +38,7 @@ import { resetRegistrarStateForTests } from "@/lib/execution-host/registrar";
 import { resetResolverForTests } from "@/lib/execution-host/resolver";
 import { runFlow } from "@/lib/flows/runner";
 import { startFlowContinuationWorker } from "@/lib/flows/graph/continuation-worker";
+import { abandonRunInTransaction } from "@/lib/runs/state-transitions";
 import { runSweepTick } from "@/lib/runs/keepalive-sweeper";
 import {
   launchQualifiedEngineRun as launchRun,
@@ -810,6 +811,11 @@ describe("flow launch + graph driver (ADR-166 T4.1)", () => {
       workspacePreparation.advertised = false;
       vi.unstubAllEnvs();
       resetResolverForTests();
+      // This case intentionally stops before dispatch. Release its pending
+      // reservation so the next transaction can reach its injected fault.
+      for (const { id } of await runsForTask(taskId)) {
+        await testDatabase.db.transaction((tx) => abandonRunInTransaction(tx, id));
+      }
     }
   }, 60_000);
 
