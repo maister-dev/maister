@@ -711,16 +711,23 @@ describe("Scratch run visibility routes integration (Suites A-E)", () => {
         await resume.promise;
       };
       const url = `/api/scratch-runs/${runId}`;
-      const request = jsonReq(url, operation === "reading" ? "GET" : "PATCH");
+      const request = operation === "reading"
+        ? jsonReq(url, "GET")
+        : new NextRequest(`http://localhost${url}`, {
+            method: "PATCH",
+            headers: { "content-type": "application/json", origin: "http://localhost" },
+            duplex: "half",
+            // Delay the bounded reader after initial authorization, without prefetching.
+            body: new ReadableStream<Uint8Array>({
+              async pull(controller) {
+                await pause();
+                controller.enqueue(new TextEncoder().encode(JSON.stringify({ name: "Late rename" })));
+                controller.close();
+              },
+            }, { highWaterMark: 0 }),
+          });
 
       if (operation === "reading") sessionState.beforeContext = pause;
-      else {
-        vi.spyOn(request, "json").mockImplementationOnce(async () => {
-          await pause();
-
-          return { name: "Late rename" };
-        });
-      }
       const pending =
         operation === "reading"
           ? routes.detailGet(request, runCtx(runId))

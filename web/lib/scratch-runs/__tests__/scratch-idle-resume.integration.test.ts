@@ -90,6 +90,8 @@ beforeAll(async () => {
     env: {
       MOCK_ACP_REQUEST_PERMISSION: "1",
       MOCK_ACP_STATE_DIR: journalDir,
+      // A checkpoint interrupts this turn even if the adapter replies before SIGTERM.
+      MOCK_ACP_INITIAL_PERMISSION_CANCEL_STOP_REASON: "cancelled",
       // ~8 s: the host cap is the only writer that parks a scratch permission.
       MAISTER_PERMISSION_MAX_HOURS: "0.00222",
     },
