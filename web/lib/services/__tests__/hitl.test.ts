@@ -17,6 +17,7 @@ import {
   runSyncAttempts as runSyncAttemptsTable,
   scratchRuns as scratchRunsTable,
   webhookEvents as webhookEventsTable,
+  workspaces as workspacesTable,
 } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import { respondToHitl, HitlActor } from "@/lib/services/hitl";
@@ -34,6 +35,7 @@ type Tables = {
   webhook_events: Row[];
   domain_events: Row[];
   gate_chat_turns: Row[];
+  workspaces: Row[];
   run_session_incarnations: Row[];
 };
 
@@ -53,6 +55,7 @@ const dbState: {
     webhook_events: [],
     domain_events: [],
     gate_chat_turns: [],
+    workspaces: [],
     run_session_incarnations: [],
   },
   updates: [],
@@ -69,6 +72,7 @@ function tableOf(t: unknown): keyof Tables {
   if (t === assignmentEventsTable) return "assignment_events";
   if (t === webhookEventsTable) return "webhook_events";
   if (t === domainEventsTable) return "domain_events";
+  if (t === workspacesTable) return "workspaces";
   if (t === gateChatTurnsTable) return "gate_chat_turns";
   if (t === runSessionIncarnationsTable) return "run_session_incarnations";
   throw new Error("unknown table");
@@ -90,6 +94,7 @@ const selectChain = (cols?: Row) => ({
 
     const query: any = {
       where: () => query,
+      innerJoin: () => query,
       orderBy: () => query,
       limit: () => query,
       for: async () => project(),
@@ -330,6 +335,7 @@ beforeEach(async () => {
     webhook_events: [],
     domain_events: [],
     gate_chat_turns: [],
+    workspaces: [],
     run_session_incarnations: [],
   };
   dbState.updates = [];

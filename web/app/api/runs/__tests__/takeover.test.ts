@@ -28,6 +28,7 @@ import {
   actorIdentities as actorIdentitiesTable,
   assignmentEvents as assignmentEventsTable,
   assignments as assignmentsTable,
+  projects as projectsTable,
   runs as runsTable,
 } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
@@ -163,6 +164,8 @@ function makeDb(): Row {
     return "unknown";
   };
   const rowsFor = (table: unknown) => {
+    if (table === projectsTable)
+      return projectRowRef.value ? [projectRowRef.value] : [];
     const name = tableOf(table);
 
     if (name === "runs") return lockedRun();
@@ -294,18 +297,6 @@ vi.mock("@/lib/worktree", () => ({
 vi.mock("@/lib/flows/runner", () => ({
   runFlow: (...a: unknown[]) => runFlowSpy(...(a as [])),
 }));
-
-// Project row read (mainBranch) — loaded directly in the return route.
-vi.mock("@/lib/runs/takeover-context", async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import("@/lib/runs/takeover-context")>();
-
-  return {
-    ...actual,
-    loadProjectMainBranch: async () =>
-      (projectRowRef.value?.mainBranch as string) ?? "main",
-  };
-});
 
 vi.mock("@/lib/authz", () => ({
   requireActiveSession: vi.fn(async () => ({

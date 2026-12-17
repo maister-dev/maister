@@ -179,6 +179,12 @@ const OPEN_AT_HEAD = {
   headSha: "source-head-000",
 };
 
+// The fixture checkout has no Git origin beyond the URL recorded on the project.
+vi.mock("@/lib/repo-source", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/repo-source")>()),
+  readRemoteOrigin: async () => null,
+}));
+
 vi.mock("@/lib/runs/pr-adapter", () => ({
   selectPrAdapter: vi.fn(() => ({ preflight, createOrUpdatePr })),
   getPrState: vi.fn(async () => OPEN_AT_HEAD),
