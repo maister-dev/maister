@@ -18,6 +18,26 @@ function asObject(value: unknown): Payload {
     : {};
 }
 
+function recoveryFields(payload: Record<string, unknown>) {
+  if (payload.recovery === undefined) return {};
+  return {
+    recovery: pickScalars(asObject(payload.recovery), [
+      "variant",
+      "action",
+      "actorId",
+      "claimId",
+      "fence",
+      "runId",
+      "assignmentId",
+      "assignmentEpoch",
+      "hostId",
+      "storeId",
+      "checkpointId",
+      "expectedTree",
+    ]),
+  };
+}
+
 function pickScalars(payload: Payload, keys: readonly string[]): Payload {
   const out: Payload = {};
 
@@ -71,10 +91,24 @@ const PAYLOAD_PROJECTION: Readonly<Record<CommandKind, Projection>> = {
       answerFiles: payload.answerFiles.map((file) => pickScalars(asObject(file), ["alias", "objectId", "sha256"])),
     } : {}),
   }),
-  "workspace.cancel": (payload) => pickScalars(payload, ["generation", "targetCommandId"]),
-  "workspace.checkpoint": (payload) => pickScalars(payload, ["generation"]),
-  "workspace.restore": (payload) => pickScalars(payload, ["generation", "checkpointId", "policy"]),
-  "workspace.preserve": (payload) => pickScalars(payload, ["generation", "claimId", "fence", "disposition", "quiescenceId"]),
+  "workspace.cancel": (payload) =>
+    pickScalars(payload, ["generation", "targetCommandId"]),
+  "workspace.checkpoint": (payload) => ({
+    ...pickScalars(payload, ["generation"]),
+    ...recoveryFields(payload),
+  }),
+  "workspace.restore": (payload) => ({
+    ...pickScalars(payload, ["generation", "checkpointId", "policy"]),
+    ...recoveryFields(payload),
+  }),
+  "workspace.preserve": (payload) =>
+    pickScalars(payload, [
+      "generation",
+      "claimId",
+      "fence",
+      "disposition",
+      "quiescenceId",
+    ]),
   "workspace.sync": (payload) => ({
     ...pickScalars(payload, ["generation", "claimId", "fence", "strategy", "onConflict", "resolverProbeId"]),
     expected: pickScalars(asObject(payload.expected), ["head", "remoteId", "targetRef", "priorTarget"]),

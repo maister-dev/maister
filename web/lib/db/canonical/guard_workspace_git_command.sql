@@ -17,7 +17,49 @@ BEGIN
   END IF;
   IF NEW.kind NOT IN ('workspace.checkpoint', 'workspace.restore') THEN RETURN NEW; END IF;
   PERFORM 1 FROM runs WHERE id = NEW.run_id FOR NO KEY UPDATE;
-  IF NOT EXISTS (
+  IF NEW.payload ? 'recovery' THEN
+    IF NOT EXISTS (
+      SELECT 1 FROM runs r
+      JOIN execution_assignments a ON a.run_id=r.id AND a.id=r.execution_assignment_id
+      JOIN workspaces w ON w.run_id=r.id AND w.project_id=r.project_id
+      JOIN execution_hosts h ON h.id=w.execution_host_id
+      LEFT JOIN execution_host_enrollments e ON e.host_id=h.id
+      WHERE r.id=NEW.run_id AND r.run_kind='flow' AND r.company_cancellation_intent IS NULL
+        AND a.id=NEW.execution_assignment_id AND a.epoch=NEW.assignment_epoch
+        AND a.execution_host_id=NEW.execution_host_id AND a.addressed_stop_requested_at IS NULL
+        AND w.ownership_kind='host_owned' AND w.removed_at IS NULL AND w.archived_at IS NULL
+        AND w.execution_host_id=a.execution_host_id AND w.execution_workspace_id=a.execution_workspace_id
+        AND w.execution_workspace_id=NEW.target_session_id AND w.promotion_state<>'claiming'
+        AND w.lifecycle_operation_state<>'claiming' AND h.retired_at IS NULL
+        AND w.git_recovery_claim->>'commandId'=NEW.id
+        AND w.git_recovery_claim->'recovery'=NEW.payload->'recovery'
+        AND to_jsonb(w.workspace_generation)=NEW.payload->'generation'
+        AND NEW.payload->'recovery'->>'variant'='workspace.git.recovery.v1'
+        AND NEW.payload->'recovery'->>'runId'=r.id
+        AND NEW.payload->'recovery'->>'hostId'=h.id
+        AND NEW.payload->'recovery'->>'storeId'=CASE WHEN h.kind='outbound' THEN e.store_id ELSE h.capabilities->'capabilityEvidence'->>'storeId' END
+        AND NEW.payload->'recovery'->>'assignmentId'=a.id
+        AND NEW.payload->'recovery'->'assignmentEpoch'=to_jsonb(a.epoch)
+        AND NEW.payload->'recovery'->'fence'=to_jsonb(w.retained_fence)
+        AND NEW.payload->'recovery'->>'actorId'<>''
+        AND NEW.payload->'recovery'->>'claimId'<>''
+        AND NEW.payload->'recovery'->>'expectedTree' ~ '^([0-9a-f]{40}|[0-9a-f]{64})$'
+        AND NOT (NEW.payload ? 'policy')
+        AND NEW.kind='workspace.restore'
+        AND NEW.payload->'recovery'->>'checkpointId'=NEW.payload->>'checkpointId'
+        AND NEW.payload->'recovery'->>'action'='restart'
+        AND r.status IN ('Failed','Crashed') AND a.state='released'
+        AND EXISTS (
+          SELECT 1 FROM node_attempts n
+          WHERE n.id=w.git_recovery_claim->>'attemptId' AND n.run_id=r.id
+            AND n.node_id=r.current_step_id AND n.checkpoint_ref='host-checkpoint:'||(NEW.payload->>'checkpointId')
+            AND (n.status='Failed' OR (n.status='Running' AND n.ended_at IS NULL))
+        )
+    ) THEN
+      RAISE EXCEPTION 'Workspace recovery requires the current retained Git claim'
+        USING ERRCODE = '23514', CONSTRAINT = 'workspace_git_recovery_owner_required';
+    END IF;
+  ELSIF NOT EXISTS (
     SELECT 1 FROM execution_assignments assignment JOIN runs run ON run.id = assignment.run_id
     JOIN workspaces workspace ON workspace.run_id = run.id
     WHERE run.id = NEW.run_id AND run.status IN ('Running', 'NeedsInput') AND run.execution_assignment_id = assignment.id

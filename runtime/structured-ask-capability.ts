@@ -29,6 +29,7 @@ export type ExecutionHostCapabilitiesWire = {
   storeId?: string;
   workspaceProtocol?: [1];
   workspaceSyncResolver?: 1;
+  workspaceGitRecovery?: 1;
   multiWindowUploadV2?: boolean;
   workspaceFileRefV1?: boolean;
   eventStream: boolean;
@@ -60,6 +61,7 @@ const ALLOWED_CAPABILITY_KEYS = new Set([
   "storeId",
   "workspaceProtocol",
   "workspaceSyncResolver",
+  "workspaceGitRecovery",
   "multiWindowUploadV2",
   "workspaceFileRefV1",
   "eventStream",
@@ -220,6 +222,11 @@ export function parseExecutionHostCapabilities(
     }
   }
   if (
+    raw.workspaceGitRecovery !== undefined &&
+    (raw.workspaceGitRecovery !== 1 || !raw.workspaceProtocol)
+  )
+    return { ok: false, reason: "capabilities_workspace_git_recovery_invalid" };
+  if (
     raw.workspaceSyncResolver !== undefined &&
     raw.workspaceSyncResolver !== 1
   ) {
@@ -270,6 +277,9 @@ export function parseExecutionHostCapabilities(
     ...(raw.storeId !== undefined ? { storeId: raw.storeId as string } : {}),
     ...(raw.workspaceProtocol !== undefined
       ? { workspaceProtocol: [1] as [1] }
+      : {}),
+    ...(raw.workspaceGitRecovery === 1
+      ? { workspaceGitRecovery: 1 as const }
       : {}),
     ...(raw.workspaceSyncResolver !== undefined
       ? { workspaceSyncResolver: 1 as const }

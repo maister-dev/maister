@@ -99,14 +99,37 @@ export class FlowWorkloadContinuationPending extends MaisterError {
 /** Run a driver-owned Git operation through the same retained host command and event plane. */
 export async function runAddressedGitOperation(db: Db, operation: AddressedGitOperation, signal: AbortSignal): Promise<WorkspaceGitCheckpointResult> {
   const command = await reserveWorkspaceGitOperation(db, operation);
+  return settleAddressedGitOperation(db, command, signal);
+}
+
+/** Delivery can yield to a later receipt without granting another effect. */
+export async function settleAddressedGitOperation(
+  db: Db,
+  command: ExecutionCommand,
+  signal: AbortSignal,
+): Promise<WorkspaceGitCheckpointResult> {
+  if (
+    command.kind !== "workspace.restore" &&
+    command.kind !== "workspace.checkpoint"
+  )
+    throw new MaisterError("PRECONDITION", "Expected an addressed Git command");
   if (command.state === "queued" && command.attempts === 0) {
     try {
-      await dispatchQueuedWorkspaceCommand(db, { runId: operation.runId, commandId: command.id });
+      await dispatchQueuedWorkspaceCommand(db, {
+        runId: command.runId,
+        commandId: command.id,
+      });
     } catch (error) {
       if (!isMaisterError(error) || (error.code !== "EXECUTOR_UNAVAILABLE" && error.code !== "ACP_PROTOCOL")) throw error;
       // The event can commit on another replica before the acknowledgement times out.
-      log.warn({ runId: operation.runId, commandId: command.id, reason: error.details?.reason },
-        "checking projected Git result after uncertain delivery");
+      log.warn(
+        {
+          runId: command.runId,
+          commandId: command.id,
+          reason: error.details?.reason,
+        },
+        "checking projected Git result after uncertain delivery",
+      );
     }
   }
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(20_000)]);
@@ -128,7 +151,7 @@ export async function runAddressedGitOperation(db: Db, operation: AddressedGitOp
         details: { reason: "workspace_checkpoint_unknown", commandId: command.id },
       });
     if (applied?.state === "fenced" || applied?.transportState === "reconciliation_required") break;
-    await runEventWakeBus.wait(operation.runId, 500, deadline);
+    await runEventWakeBus.wait(command.runId, 500, deadline);
   }
   throw new FlowWorkloadContinuationPending(command.id);
 }

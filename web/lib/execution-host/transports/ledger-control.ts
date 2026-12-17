@@ -272,8 +272,18 @@ export async function readLedgerCommand(
     const { command } = owner;
     const git = retainedWorkspaceGitRequest(command, owner.hostKey);
     if (!target) throw unavailable("execution_host_command_not_owned", "No Git workspace handle");
-    await assertWorkspaceRunAuthority(db, command.runId);
-    await assertOutboundGitAuthority(db, command.runId, command.executionAssignmentId, hostId, target, git.payload.generation);
+    // The recovery path was checked against its specific retained claim by admitsCommandEffect.
+    if (!git.payload.recovery) {
+      await assertWorkspaceRunAuthority(db, command.runId);
+      await assertOutboundGitAuthority(
+        db,
+        command.runId,
+        command.executionAssignmentId,
+        hostId,
+        target,
+        git.payload.generation,
+      );
+    }
   }
   if (request.operation === "sendWorkspacePreparation") {
     if (!owner.projectId)

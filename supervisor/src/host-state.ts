@@ -2923,7 +2923,7 @@ export function openHostState(opts: OpenHostStateOptions = {}): HostState {
       // Persist the commit before publishing the ref so a restart cannot adopt an unrelated Git object.
       return storage.write(() => db.prepare(`
         UPDATE command_receipts SET body_json=json_set(body_json, '$.checkpointCommit', ?)
-        WHERE command_id=? AND kind='workspace.checkpoint' AND phase='accepted'
+        WHERE command_id=? AND kind IN ('workspace.checkpoint','workspace.restore') AND phase='accepted'
           AND json_extract(body_json, '$.checkpointCommit') IS NULL
           AND EXISTS (SELECT 1 FROM workspace_execution_state w
             JOIN run_fences f ON f.run_id=command_receipts.run_id

@@ -3620,6 +3620,13 @@
       "when": 1797502014132,
       "tag": "0520_scratch_provisional_tombstones",
       "breakpoints": true
+    },
+    {
+      "idx": 521,
+      "version": "7",
+      "when": 1797503397408,
+      "tag": "0521_workspace_git_recovery",
+      "breakpoints": true
     }
   ]
 }

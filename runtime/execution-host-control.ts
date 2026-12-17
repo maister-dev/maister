@@ -59,8 +59,22 @@ import {
   type WorkspacePublicationRequest,
 } from "./workspace-publication";
 import { isPublicChangePath } from "./workspace-change-preview";
-import { connectorCapabilities, intersectOperations, WORKSPACE_ANSWER_FILES, workloadTokens, workloadVariants } from "./execution-host-profile";
-import { PROJECT_RUNNER_CHECK_TIMEOUT_MS, readProjectRunnerCheckWorkloadInput } from "./execution-host-runner-check";
+import {
+  checkpointPayloadSchema,
+  restorePayloadSchema,
+} from "./workspace-recovery";
+import {
+  connectorCapabilities,
+  intersectOperations,
+  WORKSPACE_ANSWER_FILES,
+  WORKSPACE_GIT_RECOVERY,
+  workloadTokens,
+  workloadVariants,
+} from "./execution-host-profile";
+import {
+  PROJECT_RUNNER_CHECK_TIMEOUT_MS,
+  readProjectRunnerCheckWorkloadInput,
+} from "./execution-host-runner-check";
 import { EXECUTION_HOST_KEY_PATTERN } from "./execution-host-address";
 import {
   MAX_LOGICAL_OBJECT_BYTES,
@@ -562,20 +576,14 @@ function readWorkspaceGitCommand(value: unknown): WorkspaceCheckpointRequest | W
   const kind = (value as { command?: { kind?: unknown } } | null)?.command?.kind;
   if (kind === "workspace.checkpoint") {
     const request = parseWorkspaceCommand(value, kind);
-    const generation = exactRecord(request.payload, ["generation"])?.generation;
-    if (typeof generation !== "number" || !Number.isSafeInteger(generation) || generation < 1)
-      throw new Error("Invalid execution-host checkpoint generation");
-    return { ...request, payload: { generation } };
+    return {
+      ...request,
+      payload: checkpointPayloadSchema.parse(request.payload),
+    };
   }
   if (kind !== "workspace.restore") throw new Error("Invalid execution-host Git operation");
   const request = parseWorkspaceCommand(value, kind);
-  const { generation, checkpointId, policy } = request.payload;
-  if (typeof generation !== "number" || !Number.isSafeInteger(generation) || generation < 1 ||
-      typeof checkpointId !== "string" || !executionHostCommandIdPattern.test(checkpointId) ||
-      (policy !== undefined && policy !== "fresh-attempt") ||
-      !exactRecord(request.payload, policy === undefined ? ["generation", "checkpointId"] : ["generation", "checkpointId", "policy"]))
-    throw new Error("Invalid execution-host restore request");
-  return { ...request, payload: { generation, checkpointId, ...(policy ? { policy } : {}) } };
+  return { ...request, payload: restorePayloadSchema.parse(request.payload) };
 }
 
 function readWorkspaceCancellation(
@@ -848,7 +856,11 @@ export function permitsExecutionHostControl(
   if (request.operation === "prepareMcp")
     return effective.includes(workloadVariants.prepareMcp.token);
   if (request.operation === "sendWorkspaceGitCommand")
-    return effective.includes(workloadVariants.sendWorkspaceGitCommand.token);
+    return (
+      effective.includes(workloadVariants.sendWorkspaceGitCommand.token) &&
+      (!request.arguments[1].payload.recovery ||
+        effective.includes(WORKSPACE_GIT_RECOVERY))
+    );
   if (request.operation === "resolveProjectModels")
     return (
       effective.includes("transferProjectWindow") &&

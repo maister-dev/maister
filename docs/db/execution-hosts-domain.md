@@ -300,6 +300,10 @@ generation and operation number. An exclusive owner discriminator prevents
 accepting a workspace operation under a session-only command kind. Use
 restrictive owner references and apply result CAS before releasing the claim.
 
+[Retained recovery](../database-schema.md#rpe-m4-recovery-and-takeover) uses
+the workspace fence even after the original assignment is released. A failed
+Run alone cannot authorize a restore.
+
 Migration `0380_stage_c_prepare_command` adds the pending
 `workspace.prepare` command to the existing execution ledger. Its target is
 the logical workspace ID. A database guard requires the matching pending Run,

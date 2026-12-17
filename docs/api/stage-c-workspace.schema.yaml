@@ -362,6 +362,7 @@ definitions:
           enum: [ 1 ]
         minItems: 1
         maxItems: 1
+      workspaceGitRecovery: { type: integer, enum: [1], description: "Supports claim-bound workspace.git.recovery.v1 on the addressed host." }
       workspaceSyncResolver:
         type: integer
         enum: [1]
@@ -380,10 +381,13 @@ definitions:
       generation: *a1
       base: { $ref: "#/definitions/GitObjectId" }
       checkpointId: { type: string, format: uuid }
-      fingerprint: { const: review }
+      fingerprint: { enum: [review, restart] }
     not: { required: [base, checkpointId] }
-    dependencies:
-      fingerprint: [base]
+    allOf:
+      - if: { required: [fingerprint], properties: { fingerprint: {const: review} } }
+        then: { required: [base] }
+      - if: { required: [fingerprint], properties: { fingerprint: {const: restart} } }
+        then: { required: [checkpointId] }
   WorkspaceChangeSummary:
     type: object
     additionalProperties: false
@@ -396,6 +400,15 @@ definitions:
       checkpointId: { type: string, format: uuid }
       sha256: { $ref: "#/definitions/Digest" }
       files: { $ref: "#/definitions/WorkspaceGitReview/properties/files" }
+      restart:
+        type: object
+        additionalProperties: false
+        required: [checkpointHead, head, tree, indexDigest]
+        properties:
+          checkpointHead: { $ref: "#/definitions/GitObjectId" }
+          head: { $ref: "#/definitions/GitObjectId" }
+          tree: { $ref: "#/definitions/GitObjectId" }
+          indexDigest: { $ref: "#/definitions/Digest" }
   ReviewFingerprintQuery:
     type: object
     additionalProperties: false
@@ -763,13 +776,45 @@ definitions:
     required: [ generation ]
     properties:
       generation: *a1
+  Recovery:
+    type: object
+    additionalProperties: false
+    required: [variant, action, actorId, claimId, fence, runId, assignmentId, assignmentEpoch, hostId, storeId, checkpointId, expectedTree]
+    properties:
+      variant: {"const":"workspace.git.recovery.v1"}
+      action: {"enum":["restart","rework","gate_chat_rollback","takeover_return","gate_chat_baseline"]}
+      actorId: {"$ref":"#/definitions/OpaqueId"}
+      claimId: {"$ref":"#/definitions/OpaqueId"}
+      fence: {"$ref":"#/definitions/Positive"}
+      runId: {"$ref":"#/definitions/OpaqueId"}
+      assignmentId: {"$ref":"#/definitions/Uuid"}
+      assignmentEpoch: {"$ref":"#/definitions/Positive"}
+      hostId: {"$ref":"#/definitions/OpaqueId"}
+      storeId: {"$ref":"#/definitions/OpaqueId"}
+      checkpointId: {"$ref":"#/definitions/Uuid"}
+      expectedTree: {"$ref":"#/definitions/GitObjectId"}
+  CheckpointPayload:
+    type: object
+    additionalProperties: false
+    required: [ generation ]
+    properties:
+      generation: *a1
+      recovery:
+        allOf:
+          - { $ref: "#/definitions/Recovery" }
+          - properties: { action: { const: gate_chat_baseline } }
   RestorePayload:
+    not: { required: [ policy, recovery ] }
     type: object
     additionalProperties: false
     required: [ generation, checkpointId ]
     properties:
       generation: *a1
       checkpointId: *a2
+      recovery:
+        allOf:
+          - { $ref: "#/definitions/Recovery" }
+          - properties: { action: { enum: [ restart, rework, takeover_return, gate_chat_rollback ] } }
       policy: { const: fresh-attempt, description: Reset to the checkpoint parent and clean unignored work. Omit to rewind to the captured tree. }
   CheckoutExpectation:
     type: object
@@ -1364,7 +1409,7 @@ definitions:
             enum: [ workspace.checkpoint ]
           issuedAt: { type: string, minLength: 1, maxLength: 35, format: date-time }
       owner: { $ref: "#/definitions/AssignmentOwner" }
-      payload: { $ref: "#/definitions/ActiveGeneration" }
+      payload: { $ref: "#/definitions/CheckpointPayload" }
   StageCRestoreRequest:
     type: object
     additionalProperties: false

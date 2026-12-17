@@ -183,10 +183,18 @@ export async function validateWorkspaceRead(
     case "getWorkspaceChangeSummary": {
       const range = request.arguments[1];
       const result = WorkspaceChangeSummarySchema.safeParse(body);
-      if (result.success && result.data.handle === handle && result.data.runId === owner.runId &&
-          result.data.generation === range.generation && result.data.checkpointId === range.checkpointId &&
-          (range.base === undefined || result.data.baseCommit === range.base) &&
-          (result.data.sha256 !== undefined) === (range.fingerprint === "review")) return;
+      if (
+        result.success &&
+        result.data.handle === handle &&
+        result.data.runId === owner.runId &&
+        result.data.generation === range.generation &&
+        result.data.checkpointId === range.checkpointId &&
+        (range.base === undefined || result.data.baseCommit === range.base) &&
+        (result.data.restart !== undefined) ===
+          (range.fingerprint === "restart") &&
+        (result.data.sha256 !== undefined) === (range.fingerprint === "review")
+      )
+        return;
       break;
     }
     case "getWorkspaceReviewFingerprint": {

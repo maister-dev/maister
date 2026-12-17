@@ -331,9 +331,14 @@ async function registerExecutionHost(
         : {}),
       ...(selected && dataPlane?.workspaceProtocol
         ? {
-          workspaceProtocol: dataPlane.workspaceProtocol,
-          ...(dataPlane.workspaceSyncResolver ? { workspaceSyncResolver: dataPlane.workspaceSyncResolver } : {}),
-        }
+            workspaceProtocol: dataPlane.workspaceProtocol,
+            ...(dataPlane.workspaceGitRecovery
+              ? { workspaceGitRecovery: dataPlane.workspaceGitRecovery }
+              : {}),
+            ...(dataPlane.workspaceSyncResolver
+              ? { workspaceSyncResolver: dataPlane.workspaceSyncResolver }
+              : {}),
+          }
         : {}),
       dataPlane: dataPlane
         ? {

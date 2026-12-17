@@ -34,6 +34,7 @@ import { closeDb } from "@/lib/db/client";
 import {
   artifactInstances,
   executionAssignments,
+  executionHosts,
   executionRuntimeObjects,
   hitlRequests,
   nodeAttempts,
@@ -577,6 +578,195 @@ function privateCheckoutPath(
     state.close();
   }
 }
+
+it("IT-RPW-08 IT-EDGE-RPW-05 previews a released failed attempt on its owner and preserves a dirty rescue", async () => {
+  const {
+    db,
+    initial,
+    runId,
+    readWorkspace,
+    settle,
+    host,
+    supervisor: owner,
+  } = await prepareWorkspaceFixture();
+  const scratchProfile = await fetch(owner.url + "/capabilities", {
+    headers: {
+      "x-maister-capability-profile": "2",
+      "x-maister-execution-host-key": host.hostKey,
+    },
+  });
+  expect(scratchProfile.status).toBe(200);
+  expect(await scratchProfile.json()).not.toHaveProperty(
+    "workspaceGitRecovery",
+  );
+  expect(host.capabilities.workspaceGitRecovery).toBe(1);
+  await db
+    .update(runs)
+    .set({ status: "Running", currentStepId: "validate" })
+    .where(eq(runs.id, runId));
+  const workspace = await readWorkspace();
+  if (!workspace.executionWorkspaceId)
+    throw new Error("Missing retained workspace");
+  const path = privateCheckoutPath(owner, workspace.executionWorkspaceId);
+  const attemptId = randomUUID();
+  const checkpoint = await reserveWorkspaceGitOperation(db, {
+    runId,
+    assignmentId: initial.id,
+    kind: "workspace.checkpoint",
+    operationKey: attemptCheckpointKey(attemptId),
+  });
+  await settle(checkpoint.id);
+  const { claimFlowDriver, assertFlowDriverClaim, releaseFlowDriverClaim, FlowDriverClaimLost } =
+    await import("@/lib/flows/graph/driver-claim");
+  const driver = await claimFlowDriver(db, { runId, assignmentId: initial.id });
+  if (!driver) throw new Error("Missing Flow driver");
+  await db.update(runs).set({flowDriverLeaseExpiresAt: new Date(0)}).where(eq(runs.id,runId));
+  await expect(reserveWorkspaceGitOperation(db, {
+    runId, assignmentId: initial.id, kind: "workspace.restore", checkpointId: checkpoint.id,
+    operationKey: "expired-driver", assertDriver: tx => assertFlowDriverClaim(tx, driver),
+  })).rejects.toBeInstanceOf(FlowDriverClaimLost);
+  expect((await listCommandsForRun(db, runId)).filter(row => row.kind === "workspace.restore")).toHaveLength(0);
+  await releaseFlowDriverClaim(db, driver);
+  await db.insert(nodeAttempts).values({
+    id: attemptId,
+    runId,
+    nodeId: "validate",
+    nodeType: "cli",
+    attempt: 1,
+    status: "Failed",
+    endedAt: new Date(),
+    executionAssignmentId: initial.id,
+    checkpointRef: WORKSPACE_GIT_CHECKPOINT_PREFIX + checkpoint.id,
+  });
+  await db.transaction(async (tx) => {
+    await tx
+      .update(runs)
+      .set({ status: "Failed", endedAt: new Date() })
+      .where(eq(runs.id, runId));
+    await releaseAssignmentForRun(tx, runId, "run_terminal");
+  });
+  await writeFile(join(path, "README.md"), "failed attempt\n");
+  const { loadNodeRestartCheckpointPreview } =
+    await import("@/lib/runs/node-restart-checkpoint");
+  const inspect = () => loadNodeRestartCheckpointPreview(db, runId, attemptId);
+  const { preview } = await inspect();
+  expect(preview).toMatchObject({
+    files: [{ path: "README.md", removed: false }],
+    fileCount: 1,
+    rewindsCommits: false,
+  });
+  await git(path, "add", "README.md");
+  expect((await inspect()).preview.token).not.toBe(preview.token);
+  await git(path, "commit", "-m", "interrupted work");
+  expect((await inspect()).preview.rewindsCommits).toBe(true);
+  const unclaimed = () =>
+    insertCommand(db, {
+      kind: "workspace.restore",
+      runId,
+      assignmentId: initial.id,
+      hostId: initial.executionHostId,
+      assignmentEpoch: initial.epoch,
+      targetSessionId: workspace.executionWorkspaceId,
+      maxAttempts: 3,
+      driverless: true,
+      payload: {
+        generation: workspace.workspaceGeneration,
+        checkpointId: checkpoint.id,
+        recovery: { action: "restart", claimId: randomUUID() },
+      },
+    });
+  await expect(unclaimed()).rejects.toMatchObject({
+    cause: {
+      code: "23514",
+      constraint: "workspace_git_recovery_owner_required",
+    },
+  });
+  const { preview: confirmed } = await inspect();
+  const { prepareRestartRecovery } =
+    await import("@/lib/execution-host/workspace-recovery");
+  const restore = async () =>
+    db.transaction(
+      await prepareRestartRecovery(db, {
+        runId,
+        attemptId,
+        actorId: session.userId,
+        previewToken: confirmed.token,
+      }),
+    );
+  await expect(
+    prepareRestartRecovery(db, {
+      runId,
+      attemptId,
+      actorId: session.userId,
+      previewToken: preview.token,
+    }),
+  ).rejects.toMatchObject({
+    details: { reason: "restart_checkpoint_workspace_changed" },
+  });
+  await db
+    .update(executionHosts)
+    .set({ lastBootId: randomUUID() })
+    .where(eq(executionHosts.id, host.id));
+  await expect(restore()).rejects.toMatchObject({
+    details: { reason: "restart_checkpoint_workspace_changed" },
+  });
+  expect((await readWorkspace()).gitRecoveryClaim).toBeNull();
+  await db
+    .update(executionHosts)
+    .set({ lastBootId: host.lastBootId })
+    .where(eq(executionHosts.id, host.id));
+  const command = await restore();
+  const { restartFailedFlowNode } = await import("@/lib/runs/recover");
+  await expect(
+    restartFailedFlowNode(runId, attemptId, { db }),
+  ).resolves.toEqual({ state: "conflict" });
+  expect(
+    await db.select().from(nodeAttempts).where(eq(nodeAttempts.runId, runId)),
+  ).toHaveLength(1);
+  await settle(command.id);
+  expect(await getCommand(db, command.id)).toMatchObject({
+    state: "succeeded",
+    result: { checkpointId: checkpoint.id },
+  });
+  expect(await git(path, "rev-parse", "HEAD")).toBe(workspace.baseCommit);
+  expect(await git(path, "status", "--porcelain")).toBe("");
+  expect(
+    await git(
+      path,
+      "show",
+      "refs/maister/recovery-rescues/" +
+        workspace.executionWorkspaceId +
+        "/1/" +
+        command.id +
+        ":README.md",
+    ),
+  ).toBe("failed attempt");
+  expect((await restore()).id).toBe(command.id);
+  await expect(
+    restartFailedFlowNode(runId, attemptId, { db }),
+  ).resolves.toEqual({ state: "conflict" });
+  expect((await readWorkspace()).worktreePath).toBeNull();
+  const { POST: restart } =
+    await import("@/app/api/runs/[runId]/recover/route");
+  const launch = () =>
+    restart(
+      new NextRequest(
+        `http://localhost/api/runs/${runId}/recover?restartAttempt=${attemptId}&restartCheckpoint=${confirmed.token}`,
+        {
+          method: "POST",
+          headers: { origin: "http://localhost", host: "localhost" },
+        },
+      ),
+      { params: Promise.resolve({ runId }) },
+    );
+  const response = await launch();
+  expect(response.status, await response.clone().text()).toBe(200);
+  expect(await response.json()).toMatchObject({ ok: true, state: "resumed" });
+  const [resumed] = await db.select().from(runs).where(eq(runs.id, runId));
+  expect(resumed.executionAssignmentId).not.toBe(initial.id);
+  expect(resumed.status).toBe("Running");
+  expect((await launch()).status).toBe(409);
+}, 60_000);
 
 it("C-09 rejects stale rework feedback after an addressed checkout changes and accepts its refreshed preview", async () => {
   const {

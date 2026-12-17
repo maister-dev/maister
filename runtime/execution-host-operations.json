@@ -24,6 +24,7 @@
     "uploadRuntimeObject": { "token": "delivery.object-upload.multi-window.v2", "required": false }
   },
   "additionalWorkloadVariants": {
+    "gitRecovery": { "method": "sendWorkspaceGitCommand", "token": "workspace.git.recovery.v1", "required": false },
     "answerFiles": { "method": "sendWorkspaceWorkload", "token": "workspace.workload.answer-files.v1", "required": false }
   },
   "connectorCapabilities": {

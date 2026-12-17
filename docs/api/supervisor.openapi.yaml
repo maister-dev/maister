@@ -1183,6 +1183,14 @@ paths:
             Without this header the response retains the strict v1 shape.
             Connectors send it only when their active lease negotiated
             `capabilities.profile.v2`.
+        - name: x-maister-workspace-git-recovery
+          in: header
+          required: false
+          schema: { type: string, enum: ["1"] }
+          description: |
+            Opt in to workspaceGitRecovery with capability profile 2.
+            Connectors require an active lease that negotiated Git recovery.
+            Earlier profile 2 clients continue receiving their original shape.
       responses:
         "200":
           description: Versioned features and fixed negotiated limits.
@@ -6580,6 +6588,7 @@ components:
           maxItems: 1
           items: { type: integer, enum: [1] }
           description: Present for an addressed manager request when approved workspace sources are configured.
+        workspaceGitRecovery: { type: integer, enum: [1], description: "Supports claim-bound workspace.git.recovery.v1 on the addressed host." }
         workspaceSyncResolver:
           type: integer
           enum: [1]

@@ -317,15 +317,64 @@ export async function applyWorkspaceEvidence(
     .where(eq(executionAssignments.id, receipt.owner.assignmentId))
     .for("update");
   if (
-    (!assignment || (!isPreparation && assignment.state !== "active" && (
-      assignment.state !== "released" ||
-      (receipt.operationId !== "stageCRunWorkload" && receipt.operationId !== "stageCCancelWorkload")
-    ))) ||
-    assignment.runId !== run.id || assignment.id !== command.executionAssignmentId ||
-    assignment.epoch !== receipt.owner.assignmentEpoch || assignment.epoch !== command.assignmentEpoch ||
-    assignment.executionHostId !== event.executionHostId || assignment.executionHostId !== command.executionHostId
+    !assignment ||
+    (!isPreparation &&
+      assignment.state !== "active" &&
+      (assignment.state !== "released" ||
+        (receipt.operationId !== "stageCRunWorkload" &&
+          receipt.operationId !== "stageCCancelWorkload" &&
+          !(
+            (receipt.operationId === "stageCRestore" ||
+              receipt.operationId === "stageCCheckpoint") &&
+            command.payload.recovery
+          )))) ||
+    assignment.runId !== run.id ||
+    assignment.id !== command.executionAssignmentId ||
+    assignment.epoch !== receipt.owner.assignmentEpoch ||
+    assignment.epoch !== command.assignmentEpoch ||
+    assignment.executionHostId !== event.executionHostId ||
+    assignment.executionHostId !== command.executionHostId
   )
     return;
+
+  if (
+    (receipt.operationId === "stageCRestore" ||
+      receipt.operationId === "stageCCheckpoint") &&
+    command.payload.recovery !== undefined
+  ) {
+    if (!run.projectId) throw inconsistent();
+    const [workspace] = await tx
+      .select({
+        claim: workspaces.gitRecoveryClaim,
+        fence: workspaces.retainedFence,
+        generation: workspaces.workspaceGeneration,
+      })
+      .from(workspaces)
+      .where(
+        and(
+          eq(workspaces.runId, run.id),
+          eq(workspaces.projectId, run.projectId),
+          eq(workspaces.ownershipKind, "host_owned"),
+          eq(workspaces.executionHostId, assignment.executionHostId),
+          eq(workspaces.executionWorkspaceId, command.targetSessionId),
+          isNull(workspaces.removedAt),
+          isNull(workspaces.archivedAt),
+        ),
+      )
+      .for("update");
+    const claim = workspace?.claim;
+    if (
+      !claim ||
+      claim.commandId !== command.id ||
+      claim.recovery.fence !== workspace.fence ||
+      workspace.generation !== command.payload.generation ||
+      command.targetSessionId !== assignment.executionWorkspaceId ||
+      workspaceEvidenceDigest(claim.recovery) !==
+        workspaceEvidenceDigest(command.payload.recovery)
+    )
+      return;
+    // This records the host fact. New attempts must independently reauthorize.
+  }
 
   // A verified terminal receipt resolves even a lost delivery ACK. Leaving
   // reconciliation_required here would hold the original slot indefinitely.

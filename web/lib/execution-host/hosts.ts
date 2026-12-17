@@ -65,6 +65,7 @@ export type HostCapabilities = {
   adapters: string[];
   workspaceProtocol?: [1];
   workspaceSyncResolver?: 1;
+  workspaceGitRecovery?: 1;
   multiWindowUploadV2?: boolean;
   workspaceFileRefV1?: boolean;
   structuredAskMediaVersion?: 2;

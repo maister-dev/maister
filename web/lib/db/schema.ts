@@ -1,4 +1,5 @@
 import { TASK_LAUNCH_HOST_READINESS_DETAILS } from "../../../runtime/execution-host-project-binding";
+import type { RecoveryClaim } from "../../../runtime/workspace-recovery";
 import type { ExecutionHostDescriptor } from "../../../runtime/execution-host-descriptor";
 import type { ExecutionHostHello } from "../../../runtime/execution-host-hello";
 import type { ExecutionHostRelayOperation } from "../../../runtime/execution-host-control";
@@ -7248,6 +7249,11 @@ export const workspaces = pgTable(
     ),
     executionWorkspaceId: text("execution_workspace_id"),
     preparationAssignmentId: text("preparation_assignment_id"),
+    gitRecoveryClaim: jsonb("git_recovery_claim").$type<{
+      commandId: string;
+      attemptId: string;
+      recovery: RecoveryClaim;
+    }>(),
     retainedFence: bigint("retained_fence", { mode: "number" }).notNull().default(0),
     workspaceGeneration: integer("workspace_generation"),
     workspaceMaterializationGeneration: integer(

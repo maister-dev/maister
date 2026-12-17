@@ -1,3 +1,7 @@
+import type {
+  RecoveryCheckpointPayload,
+  RecoveryRestorePayload,
+} from "./workspace-recovery";
 import { createHash } from "node:crypto";
 
 import { canonicalCommandJson } from "./command-json";
@@ -81,7 +85,7 @@ export type WorkspaceChangeSummaryQuery = Readonly<{
   generation: number;
   base?: string;
   checkpointId?: string;
-  fingerprint?: "review";
+  fingerprint?: "review" | "restart";
 }>;
 export type WorkspaceChangeSummary = Readonly<{
   handle: string;
@@ -90,7 +94,14 @@ export type WorkspaceChangeSummary = Readonly<{
   baseCommit: string;
   checkpointId?: string;
   sha256?: string;
+  restart?: WorkspaceRestartState;
   files: WorkspaceGitReviewFile[];
+}>;
+export type WorkspaceRestartState = Readonly<{
+  checkpointHead: string;
+  head: string;
+  tree: string;
+  indexDigest: string;
 }>;
 export type WorkspaceReviewFingerprint = Readonly<{
   generation: number;
@@ -230,13 +241,13 @@ export type WorkspaceCheckpointRequest = Readonly<{
   workspaceProtocol: 1;
   command: Readonly<{ id: string; kind: "workspace.checkpoint"; issuedAt: string }>;
   owner: WorkspaceAssignmentOwner;
-  payload: Readonly<{ generation: number }>;
+  payload: Readonly<RecoveryCheckpointPayload>;
 }>;
 export type WorkspaceRestoreRequest = Readonly<{
   workspaceProtocol: 1;
   command: Readonly<{ id: string; kind: "workspace.restore"; issuedAt: string }>;
   owner: WorkspaceAssignmentOwner;
-  payload: Readonly<{ generation: number; checkpointId: string; policy?: "fresh-attempt" }>;
+  payload: Readonly<RecoveryRestorePayload>;
 }>;
 export type WorkspaceGitCheckpointResult = Readonly<{
   generation: number;

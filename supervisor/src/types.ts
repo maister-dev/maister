@@ -823,6 +823,7 @@ export const REASON_TOKENS = [
   "read_only_process_unavailable",
   "workspace_diff_range_invalid",
   "workspace_diff_too_large",
+  "restart_checkpoint_ignored_files",
   "workspace_log_cursor_invalid",
   "workspace_log_too_large",
   "workspace_template_context_invalid",

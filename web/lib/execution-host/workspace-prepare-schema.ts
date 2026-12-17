@@ -1,5 +1,9 @@
 import { z } from "zod";
 
+import {
+  checkpointPayloadSchema,
+  restorePayloadSchema,
+} from "../../../runtime/workspace-recovery";
 import { GIT_OBJECT_ID } from "../../../runtime/wait-head";
 import {
   isLiteralRepositoryPath,
@@ -229,6 +233,14 @@ export const WorkspaceChangeSummarySchema = z.strictObject({
   baseCommit: gitObject,
   checkpointId: z.uuid().optional(),
   sha256: digest.optional(),
+  restart: z
+    .strictObject({
+      checkpointHead: gitObject,
+      head: gitObject,
+      tree: gitObject,
+      indexDigest: digest,
+    })
+    .optional(),
   files: z.array(WorkspaceGitReviewFileSchema),
 });
 export const WorkspaceReviewFingerprintSchema = z.object({ generation, baseCommit: gitObject, sha256: digest }).strict();
@@ -442,16 +454,17 @@ export const WorkspaceWorkloadPayloadSchema = z
 export const WorkspaceCancelWorkloadPayloadSchema = z
   .object({ generation })
   .strict();
-export const WorkspaceCheckpointPayloadSchema = z.object({ generation }).strict();
-const CheckpointIdentitySchema = WorkspaceCheckpointPayloadSchema.extend({ checkpointId: z.string().uuid() });
-export const WorkspaceRestorePayloadSchema = CheckpointIdentitySchema.extend({
-  policy: z.literal("fresh-attempt").optional(),
-});
-export const WorkspaceGitCheckpointResultSchema = CheckpointIdentitySchema.extend({
-  tree: gitObject,
-  baseTree: gitObject.optional(),
-  resultingTree: gitObject.optional(),
-});
+export const WorkspaceCheckpointPayloadSchema = checkpointPayloadSchema;
+export const WorkspaceRestorePayloadSchema = restorePayloadSchema;
+const CheckpointIdentitySchema = z
+  .object({ generation, checkpointId: z.string().uuid() })
+  .strict();
+export const WorkspaceGitCheckpointResultSchema =
+  CheckpointIdentitySchema.extend({
+    tree: gitObject,
+    baseTree: gitObject.optional(),
+    resultingTree: gitObject.optional(),
+  });
 const workloadObject = z
   .object({ objectId: z.string().uuid(), sha256: digest })
   .strict();

@@ -32,6 +32,10 @@ import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 
 import { EXECUTION_HOST_KEY_PATTERN } from "../../runtime/execution-host-address";
+import {
+  checkpointPayloadSchema,
+  restorePayloadSchema,
+} from "../../runtime/workspace-recovery";
 import { GIT_OBJECT_ID } from "../../runtime/wait-head";
 import { objectDigest, objectEtag } from "../../runtime/object-integrity";
 import {
@@ -171,11 +175,13 @@ const summaryQuery = workspaceQuery
   .extend({
     base: z.string().regex(GIT_OBJECT_ID).optional(),
     checkpointId: z.uuid().optional(),
-    fingerprint: z.literal("review").optional(),
+    fingerprint: z.enum(["review", "restart"]).optional(),
   })
   .refine(
     ({ base, checkpointId, fingerprint }) =>
-      !(base && checkpointId) && (!fingerprint || Boolean(base)),
+      !(base && checkpointId) &&
+      (!fingerprint ||
+        (fingerprint === "restart" ? Boolean(checkpointId) : Boolean(base))),
   );
 const reviewFingerprintQuery = workspaceQuery.extend({ base: z.string().regex(GIT_OBJECT_ID) });
 const workspaceFileMediaQuery = reviewFingerprintQuery.extend({
@@ -269,11 +275,11 @@ const cancelSchema = workloadSchema.extend({
 });
 const checkpointSchema = workloadSchema.extend({
   command: workloadSchema.shape.command.extend({ kind: z.literal("workspace.checkpoint") }),
-  payload: z.object({ generation }).strict(),
+  payload: checkpointPayloadSchema,
 });
 const restoreSchema = workloadSchema.extend({
   command: workloadSchema.shape.command.extend({ kind: z.literal("workspace.restore") }),
-  payload: z.object({ generation, checkpointId: z.string().uuid(), policy: z.literal("fresh-attempt").optional() }).strict(),
+  payload: restorePayloadSchema,
 });
 /** The local API and both outbound transports validate the same operation envelope. */
 function retainedRequestSchema<K extends WorkspaceRetainedRequest["command"]["kind"]>(kind: K) {
@@ -620,12 +626,18 @@ export function registerWorkspacePreparation(args: {
     } else {
       throw new SupervisorError("ACP_PROTOCOL", "Workspace command owner and target disagree");
     }
-    const checkpoint = request.command.kind === "workspace.checkpoint"
-      ? state.getReceipt(row.commandId)?.body as { checkpointCommit?: string } | undefined : undefined;
-    const processEvidence = request.command.kind === "workspace.run"
-      ? state.getReceipt(row.commandId)?.body as
-          { workspaceProcess?: unknown; workspaceProcessRetired?: unknown } | undefined
-      : undefined;
+    const checkpoint =
+      request.command.kind === "workspace.checkpoint" ||
+      request.command.kind === "workspace.restore"
+        ? (state.getReceipt(row.commandId)?.body as
+            { checkpointCommit?: string } | undefined)
+        : undefined;
+    const processEvidence =
+      request.command.kind === "workspace.run"
+        ? (state.getReceipt(row.commandId)?.body as
+            | { workspaceProcess?: unknown; workspaceProcessRetired?: unknown }
+            | undefined)
+        : undefined;
     persistTerminal(
       {
         ...row,

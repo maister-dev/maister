@@ -7223,6 +7223,7 @@ table workspaces {
   execution_host_id text
   execution_workspace_id text
   preparation_assignment_id text
+  git_recovery_claim jsonb
   retained_fence bigint [not null, default: 0]
   workspace_generation integer
   workspace_materialization_generation integer

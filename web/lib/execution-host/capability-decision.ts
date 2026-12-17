@@ -111,11 +111,11 @@ function readDataPlaneRuntimeObjects(
   return (dataPlane as { runtimeObjects?: unknown }).runtimeObjects === true;
 }
 
-function isDirectEvidenceFresh(
+export function isDirectEvidenceFresh(
   evidence: NonNullable<ReturnType<typeof parseCapabilityEvidenceEnvelope>>,
   host: CapabilityHostSnapshot,
-  nowMs: number,
-  maxDirectAgeMs: number,
+  nowMs: number = Date.now(),
+  maxDirectAgeMs: number = DIRECT_CAPABILITY_EVIDENCE_MAX_AGE_MS,
 ): boolean {
   if (
     evidence.sourceMode !== "direct" ||

@@ -555,7 +555,11 @@ export async function recoverWorkspacePreparation(
       )
       .returning({ id: executionCommands.id });
     if (!retry) return false;
-    if (command.kind === "workspace.checkpoint" || command.kind === "workspace.restore")
+    if (
+      (command.kind === "workspace.checkpoint" ||
+        command.kind === "workspace.restore") &&
+      command.payload.recovery === undefined
+    )
       await assertWorkspaceRunAuthority(db, command.runId);
     await deliver();
     if (command.state === "delivering")
@@ -567,8 +571,9 @@ export async function recoverWorkspacePreparation(
   if (
     command.kind === "workspace.materialize" ||
     command.kind === "workspace.run" ||
-    command.kind === "workspace.checkpoint" ||
-    command.kind === "workspace.restore"
+    ((command.kind === "workspace.checkpoint" ||
+      command.kind === "workspace.restore") &&
+      command.payload.recovery === undefined)
   )
     await assertWorkspaceRunAuthority(db, command.runId);
   if (command.attempts >= command.maxAttempts) {

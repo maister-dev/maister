@@ -20,7 +20,10 @@ import type {
   ExecutionHostReadResult,
 } from "../../../runtime/execution-host-reads";
 
-import { connectorCapabilities } from "../../../runtime/execution-host-profile";
+import {
+  connectorCapabilities,
+  WORKSPACE_GIT_RECOVERY,
+} from "../../../runtime/execution-host-profile";
 import { createHash } from "node:crypto";
 import { request as httpRequest } from "node:http";
 
@@ -28,6 +31,7 @@ import pino from "pino";
 
 import {
   CAPABILITY_PROFILE_HEADER,
+  WORKSPACE_GIT_RECOVERY_HEADER,
   CAPABILITY_PROFILE_V2,
   EXECUTION_HOST_KEY_HEADER,
   WORKLOAD_WEB_ORIGIN_HEADER,
@@ -274,7 +278,12 @@ export async function executeWorkloadControl(
           } : {}),
           ...(epoch ? { [RUNNER_EPOCH_HEADER]: epoch } : {}),
           ...(request.operation === "capabilities" && effectiveOperations.includes(CAPABILITY_PROFILE_V2)
-            ? { [CAPABILITY_PROFILE_HEADER]: "2" }
+            ? {
+                [CAPABILITY_PROFILE_HEADER]: "2",
+                ...(effectiveOperations.includes(WORKSPACE_GIT_RECOVERY)
+                  ? { [WORKSPACE_GIT_RECOVERY_HEADER]: "1" }
+                  : {}),
+              }
             : {}),
           ...(hostKey === undefined
             ? {}

@@ -25,6 +25,16 @@ export async function loadFailedNodeRestartTarget(db: Db, runId: string) {
         checkpointRef: nodeAttempts.checkpointRef,
       },
       workspace: {
+        id: workspaces.id,
+        runId: workspaces.runId,
+        projectId: workspaces.projectId,
+        ownershipKind: workspaces.ownershipKind,
+        executionHostId: workspaces.executionHostId,
+        executionWorkspaceId: workspaces.executionWorkspaceId,
+        workspaceGeneration: workspaces.workspaceGeneration,
+        preparationAssignmentId: workspaces.preparationAssignmentId,
+        removedAt: workspaces.removedAt,
+        baseCommit: workspaces.baseCommit,
         lifecycleOperationState: workspaces.lifecycleOperationState,
         lifecycleOperationName: workspaces.lifecycleOperationName,
         lifecycleOperationLeaseExpiresAt:
@@ -65,7 +75,15 @@ export async function loadFailedNodeRestartTarget(db: Db, runId: string) {
     )
     .limit(1);
 
-  if (!target?.workspace.worktreePath || workbenchClaimHoldsTree(target.workspace)) return null;
+  if (!target || workbenchClaimHoldsTree(target.workspace)) return null;
+  const { workspace } = target;
+  const addressed = workspace.ownershipKind === "host_owned";
+  if (
+    addressed
+      ? !workspace.executionWorkspaceId || !workspace.workspaceGeneration
+      : !workspace.worktreePath
+  )
+    return null;
   const { attempt } = target;
 
   if (
@@ -83,6 +101,7 @@ export async function loadFailedNodeRestartTarget(db: Db, runId: string) {
     nodeType: attempt.nodeType,
     checkpointRef: attempt.checkpointRef,
     branch: target.workspace.branch,
-    worktreePath: target.workspace.worktreePath,
+    worktreePath: workspace.worktreePath,
+    addressed: addressed ? workspace : null,
   };
 }

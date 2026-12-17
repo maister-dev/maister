@@ -239,6 +239,7 @@ test("remote project design keeps one closed profile separate from live Stage D 
   const offers = new Set([...Object.keys(operations), ...proposed, ...spec["x-variants"], ...capabilities,
     "acknowledgeRuntimeEvents", "applyProjectBinding", "checkProjectRunner"]);
   assert.ok(offers.has("workspace.git.recovery.v1"));
+  assert.ok(workloadTokens.includes("workspace.git.recovery.v1"));
   assert.ok(spec["x-variants"].includes("workspace.artifacts.v1"));
   assert.ok(spec["x-variants"].includes("project.dependency-setup.v1"));
   assert.ok(workloadTokens.includes("project.dependency-setup.v1"));

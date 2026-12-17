@@ -1151,6 +1151,87 @@ it("IT-EDGE-RPC-04 C-09 restores a retained Git checkpoint once without replacin
   expect(await readFile(attemptNotes, "utf8")).toBe("created after the fresh restore");
 }, 30_000);
 
+it("IT-RPW-08 IT-EDGE-RPW-05 resumes after a pinned restart rescue without overwriting ignored or later files", async () => {
+  const root = await mkdtemp(join(tmpdir(), "stage-c-recovery-"));
+  roots.push(root);
+  const repository = join(root, "source");
+  git(root, "init", "-b", "main", repository);
+  await writeFile(join(repository, "input.txt"), "base\n");
+  git(repository, "add", "input.txt");
+  git(repository, "commit", "-m", "base");
+  const commit = git(repository, "rev-parse", "HEAD");
+  vi.stubEnv("MAISTER_WORKSPACE_REPOSITORIES", JSON.stringify({ fixture: repository }));
+  const host = await bootHost({ runtimeRoot: root });
+  hosts.push(host);
+  const prepared = await prepareAndRead(host, {
+    mode: "ownWorktree", repositoryId: "fixture", commit, inputDigest: "b".repeat(64),
+  });
+  if (prepared.phase !== "completed") throw new Error("Missing checkout");
+  const { handle, generation } = prepared.result.workspace;
+  const checkout = host.hostState.getWorkspace(handle);
+  if (!checkout?.repoPath) throw new Error("Missing checkout owner");
+  const file = join(checkout.realPath, "input.txt");
+  const notes = join(checkout.realPath, "notes.txt");
+  const base = `/v1/workspaces/${handle}`;
+  const checkpointId = randomUUID();
+  const command = (id: string, kind: string) => ({ id, kind, issuedAt: new Date().toISOString() });
+  const owner = prepared.owner;
+  const checkpoint = await addressedRequest(host, base + "/checkpoint", {
+    workspaceProtocol: 1, owner, command: command(checkpointId, "workspace.checkpoint"), payload: { generation },
+  });
+  expect(checkpoint.status).toBe(202);
+  expect(await waitForWorkspaceReceipt(host, checkpointId)).toMatchObject({ phase: "completed" });
+  const inspect = () => addressedRequest(host,
+    `${base}/change-summary?generation=${generation}&checkpointId=${checkpointId}&fingerprint=restart`);
+  git(checkout.realPath, "rm", "--cached", "input.txt");
+  await writeFile(join(checkout.realPath, ".gitignore"), "input.txt\n");
+  await writeFile(file, "ignored private data");
+  const refused = await inspect();
+  expect(refused.status).toBe(409);
+  expect(await refused.json()).toMatchObject({ details: { reason: "restart_checkpoint_ignored_files" } });
+  expect(await readFile(file, "utf8")).toBe("ignored private data");
+  await rm(join(checkout.realPath, ".gitignore"));
+  await writeFile(file, "failed work");
+  git(checkout.realPath, "add", "input.txt");
+  await writeFile(notes, "untracked notes");
+  const preview = await inspect();
+  expect(preview.status).toBe(200);
+  const { restart } = await preview.json() as { restart: { tree: string } };
+  const id = randomUUID();
+  const recovery = {
+    variant: "workspace.git.recovery.v1", action: "restart", actorId: randomUUID(),
+    claimId: workspaceEvidenceDigest([owner.runId, checkpointId, restart]), fence: 1,
+    runId: owner.runId, assignmentId: owner.assignmentId, assignmentEpoch: owner.assignmentEpoch,
+    hostId: randomUUID(), storeId: host.hostState.storeId, checkpointId, expectedTree: restart.tree,
+  };
+  const restore = {
+    workspaceProtocol: 1, owner, command: command(id, "workspace.restore"),
+    payload: { generation, checkpointId, recovery },
+  };
+  const lock = join(git(checkout.realPath, "rev-parse", "--absolute-git-dir"), "index.lock");
+  await writeFile(lock, "", { flag: "wx" });
+  const ref = `refs/maister/recovery-rescues/${handle}/${generation}/${id}`;
+  expect((await addressedRequest(host, base + "/restore", restore)).status).toBe(202);
+  await vi.waitFor(() => {
+    expect(host.hostState.getReceipt(id)?.body).toMatchObject({ checkpointCommit: expect.any(String) });
+    expect(git(checkout.realPath, "show", ref + ":notes.txt")).toBe("untracked notes");
+  }, { timeout: 5000 });
+  await host.stop();
+  hosts.splice(hosts.indexOf(host), 1);
+  const rescue = git(checkout.realPath, "rev-parse", ref);
+  expect(await readFile(file, "utf8")).toBe("failed work");
+  await rm(lock);
+  const rebooted = await bootHost({ runtimeRoot: root });
+  hosts.push(rebooted);
+  expect((await addressedRequest(rebooted, base + "/restore", restore)).status).toBe(202);
+  expect(await waitForWorkspaceReceipt(rebooted, id)).toMatchObject({ phase: "completed", result: { checkpointId } });
+  expect(git(checkout.realPath, "rev-parse", ref)).toBe(rescue);
+  expect(git(checkout.realPath, "status", "--porcelain")).toBe("");
+  await writeFile(file, "later work");
+  expect((await addressedRequest(rebooted, base + "/restore", restore)).status).toBe(202);
+  expect(await readFile(file, "utf8")).toBe("later work");
+}, 30_000);
+
 function addressedRequest(
   host: BootedHost,
   path: string,

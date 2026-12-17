@@ -67,6 +67,7 @@ import {
 } from "../../runtime/command-evidence";
 import {
   CAPABILITY_PROFILE_HEADER,
+  WORKSPACE_GIT_RECOVERY_HEADER,
   EXECUTION_HOST_KEY_HEADER,
   EXECUTION_HOST_KEY_PATTERN,
 } from "../../runtime/execution-host-address";
@@ -2221,6 +2222,7 @@ export async function getWorkspaceChangeSummary(
     parsed.data.generation !== input.generation ||
     parsed.data.checkpointId !== input.checkpointId ||
     (input.base !== undefined && parsed.data.baseCommit !== input.base) ||
+    (parsed.data.restart !== undefined) !== (input.fingerprint === "restart") ||
     (parsed.data.sha256 !== undefined) !== (input.fingerprint === "review")
   )
     throw new MaisterError(
@@ -2939,7 +2941,10 @@ export async function getExecutionHostCapabilities(): Promise<ExecutionHostDataP
     const res = await request<unknown>({
       method: "GET",
       path: "/capabilities",
-      headers: { [CAPABILITY_PROFILE_HEADER]: "2" },
+      headers: {
+        [CAPABILITY_PROFILE_HEADER]: "2",
+        [WORKSPACE_GIT_RECOVERY_HEADER]: "1",
+      },
       ctx: "getExecutionHostCapabilities",
       fallbackCode: "ACP_PROTOCOL",
       timeoutMs: ADMIN_READ_TIMEOUT_MS,

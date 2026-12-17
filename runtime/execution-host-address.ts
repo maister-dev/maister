@@ -1,3 +1,4 @@
+export const WORKSPACE_GIT_RECOVERY_HEADER = "x-maister-workspace-git-recovery";
 export const CAPABILITY_PROFILE_HEADER = "x-maister-capability-profile";
 export const CAPABILITY_PROFILE_V2 = "capabilities.profile.v2";
 export const EXECUTION_HOST_KEY_HEADER = "x-maister-execution-host-key";

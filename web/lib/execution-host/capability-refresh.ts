@@ -245,6 +245,9 @@ export async function applyOutboundCapabilityRefresh(
     if (wire.workspaceProtocol) {
       nextCapabilities.workspaceProtocol = wire.workspaceProtocol;
     }
+    if (wire.workspaceGitRecovery)
+      nextCapabilities.workspaceGitRecovery = wire.workspaceGitRecovery;
+    else delete nextCapabilities.workspaceGitRecovery;
     if (wire.workspaceSyncResolver) {
       nextCapabilities.workspaceSyncResolver = wire.workspaceSyncResolver;
     } else {

@@ -17,6 +17,13 @@ import {
   nodeAttempts,
   runs,
 } from "@/lib/db/schema";
+import { overwritesIgnoredPath } from "../../../runtime/workspace-restart";
+import {
+  WORKSPACE_GIT_CHECKPOINT_PREFIX,
+  workspaceEvidenceDigest,
+} from "../../../runtime/workspace-prepare";
+import { readAddressedWorkspaceChangeSummary } from "@/lib/execution-host/workspace-preparation";
+import { verifiedAttemptCheckpoint } from "@/lib/execution-host/workspace-checkpoint";
 import { MaisterError } from "@/lib/errors";
 import { FlowDriverClaimLost } from "@/lib/flows/graph/driver-claim";
 import {
@@ -99,7 +106,11 @@ export async function loadNodeRestartCheckpointPreview(
   db: Db,
   runId: string,
   attemptId: string,
-): Promise<{ checkpointSha: string; preview: NodeRestartPreview }> {
+): Promise<{
+  checkpointSha: string;
+  preview: NodeRestartPreview;
+  owned?: { checkpointId: string; expectedTree: string };
+}> {
   const target = await loadFailedNodeRestartTarget(db, runId);
 
   if (!target || target.id !== attemptId)
@@ -108,6 +119,40 @@ export async function loadNodeRestartCheckpointPreview(
       "The failed attempt is no longer eligible for restart",
     );
   if (!target.checkpointRef) throw checkpointUnavailable();
+  if (target.addressed) {
+    const checkpoint = await verifiedAttemptCheckpoint(
+      db,
+      runId,
+      target.nodeId,
+    );
+    if (
+      checkpoint.ref !== target.checkpointRef ||
+      checkpoint.ref !== WORKSPACE_GIT_CHECKPOINT_PREFIX + checkpoint.id
+    )
+      throw checkpointUnavailable();
+    const summary = await readAddressedWorkspaceChangeSummary(
+      db,
+      target.addressed,
+      { checkpointId: checkpoint.id, fingerprint: "restart" },
+      AbortSignal.timeout(15_000),
+    );
+    if (!summary.restart) throw checkpointUnavailable();
+    const { head, tree, checkpointHead } = summary.restart;
+    const checkpointSha = summary.baseCommit;
+    return {
+      checkpointSha,
+      owned: { checkpointId: checkpoint.id, expectedTree: tree },
+      preview: {
+        token: workspaceEvidenceDigest([runId, checkpoint.id, summary.restart]),
+        files: summary.files
+          .slice(0, PREVIEW_FILES)
+          .map(({ path, status }) => ({ path, removed: status === "D" })),
+        fileCount: summary.files.length,
+        rewindsCommits: head !== checkpointHead,
+      },
+    };
+  }
+  if (!target.worktreePath) throw checkpointUnavailable();
   containmentAssert(target.worktreePath);
   const checkpoint = await resolveCheckpoint(
     target.worktreePath,
@@ -117,7 +162,10 @@ export async function loadNodeRestartCheckpointPreview(
   );
 
   await assertIgnoredFilesAreSafe(target.worktreePath, checkpoint);
-  const state = await inspectWorktree(target);
+  const state = await inspectWorktree({
+    branch: target.branch,
+    worktreePath: target.worktreePath,
+  });
   const token = checkpointPreviewToken({
     runId,
     attemptId,
@@ -179,39 +227,14 @@ async function assertIgnoredFilesAreSafe(
     git(worktreePath, ["ls-tree", "-r", "--name-only", "-z", checkpoint.head]),
     git(worktreePath, ["ls-tree", "-r", "--name-only", "-z", checkpoint.tree]),
   ]);
-  const ignoredPaths = ignored
-    .split("\0")
-    .filter(Boolean)
-    .map((path) => path.replace(/\/$/, ""));
-  const files = new Set(ignoredPaths);
-  const parents = new Set<string>();
-
-  for (const path of ignoredPaths) {
-    for (
-      let end = path.indexOf("/");
-      end >= 0;
-      end = path.indexOf("/", end + 1)
-    )
-      parents.add(path.slice(0, end));
-  }
-  for (const path of `${baseline}${target}`.split("\0").filter(Boolean)) {
-    let blocked = files.has(path) || parents.has(path);
-
-    for (
-      let end = path.indexOf("/");
-      !blocked && end >= 0;
-      end = path.indexOf("/", end + 1)
-    )
-      blocked = files.has(path.slice(0, end));
-    if (blocked)
-      throw new MaisterError(
-        "CHECKPOINT",
-        "Restoring the checkpoint would overwrite ignored files",
-        {
-          details: { reason: "restart_checkpoint_ignored_files" },
-        },
-      );
-  }
+  if (overwritesIgnoredPath(ignored, baseline, target))
+    throw new MaisterError(
+      "CHECKPOINT",
+      "Restoring the checkpoint would overwrite ignored files",
+      {
+        details: { reason: "restart_checkpoint_ignored_files" },
+      },
+    );
 }
 
 export async function applyNodeRestartCheckpoint(input: {

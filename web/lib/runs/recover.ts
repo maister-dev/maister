@@ -1,6 +1,6 @@
 import "server-only";
 
-import type { ExecutionAssignment } from "@/lib/db/schema";
+import type { ExecutionAssignment, ExecutionCommand } from "@/lib/db/schema";
 import type { CreateSessionInput } from "@/lib/execution-host";
 import type { ExecutionHosts } from "@/lib/execution-host";
 import type { TaskLaunchRecoveryAuthority } from "@/lib/tasks/launch-continuation";
@@ -30,6 +30,14 @@ import {
 } from "@/lib/db/schema";
 import { isProjectionTransactionUnavailable } from "@/lib/execution-host/events/projection-transaction";
 import { runEventWakeBus } from "@/lib/execution-host/events/run-wake";
+import {
+  prepareRestartRecovery,
+  consumeRestartSettlement,
+} from "@/lib/execution-host/workspace-recovery";
+import {
+  settleAddressedGitOperation,
+  FlowWorkloadContinuationPending,
+} from "@/lib/flows/addressed-workload";
 import { loadFailedNodeRestartTarget } from "@/lib/runs/failed-node-restart";
 import { loadNodeRestartCheckpointPreview } from "@/lib/runs/node-restart-checkpoint";
 import {
@@ -173,6 +181,20 @@ export async function restartFailedFlowNodeFromCheckpoint(
   previewToken: string,
   opts: ResumeCrashedRunOptions,
 ): Promise<RecoverResult> {
+  const target = await loadFailedNodeRestartTarget(opts.db ?? getDb(), runId);
+  if (target?.addressed) {
+    if (
+      target.id !== attemptId ||
+      opts.recoveryAuthority?.actor.type !== "user" ||
+      !opts.recoveryAuthority.actor.id
+    )
+      return { state: "conflict" };
+    return admitFlowRecovery(runId, opts, {
+      kind: "restart",
+      attemptId,
+      ownedPreview: { actorId: opts.recoveryAuthority.actor.id, previewToken },
+    });
+  }
   const { checkpointSha, preview } = await loadNodeRestartCheckpointPreview(
     opts.db ?? getDb(),
     runId,
@@ -221,6 +243,7 @@ async function admitFlowRecovery(
         kind: "restart";
         attemptId: string;
         checkpoint?: { checkpointSha: string; previewToken: string };
+        ownedPreview?: { actorId: string; previewToken: string };
       }
     | { kind: "host-restart"; assignmentId: string },
 ): Promise<RecoverResult> {
@@ -277,20 +300,33 @@ async function admitFlowRecovery(
     return { state: "transient" };
   }
 
+  // Read the host preview outside the scheduler lock. Reserve its effect only
+  // after the same admission checks used when consuming the terminal proof.
+  const reserveRestore = restart?.ownedPreview
+    ? await prepareRestartRecovery(db, {
+        runId,
+        attemptId: restart.attemptId,
+        ...restart.ownedPreview,
+      })
+    : null;
+
   // Phase-1 commit outcome: either a terminal RecoverResult (no side-effect
   // needed) or the `drive` marker meaning the slot-free Crashed→Running flip
   // committed and Phase 2 must run.
   type Phase1 =
     RecoverResult | { state: "drive"; assignment: ExecutionAssignment };
 
-  const claim: Promise<Phase1> = db.transaction(async (tx: Db) => {
-    await takeSchedulerLock(tx);
-    const reservation = await prepareTaskLaunchRecovery(
-      tx,
-      runId,
-      opts.recoveryAuthority,
-      fromStatus,
-    );
+  type Restore = { state: "restore"; command: ExecutionCommand };
+  const admit = (restoredId?: string): Promise<Phase1 | Restore> =>
+    db
+      .transaction(async (tx: Db): Promise<Phase1 | Restore> => {
+        await takeSchedulerLock(tx);
+        const reservation = await prepareTaskLaunchRecovery(
+          tx,
+          runId,
+          opts.recoveryAuthority,
+          fromStatus,
+        );
 
     if (reservation?.kind === "conflict") {
       log.warn(
@@ -335,15 +371,17 @@ async function admitFlowRecovery(
       ? await loadFailedNodeRestartTarget(tx, runId)
       : null;
 
-    if (restart && restartTarget?.id !== restart.attemptId)
-      return { state: "conflict" };
-    if (restart?.checkpoint && !restartTarget?.checkpointRef)
-      return { state: "conflict" };
-    if (source?.kind === "host-restart") {
-      const witness = await findHostRestartRecovery(tx, {
-        runId,
-        assignmentId: source.assignmentId,
-      });
+        if (restart && restartTarget?.id !== restart.attemptId)
+          return { state: "conflict" };
+        if (reserveRestore && !restartTarget?.addressed)
+          return { state: "conflict" };
+        if (restart?.checkpoint && !restartTarget?.checkpointRef)
+          return { state: "conflict" };
+        if (source?.kind === "host-restart") {
+          const witness = await findHostRestartRecovery(tx, {
+            runId,
+            assignmentId: source.assignmentId,
+          });
 
       if (witness?.hostId !== placementHost.id) return { state: "conflict" };
     }
@@ -460,6 +498,10 @@ async function admitFlowRecovery(
     );
     if (restartTarget) {
       if (nodeKind !== restartTarget.nodeType) return { state: "conflict" };
+      if(restartTarget.addressed){
+        if(reserveRestore && !restoredId)return {state:"restore",command:await reserveRestore(tx)};
+        if(!await consumeRestartSettlement(tx,runId,restoredId))return {state:"conflict"};
+      }
     } else {
       // A finished gate's incarnation must not supply the node's ACP handle.
       const acpSessionId = await resolveNodeResumeSessionId(tx, {
@@ -580,8 +622,7 @@ async function admitFlowRecovery(
     return status === "Pending"
       ? { state: "queued" }
       : { state: "drive", assignment };
-  });
-  const phase1: Phase1 = await claim.catch((error: unknown): RecoverResult => {
+  }).catch((error: unknown): RecoverResult => {
     if (
       source &&
       pgErrorOf(error)?.constraint === "task_launch_shared_reservation"
@@ -595,6 +636,20 @@ async function admitFlowRecovery(
       return { state: "conflict" };
     throw error;
   });
+
+  let phase1=await admit();
+  if(phase1.state==="restore"){
+    const {command}=phase1;
+    try{
+      await settleAddressedGitOperation(db,command,AbortSignal.timeout(20_000));
+    }catch(error){
+      if(error instanceof FlowWorkloadContinuationPending)return {state:"transient"};
+      throw error;
+    }
+    phase1 = await admit(command.id);
+    if (phase1.state === "restore")
+      throw new MaisterError("CRASH", "Repeated workspace recovery admission");
+  }
 
   // Terminal Phase-1 outcomes (no side-effect required).
   if (phase1.state !== "drive") {

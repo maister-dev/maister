@@ -10,7 +10,7 @@ import { WORKSPACE_CONTEXT_INPUT } from "../../../runtime/workspace-context-inpu
 import { WORKSPACE_FLOW_PERSONAS_FILE } from "../../../runtime/workspace-flow-persona";
 import { assertAddressedFlowPersonaAuthority, decodeAddressedFlowPersonas } from "@/lib/agents/addressed-flow-persona";
 
-import { requireAppliedProjectBinding } from "./project-binding-delivery";
+import { requireAppliedProjectBinding } from "./project-binding-authority";
 
 import {
   agentProjectLinks,
@@ -32,6 +32,30 @@ import { assertTaskLaunchDispatchAuthority } from "@/lib/tasks/launch-dispatch-a
 export async function assertWorkspaceRunAuthority(
   db: Db,
   runId: string,
+): Promise<void> {
+  return assertWorkspacePrincipal(
+    db,
+    runId,
+    eq(executionAssignments.state, "active"),
+  );
+}
+
+export async function assertRecoveryPrincipal(
+  db: Db,
+  runId: string,
+  assignmentId: string,
+): Promise<void> {
+  return assertWorkspacePrincipal(
+    db,
+    runId,
+    eq(executionAssignments.id, assignmentId),
+  );
+}
+
+async function assertWorkspacePrincipal(
+  db: Db,
+  runId: string,
+  assignment: ReturnType<typeof eq>,
 ): Promise<void> {
   const preparation = alias(
     executionAssignments,
@@ -65,7 +89,7 @@ export async function assertWorkspaceRunAuthority(
       and(
         eq(executionAssignments.id, runs.executionAssignmentId),
         eq(executionAssignments.runId, runs.id),
-        eq(executionAssignments.state, "active"),
+        assignment,
       ),
     )
     .innerJoin(

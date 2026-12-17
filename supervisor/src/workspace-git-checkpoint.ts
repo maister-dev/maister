@@ -1,4 +1,5 @@
 import type {
+  WorkspaceRestartState,
   WorkspaceCheckpointRequest,
   WorkspaceGitCheckpointResult,
   WorkspaceRestoreRequest,
@@ -8,8 +9,12 @@ import type { HostState, WorkspaceRow } from "./host-state";
 import { createHash } from "node:crypto";
 import { realpath } from "node:fs/promises";
 
+import { overwritesIgnoredPath } from "../../runtime/workspace-restart";
 import { GIT_OBJECT_ID } from "../../runtime/wait-head";
-import { isWorkspaceGenerationTarget } from "../../runtime/workspace-prepare";
+import {
+  isWorkspaceGenerationTarget,
+  workspaceEvidenceDigest,
+} from "../../runtime/workspace-prepare";
 
 import { SupervisorError } from "./types";
 import { withPreparedGitIndex } from "./workspace-git-index";
@@ -59,7 +64,19 @@ async function claimGitOperation(
   request: WorkspaceCheckpointRequest | WorkspaceRestoreRequest,
 ): Promise<OwnedGit> {
   const { handle, state, assertOwner } = input;
-  const { generation } = request.payload;
+  const { generation, recovery } = request.payload;
+  if (
+    recovery &&
+    (recovery.storeId !== state.storeId ||
+      recovery.runId !== request.owner.runId ||
+      recovery.assignmentId !== request.owner.assignmentId ||
+      recovery.assignmentEpoch !== request.owner.assignmentEpoch ||
+      (request.command.kind === "workspace.checkpoint"
+        ? recovery.action !== "gate_chat_baseline" ||
+          recovery.checkpointId !== request.command.id
+        : recovery.action !== "restart"))
+  )
+    throw invalidCheckpoint();
   const prepared = loadPreparedWorkspace(state, handle, generation);
   if (
     !prepared ||
@@ -87,6 +104,9 @@ async function claimGitOperation(
       handle,
       generation,
       commandId: request.command.id,
+      ...(recovery
+        ? { retainedFence: recovery.fence, requireExclusiveHandle: true }
+        : {}),
       physicalKey: createHash("sha256")
         .update(workspace.realPath)
         .digest("hex"),
@@ -123,6 +143,53 @@ export async function captureOwnedTree(owned: Pick<OwnedGit, "workspace" | "git"
 
     return tree;
   });
+}
+
+export async function inspectOwnedRestart(
+  owned: Pick<OwnedGit, "workspace" | "git">,
+  snapshot: string,
+): Promise<WorkspaceRestartState> {
+  const { git, workspace } = owned;
+  const readPaths = async (args: string[]) =>
+    new TextDecoder("utf-8", { fatal: true }).decode(
+      await executeWorkspaceGitBytes([...git, ...args]),
+    );
+  const checkpointHead = await executeWorkspaceGit([
+    ...git,
+    "rev-parse",
+    "--verify",
+    snapshot + "^",
+  ]);
+  if (!GIT_OBJECT_ID.test(checkpointHead)) throw invalidCheckpoint();
+  const [head, tree, index, ignored, baseline, target] = await Promise.all([
+    observePreparedGitHead(workspace),
+    captureOwnedTree(owned),
+    executeWorkspaceGitBytes([...git, "ls-files", "--stage", "-z"]),
+    readPaths([
+      "ls-files",
+      "--others",
+      "--ignored",
+      "--exclude-standard",
+      "--directory",
+      "-z",
+    ]),
+    readPaths(["ls-tree", "-r", "--name-only", "-z", checkpointHead]),
+    readPaths(["ls-tree", "-r", "--name-only", "-z", snapshot]),
+  ]);
+  if (overwritesIgnoredPath(ignored, baseline, target))
+    throw new SupervisorError(
+      "PRECONDITION",
+      "Restoring the checkpoint would overwrite ignored files",
+      {
+        details: { reason: "restart_checkpoint_ignored_files" },
+      },
+    );
+  return {
+    checkpointHead,
+    head: head.commit,
+    tree,
+    indexDigest: createHash("sha256").update(index).digest("hex"),
+  };
 }
 
 async function readCheckpointCommit(
@@ -309,6 +376,79 @@ export async function resolveOwnedCheckpoint(
   return { snapshot, result: expected };
 }
 
+/** Seal the reviewed dirty tree before the first mutation. The accepted receipt owns its ref across a crash. */
+async function preserveRestart(
+  input: OwnedGitOperation,
+  owned: OwnedGit,
+  request: WorkspaceRestoreRequest,
+  snapshot: string,
+): Promise<void> {
+  const { recovery, generation, checkpointId } = request.payload;
+  if (!recovery) throw invalidCheckpoint();
+  const { git } = owned;
+  const id = request.command.id;
+  const ref =
+    "refs/maister/recovery-rescues/" +
+    input.handle +
+    "/" +
+    generation +
+    "/" +
+    id;
+  const receipt = input.state.getReceipt(id)?.body as
+    { checkpointCommit?: string } | undefined;
+  const existing = await readCheckpointCommit(git, ref);
+  const checked = async () => {
+    const state = await inspectOwnedRestart(owned, snapshot);
+    if (
+      state.tree !== recovery.expectedTree ||
+      workspaceEvidenceDigest([request.owner.runId, checkpointId, state]) !==
+        recovery.claimId
+    )
+      throw new SupervisorError(
+        "PRECONDITION",
+        "The reviewed recovery state changed",
+        { details: { reason: "head_changed" } },
+      );
+    return state;
+  };
+  const state = await checked();
+  let rescue = receipt?.checkpointCommit;
+  if (rescue) {
+    if (
+      !owned.replayingClaim ||
+      !GIT_OBJECT_ID.test(rescue) ||
+      (existing && existing !== rescue)
+    )
+      throw invalidCheckpoint();
+  } else {
+    if (existing) throw invalidCheckpoint();
+    rescue = await executeWorkspaceGit([
+      ...git,
+      "-c",
+      "user.name=MAIster rescue",
+      "-c",
+      "user.email=recovery@maister.local",
+      "-c",
+      "commit.gpgSign=false",
+      "commit-tree",
+      state.tree,
+      "-p",
+      state.head,
+      "-m",
+      "MAIster restart rescue " + id,
+    ]);
+    input.assertOwner();
+    if (
+      !GIT_OBJECT_ID.test(rescue) ||
+      !input.state.pinCheckpointCommit(id, rescue)
+    )
+      throw invalidCheckpoint();
+  }
+  if (!existing) await publishCheckpoint(input, git, ref, rescue);
+  await checked();
+  input.assertOwner();
+}
+
 export async function restoreOwnedWorkspace(
   input: OwnedGitOperation,
   request: WorkspaceRestoreRequest,
@@ -330,6 +470,7 @@ export async function restoreOwnedWorkspace(
   ]);
   if (!GIT_OBJECT_ID.test(base)) throw invalidCheckpoint();
   const fresh = request.payload.policy === "fresh-attempt";
+  const restart = request.payload.recovery?.action === "restart";
   const baseTree = fresh
     ? await executeWorkspaceGit([
         ...git,
@@ -356,16 +497,42 @@ export async function restoreOwnedWorkspace(
     ])) === "" &&
     (baseTree
       ? (await captureOwnedTree(owned)) === baseTree
-      : await matchesRewoundTree(owned, base, tree));
+      : restart
+        ? (await captureOwnedTree(owned)) === tree
+        : await matchesRewoundTree(owned, base, tree));
   input.assertOwner();
-  if (owned.replayingClaim && await restored()) return result;
+  if (owned.replayingClaim && (await restored())) {
+    if (!restart) return result;
+    const pinned = (
+      input.state.getReceipt(request.command.id)?.body as {
+        checkpointCommit?: string;
+      }
+    )?.checkpointCommit;
+    if (
+      pinned &&
+      pinned ===
+        (await readCheckpointCommit(
+          git,
+          "refs/maister/recovery-rescues/" +
+            input.handle +
+            "/" +
+            request.payload.generation +
+            "/" +
+            request.command.id,
+        ))
+    )
+      return result;
+  }
+  if (restart) await preserveRestart(input, owned, request, snapshot);
 
   try {
     await executeWorkspaceGit([...git, "reset", "--hard", base]);
     input.assertOwner();
-    if (fresh) {
+    if (fresh || restart) {
       await executeWorkspaceGit([...git, "clean", "-fd", "--", "."]);
-    } else {
+      input.assertOwner();
+    }
+    if (!fresh) {
       await executeWorkspaceGit([...git, "read-tree", "--reset", "-u", tree]);
       input.assertOwner();
       await executeWorkspaceGit([...git, "reset", "--mixed", base]);

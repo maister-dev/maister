@@ -36,6 +36,7 @@ import { redactEvidenceText } from "../../runtime/evidence-redaction";
 import { GIT_OBJECT_ID } from "../../runtime/wait-head";
 import {
   CAPABILITY_PROFILE_HEADER,
+  WORKSPACE_GIT_RECOVERY_HEADER,
   EXECUTION_HOST_KEY_HEADER,
   WORKLOAD_WEB_ORIGIN_HEADER,
 } from "../../runtime/execution-host-address";
@@ -2371,7 +2372,7 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
     );
     reply.header(
       "Vary",
-      `${CAPABILITY_PROFILE_HEADER}, ${EXECUTION_HOST_KEY_HEADER}`,
+      `${CAPABILITY_PROFILE_HEADER}, ${WORKSPACE_GIT_RECOVERY_HEADER}, ${EXECUTION_HOST_KEY_HEADER}`,
     );
     const canPrepare =
       req.headers[EXECUTION_HOST_KEY_HEADER] === hostState.hostKey &&
@@ -2379,7 +2380,15 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
 
     reply.status(200).send({
       ...capabilities,
-      ...(canPrepare ? { workspaceProtocol: [1], workspaceSyncResolver: 1 } : {}),
+      ...(canPrepare
+        ? {
+            workspaceProtocol: [1],
+            workspaceSyncResolver: 1,
+            ...(profileV2 && req.headers[WORKSPACE_GIT_RECOVERY_HEADER] === "1"
+              ? { workspaceGitRecovery: 1 }
+              : {}),
+          }
+        : {}),
     });
   });
 

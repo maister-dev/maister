@@ -13,6 +13,7 @@ import {
   STRUCTURED_ASK_UPLOAD_OBJECT_NAME,
 } from "../../../runtime/object-integrity";
 
+import { admitsRecovery } from "./workspace-recovery-authority";
 import { lockProjectWriteGrant } from "@/lib/project-action-authority";
 import { authorizedFlowPublication } from "@/lib/workbench-git/flow-publication-grant";
 import { wasProvenUnsent } from "./outbound-command-continuity";
@@ -610,6 +611,11 @@ export async function admitsCommandEffect(
       (assignment.addressedStopRequestedAt || await hasAddressedStop(db, command.runId, assignment.id)))
     return false;
 
+  if (
+    (kind === "workspace.checkpoint" || kind === "workspace.restore") &&
+    command.payload.recovery !== undefined
+  )
+    return admitsRecovery(db, command);
   if (kind === "workspace.observe_head")
     return admitsWaitHeadObservation(db, input);
   if (kind === "workspace.publication")
