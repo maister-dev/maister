@@ -57,7 +57,10 @@ import {
 import { launchCheckpointBranchUntilReady } from "@/lib/scratch-runs/service";
 import { readCreateIntent } from "@/lib/execution-host/create-intent";
 import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
-import { resetResolverForTests } from "@/lib/execution-host/resolver";
+import {
+  primeResolverForTests,
+  resetResolverForTests,
+} from "@/lib/execution-host/resolver";
 import * as lifecycle from "@/lib/server-lifecycle";
 import { seedReadyProjectSupervisor } from "@/test-support/retained-outbound-host";
 import { createExecutionHosts } from "@/lib/execution-host/client";
@@ -300,19 +303,25 @@ it("branches the frozen pre-request workspace and conversation into one independ
     return step.value;
   };
   const { host } = await fakeExecutionHosts(db, { fake });
-  await db.update(schema.executionHosts).set({
-    capabilities: {
-      ...host.capabilities,
-      workspaceFileRefV1: true,
-      capabilityEvidence: {
-        sourceMode: "direct",
-        evidenceVersion: CAPABILITY_EVIDENCE_VERSION,
-        bootId: fake.identity.bootId,
-        storeId: null,
-        observedAt: new Date().toISOString(),
+  const [qualified] = await db
+    .update(schema.executionHosts)
+    .set({
+      capabilities: {
+        ...host.capabilities,
+        workspaceFileRefV1: true,
+        capabilityEvidence: {
+          sourceMode: "direct",
+          evidenceVersion: CAPABILITY_EVIDENCE_VERSION,
+          bootId: fake.identity.bootId,
+          storeId: null,
+          observedAt: new Date().toISOString(),
+        },
       },
-    },
-  }).where(eq(schema.executionHosts.id, host.id));
+    })
+    .where(eq(schema.executionHosts.id, host.id))
+    .returning();
+  primeResolverForTests(qualified);
+  onTestFinished(() => primeResolverForTests(host));
   const source = await launch({
     body: {
       ...launchBody(),
@@ -2154,6 +2163,12 @@ describe("Addressed Scratch preparation", () => {
         taskKey: id === optionsProject ? "OPT" : "EXT",
       })),
     );
+    await db.insert(schema.projectMembers).values({
+      id: randomUUID(),
+      projectId: optionsProject,
+      userId: USER_ID,
+      role: "owner",
+    });
     const scope = {
       projectId: optionsProject,
       adminId: USER_ID,

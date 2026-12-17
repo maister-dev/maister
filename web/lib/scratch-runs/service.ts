@@ -1862,15 +1862,27 @@ export async function* launchScratchRunStaged(
   const initialMessage = hasInitialPrompt
     ? userScratchMessageDraft({ content: rawPrompt })
     : null;
+  const useRelativeFiles =
+    hostPreparesWorkspace ||
+    (hasInitialPrompt &&
+      hasFilePathAttachment &&
+      args.body.attachments.every(
+        (attachment) =>
+          attachment.kind !== "file_path" || !path.isAbsolute(attachment.value),
+      ) &&
+      evaluateHostCapability(placementHost, null, {
+        kind: "data_plane_media",
+        requireWorkspaceFileRef: true,
+      }).allowed);
   const validatedAttachments = validateScratchAttachments(
     args.body.attachments,
     {
       projectRepoPath: hostPreparesWorkspace ? null : localRepoPath(),
       worktreePath: hostPreparesWorkspace ? null : worktreePath,
     },
-    { allowWorkspaceFileRef: hostPreparesWorkspace },
+    { allowWorkspaceFileRef: useRelativeFiles },
   );
-  if (hostPreparesWorkspace)
+  if (useRelativeFiles)
     await requireScratchFileSupport(db, placementHost.id, validatedAttachments);
   const canonicalTurnItems = normalizeScratchTurnInputs({
     attachments: validatedAttachments,
@@ -2721,6 +2733,12 @@ export async function* launchScratchRunStaged(
         {
           prepareContinuation: async () => createContinuation,
           assertCommit: async (tx) => {
+            if (useRelativeFiles)
+              await requireScratchFileSupport(
+                tx,
+                client.host.id,
+                validatedAttachments,
+              );
             await assertScratchCreateContinuation(
               tx,
               client,

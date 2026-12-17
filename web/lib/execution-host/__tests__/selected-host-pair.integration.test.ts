@@ -160,7 +160,12 @@ it("IT-EDGE-HPL-04 retains one debit when workers die before and after assignmen
     vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_KEY", hostKey);
     vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_MAX_CONCURRENT_RUNS", "1");
     const registered = await ensureLocalExecutionDataPlane({ db });
-    if (registered.status !== "registered") throw new Error("The fixture supervisor failed registration");
+    if (registered.status !== "registered")
+      throw new Error(
+        registered.status === "unavailable"
+          ? registered.message
+          : "The fixture supervisor refused registration",
+      );
     const { id: hostId } = registered.host;
     const [task] = await db.insert(tasks).values({
       id: randomUUID(), projectId, number: 1, title: "Recover the worker-owned slot",
@@ -319,7 +324,12 @@ it("IT-HPL-03 yields the last slot to an equally ranked backlogged pool after a 
     vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_KEY", identity.hostKey);
     vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_MAX_CONCURRENT_RUNS", "1");
     const registered = await ensureLocalExecutionDataPlane({ db });
-    if (registered.status !== "registered") throw new Error("The fixture supervisor failed registration");
+    if (registered.status !== "registered")
+      throw new Error(
+        registered.status === "unavailable"
+          ? registered.message
+          : "The fixture supervisor refused registration",
+      );
     const actor = await interactiveTaskLaunchPrincipal();
     const { agentId, installedPath } = await seedTaskAgentFlowFacadeFixture(database, { projectId, flowId, root, triggers: ["manual"] });
     const source = join(installedPath, "maister-agents", "facade.md");
@@ -1334,8 +1344,16 @@ it("C-13/C-14 isolate transport and retain a slot through partition, restart and
     configurePeer();
     const probePeer = () => ensureAdditionalExecutionDataPlane(configuredAdditionalExecutionEndpoints()[0], { db, healthTimeoutMs: 1_000 });
     const registered = await ensureLocalExecutionDataPlane({ db });
-    if (registered.status !== "registered") throw new Error("A was not registered");
-    const [peer] = await db.select().from(executionHosts).where(eq(executionHosts.hostKey, bIdentity.hostKey));
+    if (registered.status !== "registered")
+      throw new Error(
+        registered.status === "unavailable"
+          ? registered.message
+          : "A refused registration",
+      );
+    const [peer] = await db
+      .select()
+      .from(executionHosts)
+      .where(eq(executionHosts.hostKey, bIdentity.hostKey));
     expect(peer).toMatchObject({
       hostKey: bIdentity.hostKey, lastBootId: bIdentity.bootId, readiness: "ready", displayName: "Independent B",
     });

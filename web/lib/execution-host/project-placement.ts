@@ -185,9 +185,18 @@ export async function enrolledLaunchRunnerPreview(
     ...flow,
   });
   const reason = runnerReadiness.safeParse(result.reason);
-  const readiness = result.total !== undefined ? "ready" : reason.success ? reason.data
-    : result.reason === "project_binding_required" ? "binding_pending"
-    : result.reason === "launch_execution_host_unavailable" ? "host_disconnected" : "probe_pending";
+  const readiness =
+    result.total !== undefined
+      ? "ready"
+      : reason.success
+        ? reason.data
+        : result.reason === "project_binding_required"
+          ? "binding_pending"
+          : result.reason === "structured_ask_version_unavailable"
+            ? "host_transport_operations_unavailable"
+            : result.reason === "launch_execution_host_unavailable"
+              ? "host_disconnected"
+              : "probe_pending";
   return {
     id: hostId, displayName: host.displayName, readiness,
     ...(result.runnerId ? { runnerId: result.runnerId } : {}),

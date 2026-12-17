@@ -10,6 +10,7 @@ import { createHash, generateKeyPairSync, randomUUID, sign } from "node:crypto";
 
 import { drizzle } from "drizzle-orm/node-postgres";
 
+import { CAPABILITY_PROFILE_HEADER } from "../../runtime/execution-host-address";
 import { canonicalCommandJson } from "../../runtime/command-json";
 import {
   enrollmentProofBytes,
@@ -65,6 +66,7 @@ async function enrollFixtureSupervisor(
   ownerId?: string,
 ) {
   const response = await fetch(new URL("/capabilities", host.url), {
+    headers: { [CAPABILITY_PROFILE_HEADER]: "2" },
     signal: AbortSignal.timeout(10_000),
   });
 
