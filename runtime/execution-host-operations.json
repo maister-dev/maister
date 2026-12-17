@@ -20,6 +20,9 @@
     "sendWorkspaceMaterialization": { "token": "workspace.protected-inputs.v1", "required": false },
     "uploadRuntimeObject": { "token": "delivery.object-upload.multi-window.v2", "required": false }
   },
+  "additionalWorkloadVariants": {
+    "answerFiles": { "method": "sendWorkspaceWorkload", "token": "workspace.workload.answer-files.v1", "required": false }
+  },
   "connectorCapabilities": {
     "slots": "capacity.local-claims.v1",
     "commandOutcome": "delivery.command-outcome.v1",

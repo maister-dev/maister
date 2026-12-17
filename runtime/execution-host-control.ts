@@ -14,6 +14,7 @@ import type {
   WorkspaceCancelWorkloadRequest,
   WorkspaceCheckpointRequest,
   WorkspaceRestoreRequest,
+  WorkspaceAnswerFile,
   WorkspaceInputObject,
   WorkspaceMaterializeRequest,
   WorkspaceWorkloadRequest,
@@ -30,7 +31,7 @@ import type { ProjectBindingUpdate } from "./execution-host-project-binding";
 
 import { GIT_OBJECT_ID } from "./wait-head";
 import { isPublicChangePath } from "./workspace-change-preview";
-import { connectorCapabilities, intersectOperations, workloadTokens, workloadVariants } from "./execution-host-profile";
+import { connectorCapabilities, intersectOperations, WORKSPACE_ANSWER_FILES, workloadTokens, workloadVariants } from "./execution-host-profile";
 import { PROJECT_RUNNER_CHECK_TIMEOUT_MS, readProjectRunnerCheckWorkloadInput } from "./execution-host-runner-check";
 import { EXECUTION_HOST_KEY_PATTERN } from "./execution-host-address";
 import {
@@ -42,6 +43,8 @@ import { readProjectBindingUpdate } from "./execution-host-project-binding";
 import {
   isWorkspaceAssignmentOwner,
   isWorkspaceRetainedRequest,
+  WORKSPACE_ANSWER_ALIAS,
+  WORKSPACE_MAX_ANSWER_FILES,
   WORKSPACE_MAX_ARTIFACTS,
   WORKSPACE_WORKLOAD_KINDS,
 } from "./workspace-prepare";
@@ -450,6 +453,21 @@ function readWorkspaceInputObject(value: unknown): WorkspaceInputObject {
   return { objectId: object.objectId, sha256: object.sha256 };
 }
 
+function readWorkspaceAnswers(value: unknown, workload: string): WorkspaceAnswerFile[] {
+  if ((workload !== "cli" && workload !== "check") || !Array.isArray(value) ||
+      !value.length || value.length > WORKSPACE_MAX_ANSWER_FILES)
+    throw new Error("Invalid execution-host workspace answer files");
+  const aliases = new Set<string>();
+  return value.map((item: unknown) => {
+    const file = exactRecord(item, ["alias", "objectId", "sha256"]);
+    if (typeof file?.alias !== "string" || !WORKSPACE_ANSWER_ALIAS.test(file.alias) || aliases.has(file.alias))
+      throw new Error("Invalid execution-host workspace answer alias");
+    aliases.add(file.alias);
+    const object = readWorkspaceInputObject({ objectId: file.objectId, sha256: file.sha256 });
+    return { ...object, alias: file.alias };
+  });
+}
+
 function readWorkspaceWorkload(input: unknown): WorkspaceWorkloadRequest {
   const request = parseWorkspaceCommand(input, "workspace.run");
   const payload = request.payload;
@@ -467,6 +485,7 @@ function readWorkspaceWorkload(input: unknown): WorkspaceWorkloadRequest {
           "inputDigest",
           "templateContext",
           "artifactKeys",
+          "answerFiles",
         ].includes(key),
     ) ||
     typeof payload.generation !== "number" ||
@@ -503,6 +522,7 @@ function readWorkspaceWorkload(input: unknown): WorkspaceWorkloadRequest {
       workload,
       ...(templateContext ? { templateContext } : {}),
       ...(payload.artifactKeys ? { artifactKeys: payload.artifactKeys } : {}),
+      ...(payload.answerFiles !== undefined ? { answerFiles: readWorkspaceAnswers(payload.answerFiles, workload) } : {}),
     },
   };
 }
@@ -749,8 +769,11 @@ export function permitsExecutionHostControl(
   request: ExecutionHostControl,
 ): boolean {
   if (!effective.includes(request.operation)) return false;
-  if (request.operation === "sendWorkspaceWorkload" && request.arguments[1].payload.artifactKeys)
-    return effective.includes(workloadVariants.sendWorkspaceWorkload.token);
+  if (request.operation === "sendWorkspaceWorkload") {
+    const { artifactKeys, answerFiles } = request.arguments[1].payload;
+    return (!artifactKeys || effective.includes(workloadVariants.sendWorkspaceWorkload.token)) &&
+      (!answerFiles || effective.includes(WORKSPACE_ANSWER_FILES));
+  }
   if (request.operation === "sendRetainedWorkspaceCommand" ||
       (request.operation === "captureWorkspaceAttachment" && request.arguments[1].retained))
     return effective.includes(workloadVariants.sendRetainedWorkspaceCommand.token);

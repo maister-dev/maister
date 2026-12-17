@@ -30,7 +30,7 @@ import {
   type ObjectWindowOffer,
 } from "../../../runtime/execution-host-object-transfer";
 import { decodeControlJson } from "../../../runtime/execution-host-reads";
-import { objectDigest } from "../../../runtime/object-integrity";
+import { objectDigest, STRUCTURED_ASK_UPLOAD_OBJECT_NAME } from "../../../runtime/object-integrity";
 import { WORKSPACE_WORKLOAD_FILE } from "../../../runtime/workspace-prepare";
 import { bindWorkloadControl } from "../connector/read-dispatch";
 import { assertConnectorPreparationCapacity, saveConnectorState } from "../connector/state";
@@ -116,7 +116,7 @@ async function verifyPollFaultRecovery(
   }
 }
 
-it("IT-RPC-03 IT-EDGE-RPC-02 recovers a discarded WSS acceptance on reconnect and emits one completion", async () => {
+it("IT-RPW-03 IT-EDGE-RPW-02 IT-RPC-03 IT-EDGE-RPC-02 recovers a discarded WSS acceptance on reconnect and emits one completion", async () => {
   const root = await mkdtemp(join(tmpdir(), "eh-wss-"));
   const repository = join(root, "fixture-repository");
   await exec("git", ["init", "-b", "main", repository]);
@@ -185,6 +185,7 @@ it("IT-RPC-03 IT-EDGE-RPC-02 recovers a discarded WSS acceptance on reconnect an
       "sendWorkspacePreparation",
       "sendWorkspaceMaterialization",
       "sendWorkspaceWorkload",
+      "workspace.workload.answer-files.v1",
       "cancelWorkspaceWorkload",
       "reserveRuntimeObject",
       "deleteRuntimeObject",
@@ -400,7 +401,7 @@ it("IT-RPC-03 IT-EDGE-RPC-02 recovers a discarded WSS acceptance on reconnect an
     const [preparation] = prepare.arguments;
     async function sealInput(
       content: string,
-      kind: "capability_profile" | "capability_instructions",
+      kind: "capability_profile" | "capability_instructions" | "attachment",
       logicalName: string,
     ) {
       const objectId = randomUUID();
@@ -447,6 +448,13 @@ it("IT-RPC-03 IT-EDGE-RPC-02 recovers a discarded WSS acceptance on reconnect an
     }
     const declaration = await sealInput(
       JSON.stringify([
+        {
+          id: "read-answer",
+          workload: "check",
+          command: 'test "$(cat "$MAISTER_ANSWER_LAYOUT")" = "sealed correction" && ! (printf bad > "$MAISTER_ANSWER_LAYOUT")',
+          answerAliases: ["LAYOUT"],
+          timeoutMs: 10_000,
+        },
         {
           id: "bounded-workload",
           workload: "check",
@@ -510,6 +518,29 @@ it("IT-RPC-03 IT-EDGE-RPC-02 recovers a discarded WSS acceptance on reconnect an
         },
       });
     });
+    const attachment = await sealInput("sealed correction", "attachment", STRUCTURED_ASK_UPLOAD_OBJECT_NAME);
+    for (const alias of ["OTHER", "LAYOUT"]) {
+      const id = randomUUID();
+      const request = {
+        operation: "sendWorkspaceWorkload",
+        arguments: [handle, {
+          workspaceProtocol: 1,
+          command: { id, kind: "workspace.run", issuedAt: new Date().toISOString() },
+          owner: preparation.owner,
+          payload: {
+            generation, workload: "check", declarationId: "read-answer",
+            inputGeneration: 1, inputDigest: sha256, answerFiles: [{ ...attachment.object, alias }],
+          },
+        }],
+      };
+      expect(await invoke(request)).toMatchObject({ status: 202, body: { commandId: id } });
+      await vi.waitFor(async () => {
+        const receipt = await invoke({ operation: "getWorkspaceCommandReceipt", arguments: [id] });
+        expect(receipt.body).toMatchObject(alias === "LAYOUT"
+          ? { phase: "completed", result: { exitCode: 0, quiescence: "proved" } }
+          : { phase: "rejected", refusal: { details: { reason: "tool_not_declared" } } });
+      }, { timeout: 10_000 });
+    }
     const workloadId = randomUUID();
     const workload = {
       operation: "sendWorkspaceWorkload",

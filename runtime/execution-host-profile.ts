@@ -2,7 +2,11 @@ import catalog from "./execution-host-operations.json" with { type: "json" };
 
 export const MAX_HOST_OPERATIONS = 128;
 export const { workloadVariants, connectorCapabilities } = catalog;
-const variants = Object.entries(workloadVariants);
+export const WORKSPACE_ANSWER_FILES = catalog.additionalWorkloadVariants.answerFiles.token;
+const variants = [
+  ...Object.entries(workloadVariants),
+  ...Object.values(catalog.additionalWorkloadVariants).map((variant) => [variant.method, variant] as const),
+];
 export const workloadTokens = [...new Set(variants.map(([, variant]) => variant.token))];
 
 export type OperationProfile = Readonly<{

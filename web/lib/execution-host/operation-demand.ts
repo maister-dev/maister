@@ -8,7 +8,7 @@ import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import pino from "pino";
 
 import { declaredWorkloadArtifacts } from "@/lib/flows/addressed-workload-input";
-import { workloadVariants } from "../../../runtime/execution-host-profile";
+import { WORKSPACE_ANSWER_FILES, workloadVariants } from "../../../runtime/execution-host-profile";
 import { PROTECTED_WORKSPACE_INPUTS } from "../../../runtime/execution-host-control";
 import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
 import { evaluateHostCapability } from "./capability-decision";
@@ -100,6 +100,7 @@ export async function compileOperationDemand(db: Reader, input: PlacementDemand)
     ...settings.flatMap((entry) => normalizeNodeMcps(entry?.mcps).required)])].sort();
   if (await needsDistribution(db, input.projectId, requiredMcps))
     requireAll(["prepareMcp", "mcp.prepare.v1"]);
+  if (forms.hasCliCheckFormAnswers) operations.add(WORKSPACE_ANSWER_FILES);
   let protectedInputs = Boolean(input.readOnlyCheckout || forms.hasCliCheckFormAnswers);
   if (contextMountEnabled()) {
     protectedInputs ||= settings.some((entry) => entry?.context_repos?.length);

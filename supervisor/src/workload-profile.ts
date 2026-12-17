@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 import { PROTECTED_WORKSPACE_INPUTS } from "../../runtime/execution-host-control";
-import { intersectOperations, MAX_HOST_OPERATIONS } from "../../runtime/execution-host-profile";
+import { intersectOperations, MAX_HOST_OPERATIONS, WORKSPACE_ANSWER_FILES } from "../../runtime/execution-host-profile";
 import { supportsProtectedWorkspaceInputs, workspaceShell } from "./workspace-platform";
 import { isRuntimeEventWatermark } from "../../runtime/execution-host-reads";
 import type { SupervisorRelease } from "./release-manifest";
@@ -45,9 +45,10 @@ export function describeHostProcessWorkload(
   outboxContinuity: ExecutionHostOutboxContinuity,
 ): WorkloadProfile {
   const shell = workspaceShell();
+  const protectedInputs = supportsProtectedWorkspaceInputs();
   const methods = artifactExecutionProfile.operations.filter((name) =>
     (shell || name !== "sendWorkspaceWorkload") &&
-    (name !== PROTECTED_WORKSPACE_INPUTS || supportsProtectedWorkspaceInputs()));
+    (protectedInputs || (name !== PROTECTED_WORKSPACE_INPUTS && name !== WORKSPACE_ANSWER_FILES)));
   return workloadProfileShape.parse({
     profileVersion: 1,
     ...identity,

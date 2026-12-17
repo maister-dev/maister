@@ -86,7 +86,7 @@ test("EDGE-HCH-05 codec and published schema agree on commands, replies and sepa
   expect([...schema.HostReply.properties.payload.properties.operation.enum].sort()).toEqual(operations);
 });
 
-test("RPE RPW-03 T30 shared WSS and HTTPS command decoder rejects a valid answer file", () => {
+test("IT-RPW-03 IT-EDGE-RPW-02 requires independently negotiated sealed answer files on WSS and HTTPS", () => {
   const payload = {
     generation: 1,
     inputGeneration: 1,
@@ -140,9 +140,27 @@ test("RPE RPW-03 T30 shared WSS and HTTPS command decoder rejects a valid answer
     ],
   });
 
-  expect(() => readWssCommand(frame(answered))).toThrow(
-    "Invalid execution-host workspace workload",
-  );
+  const decoded = readWssCommand(frame(answered)).payload;
+  expect(decoded).toMatchObject({ arguments: [expect.any(String), { payload: answered }] });
+  const both = readWssCommand(frame({ ...files, ...answered })).payload;
+  const token = "workspace.workload.answer-files.v1";
+  for (const mode of ["wss", "httpsPoll"] as const) {
+    const negotiate = (...variants: string[]) =>
+      effectiveExecutionHostOperations(mode, [HTTPS_POLL_LEDGER_CAPABILITY, method, ...variants]);
+    const artifacts = "workspace.artifacts.v1";
+    expect(permitsExecutionHostControl(negotiate(artifacts), decoded)).toBe(false);
+    expect(permitsExecutionHostControl(negotiate(token), decoded)).toBe(true);
+    expect(permitsExecutionHostControl(negotiate(token), both)).toBe(false);
+    expect(permitsExecutionHostControl(negotiate(artifacts), both)).toBe(false);
+    expect(permitsExecutionHostControl(negotiate(artifacts, token), both)).toBe(true);
+  }
+  const [valid] = answered.answerFiles!;
+  for (const answerFiles of [[], [valid, valid], [{...valid, alias:"../file"}],
+      [{...valid, path:"/tmp/x"}], [{...valid, objectId:"local"}], [{...valid, sha256:"invalid"}]]) {
+    const invalid = { ...payload, answerFiles };
+    expect(() => readWssCommand(frame(invalid))).toThrow();
+  }
+  expect(() => readWssCommand(frame({ ...answered, workload: "setup" }))).toThrow();
 });
 
 test("IT-RPC-08 negotiates owner-scoped file inspection and attachment capture with both channels", () => {

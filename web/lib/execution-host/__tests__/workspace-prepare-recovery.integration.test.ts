@@ -11,7 +11,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { delimiter, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 import { chromium } from "@playwright/test";
@@ -179,10 +179,10 @@ async function startVaultRoute(): Promise<{
 }
 
 it.each([
-  { probe: "node --version", probeExit: 0 },
-  { probe: "exit 42", probeExit: 42 },
+  { probe: "maister-executor-only", probeExit: 0 },
+  { probe: "maister-manager-only", probeExit: 127 },
 ])(
-  "IT-MP-02 IT-MP-03 IT-MRV-02 QL-MRV-07 RPE RPC-05 IT-EDGE-RPC-04 C-06/C-08 applies one checkout and the owning host's requirement result ($probeExit)",
+  "IT-RPW-03 IT-EDGE-RPW-02 IT-MP-02 IT-MP-03 IT-MRV-02 QL-MRV-07 RPE RPC-05 IT-EDGE-RPC-04 C-06/C-08 applies one checkout and the owning host's requirement result ($probeExit)",
   assertAddressedRequirement,
   120_000,
 );
@@ -1106,9 +1106,19 @@ async function assertAddressedRequirement({
   vi.stubEnv("MAISTER_RUNTIME_ROOT", join(root, "web-runtime"));
   const web = await startVaultRoute();
   vi.stubEnv("MAISTER_API_BASE_URL", web.origin);
+  const basePath = process.env.PATH;
+  if (!basePath) throw new Error("Requirement fixture needs a system PATH");
+  const executorTools = await mkdtemp(join(root, "executor-tools-"));
+  const managerTools = await mkdtemp(join(root, "manager-tools-"));
+  await writeFile(join(executorTools, "maister-executor-only"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  await writeFile(join(managerTools, "maister-manager-only"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  vi.stubEnv("PATH", managerTools + delimiter + basePath);
+  execFileSync("maister-manager-only");
+  expect(() => execFileSync("maister-executor-only")).toThrow();
   supervisor = await startRealSupervisor({
     fixture: "mock-acp-librarian.mjs",
     env: {
+      PATH: executorTools + delimiter + basePath,
       MAISTER_API_BASE_URL: web.origin,
       MAISTER_WORKSPACE_REPOSITORIES: JSON.stringify({
         [project.id]: source,

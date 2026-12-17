@@ -708,7 +708,7 @@ definitions:
           - { $ref: "#/definitions/InputObject" }
           - properties: { objectId: { format: uuid } }
       answerFiles:
-        description: Verified same-assignment attachments for aliases declared by the selected CLI or check. The host exports read-only paths under MAISTER_ANSWER_<alias>.
+        description: Verified same-assignment attachments for distinct aliases declared by the selected CLI or check. Outbound delivery requires workspace.workload.answer-files.v1. The host exports read-only paths under MAISTER_ANSWER_<alias>.
         type: array
         minItems: 1
         maxItems: 8

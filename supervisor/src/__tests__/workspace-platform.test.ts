@@ -6,6 +6,7 @@ import { join } from "node:path";
 
 import { expect, it, vi } from "vitest";
 
+import { WORKSPACE_ANSWER_FILES } from "../../../runtime/execution-host-profile";
 import { PROTECTED_WORKSPACE_INPUTS } from "../../../runtime/execution-host-control";
 import { WORKSPACE_INPUT_MANIFEST_NAME } from "../../../runtime/workspace-input-policy";
 import { prepareGitWorktree } from "../prepare-owned-workspace";
@@ -92,6 +93,7 @@ it("runs Flow Bash syntax using the native installation and limits protected inp
     execFileSync(launch.binary, launch.arguments, { encoding: "utf8" }),
   ).toBe("verified");
   expect(profile.operations).toContain("sendWorkspaceWorkload");
+  expect(profile.operations.includes(WORKSPACE_ANSWER_FILES)).toBe(profile.operations.includes(PROTECTED_WORKSPACE_INPUTS));
   expect(workloadProfileShape.safeParse(profile).success).toBe(true);
   for (const malformed of [
     { operations: Array.from({ length: 129 }, (_, n) => "method" + n) },
