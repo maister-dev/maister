@@ -60,7 +60,7 @@ import {
   projectTransferWindows,
   executionHostDelivery,
 } from "@/lib/db/schema";
-import { readActiveDeliveryLease } from "@/lib/execution-host/enrollment/session-lease";
+import { readActiveDeliveryLease, renewWssAttachment } from "@/lib/execution-host/enrollment/session-lease";
 import {
   changeProjectBinding,
   getProjectBindingSettings,
@@ -116,7 +116,7 @@ async function checkManagedAuthority(
         ]);
         if (!("offerId" in offer.body))
           throw new Error("Missing project delivery offer");
-        const { privateKey } = await target.activate(
+        const { privateKey, attachment } = await target.activate(
           second,
           "wss",
           offer.body.offerId,
@@ -138,7 +138,7 @@ async function checkManagedAuthority(
             taskQualificationBaseline: "required",
           })
           .returning();
-        if (!lease || !project) throw new Error("Missing lease or project");
+        if (!attachment || !lease || !project) throw new Error("Missing WSS attachment, lease or project");
         const authority = { projectId, actorId };
         const { etag } = await getProjectBindingSettings(db, authority);
         const source = projectSource(project);
@@ -175,9 +175,9 @@ async function checkManagedAuthority(
           expectedHead: "d".repeat(40),
         };
         if (scenario === "config") {
-          // Short-lived reviews allow the real expiry guard to run without changing immutable rows.
+          // Leave room for a complete command exchange before testing actual expiry on immutable reviews.
           await db.execute(sql`CREATE FUNCTION shorten_review() RETURNS trigger LANGUAGE plpgsql AS $$
-          BEGIN NEW.expires_at=clock_timestamp()+interval '3 seconds'; RETURN NEW; END $$`);
+          BEGIN NEW.expires_at=clock_timestamp()+interval '10 seconds'; RETURN NEW; END $$`);
           await db.execute(
             sql`CREATE TRIGGER short_review BEFORE INSERT ON project_config_persist_operations FOR EACH ROW EXECUTE FUNCTION shorten_review()`,
           );
@@ -520,6 +520,7 @@ async function checkManagedAuthority(
               "required",
               null,
             ] as const) {
+              await renewWssAttachment(second, attachment);
               await db
                 .update(projects)
                 .set({ taskQualificationOverride })
@@ -560,6 +561,7 @@ async function checkManagedAuthority(
               lastOperation = updated.hostOperationId;
               published.push(localHead);
             }
+            await renewWssAttachment(second, attachment);
             const push = await previewConfigurationPush(
               db,
               identity,
@@ -612,9 +614,12 @@ async function checkManagedAuthority(
             expect(
               (await configOperation(db, identity)).hostOperationId,
             ).toEqual(lastOperation);
+            // This fixture substitutes the gateway, so heartbeat the real WSS lease across review expiry.
+            await renewWssAttachment(second, attachment);
             await db.execute(
               sql`SELECT pg_sleep(greatest(0,extract(epoch from (expires_at-clock_timestamp())))) FROM project_config_push_intents WHERE id=${push.pushPreviewId}`,
             );
+            await renewWssAttachment(second, attachment);
             await recoverProjectOperations(second);
             const terminal = {
               hostOperationId: null,

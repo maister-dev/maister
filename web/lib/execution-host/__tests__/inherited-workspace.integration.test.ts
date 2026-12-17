@@ -184,6 +184,15 @@ async function reserveWorkspaceFixture(options?: {
   if (cutoff) await declareCurrentTestDatabaseWriter(testDb);
   const db = database.db as unknown as Db;
   session.userId = await seedActiveUser(database.db);
+  const { parseExecutableStoredFlowManifest } =
+    await import("@/lib/flows/manifest-parser");
+  const graphManifest = options?.graph
+    ? parseExecutableStoredFlowManifest(options.graph.manifest, {
+        code: "CONFIG",
+        surface: "fixture",
+        manifestLabel: "consensus graph",
+      })
+    : undefined;
   const seeded = await seedGraphRun(
     database.db,
     options?.graph?.manifest ?? {
@@ -234,7 +243,7 @@ async function reserveWorkspaceFixture(options?: {
       executorId: options?.graph?.runnerId,
       flowRevision: true,
       run: { status: "Pending", createdByUserId: session.userId },
-      ...(options?.graph
+      ...(options?.graph && graphManifest
         ? {
             insertRun: async (run: typeof runs.$inferInsert) => {
               if (!root || !options.graph)
@@ -245,6 +254,7 @@ async function reserveWorkspaceFixture(options?: {
                 testDb,
                 root,
                 options.graph.runnerId,
+                graphManifest,
                 run,
               );
             },
@@ -266,19 +276,11 @@ async function reserveWorkspaceFixture(options?: {
   const { captureAddressedFlowPersonas } =
     await import("@/lib/agents/addressed-flow-persona");
   const { compileManifest } = await import("@/lib/flows/graph/compile");
-  const { parseExecutableStoredFlowManifest } =
-    await import("@/lib/flows/manifest-parser");
-  const personaFiles = options?.graph
+  const personaFiles = graphManifest
     ? await captureAddressedFlowPersonas(
         db,
         projectId,
-        compileManifest(
-          parseExecutableStoredFlowManifest(options.graph.manifest, {
-            code: "CONFIG",
-            surface: "fixture",
-            manifestLabel: "consensus graph",
-          }),
-        ),
+        compileManifest(graphManifest),
         "consensus-fixture:writer",
         "ordinary",
       )

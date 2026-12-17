@@ -1079,7 +1079,7 @@ describe("T30 — IT-EDGE-SID-10: Privacy canaries, provisional object concealme
       expect(streamSample).toContain("session.stream_ready");
       assertNoCanary("GET /api/runs/[runId]/stream live SSE", streamSample);
 
-      await stopScratchWorkbench(launchedRunId, { db });
+      await stopScratchWorkbench(launchedRunId, { db, requestedBy: authorId });
       const stoppedRunId = launchedRunId;
 
       launchedRunId = null;
@@ -1094,12 +1094,13 @@ describe("T30 — IT-EDGE-SID-10: Privacy canaries, provisional object concealme
         await replayStreamRes.text(),
       );
     } finally {
-      if (launchedRunId) {
-        await stopScratchWorkbench(launchedRunId, { db }).catch(
-          () => undefined,
-        );
+      try {
+        if (launchedRunId) {
+          await stopScratchWorkbench(launchedRunId, { db, requestedBy: authorId });
+        }
+      } finally {
+        outboundTransports.delete(outbound.hostId);
       }
-      outboundTransports.delete(outbound.hostId);
     }
 
     // 2. Unhandled internal error containing all canaries MUST NOT leak into logs or HTTP body
