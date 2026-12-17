@@ -2618,20 +2618,18 @@ async function runtimeObjectBinaryResponse(input: {
       ...supervisorAddressOptions(input.headers),
       body: input.bytes,
       cache: "no-store",
-      signal: combineSignals(input.signal, controller.signal),
     });
   } catch {
     throw invalidBinaryRequest(input.ctx);
   }
-  const timer = controller
-    ? setTimeout(() => controller.abort(), timeoutMs)
-    : null;
-  const finish = () => {
-    if (timer) clearTimeout(timer);
-  };
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const finish = () => clearTimeout(timer);
 
   try {
+    // Undici clones the preflight Request and follows its signal weakly.
+    // Bind cancellation directly to the fetch that owns the response body.
     const response = await undiciFetch(request, {
+      signal: combineSignals(input.signal, controller.signal),
       dispatcher: timeoutMs > 10_000 ? longLivedDispatcher : binaryDispatcher,
     });
 

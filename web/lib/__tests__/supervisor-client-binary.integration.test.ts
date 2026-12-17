@@ -1,6 +1,7 @@
 import { rm } from "node:fs/promises";
 import { createHash, randomUUID } from "node:crypto";
 import { createServer, type RequestListener, type Server } from "node:http";
+import { Session } from "node:inspector/promises";
 
 import { afterEach, describe, expect, it } from "vitest";
 
@@ -385,6 +386,7 @@ describe("runtime-object binary HTTP transport (AT-17)", () => {
   });
 
   it("keeps the upload deadline active after response headers", async () => {
+    const headersSent = Promise.withResolvers<void>();
     let received = 0;
 
     await serve((request, response) => {
@@ -393,11 +395,12 @@ describe("runtime-object binary HTTP transport (AT-17)", () => {
       request.once("end", () => {
         response.writeHead(200, { "content-type": "application/json" });
         response.write('{"objectId":');
+        headersSent.resolve();
       });
     });
     const bytes = new Uint8Array([0, 255, 10]);
 
-    await expect(
+    const rejected = expect(
       uploadRuntimeObject({
         objectId: randomUUID(),
         bytes,
@@ -425,6 +428,17 @@ describe("runtime-object binary HTTP transport (AT-17)", () => {
       code: "EXECUTOR_UNAVAILABLE",
       details: { transport: "unknown_outcome", reason: "timeout" },
     });
+    await headersSent.promise;
+    // Collect any unreferenced Request while the response body is pending.
+    const session = new Session();
+
+    session.connect();
+    try {
+      await session.post("HeapProfiler.collectGarbage");
+    } finally {
+      session.disconnect();
+    }
+    await rejected;
     expect(received).toBe(1);
   }, 2_000);
 
