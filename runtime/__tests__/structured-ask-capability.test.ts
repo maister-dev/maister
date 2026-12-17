@@ -151,3 +151,93 @@ test("UT-SID-01 parses MAISTER_STRUCTURED_ASK_FILE_RUNNERS env fail-closed witho
     assert.equal(res.ok, false, `expected fail-closed refusal for ${malformed}`);
   }
 });
+
+test("parseExecutionHostCapabilities requires full identity tuple for profile-2 flags or partial identity and validates hostKey length", () => {
+  const identity = {
+    hostKey: "host-alpha-01",
+    bootId: "11111111-1111-4111-8111-111111111111",
+    storeId: "store-alpha-01",
+  };
+
+  // v1 payload with structured-ask tuple and no profile-2 flags still parses.
+  assert.equal(
+    cap.parseExecutionHostCapabilities({
+      ...VALID_BASE,
+      structuredAskMediaVersion: 2,
+      structuredAskFileRunners: ["claude:claude-sonnet-4-6"],
+    }).ok,
+    true,
+  );
+
+  // Full identity tuple with profile-2 flags parses.
+  assert.equal(
+    cap.parseExecutionHostCapabilities({
+      ...VALID_BASE,
+      ...identity,
+      multiWindowUploadV2: false,
+    }).ok,
+    true,
+  );
+
+  const incompleteCases: Array<[string, Record<string, unknown>]> = [
+    ["hostKey only", { hostKey: identity.hostKey }],
+    ["bootId + storeId without hostKey", { bootId: identity.bootId, storeId: identity.storeId }],
+    ["hostKey + bootId without storeId", { hostKey: identity.hostKey, bootId: identity.bootId }],
+    ["multiWindowUploadV2 without identity", { multiWindowUploadV2: true }],
+    ["multiWindowUploadV2=false without identity", { multiWindowUploadV2: false }],
+    ["workspaceFileRefV1 without identity", { workspaceFileRefV1: true }],
+    ["workspaceGitRecovery without identity", { workspaceProtocol: [1], workspaceGitRecovery: 1 }],
+  ];
+  for (const [label, extra] of incompleteCases) {
+    const res = cap.parseExecutionHostCapabilities({ ...VALID_BASE, ...extra });
+    assert.equal(res.ok, false, `expected rejection for ${label}`);
+    if (!res.ok) {
+      assert.equal(res.reason, "capabilities_identity_incomplete", label);
+    }
+  }
+
+  for (const badHostKey of ["short", "a".repeat(65), "bad.host.key"]) {
+    const res = cap.parseExecutionHostCapabilities({
+      ...VALID_BASE,
+      ...identity,
+      hostKey: badHostKey,
+    });
+    assert.equal(res.ok, false, `expected rejection for hostKey=${badHostKey}`);
+    if (!res.ok) {
+      assert.equal(res.reason, "capabilities_hostKey_invalid");
+    }
+  }
+});
+
+test("parseCapabilityEvidenceEnvelope rejects unknown keys and non-safe integer credentialGeneration", () => {
+  const valid = {
+    evidenceVersion: 1,
+    sourceMode: "outbound",
+    bootId: "11111111-1111-4111-8111-111111111111",
+    storeId: "store-alpha-01",
+    observationId: "obs-1",
+    deliveryGeneration: "1",
+    credentialGeneration: Number.MAX_SAFE_INTEGER,
+    sessionId: "22222222-2222-4222-8222-222222222222",
+    mode: "wss",
+    effectiveProfileDigest: "a".repeat(64),
+    observedAt: "2026-01-01T00:00:00.000Z",
+  };
+
+  assert.deepEqual(cap.parseCapabilityEvidenceEnvelope(valid), valid);
+  assert.deepEqual(
+    cap.parseCapabilityEvidenceEnvelope({ ...valid, credentialGeneration: "12345678901234567890" }),
+    { ...valid, credentialGeneration: "12345678901234567890" },
+  );
+  assert.equal(
+    cap.parseCapabilityEvidenceEnvelope({ ...valid, unexpected: true }),
+    null,
+  );
+  for (const badGen of [Number.MAX_SAFE_INTEGER + 1, 1e20, -1, 1.5, Number.NaN, "abc"]) {
+    assert.equal(
+      cap.parseCapabilityEvidenceEnvelope({ ...valid, credentialGeneration: badGen }),
+      null,
+      `expected null for credentialGeneration=${String(badGen)}`,
+    );
+  }
+});

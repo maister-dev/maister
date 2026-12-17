@@ -16,10 +16,13 @@ import {
   computeWindowTicketExpiry,
   isLegacySingleWindowOffer,
   objectWindowDownloadAuthorization,
+  objectWindowWssAuthorization,
   planObjectUploadWindows,
   readObjectWindowAck,
   readObjectWindowOffer,
+  readObjectWindowWssAuthorization,
   verifyObjectWindowDownload,
+  verifyObjectWindowWssAuthorization,
   verifyWindowDownloadHeaders,
 } from "../object-transfer-windows.ts";
 import { objectDigest, objectEtag } from "../object-integrity.ts";
@@ -406,5 +409,206 @@ test("UT-SID-04: Content-Digest (window) vs Repr-Digest/ETag (full object) separ
   assert.equal(
     computeWindowTicketExpiry(now, now + 20_000, now + 5_000),
     now + 5_000,
+  );
+});
+
+test("buildWindowDownloadHeaders & verifyWindowDownloadHeaders reject empty non-zero windows and full-object digest mismatch", () => {
+  const windowSha = sha256Hex("window-only");
+  const fullSha = sha256Hex("full-object");
+
+  assert.throws(
+    () =>
+      buildWindowDownloadHeaders({
+        offset: 0,
+        length: 0,
+        totalLength: 16,
+        generation: 1,
+        windowSha256: sha256Hex(""),
+        objectSha256: fullSha,
+      }),
+    /invalid|bounds/iu,
+  );
+
+  assert.throws(
+    () =>
+      buildWindowDownloadHeaders({
+        offset: 0,
+        length: 16,
+        totalLength: 16,
+        generation: 1,
+        windowSha256: windowSha,
+        objectSha256: fullSha,
+      }),
+    /invalid|bounds/iu,
+  );
+
+  const singleWindow = buildWindowDownloadHeaders({
+    offset: 0,
+    length: 16,
+    totalLength: 16,
+    generation: 2,
+    windowSha256: fullSha,
+    objectSha256: fullSha,
+  });
+  assert.equal(singleWindow.range, "bytes=0-15");
+  assert.equal(singleWindow.contentRange, "bytes 0-15/16");
+  assert.equal(
+    verifyWindowDownloadHeaders(singleWindow, {
+      offset: 0,
+      length: 16,
+      totalLength: 16,
+      windowSha256: fullSha,
+      objectSha256: fullSha,
+    }),
+    true,
+  );
+  assert.equal(
+    verifyWindowDownloadHeaders(singleWindow, {
+      offset: 0,
+      length: 0,
+      totalLength: 16,
+      windowSha256: fullSha,
+      objectSha256: fullSha,
+    }),
+    false,
+  );
+  assert.equal(
+    verifyWindowDownloadHeaders(singleWindow, {
+      offset: 0,
+      length: 16,
+      totalLength: 16,
+      windowSha256: windowSha,
+      objectSha256: fullSha,
+    }),
+    false,
+  );
+});
+
+test("readObjectWindowOffer and readObjectWindowAck reject malformed frames, mismatched full-window digests, and invalid ack reasons", () => {
+  const sha = sha256Hex("payload");
+  const otherSha = sha256Hex("other");
+  const baseOffer = {
+    sessionId: randomUUID(),
+    generation: "1",
+    correlationId: randomUUID(),
+    kind: "window_offer" as const,
+    payload: {
+      attemptId: randomUUID(),
+      transferId: randomUUID(),
+      operation: "uploadRuntimeObject" as const,
+      direction: "toHost" as const,
+      windowIndex: 0,
+      offset: "0",
+      length: 7,
+      windowSha256: sha,
+      totalLength: 7,
+      objectSha256: sha,
+      expiresAt: new Date(Date.now() + 15_000).toISOString(),
+      nonce: "nonce_0123456789abcdef",
+    },
+  };
+
+  assert.equal(readObjectWindowOffer(baseOffer).payload.length, 7);
+
+  for (const invalidOffer of [
+    null,
+    { ...baseOffer, extra: true },
+    { ...baseOffer, sessionId: "not-a-uuid" },
+    { ...baseOffer, payload: { ...baseOffer.payload, length: 0, totalLength: 7 } },
+    { ...baseOffer, payload: { ...baseOffer.payload, windowSha256: otherSha } },
+    { ...baseOffer, payload: { ...baseOffer.payload, nonce: "short" } },
+    { ...baseOffer, payload: { ...baseOffer.payload, expiresAt: "not-a-date" } },
+    { ...baseOffer, payload: { ...baseOffer.payload, offset: "1" } },
+  ]) {
+    assert.throws(() => readObjectWindowOffer(invalidOffer));
+  }
+
+  const baseAck = {
+    sessionId: baseOffer.sessionId,
+    generation: "1",
+    correlationId: baseOffer.correlationId,
+    kind: "window_ack" as const,
+    payload: {
+      attemptId: baseOffer.payload.attemptId,
+      transferId: baseOffer.payload.transferId,
+      windowIndex: 0,
+      offset: "0",
+      length: 7,
+      windowSha256: sha,
+      status: "failed" as const,
+    },
+  };
+
+  assert.equal(
+    readObjectWindowAck({
+      ...baseAck,
+      payload: { ...baseAck.payload, reason: "window_digest_mismatch_01" },
+    }).payload.reason,
+    "window_digest_mismatch_01",
+  );
+
+  for (const invalidAck of [
+    { ...baseAck, extra: 1 },
+    { ...baseAck, payload: { ...baseAck.payload, status: "unknown" } },
+    { ...baseAck, payload: { ...baseAck.payload, reason: "" } },
+    { ...baseAck, payload: { ...baseAck.payload, reason: "BadUpperCase" } },
+    { ...baseAck, payload: { ...baseAck.payload, reason: "has space" } },
+    { ...baseAck, payload: { ...baseAck.payload, reason: "has-dash" } },
+    { ...baseAck, payload: { ...baseAck.payload, reason: "a".repeat(129) } },
+  ]) {
+    assert.throws(() => readObjectWindowAck(invalidAck));
+  }
+});
+
+test("eob2 WSS authorization accepts case-insensitive UUIDs matching UUID_PATTERN and verifies Ed25519 signatures", () => {
+  const sha = sha256Hex("wss-window");
+  const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+  const upperTransferId = randomUUID().toUpperCase();
+  const offer = readObjectWindowOffer({
+    sessionId: randomUUID().toUpperCase(),
+    generation: "3",
+    correlationId: randomUUID(),
+    kind: "window_offer",
+    payload: {
+      attemptId: randomUUID(),
+      transferId: upperTransferId,
+      operation: "uploadRuntimeObject",
+      direction: "toHost",
+      windowIndex: 0,
+      offset: "0",
+      length: 10,
+      windowSha256: sha,
+      totalLength: 10,
+      objectSha256: sha,
+      expiresAt: new Date(Date.now() + 15_000).toISOString(),
+      nonce: "nonce_0123456789abcdef",
+    },
+  });
+
+  const header = objectWindowWssAuthorization(offer, privateKey);
+  const parsed = readObjectWindowWssAuthorization(header);
+  assert.ok(parsed);
+  assert.equal(parsed.version, 2);
+  assert.equal(parsed.id, upperTransferId);
+  assert.equal(
+    verifyObjectWindowWssAuthorization(offer, parsed.signature, publicKey),
+    true,
+  );
+  assert.equal(
+    verifyObjectWindowWssAuthorization(
+      { ...offer, payload: { ...offer.payload, nonce: "nonce_fedcba9876543210" } },
+      parsed.signature,
+      publicKey,
+    ),
+    false,
+  );
+  assert.equal(readObjectWindowWssAuthorization(undefined), undefined);
+  assert.equal(
+    readObjectWindowWssAuthorization(`Bearer eob1.${upperTransferId}.${parsed.signature}`),
+    undefined,
+  );
+  assert.equal(
+    readObjectWindowWssAuthorization(`Bearer eob2.not-a-valid-uuid-at-all-000000000000.${parsed.signature}`),
+    undefined,
   );
 });

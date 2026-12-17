@@ -128,6 +128,8 @@ async function readStableWorktreeFile(
   const result = await readStableRegularFile({
     filePath,
     maxBytes: maximum,
+    requireSingleLink: true,
+    computeSha256: false,
     onFailure: (reason) => fail(reason),
   });
   return result.bytes;

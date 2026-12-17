@@ -1,3 +1,5 @@
+import { EXECUTION_HOST_KEY_PATTERN } from "./execution-host-address.ts";
+
 /** An operator pins the actual ACP adapter and model that passed the file-reading receipt. */
 export const STRUCTURED_ASK_FILE_RUNNER =
   /^(?:claude|codex|gemini|opencode|mimo|agy):[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}$/u;
@@ -76,6 +78,20 @@ const ALLOWED_LIMIT_KEYS = new Set([
   "maxEventBytes",
   "maxObjectBytes",
   "maxReplayBatch",
+]);
+
+const ALLOWED_CAPABILITY_EVIDENCE_KEYS = new Set([
+  "evidenceVersion",
+  "sourceMode",
+  "bootId",
+  "storeId",
+  "observationId",
+  "deliveryGeneration",
+  "credentialGeneration",
+  "sessionId",
+  "mode",
+  "effectiveProfileDigest",
+  "observedAt",
 ]);
 
 const IDENTITY_TOKEN_RE = /^[A-Za-z0-9_-]{1,128}$/u;
@@ -203,12 +219,28 @@ export function parseExecutionHostCapabilities(
 
   for (const idField of ["hostKey", "bootId", "storeId"] as const) {
     const val = raw[idField];
+    const pattern =
+      idField === "hostKey" ? EXECUTION_HOST_KEY_PATTERN : IDENTITY_TOKEN_RE;
 
-    if (
-      val !== undefined &&
-      (typeof val !== "string" || !IDENTITY_TOKEN_RE.test(val))
-    ) {
+    if (val !== undefined && (typeof val !== "string" || !pattern.test(val))) {
       return { ok: false, reason: `capabilities_${idField}_invalid` };
+    }
+  }
+
+  if (
+    raw.multiWindowUploadV2 !== undefined ||
+    raw.workspaceFileRefV1 !== undefined ||
+    raw.workspaceGitRecovery !== undefined ||
+    raw.hostKey !== undefined ||
+    raw.bootId !== undefined ||
+    raw.storeId !== undefined
+  ) {
+    if (
+      raw.hostKey === undefined ||
+      raw.bootId === undefined ||
+      raw.storeId === undefined
+    ) {
+      return { ok: false, reason: "capabilities_identity_incomplete" };
     }
   }
 
@@ -313,6 +345,9 @@ export function parseCapabilityEvidenceEnvelope(
   raw: unknown,
 ): CapabilityEvidenceEnvelope | null {
   if (!isPlainObject(raw)) return null;
+  for (const key of Object.keys(raw)) {
+    if (!ALLOWED_CAPABILITY_EVIDENCE_KEYS.has(key)) return null;
+  }
   if (raw.evidenceVersion !== CAPABILITY_EVIDENCE_VERSION) return null;
   if (raw.sourceMode !== "direct" && raw.sourceMode !== "outbound") return null;
   if (typeof raw.bootId !== "string" || !IDENTITY_TOKEN_RE.test(raw.bootId)) {
@@ -348,7 +383,7 @@ export function parseCapabilityEvidenceEnvelope(
     raw.credentialGeneration === undefined || raw.credentialGeneration === null
       ? raw.credentialGeneration
       : typeof raw.credentialGeneration === "number" &&
-          Number.isInteger(raw.credentialGeneration) &&
+          Number.isSafeInteger(raw.credentialGeneration) &&
           raw.credentialGeneration >= 0
         ? raw.credentialGeneration
         : typeof raw.credentialGeneration === "string" &&

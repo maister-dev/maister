@@ -8,9 +8,9 @@ import {
   ListObjectsV2Command, PutObjectCommand, S3Client, UploadPartCommand,
 } from "@aws-sdk/client-s3";
 
-import type { MediaStorageEnvironment, MediaStorageRole, SharedMediaProfile } from "./media-storage-profile";
+import type { MediaStorageEnvironment, MediaStorageRole, SharedMediaProfile } from "./media-storage-profile.ts";
 
-import { mediaProfileCredentials } from "./media-storage-profile";
+import { mediaProfileCredentials } from "./media-storage-profile.ts";
 
 export const MAX_SHARED_MEDIA_BYTES = 25 * 1024 * 1024;
 const MULTIPART_PART_BYTES = 8 * 1024 * 1024;
@@ -37,8 +37,10 @@ export type SharedMediaWrite = SharedMediaSeal & Readonly<{
 }>;
 
 export class SharedMediaError extends Error {
-  constructor(readonly reason: "shared_media_integrity" | "shared_media_no_version" | "shared_media_unavailable") {
+  readonly reason: "shared_media_integrity" | "shared_media_no_version" | "shared_media_unavailable";
+  constructor(reason: "shared_media_integrity" | "shared_media_no_version" | "shared_media_unavailable") {
     super(reason);
+    this.reason = reason;
     this.name = "SharedMediaError";
   }
 }
@@ -123,12 +125,14 @@ export function s3MediaStore(profile: SharedMediaProfile, role: MediaStorageRole
         throw new SharedMediaError("shared_media_integrity");
     } finally {
       deadline.removeEventListener("abort", stop);
-      await reader.cancel();
+      await reader.cancel().catch(() => undefined);
       reader.releaseLock();
     }
   }
 
   async function read(receipt: SharedMediaReceipt, signal?: AbortSignal): Promise<Buffer> {
+    validateReceipt(receipt);
+    validateSeal(receipt);
     const bytes = Buffer.allocUnsafe(receipt.sizeBytes);
     await readInto(receipt, (chunk, offset) => {
       bytes.set(chunk, offset);
@@ -154,7 +158,7 @@ export function s3MediaStore(profile: SharedMediaProfile, role: MediaStorageRole
     }
     const receipt = { ...seal, profileId: profile.id, fingerprint: profile.fingerprint, versionId: versionId ?? "" };
     validateReceipt(receipt);
-    await read(receipt, signal);
+    await readInto(receipt, () => undefined, signal);
     return receipt;
   }
 
@@ -239,7 +243,7 @@ export function s3MediaStore(profile: SharedMediaProfile, role: MediaStorageRole
       throw error;
     }
     const receipt = { ...seal, profileId: profile.id, fingerprint: profile.fingerprint, versionId: versionId ?? "" };
-    await read(receipt, signal);
+    await readInto(receipt, () => undefined, signal);
     return receipt;
   }
 

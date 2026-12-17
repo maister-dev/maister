@@ -1,3 +1,4 @@
+import { HostRuntimeEventError } from "./host-runtime-errors";
 import { isSupervisorError, SupervisorError } from "./types";
 
 /**
@@ -12,6 +13,7 @@ export class RetryableUploadInterruptedError extends SupervisorError {
       details: { reason: "runtime_object_upload_interrupted" },
     });
     this.name = "RetryableUploadInterruptedError";
+    Object.setPrototypeOf(this, new.target.prototype);
   }
 }
 
@@ -25,7 +27,11 @@ const STREAM_ABORT_CODES = new Set([
 
 export function isStreamAbortError(err: unknown): boolean {
   if (!err || typeof err !== "object") return false;
+  if (isSupervisorError(err) || err instanceof HostRuntimeEventError) {
+    return false;
+  }
   const candidate = err as { code?: unknown; name?: unknown; message?: unknown };
+  if (candidate.code === "ERR_SQLITE_ERROR") return false;
   if (typeof candidate.code === "string" && STREAM_ABORT_CODES.has(candidate.code)) {
     return true;
   }

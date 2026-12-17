@@ -4,9 +4,9 @@ import type {
   ObjectDataCommand,
   ObjectTransferOffer,
   ObjectWindowAck,
-  ObjectWindowOffer,
 } from "../../../runtime/execution-host-object-transfer";
 import type { ObjectDataConnector } from "./object-data";
+import type { ActiveWindowUpload } from "./window-uploads";
 import type { ExecutionDeliveryScope } from "../../../runtime/execution-host-http-proof";
 import type {
   ExecutionHostControl,
@@ -49,7 +49,6 @@ import {
   readWssCommand,
 } from "../../../runtime/execution-host-control";
 import {
-  MULTI_WINDOW_OBJECT_UPLOAD_CAPABILITY,
   readObjectTransferOffer,
   readObjectWindowOffer,
 } from "../../../runtime/execution-host-object-transfer";
@@ -68,6 +67,7 @@ import {
   receiveMultiWindowUpload,
   receiveObjectUpload,
 } from "./object-data";
+import { WindowUploadCoordinator } from "./window-uploads";
 
 const log = pino({ name: "execution-host-read-dispatch" });
 const maxReads = 16;
@@ -632,34 +632,20 @@ export function bindWorkloadControl(
 ): void {
   const inFlight = new Map<string, string>();
   const offers = new Map<string, ObjectTransferOffer>();
-  const windowOffers = new Map<string, ObjectWindowOffer>();
-  const activeWindowUploads = new Map<
-    string,
-    {
-      attemptId: string;
-      deliver: (offer: ObjectWindowOffer) => void;
-      queued: Map<number, ObjectWindowOffer>;
-      waiters: Map<
-        number,
-        { resolve: (offer: ObjectWindowOffer) => void; reject: (err: Error) => void }
-      >;
-    }
-  >();
+  const windowUploads = new WindowUploadCoordinator();
   const disconnected = new AbortController();
   const clock = ready.then(({ serverTime }) => {
-    const offset = serverTime === undefined ? 0 : Date.parse(serverTime) - Date.now();
-    return () => Date.now() + offset;
+    if (serverTime === undefined) return () => Date.now();
+    const parsed = Date.parse(serverTime);
+    if (!Number.isFinite(parsed))
+      throw new Error("Execution host lease received an invalid serverTime");
+    const started = performance.now();
+    return () => parsed + performance.now() - started;
   });
   void clock.catch(() => undefined);
   socket.once("close", () => {
     disconnected.abort();
-    for (const active of activeWindowUploads.values()) {
-      for (const waiter of active.waiters.values()) {
-        waiter.reject(new Error("control_socket_closed"));
-      }
-      active.waiters.clear();
-    }
-    activeWindowUploads.clear();
+    windowUploads.abortAll("control_socket_closed");
   });
   socket.on("message", (data, binary) => {
     void (async () => {
@@ -673,32 +659,11 @@ export function bindWorkloadControl(
       ) {
         const offer = readObjectWindowOffer(frame);
         const lease = await ready;
-        if (
-          !objectData ||
-          offer.sessionId !== lease.sessionId ||
-          offer.generation !== lease.generation ||
-          !lease.effectiveOperations.includes("uploadRuntimeObject") ||
-          !lease.effectiveOperations.includes(MULTI_WINDOW_OBJECT_UPLOAD_CAPABILITY)
-        )
+        if (!objectData)
           throw new Error("Object window offer is outside the active scope");
-        const active = activeWindowUploads.get(offer.correlationId);
-        if (active) {
-          if (active.attemptId !== offer.payload.attemptId) return;
-          active.deliver(offer);
-          return;
-        }
-        if (
-          offer.payload.windowIndex !== 0 ||
-          windowOffers.has(offer.correlationId) ||
-          windowOffers.size >= 2
-        )
-          return;
-        windowOffers.set(offer.correlationId, offer);
-        const cleanup = setTimeout(
-          () => windowOffers.delete(offer.correlationId),
-          15_000,
-        );
-        cleanup.unref();
+        if (windowUploads.deliver(offer, lease)) return;
+        if (offer.payload.windowIndex !== 0) return;
+        windowUploads.stage(offer, lease);
         return;
       }
       if (
@@ -746,6 +711,7 @@ export function bindWorkloadControl(
         throw new Error("Too many execution host reads");
       inFlight.set(command.correlationId, digest);
       let transfer: Awaited<ReturnType<typeof prepareObjectSend>> | undefined;
+      let activeWindowUpload: ActiveWindowUpload | undefined;
       try {
         const lease = await ready;
         if (
@@ -754,127 +720,102 @@ export function bindWorkloadControl(
           !permitsExecutionHostControl(lease.effectiveOperations, command.payload)
         )
           throw new Error("Execution host read is outside the active scope");
+        const isObjectCommand =
+          command.payload.operation === "openRuntimeObjectContent" ||
+          command.payload.operation === "uploadRuntimeObject";
+        const firstWindowOffer = windowUploads.takePending(
+          command.correlationId,
+        );
+        const offer = offers.get(command.correlationId);
+        if (offer) offers.delete(command.correlationId);
+        if (offer && firstWindowOffer)
+          throw new Error("Execution host command has conflicting data tickets");
+        if (!isObjectCommand && (offer || firstWindowOffer))
+          throw new Error("Execution host command has an unexpected data ticket");
+        if (
+          firstWindowOffer &&
+          command.payload.operation !== "uploadRuntimeObject"
+        )
+          throw new Error("Object window offer does not match its command");
+        if (isObjectCommand && !objectData)
+          throw new Error("Missing object data connector");
+        if (isObjectCommand && !firstWindowOffer && !offer)
+          throw new Error("Missing matching data ticket");
+        if (offer && offer.payload.operation !== command.payload.operation)
+          throw new Error("Object transfer offer does not match its command");
+        const serverClock = objectData ? await clock : undefined;
+        if (firstWindowOffer) {
+          activeWindowUpload = windowUploads.begin(firstWindowOffer, lease);
+        }
         let result: ExecutionHostReadResult;
         try {
           if (
-            command.payload.operation === "openRuntimeObjectContent" ||
-            command.payload.operation === "uploadRuntimeObject"
+            command.payload.operation === "uploadRuntimeObject" &&
+            firstWindowOffer &&
+            activeWindowUpload &&
+            objectData &&
+            serverClock
           ) {
-            const firstWindowOffer =
-              command.payload.operation === "uploadRuntimeObject"
-                ? windowOffers.get(command.correlationId)
-                : undefined;
-            if (
-              command.payload.operation === "uploadRuntimeObject" &&
-              firstWindowOffer
-            ) {
-              if (!objectData) throw new Error("Missing object data connector");
-              windowOffers.delete(command.correlationId);
-              const queued = new Map<number, ObjectWindowOffer>();
-              const waiters = new Map<
-                number,
-                { resolve: (o: ObjectWindowOffer) => void; reject: (err: Error) => void }
-              >();
-              const activeEntry = {
-                attemptId: firstWindowOffer.payload.attemptId,
-                queued,
-                waiters,
-                deliver(nextOffer: ObjectWindowOffer) {
-                  const idx = nextOffer.payload.windowIndex;
-                  const waiter = waiters.get(idx);
-                  if (waiter) {
-                    waiters.delete(idx);
-                    waiter.resolve(nextOffer);
-                  } else {
-                    queued.set(idx, nextOffer);
-                  }
-                },
-              };
-              activeWindowUploads.set(command.correlationId, activeEntry);
-              try {
-                result = await receiveMultiWindowUpload({
-                  command: command.payload,
-                  firstOffer: firstWindowOffer,
-                  connector: objectData,
-                  hostKey,
-                  connection: disconnected.signal,
-                  mode: "wss",
-                  nextWindowOffer: (windowIndex, waitSignal) => {
-                    const existing = queued.get(windowIndex);
-                    if (existing) {
-                      queued.delete(windowIndex);
-                      return Promise.resolve(existing);
-                    }
-                    return new Promise<ObjectWindowOffer>((resolve, reject) => {
-                      const onAbort = () => {
-                        waiters.delete(windowIndex);
-                        reject(new Error("window_wait_timeout"));
-                      };
-                      waitSignal.addEventListener("abort", onAbort, { once: true });
-                      waiters.set(windowIndex, {
-                        resolve: (offer) => {
-                          waitSignal.removeEventListener("abort", onAbort);
-                          resolve(offer);
-                        },
-                        reject: (err) => {
-                          waitSignal.removeEventListener("abort", onAbort);
-                          reject(err);
-                        },
-                      });
-                    });
-                  },
-                  sendWindowAck: async (ack: ObjectWindowAck) => {
-                    if (socket.readyState !== socket.OPEN)
-                      throw new Error("control_socket_closed");
-                    const encodedAck = JSON.stringify(ack);
-                    await new Promise<void>((resolve, reject) =>
-                      socket.send(encodedAck, (err) =>
-                        err ? reject(err) : resolve(),
-                      ),
-                    );
-                  },
-                });
-              } finally {
-                for (const waiter of waiters.values()) {
-                  waiter.reject(new Error("upload_terminated"));
-                }
-                waiters.clear();
-                activeWindowUploads.delete(command.correlationId);
-              }
-            } else {
-              const offer = offers.get(command.correlationId);
-              if (!offer || !objectData)
-                throw new Error("Missing matching data ticket");
-              offers.delete(command.correlationId);
-              const input = {
-                offer,
-                connector: objectData,
-                hostKey,
-                connection: disconnected.signal,
-              };
-              if (command.payload.operation === "openRuntimeObjectContent") {
-                transfer = await prepareObjectSend({
-                  ...input,
-                  command: command.payload,
-                });
-                result = transfer.result;
-              } else {
-                result = await receiveObjectUpload({
-                  ...input,
-                  command: command.payload,
-                });
-              }
-            }
-          } else
+            result = await receiveMultiWindowUpload({
+              command: command.payload,
+              firstOffer: firstWindowOffer,
+              connector: objectData,
+              hostKey,
+              connection: disconnected.signal,
+              mode: "wss",
+              serverClock,
+              nextWindowOffer: activeWindowUpload.nextWindowOffer,
+              sendWindowAck: async (ack: ObjectWindowAck) => {
+                if (socket.readyState !== socket.OPEN)
+                  throw new Error("control_socket_closed");
+                const encodedAck = JSON.stringify(ack);
+                await new Promise<void>((resolve, reject) =>
+                  socket.send(encodedAck, (err) =>
+                    err ? reject(err) : resolve(),
+                  ),
+                );
+              },
+            });
+          } else if (
+            command.payload.operation === "openRuntimeObjectContent" &&
+            offer &&
+            objectData
+          ) {
+            transfer = await prepareObjectSend({
+              offer,
+              connector: objectData,
+              hostKey,
+              connection: disconnected.signal,
+              command: command.payload,
+            });
+            result = transfer.result;
+          } else if (
+            command.payload.operation === "uploadRuntimeObject" &&
+            offer &&
+            objectData
+          ) {
+            result = await receiveObjectUpload({
+              offer,
+              connector: objectData,
+              hostKey,
+              connection: disconnected.signal,
+              command: command.payload,
+            });
+          } else {
+            if (isObjectCommand)
+              throw new Error("Missing matching data ticket");
             result = await executeWorkloadControl(
               command.payload,
               disconnected.signal,
               hostKey,
               objectData?.origin,
               admitLocalSlot,
-              objectData ? { scope: lease, connector: objectData, serverClock: await clock } : undefined,
+              objectData && serverClock
+                ? { scope: lease, connector: objectData, serverClock }
+                : undefined,
               lease.effectiveOperations,
             );
+          }
         } catch (error) {
           if (command.payload.operation === "uploadRuntimeObject") {
             result = interruptedUploadReply(error);
@@ -912,6 +853,8 @@ export function bindWorkloadControl(
               },
             };
           }
+        } finally {
+          activeWindowUpload?.close("upload_terminated");
         }
         const reply: ExecutionHostControlReply = {
           kind: "reply",
@@ -947,6 +890,7 @@ export function bindWorkloadControl(
             );
           });
       } finally {
+        activeWindowUpload?.close("upload_terminated");
         transfer?.abort();
         inFlight.delete(command.correlationId);
       }

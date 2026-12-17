@@ -13,6 +13,7 @@ import { workspaceEvidenceDigest } from "../../runtime/workspace-prepare";
 
 import { withSqliteFileLock } from "./sqlite-file-lock";
 import { SupervisorError } from "./types";
+import { verifyWorkspaceFileRoot } from "./workspace-file-root";
 import { nativeGitPath, executeWorkspaceGit } from "./workspace-source";
 import { isUnderRoot } from "./workspace-roots";
 
@@ -245,6 +246,20 @@ async function reuseSharedRoot(
     throw workspaceRefused(
       "the shared root no longer matches its retained generation",
     );
+  if (!workspace.fileRoots)
+    throw workspaceRefused(
+      "the shared root lacks a retained file identity witness",
+    );
+  try {
+    await verifyWorkspaceFileRoot(workspace.fileRoots.workspace);
+    if (workspace.fileRoots.repo) {
+      await verifyWorkspaceFileRoot(workspace.fileRoots.repo);
+    }
+  } catch {
+    throw workspaceRefused(
+      "the shared root no longer matches its retained file identity",
+    );
+  }
 
   return workspace;
 }

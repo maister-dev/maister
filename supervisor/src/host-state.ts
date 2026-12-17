@@ -480,6 +480,7 @@ export type HostState = {
   sealRuntimeFile(fileId: string, writtenBytes: number): void;
   releaseRuntimeFile(fileId: string): void;
   releaseRuntimeSpool(fileId: string): void;
+  releaseRuntimeSpoolsByPrefix(prefix: string): number;
   runtimeStorageAvailable(): boolean;
   reportRuntimeStorageFailure(error: unknown): void;
   subscribeRuntimeStorageFailure(listener: () => void): () => void;
@@ -597,6 +598,16 @@ export type HostState = {
     fileId: string,
     writtenBytes: number,
   ): void;
+  sealRuntimeObject(
+    id: string,
+    patch: Pick<
+      HostRuntimeObjectRow,
+      "state" | "sizeBytes" | "sha256" | "sealedAt" | "deletedAt" | "lastError"
+    > &
+      Partial<Pick<HostRuntimeObjectRow, "sealedDevice" | "sealedInode">>,
+    fileId: string,
+    writtenBytes: number,
+  ): HostRuntimeObjectRow;
   reserveRuntimeObject(
     row: HostRuntimeObjectRow,
     capacityBytes: number,
@@ -1836,6 +1847,56 @@ export function openHostState(opts: OpenHostStateOptions = {}): HostState {
     );
   };
 
+  const applyRuntimeObjectUpdate = (
+    id: string,
+    patch: Pick<
+      HostRuntimeObjectRow,
+      "state" | "sizeBytes" | "sha256" | "sealedAt" | "deletedAt" | "lastError"
+    > &
+      Partial<Pick<HostRuntimeObjectRow, "sealedDevice" | "sealedInode">>,
+  ): HostRuntimeObjectRow => {
+    const existing = db
+      .prepare("SELECT * FROM runtime_objects WHERE id = ?")
+      .get(id);
+
+    if (!existing)
+      throw new HostRuntimeEventError(
+        "stream_corrupt",
+        "runtime object update has no intent",
+      );
+    db.prepare(
+      `UPDATE runtime_objects
+       SET state = ?, size_bytes = ?, sha256 = ?, sealed_at = ?,
+           deleted_at = ?, last_error_json = ?, sealed_device = ?, sealed_inode = ?
+       WHERE id = ?`,
+    ).run(
+      patch.state,
+      patch.sizeBytes,
+      patch.sha256,
+      patch.sealedAt,
+      patch.deletedAt,
+      patch.lastError ? JSON.stringify(patch.lastError) : null,
+      patch.sealedDevice === undefined
+        ? existing.sealed_device
+        : patch.sealedDevice,
+      patch.sealedInode === undefined
+        ? existing.sealed_inode
+        : patch.sealedInode,
+      id,
+    );
+    const updated = db
+      .prepare("SELECT * FROM runtime_objects WHERE id = ?")
+      .get(id);
+
+    if (!updated)
+      throw new HostRuntimeEventError(
+        "stream_corrupt",
+        "runtime object vanished during update",
+      );
+
+    return toHostRuntimeObjectRow(updated);
+  };
+
   const withRuntimeFileWrite = <T>(operation: () => T): T =>
     storage.write(() => {
       db.exec("BEGIN IMMEDIATE");
@@ -2166,6 +2227,28 @@ export function openHostState(opts: OpenHostStateOptions = {}): HostState {
         db.prepare(
           "DELETE FROM runtime_files WHERE file_id = ? AND kind = 'spool' AND capacity_bytes = 0",
         ).run(fileId);
+      });
+    },
+    releaseRuntimeSpoolsByPrefix(prefix) {
+      if (prefix.length === 0) return 0;
+
+      return withRuntimeFileWrite(() => {
+        const rows = db
+          .prepare(
+            "SELECT file_id FROM runtime_files WHERE kind = 'spool' AND substr(file_id, 1, ?) = ?",
+          )
+          .all(prefix.length, prefix) as Array<{ file_id: string }>;
+        let released = 0;
+
+        for (const row of rows) {
+          releaseRuntimeFile(db, limits, row.file_id);
+          db.prepare(
+            "DELETE FROM runtime_files WHERE file_id = ? AND kind = 'spool' AND capacity_bytes = 0",
+          ).run(row.file_id);
+          released += 1;
+        }
+
+        return released;
       });
     },
     runtimeStorageAvailable: storage.available,
@@ -3120,6 +3203,15 @@ export function openHostState(opts: OpenHostStateOptions = {}): HostState {
         sealRuntimeFile(db, limits, fileId, writtenBytes);
       });
     },
+    sealRuntimeObject(id, patch, fileId, writtenBytes) {
+      return withRuntimeFileWrite(() => {
+        const updated = applyRuntimeObjectUpdate(id, patch);
+
+        sealRuntimeFile(db, limits, fileId, writtenBytes);
+
+        return updated;
+      });
+    },
     deleteRuntimeObject(id) {
       return storage.write(() => {
         const result = db
@@ -3130,48 +3222,7 @@ export function openHostState(opts: OpenHostStateOptions = {}): HostState {
       });
     },
     updateRuntimeObject(id, patch) {
-      return storage.write(() => {
-        const existing = db
-          .prepare("SELECT * FROM runtime_objects WHERE id = ?")
-          .get(id);
-
-        if (!existing)
-          throw new HostRuntimeEventError(
-            "stream_corrupt",
-            "runtime object update has no intent",
-          );
-        db.prepare(
-          `UPDATE runtime_objects
-         SET state = ?, size_bytes = ?, sha256 = ?, sealed_at = ?,
-             deleted_at = ?, last_error_json = ?, sealed_device = ?, sealed_inode = ?
-         WHERE id = ?`,
-        ).run(
-          patch.state,
-          patch.sizeBytes,
-          patch.sha256,
-          patch.sealedAt,
-          patch.deletedAt,
-          patch.lastError ? JSON.stringify(patch.lastError) : null,
-          patch.sealedDevice === undefined
-            ? existing.sealed_device
-            : patch.sealedDevice,
-          patch.sealedInode === undefined
-            ? existing.sealed_inode
-            : patch.sealedInode,
-          id,
-        );
-        const updated = db
-          .prepare("SELECT * FROM runtime_objects WHERE id = ?")
-          .get(id);
-
-        if (!updated)
-          throw new HostRuntimeEventError(
-            "stream_corrupt",
-            "runtime object vanished during update",
-          );
-
-        return toHostRuntimeObjectRow(updated);
-      });
+      return storage.write(() => applyRuntimeObjectUpdate(id, patch));
     },
     failRuntimeObject(id, nextState) {
       try {

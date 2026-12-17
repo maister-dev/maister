@@ -191,6 +191,25 @@ try {
       { stdio: "inherit" },
     );
     await chmod(peer, 0o755);
+
+    const confinedRead = join(root, "runtime/maister-confined-read");
+
+    execFileSync(
+      process.platform === "darwin" ? "/usr/bin/clang" : "cc",
+      [
+        "-std=c11",
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        "-O2",
+        ...(process.platform === "linux" ? ["-static"] : []),
+        join(repo, "deploy", "maister-confined-read.c"),
+        "-o",
+        confinedRead,
+      ],
+      { stdio: "inherit" },
+    );
+    await chmod(confinedRead, 0o755);
   }
   await copyFile(
     join(repo, "runtime/native-path-guard.mjs"),

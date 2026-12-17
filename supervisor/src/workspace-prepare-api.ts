@@ -435,7 +435,11 @@ export function registerWorkspacePreparation(args: {
   events: RuntimeEventPublisher;
   runtimeRoot: string;
   sources: Pick<WorkspaceSources, "get" | "revision">;
-  onWorkspaceReleased?: (runId: string) => Promise<void>;
+  onWorkspaceReleased?: (info: {
+    runId: string;
+    workspaceId: string;
+    generation: number;
+  }) => Promise<void>;
   logger: Logger;
 }): void {
   const {
@@ -1548,7 +1552,8 @@ export function registerWorkspacePreparation(args: {
 
   app.delete<{ Params: { id: string } }>("/v1/workspaces/:id", async (req, reply) => {
     const parsed = releaseSchema.safeParse(req.body);
-    if (!parsed.success || parsed.data.owner.workspaceHandle !== req.params.id)
+    if (!parsed.success || parsed.data.owner.workspaceHandle !== req.params.id ||
+        parsed.data.owner.workspaceGeneration !== parsed.data.payload.generation)
       return reply.status(400).send(refusal("PRECONDITION", "invalid_request", "Release owner and workspace must match"));
     const request = parsed.data;
     const { workspaceHandle: handle, workspaceGeneration: generation } = request.owner;
@@ -1559,7 +1564,7 @@ export function registerWorkspacePreparation(args: {
       run: async (assertOwner) => {
         const runId = state.getWorkspace(request.owner.workspaceHandle)?.runId;
         const result = await releaseArchivedWorkspace({ state, runtimeRoot, assertOwner }, request);
-        if (runId) await args.onWorkspaceReleased?.(runId);
+        if (runId) await args.onWorkspaceReleased?.({ runId, workspaceId: handle, generation });
         return result;
       },
     });

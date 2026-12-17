@@ -580,6 +580,9 @@ func main() {
 		}
 		os.Exit(code)
 	}
+	if len(os.Args) >= 2 && os.Args[1] == "read-confined" {
+		os.Exit(runConfinedRead(os.Args[2:], os.Stdout, os.Stderr))
+	}
 	if err := run(os.Args[1:]); err != nil {
 		fmt.Fprintln(os.Stderr, "MAIster Windows service:", err)
 		os.Exit(1)

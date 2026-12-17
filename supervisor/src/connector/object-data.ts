@@ -23,6 +23,8 @@ import { createWebSocketStream, WebSocket } from "ws";
 import { EXECUTION_HOST_KEY_HEADER } from "../../../runtime/execution-host-address";
 import {
   MULTI_WINDOW_ATTEMPT_DEADLINE_MS,
+  MULTI_WINDOW_FINAL_REPLY_DEADLINE_MS,
+  MULTI_WINDOW_TICKET_TTL_MS,
   MULTI_WINDOW_WINDOW_DEADLINE_MS,
   OBJECT_DATA_CHUNK_BYTES,
   OBJECT_DATA_PROTOCOL,
@@ -80,66 +82,26 @@ export type ObjectDataConnector = Readonly<{
   privateKey: KeyObject;
 }>;
 
-function isLoopbackHost(hostname: string): boolean {
-  return (
-    hostname === "127.0.0.1" ||
-    hostname === "::1" ||
-    hostname === "[::1]" ||
-    hostname === "localhost"
-  );
-}
-
-function attachWindowObjectSocket(
-  connector: ObjectDataConnector,
-  offer: ObjectWindowOffer,
-  signal: AbortSignal,
-): WebSocket {
-  const url = new URL("/api/execution-host/v1/channel", connector.origin);
-  url.protocol =
-    url.protocol === "http:" && isLoopbackHost(url.hostname) ? "ws:" : "wss:";
-  signal.throwIfAborted();
-  const useHttps = url.protocol === "wss:";
-  const agent = useHttps ? new Agent({ proxyEnv: process.env }) : undefined;
-  const socket = new WebSocket(url, OBJECT_DATA_PROTOCOL, {
-    ...(agent ? { agent } : {}),
-    maxPayload: OBJECT_DATA_CHUNK_BYTES,
-    handshakeTimeout: 4_500,
-    perMessageDeflate: false,
-    followRedirects: false,
-    headers: {
-      authorization: objectWindowWssAuthorization(offer, connector.privateKey),
-    },
-  });
-  const destroy = (): void => socket.terminate();
-  socket.on("error", (error: Error) => {
-    log.debug({ errorType: error.name }, "object window data socket failed");
-  });
-  socket.once("close", () => {
-    signal.removeEventListener("abort", destroy);
-    agent?.destroy();
-  });
-  signal.addEventListener("abort", destroy, { once: true });
-  return socket;
-}
-
 function attachObjectSocket(
   connector: ObjectDataConnector,
-  offer: ObjectTransferOffer,
+  offer: ObjectTransferOffer | ObjectWindowOffer,
   signal: AbortSignal,
 ): WebSocket {
   const url = new URL("/api/execution-host/v1/channel", connector.origin);
   url.protocol = "wss:";
   signal.throwIfAborted();
   const agent = new Agent({ proxyEnv: process.env });
+  const authorization =
+    offer.kind === "window_offer"
+      ? objectWindowWssAuthorization(offer, connector.privateKey)
+      : objectDataAuthorization(offer, connector.privateKey);
   const socket = new WebSocket(url, OBJECT_DATA_PROTOCOL, {
     agent,
     maxPayload: OBJECT_DATA_CHUNK_BYTES,
     handshakeTimeout: 4_500,
     perMessageDeflate: false,
     followRedirects: false,
-    headers: {
-      authorization: objectDataAuthorization(offer, connector.privateKey),
-    },
+    headers: { authorization },
   });
   const destroy = (): void => socket.terminate();
   socket.on("error", (error: Error) => {
@@ -496,6 +458,7 @@ export type MultiWindowUploadInput = Readonly<{
   hostKey: string;
   connection: AbortSignal;
   mode: "wss" | "https";
+  serverClock: () => number;
   nextWindowOffer: (
     windowIndex: number,
     signal: AbortSignal,
@@ -523,6 +486,9 @@ async function streamWindowToFeed(input: {
     }
     hash.update(chunk);
     if (chunk.byteLength > 0) {
+      if (feed.destroyed || feed.writableEnded) {
+        throw new Error("window_feed_closed");
+      }
       if (!feed.write(chunk)) {
         await once(feed, "drain", { signal });
       }
@@ -543,6 +509,7 @@ export async function receiveMultiWindowUpload(
     hostKey,
     connection,
     mode,
+    serverClock,
     nextWindowOffer,
     sendWindowAck,
   } = input;
@@ -551,11 +518,16 @@ export async function receiveMultiWindowUpload(
   if (
     firstOffer.payload.operation !== "uploadRuntimeObject" ||
     firstOffer.payload.direction !== "toHost" ||
+    firstOffer.payload.windowIndex !== 0 ||
     firstOffer.payload.totalLength !== sizeBytes ||
     firstOffer.payload.objectSha256 !== sha256 ||
     envelope.fence.hostKey !== hostKey
   ) {
     throw new Error("The multi-window runtime object upload does not match its ticket");
+  }
+  const startServerMs = serverClock();
+  if (!Number.isFinite(startServerMs)) {
+    throw new Error("window_ticket_expired");
   }
 
   const tracker = new WindowProgressionTracker({
@@ -564,22 +536,75 @@ export async function receiveMultiWindowUpload(
     objectSha256: sha256,
   });
   const attemptAbort = new AbortController();
-  const attemptDeadlineMs = Date.now() + MULTI_WINDOW_ATTEMPT_DEADLINE_MS;
+  const attemptDeadlineMs = startServerMs + MULTI_WINDOW_ATTEMPT_DEADLINE_MS;
   const attemptSignal = AbortSignal.any([
     connection,
     attemptAbort.signal,
     AbortSignal.timeout(MULTI_WINDOW_ATTEMPT_DEADLINE_MS),
   ]);
   const feed = new PassThrough({ highWaterMark: OBJECT_DATA_CHUNK_BYTES });
+  feed.on("error", (err: Error) =>
+    log.debug({ errorType: err.name }, "multi-window upload feed interrupted"),
+  );
   const putPromise = writeWorkloadUpload({ command, hostKey }, feed, attemptSignal);
-  // Prevent unhandled rejection if an earlier window fails before putPromise is awaited.
-  void putPromise.catch(() => undefined);
+  let earlyResult: ExecutionHostReadResult | undefined;
+  let finalized = false;
+  // Abort in-flight window work when the local PUT settles early or fails.
+  void putPromise.then(
+    (result) => {
+      if (!finalized) {
+        earlyResult = result;
+        if (!attemptAbort.signal.aborted) {
+          attemptAbort.abort(new Error("upload_early_reply"));
+        }
+      }
+    },
+    (error: unknown) => {
+      if (!attemptAbort.signal.aborted) {
+        attemptAbort.abort(
+          error instanceof Error ? error : new Error("window_transfer_failed"),
+        );
+      }
+    },
+  );
 
+  const seenTransferIds = new Set<string>();
   let currentOffer: ObjectWindowOffer = firstOffer;
+  let offerAccepted = false;
+  let ackedAccepted = false;
+  let acceptedOffer: ObjectWindowOffer | undefined;
+  let acceptedWindowIndex = -1;
+  let acceptedTransferId = "";
   try {
     for (;;) {
+      offerAccepted = false;
+      ackedAccepted = false;
+      acceptedOffer = undefined;
+      acceptedWindowIndex = -1;
+      acceptedTransferId = "";
+      if (earlyResult !== undefined) {
+        feed.destroy();
+        return earlyResult;
+      }
       attemptSignal.throwIfAborted();
+      if (
+        currentOffer.sessionId !== firstOffer.sessionId ||
+        currentOffer.generation !== firstOffer.generation ||
+        currentOffer.correlationId !== firstOffer.correlationId ||
+        currentOffer.payload.operation !== "uploadRuntimeObject" ||
+        currentOffer.payload.direction !== "toHost"
+      ) {
+        throw new Error("The multi-window runtime object offer escaped its upload scope");
+      }
+      const expectedWindowIndex = tracker.expectedWindowIndex();
       const offsetNum = Number(currentOffer.payload.offset);
+      if (
+        !Number.isSafeInteger(offsetNum) ||
+        currentOffer.payload.windowIndex !== expectedWindowIndex ||
+        seenTransferIds.has(currentOffer.payload.transferId)
+      ) {
+        throw new Error("The multi-window runtime object offer is invalid");
+      }
       const { isFinal } = tracker.acceptOffer({
         attemptId: currentOffer.payload.attemptId,
         windowIndex: currentOffer.payload.windowIndex,
@@ -589,16 +614,25 @@ export async function receiveMultiWindowUpload(
         objectSha256: currentOffer.payload.objectSha256,
         nonce: currentOffer.payload.nonce,
       });
+      seenTransferIds.add(currentOffer.payload.transferId);
+      offerAccepted = true;
+      acceptedOffer = currentOffer;
+      acceptedWindowIndex = expectedWindowIndex;
+      acceptedTransferId = currentOffer.payload.transferId;
 
-      const nowMs = Date.now();
+      const nowMs = serverClock();
       const offerRemainingMs = Date.parse(currentOffer.payload.expiresAt) - nowMs;
       const attemptRemainingMs = attemptDeadlineMs - nowMs;
       const ticketBudgetMs = Math.min(
-        OBJECT_DATA_WINDOW_MS,
+        MULTI_WINDOW_TICKET_TTL_MS,
         offerRemainingMs,
         attemptRemainingMs,
       );
-      if (ticketBudgetMs <= 0) {
+      if (
+        !Number.isFinite(offerRemainingMs) ||
+        !Number.isFinite(ticketBudgetMs) ||
+        ticketBudgetMs <= 0
+      ) {
         throw new Error("window_ticket_expired");
       }
       const ticketSignal = AbortSignal.any([
@@ -607,7 +641,7 @@ export async function receiveMultiWindowUpload(
       ]);
 
       if (mode === "wss") {
-        const ws = attachWindowObjectSocket(connector, currentOffer, ticketSignal);
+        const ws = attachObjectSocket(connector, currentOffer, ticketSignal);
         const wsSource = createWebSocketStream(ws, {
           highWaterMark: OBJECT_DATA_CHUNK_BYTES,
         });
@@ -707,6 +741,11 @@ export async function receiveMultiWindowUpload(
         }
       }
 
+      if (earlyResult !== undefined) {
+        feed.destroy();
+        return earlyResult;
+      }
+      ackedAccepted = true;
       await sendWindowAck({
         sessionId: currentOffer.sessionId,
         generation: currentOffer.generation,
@@ -724,15 +763,49 @@ export async function receiveMultiWindowUpload(
       });
 
       if (isFinal) {
+        if (earlyResult !== undefined) {
+          feed.destroy();
+          return earlyResult;
+        }
+        finalized = true;
         feed.end();
-        return await putPromise;
+        const finalReplyBudgetMs = Math.min(
+          MULTI_WINDOW_FINAL_REPLY_DEADLINE_MS,
+          attemptDeadlineMs - serverClock(),
+        );
+        if (!Number.isFinite(finalReplyBudgetMs) || finalReplyBudgetMs <= 0) {
+          throw new Error("window_attempt_expired");
+        }
+        return await new Promise<ExecutionHostReadResult>((resolve, reject) => {
+          const timer = setTimeout(() => {
+            const timeoutError = new Error("window_final_reply_timeout");
+            attemptAbort.abort(timeoutError);
+            reject(timeoutError);
+          }, finalReplyBudgetMs);
+          timer.unref();
+          putPromise.then(
+            (value) => {
+              clearTimeout(timer);
+              resolve(value);
+            },
+            (err: unknown) => {
+              clearTimeout(timer);
+              reject(err);
+            },
+          );
+        });
       }
 
+      offerAccepted = false;
+      ackedAccepted = false;
+      acceptedOffer = undefined;
+      acceptedWindowIndex = -1;
+      acceptedTransferId = "";
       const nextWindowBudget = Math.min(
         MULTI_WINDOW_WINDOW_DEADLINE_MS,
-        attemptDeadlineMs - Date.now(),
+        attemptDeadlineMs - serverClock(),
       );
-      if (nextWindowBudget <= 0) {
+      if (!Number.isFinite(nextWindowBudget) || nextWindowBudget <= 0) {
         throw new Error("window_attempt_expired");
       }
       const nextSignal = AbortSignal.any([
@@ -745,6 +818,10 @@ export async function receiveMultiWindowUpload(
       );
     }
   } catch (error) {
+    if (earlyResult !== undefined) {
+      feed.destroy();
+      return earlyResult;
+    }
     const err = error instanceof Error ? error : new Error("window_transfer_failed");
     const safeReason =
       err.message === "window_integrity_mismatch" ||
@@ -756,23 +833,39 @@ export async function receiveMultiWindowUpload(
         : "window_transfer_failed";
     feed.destroy(err);
     attemptAbort.abort(err);
-    await sendWindowAck({
-      sessionId: currentOffer.sessionId,
-      generation: currentOffer.generation,
-      correlationId: currentOffer.correlationId,
-      kind: "window_ack",
-      payload: {
-        attemptId: currentOffer.payload.attemptId,
-        transferId: currentOffer.payload.transferId,
-        windowIndex: currentOffer.payload.windowIndex,
-        offset: currentOffer.payload.offset,
-        length: currentOffer.payload.length,
-        windowSha256: currentOffer.payload.windowSha256,
-        status: "failed",
-        reason: safeReason,
-      },
-    }).catch(() => undefined);
+    if (
+      offerAccepted &&
+      !ackedAccepted &&
+      acceptedOffer &&
+      acceptedOffer.correlationId === firstOffer.correlationId &&
+      acceptedOffer.payload.windowIndex === acceptedWindowIndex &&
+      acceptedOffer.payload.transferId === acceptedTransferId
+    ) {
+      await sendWindowAck({
+        sessionId: acceptedOffer.sessionId,
+        generation: acceptedOffer.generation,
+        correlationId: acceptedOffer.correlationId,
+        kind: "window_ack",
+        payload: {
+          attemptId: acceptedOffer.payload.attemptId,
+          transferId: acceptedOffer.payload.transferId,
+          windowIndex: acceptedOffer.payload.windowIndex,
+          offset: acceptedOffer.payload.offset,
+          length: acceptedOffer.payload.length,
+          windowSha256: acceptedOffer.payload.windowSha256,
+          status: "failed",
+          reason: safeReason,
+        },
+      }).catch(() => undefined);
+    }
     throw err;
+  } finally {
+    if (!attemptAbort.signal.aborted) {
+      attemptAbort.abort();
+    }
+    if (!finalized && !feed.destroyed) {
+      feed.destroy();
+    }
   }
 }
 
@@ -814,6 +907,17 @@ async function writeWorkloadUpload(
   });
 
   return new Promise<ExecutionHostReadResult>((resolve, reject) => {
+    let settled = false;
+    const settle = (
+      outcome:
+        | Readonly<{ ok: true; value: ExecutionHostReadResult }>
+        | Readonly<{ ok: false; error: unknown }>,
+    ): void => {
+      if (settled) return;
+      settled = true;
+      if (outcome.ok) resolve(outcome.value);
+      else reject(outcome.error);
+    };
     const request = httpRequest(
       {
         socketPath,
@@ -837,14 +941,28 @@ async function writeWorkloadUpload(
       (response) => {
         const chunks: Buffer[] = [];
         let replyLength = 0;
+        let responseComplete = false;
         response.on("data", (chunk: Buffer) => {
+          if (settled) return;
           replyLength += chunk.length;
-          if (replyLength > OBJECT_DATA_CHUNK_BYTES)
-            response.destroy(new Error("Workload upload reply is too large"));
-          else chunks.push(chunk);
+          if (replyLength > OBJECT_DATA_CHUNK_BYTES) {
+            const error = new Error("Workload upload reply is too large");
+            response.destroy(error);
+            request.destroy(error);
+            settle({ ok: false, error });
+          } else chunks.push(chunk);
         });
-        response.once("error", reject);
+        response.once("error", (error) => settle({ ok: false, error }));
+        response.once("close", () => {
+          if (!responseComplete) {
+            settle({
+              ok: false,
+              error: new Error("Workload upload reply closed prematurely"),
+            });
+          }
+        });
         response.once("end", () => {
+          responseComplete = true;
           try {
             const status = response.statusCode;
             if (!status || status < 200 || status > 599)
@@ -854,18 +972,32 @@ async function writeWorkloadUpload(
                 Buffer.concat(chunks),
               ),
             );
-            void delivered.then(() => resolve({ status, body }), reject);
+            const result: ExecutionHostReadResult = { status, body };
+            if (
+              status >= 400 ||
+              response.headers["x-maister-command-replayed"] === "true"
+            ) {
+              settle({ ok: true, value: result });
+              request.destroy();
+              return;
+            }
+            void delivered.then(
+              () => settle({ ok: true, value: result }),
+              (error: unknown) => settle({ ok: false, error }),
+            );
           } catch (error) {
-            reject(error);
+            request.destroy();
+            settle({ ok: false, error });
           }
         });
       },
     );
-    request.once("error", reject);
+    request.once("error", (error) => settle({ ok: false, error }));
     const delivered = pipeline(source, checked, request, { signal });
     void delivered.catch((err: unknown) => {
+      if (settled) return;
       request.destroy(err instanceof Error ? err : new Error("Upload stream failed"));
-      reject(err);
+      settle({ ok: false, error: err });
     });
   });
 }

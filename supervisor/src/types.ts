@@ -1523,6 +1523,7 @@ export type SessionRecord = {
   assignmentEpoch: number;
   createdByCommandId: string;
   activePromptCommandId?: string;
+  activePromptCommandIds?: Set<string>;
   injectedSteerViewIds?: Map<string, string>;
   // ADR-182: recorded from `initialize` when the ACP connection attaches.
   capabilities?: SessionCapabilities;
@@ -1826,7 +1827,7 @@ export class SupervisorError extends Error {
     this.name = "SupervisorError";
     this.code = code;
     this.details = options?.details;
-    Object.setPrototypeOf(this, SupervisorError.prototype);
+    Object.setPrototypeOf(this, new.target.prototype);
   }
 }
 

@@ -3,11 +3,11 @@ import { createHash, generateKeyPairSync, randomBytes, randomUUID } from "node:c
 import { once } from "node:events";
 import { createServer as createHttpServer } from "node:http";
 import { createServer as createHttpsServer } from "node:https";
-import { getCACertificates, setDefaultCACertificates } from "node:tls";
 import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { createConnection, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { getCACertificates, setDefaultCACertificates } from "node:tls";
 import { promisify } from "node:util";
 
 import { expect, it, vi } from "vitest";
@@ -1673,7 +1673,29 @@ it("IT-SID-05(a): WSS multi-window uploads stream 0B, 8MiB+1, and 25MiB into one
     host.app.server.emit("connection", socket);
   });
   const { privateKey, publicKey } = generateKeyPairSync("ed25519");
-  const httpServer = createHttpServer();
+  const certFile = join(root, "cert.pem");
+  const keyFile = join(root, "key.pem");
+  await exec("openssl", [
+    "req",
+    "-x509",
+    "-newkey",
+    "rsa:2048",
+    "-nodes",
+    "-days",
+    "1",
+    "-subj",
+    "/CN=127.0.0.1",
+    "-addext",
+    "subjectAltName=IP:127.0.0.1",
+    "-keyout",
+    keyFile,
+    "-out",
+    certFile,
+  ]);
+  const [cert, key] = await Promise.all([readFile(certFile), readFile(keyFile)]);
+  const previousCas = getCACertificates("default");
+  setDefaultCACertificates([...previousCas, cert]);
+  const httpsServer = createHttpsServer({ cert, key });
   const controlWss = new WebSocketServer({ noServer: true });
   const dataWss = new WebSocketServer({
     noServer: true,
@@ -1685,7 +1707,7 @@ it("IT-SID-05(a): WSS multi-window uploads stream 0B, 8MiB+1, and 25MiB into one
     string,
     { offer: ObjectWindowOffer; bytes: Uint8Array; corruptByte?: boolean }
   >();
-  httpServer.on("upgrade", (req, socket, head) => {
+  httpsServer.on("upgrade", (req, socket, head) => {
     const auth = readObjectWindowWssAuthorization(req.headers.authorization);
     if (auth) {
       const ticket = activeDataTickets.get(auth.id);
@@ -1731,12 +1753,12 @@ it("IT-SID-05(a): WSS multi-window uploads stream 0B, 8MiB+1, and 25MiB into one
   try {
     ipc.listen(privateSocket);
     await once(ipc, "listening");
-    httpServer.listen(0, "127.0.0.1");
-    await once(httpServer, "listening");
-    const addr = httpServer.address();
+    httpsServer.listen(0, "127.0.0.1");
+    await once(httpsServer, "listening");
+    const addr = httpsServer.address();
     if (!addr || typeof addr === "string") throw new Error("Expected port");
-    const origin = `http://127.0.0.1:${addr.port}`;
-    const wsUrl = `ws://127.0.0.1:${addr.port}/api/execution-host/v1/channel`;
+    const origin = `https://127.0.0.1:${addr.port}`;
+    const wsUrl = `wss://127.0.0.1:${addr.port}/api/execution-host/v1/channel`;
 
     const peerPromise = once(controlWss, "connection");
     connector = new WebSocket(wsUrl);
@@ -1977,10 +1999,11 @@ it("IT-SID-05(a): WSS multi-window uploads stream 0B, 8MiB+1, and 25MiB into one
     const health = await sendCommand({ operation: "health", arguments: [] });
     expect(health.payload.result.status).toBe(200);
   } finally {
+    setDefaultCACertificates(previousCas);
     vi.unstubAllEnvs();
     manager?.terminate();
     connector?.terminate();
-    await new Promise<void>((resolve) => httpServer.close(() => resolve()));
+    await new Promise<void>((resolve) => httpsServer.close(() => resolve()));
     await new Promise<void>((resolve) => ipc.close(() => resolve()));
     await host.stop();
     await cleanupRuntimeRoot(root);

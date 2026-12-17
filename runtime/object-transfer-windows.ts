@@ -89,6 +89,7 @@ const WATERMARK_PATTERN = /^(0|[1-9][0-9]{0,18})$/u;
 const POSITIVE_GENERATION_PATTERN = /^[1-9][0-9]{0,18}$/u;
 const SHA256_PATTERN = /^[a-f0-9]{64}$/u;
 const NONCE_PATTERN = /^[A-Za-z0-9_-]{16,128}$/u;
+const ACK_REASON_PATTERN = /^[a-z0-9_]{1,128}$/u;
 
 function exactRecord(
   value: unknown,
@@ -235,7 +236,9 @@ export function readObjectWindowOffer(value: unknown): ObjectWindowOffer {
     !Number.isSafeInteger(offsetNum) ||
     offsetNum + payload.length > payload.totalLength ||
     (payload.totalLength === 0 && (payload.windowIndex !== 0 || payload.length !== 0)) ||
-    (payload.totalLength > 0 && payload.length === 0)
+    (payload.totalLength > 0 && payload.length === 0) ||
+    (payload.length === payload.totalLength &&
+      payload.windowSha256 !== payload.objectSha256)
   ) {
     throw new Error("Invalid runtime object window offer bounds");
   }
@@ -310,7 +313,8 @@ export function readObjectWindowAck(value: unknown): ObjectWindowAck {
     !SHA256_PATTERN.test(payload.windowSha256) ||
     (payload.status !== "accepted" && payload.status !== "failed") ||
     (payload.reason !== undefined &&
-      (typeof payload.reason !== "string" || payload.reason.length > 128))
+      (typeof payload.reason !== "string" ||
+        !ACK_REASON_PATTERN.test(payload.reason)))
   ) {
     throw new Error("Invalid runtime object window ack");
   }
@@ -457,7 +461,10 @@ export function buildWindowDownloadHeaders(input: {
     !Number.isSafeInteger(input.totalLength) ||
     input.totalLength < 0 ||
     input.totalLength > MAX_LOGICAL_OBJECT_BYTES ||
-    input.offset + input.length > input.totalLength
+    input.offset + input.length > input.totalLength ||
+    (input.totalLength > 0 && input.length === 0) ||
+    (input.length === input.totalLength &&
+      input.windowSha256 !== input.objectSha256)
   ) {
     throw new Error("Invalid window download header bounds");
   }
@@ -492,6 +499,13 @@ export function verifyWindowDownloadHeaders(
     objectSha256: string;
   },
 ): boolean {
+  if (
+    (expected.totalLength > 0 && expected.length === 0) ||
+    (expected.length === expected.totalLength &&
+      expected.windowSha256 !== expected.objectSha256)
+  ) {
+    return false;
+  }
   const expectedRange =
     expected.totalLength === 0
       ? null
@@ -598,7 +612,7 @@ export function objectWindowWssAuthorization(
 export function readObjectWindowWssAuthorization(
   value: string | undefined,
 ): { id: string; signature: string; version: 2 } | undefined {
-  const match = /^Bearer eob2\.([0-9a-f-]{36})\.([A-Za-z0-9_-]{86})$/u.exec(
+  const match = /^Bearer eob2\.([0-9a-fA-F-]{36})\.([A-Za-z0-9_-]{86})$/u.exec(
     value ?? "",
   );
   if (match && UUID_PATTERN.test(match[1]))

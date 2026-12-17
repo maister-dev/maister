@@ -276,7 +276,7 @@ function posixManager(signal = new AbortController().signal) {
     transition: (operation, operationSignal = signal) => withInstallationTransition(join(installation, "installation-transition.lock"), operation, operationSignal),
     coordinateStart: (operation) => withStartCoordinator(join(installation,"browser-start.lock"),operation),
     async startWorkload() {
-      if (isMac) macStartWorkload();
+      if (isMac) await macStartWorkload(current, await installedNode(), await workloadEnvironment());
       else systemctl("start", workloadSocket, workloadService);
       await waitForWorkload(signal);
     },
@@ -589,11 +589,16 @@ async function installVerifiedService(releaseDir, verificationKey, upgrade, expe
     }
     const peerDirectory = join(existingVersion ? version : contents, "runtime");
     await assertProtectedReleaseDirectory(peerDirectory);
-    const peer = join(peerDirectory, "maister-browser-peer");
-    const peerInfo = await existingStat(peer);
-    if (peerInfo) {
-      if (!peerInfo.isFile() || peerInfo.uid !== 0) throw new Error("The browser peer helper must be a regular root-owned file");
-      await chmod(peer, 0o755);
+    for (const [helperName, label] of [
+      ["maister-browser-peer", "browser peer"],
+      ["maister-confined-read", "confined read"],
+    ]) {
+      const helper = join(peerDirectory, helperName);
+      const helperInfo = await existingStat(helper);
+      if (helperInfo) {
+        if (!helperInfo.isFile() || helperInfo.uid !== 0) throw new Error(`The ${label} helper must be a regular root-owned file`);
+        await chmod(helper, 0o755);
+      }
     }
     await bindInstalledNode(existingVersion ? version : contents, stage, node, previousVersion);
     if (!existingVersion) await rename(contents, version);

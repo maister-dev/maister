@@ -22,6 +22,7 @@ import {
   mkdirSync,
   openSync,
   readSync,
+  realpathSync,
   rmSync,
   writeSync,
   unlinkSync,
@@ -186,16 +187,20 @@ export class RuntimeObjectRegistry {
         );
 
         if (verified) {
-          this.state.updateRuntimeObject(object.id, {
-            ...verified,
-            state: "available",
-            sizeBytes: object.sizeBytes,
-            sha256: object.sha256,
-            sealedAt: this.now().toISOString(),
-            deletedAt: null,
-            lastError: null,
-          });
-          this.state.sealRuntimeFile(`object:${object.id}`, object.sizeBytes);
+          this.state.sealRuntimeObject(
+            object.id,
+            {
+              ...verified,
+              state: "available",
+              sizeBytes: object.sizeBytes,
+              sha256: object.sha256,
+              sealedAt: this.now().toISOString(),
+              deletedAt: null,
+              lastError: null,
+            },
+            `object:${object.id}`,
+            object.sizeBytes,
+          );
         } else {
           rmSync(object.privatePath, { force: true });
           this.state.recordRuntimeFileBytes(`object:${object.id}`, 0);
@@ -212,15 +217,33 @@ export class RuntimeObjectRegistry {
     expectedSha256: string,
   ): ReturnType<typeof sealedFileIdentity> | null {
     let fd: number | undefined;
+    const openFlags =
+      constants.O_RDONLY |
+      (process.platform === "win32"
+        ? 0
+        : constants.O_NOFOLLOW | constants.O_NONBLOCK);
 
     try {
-      const link = lstatSync(filePath);
+      const expectedRoot = realpathSync(this.root);
+      const expectedReal = resolve(expectedRoot, basename(filePath));
+      const link = lstatSync(filePath, { bigint: true });
 
-      if (!link.isFile() || link.isSymbolicLink()) return null;
-      fd = openSync(filePath, "r");
+      if (link.isSymbolicLink() || !link.isFile() || link.nlink !== 1n) {
+        return null;
+      }
+      if (realpathSync(filePath) !== expectedReal) return null;
+      fd = openSync(filePath, openFlags);
       const stats = fstatSync(fd, { bigint: true });
 
-      if (Number(stats.size) !== expectedSize) return null;
+      if (
+        !stats.isFile() ||
+        stats.nlink !== 1n ||
+        stats.dev !== link.dev ||
+        stats.ino !== link.ino ||
+        stats.size !== BigInt(expectedSize)
+      ) {
+        return null;
+      }
       const hash = createHash("sha256");
       const buf = Buffer.allocUnsafe(64 * 1024);
       let total = 0;
@@ -229,14 +252,34 @@ export class RuntimeObjectRegistry {
         const n = readSync(fd, buf, 0, buf.length, null);
 
         if (n === 0) break;
-        hash.update(buf.subarray(0, n));
         total += n;
+        if (total > expectedSize) return null;
+        hash.update(buf.subarray(0, n));
       }
-      if (total !== expectedSize || hash.digest("hex") !== expectedSha256) {
+      const after = fstatSync(fd, { bigint: true });
+      const current = lstatSync(filePath, { bigint: true });
+
+      if (
+        total !== expectedSize ||
+        hash.digest("hex") !== expectedSha256 ||
+        !after.isFile() ||
+        after.nlink !== 1n ||
+        after.dev !== stats.dev ||
+        after.ino !== stats.ino ||
+        after.size !== stats.size ||
+        after.mtimeNs !== stats.mtimeNs ||
+        after.ctimeNs !== stats.ctimeNs ||
+        current.isSymbolicLink() ||
+        !current.isFile() ||
+        current.nlink !== 1n ||
+        current.dev !== stats.dev ||
+        current.ino !== stats.ino ||
+        realpathSync(filePath) !== expectedReal
+      ) {
         return null;
       }
 
-      return sealedFileIdentity(stats);
+      return sealedFileIdentity(after);
     } catch {
       return null;
     } finally {
@@ -818,9 +861,28 @@ export class RuntimeObjectRegistry {
         const handle = await open(temporary, "wx", 0o600);
 
         try {
+          const iterator = input.chunks[Symbol.asyncIterator]();
+          let iteratorDone = false;
+
           try {
-            for await (const chunk of input.chunks) {
-              const bytes = Buffer.from(chunk);
+            for (;;) {
+              let next: IteratorResult<Uint8Array>;
+
+              try {
+                next = await iterator.next();
+              } catch (streamError) {
+                if (isStreamAbortError(streamError)) {
+                  throw new RetryableUploadInterruptedError(
+                    "runtime object upload stream aborted before completion",
+                  );
+                }
+                throw streamError;
+              }
+              if (next.done) {
+                iteratorDone = true;
+                break;
+              }
+              const bytes = Buffer.from(next.value);
 
               receivedBytes += bytes.byteLength;
               if (
@@ -855,13 +917,10 @@ export class RuntimeObjectRegistry {
                 receivedBytes,
               );
             }
-          } catch (streamError) {
-            if (isStreamAbortError(streamError)) {
-              throw new RetryableUploadInterruptedError(
-                "runtime object upload stream aborted before completion",
-              );
+          } finally {
+            if (!iteratorDone && typeof iterator.return === "function") {
+              await iterator.return().catch(() => {});
             }
-            throw streamError;
           }
           if (receivedBytes < input.sizeBytes) {
             throw new RetryableUploadInterruptedError(
@@ -1207,10 +1266,19 @@ export class RuntimeObjectRegistry {
           { details: { reason: "runtime_object_missing" } },
         );
       }
+      if (linkStat.nlink !== 1n) {
+        throw objectIntegrityError();
+      }
       fh = await open(resolvedObject, openFlags);
       const before = await fh.stat({ bigint: true });
 
-      if (!before.isFile() || before.size !== BigInt(expectedSizeBytes)) {
+      if (
+        !before.isFile() ||
+        before.nlink !== 1n ||
+        before.dev !== linkStat.dev ||
+        before.ino !== linkStat.ino ||
+        before.size !== BigInt(expectedSizeBytes)
+      ) {
         throw objectIntegrityError();
       }
       if (
@@ -1234,23 +1302,35 @@ export class RuntimeObjectRegistry {
         );
 
         if (bytesRead === 0) break;
+        if (total + bytesRead > expectedSizeBytes) {
+          throw objectIntegrityError();
+        }
         hash.update(chunkBuf.subarray(0, bytesRead));
         if (imageBytes) chunkBuf.copy(imageBytes, total, 0, bytesRead);
         total += bytesRead;
-        if (total > expectedSizeBytes) {
-          throw objectIntegrityError();
-        }
       }
       const after = await fh.stat({ bigint: true });
+      const current = await lstat(resolvedObject, { bigint: true });
 
       if (
         total !== expectedSizeBytes ||
         hash.digest("hex") !== expectedSha256 ||
+        !after.isFile() ||
+        after.nlink !== 1n ||
         after.dev !== before.dev ||
         after.ino !== before.ino ||
         after.size !== before.size ||
         after.mtimeNs !== before.mtimeNs ||
-        after.ctimeNs !== before.ctimeNs
+        after.ctimeNs !== before.ctimeNs ||
+        current.isSymbolicLink() ||
+        !current.isFile() ||
+        current.nlink !== 1n ||
+        current.dev !== before.dev ||
+        current.ino !== before.ino ||
+        current.size !== before.size ||
+        current.mtimeNs !== before.mtimeNs ||
+        current.ctimeNs !== before.ctimeNs ||
+        (await realpath(resolvedObject)) !== resolvedObject
       ) {
         throw objectIntegrityError();
       }
