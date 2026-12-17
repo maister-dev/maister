@@ -148,7 +148,6 @@ export async function lockDraftSource(
   await assertChildPlacement(tx, current.host, {
     projectId: input.projectId,
     policyKind: "pinned",
-    consensusParentId: input.parentRunId,
     runnerIds: [runner.id],
     runnerConfigs: { [runner.id]: workspaceEvidenceDigest(runner) },
     agentId,

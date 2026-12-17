@@ -45,7 +45,6 @@ export type PlacementDemand = Readonly<{
   intentId?: string;
   flowRevisionId?: string;
   agentId?: string;
-  consensusParentId?: string;
   readOnlyCheckout?: boolean;
   policyKind?: "anyEligible" | "pinned";
   maxUploadBytes?: number;
@@ -91,12 +90,7 @@ export async function compileOperationDemand(db: Reader, input: PlacementDemand)
   });
   const graph = manifest && compileManifest(manifest);
   const nodes = graph ? [...graph.nodes.values()] : [];
-  const draft =
-    input.consensusParentId && input.readOnlyCheckout && !input.flowRevisionId;
-  if (
-    (input.agentId && !draft) ||
-    nodes.some(({ nodeType }) => nodeType === "consensus")
-  ) {
+  if (nodes.some(({ nodeType }) => nodeType === "consensus")) {
     const [project] = await db
       .select({ source: projects.sourceKind })
       .from(projects)
@@ -224,9 +218,6 @@ export async function retainedOperationDemand(
       flowRevisionId: runs.flowRevisionId,
       agentId: runs.agentId,
       workspace: runs.agentWorkspace,
-      consensusParentId: sql<
-        string | null
-      >`CASE WHEN ${runs.triggerPayload}->>'kind' = 'consensus_draft' THEN ${runs.parentRunId} END`,
     })
     .from(runs)
     .where(eq(runs.id, runId));
@@ -236,7 +227,6 @@ export async function retainedOperationDemand(
   const entries = sessions.flatMap(({ name, runner }) => runner ? [[name, runner] as const] : []);
   return {
     projectId: run.projectId, flowRevisionId: run.flowRevisionId ?? undefined,
-    consensusParentId: run.consensusParentId ?? undefined,
     agentId: run.agentId ?? undefined, readOnlyCheckout: run.workspace === "repo_read",
     runnerConfigs: Object.fromEntries(sessions.flatMap(({ runner, snapshot }) =>
       runner && snapshot ? [[runner, workspaceEvidenceDigest(snapshot)]] : [])),

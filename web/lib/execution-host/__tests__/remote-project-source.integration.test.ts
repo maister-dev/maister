@@ -14,12 +14,14 @@ import {
   flowRevisions,
   nodeAttempts,
   platformAcpRunners,
+  platformRuntimeSettings,
   runPublications,
   runWaits,
   runs,
   executionCommands,
   executionHostEnrollments,
   executionHostProjectGrants,
+  executionHostSlotReservations,
   executionHosts,
   projects,
   users,
@@ -141,7 +143,6 @@ it("IT-RPW-09 admits both draft kinds on a one-slot remote host while the parent
   const placement = {
     projectId: project.id,
     runnerIds: [runnerId],
-    consensusParentId: parent,
     readOnlyCheckout: true,
   };
   const lease = await readActiveDeliveryLease(db, hostId);
@@ -167,6 +168,113 @@ it("IT-RPW-09 admits both draft kinds on a one-slot remote host while the parent
     agentId: "consensus-fixture:writer",
   });
 });
+
+it("IT-RPW-11 IT-EDGE-RPW-07 queues a shared delivery child on the occupied parent supervisor", async () => {
+  const { db } = database;
+  const project = remoteProject();
+  const adminId = randomUUID(),
+    runnerId = "draft-" + randomUUID();
+  await db.insert(projects).values(project);
+  await db
+    .insert(users)
+    .values({ id: adminId, email: adminId + "@maister.local", role: "admin" });
+  await db
+    .insert(platformAcpRunners)
+    .values(testPlatformRunnerRow(runnerId, "codex"));
+  const { hostId } = await seedReadyProjectSupervisor(db, {
+    projectId: project.id,
+    adminId,
+    runnerId,
+    slots: 1,
+    tokens: workloadTokens,
+  });
+  const parent = await seedRun(db, {
+    projectId: project.id,
+    runKind: "flow",
+    status: "Running",
+  });
+  const assignment = await db.transaction((tx) =>
+    mintAssignment(tx, { runId: parent, hostId, reason: "launch" }),
+  );
+  await db.insert(executionHostSlotReservations).values({
+    assignmentId: assignment.id,
+    reservedAt: new Date(),
+  });
+  const handle = "ws_" + randomUUID().replaceAll("-", "");
+  await db.insert(workspaces).values({
+    id: randomUUID(),
+    projectId: project.id,
+    runId: parent,
+    branch: "review",
+    baseCommit: "b".repeat(40),
+    ownershipKind: "host_owned",
+    executionHostId: hostId,
+    preparationAssignmentId: assignment.id,
+    executionWorkspaceId: handle,
+    workspaceGeneration: 1,
+    workspaceMaterializationGeneration: 2,
+    workspaceInputDigest: digest(parent),
+  });
+  const root = await mkdtemp(join(tmpdir(), "delivery-child-"));
+  const selected = vi
+    .spyOn(transports, "transportForExecutionHost")
+    .mockImplementation((host) => {
+      expect(host.id).toBe(hostId);
+      return transports.defaultTransport();
+    });
+  try {
+    const { installConsensusWriter } =
+      await import("@/test-support/consensus-draft");
+    const { launchAgentRun } = await import("@/lib/agents/launch");
+    await installConsensusWriter(database, root, {
+      projectId: project.id,
+      runnerId,
+    });
+    await db
+      .insert(platformRuntimeSettings)
+      .values({ id: "singleton", defaultRunnerId: runnerId })
+      .onConflictDoUpdate({
+        target: platformRuntimeSettings.id,
+        set: { defaultRunnerId: runnerId },
+      });
+    await expect(launchAgentRun({
+      db,
+      projectId: project.id,
+      agentId: "consensus-fixture:writer",
+      launchMode: "manual",
+      workspace: "worktree",
+      trigger: { source: "flow" },
+    })).rejects.toMatchObject({ details: { reason: "project_binding_required" } });
+    const child = await launchAgentRun({
+      db,
+      projectId: project.id,
+      parentRunId: parent,
+      rootRunId: parent,
+      agentId: "consensus-fixture:writer",
+      launchMode: "manual",
+      workspace: "worktree",
+      workspaceMode: "shared",
+      trigger: { source: "flow" },
+    });
+    if ("deduped" in child) throw new Error("Unexpected child deduplication");
+    const [command] = await db
+      .select()
+      .from(executionCommands)
+      .where(eq(executionCommands.runId, child.runId));
+    expect(command).toMatchObject({
+      kind: "workspace.prepare",
+      executionHostId: hostId,
+      payload: {
+        mode: "sharedWorktree",
+        parentHandle: handle,
+        parentGeneration: 1,
+      },
+    });
+  } finally {
+    selected.mockRestore();
+    await rm(root, { recursive: true, force: true });
+  }
+}, 60000);
 
 it("IT-RPW-07 IT-EDGE-RPW-04 reconstructs checks from the bound wait and refuses superseded generations", async () => {
   const { db } = database;

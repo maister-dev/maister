@@ -1,3 +1,4 @@
+import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
 import { requireLocalProjectPath } from "@/lib/project-source";
 import "server-only";
 
@@ -442,6 +443,7 @@ import { assertBoundTaskLaunchHost } from "@/lib/execution-host/project-preferen
 import { hostForSelection, resolveRunPlacementHost } from "@/lib/execution-host/resolver";
 import { reserveRunHostCapacity } from "@/lib/execution-host/host-capacity";
 import {
+  assertChildPlacement,
   assertInteractiveProjectPlacement,
   effectiveTaskLaunchHostId,
   interactiveProjectPlacementPolicy,
@@ -1782,7 +1784,10 @@ async function launchAgentRunWithAdmission(
   const draftSource = draftIdentity
     ? await readDraftSource(hostDb, draftIdentity)
     : null;
-  const isShared = input.workspaceMode === "shared" && input.rootRunId != null;
+  const isShared =
+    input.workspaceMode === "shared" &&
+    input.rootRunId != null &&
+    (input.workspace ?? ctx.effective.parsed.workspace) === "worktree";
   const sharedRoot =
     isShared && input.rootRunId
       ? await readAddressedSharedRoot(hostDb, input.rootRunId)
@@ -1996,14 +2001,29 @@ async function launchAgentRunWithAdmission(
 
   const runnerIds = [resolution.runnerId];
   const workspaceDemand = { agentId: input.agentId, readOnlyCheckout: workspace === "repo_read" };
-  const interactivePlacement = placementPolicy
-    ? await prepareInteractiveProjectPlacement(hostDb, ctx.project, runnerIds, placementPolicy, workspaceDemand) : null;
+  // A delegated writer queues on the root owner. Charging it before the
+  // parent can park would deadlock a one-slot supervisor.
+  const inheritedPlacement = sharedRoot && !acceptedExecution;
+  const interactivePlacement =
+    placementPolicy && !inheritedPlacement
+      ? await prepareInteractiveProjectPlacement(
+          hostDb,
+          ctx.project,
+          runnerIds,
+          placementPolicy,
+          workspaceDemand,
+        )
+      : null;
   const selectedHostId =
     draftSource?.host.id ??
     sharedRoot?.executionHostId ??
     (acceptedExecution
       ? effectiveTaskLaunchHostId(acceptedExecution.intent)
       : interactivePlacement?.hostId ?? ctx.project.defaultExecutionHostId);
+  if (ctx.project.sourceKind === "remote" && !selectedHostId)
+    throw new MaisterError("EXECUTOR_UNAVAILABLE", "The project has no selected supervisor", {
+      details: { reason: "project_binding_required" },
+    });
   const selectedHost = selectedHostId
     ? await hostForSelection(hostDb, selectedHostId)
     : configuredSelectedExecutionEndpoint() &&
@@ -2011,6 +2031,12 @@ async function launchAgentRunWithAdmission(
       ? await localHost({ db: hostDb, force: true })
       : null;
 
+  if (
+    selectedHost?.kind === "local_direct" && ctx.project.sourceKind === "remote"
+  )
+    throw new MaisterError("EXECUTOR_UNAVAILABLE", "The remote project requires a bound outbound supervisor", {
+      details: { reason: "project_binding_required" },
+    });
   if (
     selectedHost?.kind === "local_direct" &&
     !selectedEndpointAllowsProject(input.projectId, selectedHost.hostKey)
@@ -2026,6 +2052,7 @@ async function launchAgentRunWithAdmission(
     selectedHost?.kind === "outbound" &&
     !acceptedExecution &&
     draftSource?.host.id !== selectedHost.id &&
+    sharedRoot?.executionHostId !== selectedHost.id &&
     interactivePlacement?.hostId !== selectedHost.id
   )
     throw new MaisterError(
@@ -2648,6 +2675,20 @@ async function launchAgentRunWithAdmission(
     try {
       const inserted = await _db.transaction(async (tx: Db) => {
         if (acceptedExecution) await acceptedExecution.beginBinding(tx);
+        if (inheritedPlacement) {
+          await takeSchedulerLock(tx);
+          await assertChildPlacement(tx, placementHost, {
+            ...workspaceDemand,
+            projectId: input.projectId,
+            policyKind: "pinned",
+            runnerIds,
+            runnerConfigs: {
+              [resolution.runnerId]: workspaceEvidenceDigest(
+                resolution.runnerSnapshot,
+              ),
+            },
+          });
+        }
         if (interactivePlacement && placementPolicy) {
           await takeSchedulerLock(tx);
           await assertInteractiveProjectPlacement(tx, ctx.project, runnerIds, interactivePlacement, placementPolicy, workspaceDemand);
