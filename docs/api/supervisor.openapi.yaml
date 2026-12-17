@@ -749,6 +749,31 @@ paths:
         "400": { description: Invalid generation or pagination bounds. }
         "404": { description: No retained workspace on this host. }
         "409": { description: "Host, generation or cursor mismatch, unavailable Git history, or a page above 64 KiB." }
+  /_workload/registration-inspect:
+    post:
+      tags: [execution-host]
+      operationId: inspectRegistrationSource
+      summary: Read the default Git ref and bounded manifest under one approved registration
+      description: Private workload IPC. The request identifies one consent epoch, preview revision and deadline. Replay uses the recorded observation.
+      parameters:
+        - { name: X-Maister-Execution-Host-Key, in: header, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, x-json-schema: 'remote-project-execution.schema.yaml#/definitions/Discovery' }
+      responses:
+        "200":
+          description: Pinned preview with a transfer descriptor for a present manifest.
+          content:
+            application/json:
+              schema: { type: object, x-json-schema: 'remote-project-execution.schema.yaml#/definitions/Preview' }
+        "400": { description: Invalid inspection scope. }
+        "403": { description: Incorrect workload identity. }
+        "409": { description: Inspection conflict or expiration. }
+        "413": { description: Manifest exceeds the read limit. }
+        "422": { description: Unapproved Git destination or invalid manifest. }
+        "503": { description: Repository unavailable. }
   /v1/projects/{id}/remotes:
     post:
       tags: [execution-host]

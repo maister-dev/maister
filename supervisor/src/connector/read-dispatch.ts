@@ -355,6 +355,8 @@ function workloadRequest(request: Exclude<JsonControl, { operation: "transferPro
       };
     case "checkProjectRunner":
       return { path: "/_workload/runner-checks", body: JSON.stringify(request.arguments[0]) };
+    case "inspectRegistrationSource":
+      return { path: "/_workload/registration-inspect", body: JSON.stringify(request.arguments[0]) };
     case "manageProjectRemotes":
       return {
         path: "/v1/projects/" + encodeURIComponent(request.arguments[0].projectId) + "/remotes",

@@ -22,7 +22,6 @@ import { assertEnrollmentInstanceOrigin, configuredOrigin, ensureExecutionHostIn
 
 export { configuredOrigin } from "./instance";
 
-type Transaction = Parameters<Parameters<Db["transaction"]>[0]>[0];
 
 const log = pino({ name: "execution-host-invitations" });
 
@@ -48,7 +47,7 @@ export const inviteInput = z.strictObject({
 );
 
 export async function lockInvitationPrincipals(
-  tx: Transaction,
+  tx: Pick<Db, "select">,
   actorId: string,
   ownerId: string | null,
 ): Promise<void> {

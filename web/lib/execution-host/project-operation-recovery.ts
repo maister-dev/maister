@@ -6,7 +6,11 @@ import type { ProjectOperationRelay } from "../../../runtime/execution-host-proj
 import { and, eq, isNull, lte, sql } from "drizzle-orm";
 import pino from "pino";
 
-import { projectHostOperations as ops } from "@/lib/db/schema";
+import { failInspection } from "@/lib/project-registration-result";
+import {
+  projectHostOperations as ops,
+  projectRegistrationIntents as intents,
+} from "@/lib/db/schema";
 import { isMaisterError } from "@/lib/errors";
 import { dispatchProjectOperation } from "./client";
 import { databaseNow } from "./enrollment/invitations";
@@ -65,10 +69,14 @@ async function deferDelivery(
     if (!row) return;
     const now = await databaseNow(tx);
     const unsent =
-      stage === "before_send" && request.operation === "manageProjectRemotes";
+      stage === "before_send" &&
+      (request.operation === "manageProjectRemotes" ||
+        request.operation === "inspectRegistrationSource");
     const withdrawn =
       isMaisterError(error) &&
-      (error.code === "UNAUTHORIZED" || error.code === "CONFLICT");
+      (error.code === "UNAUTHORIZED" ||
+        error.code === "CONFLICT" ||
+        error.details?.reason === "source_not_visible");
     // Once an effect is known, a withdrawn grant allows settlement without reading the private result.
     const withheld =
       withdrawn &&
@@ -76,6 +84,11 @@ async function deferDelivery(
       request.operation === "transferProjectWindow" &&
       row.completedAt &&
       row.receiptDigest;
+    if (withheld && row.registrationIntentId)
+      await failInspection(tx, row, {
+        errorCode: "UNAUTHORIZED",
+        errorReason: "source_access_revoked",
+      });
     const state = withheld
       ? "failed"
       : unsent
@@ -146,7 +159,10 @@ export async function reconcileProjectOperation(
     let stage: "before_send" | "possibly_sent" = "before_send";
     try {
       if (await applyStoredResult(db, request)) continue;
-      if (request.operation === "manageProjectRemotes") {
+      if (
+        request.operation === "manageProjectRemotes" ||
+        request.operation === "inspectRegistrationSource"
+      ) {
         // Check current permission here and again when the delivering replica constructs the command.
         await projectWorkloadControl(db, lease, request);
       }
@@ -162,21 +178,45 @@ export async function reconcileProjectOperation(
 }
 
 export async function recoverProjectOperations(db: Db): Promise<void> {
-  // Expire only work with positive no-send evidence, including offline owners.
+  // Expiration cannot turn a possibly delivered command into a cancellation.
   await db
-    .update(ops)
+    .update(intents)
     .set({
-      state: "cancelled",
-      nextAttemptAt: null,
-      errorReason: "project_operation_expired",
+      state: "expired",
+      manifestSnapshot: null,
+      errorCode: null,
+      errorReason: null,
       updatedAt: sql`statement_timestamp()`,
     })
     .where(
       and(
-        eq(ops.state, "queued"),
-        lte(ops.deadlineAt, sql`statement_timestamp()`),
+        sql`${intents.state} in ('pending_consent','inspecting','reviewed','failed')`,
+        lte(intents.expiresAt, sql`statement_timestamp()`),
       ),
     );
+  await db.transaction(async (tx) => {
+    const cancelled = await tx
+      .update(ops)
+      .set({
+        state: "cancelled",
+        nextAttemptAt: null,
+        errorReason: "project_operation_expired",
+        updatedAt: sql`statement_timestamp()`,
+      })
+      .where(
+        and(
+          eq(ops.state, "queued"),
+          lte(ops.deadlineAt, sql`statement_timestamp()`),
+        ),
+      )
+      .returning();
+    for (const row of cancelled)
+      if (row.registrationIntentId)
+        await failInspection(tx, row, {
+          errorCode: "EXECUTOR_UNAVAILABLE",
+          errorReason: "source_unavailable",
+        });
+  });
   const due = await db
     .select({ id: ops.id })
     .from(ops)

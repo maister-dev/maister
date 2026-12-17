@@ -1,3 +1,8 @@
+import { readDiscovery } from "../../runtime/execution-host-registration";
+import {
+  inspectRegistration,
+  recoverRegistrationInspections,
+} from "./registration-inspection";
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { open, rm, writeFile } from "node:fs/promises";
@@ -33,13 +38,11 @@ function refuse(reply: FastifyReply, error: unknown) {
   if (!(error instanceof SupervisorError)) throw error;
   if (error.code === "CONFLICT") return reply.code(409).send(conflict);
   if (error.code === "PRECONDITION")
-    return reply
-      .code(409)
-      .send({
-        status: 409,
-        code: "PRECONDITION",
-        reason: "project_binding_required",
-      });
+    return reply.code(409).send({
+      status: 409,
+      code: "PRECONDITION",
+      reason: "project_binding_required",
+    });
   throw error;
 }
 
@@ -47,15 +50,14 @@ export function registerProjectOperations(
   app: FastifyInstance,
   state: HostState,
 ): void {
+  app.addHook("onReady", async () => recoverRegistrationInspections(state));
   const onRequest = async (request: FastifyRequest, reply: FastifyReply) => {
     if (request.headers[EXECUTION_HOST_KEY_HEADER] !== state.hostKey)
-      return reply
-        .code(403)
-        .send({
-          status: 403,
-          code: "UNAUTHORIZED",
-          reason: "source_access_revoked",
-        });
+      return reply.code(403).send({
+        status: 403,
+        code: "UNAUTHORIZED",
+        reason: "source_access_revoked",
+      });
   };
   app.route<{ Params: { objectId: string } }>({
     method: ["GET", "PUT"],
@@ -137,6 +139,28 @@ export function registerProjectOperations(
       return reply.code(204).send();
     },
   });
+  app.post(
+    "/_workload/registration-inspect",
+    { onRequest, bodyLimit: 8192 },
+    async (request, reply) => {
+      let claim;
+      try {
+        claim = readDiscovery(request.body);
+      } catch {
+        return reply.code(400).send(invalid);
+      }
+      try {
+        const receipt = await inspectRegistration(state, claim);
+        if (receipt.phase === "completed" && receipt.preview)
+          return reply.send(receipt.preview);
+        if (receipt.phase === "rejected")
+          return reply.code(receipt.error.status).send(receipt.error);
+        return reply.code(409).send(conflict);
+      } catch (error) {
+        return refuse(reply, error);
+      }
+    },
+  );
   app.post<{ Params: { id: string } }>(
     "/v1/projects/:id/remotes",
     { onRequest, bodyLimit: 8192 },
@@ -174,13 +198,11 @@ export function registerProjectOperations(
       try {
         const receipt = state.projectOperations.lookup(key);
         if (!receipt)
-          return reply
-            .code(404)
-            .send({
-              status: 404,
-              code: "PRECONDITION",
-              reason: "source_not_visible",
-            });
+          return reply.code(404).send({
+            status: 404,
+            code: "PRECONDITION",
+            reason: "source_not_visible",
+          });
         return reply.send(receipt);
       } catch (error) {
         return refuse(reply, error);

@@ -1840,6 +1840,8 @@ export async function dispatchProjectOperation(
 ): Promise<ExecutionHostReadResult> {
   const transport = await transportForSelectedHostId(db, hostId);
   const method = request.operation;
+  if (method === "inspectRegistrationSource" && transport.inspectRegistrationSource)
+    return transport.inspectRegistrationSource({ ...request, operation: method });
   if (method === "manageProjectRemotes" && transport.manageProjectRemotes)
     return transport.manageProjectRemotes({ ...request, operation: method });
   if (method === "getProjectOperationReceipt" && transport.getProjectOperationReceipt)

@@ -274,6 +274,7 @@ export type RuntimeObjectReadOptions = {
 export type CommandCallOptions = { timeoutMs?: number | null };
 
 export interface ExecutionHostTransport {
+  inspectRegistrationSource?(request: ProjectOperationRelay & { operation: "inspectRegistrationSource" }): Promise<ExecutionHostReadResult>;
   manageProjectRemotes?(request: ProjectOperationRelay & { operation: "manageProjectRemotes" }): Promise<ExecutionHostReadResult>;
   transferProjectWindow?(request: ProjectOperationRelay & { operation: "transferProjectWindow" }): Promise<ExecutionHostReadResult>;
   getProjectOperationReceipt?(request: ProjectOperationRelay & { operation: "getProjectOperationReceipt" }): Promise<ExecutionHostReadResult>;

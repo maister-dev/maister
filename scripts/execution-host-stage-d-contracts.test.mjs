@@ -5,7 +5,7 @@ import test from "node:test";
 import Ajv from "ajv";
 import addFormats from "ajv-formats";
 import YAML from "yaml";
-import { connectorCapabilities, MAX_HOST_OPERATIONS, workloadTokens } from "../runtime/execution-host-profile.ts";
+import { connectorCapabilities, intersectOperations, MAX_HOST_OPERATIONS, workloadTokens } from "../runtime/execution-host-profile.ts";
 import { validateHostBrowserAuthContract } from "./validate-contracts.mjs";
 
 const read = (name) => readFileSync(new URL(`../${name}`, import.meta.url), "utf8");
@@ -196,6 +196,12 @@ test("remote project design keeps one closed profile separate from live Stage D 
   // Conservative union includes even direct-only methods and connector-only offers.
   const capabilities = [...workloadTokens, ...Object.values(connectorCapabilities)];
   assert.equal(new Set(capabilities).size, capabilities.length);
+  for (const method of ["transferProjectWindow", "inspectRegistrationSource"]) {
+    const profile = [method, "project.remote-source.v1"];
+    assert.deepEqual(intersectOperations(profile, profile), profile);
+    assert.deepEqual(intersectOperations(profile, [method]), []);
+    assert.deepEqual(intersectOperations(profile, [profile[1]]), []);
+  }
   const offers = new Set([...Object.keys(operations), ...proposed, ...spec["x-variants"], ...capabilities,
     "acknowledgeRuntimeEvents", "applyProjectBinding", "checkProjectRunner"]);
   assert.ok(offers.has("workspace.git.recovery.v1"));

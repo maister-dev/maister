@@ -1,3 +1,9 @@
+import {
+  discoveryReceipt,
+  readDiscoveryPreview,
+  type Discovery,
+  type DiscoveryPreview,
+} from "./execution-host-registration";
 import type { TransferWindow } from "./project-transfer";
 import { exactRecord, isRuntimeEventWatermark } from "./execution-host-reads";
 import {
@@ -36,6 +42,8 @@ export type ProjectFetch = ProjectLookup &
     decisionId: string;
   }>;
 export type ProjectFailure =
+  | { status: 422; code: "CONFIG"; reason: "source_manifest_invalid" }
+  | { status: 413; code: "PRECONDITION"; reason: "source_limit_exceeded" }
   | { status: 422; code: "CONFIG"; reason: "source_locator_unapproved" }
   | { status: 409; code: "PRECONDITION"; reason: "project_binding_required" }
   | { status: 409; code: "CONFLICT"; reason: "non_run_operation_conflict" }
@@ -48,7 +56,7 @@ export type ProjectFailure =
 export type ProjectReceipt = ProjectLookup &
   (
     | { phase: "accepted" | "indeterminate" | "retired" }
-    | { phase: "completed"; result: ProjectObject }
+    | { phase: "completed"; result: ProjectObject; preview?: DiscoveryPreview }
     | { phase: "rejected"; error: ProjectFailure }
   );
 
@@ -211,6 +219,16 @@ export function readProjectReceipt(value: unknown): ProjectReceipt {
       simple.phase === "indeterminate")
   )
     return { ...lookupFromFields(simple), phase: simple.phase };
+  const discovery = exactRecord(value, [...keys, "result", "preview"]);
+  if (discovery?.phase === "completed") {
+    const parsed = discoveryReceipt(
+      lookupFromFields(discovery),
+      readDiscoveryPreview(discovery.preview),
+    );
+    if (workspaceEvidenceDigest(parsed) !== workspaceEvidenceDigest(value))
+      throw new Error("Inspection result mismatch");
+    return parsed;
+  }
   const completed = exactRecord(value, [...keys, "result"]);
   if (completed?.phase === "completed")
     return {
@@ -221,6 +239,26 @@ export function readProjectReceipt(value: unknown): ProjectReceipt {
   const rejected = exactRecord(value, [...keys, "error"]);
   if (rejected?.phase === "rejected") {
     const e = exactRecord(rejected.error, ["code", "status", "reason"]);
+    if (
+      e?.code === "CONFIG" &&
+      e.status === 422 &&
+      e.reason === "source_manifest_invalid"
+    )
+      return {
+        ...lookupFromFields(rejected),
+        phase: "rejected",
+        error: { status: 422, code: e.code, reason: e.reason },
+      };
+    if (
+      e?.code === "PRECONDITION" &&
+      e.status === 413 &&
+      e.reason === "source_limit_exceeded"
+    )
+      return {
+        ...lookupFromFields(rejected),
+        phase: "rejected",
+        error: { status: 413, code: e.code, reason: e.reason },
+      };
     if (
       e?.code === "CONFIG" &&
       e.status === 422 &&
@@ -268,10 +306,12 @@ export function readProjectReceipt(value: unknown): ProjectReceipt {
 export const projectOperationNames = [
   "transferProjectWindow",
   "manageProjectRemotes",
+  "inspectRegistrationSource",
   "getProjectOperationReceipt",
   "retireProjectOperation",
 ] as const;
 export type ProjectControl =
+  | { operation: "inspectRegistrationSource"; arguments: [Discovery] }
   | { operation: "transferProjectWindow"; arguments: [TransferWindow] }
   | { operation: "manageProjectRemotes"; arguments: [ProjectFetch] }
   | { operation: "getProjectOperationReceipt"; arguments: [ProjectLookup] }

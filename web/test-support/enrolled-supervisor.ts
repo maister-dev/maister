@@ -62,6 +62,7 @@ async function enrollFixtureSupervisor(
   db: Db,
   actorId: string,
   host: RealSupervisor,
+  ownerId?: string,
 ) {
   const response = await fetch(new URL("/capabilities", host.url), {
     signal: AbortSignal.timeout(10_000),
@@ -79,7 +80,7 @@ async function enrollFixtureSupervisor(
     body: { invitation, instanceOrigin },
   } = await issueInvitation(db, actorId, {
     label: "RPE " + hostKey,
-    owner: { kind: "instance" },
+    owner: ownerId ? { kind: "personal", userId: ownerId } : { kind: "instance" },
     ttlSeconds: 60,
   });
   const token = parseEnrollmentInvitation(invitation);
@@ -233,19 +234,21 @@ export async function withEnrolledSupervisors(
     peer: EnrolledHost;
     second: Db;
   }) => Promise<void>,
+  options: { targetOwnerId?: string } = {},
 ): Promise<void> {
   const hosts: RealSupervisor[] = [];
   const pool = createTestPool({ connectionString: database.databaseUrl, onConnect: declareWriterCapability });
   const second = drizzle(pool, { schema });
   const start = async (
     sources: Record<string, string>,
+    ownerId?: string,
   ): Promise<EnrolledHost> => {
     const host = await startRealSupervisor({
       env: { MAISTER_WORKSPACE_REPOSITORIES: JSON.stringify(sources) },
     });
 
     hosts.push(host);
-    const enrolled = await enrollFixtureSupervisor(database.db, userId, host);
+    const enrolled = await enrollFixtureSupervisor(database.db, userId, host, ownerId);
 
     await requireInvitationRedemption(pool, enrolled.scope.hostId);
 
@@ -254,7 +257,7 @@ export async function withEnrolledSupervisors(
 
   try {
     const primary = await start({});
-    const target = await start({ [projectId]: repo });
+    const target = await start({ [projectId]: repo }, options.targetOwnerId);
     const peer = await start({});
     const enrolled = [primary, target, peer];
 

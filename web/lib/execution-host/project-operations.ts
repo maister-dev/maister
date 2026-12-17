@@ -1,4 +1,13 @@
 import "server-only";
+import {
+  applyInspection,
+  failInspection,
+} from "@/lib/project-registration-result";
+import { activeInspection } from "@/lib/project-registration-intent";
+import {
+  discoveryReceipt,
+  readDiscoveryPreview,
+} from "../../../runtime/execution-host-registration";
 
 import type {
   ProjectControl,
@@ -220,6 +229,11 @@ export async function claimProjectOperation(
     }
     const send = row.state === "queued";
     if (send && (row.deadlineAt <= now || row.attempts >= row.maxAttempts)) {
+      if (row.registrationIntentId)
+        await failInspection(tx, row, {
+          errorCode: "EXECUTOR_UNAVAILABLE",
+          errorReason: "source_unavailable",
+        });
       await tx
         .update(ops)
         .set({
@@ -246,7 +260,9 @@ export async function claimProjectOperation(
       .where(eq(ops.id, id));
     return {
       operation: send
-        ? "manageProjectRemotes"
+        ? row.purpose === "registration_inspect"
+          ? "inspectRegistrationSource"
+          : "manageProjectRemotes"
         : row.completedAt
           ? "transferProjectWindow"
           : "getProjectOperationReceipt",
@@ -290,8 +306,11 @@ function matchesClaim(
     row.claimToken === relay.arguments[2] &&
     !!row.leaseExpiresAt &&
     row.leaseExpiresAt > now &&
-    (relay.operation === "manageProjectRemotes"
-      ? row.state === "delivering"
+    (relay.operation === "manageProjectRemotes" ||
+    relay.operation === "inspectRegistrationSource"
+      ? row.state === "delivering" &&
+        (relay.operation === "inspectRegistrationSource") ===
+          (row.purpose === "registration_inspect")
       : row.state === "reconciliation_required")
   );
 }
@@ -328,6 +347,11 @@ export async function projectWorkloadControl(
       arguments: [{ ...lookup(row), appliedDigest: relay.arguments[2] }],
     };
   if (row.deadlineAt <= now) conflict();
+  if (relay.operation === "inspectRegistrationSource")
+    return {
+      operation: relay.operation,
+      arguments: [await activeInspection(db, row)],
+    };
   return {
     operation: relay.operation,
     arguments: [await activeFetch(db, row)],
@@ -341,7 +365,17 @@ function matchingReply(
 ): ProjectReceipt {
   if (reply.status !== (relay.operation === "manageProjectRemotes" ? 202 : 200))
     conflict();
-  const receipt = readProjectReceipt(reply.body);
+  const receipt =
+    relay.operation === "inspectRegistrationSource"
+      ? discoveryReceipt(lookup(row), readDiscoveryPreview(reply.body))
+      : readProjectReceipt(reply.body);
+  if (
+    receipt.phase === "completed" &&
+    (row.purpose === "registration_inspect"
+      ? receipt.preview?.intentId !== row.registrationIntentId
+      : !!receipt.preview)
+  )
+    conflict();
   if (
     workspaceEvidenceDigest(projectLookup(receipt)) !==
     workspaceEvidenceDigest(lookup(row))
@@ -358,20 +392,27 @@ async function applyProjectResult(
   const receipt = readProjectReceipt(row.receiptRef);
   if (receipt.phase !== "completed") conflict();
   const bytes = await readSealedProjectObject(tx, row.id, receipt.result);
-  const claim = await activeFetch(tx, row);
-  z.strictObject({
-    operationId: z.literal(row.id),
-    projectId: z.literal(claim.projectId),
-    checkoutGeneration: z.literal(claim.checkoutGeneration),
-    branch: z.literal(claim.branch),
-    fence: z.literal(claim.fence),
-    observed: z.literal(claim.expectedHead),
-    head: z.string().regex(/^[0-9a-f]{40}([0-9a-f]{24})?$/u),
-  }).parse(JSON.parse(bytes.toString("utf8")));
+  let failure = null;
+  if (row.purpose === "registration_inspect") {
+    if (!receipt.preview) conflict();
+    failure = await applyInspection(tx, row, receipt.preview, bytes);
+  } else {
+    const claim = await activeFetch(tx, row);
+    z.strictObject({
+      operationId: z.literal(row.id),
+      projectId: z.literal(claim.projectId),
+      checkoutGeneration: z.literal(claim.checkoutGeneration),
+      branch: z.literal(claim.branch),
+      fence: z.literal(claim.fence),
+      observed: z.literal(claim.expectedHead),
+      head: z.string().regex(/^[0-9a-f]{40}([0-9a-f]{24})?$/u),
+    }).parse(JSON.parse(bytes.toString("utf8")));
+  }
   await tx
     .update(ops)
     .set({
-      state: "succeeded",
+      state: failure ? "failed" : "succeeded",
+      ...failure,
       claimToken: null,
       leaseExpiresAt: null,
       appliedAt: now,
@@ -401,7 +442,9 @@ export async function applyStoredResult(
         AND operation_id=${row.id} AND sealed_at IS NOT NULL`);
     if (!sealed.rows.length && receipt.result.byteLength) {
       // Recheck before forwarding a ticket request, even if no gateway is reachable.
-      await activeFetch(tx, row);
+      if (row.purpose === "registration_inspect")
+        await activeInspection(tx, row);
+      else await activeFetch(tx, row);
       return false;
     }
     await applyProjectResult(tx, row, now);
@@ -436,6 +479,11 @@ export async function recordProjectReply(
       return;
     }
     if (receipt.phase === "retired") conflict();
+    if (receipt.phase === "rejected" && row.registrationIntentId)
+      await failInspection(tx, row, {
+        errorCode: receipt.error.code,
+        errorReason: receipt.error.reason,
+      });
     const terminal =
       receipt.phase === "completed" || receipt.phase === "rejected";
     const receiptDigest = projectReceiptDigest(receipt);
@@ -522,6 +570,10 @@ export function checkedProjectRelayReply(
           result.status === 404 ? "source_not_visible" : "effect_unconfirmed",
       },
     };
+  }
+  if (request.operation === "inspectRegistrationSource") {
+    if (result.status !== 200) conflict();
+    return { status: 200, body: readDiscoveryPreview(result.body) };
   }
   if (request.operation === "transferProjectWindow") {
     if (result.status !== 204 || result.body !== null) conflict();

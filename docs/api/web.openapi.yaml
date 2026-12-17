@@ -3958,6 +3958,124 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
+  /api/projects/registrations:
+    post:
+      tags: [projects]
+      operationId: beginProjectRegistration
+      summary: Reserve a private preview as an administrator
+      description: Private same-origin session. Only the initiating administrator can access this decision. Responses use private, no-store caching.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, x-json-schema: 'remote-project-execution.schema.yaml#/definitions/Inspection' }
+      responses:
+        "202":
+          description: Current registration status.
+          content:
+            application/json:
+              schema: { type: object, x-json-schema: 'remote-project-execution.schema.yaml#/definitions/Intent' }
+        "403": { description: Interactive session or origin refused. }
+        "404": { description: Decision unavailable to this viewer. }
+        "409": { description: Stale revision or changed idempotency payload. }
+        "400": { description: Invalid input. }
+        "422": { description: Invalid source or manifest. }
+        "503": { description: Inspection unavailable on the selected host. }
+  /api/projects/registrations/{intentId}:
+    parameters:
+      - { name: intentId, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      tags: [projects]
+      operationId: getProjectRegistration
+      summary: Reload the current private registration decision
+      description: Private same-origin session. Only the initiating administrator can access this decision. Responses use private, no-store caching.
+      responses:
+        "200":
+          description: Current registration status.
+          content:
+            application/json:
+              schema: { type: object, x-json-schema: 'remote-project-execution.schema.yaml#/definitions/Intent' }
+        "403": { description: Interactive session or origin refused. }
+        "404": { description: Decision unavailable to this viewer. }
+        "409": { description: Stale revision or changed idempotency payload. }
+    delete:
+      tags: [projects]
+      operationId: cancelProjectRegistration
+      summary: Cancel a pending registration without changing an existing project
+      description: Private same-origin session. Only the initiating administrator can access this decision. Responses use private, no-store caching.
+      responses:
+        "200":
+          description: Current registration status.
+          content:
+            application/json:
+              schema: { type: object, x-json-schema: 'remote-project-execution.schema.yaml#/definitions/Intent' }
+        "403": { description: Interactive session or origin refused. }
+        "404": { description: Decision unavailable to this viewer. }
+        "409": { description: Stale revision or changed idempotency payload. }
+  /api/projects/registrations/{intentId}/consent:
+    parameters:
+      - { name: intentId, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      tags: [projects]
+      operationId: reviewRegistrationConsent
+      summary: Review the proposed repository as the named machine owner
+      description: Private same-origin session. Only the named owner can see the locator and scope. This response excludes the manifest. Responses use private, no-store caching.
+      responses:
+        "200":
+          description: Current consent scope.
+          content:
+            application/json:
+              schema: { type: object, x-json-schema: 'remote-project-execution.schema.yaml#/definitions/ConsentReview' }
+        "403": { description: Interactive session or origin refused. }
+        "404": { description: Decision unavailable to this viewer. }
+        "409": { description: Stale revision or changed idempotency payload. }
+    post:
+      tags: [projects]
+      operationId: decideRegistrationConsent
+      summary: Approve or withdraw this revision as the named machine owner
+      description: Private same-origin session. Only the named owner can see the locator and scope. This response excludes the manifest. Responses use private, no-store caching.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, x-json-schema: 'remote-project-execution.schema.yaml#/definitions/Consent' }
+      responses:
+        "202":
+          description: Current consent scope.
+          content:
+            application/json:
+              schema: { type: object, x-json-schema: 'remote-project-execution.schema.yaml#/definitions/ConsentReview' }
+        "403": { description: Interactive session or origin refused. }
+        "404": { description: Decision unavailable to this viewer. }
+        "409": { description: Stale revision or changed idempotency payload. }
+        "400": { description: Invalid input. }
+        "422": { description: Invalid source or manifest. }
+        "503": { description: Inspection unavailable on the selected host. }
+  /api/projects/registrations/{intentId}/retry:
+    parameters:
+      - { name: intentId, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      tags: [projects]
+      operationId: retryProjectRegistration
+      summary: Request a fresh preview of a failed inspection
+      description: Private same-origin session. Only the initiating administrator can access this decision. Responses use private, no-store caching.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, x-json-schema: 'remote-project-execution.schema.yaml#/definitions/Revision' }
+      responses:
+        "202":
+          description: Current registration status.
+          content:
+            application/json:
+              schema: { type: object, x-json-schema: 'remote-project-execution.schema.yaml#/definitions/Intent' }
+        "403": { description: Interactive session or origin refused. }
+        "404": { description: Decision unavailable to this viewer. }
+        "409": { description: Stale revision or changed idempotency payload. }
+        "400": { description: Invalid input. }
+        "422": { description: Invalid source or manifest. }
+        "503": { description: Inspection unavailable on the selected host. }
   /api/projects:
     post:
       tags: [projects]

@@ -3,7 +3,7 @@ import catalog from "./execution-host-operations.json" with { type: "json" };
 export const MAX_HOST_OPERATIONS = 128;
 export const { workloadVariants, connectorCapabilities } = catalog;
 const variants = Object.entries(workloadVariants);
-export const workloadTokens = variants.map(([, variant]) => variant.token);
+export const workloadTokens = [...new Set(variants.map(([, variant]) => variant.token))];
 
 export type OperationProfile = Readonly<{
   supportedWireVersions: readonly number[];
@@ -22,8 +22,12 @@ export function intersectOperations(
 ): string[] {
   const common = new Set(supported.filter((name) => advertised.includes(name)));
   for (const [method, { token, required }] of variants) {
-    if (!common.has(method)) common.delete(token);
     if (required && !common.has(token)) common.delete(method);
+  }
+  // Several independent methods can require the same capability.
+  for (const token of workloadTokens) {
+    if (!variants.some(([method, variant]) => variant.token === token && common.has(method)))
+      common.delete(token);
   }
   return [...common];
 }

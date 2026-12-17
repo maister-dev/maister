@@ -1,3 +1,7 @@
+import {
+  readDiscovery,
+  type Discovery,
+} from "../../runtime/execution-host-registration";
 import type { DatabaseSync } from "node:sqlite";
 import type {
   ProjectFetch,
@@ -82,11 +86,17 @@ function conflict(): never {
 }
 
 function receiptOf(row: StoredReceipt, key: ProjectLookup): ProjectReceipt {
+  const result =
+    row.result_json === null
+      ? null
+      : (JSON.parse(row.result_json) as Record<string, unknown>);
   return readProjectReceipt({
     ...projectLookup(key),
     phase: row.phase,
-    ...(row.result_json !== null
-      ? { result: JSON.parse(row.result_json) }
+    ...(result
+      ? result.preview
+        ? { result: result.result, preview: result.preview }
+        : { result }
       : {}),
     ...(row.error_json !== null ? { error: JSON.parse(row.error_json) } : {}),
   });
@@ -203,6 +213,60 @@ export function projectReceiptStore(ctx: ReceiptContext) {
       ? { ...projectLookup(key), phase: "retired" }
       : receiptOf(row, key);
   }
+  function rejectInterruptedInspections(): readonly string[] {
+    const failure: ProjectFailure = {
+      status: 503,
+      code: "EXECUTOR_UNAVAILABLE",
+      reason: "source_unavailable",
+    };
+    return write(() =>
+      db
+        .prepare(
+          `UPDATE non_run_command_receipts
+      SET phase='rejected',error_json=?,updated_at=?
+      WHERE purpose='registration_inspect' AND phase='accepted' AND host_key=? AND store_id=?
+      RETURNING operation_id`,
+        )
+        .all(
+          JSON.stringify(failure),
+          now().toISOString(),
+          ctx.hostKey,
+          ctx.storeId,
+        )
+        .map((row) => String(row.operation_id)),
+    );
+  }
+  function acceptInspection(input: Discovery): ProjectReceipt | null {
+    const claim = readDiscovery(input);
+    return write(() => {
+      const prior = lookup(claim);
+      if (prior) return prior;
+      const stamp = now().toISOString();
+      if (stamp >= claim.deadline)
+        throw new SupervisorError(
+          "PRECONDITION",
+          "Registration authority expired",
+        );
+      ctx.assertPhysicalAdmission();
+      db.prepare(
+        `INSERT INTO non_run_command_receipts
+        (operation_id,purpose,host_key,host_id,store_id,registration_intent_id,authority_digest,request_sha256,phase,created_at,updated_at,expires_at)
+        VALUES (?,'registration_inspect',?,?,?,?,?,?,'accepted',?,?,?)`,
+      ).run(
+        claim.operationId,
+        ctx.hostKey,
+        claim.hostId,
+        claim.storeId,
+        claim.intentId,
+        claim.authorityDigest,
+        claim.requestDigest,
+        stamp,
+        stamp,
+        claim.deadline,
+      );
+      return null;
+    });
+  }
   function acceptFetch(input: ProjectFetch): Acceptance {
     const claim = readProjectFetch(input);
     return write(() => {
@@ -302,7 +366,13 @@ export function projectReceiptStore(ctx: ReceiptContext) {
         `UPDATE non_run_command_receipts SET phase=?,result_json=?,error_json=?,updated_at=? WHERE operation_id=?`,
       ).run(
         receipt.phase,
-        receipt.phase === "completed" ? JSON.stringify(receipt.result) : null,
+        receipt.phase === "completed"
+          ? JSON.stringify(
+              receipt.preview
+                ? { result: receipt.result, preview: receipt.preview }
+                : receipt.result,
+            )
+          : null,
         receipt.phase === "rejected" ? JSON.stringify(receipt.error) : null,
         now().toISOString(),
         receipt.operationId,
@@ -344,8 +414,8 @@ export function projectReceiptStore(ctx: ReceiptContext) {
     return !!db
       .prepare(
         `SELECT 1 FROM non_run_command_receipts WHERE phase='completed' AND retired_at IS NULL
-      AND host_id=? AND store_id=? AND json_extract(result_json,'$.objectId')=?
-      AND json_extract(result_json,'$.sha256')=? AND json_extract(result_json,'$.byteLength')=?`,
+      AND host_id=? AND store_id=? AND coalesce(json_extract(result_json,'$.objectId'),json_extract(result_json,'$.result.objectId'))=?
+      AND coalesce(json_extract(result_json,'$.sha256'),json_extract(result_json,'$.result.sha256'))=? AND coalesce(json_extract(result_json,'$.byteLength'),json_extract(result_json,'$.result.byteLength'))=?`,
       )
       .get(
         hostId,
@@ -365,6 +435,12 @@ export function projectReceiptStore(ctx: ReceiptContext) {
     resultHeld,
     retiredObject,
     acceptFetch,
+    acceptInspection,
+    rejectInterruptedInspections,
+    completeInspection: (receipt: ProjectReceipt) => {
+      if (receipt.phase !== "completed" || !receipt.preview) conflict();
+      return settle(receipt);
+    },
     lookup,
     retire,
     requireWriter,

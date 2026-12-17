@@ -1,7 +1,14 @@
 import { execFileSync } from "node:child_process";
 import { generateKeyPairSync, randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { createServer } from "node:https";
 import { createServer as createIpc } from "node:net";
 import { tmpdir } from "node:os";
@@ -21,6 +28,7 @@ import {
   projectRemoteTargetDigest,
   type ProjectFetch,
 } from "../../../runtime/execution-host-project-operation";
+import { discoveryDigest } from "../../../runtime/execution-host-registration";
 import { objectDigest } from "../../../runtime/object-integrity";
 import { deliveryRequestPaths } from "../../../runtime/execution-host-http-proof";
 import type { ExecutionHostReadResult } from "../../../runtime/execution-host-reads";
@@ -291,6 +299,7 @@ it.each(["wss", "httpsPoll"] as const)(
     const directory = join(root, "connector");
     const effectiveOperations = [
       "manageProjectRemotes",
+      "inspectRegistrationSource",
       "transferProjectWindow",
       "getProjectOperationReceipt",
       "retireProjectOperation",
@@ -562,8 +571,37 @@ it.each(["wss", "httpsPoll"] as const)(
       expect(fetches).toBe(1);
       expect(posts).toBeGreaterThan(0);
       const roundTrips = posts;
+      const pending = {
+        intentId: randomUUID(),
+        actorId: "admin",
+        hostId,
+        storeId,
+        operationId: randomUUID(),
+        authorityDigest: "f".repeat(64),
+        previewRevision: 1,
+        consentEpoch: 1,
+        deadline: new Date(Date.now() + 60_000).toISOString(),
+        locator,
+        step: "preview" as const,
+      };
+      const inspection = {
+        ...pending,
+        requestDigest: discoveryDigest(pending),
+      };
+      expect(
+        workload.hostState.projectOperations.acceptInspection(inspection),
+      ).toBeNull();
       await workload.stop();
       workload = await boot();
+      expect(
+        await exchange({
+          operation: "getProjectOperationReceipt",
+          arguments: [projectLookup(inspection)],
+        }),
+      ).toMatchObject({
+        status: 200,
+        body: { phase: "rejected", error: { reason: "source_unavailable" } },
+      });
       const key = projectLookup(claim);
       expect(
         await exchange({
@@ -613,6 +651,79 @@ it.each(["wss", "httpsPoll"] as const)(
       if (typeof path !== "string") throw new Error("Missing checkout");
       expect(await readFile(join(path, "manifest"), "utf8")).toBe("verified");
       expect(git("-C", path, "rev-parse", "HEAD")).toBe(expectedHead);
+      const inspect = async (intentId: string) => {
+        const scope = {
+          intentId,
+          actorId: "admin",
+          hostId,
+          storeId,
+          operationId: randomUUID(),
+          authorityDigest: "a".repeat(64),
+          previewRevision: 1,
+          consentEpoch: 1,
+          deadline: new Date(Date.now() + 60_000).toISOString(),
+          locator,
+          step: "preview" as const,
+        };
+        const request = { ...scope, requestDigest: discoveryDigest(scope) };
+        const control = {
+          operation: "inspectRegistrationSource",
+          arguments: [request],
+        } satisfies ProjectControl;
+        const first = await exchange(control);
+        const settled = fetches;
+        expect(await exchange(control)).toEqual(first);
+        expect(fetches).toBe(settled);
+        return first;
+      };
+      expect(await inspect(randomUUID())).toMatchObject({
+        status: 200,
+        body: {
+          commit: expectedHead,
+          ref: "refs/heads/main",
+          manifestState: "absent",
+        },
+      });
+      const commitManifest = () => {
+        git("-C", repo, "add", "maister.yaml");
+        git(
+          "-C",
+          repo,
+          "-c",
+          "user.name=Fixture",
+          "-c",
+          "user.email=test@example.test",
+          "commit",
+          "-qm",
+          "manifest",
+        );
+      };
+      const yaml = "schemaVersion: 2\nproject:\n  name: Fixture\n";
+      await writeFile(join(repo, "maister.yaml"), yaml);
+      commitManifest();
+      expect(await inspect(randomUUID())).toMatchObject({
+        status: 200,
+        body: {
+          manifestState: "present",
+          manifest: { byteLength: Buffer.byteLength(yaml) },
+        },
+      });
+      await rm(join(repo, "maister.yaml"));
+      await symlink("manifest", join(repo, "maister.yaml"));
+      commitManifest();
+      expect(await inspect(randomUUID())).toMatchObject({
+        status: 422,
+        body: { reason: "source_manifest_invalid" },
+      });
+      await rm(join(repo, "maister.yaml"));
+      await writeFile(join(repo, "maister.yaml"), Buffer.alloc(1_048_577));
+      commitManifest();
+      expect(await inspect(randomUUID())).toMatchObject({
+        status: 413,
+        body: { reason: "source_limit_exceeded" },
+      });
+      const finalFetches = fetches,
+        finalPosts = posts;
       git(
         "config",
         "--file",
@@ -629,8 +740,12 @@ it.each(["wss", "httpsPoll"] as const)(
         phase: "rejected",
         error: { reason: "source_locator_unapproved" },
       });
-      expect(fetches).toBe(1);
-      expect(posts).toBe(roundTrips);
+      expect(await inspect(randomUUID())).toMatchObject({
+        status: 422,
+        body: { reason: "source_locator_unapproved" },
+      });
+      expect(fetches).toBe(finalFetches);
+      expect(posts).toBe(finalPosts);
     } finally {
       stop.abort();
       connector?.terminate();

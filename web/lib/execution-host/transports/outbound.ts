@@ -119,6 +119,7 @@ export function createOutboundExecutionHostTransport(
   return {
     platformStatus,
     transferProjectWindow: (request) => gateway.projectOperation(hostId, request),
+    inspectRegistrationSource: (request) => gateway.projectOperation(hostId, request),
     manageProjectRemotes: (request) => gateway.projectOperation(hostId, request),
     getProjectOperationReceipt: (request) => gateway.projectOperation(hostId, request),
     retireProjectOperation: (request) => gateway.projectOperation(hostId, request),

@@ -2,6 +2,7 @@
   "version": 1,
   "workloadVariants": {
     "transferProjectWindow": { "token": "project.remote-source.v1", "required": true },
+    "inspectRegistrationSource": { "token": "project.remote-source.v1", "required": true },
     "manageProjectRemotes": { "token": "project.managed-git.v1", "required": true },
     "checkProjectRunner": { "token": "project.runner.smoke-check.v1", "required": true },
     "probeProjectFacade": { "token": "project.facade.https-proof.v1", "required": false },
@@ -27,6 +28,14 @@
       "owner": "project_transfer_objects and project_transfer_windows",
       "deadlineMs": 30000,
       "outcome": "read"
+    },
+    "inspectRegistrationSource": {
+      "profile": "control",
+      "direction": "webToHost",
+      "authority": "hostAdmin",
+      "owner": "project_registration_intents and non_run_command_receipts",
+      "deadlineMs": 60000,
+      "outcome": "reconcileReceipt"
     },
     "manageProjectRemotes": {
       "profile": "control",

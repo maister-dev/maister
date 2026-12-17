@@ -632,8 +632,10 @@ definitions:
       requestDigest: {"$ref":"#/definitions/Digest"}
       phase: {"enum":["accepted","completed","rejected","indeterminate","retired"]}
       result: {"$ref":"#/definitions/ProjectObject"}
+      preview: {"$ref":"#/definitions/Preview"}
       error: {"$ref":"#/definitions/Failure"}
     allOf:
+      - {"if":{"required":["preview"]},"then":{"properties":{"phase":{"const":"completed"}}}}
       - {"if":{"properties":{"phase":{"const":"completed"}}},"then":{"required":["result"]},"else":{"not":{"required":["result"]}}}
       - {"if":{"properties":{"phase":{"const":"rejected"}}},"then":{"required":["error"]},"else":{"not":{"required":["error"]}}}
   Answer:

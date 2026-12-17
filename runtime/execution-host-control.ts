@@ -1,3 +1,4 @@
+import { readDiscovery, readDiscoveryPreview } from "./execution-host-registration";
 import { readTransferWindow } from "./project-transfer";
 import type { ProjectControl, ProjectOperationRelay } from "./execution-host-project-operation";
 import { readProjectFetch, readProjectLookup, readProjectRetirement, readProjectReceipt, projectOperationNames } from "./execution-host-project-operation";
@@ -755,6 +756,8 @@ export function permitsExecutionHostControl(
   if (request.operation === "sendWorkspaceGitCommand")
     return effective.includes(workloadVariants.sendWorkspaceGitCommand.token);
   if (request.operation === "transferProjectWindow") return effective.includes(workloadVariants.transferProjectWindow.token);
+  if (request.operation === "inspectRegistrationSource")
+    return effective.includes(workloadVariants.inspectRegistrationSource.token) && effective.includes(connectorCapabilities.slots);
   if (request.operation === "manageProjectRemotes")
     return effective.includes(workloadVariants.manageProjectRemotes.token) && effective.includes(connectorCapabilities.slots);
   if (request.operation === "checkProjectRunner")
@@ -769,7 +772,7 @@ export function executionHostControlTimeoutMs(
   options?: { multiWindowV2?: boolean },
 ): number {
   if (operation === "transferProjectWindow") return 30_000;
-  if (operation === "manageProjectRemotes") return 60_000;
+  if (operation === "manageProjectRemotes" || operation === "inspectRegistrationSource") return 60_000;
   if (operation === "checkProjectRunner") return PROJECT_RUNNER_CHECK_TIMEOUT_MS;
   if (operation === "createSession") return 30_000;
   if (operation === "deleteSession" || operation === "checkpointSession") return 30_000;
@@ -881,6 +884,8 @@ export function readWssCommand(value: unknown): ExecutionHostControlCommand {
         payload: { operation: projectMethod, arguments: [window] },
       };
     }
+    if (projectMethod === "inspectRegistrationSource")
+      return { ...context, kind: "command", payload: { operation: projectMethod, arguments: [readDiscovery(value)] } };
     const request: ProjectControl =
       projectMethod === "manageProjectRemotes"
         ? { operation: projectMethod, arguments: [readProjectFetch(value)] }
@@ -1352,7 +1357,10 @@ export function readWssReply(value: unknown): ExecutionHostControlReply {
     result.status > 599
   )
     throw new Error("Invalid execution-host session control reply");
-  if (operation === "transferProjectWindow" && result.status < 300) {
+  if (operation === "inspectRegistrationSource" && result.status < 300) {
+    if (result.status !== 200) throw new Error("Invalid inspection reply");
+    readDiscoveryPreview(result.body);
+  } else if (operation === "transferProjectWindow" && result.status < 300) {
     if (result.status !== 204 || result.body !== null)
       throw new Error("Unexpected transfer acknowledgement");
   } else if (projectOperationNames.some((method) => method === operation) && result.status < 300) {

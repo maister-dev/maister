@@ -1,3 +1,7 @@
+import {
+  discoveryReceipt,
+  readDiscoveryPreview,
+} from "../../../runtime/execution-host-registration";
 import type { KeyObject } from "node:crypto";
 import type { ExecutionHostControl } from "../../../runtime/execution-host-control";
 import type { ExecutionDeliveryScope } from "../../../runtime/execution-host-http-proof";
@@ -190,6 +194,7 @@ export function createLocalSlotAdmission(
 
   return async (command, signal) => {
     if (
+      command.operation === "inspectRegistrationSource" ||
       command.operation === "manageProjectRemotes" ||
       command.operation === "getProjectOperationReceipt" ||
       command.operation === "retireProjectOperation"
@@ -205,14 +210,30 @@ export function createLocalSlotAdmission(
         state.unpaired
       )
         throw new Error("Project claim belongs to another enrollment");
-      if (command.operation === "manageProjectRemotes")
+      if (
+        command.operation === "manageProjectRemotes" ||
+        command.operation === "inspectRegistrationSource"
+      )
         await acquire(
           { kind: "project", id: digest, storeId: key.storeId },
           signal,
         );
       return async (result: ExecutionHostReadResult) => {
-        if (result.status >= 300) return;
-        const receipt = readProjectReceipt(result.body);
+        const inspection = command.operation === "inspectRegistrationSource";
+        if (
+          result.status >= 300 &&
+          (!inspection || ![413, 422].includes(result.status))
+        )
+          return;
+        const receipt = !inspection
+          ? readProjectReceipt(result.body)
+          : result.status === 200
+            ? discoveryReceipt(key, readDiscoveryPreview(result.body))
+            : readProjectReceipt({
+                ...key,
+                phase: "rejected",
+                error: result.body,
+              });
         if (
           workspaceEvidenceDigest([
             "project-slot.v1",

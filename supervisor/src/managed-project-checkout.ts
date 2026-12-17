@@ -19,7 +19,7 @@ import { withSqliteFileLock } from "./sqlite-file-lock";
 import { SupervisorError } from "./types";
 
 const log = pino({ name: "managed-project-checkout" });
-const gitPolicy = [
+export const gitPolicy = [
   "-c",
   "protocol.allow=never",
   "-c",

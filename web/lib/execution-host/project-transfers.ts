@@ -1,4 +1,5 @@
 import "server-only";
+import { activeInspection } from "@/lib/project-registration-intent";
 
 import type { Db } from "./db";
 import type { ProjectObject } from "../../../runtime/execution-host-project-operation";
@@ -50,7 +51,10 @@ async function authorizedResult(db: Db, id: string) {
   if (!row || !row.completedAt || row.appliedAt) invalid();
   const receipt = readProjectReceipt(row.receiptRef);
   if (receipt.phase !== "completed") invalid();
-  const claim = await activeFetch(db, row);
+  const claim =
+    row.purpose === "registration_inspect"
+      ? await activeInspection(db, row)
+      : await activeFetch(db, row);
   return { row, result: receipt.result, claim };
 }
 
