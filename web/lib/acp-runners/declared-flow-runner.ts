@@ -17,7 +17,10 @@ const runnerRelations = sql`FROM flows f
     LEFT JOIN project_dependency_declarations d ON d.project_id = f.project_id AND d.kind = 'flow'
       AND d.logical_id = f.flow_ref_id AND d.desired->>'runner' <> 'inherit'
     LEFT JOIN project_flow_runner_defaults mapped ON mapped.flow_id = f.id AND mapped.project_id = f.project_id
-    LEFT JOIN platform_acp_runners runner ON runner.id = ${effectiveDefault} AND runner.enabled AND runner.readiness_status = 'Ready'
+    LEFT JOIN platform_acp_runners runner ON runner.id = ${effectiveDefault} AND runner.enabled
+      AND (runner.readiness_status = 'Ready' OR EXISTS (
+        SELECT 1 FROM projects p WHERE p.id = f.project_id AND p.source_kind = 'remote'
+      ))
     `;
 
 function runnerBinding(flowId: string | SQLWrapper): SQL {

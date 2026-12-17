@@ -46,6 +46,7 @@ const loadProjectPlatformRunnerDefaults = vi.hoisted(() => vi.fn());
 
 vi.mock("@/lib/acp-runners/catalog", () => ({
   loadParentRunnerCatalog: loadRunnerCatalog,
+  loadParentRunnerSlot: vi.fn(),
   loadRunnerCatalog,
   loadFlowRunnerBindings,
   loadProjectPlatformRunnerDefaults,

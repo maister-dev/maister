@@ -40,7 +40,7 @@ import {
 } from "@/lib/db/schema";
 import {
   loadFlowRunnerBindings,
-  loadRunnerCatalog,
+  loadProjectRunnerCatalog,
 } from "@/lib/acp-runners/catalog";
 import {
   inspectFlowRunners,
@@ -48,6 +48,7 @@ import {
 } from "@/lib/acp-runners/flow-preflight";
 import { assertFlowStaticEnforcement } from "@/lib/acp-runners/enforcement-preflight";
 import { runnerAdmissionError } from "@/lib/flows/runner-admission-error";
+import { resolveConsensusAgentSlots } from "@/lib/flows/graph/consensus/agent-slots";
 import { parseExecutableStoredFlowManifest } from "@/lib/flows/manifest-parser";
 import { resolveFlowRef } from "@/lib/flows/resolve-flow-ref";
 import { assertFlowLaunchable } from "@/lib/flows/launchability-gate";
@@ -215,7 +216,7 @@ export async function taskLaunchSettingsMetadataToken(
     selection,
   );
   const revision = selected?.revision;
-  const catalog = await loadRunnerCatalog(db);
+  const catalog = await loadProjectRunnerCatalog(db, row.project);
   const [runtime] = await db
     .select()
     .from(platformRuntimeSettings)
@@ -501,6 +502,7 @@ async function resolveFlowLaunchSettingsForSource(
     selection.flowRunnerDraft.flowRevisionId !== revision.id
   )
     throw launchRefusal("launch_settings_changed");
+  const launchCatalog = await loadProjectRunnerCatalog(db, project);
   const inspection = inspectFlowRunners({
     draft: selection.flowRunnerDraft,
     manifest,
@@ -512,7 +514,7 @@ async function resolveFlowLaunchSettingsForSource(
     platformFlow: { defaultRunnerId: revision.defaultRunnerId },
     project: { defaultRunnerId: project.defaultRunnerId },
     platform: { defaultRunnerId: runtime.defaultRunnerId },
-    runners: await loadRunnerCatalog(db),
+    runners: launchCatalog,
   });
   const sessions = inspection.sessions.map((session) => {
     if (session.status === "unresolved")
@@ -537,7 +539,17 @@ async function resolveFlowLaunchSettingsForSource(
       runnerResolutionTier: session.resolution.runnerResolutionTier,
     };
   });
-  const consensus = inspection.consensus.map((slot) => {
+  const agentRoles =
+    projectFlowSetupOwner(project.id, project) === "selectedHost"
+      ? await resolveConsensusAgentSlots(
+          db,
+          manifest,
+          project.id,
+          task.id,
+          launchCatalog,
+        )
+      : [];
+  const consensus = [...inspection.consensus, ...agentRoles].map((slot) => {
     if (slot.status === "unresolved")
       throw runnerAdmissionError({
         taskId: task.id,

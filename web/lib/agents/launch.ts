@@ -827,7 +827,12 @@ export async function resolveRunnerForAgent(
     );
   }
 
-  const runners = catalog ?? (await _db.select().from(platformAcpRunners)).map(runnerCatalogEntry);
+  const runners =
+    catalog ??
+    (ctx.project.sourceKind === "remote" &&
+    ctx.effective.parsed.kind === "code_delivery"
+      ? await loadAddressedRunnerCatalog(_db)
+      : (await _db.select().from(platformAcpRunners)).map(runnerCatalogEntry));
 
   return resolveAgentRunner({
     launchOverrideRunnerId,

@@ -19,12 +19,12 @@ import { evaluateHostCapability } from "./capability-decision";
 import { flowFormConsumerKinds } from "@/lib/flows/graph/form-consumers";
 import { placementUploadCapabilityRefusal } from "./project-readiness-predicate";
 
+import { consensusAgentSlots } from "@/lib/flows/graph/consensus/agent-slots";
 import { compiledRunnerSlots } from "@/lib/acp-runners/runner-slots";
 import { normalizeNodeMcps } from "@/lib/config.schema";
 import {
   agentProjectLinks,
   capabilityRecords,
-  projects,
   flowRevisions,
   platformAcpRunners,
   projectMcpBindings,
@@ -90,13 +90,7 @@ export async function compileOperationDemand(db: Reader, input: PlacementDemand)
   });
   const graph = manifest && compileManifest(manifest);
   const nodes = graph ? [...graph.nodes.values()] : [];
-  if (nodes.some(({ nodeType }) => nodeType === "consensus")) {
-    const [project] = await db
-      .select({ source: projects.sourceKind })
-      .from(projects)
-      .where(eq(projects.id, input.projectId));
-    if (!project || project.source === "remote") return null;
-  }
+  const consensus = nodes.some(({ nodeType }) => nodeType === "consensus");
   const setup = await projectNeedsDependencySetup(db, input.projectId);
   const traversal = graph && flowTraversalRequirements(graph);
   const forms = flowFormConsumerKinds(nodes);
@@ -112,7 +106,22 @@ export async function compileOperationDemand(db: Reader, input: PlacementDemand)
       declaredWorkloadArtifacts(node.output?.produces).length))
     operations.add(workloadVariants.sendWorkspaceWorkload.token);
   if (graph && workspaceCheckpointTargets(graph).size)
-    requireAll(["sendWorkspaceGitCommand", workloadVariants.sendWorkspaceGitCommand.token]);
+    requireAll([
+      "sendWorkspaceGitCommand",
+      workloadVariants.sendWorkspaceGitCommand.token,
+    ]);
+  if (
+    nodes.some(
+      ({ source: { node } }) =>
+        node.type === "ai_coding" && node.output?.produces?.length,
+    )
+  )
+    requireAll([
+      "getWorkspaceChangePreview",
+      "getWorkspaceFileMedia",
+      "getWorkspaceLog",
+      "getWorkspaceDiff",
+    ]);
   if (nodes.some(hasMutationGate)) operations.add("getWorkspaceDiff");
   if (nodes.some((node) => node.nodeType === "publish"))
     requireAll(["workspacePublication", "workspace.publication.v1"]);
@@ -137,7 +146,9 @@ export async function compileOperationDemand(db: Reader, input: PlacementDemand)
   if (await needsDistribution(db, input.projectId, requiredMcps))
     requireAll(["prepareMcp", "mcp.prepare.v1"]);
   if (forms.hasCliCheckFormAnswers) operations.add(WORKSPACE_ANSWER_FILES);
-  let protectedInputs = Boolean(input.readOnlyCheckout || forms.hasCliCheckFormAnswers);
+  let protectedInputs = Boolean(
+    consensus || input.readOnlyCheckout || forms.hasCliCheckFormAnswers,
+  );
   if (contextMountEnabled()) {
     protectedInputs ||= settings.some((entry) => entry?.context_repos?.length);
     if (input.agentId) {
@@ -149,10 +160,21 @@ export async function compileOperationDemand(db: Reader, input: PlacementDemand)
   if (protectedInputs) operations.add(PROTECTED_WORKSPACE_INPUTS);
   const runnerIds = [...new Set(input.runnerIds)];
   // Only the implicit default of a single-runner graph has an unambiguous unnamed binding.
-  const roles = input.sessionRunners ?? (runnerIds.length === 1 ? { default: runnerIds[0] } : {});
-  const roleNames = graph ? compiledRunnerSlots(graph).map((slot) => slot.kind === "session" ? slot.label : slot.slotKey) : [];
-  const missingRole = roleNames.find((name) =>
-    !Object.hasOwn(roles, name) || !runnerIds.includes(roles[name]));
+  const roles =
+    input.sessionRunners ??
+    (runnerIds.length === 1 ? { default: runnerIds[0] } : {});
+  const roleNames =
+    graph && manifest
+      ? [
+          ...compiledRunnerSlots(graph).map((slot) =>
+            slot.kind === "session" ? slot.label : slot.slotKey,
+          ),
+          ...consensusAgentSlots(manifest).map(({ slotKey }) => slotKey),
+        ]
+      : [];
+  const missingRole = roleNames.find(
+    (name) => !Object.hasOwn(roles, name) || !runnerIds.includes(roles[name]),
+  );
   const digest = workspaceEvidenceDigest({
     projectId: input.projectId, revision: input.flowRevisionId ?? null,
     manifest: flow?.digest ?? null, agent: input.agentId ?? null, policy: input.policyKind ?? null,

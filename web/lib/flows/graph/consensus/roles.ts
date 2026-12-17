@@ -15,6 +15,7 @@ import { and, eq } from "drizzle-orm";
 
 import {
   loadParentRunnerCatalog,
+  loadParentRunnerSlot,
   loadFlowRunnerBindings,
   loadProjectPlatformRunnerDefaults,
   loadRunnerCatalog,
@@ -182,14 +183,54 @@ async function parentConsensusSettings(
   return intent.settingsSnapshot;
 }
 
-/** Accepted roles use their original settings; live bindings only resolve legacy runs. */
+export async function assertConsensusAgentRunner(
+  db: Db,
+  parentRunId: string,
+  slotKey: string,
+  resolution: RunnerResolution,
+): Promise<void> {
+  const slot = await loadParentRunnerSlot(db, parentRunId, slotKey);
+  if (
+    slot &&
+    (slot.runnerId !== resolution.runnerId ||
+      retryDigest(slot.runnerSnapshot) !==
+        retryDigest(resolution.runnerSnapshot))
+  )
+    throw launchRefusal("launch_runner_changed");
+}
+
+/** Accepted roles use their original settings. Live bindings only resolve legacy runs. */
 export async function resolveConsensusRunnerForParent(
   args: ParentRunnerSlotInput,
 ): Promise<ResolvedRunnerSlot> {
   const settings = await parentConsensusSettings(args);
 
   const catalog = await loadParentRunnerCatalog(args.db, args.parentRunId);
-  if (!settings) return resolveConsensusRunnerSlot({ ...args, catalog });
+  if (!settings) {
+    const saved = await loadParentRunnerSlot(
+      args.db,
+      args.parentRunId,
+      args.slotKey,
+    );
+    if (!saved) return resolveConsensusRunnerSlot({ ...args, catalog });
+    const runner = catalog.find(({ id }) => id === saved.runnerId);
+    if (
+      !runner?.enabled ||
+      !runner.ready ||
+      !saved.runnerResolutionTier ||
+      saved.runnerResolutionTier === "librarianDefault" ||
+      !saved.runnerSnapshot ||
+      retryDigest(snapshotRunner(runner)) !== retryDigest(saved.runnerSnapshot)
+    )
+      throw launchRefusal("launch_runner_changed");
+    return {
+      runnerId: runner.id,
+      runnerResolutionTier: saved.runnerResolutionTier,
+      runnerSnapshot: saved.runnerSnapshot,
+      capabilityAgent: runner.capabilityAgent,
+      resolutionSource: `parent:${args.slotKey}`,
+    };
+  }
   const slots = settings.sessions.filter(
     (candidate) => candidate.sessionName === args.slotKey,
   );
@@ -258,7 +299,7 @@ export async function resolveConsensusRoleRuntime(args: {
   runDefaultRunnerId: string | null;
   runnerProfiles: Record<string, FlowRunnerConfig> | undefined;
   // The slot key for this role — `consensus:<nodeId>:<participantId>` or
-  // `consensus:<nodeId>:synthesizer`. Ignored for agent-bound roles.
+  // `consensus:<nodeId>:synthesizer`.
   slotKey: string;
   role: ConsensusRoleRef;
   roleLabel: string;
@@ -275,6 +316,12 @@ export async function resolveConsensusRoleRuntime(args: {
       await loadParentRunnerCatalog(args.db, args.parentRunId),
     );
 
+    await assertConsensusAgentRunner(
+      args.db,
+      args.parentRunId,
+      args.slotKey,
+      runtime.resolution,
+    );
     return {
       ...roleRuntimeFromResolution(
         runtime.resolution,

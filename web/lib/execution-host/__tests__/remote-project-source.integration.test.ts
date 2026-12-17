@@ -237,6 +237,18 @@ it("IT-RPW-11 IT-EDGE-RPW-07 queues a shared delivery child on the occupied pare
         target: platformRuntimeSettings.id,
         set: { defaultRunnerId: runnerId },
       });
+    await db.update(platformAcpRunners)
+      .set({ readinessStatus: "NotReady" })
+      .where(eq(platformAcpRunners.id, runnerId));
+    const { resolveAgentLaunchRuntime } = await import("@/lib/agents/launch");
+    const runtime = await resolveAgentLaunchRuntime({
+      db,
+      projectId: project.id,
+      agentId: "consensus-fixture:writer",
+      workspace: "worktree",
+      trigger: { source: "flow" },
+    });
+    expect(runtime.resolution.runnerId).toBe(runnerId);
     await expect(launchAgentRun({
       db,
       projectId: project.id,

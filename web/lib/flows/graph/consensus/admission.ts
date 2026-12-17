@@ -7,7 +7,10 @@ import { and, desc, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { loadParentRunnerCatalog } from "@/lib/acp-runners/catalog";
-import { resolveConsensusRunnerForParent } from "./roles";
+import {
+  assertConsensusAgentRunner,
+  resolveConsensusRunnerForParent,
+} from "./roles";
 import { resolveConsensusHumanRequest } from "./human-decision";
 
 import {
@@ -390,6 +393,12 @@ async function participantRunner(
     )
       throw refusal("consensus_participant_target_unsupported");
 
+    await assertConsensusAgentRunner(
+      db,
+      facts.parent.id,
+      `consensus:${facts.attempt.nodeId}:${participantId}`,
+      runtime.resolution,
+    );
     return runtime.resolution.runnerId;
   }
   if (!participant.runner || agentId !== null)

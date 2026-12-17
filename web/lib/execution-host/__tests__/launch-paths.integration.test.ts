@@ -750,7 +750,7 @@ describe("ADR-183 amendment — the fence follows the host's new-work signal", (
 });
 
 describe("flow launch + graph driver (ADR-166 T4.1)", () => {
-  it("RPE RPW-09 T42 refuses consensus at selected-host admission", async () => {
+  it("IT-RPW-09 IT-RPW-11 admits a pinned consensus and prepares its original owner only once", async () => {
     const { taskId } = await seedLaunchableTask({
       schemaVersion: 1,
       name: "selected-consensus",
@@ -777,9 +777,35 @@ describe("flow launch + graph driver (ADR-166 T4.1)", () => {
       const { receipt } = await acceptQualifiedEngineFixture(
         { taskId }, { authorize: async () => {} }, testDatabase.db,
       );
-      await expect(prepareTaskLaunchIntent(testDatabase.db, receipt.intentId))
-        .resolves.toMatchObject({ state: "held", reason: "workspace_protocol_unsupported", runId: null });
-      expect(await runsForTask(taskId)).toEqual([]);
+      const prepared = await prepareTaskLaunchIntent(
+        testDatabase.db,
+        receipt.intentId,
+      );
+      if (!prepared.runId)
+        throw new Error("Consensus admission refused: " + prepared.reason);
+      const replay = await prepareTaskLaunchIntent(
+        testDatabase.db,
+        receipt.intentId,
+      );
+      expect(replay.runId).toBe(prepared.runId);
+      expect(await runsForTask(taskId)).toMatchObject([
+        { id: prepared.runId, status: "Pending" },
+      ]);
+      const sessions = await testDatabase.db
+        .select({ name: schemaModule.runSessions.sessionName })
+        .from(schemaModule.runSessions)
+        .where(eq(schemaModule.runSessions.runId, prepared.runId));
+      expect(sessions.map(({ name }) => name).sort()).toEqual([
+        "consensus:decide:architect",
+        "consensus:decide:qa",
+        "consensus:decide:synthesizer",
+        "default",
+      ]);
+      expect(
+        (await listCommandsForRun(testDatabase.db, prepared.runId)).filter(
+          (command) => command.kind === "workspace.prepare",
+        ),
+      ).toMatchObject([{ executionHostId: selected.id }]);
     } finally {
       workspacePreparation.advertised = false;
       vi.unstubAllEnvs();

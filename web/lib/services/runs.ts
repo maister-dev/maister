@@ -123,6 +123,7 @@ import { loadProjectMcpBindings } from "@/lib/mcp/binding-service";
 import { compileManifest } from "@/lib/flows/graph/compile";
 import { resolveFlowExportContract } from "@/lib/run-results/flow-export";
 import { nativeKnowledgeCaptureAtLaunch } from "@/lib/brain/knowledge-launch-capture";
+import { resolveConsensusAgentSlots } from "@/lib/flows/graph/consensus/agent-slots";
 import { parseExecutableStoredFlowManifest } from "@/lib/flows/manifest-parser";
 import { runDirPath } from "@/lib/flows/graph/mutation-check";
 import { assertFlowLaunchable } from "@/lib/flows/launchability-gate";
@@ -1244,22 +1245,6 @@ async function* executeFlowLaunch(
         contextDeclarations.flatMap(({ repositories }) => repositories ?? []),
       );
     }
-    const unsupportedNode = hostPreparesWorkspace
-      ? manifest.nodes.find((node) => node.type === "consensus")
-      : undefined;
-
-    if (unsupportedNode)
-      throw new MaisterError(
-        "PRECONDITION",
-        "Consensus requires a manager-local workspace. Choose the local execution host or remove the consensus node.",
-        {
-          details: {
-            reason: "workspace_protocol_unsupported",
-            nodeId: unsupportedNode.id,
-          },
-        },
-      );
-
     const flowPublicationGrant =
       accepted?.settings.version === 2
         ? accepted.settings.flowPublicationGrant
@@ -1312,11 +1297,14 @@ async function* executeFlowLaunch(
       );
     }
 
-    const runnerCatalog = placementPolicy
-      ? await loadAddressedRunnerCatalog(hostDb)
-      : accepted
-      ? await loadRunnerCatalog(_db)
-      : (await _db.select().from(platformAcpRunners)).map(runnerCatalogEntry);
+    const runnerCatalog =
+      placementPolicy || initialPlacementHost?.kind === "outbound"
+        ? await loadAddressedRunnerCatalog(hostDb)
+        : accepted
+          ? await loadRunnerCatalog(_db)
+          : (await _db.select().from(platformAcpRunners)).map(
+              runnerCatalogEntry,
+            );
 
     // M42 (ADR-114): resolve EVERY logical session of the flow to a concrete host
     // runner. A flow with no runner-bearing node still gets the implicit `default`
@@ -1359,13 +1347,23 @@ async function* executeFlowLaunch(
       runners: runnerCatalog,
     });
 
+    const agentRoles = hostPreparesWorkspace
+      ? await resolveConsensusAgentSlots(
+          hostDb,
+          manifest,
+          project.id,
+          carrier ? null : task.id,
+          runnerCatalog,
+        )
+      : [];
+    const consensusRoles = [...runnerInspection.consensus, ...agentRoles];
     if (accepted) {
       const actualSlots = [
         ...runnerInspection.sessions.map((slot) => ({
           name: slot.sessionName,
           slot,
         })),
-        ...runnerInspection.consensus.map((slot) => ({
+        ...consensusRoles.map((slot) => ({
           name: slot.slotKey,
           slot,
         })),
@@ -1488,8 +1486,11 @@ async function* executeFlowLaunch(
     // Recheck the recorded owner before worktree creation.
     const roles = [
       ...sessionResolutions,
-      ...runnerInspection.consensus.flatMap((slot) => slot.status === "resolved"
-        ? [{ ...slot.resolution, sessionName: slot.slotKey }] : []),
+      ...consensusRoles.flatMap((slot) =>
+        slot.status === "resolved"
+          ? [{ ...slot.resolution, sessionName: slot.slotKey }]
+          : [],
+      ),
     ];
     const runnerIds = roles.map(({ runnerId }) => runnerId);
     const workspaceDemand = {
@@ -2490,7 +2491,7 @@ async function* executeFlowLaunch(
         // commit leaves no run; the sweep recovers a commit-without-spawn).
         await tx.insert(runSessions).values(
           [
-            ...sessionResolutions,
+            ...(hostPreparesWorkspace ? roles : sessionResolutions),
             ...Array.from(compiled.nodes.values()).flatMap((node) => {
               const declared = node.session ?? "default";
               const name = sessionNameForPackageNode(

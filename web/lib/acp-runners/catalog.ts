@@ -66,6 +66,34 @@ export async function loadAddressedRunnerCatalog(db: Db): Promise<RunnerCatalogE
   return (await loadRunnerCatalog(db)).filter(({ enabled }) => enabled).map((runner) => ({ ...runner, ready: true }));
 }
 
+/** A pathless project always verifies readiness on the supervisor selected for admission. */
+export function loadProjectRunnerCatalog(
+  db: Db,
+  project: Pick<typeof schemaModule.projects.$inferSelect, "sourceKind">,
+): Promise<RunnerCatalogEntry[]> {
+  return project.sourceKind === "remote"
+    ? loadAddressedRunnerCatalog(db)
+    : loadRunnerCatalog(db);
+}
+
+export async function loadParentRunnerSlot(
+  db: Db,
+  parentRunId: string,
+  slotKey: string,
+): Promise<typeof schemaModule.runSessions.$inferSelect | undefined> {
+  const { runSessions } = schemaModule;
+  const [slot] = await db
+    .select()
+    .from(runSessions)
+    .where(
+      and(
+        eq(runSessions.runId, parentRunId),
+        eq(runSessions.sessionName, slotKey),
+      ),
+    );
+  return slot;
+}
+
 /** The parent's supervisor supplies readiness proof for outbound roles. */
 export async function loadParentRunnerCatalog(
   db: Db,

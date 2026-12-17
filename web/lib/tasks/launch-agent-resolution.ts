@@ -61,7 +61,7 @@ import {
   resolveVisibleProjectBase,
 } from "@/lib/scratch-runs/project-git-visibility";
 import { resolveBaseCommit, assertBaseCommitReachable } from "@/lib/worktree";
-import { loadRunnerCatalog } from "@/lib/acp-runners/catalog";
+import { loadProjectRunnerCatalog } from "@/lib/acp-runners/catalog";
 import { splitQualifiedAgentId } from "@/lib/agents/effective";
 import { buildAgentActivitySnapshot } from "@/lib/agents/activity-snapshot";
 import { findSharedTreeWorkspace } from "@/lib/runs/shared-tree";
@@ -229,7 +229,7 @@ export async function agentTargetMetadataToken(
     !["trusted", "trusted_by_policy"].includes(installed.install.trustStatus)
   )
     throw launchRefusal("launch_agent_unavailable", "PRECONDITION");
-  const catalog = await loadRunnerCatalog(db);
+  const catalog = await loadProjectRunnerCatalog(db, project);
   const chosenRunner = selection.runnerId
     ? catalog.find((runner) => runner.id === selection.runnerId)
     : null;
