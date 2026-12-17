@@ -167,7 +167,9 @@ export async function readLedgerCommand(
   }
   if (
     request.operation === "workspacePublication" ||
-    request.operation === "observeWaitWorkspaceHead"
+    request.operation === "observeWaitWorkspaceHead" ||
+    (request.operation === "sendRetainedWorkspaceCommand" &&
+      owner.command.kind === "workspace.publish")
   ) {
     if (!target)
       throw unavailable(
@@ -196,6 +198,10 @@ export async function readLedgerCommand(
     if (
       retained.projectId !== owner.projectId ||
       retained.runId !== owner.command.runId ||
+      (owner.command.kind === "workspace.publish" &&
+        (payload.grantRevision !== retained.grant ||
+          !payload.reviewDigest ||
+          payload.generation !== workspace.generation)) ||
       (request.operation === "observeWaitWorkspaceHead" &&
         (!isWaitHeadRequest(payload) ||
           payload.workspaceGeneration !== workspace.generation))

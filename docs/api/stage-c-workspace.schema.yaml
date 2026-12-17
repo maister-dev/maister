@@ -879,6 +879,8 @@ definitions:
     properties:
       generation: *a1
       expected: { $ref: "#/definitions/CheckoutExpectation" }
+      reviewDigest: *reviewObservationDigest
+      grantRevision: { type: string, pattern: '^[1-9][0-9]{0,18}$' }
       publication:
         enum: [ push, openPullRequest, promote ]
       integration:

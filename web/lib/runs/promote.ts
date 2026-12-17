@@ -9,6 +9,9 @@ import type { WorkspacePublicationSnapshot } from "../../../runtime/workspace-pu
 import type { ReviewedPromotionSource } from "@/lib/runs/promotion-operation";
 
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
+import { lockProjectWriteGrant } from "@/lib/project-action-authority";
+import { requireWorkspaceReadOwner } from "@/lib/execution-host/workspace-read-authority";
 
 import { and, desc, eq, or, sql } from "drizzle-orm";
 import pino from "pino";
@@ -803,7 +806,7 @@ async function promoteWorkspaceRun(
   // ---- Claim tx: short, commits BEFORE any side-effect (§3.2 step 1). The
   // SELECT … FOR UPDATE row lock serializes concurrent claims: the second waits
   // for the first to commit, then sees a fresh `claiming` and is refused.
-  const claim = await db.transaction(async (tx: Db) => {
+  const decision = await db.transaction(async (tx: Db) => {
     // M37 (ADR-102): load the run FIRST so a shared writable child resolves + locks
     // the shared TREE workspace by `(root_run_id, workspace_mode='shared')`, not its
     // own (absent) row. `own` / scratch keep the run-id lookup.
@@ -814,7 +817,7 @@ async function promoteWorkspaceRun(
     );
 
     if (retainedWorkspace.ownershipKind === "host_owned")
-      return reserveAddressedPromotion(tx, run, retainedWorkspace, input, ctx);
+      return inspectAddressedPromotion(tx, run, retainedWorkspace, input, ctx);
     const workspace = requireLegacyWorkspacePaths(retainedWorkspace);
 
     // A terminal follow-up stays PRECONDITION. A contender that read Review
@@ -1133,6 +1136,9 @@ async function promoteWorkspaceRun(
     };
   });
 
+  const claim: FlowClaim | null = decision?.witness
+    ? await reserveAddressedPromotion(db, decision, input, ctx)
+    : (decision?.replay ?? decision);
   if (!claim)
     throw new MaisterError(
       "PRECONDITION",
@@ -1906,13 +1912,13 @@ type WorkspaceDelivery = {
   pullRequest?: { url: string; number: number };
 };
 
-async function reserveAddressedPromotion(
+async function inspectAddressedPromotion(
   tx: ExecutionDb,
   observedRun: Run,
   workspace: Workspace,
   input: PromoteRunInput,
   ctx: PromoteRunContext,
-): Promise<FlowClaim> {
+) {
   // Legacy callers lock the workspace first. Refuse contention instead of
   // waiting on a Run lock held by another lifecycle operation.
   const [run] = await tx
@@ -2053,10 +2059,12 @@ async function reserveAddressedPromotion(
       );
 
     return {
-      ...base,
-      attemptId: workspace.promotionAttemptId,
-      addressedCommand: previous.id,
-    };
+      replay: {
+        ...base,
+        attemptId: workspace.promotionAttemptId,
+        addressedCommand: previous.id,
+      } satisfies FlowClaim,
+    } as const;
   }
   if (run.status !== "Review")
     throw new MaisterError(
@@ -2120,7 +2128,90 @@ async function reserveAddressedPromotion(
       "CONFLICT",
       "Run execution must release the original workspace before publication",
     );
-  const status = await readAddressedWorkspaceStatus(tx, workspace);
+
+  if (
+    !(await lockProjectWriteGrant(tx, run.projectId, ctx.sessionUser.id, [
+      "promoteRun",
+      "readRepoFiles",
+    ]))
+  )
+    throw new MaisterError(
+      "UNAUTHORIZED",
+      "Project publication access is no longer available",
+    );
+  const reader = await requireWorkspaceReadOwner(tx, executionHostId, {
+    operation: "getWorkspacePublicationTarget",
+    arguments: [handle, { generation, remoteId: run.projectId, targetRef }],
+  });
+  const publication = await latestWorkspacePublication(tx, workspace.id);
+  const witness = {
+    reader,
+    publication,
+    policy,
+    workspace,
+    assignmentId: assignment.id,
+    epoch: assignment.epoch,
+    runId: run.id,
+    taskId: run.taskId,
+    review: run.reviewEnteredAt,
+    hold: run.promotionHold,
+    targetRef,
+    projectId: run.projectId,
+    mainBranch: project?.mainBranch,
+    actor: ctx.sessionUser.id,
+  };
+  return {
+    witness,
+    assignment,
+    run: { ...run, projectId: run.projectId },
+    workspace,
+    project,
+    base,
+    integration,
+    targetRef,
+    policy,
+    branchDelivery,
+    pullRequest,
+    remote,
+    remoteBranch,
+    reviewed,
+    executionHostId,
+    handle,
+    generation,
+  } as const;
+}
+
+type AddressedInspection = Exclude<
+  Awaited<ReturnType<typeof inspectAddressedPromotion>>,
+  { replay: FlowClaim }
+>;
+
+function stalePromotion(): never {
+  throw new MaisterError(
+    "CONFLICT",
+    "The reviewed workspace or its publication authority changed during preflight",
+    {
+      details: { reason: "review_source_changed" },
+    },
+  );
+}
+
+async function reserveAddressedPromotion(
+  db: ExecutionDb,
+  before: AddressedInspection,
+  input: PromoteRunInput,
+  ctx: PromoteRunContext,
+): Promise<FlowClaim> {
+  const {
+    run,
+    workspace,
+    targetRef,
+    policy,
+    reviewed,
+    branchDelivery,
+    pullRequest,
+  } = before;
+  const status = await readAddressedWorkspaceStatus(db, workspace);
   const head = status.workspace.observedCommit;
 
   if (
@@ -2135,7 +2226,7 @@ async function reserveAddressedPromotion(
         details: { reason: "dirty_worktree" },
       },
     );
-  const { fingerprint } = await readAddressedReviewFingerprint(tx, workspace);
+  const { fingerprint } = await readAddressedReviewFingerprint(db, workspace);
 
   if (reviewed.head !== head || reviewed.fingerprint !== fingerprint)
     throw new MaisterError(
@@ -2143,20 +2234,30 @@ async function reserveAddressedPromotion(
       "The workspace changed after Review. Review its current changes before publishing.",
       { details: { reason: "review_source_changed" } },
     );
-  const { priorTarget } = await readAddressedWorkspacePublicationTarget(
-    tx,
+  const targetObservation = await readAddressedWorkspacePublicationTarget(
+    db,
     workspace,
     { remoteId: run.projectId, targetRef },
   );
+  const { priorTarget, reviewDigest } = targetObservation;
+  if (
+    targetObservation.workspaceHead !== head ||
+    "sha256:" + reviewDigest !== fingerprint
+  )
+    stalePromotion();
   const baseRef = `refs/heads/${policy.targetBranch}`;
-  const canonicalTarget = pullRequest
-    ? (
-        await readAddressedWorkspacePublicationTarget(tx, workspace, {
-          remoteId: run.projectId,
-          targetRef: baseRef,
-        })
-      ).priorTarget
-    : priorTarget;
+  const baseObservation = pullRequest
+    ? await readAddressedWorkspacePublicationTarget(db, workspace, {
+        remoteId: run.projectId,
+        targetRef: baseRef,
+      })
+    : targetObservation;
+  if (
+    baseObservation.workspaceHead !== head ||
+    baseObservation.reviewDigest !== reviewDigest
+  )
+    stalePromotion();
+  const canonicalTarget = baseObservation.priorTarget;
 
   if (
     !branchDelivery &&
@@ -2171,62 +2272,104 @@ async function reserveAddressedPromotion(
         details: { reason: "target_drift" },
       },
     );
-  const pr =
-    pullRequest && canonicalTarget
-      ? {
-          baseRef,
-          baseCommit: canonicalTarget,
-          title: prTitle({ ...base, attemptId }),
-          body: prBody(
-            { ...base, attemptId },
-            await closingReferenceForRun(tx, run, project),
-          ),
-          draft: false,
-        }
-      : undefined;
-  const target = { remote, remoteBranch };
 
-  await tx
-    .update(schemaModule.workspaces)
-    .set({
-      promotionState: "claiming",
-      promotionAttemptId: attemptId,
-      promotionClaimedAt: new Date(),
-      promotionOwnerUserId: ctx.sessionUser.id,
-      promotionMode: base.promotionMode,
-      targetBranch: policy.targetBranch,
-      ...(branchDelivery ? { branchDelivery: { target, error: null } } : {}),
-    })
-    .where(eq(schemaModule.workspaces.id, workspace.id));
-  const fence = await nextRetainedWorkspaceFence(tx, executionHostId, handle);
-  const command = await insertCommand(tx, {
-    runId: run.id,
-    assignmentId: assignment.id,
-    hostId: executionHostId,
-    assignmentEpoch: assignment.epoch,
-    kind: "workspace.publish",
-    targetSessionId: handle,
-    maxAttempts: 3,
-    driverless: true,
-    payload: {
-      claimId: attemptId,
+  return db.transaction(async (tx) => {
+    const currentWorkspace: Workspace = await loadPromotionWorkspaceForUpdate(
+      tx,
+      run,
+    );
+    const current = await inspectAddressedPromotion(
+      tx,
+      run,
+      currentWorkspace,
+      input,
+      ctx,
+    );
+    if (current.replay) return current.replay;
+    if (!isDeepStrictEqual(before.witness, current.witness)) stalePromotion();
+    const {
+      assignment,
+      executionHostId,
+      handle,
       generation,
-      fence,
-      publication: pr ? "openPullRequest" : "promote",
-      expected: { head, remoteId: run.projectId, targetRef, priorTarget },
-      ...(integration ? { integration } : {}),
-      ...(pr ? { pullRequest: pr } : {}),
-    },
-  });
+      remote,
+      remoteBranch,
+      integration,
+      base,
+      project,
+    } = current;
+    const attemptId = randomUUID();
+    const pr =
+      pullRequest && canonicalTarget
+        ? {
+            baseRef,
+            baseCommit: canonicalTarget,
+            title: prTitle({ ...base, attemptId }),
+            body: prBody(
+              { ...base, attemptId },
+              await closingReferenceForRun(tx, run, project),
+            ),
+            draft: false,
+          }
+        : undefined;
+    const target = { remote, remoteBranch };
 
-  return {
-    ...base,
-    workspace: branchDelivery
-      ? { ...workspace, branchDelivery: { target, error: null } }
-      : workspace,
-    attemptId,
-    addressedCommand: command.id,
-  };
+    await tx
+      .update(schemaModule.workspaces)
+      .set({
+        promotionState: "claiming",
+        promotionAttemptId: attemptId,
+        promotionClaimedAt: new Date(),
+        promotionOwnerUserId: ctx.sessionUser.id,
+        promotionMode: base.promotionMode,
+        targetBranch: policy.targetBranch,
+        ...(branchDelivery ? { branchDelivery: { target, error: null } } : {}),
+      })
+      .where(eq(schemaModule.workspaces.id, workspace.id));
+    const fence = await nextRetainedWorkspaceFence(tx, executionHostId, handle);
+    const command = await insertCommand(tx, {
+      runId: run.id,
+      assignmentId: assignment.id,
+      hostId: executionHostId,
+      assignmentEpoch: assignment.epoch,
+      kind: "workspace.publish",
+      targetSessionId: handle,
+      maxAttempts: 3,
+      driverless: true,
+      payload: {
+        claimId: attemptId,
+        generation,
+        fence,
+        reviewDigest,
+        ...(current.witness.reader.grant
+          ? { grantRevision: current.witness.reader.grant }
+          : {}),
+        publication: pr ? "openPullRequest" : "promote",
+        expected: { head, remoteId: run.projectId, targetRef, priorTarget },
+        ...(integration ? { integration } : {}),
+        ...(pr ? { pullRequest: pr } : {}),
+      },
+    });
+
+    log.info(
+      {
+        runId: run.id,
+        generation,
+        fence,
+        strategy: policy.strategy,
+        commandId: command.id,
+      },
+      "reviewed publication claimed",
+    );
+    return {
+      ...base,
+      workspace: branchDelivery
+        ? { ...workspace, branchDelivery: { target, error: null } }
+        : workspace,
+      attemptId,
+      addressedCommand: command.id,
+    };
+  });
 }
 
 function previousPayloadMatches(
@@ -2248,6 +2391,8 @@ function previousPayloadMatches(
 
   return (
     expected.head === reviewed.head &&
+    (parsed.data.reviewDigest === undefined ||
+      "sha256:" + parsed.data.reviewDigest === reviewed.fingerprint) &&
     publication === (pullRequest ? "openPullRequest" : "promote") &&
     observedIntegration === integration &&
     ((!integration && !pullRequest) ||
@@ -3202,136 +3347,175 @@ export async function finalizeParkedPullRequest(args: {
   const { runId, ctx, sourceHead } = args;
   const db = (args.db ?? getDb()) as Db;
 
-  const claim: FlowClaim & { verifiedHead: string } = await db.transaction(
-    async (tx: Db) => {
-      const run = await loadRun(tx, runId);
+  const inspect = async (tx: ExecutionDb) => {
+    const run = await loadRun(tx, runId);
 
-      if (run.runKind === "scratch") {
-        await assertScratchRunVisibleForActor(
-          tx,
-          runId,
-          isHumanPromotion(ctx) ? ctx.sessionUser.id : null,
-        );
-      }
-
-      const workspace: Workspace = await loadPromotionWorkspaceForUpdate(
+    if (run.runKind === "scratch") {
+      await assertScratchRunVisibleForActor(
         tx,
-        run,
+        runId,
+        isHumanPromotion(ctx) ? ctx.sessionUser.id : null,
       );
+    }
 
-      if (workspace.ownershipKind !== "host_owned")
-        requireLegacyWorkspacePaths(workspace);
+    const workspace: Workspace = await loadPromotionWorkspaceForUpdate(tx, run);
 
-      await ctx.authorize(run.projectId);
-      assertNoLiveWorkbenchClaim(workspace);
+    if (workspace.ownershipKind !== "host_owned")
+      requireLegacyWorkspacePaths(workspace);
 
-      if (!canReclaim(workspace)) {
+    await ctx.authorize(run.projectId);
+    assertNoLiveWorkbenchClaim(workspace);
+
+    if (!canReclaim(workspace)) {
+      throw new MaisterError(
+        "CONFLICT",
+        "promotion already in progress for this run",
+      );
+    }
+
+    // The status the caller admitted may have moved: read it under the run's
+    // own lock, the one a recover holds while it flips `Crashed -> Running`.
+    // Workspace then run, as the lifecycle and sync claims take them, and only
+    // once the tree is known free.
+    const liveRun = await loadRunForUpdate(tx, runId);
+
+    await assertNativeProjectPublication(() => tx, liveRun);
+
+    if (!PARKED_FINALIZE_STATUSES.has(liveRun.status)) {
+      throw new MaisterError(
+        "PRECONDITION",
+        `${run.runKind} run ${runId} is ${liveRun.status}; a parked finalize needs Crashed, Failed or Abandoned`,
+        { details: { reason: "unsupported_status" } },
+      );
+    }
+    if (!workspace.prUrl) {
+      throw new MaisterError(
+        "PRECONDITION",
+        `no pull request is recorded for run ${runId}`,
+        { details: { reason: "pr_missing" } },
+      );
+    }
+    if (workspace.prState === "closed") {
+      throw new MaisterError(
+        "PRECONDITION",
+        `the pull request of run ${runId} is closed`,
+        { details: { reason: "pr_closed" } },
+      );
+    }
+    if (run.workspaceMode === "shared" && run.agentWorkspace === "worktree") {
+      const unsettled = await countUnsettledSharedSiblings(tx, run.rootRunId);
+
+      if (unsettled > 0) {
         throw new MaisterError(
           "CONFLICT",
-          "promotion already in progress for this run",
+          `shared-tree finalize blocked — ${unsettled} shared sibling(s) of the tree still writable`,
+          { details: { reason: "busy" } },
         );
       }
+    }
 
-      // The status the caller admitted may have moved: read it under the run's
-      // own lock, the one a recover holds while it flips `Crashed -> Running`.
-      // Workspace then run, as the lifecycle and sync claims take them, and only
-      // once the tree is known free.
-      const liveRun = await loadRunForUpdate(tx, runId);
-
-      await assertNativeProjectPublication(() => tx, liveRun);
-
-      if (!PARKED_FINALIZE_STATUSES.has(liveRun.status)) {
-        throw new MaisterError(
-          "PRECONDITION",
-          `${run.runKind} run ${runId} is ${liveRun.status}; a parked finalize needs Crashed, Failed or Abandoned`,
-          { details: { reason: "unsupported_status" } },
-        );
-      }
-      if (!workspace.prUrl) {
-        throw new MaisterError(
-          "PRECONDITION",
-          `no pull request is recorded for run ${runId}`,
-          { details: { reason: "pr_missing" } },
-        );
-      }
-      if (workspace.prState === "closed") {
-        throw new MaisterError(
-          "PRECONDITION",
-          `the pull request of run ${runId} is closed`,
-          { details: { reason: "pr_closed" } },
-        );
-      }
-      if (run.workspaceMode === "shared" && run.agentWorkspace === "worktree") {
-        const unsettled = await countUnsettledSharedSiblings(tx, run.rootRunId);
-
-        if (unsettled > 0) {
-          throw new MaisterError(
-            "CONFLICT",
-            `shared-tree finalize blocked — ${unsettled} shared sibling(s) of the tree still writable`,
-            { details: { reason: "busy" } },
-          );
-        }
-      }
-
-      const project = await loadProject(tx, run.projectId);
-      const resolvedTarget: string =
-        workspace.targetBranch ?? project?.mainBranch ?? "main";
-      const verifiedHead =
-        workspace.ownershipKind === "host_owned"
-          ? await readRetainedParkedPullRequestHead(
-              tx,
-              liveRun,
-              workspace,
-              resolvedTarget,
-            )
-          : sourceHead;
-
-      if (!verifiedHead)
-        throw new MaisterError(
-          "PRECONDITION",
-          "The parked PR has no verified source commit",
-        );
-      const attemptId = randomUUID();
-
-      await tx
-        .update(workspaces)
-        .set({
-          promotionState: "claiming",
-          promotionAttemptId: attemptId,
-          promotionClaimedAt: new Date(),
-          promotionOwnerUserId: resolvePromotionOwnerUserId(ctx),
-          promotionMode: "pull_request",
-          targetBranch: resolvedTarget,
-        })
-        .where(eq(workspaces.id, workspace.id));
-
-      log.info(
-        {
-          runId,
-          attemptId,
-          runStatus: liveRun.status,
-          targetBranch: resolvedTarget,
-        },
-        "parked PR finalize claim minted",
+    const project = await loadProject(tx, run.projectId);
+    const resolvedTarget: string =
+      workspace.targetBranch ?? project?.mainBranch ?? "main";
+    if (
+      workspace.ownershipKind === "host_owned" &&
+      (!isHumanPromotion(ctx) ||
+        !(await lockProjectWriteGrant(
+          tx,
+          liveRun.projectId,
+          ctx.sessionUser.id,
+          ["promoteRun"],
+        )))
+    )
+      throw new MaisterError(
+        "UNAUTHORIZED",
+        "Project publication access is no longer available",
       );
+    const reader =
+      workspace.ownershipKind === "host_owned"
+        ? await parkedPullRequestOwner(tx, liveRun, workspace, resolvedTarget)
+        : null;
+    return { workspace, liveRun, resolvedTarget, reader };
+  };
+  type ParkedClaim = FlowClaim & { verifiedHead: string };
+  const mint = async (
+    tx: ExecutionDb,
+    snapshot: Awaited<ReturnType<typeof inspect>>,
+    verifiedHead?: string,
+  ): Promise<ParkedClaim> => {
+    const { workspace, liveRun, resolvedTarget } = snapshot;
+    if (!verifiedHead)
+      throw new MaisterError(
+        "PRECONDITION",
+        "The parked PR has no verified source commit",
+      );
+    const attemptId = randomUUID();
 
-      return {
-        attemptId,
-        run: liveRun,
-        workspace,
-        resolvedMode: "pull_request",
-        responseMode: "pull_request",
+    await tx
+      .update(workspaces)
+      .set({
+        promotionState: "claiming",
+        promotionAttemptId: attemptId,
+        promotionClaimedAt: new Date(),
+        promotionOwnerUserId: resolvePromotionOwnerUserId(ctx),
         promotionMode: "pull_request",
-        resolvedTarget,
-        policy: deliveryPolicyFromLegacyPromotionMode({
-          projectPromotionMode: "pull_request",
-          projectMainBranch: resolvedTarget,
-        }),
-        baseCommit: workspace.baseCommit ?? null,
-        verifiedHead,
-      };
-    },
-  );
+        targetBranch: resolvedTarget,
+      })
+      .where(eq(workspaces.id, workspace.id));
+
+    log.info(
+      {
+        runId,
+        attemptId,
+        runStatus: liveRun.status,
+        targetBranch: resolvedTarget,
+      },
+      "parked PR finalize claim minted",
+    );
+
+    return {
+      attemptId,
+      run: liveRun,
+      workspace,
+      resolvedMode: "pull_request",
+      responseMode: "pull_request",
+      promotionMode: "pull_request",
+      resolvedTarget,
+      policy: deliveryPolicyFromLegacyPromotionMode({
+        projectPromotionMode: "pull_request",
+        projectMainBranch: resolvedTarget,
+      }),
+      baseCommit: workspace.baseCommit ?? null,
+      verifiedHead,
+    };
+  };
+  const first = await (db as ExecutionDb).transaction(async (tx) => {
+    const snapshot = await inspect(tx);
+    return snapshot.reader
+      ? ({ snapshot } as const)
+      : ({ claim: await mint(tx, snapshot, sourceHead) } as const);
+  });
+  const reserve = async (
+    before: Awaited<ReturnType<typeof inspect>>,
+  ): Promise<ParkedClaim> => {
+    const verifiedHead = await readRetainedParkedPullRequestHead(
+      db,
+      before.liveRun,
+      before.workspace,
+      before.resolvedTarget,
+    );
+    return (db as ExecutionDb).transaction(async (tx) => {
+      const current = await inspect(tx);
+      if (!isDeepStrictEqual(before, current)) stalePromotion();
+      await requireReleasedPublicationOwner(
+        tx,
+        current.liveRun,
+        current.workspace,
+      );
+      return mint(tx, current, verifiedHead);
+    });
+  };
+  const claim = first.claim ?? (await reserve(first.snapshot));
 
   const result = await finalizePullRequest({
     runId,
@@ -3351,18 +3535,70 @@ export async function finalizeParkedPullRequest(args: {
   return result;
 }
 
-async function readRetainedParkedPullRequestHead(
+async function latestWorkspacePublication(
+  db: ExecutionDb,
+  workspaceId: string,
+) {
+  const { runPublications } = schemaModule;
+  const [publication] = await db
+    .select({
+      id: runPublications.id,
+      generation: runPublications.generation,
+      phase: runPublications.phase,
+    })
+    .from(runPublications)
+    .where(eq(runPublications.workspaceId, workspaceId))
+    .orderBy(desc(runPublications.generation))
+    .limit(1);
+  return publication;
+}
+
+async function parkedPullRequestOwner(
   db: ExecutionDb,
   run: Run,
   workspace: Workspace,
   targetBranch: string,
-): Promise<string> {
-  const { prNumber, prUrl } = workspace;
-
-  if (!prNumber || !prUrl || !run.projectId)
+) {
+  const {
+    executionHostId,
+    executionWorkspaceId: handle,
+    workspaceGeneration: generation,
+    prNumber,
+    prUrl,
+  } = workspace;
+  if (
+    !executionHostId ||
+    !handle ||
+    !generation ||
+    !prNumber ||
+    !prUrl ||
+    !run.projectId
+  )
     throw new MaisterError("PRECONDITION", "An exact recorded PR is required", {
       details: { reason: "pr_missing" },
     });
+  const reader = await requireWorkspaceReadOwner(db, executionHostId, {
+    operation: "getWorkspacePullRequest",
+    arguments: [
+      handle,
+      {
+        generation,
+        remoteId: run.projectId,
+        number: prNumber,
+        url: prUrl,
+        baseRef: "refs/heads/" + targetBranch,
+      },
+    ],
+  });
+  const publication = await latestWorkspacePublication(db, workspace.id);
+  return { reader, publication };
+}
+
+async function requireReleasedPublicationOwner(
+  db: ExecutionDb,
+  run: Run,
+  workspace: Workspace,
+): Promise<void> {
   const assignment = run.executionAssignmentId
     ? await getAssignmentById(db, run.executionAssignmentId)
     : null;
@@ -3377,6 +3613,21 @@ async function readRetainedParkedPullRequestHead(
       "CONFLICT",
       "The retained workspace's original execution has not retired",
     );
+}
+
+async function readRetainedParkedPullRequestHead(
+  db: ExecutionDb,
+  run: Run,
+  workspace: Workspace,
+  targetBranch: string,
+): Promise<string> {
+  const { prNumber, prUrl } = workspace;
+
+  if (!prNumber || !prUrl || !run.projectId)
+    throw new MaisterError("PRECONDITION", "An exact recorded PR is required", {
+      details: { reason: "pr_missing" },
+    });
+  await requireReleasedPublicationOwner(db, run, workspace);
   const { state, prHead, workspaceHead } =
     await readAddressedWorkspacePullRequest(db, workspace, {
       remoteId: run.projectId,

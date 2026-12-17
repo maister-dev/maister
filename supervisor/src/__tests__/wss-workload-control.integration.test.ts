@@ -1188,6 +1188,9 @@ it("IT-RPW-06 IT-RPW-07 IT-EDGE-RPW-04 reconciles one enrolled Git push and the 
       throw new Error("Expected a loopback channel");
     const effectiveOperations = [
       "observeProjectChecks",
+      "sendRetainedWorkspaceCommand",
+      "workspace.retained.v1",
+      "getWorkspacePublicationTarget",
       "applyProjectBinding",
       "sendWorkspacePreparation",
       "getWorkspaceCommandReceipt",
@@ -1435,6 +1438,82 @@ it("IT-RPW-06 IT-RPW-07 IT-EDGE-RPW-04 reconciles one enrolled Git push and the 
       });
     }
     vi.unstubAllGlobals();
+    const targetRef = "refs/heads/manual";
+    const observed = await poll({
+      operation: "getWorkspacePublicationTarget",
+      arguments: [handle, { generation, remoteId: scope.projectId, targetRef }],
+    });
+    expect(observed).toMatchObject({
+      status: 200,
+      body: { workspaceHead: source.head, priorTarget: null },
+    });
+    const { reviewDigest } = observed.body as { reviewDigest: string };
+    const publication = (digest: string, fence: number) => ({
+      workspaceProtocol: 1,
+      command: {
+        id: randomUUID(),
+        kind: "workspace.publish",
+        issuedAt: new Date().toISOString(),
+      },
+      owner: {
+        kind: "workspaceOperation",
+        hostKey,
+        workspaceHandle: handle,
+        workspaceGeneration: generation,
+        claimId: randomUUID(),
+        fence,
+      },
+      payload: {
+        generation,
+        publication: "promote",
+        reviewDigest: digest,
+        grantRevision: scope.revision,
+        expected: {
+          head: source.head,
+          remoteId: scope.projectId,
+          targetRef,
+          priorTarget: null,
+        },
+      },
+    });
+    const stale = publication("0".repeat(64), 1);
+    const submit = (command: ReturnType<typeof publication>) => ({
+      operation: "sendRetainedWorkspaceCommand",
+      arguments: [command],
+    });
+    const receipt = (id: string) => ({
+      operation: "getWorkspaceCommandReceipt",
+      arguments: [id],
+    });
+    expect(await poll(submit(stale))).toMatchObject({ status: 202 });
+    await vi.waitFor(
+      async () =>
+        expect(await wss(receipt(stale.command.id))).toMatchObject({
+          body: {
+            phase: "rejected",
+            refusal: { details: { reason: "head_changed" } },
+          },
+        }),
+      { timeout: 5000 },
+    );
+    expect(writes.receivePacks).toBe(1);
+    const approved = publication(reviewDigest, 2);
+    expect(await wss(submit(approved))).toMatchObject({ status: 202 });
+    await vi.waitFor(
+      async () =>
+        expect(await poll(receipt(approved.command.id))).toMatchObject({
+          body: {
+            phase: "completed",
+            result: { git: { observedTarget: source.head } },
+          },
+        }),
+      { timeout: 5000 },
+    );
+    await poll(submit(approved));
+    expect(await wss(receipt(approved.command.id))).toMatchObject({
+      body: { phase: "completed" },
+    });
+    expect(writes.receivePacks).toBe(2);
     expect(
       await wss({
         operation: "applyProjectBinding",
@@ -1450,7 +1529,7 @@ it("IT-RPW-06 IT-RPW-07 IT-EDGE-RPW-04 reconciles one enrolled Git push and the 
         ],
       }),
     ).toMatchObject({ status: 409 });
-    expect(writes.receivePacks).toBe(1);
+    expect(writes.receivePacks).toBe(2);
   } finally {
     vi.unstubAllGlobals();
     vi.unstubAllEnvs();

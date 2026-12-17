@@ -1174,7 +1174,22 @@ it.each(["current", "diverged publication"] as const)(
   });
 }, 60_000);
 
-it("C-10 publishes and finalizes a host-owned Run through the normal promotion route", async () => {
+async function changePromotionTarget(db: Parameters<typeof workspacePreparation.readAddressedWorkspaceStatus>[0],runId:string): Promise<void> {
+  await db.transaction(async tx=>{
+    await tx.execute(sql`SET LOCAL lock_timeout = '500ms'`);
+    await tx
+      .select({ id: runs.id })
+      .from(runs)
+      .where(eq(runs.id, runId))
+      .for("update");
+    await tx
+      .update(workspaces)
+      .set({ targetBranch: "updated-during-preflight" })
+      .where(eq(workspaces.runId, runId));
+  });
+}
+
+it("IT-RPW-07 IT-EDGE-RPW-04 C-10 publishes and finalizes a host-owned Run through the normal promotion route", async () => {
   const {
     db,
     host,
@@ -1267,6 +1282,34 @@ it("C-10 publishes and finalizes a host-owned Run through the normal promotion r
       fingerprint: currentReview.fingerprint,
     },
   };
+  const read = workspacePreparation.readAddressedWorkspacePublicationTarget;
+  const observation = vi
+    .spyOn(workspacePreparation, "readAddressedWorkspacePublicationTarget")
+    .mockImplementationOnce(async (...args) => {
+      const result = await read(...args);
+      await changePromotionTarget(db, runId);
+      return result;
+    });
+  try {
+    const changed = await send(reviewBody);
+    expect(changed.status, JSON.stringify(await changed.json())).toBe(409);
+    expect(observation).toHaveBeenCalledOnce();
+    expect(await readWorkspace()).toMatchObject({
+      targetBranch: "updated-during-preflight",
+      promotionState: "none",
+    });
+    expect(
+      (await listCommandsForRun(db, runId)).some(
+        ({ kind }) => kind === "workspace.publish",
+      ),
+    ).toBe(false);
+  } finally {
+    observation.mockRestore();
+  }
+  await db
+    .update(workspaces)
+    .set({ targetBranch: "main" })
+    .where(eq(workspaces.runId, runId));
   const reply = await send(reviewBody);
   const result = await reply.json();
   expect(reply.status, JSON.stringify(result)).toBe(200);
@@ -1457,7 +1500,7 @@ it("C-10 opens an addressed PR through Review and replays the persisted delivery
   expect(await readFile(join(root, "pr-created"), "utf8")).toBe("created\n");
 }, 60_000);
 
-it("C-10 finalizes a parked addressed Run only at the provider's current PR head", async () => {
+it("IT-RPW-07 IT-EDGE-RPW-04 C-10 finalizes a parked addressed Run only at the provider's current PR head", async () => {
   const { db, base, runId, readWorkspace, supervisor: owningHost } =
     await prepareWorkspaceFixture({ usePullRequestProvider: true });
   const { executionWorkspaceId: handle } = await readWorkspace();
@@ -1498,6 +1541,29 @@ it("C-10 finalizes a parked addressed Run only at the provider's current PR head
   await writeFile(statusFile, JSON.stringify({ state: "CLOSED", headRefOid: head, baseRefName: "main" }));
   expect(await (await finalize()).json()).toMatchObject({ details: { reason: "pr_closed" } });
   await writeFile(statusFile, JSON.stringify({ state: "OPEN", headRefOid: head, baseRefName: "main" }));
+  const read = workspacePreparation.readAddressedWorkspacePullRequest;
+  const observation = vi
+    .spyOn(workspacePreparation, "readAddressedWorkspacePullRequest")
+    .mockImplementationOnce(async (...args) => {
+      const result = await read(...args);
+      await changePromotionTarget(db, runId);
+      return result;
+    });
+  try {
+    const changed = await finalize();
+    expect(changed.status, JSON.stringify(await changed.json())).toBe(409);
+    expect(observation).toHaveBeenCalledOnce();
+    expect(await readWorkspace()).toMatchObject({
+      targetBranch: "updated-during-preflight",
+      promotionState: "none",
+    });
+  } finally {
+    observation.mockRestore();
+  }
+  await db
+    .update(workspaces)
+    .set({ targetBranch: "main" })
+    .where(eq(workspaces.runId, runId));
   const finalized = await finalize();
   const result = await finalized.json();
   expect(finalized.status, JSON.stringify(result)).toBe(200);

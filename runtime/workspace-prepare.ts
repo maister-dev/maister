@@ -317,6 +317,8 @@ export type WorkspacePublishRequest = Readonly<{
   payload: Readonly<{
     generation: number;
     expected: CheckoutExpectation;
+    reviewDigest?: string;
+    grantRevision?: string;
     publication: "push" | "promote" | "openPullRequest";
     integration?: "merge" | "rebase";
     pullRequest?: Readonly<{
@@ -664,7 +666,22 @@ function isRetainedSync(payload: Record<string, unknown>): boolean {
 
 function isRetainedPublication(payload: Record<string, unknown>, expected: Record<string, unknown>): boolean {
   const { pullRequest, publication, integration } = payload;
-  if (!exactPayload(payload, ["generation", "expected", "publication"], ["pullRequest", "integration"])) return false;
+  if (
+    !exactPayload(
+      payload,
+      ["generation", "expected", "publication"],
+      ["pullRequest", "integration", "reviewDigest", "grantRevision"],
+    )
+  )
+    return false;
+  if ("reviewDigest" in payload && !matches(payload.reviewDigest, DIGEST))
+    return false;
+  if (
+    "grantRevision" in payload &&
+    (!matches(payload.grantRevision, /^[1-9][0-9]{0,18}$/) ||
+      !payload.reviewDigest)
+  )
+    return false;
   if (publication === "openPullRequest")
     return integration === undefined && exactRecord(pullRequest, ["baseRef", "baseCommit", "title", "body", "draft"]) &&
       typeof pullRequest.baseRef === "string" && isWorkspaceSourceRef(pullRequest.baseRef) &&

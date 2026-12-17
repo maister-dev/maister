@@ -92,7 +92,15 @@ const PAYLOAD_PROJECTION: Readonly<Record<CommandKind, Projection>> = {
     const expected = asObject(payload.expected);
 
     return {
-      ...pickScalars(payload, ["generation", "claimId", "fence", "publication", "integration"]),
+      ...pickScalars(payload, [
+        "generation",
+        "claimId",
+        "fence",
+        "publication",
+        "integration",
+        "reviewDigest",
+        "grantRevision",
+      ]),
       expected: {
         ...pickScalars(expected, ["head", "remoteId", "targetRef", "priorTarget"]),
         ...(expected.priorTarget === null ? { priorTarget: null } : {}),

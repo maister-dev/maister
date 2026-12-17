@@ -131,6 +131,11 @@ export const WorkspacePullRequestStatusSchema = z.strictObject({
 const RetainedWorkspacePublishFields = WorkspacePublishPayloadSchema.extend({
   claimId: z.string().uuid(),
   fence: generation,
+  reviewDigest: digest.optional(),
+  grantRevision: z
+    .string()
+    .regex(/^[1-9][0-9]{0,18}$/)
+    .optional(),
 });
 export const RetainedWorkspacePublishSchema = RetainedWorkspacePublishFields.refine(
   ({ publication, expected, integration, pullRequest }) => publication === "openPullRequest"
@@ -138,6 +143,8 @@ export const RetainedWorkspacePublishSchema = RetainedWorkspacePublishFields.ref
     : !pullRequest && (!integration || (publication === "promote" && expected.priorTarget !== null)),
 );
 export const RetainedWorkspaceSyncSchema = RetainedWorkspacePublishFields.omit({
+  reviewDigest: true,
+  grantRevision: true,
   publication: true,
   integration: true,
   pullRequest: true,

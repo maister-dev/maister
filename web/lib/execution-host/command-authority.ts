@@ -13,6 +13,7 @@ import {
   STRUCTURED_ASK_UPLOAD_OBJECT_NAME,
 } from "../../../runtime/object-integrity";
 
+import { lockProjectWriteGrant } from "@/lib/project-action-authority";
 import { authorizedFlowPublication } from "@/lib/workbench-git/flow-publication-grant";
 import { wasProvenUnsent } from "./outbound-command-continuity";
 import {
@@ -617,7 +618,12 @@ export async function admitsCommandEffect(
     if (assignment.state !== "released" || targetSessionId !== assignment.executionWorkspaceId)
       return false;
     const [claim] = await db
-      .select({ id: workspaces.id })
+      .select({
+        id: workspaces.id,
+        actor: workspaces.promotionOwnerUserId,
+        projectId: runs.projectId,
+        status: runs.status,
+      })
       .from(workspaces)
       .innerJoin(runs, eq(runs.id, workspaces.runId))
       .where(and(
@@ -634,6 +640,16 @@ export async function admitsCommandEffect(
             ),
       ));
 
+    if (kind === "workspace.publish" && command.payload.reviewDigest)
+      return (
+        !!claim?.actor &&
+        !!claim.projectId &&
+        claim.status === "Review" &&
+        (await lockProjectWriteGrant(db, claim.projectId, claim.actor, [
+          "promoteRun",
+          "readRepoFiles",
+        ]))
+      );
     return !!claim;
   }
   if (kind === "runtime_object.delete" && assignment.state === "superseded") {

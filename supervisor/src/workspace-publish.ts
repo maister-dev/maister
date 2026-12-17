@@ -37,6 +37,7 @@ import {
 } from "./workspace-status";
 
 type PublishInput = Readonly<{
+  verifyBinding: () => void;
   state: HostState;
   runtimeRoot: string;
   source: string;
@@ -347,6 +348,24 @@ export async function publishOwnedWorkspace(
       );
     }
   }
+  if (request.payload.reviewDigest) {
+    const review = await readPublicationSource({
+      ...input,
+      handle,
+      generation,
+      remoteId: expected.remoteId,
+      targetRef: expected.targetRef,
+    });
+    if (
+      review.workspaceHead !== expected.head ||
+      review.reviewDigest !== request.payload.reviewDigest
+    )
+      throw publicationRefused(
+        "head_changed",
+        "The reviewed publication fingerprint changed",
+      );
+  }
+  input.verifyBinding();
   if (
     !state.claimWorkspaceGitOperation({
       commandId: command.id,
@@ -434,7 +453,27 @@ export async function openRetainedWorkspacePullRequest(
   const { workspace, git } = await ownedWorkspaceSourceGit({
     ...input, handle, generation, remoteId: expected.remoteId, targetRef: expected.targetRef,
   });
+  const verify = async (): Promise<void> => {
+    input.verifyBinding();
+    const review = await readPublicationSource({
+      ...input,
+      handle,
+      generation,
+      remoteId: expected.remoteId,
+      targetRef: expected.targetRef,
+    });
+    if (
+      review.workspaceHead !== expected.head ||
+      review.reviewDigest !== request.payload.reviewDigest
+    )
+      throw publicationRefused(
+        "head_changed",
+        "The reviewed PR fingerprint changed",
+      );
+    input.verifyBinding();
+  };
   const assertApprovedTarget = async (): Promise<void> => {
+    input.verifyBinding();
     if (await observeWorkspaceTarget(input.source, pullRequest.baseRef, git) !== pullRequest.baseCommit)
       throw publicationRefused("target_ref_changed", "The reviewed PR base advanced");
   };
@@ -452,14 +491,23 @@ export async function openRetainedWorkspacePullRequest(
   assertOwner();
   const published = await publishOwnedWorkspace(input, request);
   try {
-    const observed = await openWorkspacePullRequest(workspace, {
-      action: "open_pr",
-      remote: "origin",
-      headRef: expected.targetRef,
-      expectedHead: published.git.observedTarget,
-      repoIdentity,
-      ...pullRequest,
-    }, assertOwner, logger, assertApprovedTarget);
+    const approvedWorkspace = request.payload.grantRevision
+      ? { ...workspace, approved: { source: input.source, verify } }
+      : workspace;
+    const observed = await openWorkspacePullRequest(
+      approvedWorkspace,
+      {
+        action: "open_pr",
+        remote: "origin",
+        headRef: expected.targetRef,
+        expectedHead: published.git.observedTarget,
+        repoIdentity,
+        ...pullRequest,
+      },
+      assertOwner,
+      logger,
+      assertApprovedTarget,
+    );
     const pr = observed.pullRequest;
     if (!pr || !matchesProviderPullRequest(input.source, pr.url, pr.number))
       throw new WorkspaceGitEffectUnconfirmed("The provider did not confirm its PR");

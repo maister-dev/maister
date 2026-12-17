@@ -1463,9 +1463,17 @@ export function registerWorkspacePreparation(args: {
             throw new SupervisorError("PRECONDITION", "The publication source or checkout is unavailable", {
               details: { reason: "source_ref_unapproved" },
             });
-          assertOwner();
+          const verifyBinding = () => {
+            assertOwner();
+            const { remoteId } = request.payload.expected;
+            if (sources.get(remoteId) !== source ||
+                sources.revision?.(remoteId) !== request.payload.grantRevision ||
+                (sources.revision && (!request.payload.grantRevision || !request.payload.reviewDigest)))
+              throw new SupervisorError("FENCED","The reviewed publication binding changed");
+          };
+          verifyBinding();
           const input = {
-            state, runtimeRoot, source, runId: workspace.runId,
+            state, runtimeRoot, source, runId: workspace.runId, verifyBinding,
             assignmentId: fence.assignmentId, assignmentEpoch: fence.epoch,
           };
           return request.payload.publication === "openPullRequest"
