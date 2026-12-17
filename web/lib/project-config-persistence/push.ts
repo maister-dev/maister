@@ -1,3 +1,5 @@
+import { previewManagedPush, confirmManagedPush } from "./managed-config";
+import { localSnapshot } from "./store";
 import "server-only";
 
 import type { ConfigPushResult, ConfigPushReview } from "./contracts";
@@ -254,7 +256,9 @@ export async function previewConfigurationPush(
       "not_committed",
       "Complete or recover the local configuration commit before reviewing a push.",
     );
-  const repo = operation.snapshot.repository.repoPath;
+  if (operation.snapshot.version === 3)
+    return previewManagedPush(db, operation);
+  const repo = localSnapshot(operation).repository.repoPath;
   const policy = await inspectGit(() => pushPolicy(repo));
   const destination = `refs/heads/${operation.snapshot.repository.branch}`;
   const remoteBase = await remoteHead(repo, { url: policy.url, destination });
@@ -332,8 +336,17 @@ export async function previewConfigurationPush(
   };
 }
 
+function localPushSnapshot(intent: PushIntent): ConfigPushSnapshot {
+  if (intent.executionHostId || intent.snapshot.version !== 1)
+    throw refused(
+      "recovery_required",
+      "Managed publication requires its host receipt.",
+    );
+  return intent.snapshot;
+}
+
 async function privatePushFiles(intent: PushIntent): Promise<string[]> {
-  const snapshot = intent.snapshot;
+  const snapshot = localPushSnapshot(intent);
   const root = await realpath(join(snapshot.contentDirectory, ".."));
   const expected = join(root, `push-${intent.id}`);
 
@@ -415,6 +428,14 @@ async function cleanupPush(
 ): Promise<PushIntent> {
   if (!["succeeded", "failed", "stale"].includes(intent.state)) return intent;
   if (intent.cleanupState === "complete") return intent;
+  if (intent.executionHostId) {
+    if (!intent.acceptedAt)
+      await db
+        .update(pushes)
+        .set({ cleanupState: "complete", cleanupCheckedAt: new Date() })
+        .where(eq(pushes.id, intent.id));
+    return intent;
+  }
   let reason: typeof intent.cleanupReason = null;
 
   try {
@@ -429,9 +450,11 @@ async function cleanupPush(
     }
     for (const name of ["gate.cjs", "pre-push", "push.json"])
       if (names.includes(name))
-        await unlink(runtimePathUrl(intent.snapshot.contentDirectory, name));
+        await unlink(
+          runtimePathUrl(localPushSnapshot(intent).contentDirectory, name),
+        );
     try {
-      await rmdir(intent.snapshot.contentDirectory);
+      await rmdir(localPushSnapshot(intent).contentDirectory);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }
@@ -528,6 +551,8 @@ export async function confirmConfigurationPush(
     );
   if (["succeeded", "failed", "stale"].includes(intent.state))
     return result(await cleanupPush(db, intent, authorize));
+  if (intent.snapshot.version === 2)
+    return result(await confirmManagedPush(db, operation, intent));
   if (intent.state !== "previewed")
     throw refused(
       "recovery_required",
@@ -540,7 +565,7 @@ export async function confirmConfigurationPush(
     );
   liveOwners.add(intent.id);
   const ownerToken = randomUUID();
-  const repo = operation.snapshot.repository.repoPath;
+  const repo = localSnapshot(operation).repository.repoPath;
 
   try {
     const policy = await inspectGit(() => pushPolicy(repo));
@@ -550,10 +575,10 @@ export async function confirmConfigurationPush(
       operation.committedSha !== intent.snapshot.commitSha ||
       contentDigest(policy) !==
         contentDigest({
-          url: intent.snapshot.url,
-          policyDigest: intent.snapshot.policyDigest,
-          originalHook: intent.snapshot.originalHook,
-          hookDigest: intent.snapshot.hookDigest,
+          url: localPushSnapshot(intent).url,
+          policyDigest: localPushSnapshot(intent).policyDigest,
+          originalHook: localPushSnapshot(intent).originalHook,
+          hookDigest: localPushSnapshot(intent).hookDigest,
         }) ||
       (await remoteHead(repo, intent.snapshot)) !==
         intent.snapshot.remoteBase ||
@@ -641,13 +666,13 @@ export async function confirmConfigurationPush(
       () =>
         gitResult(repo, [
           "-c",
-          `core.hooksPath=${intent.snapshot.contentDirectory}`,
+          `core.hooksPath=${localPushSnapshot(intent).contentDirectory}`,
           "push",
           "--porcelain",
           "--no-follow-tags",
           "--recurse-submodules=no",
           "--",
-          intent.snapshot.url,
+          localPushSnapshot(intent).url,
           `${intent.snapshot.commitSha}:${intent.snapshot.destination}`,
         ]),
     );
@@ -736,6 +761,10 @@ export async function recoverConfigurationPushes(
     );
 
   for (const intent of intents) {
+    if (intent.snapshot.version === 2) {
+      await confirmManagedPush(db, operation, intent);
+      continue;
+    }
     if (liveOwners.has(intent.id))
       throw refused(
         "operation_busy",
@@ -746,14 +775,14 @@ export async function recoverConfigurationPushes(
       intent.processGroup,
     );
     const observed = await remoteHead(
-      operation.snapshot.repository.repoPath,
-      intent.snapshot,
+      localSnapshot(operation).repository.repoPath,
+      localPushSnapshot(intent),
     );
     const succeeded =
       observed === intent.snapshot.commitSha ||
       (observed !== null &&
         (
-          await gitResult(operation.snapshot.repository.repoPath, [
+          await gitResult(localSnapshot(operation).repository.repoPath, [
             "merge-base",
             "--is-ancestor",
             intent.snapshot.commitSha,

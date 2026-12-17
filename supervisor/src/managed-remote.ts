@@ -118,6 +118,61 @@ async function refresh(
   return tracking;
 }
 
+async function pushObservedHead(
+  git: Git,
+  locator: string,
+  remoteId: string,
+  target: string,
+  before: { head: string; clean: boolean },
+  expectedHead: string | null,
+  observed: string | null,
+): Promise<string> {
+  if (observed === before.head) return observed;
+  if (observed !== expectedHead) stale();
+  if (!before.clean) stale();
+  if (observed) {
+    await refresh(git, locator, remoteId, target, observed);
+    if ((await git(["merge-base", observed, before.head])) !== observed)
+      stale();
+  }
+  // A lease closes the race after the fast-forward check, including observed absence.
+  await git([
+    "push",
+    "--no-follow-tags",
+    "--recurse-submodules=no",
+    "--force-with-lease=" + target + ":" + (observed ?? ""),
+    "--",
+    locator,
+    before.head + ":" + target,
+  ]);
+  const published = await observe(git, locator, target);
+  if (published !== before.head)
+    throw new SupervisorError(
+      "PRECONDITION",
+      "Remote publication is unconfirmed",
+    );
+  return published;
+}
+export async function pushConfigHead(
+  git: Git,
+  origin: string,
+  branch: string,
+  head: string,
+  expectedRemote: string | null,
+): Promise<string> {
+  if ((await remoteAddress(git, "origin")) !== origin) stale();
+  const observed = await observe(git, origin, branch);
+  return pushObservedHead(
+    git,
+    origin,
+    "origin",
+    branch,
+    { head, clean: true },
+    expectedRemote,
+    observed,
+  );
+}
+
 export async function runRemoteChange(
   path: string,
   git: Git,
@@ -182,34 +237,19 @@ export async function runRemoteChange(
   const locator = await remoteAddress(git, remoteId);
   const target = claim.action === "upstream" ? claim.upstream : branch;
   const observed = await observe(git, locator, target);
-  if (claim.action === "push" && observed === before.head)
-    return changed(observed);
+  if (claim.action === "push")
+    return changed(
+      await pushObservedHead(
+        git,
+        locator,
+        remoteId,
+        target,
+        before,
+        expectedHead,
+        observed,
+      ),
+    );
   if (observed !== expectedHead) stale();
-  if (claim.action === "push") {
-    if (!before.clean) stale();
-    if (observed) {
-      await refresh(git, locator, remoteId, target, observed);
-      if ((await git(["merge-base", observed, before.head])) !== observed)
-        stale();
-    }
-    // A lease closes the race after the fast-forward check, including observed absence.
-    await git([
-      "push",
-      "--no-follow-tags",
-      "--recurse-submodules=no",
-      "--force-with-lease=" + target + ":" + (observed ?? ""),
-      "--",
-      locator,
-      before.head + ":" + target,
-    ]);
-    const published = await observe(git, locator, target);
-    if (published !== before.head)
-      throw new SupervisorError(
-        "PRECONDITION",
-        "Remote publication is unconfirmed",
-      );
-    return changed(published);
-  }
   if (!observed) stale();
   const tracking = await refresh(git, locator, remoteId, target, observed);
   if (claim.action === "upstream") {

@@ -1,3 +1,4 @@
+import { localSnapshot } from "./store";
 import "server-only";
 
 import type { ConfigPersistSnapshot } from "./types";
@@ -54,7 +55,7 @@ async function assertOperationPathsAbsent(
 async function observePartialPublication(
   operation: Pick<ConfigOperation, "snapshot" | "preparedSha">,
 ): Promise<RepositoryObservation> {
-  const snapshot = operation.snapshot;
+  const snapshot = localSnapshot(operation);
   const repo = snapshot.repository.repoPath;
   const observed = await inspectRepository({
     repoPath: repo,
@@ -115,7 +116,7 @@ export async function assertPublicationSeam(
 export async function inspectPartialPublication(
   operation: ConfigOperation,
 ): Promise<"old" | "new"> {
-  const snapshot = operation.snapshot;
+  const snapshot = localSnapshot(operation);
   const observed = await inspectRepository({
     repoPath: snapshot.repository.repoPath,
     mainBranch: snapshot.repository.branch,
@@ -144,7 +145,7 @@ export async function assertPartialPublicationSeam(
     observed.blocker !== "operation_in_progress"
   )
     throw uncertain();
-  const repo = operation.snapshot.repository.repoPath;
+  const repo = localSnapshot(operation).repository.repoPath;
 
   await assertOperationPathsAbsent(repo, [
     ...GIT_OPERATION_PATHS,
@@ -156,7 +157,7 @@ export async function assertPartialPublicationSeam(
 export async function unpublishedOperationCanClose(
   operation: ConfigOperation,
 ): Promise<boolean> {
-  const snapshot = operation.snapshot;
+  const snapshot = localSnapshot(operation);
   const observed = await inspectRepository({
     repoPath: snapshot.repository.repoPath,
     mainBranch: snapshot.repository.branch,

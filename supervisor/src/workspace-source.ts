@@ -75,6 +75,7 @@ export async function executeWorkspaceGitBytes(
   options: Readonly<{
     timeout?: number;
     indexFile?: string;
+    commitDate?: string;
     maxBuffer?: number;
     previewObjects?: GitPreviewObjectEnvironment;
   }> = {},
@@ -85,6 +86,10 @@ export async function executeWorkspaceGitBytes(
   };
 
   if (options.indexFile !== undefined) env.GIT_INDEX_FILE = options.indexFile;
+  if (options.commitDate !== undefined) {
+    env.GIT_AUTHOR_DATE = options.commitDate;
+    env.GIT_COMMITTER_DATE = options.commitDate;
+  }
   for (const name of GIT_ENVIRONMENT) {
     const value = process.env[name];
 

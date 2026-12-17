@@ -5,7 +5,8 @@ import {
 } from "./registration-inspection";
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
-import { open, rm, writeFile } from "node:fs/promises";
+import { stageProjectInput } from "./managed-project-input";
+import { open, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 
@@ -18,11 +19,14 @@ import { EXECUTION_HOST_KEY_HEADER } from "../../runtime/execution-host-address"
 import {
   readProjectMutation,
   readProjectDisposal,
+  readConfigCommit,
+  readConfigPush,
   readProjectLookup,
   readProjectRetirement,
 } from "../../runtime/execution-host-project-operation";
 
 import { registerRepositoryReads } from "./repository-read-spool";
+import { applyManagedConfig } from "./managed-project-config";
 import { disposeManagedCheckout } from "./managed-checkout-disposal";
 import { acquireManagedCheckout } from "./managed-project-checkout";
 import { SupervisorError } from "./types";
@@ -144,11 +148,11 @@ export function registerProjectOperations(
         createHash("sha256").update(bytes).digest("hex") !== object.sha256
       )
         return reply.code(409).send(conflict);
-      const path = join(
-        await privateDirectory(state.stateDirReal, "project-inputs"),
-        object.objectId,
-      );
-      await writeFile(path, bytes, { mode: 0o600, flag: "wx", flush: true });
+      try {
+        await stageProjectInput(state.stateDirReal, object, bytes);
+      } catch (error) {
+        return refuse(reply, error);
+      }
       return reply.code(204).send();
     },
   });
@@ -174,6 +178,30 @@ export function registerProjectOperations(
       }
     },
   );
+  for (const [path, parse] of [
+    ["config-commit", readConfigCommit],
+    ["config-push", readConfigPush],
+  ] as const) {
+    app.post<{ Params: { id: string } }>(
+      "/v1/projects/:id/" + path,
+      { onRequest, bodyLimit: 4096 },
+      async (request, reply) => {
+        let claim;
+        try {
+          claim = parse(request.body);
+        } catch {
+          return reply.code(400).send(invalid);
+        }
+        if (claim.projectId !== request.params.id)
+          return reply.code(409).send(conflict);
+        try {
+          return reply.code(202).send(await applyManagedConfig(state, claim));
+        } catch (error) {
+          return refuse(reply, error);
+        }
+      },
+    );
+  }
   app.post<{ Params: { id: string } }>(
     "/v1/projects/:id/checkout-disposal",
     { onRequest, bodyLimit: 4096 },
@@ -255,6 +283,18 @@ export function registerProjectOperations(
         return reply.code(409).send(conflict);
       try {
         const receipt = state.projectOperations.retire(ack);
+        if (
+          state.projectOperations.retiredConfigInput(ack) &&
+          state.stateDirReal
+        ) {
+          await rm(
+            join(
+              await privateDirectory(state.stateDirReal, "project-inputs"),
+              ack.operationId,
+            ),
+            { force: true },
+          );
+        }
         const object = state.projectOperations.retiredObject(ack);
         if (object?.byteLength && state.stateDirReal)
           await rm(

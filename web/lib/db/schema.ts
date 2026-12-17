@@ -92,6 +92,8 @@ import type {
 import type {
   ConfigPersistSnapshot,
   ConfigPushSnapshot,
+  ManagedConfigSnapshot,
+  ManagedPushSnapshot,
 } from "@/lib/project-config-persistence/types";
 import type { GatePermissionResume } from "@/lib/flows/graph/gate-permission-resume";
 import type {
@@ -14014,7 +14016,7 @@ export const projectConfigPersistOperations = pgTable(
     state: text("state", { enum: CONFIG_PERSIST_STATES })
       .notNull()
       .default("previewed"),
-    snapshot: jsonb("snapshot").$type<ConfigPersistSnapshot>().notNull(),
+    snapshot: jsonb("snapshot").$type<ConfigPersistSnapshot | ManagedConfigSnapshot>().notNull(),
     snapshotDigest: text("snapshot_digest").notNull(),
     expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
     acceptedAt: timestamp("accepted_at", { withTimezone: true }),
@@ -14115,7 +14117,7 @@ export const projectConfigPushIntents = pgTable(
     state: text("state", { enum: CONFIG_PUSH_STATES })
       .notNull()
       .default("previewed"),
-    snapshot: jsonb("snapshot").$type<ConfigPushSnapshot>().notNull(),
+    snapshot: jsonb("snapshot").$type<ConfigPushSnapshot | ManagedPushSnapshot>().notNull(),
     snapshotDigest: text("snapshot_digest").notNull(),
     expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
     acceptedAt: timestamp("accepted_at", { withTimezone: true }),

@@ -1,3 +1,4 @@
+import { localSnapshot } from "./store";
 import "server-only";
 
 import type { ConfigOperation, PersistenceDb } from "./store";
@@ -43,7 +44,7 @@ function preservePrivateOutput(): MaisterError {
 }
 
 async function removeReviewedFiles(operation: ConfigOperation): Promise<void> {
-  const snapshot = operation.snapshot;
+  const snapshot = localSnapshot(operation);
   const directory = join(
     await configReviewRoot(snapshot.repository.repoPath),
     operation.id,
@@ -159,6 +160,14 @@ export async function cleanupConfigOperation(
   if (!["committed", "noop", "stale", "failed"].includes(operation.state))
     return;
   if (operation.cleanupState === "complete") return;
+  if (operation.executionHostId) {
+    if (!operation.acceptedAt)
+      await db
+        .update(operations)
+        .set({ cleanupState: "complete", cleanupCheckedAt: new Date() })
+        .where(eq(operations.id, operation.id));
+    return;
+  }
   const [unsettled] = await db
     .select({ id: pushes.id })
     .from(pushes)
@@ -174,10 +183,10 @@ export async function cleanupConfigOperation(
   let reason: ConfigCleanupReason | null = null;
 
   try {
-    if (operation.snapshot.contentDirectory) {
+    if (localSnapshot(operation).contentDirectory) {
       await authorize();
       const fence = await acquireRepositoryFence(
-        operation.snapshot.repository.repoPath,
+        localSnapshot(operation).repository.repoPath,
         operation.id,
       );
 

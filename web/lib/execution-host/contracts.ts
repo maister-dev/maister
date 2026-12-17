@@ -282,6 +282,8 @@ export interface ExecutionHostTransport {
   inspectRegistrationSource?(request: ProjectOperationRelay & { operation: "inspectRegistrationSource" }): Promise<ExecutionHostReadResult>;
   manageProjectRemotes?(request: ProjectOperationRelay & { operation: "manageProjectRemotes" }): Promise<ExecutionHostReadResult>;
   disposeProjectCheckout?(request: ProjectOperationRelay & { operation: "disposeProjectCheckout" }): Promise<ExecutionHostReadResult>;
+  persistProjectConfig?(request: ProjectOperationRelay & { operation: "persistProjectConfig" }): Promise<ExecutionHostReadResult>;
+  pushProjectConfig?(request: ProjectOperationRelay & { operation: "pushProjectConfig" }): Promise<ExecutionHostReadResult>;
   transferProjectWindow?(request: ProjectOperationRelay & { operation: "transferProjectWindow" }): Promise<ExecutionHostReadResult>;
   getProjectOperationReceipt?(request: ProjectOperationRelay & { operation: "getProjectOperationReceipt" }): Promise<ExecutionHostReadResult>;
   retireProjectOperation?(request: ProjectOperationRelay & { operation: "retireProjectOperation" }): Promise<ExecutionHostReadResult>;

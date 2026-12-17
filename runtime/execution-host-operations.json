@@ -9,6 +9,8 @@
     "inspectRegistrationSource": { "token": "project.remote-source.v1", "required": true },
     "manageProjectRemotes": { "token": "project.managed-git.v1", "required": true },
     "disposeProjectCheckout": { "token": "project.managed-git.v1", "required": true },
+    "persistProjectConfig": { "token": "project.managed-git.v1", "required": true },
+    "pushProjectConfig": { "token": "project.managed-git.v1", "required": true },
     "checkProjectRunner": { "token": "project.runner.smoke-check.v1", "required": true },
     "probeProjectFacade": { "token": "project.facade.https-proof.v1", "required": false },
     "sendRetainedWorkspaceCommand": { "token": "workspace.retained.v1", "required": true },
@@ -83,6 +85,22 @@
       "outcome": "reconcileReceipt"
     },
     "disposeProjectCheckout": {
+      "profile": "control",
+      "direction": "webToHost",
+      "authority": "projectSettings",
+      "owner": "project_host_operations and non_run_command_receipts",
+      "deadlineMs": 60000,
+      "outcome": "reconcileReceipt"
+    },
+    "persistProjectConfig": {
+      "profile": "control",
+      "direction": "webToHost",
+      "authority": "projectSettings",
+      "owner": "project_host_operations and non_run_command_receipts",
+      "deadlineMs": 60000,
+      "outcome": "reconcileReceipt"
+    },
+    "pushProjectConfig": {
       "profile": "control",
       "direction": "webToHost",
       "authority": "projectSettings",

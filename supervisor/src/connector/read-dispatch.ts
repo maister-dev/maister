@@ -384,6 +384,16 @@ function workloadRequest(request: Exclude<JsonControl, { operation: "transferPro
         path: "/v1/projects/" + encodeURIComponent(request.arguments[0].projectId) + "/checkout-disposal",
         body: JSON.stringify(request.arguments[0]),
       };
+    case "persistProjectConfig":
+      return {
+        path: "/v1/projects/" + encodeURIComponent(request.arguments[0].projectId) + "/config-commit",
+        body: JSON.stringify(request.arguments[0]),
+      };
+    case "pushProjectConfig":
+      return {
+        path: "/v1/projects/" + encodeURIComponent(request.arguments[0].projectId) + "/config-push",
+        body: JSON.stringify(request.arguments[0]),
+      };
     case "manageProjectRemotes":
       return {
         path: "/v1/projects/" + encodeURIComponent(request.arguments[0].projectId) + "/remotes",

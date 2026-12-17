@@ -6,6 +6,7 @@ import {
 import type { DatabaseSync } from "node:sqlite";
 import type {
   ProjectMutation,
+  ProjectConfigCommand,
   ProjectDisposal,
   ProjectLookup,
   ProjectObject,
@@ -19,6 +20,9 @@ import { createHash } from "node:crypto";
 import { join } from "node:path";
 
 import {
+  configDestinationDigest,
+  readConfigCommit,
+  readConfigPush,
   projectRemoteTargetDigest,
   isAcquisition,
   projectReceiptDigest,
@@ -82,7 +86,8 @@ type OriginProof = Pick<
   ProjectMutation,
   "checkoutGeneration" | "grantRevision" | "sourceRevision" | "branch" | "fence"
 > & { snapshot: string };
-type Checkout = Readonly<{ locator: string; path: string }>;
+type Writer = ProjectMutation | ProjectConfigCommand;
+type Checkout = Readonly<{ locator: string; branch: string; path: string }>;
 type Acceptance =
   | { kind: "execute"; checkout: Checkout }
   | { kind: "replay"; receipt: ProjectReceipt };
@@ -111,28 +116,31 @@ function receiptOf(row: StoredReceipt, key: ProjectLookup): ProjectReceipt {
   });
 }
 
-function checkoutForClaim(
-  ctx: ReceiptContext,
-  claim: ProjectMutation,
-): Checkout {
+function checkoutForClaim(ctx: ReceiptContext, claim: Writer): Checkout {
   const binding = ctx.db
     .prepare(
-      `SELECT locator FROM host_project_bindings WHERE repository_id=? AND project_id=?
-    AND revision=? AND source_revision=? AND ref=? AND locator IS NOT NULL`,
+      `SELECT locator,ref FROM host_project_bindings WHERE repository_id=? AND project_id=?
+    AND revision=? AND source_revision=? AND locator IS NOT NULL`,
     )
     .get(
       claim.projectId,
       claim.projectId,
       BigInt(claim.grantRevision),
       claim.sourceRevision,
-      claim.branch,
     );
   if (
     typeof binding?.locator !== "string" ||
-    claim.targetDigest !==
-      (isAcquisition(claim)
-        ? projectRemoteTargetDigest(binding.locator, claim.branch)
-        : managedRemoteDigest(binding.locator, claim.branch, claim))
+    typeof binding.ref !== "string" ||
+    ("action" in claim &&
+      (claim.branch !== binding.ref ||
+        claim.targetDigest !==
+          (isAcquisition(claim)
+            ? projectRemoteTargetDigest(binding.locator, claim.branch)
+            : managedRemoteDigest(binding.locator, claim.branch, claim)))) ||
+    ("commit" in claim &&
+      (binding.ref !== claim.ref ||
+        claim.destinationDigest !==
+          configDestinationDigest(binding.locator, claim.ref)))
   ) {
     throw new SupervisorError(
       "PRECONDITION",
@@ -147,6 +155,7 @@ function checkoutForClaim(
   const projectKey = createHash("sha256").update(claim.projectId).digest("hex");
   return {
     locator: binding.locator,
+    branch: binding.ref,
     path: join(
       ctx.stateDirReal,
       "managed-projects",
@@ -158,7 +167,7 @@ function checkoutForClaim(
 
 function reserveCheckout(
   ctx: ReceiptContext,
-  claim: ProjectMutation,
+  claim: Writer,
   checkout: Checkout,
   stamp: string,
 ): void {
@@ -281,8 +290,21 @@ export function projectReceiptStore(ctx: ReceiptContext) {
       return null;
     });
   }
-  function acceptFetch(input: ProjectMutation): Acceptance {
-    const claim = readProjectMutation(input);
+  function validateWriter(input: Writer): Writer {
+    return "action" in input
+      ? readProjectMutation(input)
+      : "projection" in input
+        ? readConfigCommit(input)
+        : readConfigPush(input);
+  }
+  function acceptWriter(input: Writer): Acceptance {
+    const claim = validateWriter(input);
+    const purpose =
+      "action" in claim
+        ? "remote_mutation"
+        : "projection" in claim
+          ? "config_commit"
+          : "config_push";
     return write(() => {
       const receipt = lookup(claim);
       if (receipt) return { kind: "replay", receipt };
@@ -298,7 +320,7 @@ export function projectReceiptStore(ctx: ReceiptContext) {
           );
         checkout = checkoutForClaim(ctx, claim);
         if (
-          !isAcquisition(claim) &&
+          (!("action" in claim) || !isAcquisition(claim)) &&
           !db
             .prepare(
               "SELECT 1 FROM managed_project_checkouts WHERE project_id=? AND checkout_generation=? AND removed_at IS NULL",
@@ -327,9 +349,10 @@ export function projectReceiptStore(ctx: ReceiptContext) {
       db.prepare(
         `INSERT INTO non_run_command_receipts
         (operation_id,purpose,host_key,host_id,store_id,project_id,authority_digest,request_sha256,phase,error_json,created_at,updated_at,expires_at)
-        VALUES (?,'remote_mutation',?,?,?,?,?,?,?,?,?,?,?)`,
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       ).run(
         claim.operationId,
+        purpose,
         ctx.hostKey,
         claim.hostId,
         ctx.storeId,
@@ -471,7 +494,7 @@ export function projectReceiptStore(ctx: ReceiptContext) {
     return disposalOwner(claim);
   }
 
-  function assertWriter(claim: ProjectMutation | ProjectDisposal): void {
+  function assertWriter(claim: Writer | ProjectDisposal): void {
     const active = lookup(claim);
     if (
       (active?.phase !== "accepted" && active?.phase !== "indeterminate") ||
@@ -490,9 +513,9 @@ export function projectReceiptStore(ctx: ReceiptContext) {
     )
       conflict();
   }
-  function requireWriter(claim: ProjectMutation): Checkout {
+  function requireWriter(claim: Writer): Checkout {
     assertWriter(claim);
-    return checkoutForClaim(ctx, readProjectMutation(claim));
+    return checkoutForClaim(ctx, validateWriter(claim));
   }
   function settle(value: ProjectReceipt, proof?: OriginProof): ProjectReceipt {
     const receipt = readProjectReceipt(value);
@@ -582,6 +605,10 @@ export function projectReceiptStore(ctx: ReceiptContext) {
         object.byteLength,
       );
   }
+  function retiredConfigInput(key: ProjectLookup): boolean {
+    const row = load(key);
+    return !!row?.retired_at && row.purpose === "config_commit";
+  }
   function retiredObject(key: ProjectLookup): ProjectObject | null {
     const row = load(key);
     if (!row?.retired_at) return null;
@@ -591,7 +618,9 @@ export function projectReceiptStore(ctx: ReceiptContext) {
   return {
     resultHeld,
     retiredObject,
-    acceptFetch,
+    retiredConfigInput,
+    acceptFetch: (claim: ProjectMutation) => acceptWriter(claim),
+    acceptConfig: (claim: ProjectConfigCommand) => acceptWriter(claim),
     acceptDisposal,
     requireDisposal,
     acceptInspection,

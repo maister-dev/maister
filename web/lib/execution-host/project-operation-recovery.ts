@@ -1,4 +1,9 @@
 import "server-only";
+import {
+  compactConfigReceipts,
+  rejectConfig,
+} from "./project-config-authority";
+import { projectConfigPushIntents as pushes } from "@/lib/db/schema";
 
 import type { Db } from "./db";
 import type { ProjectOperationRelay } from "../../../runtime/execution-host-project-operation";
@@ -72,8 +77,18 @@ async function deferDelivery(
       !row.acceptedAt &&
       stage === "before_send" &&
       (request.operation === "manageProjectRemotes" ||
+        request.operation === "persistProjectConfig" ||
+        request.operation === "pushProjectConfig" ||
         request.operation === "disposeProjectCheckout" ||
         request.operation === "inspectRegistrationSource");
+    if (!unsent && row.purpose === "config_push" && !row.completedAt) {
+      await tx
+        .update(pushes)
+        .set({ state: "unknown", errorReason: "push_failed", updatedAt: now })
+        .where(
+          and(eq(pushes.hostOperationId, row.id), eq(pushes.state, "pending")),
+        );
+    }
     const withdrawn =
       isMaisterError(error) &&
       (error.code === "UNAUTHORIZED" ||
@@ -82,6 +97,8 @@ async function deferDelivery(
     // Once an effect is known, a withdrawn grant allows settlement without reading the private result.
     const withheld =
       withdrawn &&
+      row.purpose !== "config_commit" &&
+      row.purpose !== "config_push" &&
       stage === "before_send" &&
       request.operation === "transferProjectWindow" &&
       row.completedAt &&
@@ -163,11 +180,21 @@ export async function reconcileProjectOperation(
       if (await applyStoredResult(db, request)) continue;
       if (
         request.operation === "manageProjectRemotes" ||
+        request.operation === "persistProjectConfig" ||
+        request.operation === "pushProjectConfig" ||
         request.operation === "disposeProjectCheckout" ||
         request.operation === "inspectRegistrationSource"
       ) {
         // Check current permission here and again when the delivering replica constructs the command.
         await projectWorkloadControl(db, lease, request);
+      }
+      if (request.operation === "persistProjectConfig") {
+        const input = await deliver(db, row.executionHostId, {
+          operation: "transferProjectWindow",
+          arguments: request.arguments,
+        });
+        if (input.status !== 204 || input.body !== null)
+          throw new Error("Configuration projection was not delivered");
       }
       stage = "possibly_sent";
       const result = await deliver(db, row.executionHostId, request);
@@ -214,6 +241,8 @@ export async function recoverProjectOperations(db: Db): Promise<void> {
       )
       .returning();
     for (const row of cancelled)
+      await rejectConfig(tx, row, await databaseNow(tx));
+    for (const row of cancelled)
       if (row.registrationIntentId)
         await failInspection(tx, row, {
           errorCode: "EXECUTOR_UNAVAILABLE",
@@ -249,5 +278,6 @@ export async function recoverProjectOperations(db: Db): Promise<void> {
       }
     }),
   );
+  await compactConfigReceipts(db);
   await purgeExpiredProjectTransfers(db);
 }

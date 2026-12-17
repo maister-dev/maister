@@ -1,4 +1,10 @@
 import "server-only";
+import {
+  activeConfig,
+  retireConfig,
+  rejectConfig,
+  verifyConfigResult,
+} from "./project-config-authority";
 import { managedRemoteDigest } from "../../../runtime/managed-remote";
 import {
   checkedManagedResult,
@@ -288,10 +294,41 @@ async function queueRemoteOperation(
   });
 }
 
+function writerMethod(row: Operation): ProjectOperationRelay["operation"] {
+  switch (row.purpose) {
+    case "remote_mutation":
+      return "manageProjectRemotes";
+    case "registration_inspect":
+      return "inspectRegistrationSource";
+    case "checkout_disposal":
+      return "disposeProjectCheckout";
+    case "config_commit":
+      return "persistProjectConfig";
+    case "config_push":
+      return "pushProjectConfig";
+    default:
+      conflict();
+  }
+}
+function receiptStatus(operation: ProjectOperationRelay["operation"]): number {
+  return [
+    "manageProjectRemotes",
+    "disposeProjectCheckout",
+    "persistProjectConfig",
+    "pushProjectConfig",
+  ].includes(operation)
+    ? 202
+    : 200;
+}
+
 function resumableWriter(row: Operation, now: Date): boolean {
   return (
-    (row.purpose === "remote_mutation" ||
-      row.purpose === "checkout_disposal") &&
+    [
+      "remote_mutation",
+      "checkout_disposal",
+      "config_commit",
+      "config_push",
+    ].includes(row.purpose) &&
     row.acceptedAt !== null &&
     !row.completedAt &&
     row.deadlineAt > now &&
@@ -330,6 +367,7 @@ export async function claimProjectOperation(
     // Unknown delivery still goes through lookup on the original store.
     const send = row.state === "queued";
     if (send && (row.deadlineAt <= now || row.attempts >= row.maxAttempts)) {
+      await rejectConfig(tx, row, now);
       if (row.registrationIntentId)
         await failInspection(tx, row, {
           errorCode: "EXECUTOR_UNAVAILABLE",
@@ -362,11 +400,7 @@ export async function claimProjectOperation(
     return {
       operation:
         send || resumableWriter(row, now)
-          ? row.purpose === "registration_inspect"
-            ? "inspectRegistrationSource"
-            : row.purpose === "checkout_disposal"
-              ? "disposeProjectCheckout"
-              : "manageProjectRemotes"
+          ? writerMethod(row)
           : row.completedAt
             ? "transferProjectWindow"
             : "getProjectOperationReceipt",
@@ -410,19 +444,15 @@ function matchesClaim(
     row.claimToken === relay.arguments[2] &&
     !!row.leaseExpiresAt &&
     row.leaseExpiresAt > now &&
-    (relay.operation === "manageProjectRemotes" ||
-    relay.operation === "disposeProjectCheckout" ||
-    relay.operation === "inspectRegistrationSource"
-      ? (row.state === "delivering" ||
+    (relay.operation === "getProjectOperationReceipt" ||
+    (relay.operation === "transferProjectWindow" && row.completedAt)
+      ? row.state === "reconciliation_required"
+      : (relay.operation === writerMethod(row) ||
+          (row.purpose === "config_commit" &&
+            relay.operation === "transferProjectWindow")) &&
+        (row.state === "delivering" ||
           (row.state === "reconciliation_required" &&
-            resumableWriter(row, now))) &&
-        ((relay.operation === "disposeProjectCheckout" &&
-          row.purpose === "checkout_disposal") ||
-          (relay.operation === "manageProjectRemotes" &&
-            row.purpose === "remote_mutation") ||
-          (relay.operation === "inspectRegistrationSource" &&
-            row.purpose === "registration_inspect"))
-      : row.state === "reconciliation_required")
+            resumableWriter(row, now))))
   );
 }
 
@@ -470,6 +500,17 @@ export async function projectWorkloadControl(
       arguments: [{ ...lookup(row), appliedDigest: relay.arguments[2] }],
     };
   if (row.deadlineAt <= now) conflict();
+  if (
+    relay.operation === "persistProjectConfig" ||
+    relay.operation === "pushProjectConfig"
+  ) {
+    const { command } = await activeConfig(db, row);
+    if (relay.operation === "persistProjectConfig" && "projection" in command)
+      return { operation: relay.operation, arguments: [command] };
+    if (relay.operation === "pushProjectConfig" && "commit" in command)
+      return { operation: relay.operation, arguments: [command] };
+    conflict();
+  }
   if (relay.operation === "disposeProjectCheckout")
     return {
       operation: relay.operation,
@@ -491,14 +532,7 @@ function matchingReply(
   relay: ProjectOperationRelay,
   reply: ExecutionHostReadResult,
 ): ProjectReceipt {
-  if (
-    reply.status !==
-    (relay.operation === "manageProjectRemotes" ||
-    relay.operation === "disposeProjectCheckout"
-      ? 202
-      : 200)
-  )
-    conflict();
+  if (reply.status !== receiptStatus(relay.operation)) conflict();
   const receipt =
     relay.operation === "inspectRegistrationSource"
       ? discoveryReceipt(lookup(row), readDiscoveryPreview(reply.body))
@@ -536,8 +570,9 @@ async function applyProjectResult(
       if (!receipt.preview) conflict();
       failure = await applyInspection(tx, row, receipt.preview, bytes);
     } else {
-      const claim = await activeFetch(tx, row);
-      await checkedManagedResult(tx, claim, bytes);
+      if (row.purpose === "config_commit" || row.purpose === "config_push")
+        await verifyConfigResult(tx, row, bytes, now);
+      else await checkedManagedResult(tx, await activeFetch(tx, row), bytes);
     }
   }
   await tx
@@ -576,6 +611,8 @@ export async function applyStoredResult(
       // Recheck before forwarding a ticket request, even if no gateway is reachable.
       if (row.purpose === "registration_inspect")
         await activeInspection(tx, row);
+      else if (row.purpose === "config_commit" || row.purpose === "config_push")
+        await activeConfig(tx, row);
       else await activeFetch(tx, row);
       return false;
     }
@@ -604,6 +641,7 @@ export async function recordProjectReply(
     const receipt = matchingReply(row, relay, reply);
     if (relay.operation === "retireProjectOperation") {
       if (receipt.phase !== "retired") conflict();
+      await retireConfig(tx, row, now);
       await tx
         .update(ops)
         .set({ retiredAt: now, updatedAt: now })
@@ -611,6 +649,7 @@ export async function recordProjectReply(
       return;
     }
     if (receipt.phase === "retired") conflict();
+    if (receipt.phase === "rejected") await rejectConfig(tx, row, now);
     if (receipt.phase === "rejected" && row.registrationIntentId)
       await failInspection(tx, row, {
         errorCode: receipt.error.code,
@@ -717,11 +756,7 @@ export function checkedProjectRelayReply(
     receipt.storeId !== lease.storeId ||
     receipt.requestDigest !== request.arguments[1] ||
     receipt.operationId !== request.arguments[0] ||
-    result.status !==
-      (request.operation === "manageProjectRemotes" ||
-      request.operation === "disposeProjectCheckout"
-        ? 202
-        : 200)
+    result.status !== receiptStatus(request.operation)
   )
     conflict();
   return { status: result.status, body: receipt };
@@ -755,6 +790,8 @@ export async function retryProjectOperation(db: Db, owner: Owner, id: string) {
     if (row.state === "queued") {
       if (row.deadlineAt <= now || row.attempts >= row.maxAttempts) conflict();
       if (row.purpose === "checkout_disposal") await activeDisposal(tx, row);
+      else if (row.purpose === "config_commit" || row.purpose === "config_push")
+        await activeConfig(tx, row);
       else await activeFetch(tx, row);
     }
     await tx

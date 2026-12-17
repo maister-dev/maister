@@ -1,5 +1,6 @@
 import "server-only";
-import { assembledRead,requireReadObject } from "./repository-transfer";
+import { activeConfig } from "./project-config-authority";
+import { assembledRead, requireReadObject } from "./repository-transfer";
 import { activeInspection } from "@/lib/project-registration-intent";
 
 import type { Db } from "./db";
@@ -55,8 +56,79 @@ async function authorizedResult(db: Db, id: string) {
   const claim =
     row.purpose === "registration_inspect"
       ? await activeInspection(db, row)
-      : await activeFetch(db, row);
+      : row.purpose === "config_commit" || row.purpose === "config_push"
+        ? (await activeConfig(db, row)).command
+        : await activeFetch(db, row);
   return { row, result: receipt.result, claim };
+}
+
+async function configInput(tx: Db, operationId: string) {
+  const [owner] = await tx
+    .select()
+    .from(ops)
+    .where(eq(ops.id, operationId))
+    .for("share");
+  if (
+    !owner ||
+    owner.purpose !== "config_commit" ||
+    owner.completedAt ||
+    !owner.claimToken ||
+    !owner.leaseExpiresAt ||
+    owner.leaseExpiresAt <= (await databaseNow(tx)) ||
+    owner.deadlineAt <= (await databaseNow(tx))
+  )
+    invalid();
+  const { command, bytes } = await activeConfig(tx, owner);
+  if (!("projection" in command) || !bytes) invalid();
+  return { command, bytes };
+}
+
+/** Each delivery has a separate sealed database record, including retries after losing the HTTP response. */
+async function issueConfigInput(
+  tx: Db,
+  operationId: string,
+  current: ActiveDeliveryLease,
+  correlationId: string,
+) {
+  const { command, bytes } = await configInput(tx, operationId);
+  if (command.hostId !== current.hostId || command.storeId !== current.storeId)
+    invalid();
+  const { projection } = command;
+  const now = await databaseNow(tx);
+  const [object] = await tx
+    .insert(objects)
+    .values({
+      id: randomUUID(),
+      operationId,
+      projectId: command.projectId,
+      executionHostId: command.hostId,
+      hostStoreId: command.storeId,
+      direction: "toHost",
+      authorityDigest: command.authorityDigest,
+      requestDigest: command.requestDigest,
+      sha256: projection.sha256,
+      byteLength: BigInt(bytes.length),
+      expiresAt: new Date(command.deadline),
+    })
+    .returning();
+  const [ticket] = await tx
+    .insert(windows)
+    .values({
+      ticketId: randomUUID(),
+      objectId: object.id,
+      sessionId: current.sessionId,
+      generation: current.generation,
+      correlationId,
+      startByte: 0n,
+      byteLength: bytes.length,
+      sha256: projection.sha256,
+      body: bytes,
+      expiresAt: new Date(
+        Math.min(now.getTime() + 30000, object.expiresAt.getTime()),
+      ),
+    })
+    .returning();
+  return windowOffer({ ...object, id: projection.objectId }, ticket);
 }
 
 export async function issueProjectWindow(
@@ -67,6 +139,12 @@ export async function issueProjectWindow(
 ): Promise<TransferWindow> {
   return db.transaction(async (tx) => {
     const current = await currentProjectLease(tx, lease);
+    const [operation] = await tx
+      .select({ purpose: ops.purpose, completedAt: ops.completedAt })
+      .from(ops)
+      .where(eq(ops.id, id));
+    if (operation?.purpose === "config_commit" && !operation.completedAt)
+      return issueConfigInput(tx, id, current, correlationId);
     const { row, result, claim } = await authorizedResult(tx, id);
     if (
       row.executionHostId !== current.hostId ||
@@ -174,14 +252,25 @@ async function authorizedWindow(tx: Db, request: Request, ticketId: string) {
     .innerJoin(objects, eq(objects.id, windows.objectId))
     .where(eq(windows.ticketId, ticketId))
     .for("update");
+  if (!match || match.ticket.consumedAt || match.object.sealedAt) invalid();
+  const { object, ticket } = match;
+  const input =
+    object.direction === "toHost" && object.operationId
+      ? await configInput(tx, object.operationId)
+      : null;
   if (
-    !match ||
-    match.ticket.consumedAt ||
-    match.object.sealedAt
+    object.direction === "toHost" &&
+    (!input ||
+      input.command.projection.sha256 !== object.sha256 ||
+      input.command.projection.byteLength !== Number(object.byteLength) ||
+      input.command.authorityDigest !== object.authorityDigest ||
+      input.command.requestDigest !== object.requestDigest)
   )
     invalid();
-  const { object, ticket } = match;
-  const offer = windowOffer(object, ticket);
+  const offer = windowOffer(
+    input ? { ...object, id: input.command.projection.objectId } : object,
+    ticket,
+  );
   const url = new URL(request.url);
   if (
     request.method !== (offer.direction === "fromHost" ? "PUT" : "GET") ||
@@ -214,6 +303,7 @@ async function authorizedWindow(tx: Db, request: Request, ticketId: string) {
     );
   const now = await databaseNow(tx);
   if (ticket.expiresAt <= now || object.expiresAt <= now) invalid();
+  if (input) return { ticket, object, offer, now };
   if (!object.operationId) {
     await requireReadObject(tx, object, now);
     return { ticket, object, offer, now };

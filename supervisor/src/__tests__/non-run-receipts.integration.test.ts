@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { generateKeyPairSync, randomUUID } from "node:crypto";
+import { createHash, generateKeyPairSync, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import {
   mkdir,
@@ -21,6 +21,8 @@ import { WebSocket, WebSocketServer } from "ws";
 import { expect, it, vi } from "vitest";
 
 import {
+  configDestinationDigest,
+  configOperationDigest,
   disposalDigest,
   projectOperationDigest,
   readProjectMutation,
@@ -290,7 +292,7 @@ it("IT-EDGE-RPS-07 retains a single acceptance across workload restart, grant wi
 });
 
 it.each(["wss", "httpsPoll"] as const)(
-  "IT-RPS-07 IT-RPS-06 IT-EDGE-RPS-06 %s reads pinned history without a Run, acquires a pinned checkout once, recovers the result after restart and refuses changed destinations",
+  "IT-RPS-07 IT-RPS-06 IT-EDGE-RPS-06 IT-RPS-08 IT-EDGE-RPS-07 %s reads pinned history without a Run, acquires a pinned checkout once, recovers the result after restart and refuses changed destinations",
   async (mode) => {
     const root = await mkdtemp(join(tmpdir(), "maister-acquire-"));
     const key = join(root, "tls.key");
@@ -315,6 +317,8 @@ it.each(["wss", "httpsPoll"] as const)(
       ...repositoryReadOperations,
       "manageProjectRemotes",
       "disposeProjectCheckout",
+      "persistProjectConfig",
+      "pushProjectConfig",
       "inspectRegistrationSource",
       "transferProjectWindow",
       "getProjectOperationReceipt",
@@ -332,6 +336,7 @@ it.each(["wss", "httpsPoll"] as const)(
     >();
     let window: TransferWindow | undefined;
     let body: Buffer | undefined;
+    let configBytes: Buffer | undefined;
     let poll: Promise<void> | undefined;
     let connector: WebSocket | undefined;
     let manager: WebSocket | undefined;
@@ -430,6 +435,25 @@ it.each(["wss", "httpsPoll"] as const)(
           return;
         }
         if (window && url.pathname === projectTransferPath(window.ticketId)) {
+          if (
+            window.direction === "toHost" &&
+            configBytes &&
+            req.method === "GET" &&
+            validProjectTransferAuthorization(
+              window,
+              publicKey,
+              req.headers.authorization ?? null,
+            )
+          ) {
+            res
+              .writeHead(200, {
+                "content-digest": objectDigest(window.sha256),
+                "content-length": configBytes.length,
+                "content-type": "application/octet-stream",
+              })
+              .end(configBytes);
+            return;
+          }
           if (
             !validProjectTransferAuthorization(
               window,
@@ -1039,7 +1063,7 @@ it.each(["wss", "httpsPoll"] as const)(
         "-qm",
         "outbound",
       );
-      const local = git("-C", path, "rev-parse", "HEAD");
+      let local = git("-C", path, "rev-parse", "HEAD");
       const beforePush = await manage({
         action: "inspect",
         remoteId: "origin",
@@ -1063,6 +1087,153 @@ it.each(["wss", "httpsPoll"] as const)(
         }),
       ).toMatchObject({ observed: local });
       expect(posts).toBe(confirmedPosts);
+      const configReview = await manage({
+        action: "inspect",
+        remoteId: "origin",
+        expectedHead: local,
+      });
+      const proposed = Buffer.from(
+        "schemaVersion: 2\nproject: {name: Reviewed}\n",
+      );
+      const projection = {
+        sha256: createHash("sha256").update(proposed).digest("hex"),
+        byteLength: proposed.length,
+      };
+      const configScope = () => ({
+        operationId: randomUUID(),
+        hostId,
+        storeId,
+        projectId: claim.projectId,
+        authorityDigest: claim.authorityDigest,
+        deadline: claim.deadline,
+        grantRevision: claim.grantRevision,
+        sourceRevision: claim.sourceRevision,
+        checkoutGeneration: claim.checkoutGeneration,
+        fence: ++writerFence,
+      });
+      const upload = async (operationId: string) => {
+        configBytes = proposed;
+        window = {
+          ...scope,
+          ticketId: randomUUID(),
+          objectId: operationId,
+          hostId,
+          storeId,
+          correlationId: randomUUID(),
+          direction: "toHost",
+          offset: 0,
+          length: projection.byteLength,
+          sha256: projection.sha256,
+          expiresAt: new Date(Date.now() + 25000).toISOString(),
+        };
+        expect(
+          await exchange({
+            operation: "transferProjectWindow",
+            arguments: [window],
+          }),
+        ).toEqual({ status: 204, body: null });
+      };
+      const configEnvelope = () => {
+        const writer = configScope();
+        const payload = {
+          ...writer,
+          expectedHead: local,
+          configRevision: 2,
+          indexDigest: configReview.indexDigest,
+          projection: { ...projection, objectId: writer.operationId },
+        };
+        return {
+          operation: "persistProjectConfig",
+          arguments: [
+            { ...payload, requestDigest: configOperationDigest(payload) },
+          ],
+        } satisfies ProjectControl;
+      };
+      await writeFile(join(path, "another"), "other");
+      git("-C", path, "add", "another");
+      const outdated = configEnvelope();
+      await upload(outdated.arguments[0].operationId);
+      expect(await exchange(outdated)).toMatchObject({
+        status: 202,
+        body: { phase: "rejected" },
+      });
+      expect(git("-C", path, "rev-parse", "HEAD")).toBe(local);
+      git("-C", path, "restore", "--staged", "another");
+      await rm(join(path, "another"));
+      const commit = configEnvelope();
+      const writeId = commit.arguments[0].operationId;
+      await upload(writeId);
+      await upload(writeId);
+      const commitReply = await exchange(commit);
+      expect(commitReply).toMatchObject({
+        status: 202,
+        body: { phase: "completed" },
+      });
+      const configSha = git("-C", path, "rev-parse", "HEAD");
+      expect(git("-C", path, "rev-parse", "HEAD^")).toBe(local);
+      expect(await readFile(join(path, "maister.yaml"))).toEqual(proposed);
+      expect(git("-C", path, "status", "--porcelain")).toBe("");
+      expect(git("-C", repo, "rev-parse", "HEAD")).toBe(local);
+      await workload.stop();
+      // Restore the durable state immediately after update-ref, before receipt settlement.
+      db.prepare(
+        "UPDATE non_run_command_receipts SET phase='indeterminate',result_json=NULL WHERE operation_id=?",
+      ).run(writeId);
+      db.prepare(
+        "UPDATE managed_project_checkouts SET writer_claim_id=? WHERE real_path=?",
+      ).run(writeId, path);
+      workload = await boot();
+      const resumed = await exchange(commit);
+      expect(await exchange(commit)).toEqual(resumed);
+      const recovered = readProjectReceipt(resumed.body);
+      if (recovered.phase !== "completed")
+        throw new Error("Missing recovered config commit");
+      expect(
+        JSON.parse((await download(recovered.result)).toString()),
+      ).toMatchObject({ commit: configSha });
+      const inputFile = join(stateDir, "project-inputs", writeId);
+      expect(await readFile(inputFile)).toEqual(proposed);
+      const ack = {
+        ...projectLookup(commit.arguments[0]),
+        appliedDigest: projectReceiptDigest(recovered),
+      };
+      for (let retry = 0; retry < 2; retry++) {
+        expect(
+          await exchange({
+            operation: "retireProjectOperation",
+            arguments: [ack],
+          }),
+        ).toMatchObject({ status: 200, body: { phase: "retired" } });
+        await expect(readFile(inputFile)).rejects.toMatchObject({
+          code: "ENOENT",
+        });
+      }
+      expect(git("-C", path, "rev-parse", "HEAD")).toBe(configSha);
+      const publishConfig = {
+        ...configScope(),
+        commit: configSha,
+        expectedRemote: local,
+        ref: binding.ref,
+        destinationDigest: configDestinationDigest(locator, binding.ref),
+        decisionId: randomUUID(),
+      };
+      const pushConfig = {
+        operation: "pushProjectConfig",
+        arguments: [
+          {
+            ...publishConfig,
+            requestDigest: configOperationDigest(publishConfig),
+          },
+        ],
+      } satisfies ProjectControl;
+      const publishedConfig = await exchange(pushConfig);
+      expect(publishedConfig).toMatchObject({
+        status: 202,
+        body: { phase: "completed" },
+      });
+      expect(await exchange(pushConfig)).toEqual(publishedConfig);
+      expect(git("-C", repo, "rev-parse", "HEAD")).toBe(configSha);
+      local = configSha;
       const finalFetches = fetches,
         finalPosts = posts;
       git(
@@ -1176,7 +1347,7 @@ it.each(["wss", "httpsPoll"] as const)(
       await poll;
     }
   },
-  20000,
+  40000,
 );
 
 it("IT-EDGE-RPS-04 refuses unapproved discovery and limits a private receipt lookup to the accepted digest and host", async () => {

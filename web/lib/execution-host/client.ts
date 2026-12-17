@@ -1844,6 +1844,10 @@ export async function dispatchProjectOperation(
     return transport.inspectRegistrationSource({ ...request, operation: method });
   if (method === "disposeProjectCheckout" && transport.disposeProjectCheckout)
     return transport.disposeProjectCheckout({ ...request, operation: method });
+  if (method === "persistProjectConfig" && transport.persistProjectConfig)
+    return transport.persistProjectConfig({ ...request, operation: method });
+  if (method === "pushProjectConfig" && transport.pushProjectConfig)
+    return transport.pushProjectConfig({ ...request, operation: method });
   if (method === "manageProjectRemotes" && transport.manageProjectRemotes)
     return transport.manageProjectRemotes({ ...request, operation: method });
   if (method === "getProjectOperationReceipt" && transport.getProjectOperationReceipt)

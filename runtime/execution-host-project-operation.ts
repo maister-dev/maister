@@ -401,10 +401,149 @@ export function readProjectReceipt(value: unknown): ProjectReceipt {
   throw new Error("Invalid project receipt");
 }
 
+type ConfigScope = Omit<ProjectDisposal, "quiescenceId" | "preservationDigest">;
+export type ProjectConfigCommit = ConfigScope &
+  Readonly<{
+    configRevision: number;
+    expectedHead: string;
+    indexDigest: string;
+    projection: ProjectObject;
+  }>;
+export type ProjectConfigPush = ConfigScope &
+  Readonly<{
+    commit: string;
+    expectedRemote: string | null;
+    ref: string;
+    destinationDigest: string;
+    decisionId: string;
+  }>;
+export type ProjectConfigCommand = ProjectConfigCommit | ProjectConfigPush;
+export function configOperationDigest(
+  input: (
+    | Omit<ProjectConfigCommit, "requestDigest">
+    | Omit<ProjectConfigPush, "requestDigest">
+  ) & { requestDigest?: string },
+): string {
+  const { requestDigest: _, ...payload } = input;
+  return workspaceEvidenceDigest([
+    "project-operation.v1",
+    "projection" in input ? "config_commit" : "config_push",
+    payload,
+  ]);
+}
+export function configDestinationDigest(locator: string, ref: string): string {
+  return workspaceEvidenceDigest([
+    "project-config-destination.v1",
+    locator,
+    ref,
+  ]);
+}
+const configKeys = [
+  ...lookupFields,
+  "authorityDigest",
+  "deadline",
+  "projectId",
+  "grantRevision",
+  "sourceRevision",
+  "checkoutGeneration",
+  "fence",
+];
+function configScope(r: Record<string, unknown> | null): ConfigScope {
+  if (
+    !r ||
+    !matches(r.projectId, id) ||
+    !matches(r.authorityDigest, digest) ||
+    !isRuntimeEventWatermark(r.grantRevision) ||
+    r.grantRevision === "0" ||
+    !isRuntimeEventWatermark(r.sourceRevision) ||
+    !positive(r.checkoutGeneration) ||
+    !positive(r.fence) ||
+    typeof r.deadline !== "string" ||
+    !Number.isFinite(Date.parse(r.deadline)) ||
+    new Date(r.deadline).toISOString() !== r.deadline
+  )
+    throw new Error("Invalid config operation owner");
+  return {
+    ...lookupFromFields(r),
+    projectId: r.projectId,
+    authorityDigest: r.authorityDigest,
+    deadline: r.deadline,
+    grantRevision: r.grantRevision,
+    sourceRevision: r.sourceRevision,
+    checkoutGeneration: r.checkoutGeneration,
+    fence: r.fence,
+  };
+}
+export function readConfigCommit(input: unknown): ProjectConfigCommit {
+  const r = exactRecord(input, [
+    ...configKeys,
+    "configRevision",
+    "expectedHead",
+    "indexDigest",
+    "projection",
+  ]);
+  if (
+    !r ||
+    !positive(r.configRevision) ||
+    !matches(r.expectedHead, GIT_OBJECT_ID) ||
+    !matches(r.indexDigest, digest)
+  )
+    throw new Error("Invalid config commit");
+  const claim = {
+    ...configScope(r),
+    configRevision: r.configRevision,
+    expectedHead: r.expectedHead,
+    indexDigest: r.indexDigest,
+    projection: readProjectObject(r.projection),
+  };
+  if (
+    claim.projection.objectId !== claim.operationId ||
+    !claim.projection.byteLength ||
+    claim.projection.byteLength > 1048576 ||
+    claim.requestDigest !== configOperationDigest(claim)
+  )
+    throw new Error("Invalid config projection");
+  return claim;
+}
+export function readConfigPush(input: unknown): ProjectConfigPush {
+  const r = exactRecord(input, [
+    ...configKeys,
+    "commit",
+    "expectedRemote",
+    "ref",
+    "destinationDigest",
+    "decisionId",
+  ]);
+  if (
+    !r ||
+    !matches(r.commit, GIT_OBJECT_ID) ||
+    !(r.expectedRemote === null || matches(r.expectedRemote, GIT_OBJECT_ID)) ||
+    !matches(r.destinationDigest, digest) ||
+    !matches(r.decisionId, id) ||
+    typeof r.ref !== "string" ||
+    !r.ref.startsWith("refs/heads/") ||
+    !isWorkspaceSourceRef(r.ref)
+  )
+    throw new Error("Invalid config push");
+  const claim = {
+    ...configScope(r),
+    commit: r.commit,
+    expectedRemote: r.expectedRemote,
+    destinationDigest: r.destinationDigest,
+    decisionId: r.decisionId,
+    ref: r.ref,
+  };
+  if (claim.requestDigest !== configOperationDigest(claim))
+    throw new Error("Invalid config push digest");
+  return claim;
+}
+
 export const projectOperationNames = [
   "transferProjectWindow",
   "manageProjectRemotes",
   "disposeProjectCheckout",
+  "persistProjectConfig",
+  "pushProjectConfig",
   "inspectRegistrationSource",
   "getProjectOperationReceipt",
   "retireProjectOperation",
@@ -412,6 +551,8 @@ export const projectOperationNames = [
 export type ProjectControl =
   | { operation: "inspectRegistrationSource"; arguments: [Discovery] }
   | { operation: "transferProjectWindow"; arguments: [TransferWindow] }
+  | { operation: "persistProjectConfig"; arguments: [ProjectConfigCommit] }
+  | { operation: "pushProjectConfig"; arguments: [ProjectConfigPush] }
   | { operation: "disposeProjectCheckout"; arguments: [ProjectDisposal] }
   | { operation: "manageProjectRemotes"; arguments: [ProjectMutation] }
   | { operation: "getProjectOperationReceipt"; arguments: [ProjectLookup] }

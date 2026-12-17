@@ -9,6 +9,18 @@ import {
 } from "@/lib/execution-host/project-operation-recovery";
 import { sourceLocatorDigest } from "@/lib/project-source";
 import { workspaceEvidenceDigest } from "../../../../runtime/workspace-prepare";
+import type { ProjectReceipt } from "../../../../runtime/execution-host-project-operation";
+import { projectConfigPushIntents } from "@/lib/db/schema";
+import {
+  previewProjectConfiguration,
+  confirmProjectConfiguration,
+  configOperation,
+} from "@/lib/project-config-persistence/service";
+import {
+  previewConfigurationPush,
+  confirmConfigurationPush,
+  recoverConfigurationPushes,
+} from "@/lib/project-config-persistence/push";
 import { replaceProjectSource } from "@/lib/execution-host/replace-project-source";
 import {
   beginRegistration,
@@ -72,14 +84,14 @@ import { startMainPostgresTestDb } from "@/test-support/pg-container";
 import { withEnrolledSupervisors } from "@/test-support/enrolled-supervisor";
 import { seedTaskLaunchFixture } from "@/test-support/task-launch-admission";
 
-it.each(["replace", "revoke"] as const)(
-  "IT-RPS-07 IT-EDGE-RPS-07 reconciles the original writer and checks source authority on %s",
+it.each(["replace", "revoke", "config"] as const)(
+  "IT-RPS-07 IT-RPS-08 IT-EDGE-RPS-07 reconciles the original writer and checks source authority on %s",
   checkManagedAuthority,
   180_000,
 );
 
 async function checkManagedAuthority(
-  scenario: "replace" | "revoke",
+  scenario: "replace" | "revoke" | "config",
 ): Promise<void> {
   const database = await startMainPostgresTestDb({
     databaseName: "rpe_project_operations",
@@ -161,6 +173,419 @@ async function checkManagedAuthority(
           decisionId: randomUUID(),
           expectedHead: "d".repeat(40),
         };
+        if (scenario === "config") {
+          // Short-lived reviews allow the real expiry guard to run without changing immutable rows.
+          await db.execute(sql`CREATE FUNCTION shorten_review() RETURNS trigger LANGUAGE plpgsql AS $$
+          BEGIN NEW.expires_at=clock_timestamp()+interval '3 seconds'; RETURN NEW; END $$`);
+          await db.execute(
+            sql`CREATE TRIGGER short_review BEFORE INSERT ON project_config_persist_operations FOR EACH ROW EXECUTE FUNCTION shorten_review()`,
+          );
+          await db.execute(
+            sql`CREATE TRIGGER short_review BEFORE INSERT ON project_config_push_intents FOR EACH ROW EXECUTE FUNCTION shorten_review()`,
+          );
+          const previous = applicationLifecycle();
+          const bytes = new Map<string, Buffer>();
+          const receipts = new Map<string, ProjectReceipt>();
+          let localHead = request.expectedHead;
+          let remoteHead = request.expectedHead;
+          let receivedYaml: string | undefined;
+          let commits = 0;
+          let pushes = 0;
+          const descriptor = (data: unknown) => {
+            const objectId = randomUUID();
+            const body = Buffer.from(JSON.stringify(data));
+            bytes.set(objectId, body);
+            return {
+              objectId,
+              sha256: createHash("sha256").update(body).digest("hex"),
+              byteLength: body.length,
+            };
+          };
+          try {
+            registerApplicationLifecycle({
+              quiesce() {},
+              async drain() {},
+              outboundExecutionHostTransport() {
+                return {
+                  ...pinnedExecutionHostTransport({
+                    hostKey: target.hostKey,
+                    url: target.host.url,
+                  }),
+                  async observeWorkspaceRevision() {
+                    return remoteHead;
+                  },
+                  async listRepositoryTree(q) {
+                    return {
+                      status: 200,
+                      body: {
+                        commit: q.arguments[1].commit,
+                        entries: descriptor([]),
+                      },
+                    };
+                  },
+                  async manageProjectRemotes(q) {
+                    const control = await projectWorkloadControl(
+                      second,
+                      lease,
+                      q,
+                    );
+                    if (control.operation !== "manageProjectRemotes")
+                      throw new Error("Expected managed Git operation");
+                    const [c] = control.arguments;
+                    const data = {
+                      operationId: c.operationId,
+                      projectId,
+                      checkoutGeneration: c.checkoutGeneration,
+                      fence: c.fence,
+                      head: localHead,
+                      observed: remoteHead,
+                      branch: c.branch,
+                    };
+                    const state = {
+                      head: localHead,
+                      branch: c.branch,
+                      upstream: null,
+                      clean: true,
+                      indexDigest: "1".repeat(64),
+                      remotes: [
+                        {
+                          name: "origin",
+                          host: "example.test",
+                          locatorDigest: sourceLocatorDigest(repoUrl),
+                        },
+                      ],
+                    };
+                    const result = descriptor(
+                      c.action === "inspect"
+                        ? {
+                            ...data,
+                            ...state,
+                            action: "inspect",
+                            snapshot: workspaceEvidenceDigest([
+                              "managed-checkout.v1",
+                              state,
+                            ]),
+                          }
+                        : data,
+                    );
+                    return {
+                      status: 202,
+                      body: { ...projectLookup(c), phase: "completed", result },
+                    };
+                  },
+                  async transferProjectWindow(q) {
+                    const control = await projectWorkloadControl(
+                      second,
+                      lease,
+                      q,
+                      randomUUID(),
+                    );
+                    if (control.operation !== "transferProjectWindow")
+                      throw new Error("Expected project transfer");
+                    const [w] = control.arguments;
+                    const url =
+                      "https://maister.example.test" +
+                      projectTransferPath(w.ticketId);
+                    const authorization = projectTransferAuthorization(
+                      w,
+                      privateKey,
+                    );
+                    if (w.direction === "toHost") {
+                      const get = () =>
+                        redeemProjectWindow(
+                          second,
+                          new Request(url, { headers: { authorization } }),
+                          w.ticketId,
+                        );
+                      const res = await get();
+                      receivedYaml = await res.text();
+                      await expect(get()).rejects.toThrow();
+                    } else {
+                      const body = bytes.get(w.objectId);
+                      if (!body) throw new Error("Missing project object");
+                      const res = await redeemProjectWindow(
+                        second,
+                        new Request(url, {
+                          method: "PUT",
+                          headers: {
+                            authorization,
+                            "content-type": "application/octet-stream",
+                            "content-length": String(body.length),
+                            "content-digest": objectDigest(w.sha256),
+                          },
+                          body: new Uint8Array(body),
+                        }),
+                        w.ticketId,
+                      );
+                      expect(res.status).toBe(204);
+                    }
+                    return { status: 204, body: null };
+                  },
+                  async persistProjectConfig(q) {
+                    const control = await projectWorkloadControl(
+                      second,
+                      lease,
+                      q,
+                    );
+                    if (control.operation !== "persistProjectConfig")
+                      throw new Error("Expected config commit");
+                    const [c] = control.arguments;
+                    expect(c.expectedHead).toBe(localHead);
+                    expect(c.indexDigest).toBe("1".repeat(64));
+                    expect(receivedYaml).toContain("Verified");
+                    // The network boundary must admit a second Web worker without held SQL locks.
+                    await second.execute(
+                      sql`SELECT 1 FROM projects WHERE id=${projectId} FOR UPDATE NOWAIT`,
+                    );
+                    await second.execute(
+                      sql`SELECT 1 FROM project_config_persist_operations WHERE id=${identity.id} FOR UPDATE NOWAIT`,
+                    );
+                    const competing = await confirmProjectConfiguration(
+                      second,
+                      identity,
+                      authorize,
+                    );
+                    expect(competing.hostOperationId).toBe(c.operationId);
+                    expect(competing.state).toBe("preparing");
+                    commits++;
+                    localHead = commits.toString(16).repeat(40);
+                    const result = descriptor({
+                      operationId: c.operationId,
+                      projectId,
+                      checkoutGeneration: c.checkoutGeneration,
+                      fence: c.fence,
+                      branch: "refs/heads/main",
+                      commit: localHead,
+                      base: c.expectedHead,
+                      configRevision: c.configRevision,
+                      indexDigest: "2".repeat(64),
+                      projectionDigest: c.projection.sha256,
+                    });
+                    receipts.set(c.operationId, {
+                      ...projectLookup(c),
+                      phase: "completed",
+                      result,
+                    });
+                    throw new Error("Web stopped after host commit");
+                  },
+                  async pushProjectConfig(q) {
+                    const control = await projectWorkloadControl(
+                      second,
+                      lease,
+                      q,
+                    );
+                    if (control.operation !== "pushProjectConfig")
+                      throw new Error("Expected config push");
+                    const [c] = control.arguments;
+                    pushes++;
+                    expect(c.expectedRemote).toBe(remoteHead);
+                    remoteHead = c.commit;
+                    const result = descriptor({
+                      operationId: c.operationId,
+                      projectId,
+                      checkoutGeneration: c.checkoutGeneration,
+                      fence: c.fence,
+                      branch: c.ref,
+                      commit: c.commit,
+                      observed: remoteHead,
+                      decisionId: c.decisionId,
+                    });
+                    receipts.set(c.operationId, {
+                      ...projectLookup(c),
+                      phase: "completed",
+                      result,
+                    });
+                    throw new Error("Web stopped after host push");
+                  },
+                  async getProjectOperationReceipt(q) {
+                    return { status: 200, body: receipts.get(q.arguments[0]) };
+                  },
+                  async retireProjectOperation(q) {
+                    const control = await projectWorkloadControl(
+                      second,
+                      lease,
+                      q,
+                    );
+                    if (control.operation !== "retireProjectOperation")
+                      throw new Error("Expected project retirement");
+                    return {
+                      status: 200,
+                      body: {
+                        ...projectLookup(control.arguments[0]),
+                        phase: "retired",
+                      },
+                    };
+                  },
+                };
+              },
+            });
+            const review = await previewProjectConfiguration(
+              db,
+              projectId,
+              actorId,
+            );
+            if (review.kind !== "ready")
+              throw new Error("Expected config review");
+            let identity = {
+              projectId,
+              actorUserId: actorId,
+              id: review.previewId,
+            };
+            const authorize = async () => {};
+            expect(
+              (await configOperation(db, identity)).checkoutGeneration,
+            ).toBeNull();
+            const accepted = await confirmProjectConfiguration(
+              db,
+              identity,
+              authorize,
+            );
+            expect(accepted).toMatchObject({
+              state: "preparing",
+              checkoutGeneration: 1,
+              ownerProcessId: null,
+            });
+            expect(commits).toBe(1);
+            const wake = async () =>
+              second.execute(
+                sql`UPDATE project_host_operations SET next_attempt_at=now() WHERE project_id=${projectId} AND state='reconciliation_required'`,
+              );
+            await wake();
+            const settled = await confirmProjectConfiguration(
+              second,
+              identity,
+              authorize,
+            );
+            expect(settled).toMatchObject({
+              state: "committed",
+              committedSha: localHead,
+              cleanupState: "complete",
+            });
+            expect(commits).toBe(1);
+            expect(remoteHead).toBe(request.expectedHead);
+            const published = [localHead];
+            let lastOperation = settled.hostOperationId;
+            for (const taskQualificationOverride of [
+              "legacy",
+              "required",
+              null,
+            ] as const) {
+              await db
+                .update(projects)
+                .set({ taskQualificationOverride })
+                .where(eq(projects.id, projectId));
+              const next = await previewProjectConfiguration(
+                second,
+                projectId,
+                actorId,
+              );
+              if (next.kind !== "ready")
+                throw new Error("Expected a fresh projection");
+              expect(next.baseSha).toBe(localHead);
+              identity = { ...identity, id: next.previewId };
+              const writing = await confirmProjectConfiguration(
+                db,
+                identity,
+                authorize,
+              );
+              expect(writing.state).toBe("preparing");
+              if (taskQualificationOverride === null)
+                expect(receivedYaml).not.toContain("task_qualification:");
+              else
+                expect(receivedYaml).toContain(
+                  "task_qualification: " +
+                    JSON.stringify(taskQualificationOverride),
+                );
+              await wake();
+              const updated = await confirmProjectConfiguration(
+                second,
+                identity,
+                authorize,
+              );
+              expect(updated).toMatchObject({
+                state: "committed",
+                committedSha: localHead,
+                checkoutGeneration: 1,
+              });
+              lastOperation = updated.hostOperationId;
+              published.push(localHead);
+            }
+            const push = await previewConfigurationPush(
+              db,
+              identity,
+              authorize,
+            );
+            expect(push.commitSha).toBe(localHead);
+            expect(push.outgoingShas).toEqual(published);
+            expect(
+              await confirmConfigurationPush(
+                db,
+                identity,
+                push.pushPreviewId,
+                authorize,
+              ),
+            ).toMatchObject({ state: "unknown" });
+            const [unknown] = await second
+              .select()
+              .from(projectConfigPushIntents)
+              .where(eq(projectConfigPushIntents.id, push.pushPreviewId));
+            expect(unknown).toMatchObject({
+              ownerProcessId: null,
+              processGroup: null,
+              hostOperationId: expect.any(String),
+            });
+            await wake();
+            await recoverConfigurationPushes(second, identity, authorize);
+            expect(
+              await confirmConfigurationPush(
+                db,
+                identity,
+                push.pushPreviewId,
+                authorize,
+              ),
+            ).toMatchObject({ state: "succeeded", commitSha: localHead });
+            expect(remoteHead).toBe(localHead);
+            expect([commits, pushes]).toEqual([4, 1]);
+            await recoverProjectOperations(second);
+            expect(
+              (await configOperation(db, identity)).hostOperationId,
+            ).toEqual(lastOperation);
+            await db.execute(
+              sql`SELECT pg_sleep(greatest(0,extract(epoch from (expires_at-clock_timestamp())))) FROM project_config_push_intents WHERE id=${push.pushPreviewId}`,
+            );
+            await recoverProjectOperations(second);
+            const terminal = {
+              hostOperationId: null,
+              settledOperationDigest: expect.stringMatching(/^[a-f0-9]{64}$/u),
+              cleanupState: "complete",
+            };
+            expect(await configOperation(db, identity)).toMatchObject({
+              ...terminal,
+              state: "committed",
+              committedSha: localHead,
+            });
+            const [compact] = await db
+              .select()
+              .from(projectConfigPushIntents)
+              .where(eq(projectConfigPushIntents.id, push.pushPreviewId));
+            expect(compact).toMatchObject({
+              ...terminal,
+              state: "succeeded",
+              errorReason: null,
+            });
+            expect(compact.settledOperationDigest).not.toEqual(
+              (await configOperation(db, identity)).settledOperationDigest,
+            );
+            expect(
+              (await confirmProjectConfiguration(db, identity, authorize))
+                .committedSha,
+            ).toBe(localHead);
+            expect([commits, pushes]).toEqual([4, 1]);
+          } finally {
+            if (previous) registerApplicationLifecycle(previous);
+          }
+          return;
+        }
         const id = await queueProjectFetch(db, request);
         expect(await queueProjectFetch(second, request)).toBe(id);
         await expect(

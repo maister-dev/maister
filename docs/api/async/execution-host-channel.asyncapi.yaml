@@ -103,6 +103,8 @@ components:
                 - checkProjectRunner
                 - manageProjectRemotes
                 - disposeProjectCheckout
+                - persistProjectConfig
+                - pushProjectConfig
                 - inspectRegistrationSource
                 - transferProjectWindow
                 - getProjectOperationReceipt
@@ -191,6 +193,8 @@ components:
                 - checkProjectRunner
                 - manageProjectRemotes
                 - disposeProjectCheckout
+                - persistProjectConfig
+                - pushProjectConfig
                 - inspectRegistrationSource
                 - transferProjectWindow
                 - getProjectOperationReceipt
