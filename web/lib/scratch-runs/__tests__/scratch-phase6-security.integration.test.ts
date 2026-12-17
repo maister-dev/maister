@@ -580,7 +580,8 @@ describe("T30 — IT-EDGE-SID-10: Privacy canaries, provisional object concealme
         .set({ visibility: "private" })
         .where(eq(schema.scratchRuns.runId, seeded.runId));
       await expect(reader.read()).rejects.toMatchObject({
-        code: "PRECONDITION",
+        code: "UNAUTHORIZED",
+        details: { reason: "source_access_revoked" },
       });
     } finally {
       await reader.cancel().catch(() => undefined);
