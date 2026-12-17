@@ -1095,9 +1095,24 @@ nodes:
         flowVersion: "shared-sibling",
       });
     }
+    const workspaceOwnerId = change === "shared_reuser" ? randomUUID() : runId;
+
+    if (change === "shared_reuser") {
+      await db.insert(schema.runs).values({
+        id: workspaceOwnerId,
+        projectId: historicalProjectId,
+        runKind: "agent",
+        rootRunId: runId,
+        workspaceMode: "shared",
+        agentWorkspace: "worktree",
+        status: "Done",
+        endedAt: archivedAt,
+        flowVersion: "allocator",
+      });
+    }
     await db.insert(schema.workspaces).values({
       id: workspaceId,
-      runId,
+      runId: workspaceOwnerId,
       projectId: historicalProjectId,
       branch: "run/history",
       worktreePath: join(root, "archived-worktree"),
@@ -1128,25 +1143,6 @@ nodes:
           }
         : {}),
     });
-    if (change === "shared_reuser") {
-      const allocatorId = randomUUID();
-
-      await db.insert(schema.runs).values({
-        id: allocatorId,
-        projectId: historicalProjectId,
-        runKind: "agent",
-        rootRunId: runId,
-        workspaceMode: "shared",
-        agentWorkspace: "worktree",
-        status: "Done",
-        endedAt: archivedAt,
-        flowVersion: "allocator",
-      });
-      await db
-        .update(schema.workspaces)
-        .set({ runId: allocatorId })
-        .where(eq(schema.workspaces.id, workspaceId));
-    }
     if (change === "old_revision") {
       const replacement = await installPackageRevision({
         source: pkgV2,
