@@ -515,6 +515,11 @@ function workloadRequest(request: Exclude<JsonControl, { operation: "transferPro
         path: "/runtime-events/ack",
         body: JSON.stringify(request.arguments[0]),
       };
+    case "prepareMcp":
+      return {
+        path: "/mcp/prepare",
+        body: JSON.stringify(request.arguments[0]),
+      };
     case "createSession":
       return { path: "/sessions", body: JSON.stringify(request.arguments[0]) };
     case "deleteSession": {

@@ -1,4 +1,5 @@
 import "server-only";
+import { requireMcpPackageTrust } from "./mcp-distribution-authority";
 import type { Db } from "./db";
 import type { ProbeTargetInput } from "@/lib/mcp/probe-service";
 import { createHash, randomUUID } from "node:crypto";
@@ -118,15 +119,7 @@ async function material(
     )
       refused();
     if (targetKind === "package") {
-      const installId = record.material.packageInstallId;
-      if (typeof installId !== "string" || !record.revision) refused();
-      const proof = await db.execute(sql`SELECT 1 FROM package_installs i
-       JOIN project_package_attachments a ON a.package_install_id=i.id AND a.project_id=${projectId}
-       JOIN project_dependency_declarations d ON d.project_id=a.project_id AND d.kind='package'
-         AND d.effective_attachment_id=a.id AND d.generation=d.effective_generation AND d.effective_revision=i.resolved_revision
-       WHERE i.id=${installId} AND i.resolved_revision=${record.revision} AND i.package_status='Installed'
-         AND i.trust_status IN ('trusted','trusted_by_policy') FOR SHARE OF i,a,d`);
-      if (!proof.rows.length) refused();
+      await requireMcpPackageTrust(db, projectId, record);
     }
   }
   const target = await resolveBindTarget(db, projectId, targetKind, targetId);

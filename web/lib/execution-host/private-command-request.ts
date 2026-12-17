@@ -9,7 +9,10 @@ import { eq } from "drizzle-orm";
 import { z } from "zod";
 
 import { canonicalCommandJson } from "../../../runtime/command-json";
-import { isMcpDistribution } from "../../../runtime/mcp-distribution";
+import {
+  type McpPreparationRequest,
+  isMcpPreparationRequest,
+} from "../../../runtime/mcp-distribution";
 import { HOST_CONTROL_MAX_BYTES } from "../../../runtime/execution-host-reads";
 import { GIT_OBJECT_ID } from "../../../runtime/wait-head";
 
@@ -81,14 +84,7 @@ const schemas = {
         blocks.every((block) => block.type !== "resource_link"),
       ),
   }),
-  "mcp.prepare": z
-    .record(z.string(), z.unknown())
-    .refine(
-      ({ refId, ...distribution }) =>
-        typeof refId === "string" &&
-        /^[a-zA-Z0-9_.-]{1,128}$/u.test(refId) &&
-        isMcpDistribution(distribution),
-    ),
+  "mcp.prepare": z.custom<McpPreparationRequest>(isMcpPreparationRequest),
 } satisfies Record<PrivateCommandKind, z.ZodType>;
 
 function invalid(reason: string): MaisterError {

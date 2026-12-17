@@ -39,7 +39,7 @@ import {
   WORKLOAD_WEB_ORIGIN_HEADER,
 } from "../../runtime/execution-host-address";
 import {
-  isMcpDistribution,
+  isMcpPreparationPayload,
   type McpPreparationRequest,
 } from "../../runtime/mcp-distribution";
 
@@ -4299,17 +4299,7 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
   // exec-trust axis at probe time — that gates RUN materialization, not this
   // one-shot handshake). Deferred-release teardown lives in probeMcpServer.
   app.post("/mcp/prepare", async (req, reply) => {
-    const schema = z.custom<McpPreparationRequest>((value) => {
-      if (!value || typeof value !== "object") return false;
-      const { refId, ...distribution } = value as Record<string, unknown>;
-
-      return (
-        typeof refId === "string" &&
-        refId.length > 0 &&
-        refId.length <= 256 &&
-        isMcpDistribution(distribution)
-      );
-    });
+    const schema = z.custom<McpPreparationRequest>(isMcpPreparationPayload);
     const parsed = parseCommandBody(req.body, "mcp.prepare", schema, {
       route: "POST /mcp/prepare",
     });

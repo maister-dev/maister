@@ -81,6 +81,62 @@ test("EDGE-HCH-05 codec and published schema agree on commands, replies and sepa
   expect(permitsExecutionHostControl([...narrow, "project.facade.https-proof.v1"], proved)).toBe(true);
   expect(() => probe(["project", { ...proof, variant: "workspace.git.v1" }])).toThrow();
 
+  const prepare = {
+    command: { kind: "mcp.prepare", id, issuedAt: when },
+    fence: {
+      hostKey: "owner-host",
+      assignmentId: id,
+      assignmentEpoch: 1,
+      runId: id,
+    },
+    payload: {
+      refId: "approved",
+      registryName: "fixture/catalog",
+      packageName: "fixture",
+      version: "1.0.0",
+      runtime: "node",
+      executable: "server",
+      artifactDigest: sha256,
+      integrity: "sha512-" + "A".repeat(86) + "==",
+    },
+  };
+  const frameForPreparation = (...args: unknown[]) =>
+    readWssCommand({
+      ...context,
+      kind: "command",
+      payload: { operation: "prepareMcp", arguments: args },
+    });
+  const prepared = frameForPreparation(prepare);
+  expect(toHost(prepared)).toBe(true);
+  expect(ledgerCommandId(prepared.payload)).toBe(id);
+  for (const mode of ["wss", "httpsPoll"] as const) {
+    const base = ["prepareMcp", HTTPS_POLL_LEDGER_CAPABILITY];
+    expect(
+      permitsExecutionHostControl(
+        effectiveExecutionHostOperations(mode, base),
+        prepared.payload,
+      ),
+    ).toBe(false);
+    expect(
+      permitsExecutionHostControl(
+        effectiveExecutionHostOperations(mode, [...base, "mcp.prepare.v1"]),
+        prepared.payload,
+      ),
+    ).toBe(true);
+  }
+  expect(() => frameForPreparation("session", prepare)).toThrow();
+  expect(() =>
+    frameForPreparation({
+      ...prepare,
+      payload: { ...prepare.payload, version: "latest" },
+    }),
+  ).toThrow();
+  expect(() =>
+    frameForPreparation({
+      ...prepare,
+      payload: { ...prepare.payload, env: { TOKEN: "secret" } },
+    }),
+  ).toThrow();
   const operations = [...executionHostWssOperations].sort();
   expect([...schema.HostCommand.properties.payload.properties.operation.enum].sort()).toEqual(operations);
   expect([...schema.HostReply.properties.payload.properties.operation.enum].sort()).toEqual(operations);

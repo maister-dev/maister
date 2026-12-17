@@ -32,6 +32,8 @@ import {
 import { decodeControlJson } from "../../../runtime/execution-host-reads";
 import { objectDigest, STRUCTURED_ASK_UPLOAD_OBJECT_NAME } from "../../../runtime/object-integrity";
 import { WORKSPACE_WORKLOAD_FILE } from "../../../runtime/workspace-prepare";
+import { reviewedArchive } from "./_fixtures/mcp-distribution";
+import { prepareMcpDistribution } from "../mcp-distribution";
 import { bindWorkloadControl } from "../connector/read-dispatch";
 import { assertConnectorPreparationCapacity, saveConnectorState } from "../connector/state";
 
@@ -174,6 +176,8 @@ it("IT-RPW-03 IT-EDGE-RPW-02 IT-RPC-03 IT-EDGE-RPC-02 recovers a discarded WSS a
     sessionId: randomUUID(),
     generation: "1",
     effectiveOperations: [
+      "prepareMcp",
+      "mcp.prepare.v1",
       "createSession",
       "startPrompt",
       "deliverInput",
@@ -336,6 +340,83 @@ it("IT-RPW-03 IT-EDGE-RPW-02 IT-RPC-03 IT-EDGE-RPC-02 recovers a discarded WSS a
     });
 
     const runId = randomUUID();
+    const archiveRoot = await mkdtemp(join(root, "archive-"));
+    const { distribution, bytes: archiveBytes } =
+      await reviewedArchive(archiveRoot);
+    const cacheRoot = join(archiveRoot, "cache");
+    const seed = {
+      cacheRoot,
+      allowedDigests: [distribution.artifactDigest],
+      fetchArchive: async () => Uint8Array.from(archiveBytes),
+      assertCurrent: () => {},
+    };
+    const installed = await prepareMcpDistribution(distribution, seed);
+    const other = await prepareMcpDistribution(distribution, {
+      ...seed,
+      cacheRoot: join(archiveRoot, "other-host"),
+    });
+    expect(other.entry).not.toBe(installed.entry);
+    expect(other.cacheHit).toBe(false);
+    vi.stubEnv("MAISTER_MCP_CACHE_DIR", cacheRoot);
+    vi.stubEnv("MAISTER_MCP_ALLOWED_DIGESTS", distribution.artifactDigest);
+    const prepareServer = envelope(
+      "mcp.prepare",
+      { runId, hostKey: host.hostState.hostKey },
+      { ...distribution, refId: "test-mcp" },
+    );
+    const initialize = async (input: typeof prepareServer) => {
+      const [message] = await exchange(original, lease, {
+        operation: "prepareMcp",
+        arguments: [input],
+      });
+      return readWssReply(decodeControlJson(message)).payload.result;
+    };
+    const receipt = await initialize(prepareServer);
+    expect(receipt).toMatchObject({
+      status: 200,
+      body: {
+        commandId: prepareServer.command.id,
+        hostId: host.hostState.hostKey,
+        assignmentEpoch: 1,
+        cacheHit: true,
+        artifactDigest: distribution.artifactDigest,
+      },
+    });
+    expect(await initialize(prepareServer)).toEqual(receipt);
+    expect(
+      (
+        await initialize({
+          ...prepareServer,
+          payload: { ...prepareServer.payload, artifactDigest: "0".repeat(64) },
+        })
+      ).status,
+    ).toBe(409);
+    vi.stubEnv("MAISTER_MCP_ALLOWED_DIGESTS", "");
+    expect(
+      (
+        await initialize({
+          ...prepareServer,
+          command: { ...prepareServer.command, id: randomUUID() },
+        })
+      ).status,
+    ).toBe(409);
+    const [revoked] = await exchange(original, lease, {
+      operation: "createSession",
+      arguments: [
+        await createEnvelope(
+          host,
+          { runId },
+          {
+            mcpServers: [
+              { name: "test-mcp", transport: "stdio", distribution },
+            ],
+          },
+        ),
+      ],
+    });
+    expect(readWssReply(decodeControlJson(revoked)).payload.result.status).toBe(
+      409,
+    );
     const create = {
       operation: "createSession",
       arguments: [await createEnvelope(host, { runId })],

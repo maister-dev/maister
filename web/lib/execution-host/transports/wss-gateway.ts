@@ -642,7 +642,7 @@ export function createExecutionHostWssGateway(
   ) {
     const witness = await readLedgerCommand(db, hostId, request);
 
-    renderLedgerControl(request, witness);
+    const control = renderLedgerControl(request, witness);
     const { target } = witness;
     const result =
       (await recoverLedgerReply(hostId, request, witness)) ??
@@ -673,7 +673,7 @@ export function createExecutionHostWssGateway(
       throw refusal;
     }
 
-    return { result, target };
+    return { result, target, control };
   }
 
   async function recoverLedgerReply(
@@ -786,6 +786,32 @@ export function createExecutionHostWssGateway(
       "deleteSession",
       "invalid_session_delete_reply",
     );
+  }
+
+  async function prepareMcp(hostId: string, commandId: string) {
+    const { result, control } = await sendLedgerCommand(hostId, {
+      operation: "prepareMcp",
+      arguments: [commandId],
+    });
+    if (control?.operation !== "prepareMcp" || result.status !== 200)
+      throw unknownCommandOutcome("prepareMcp", "invalid_mcp_receipt");
+    const [input] = control.arguments;
+    const receipt = z
+      .strictObject({
+        commandId: z.literal(commandId),
+        hostId: z.literal(input.fence.hostKey),
+        assignmentEpoch: z.literal(input.fence.assignmentEpoch),
+        artifactDigest: z.literal(input.payload.artifactDigest),
+        runtime: z
+          .string()
+          .regex(/^v\d+\.\d+\.\d+(?:[-+].*)?$/u)
+          .max(128),
+        cacheHit: z.boolean(),
+      })
+      .safeParse(result.body);
+    if (!receipt.success)
+      throw unknownCommandOutcome("prepareMcp", "invalid_mcp_receipt");
+    return receipt.data;
   }
 
   async function checkpointSession(hostId: string, commandId: string) {
@@ -2095,6 +2121,7 @@ export function createExecutionHostWssGateway(
     openObject,
     cancelPrompt,
     deleteSession,
+    prepareMcp,
     checkpointSession,
     retireCommand,
     reserveRuntimeObject,

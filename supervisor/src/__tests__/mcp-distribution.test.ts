@@ -1,12 +1,11 @@
 import { spawn } from "node:child_process";
 import { createRequire } from "node:module";
 import { once } from "node:events";
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import {
   lstat,
   mkdtemp,
   mkdir,
-  readFile,
   readdir,
   rm,
   writeFile,
@@ -16,50 +15,17 @@ import { basename, join } from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
 
 import { afterEach, expect, it, vi } from "vitest";
-import { create, Header } from "tar";
+import { descriptor, reviewedArchive } from "./_fixtures/mcp-distribution";
+import { Header } from "tar";
 
 import { prepareMcpDistribution } from "../mcp-distribution";
 
 const roots: string[] = [];
-const manifest = {
-  name: "test-mcp",
-  version: "1.0.0",
-  mcpName: "io.example/test",
-  license: "MIT",
-  bin: { "test-mcp": "server.mjs" },
-};
-
 afterEach(async () => {
   await Promise.all(
     roots.splice(0).map((root) => rm(root, { recursive: true, force: true })),
   );
 });
-
-function descriptor(bytes: Uint8Array) {
-  const integrity =
-    "sha512-" + createHash("sha512").update(bytes).digest("base64");
-  const digest = createHash("sha256")
-    .update(
-      JSON.stringify([
-        manifest.mcpName,
-        manifest.name,
-        manifest.version,
-        integrity,
-        "test-mcp",
-      ]),
-    )
-    .digest("hex");
-
-  return {
-    registryName: manifest.mcpName,
-    packageName: manifest.name,
-    version: manifest.version,
-    integrity,
-    executable: "test-mcp",
-    artifactDigest: digest,
-    runtime: "node" as const,
-  };
-}
 
 async function fixture(
   fields: Record<string, unknown> = {},
@@ -68,23 +34,11 @@ async function fixture(
   const root = await mkdtemp(join(tmpdir(), "maister-install-"));
 
   roots.push(root);
-  await mkdir(join(root, "package"));
-  await writeFile(
-    join(root, "package", "package.json"),
-    JSON.stringify({ ...manifest, ...fields }),
+  const { archive, bytes, distribution } = await reviewedArchive(
+    root,
+    fields,
+    files,
   );
-  await writeFile(
-    join(root, "package", "server.mjs"),
-    'export const version = "1.0.0"',
-  );
-  for (const [name, bytes] of Object.entries(files)) {
-    await writeFile(join(root, "package", name), bytes);
-  }
-  const archive = join(root, "fixture.tgz");
-
-  await create({ gzip: true, cwd: root, file: archive }, ["package"]);
-  const bytes = await readFile(archive);
-  const distribution = descriptor(bytes);
   const fetchArchive = vi.fn(async () => Uint8Array.from(bytes));
   const options = {
     cacheRoot: join(root, "cache"),

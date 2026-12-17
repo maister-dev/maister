@@ -4,6 +4,11 @@ import type {
   ExecutionHostLedgerRelay,
 } from "../../../../runtime/execution-host-control";
 
+import {
+  approvedDistribution,
+  requirePreparedDistributions,
+} from "../mcp-distribution-authority";
+import { isMcpPreparationRequest } from "../../../../runtime/mcp-distribution";
 import { and, eq, gt, inArray } from "drizzle-orm";
 import pino from "pino";
 import { z } from "zod";
@@ -61,6 +66,7 @@ function unavailable(reason: string, message: string): MaisterError {
 
 const ledgerCommandKinds = {
   cancelPrompt: "session.cancel",
+  prepareMcp: "mcp.prepare",
   checkpointSession: "session.checkpoint",
   createSession: "session.create",
   deleteSession: "session.delete",
@@ -141,6 +147,7 @@ export async function readLedgerCommand(
       ? await admitsPreparationStop(db, owner.command, owner.assignment)
       : await admitsCommandEffect(db, owner.command, owner.assignment, payload)) ||
     (!target &&
+      request.operation !== "prepareMcp" &&
       request.operation !== "createSession" &&
       request.operation !== "sendWorkspacePreparation")
   ) {
@@ -152,6 +159,34 @@ export async function readLedgerCommand(
       "execution_host_command_not_owned",
       "The command has no admissible assignment on this host",
     );
+  }
+  if (request.operation === "prepareMcp") {
+    if (!owner.projectId)
+      throw unavailable(
+        "project_binding_required",
+        "MCP preparation requires an assigned project",
+      );
+    await requireAppliedProjectBinding(db, hostId, owner.projectId);
+    await approvedDistribution(db, owner.projectId, payload);
+  }
+  if (request.operation === "createSession") {
+    const { envelope } = readCreateIntent(owner.command, owner.hostKey);
+    const servers = envelope.payload.mcpServers ?? [];
+    if (servers.some((server) => server.distribution)) {
+      if (!owner.projectId)
+        throw unavailable(
+          "project_binding_required",
+          "A distributed MCP requires an assigned project",
+        );
+      await requireAppliedProjectBinding(db, hostId, owner.projectId);
+      await requirePreparedDistributions(
+        db,
+        owner.projectId,
+        owner.command,
+        owner.hostKey,
+        servers,
+      );
+    }
   }
   if (request.operation === "sendRetainedWorkspaceCommand" && owner.command.kind === "workspace.sync") {
     const step = RetainedWorkspaceSyncSchema.parse(owner.command.payload);
@@ -271,6 +306,34 @@ export function renderLedgerControl(
 ): ExecutionHostControl {
   const { owner, target } = witness;
   const { command, hostKey } = owner;
+  const fence = {
+    hostKey,
+    assignmentId: command.executionAssignmentId,
+    assignmentEpoch: command.assignmentEpoch,
+    runId: command.runId,
+  };
+  const identity = {
+    id: command.id,
+    issuedAt: command.createdAt.toISOString(),
+  };
+
+  if (request.operation === "prepareMcp") {
+    if (target !== null || !isMcpPreparationRequest(command.payload))
+      throw unavailable(
+        "private_request_invalid",
+        "Invalid private preparation intent",
+      );
+    return {
+      operation: "prepareMcp",
+      arguments: [
+        {
+          command: { ...identity, kind: "mcp.prepare" },
+          fence,
+          payload: command.payload,
+        },
+      ],
+    };
+  }
 
   if (request.operation === "stopWorkspacePreparation") {
     if (command.kind === "workspace.prepare")
@@ -345,17 +408,6 @@ export function renderLedgerControl(
       arguments: [target, { command: identity, fence, payload }],
     };
   }
-  const fence = {
-    hostKey,
-    assignmentId: command.executionAssignmentId,
-    assignmentEpoch: command.assignmentEpoch,
-    runId: command.runId,
-  };
-  const identity = {
-    id: command.id,
-    issuedAt: command.createdAt.toISOString(),
-  };
-
   if (request.operation === "reserveRuntimeObject")
     return {
       operation: request.operation,

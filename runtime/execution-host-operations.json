@@ -1,6 +1,7 @@
 {
   "version": 1,
   "workloadVariants": {
+    "prepareMcp": { "token": "mcp.prepare.v1", "required": true },
     "listRepositoryTree": { "token": "project.remote-source.v1", "required": true },
     "readRepositoryBlob": { "token": "project.remote-source.v1", "required": true },
     "readRepositoryHistory": { "token": "project.remote-source.v1", "required": true },

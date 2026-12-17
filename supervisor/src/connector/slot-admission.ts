@@ -45,7 +45,10 @@ type CapacityScope = ExecutionDeliveryScope &
   }>;
 
 function startingAssignment(command: ExecutionHostControl): string | undefined {
-  if (command.operation === "createSession")
+  if (
+    command.operation === "createSession" ||
+    command.operation === "prepareMcp"
+  )
     return command.arguments[0].fence.assignmentId;
   if (command.operation === "sendWorkspacePreparation")
     return command.arguments[0].owner.assignmentId;

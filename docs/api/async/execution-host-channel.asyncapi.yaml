@@ -116,6 +116,7 @@ components:
                 - retireProjectOperation
                 - cancelPrompt
                 - checkpointSession
+                - prepareMcp
                 - createSession
                 - deleteSession
                 - deliverInput
@@ -211,6 +212,7 @@ components:
                 - retireProjectOperation
                 - cancelPrompt
                 - checkpointSession
+                - prepareMcp
                 - createSession
                 - deleteSession
                 - deliverInput

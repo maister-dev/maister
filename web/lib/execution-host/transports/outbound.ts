@@ -39,6 +39,7 @@ type OutboundGateway = Pick<
   | "createSession"
   | "startPrompt"
   | "cancelPrompt"
+  | "prepareMcp"
   | "checkpointSession"
   | "deliverInput"
   | "deleteSession"
@@ -349,6 +350,7 @@ export function createOutboundExecutionHostTransport(
       gateway.startPrompt(hostId, envelope.command.id),
     cancelPrompt: (_sessionId, envelope) =>
       gateway.cancelPrompt(hostId, envelope.command.id),
+    prepareMcp: (envelope) => gateway.prepareMcp(hostId, envelope.command.id),
     checkpointSession: (_sessionId, envelope) =>
       gateway.checkpointSession(hostId, envelope.command.id),
     deliverInput: (_sessionId, envelope) =>

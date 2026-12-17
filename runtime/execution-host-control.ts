@@ -1,6 +1,13 @@
 import { readDiscovery, readDiscoveryPreview } from "./execution-host-registration";
 import { readTransferWindow } from "./project-transfer";
-import type { ProjectControl, ProjectOperationRelay } from "./execution-host-project-operation";
+import {
+  isMcpPreparationRequest,
+  type McpPreparationRequest,
+} from "./mcp-distribution";
+import type {
+  ProjectControl,
+  ProjectOperationRelay,
+} from "./execution-host-project-operation";
 import { isRepositoryMethod } from "./repository-read";
 import {
   readProjectMcpProbe,
@@ -76,6 +83,7 @@ type FencedCommandKind =
   | "runtime_object.reserve"
   | "runtime_object.upload"
   | "session.cancel"
+  | "mcp.prepare"
   | "session.create"
   | "session.delete"
   | "session.input"
@@ -576,6 +584,7 @@ function readWorkspaceCancellation(
 export const executionHostLedgerOperations = [
   "cancelPrompt",
   "checkpointSession",
+  "prepareMcp",
   "createSession",
   "deleteSession",
   "deliverInput",
@@ -622,6 +631,10 @@ export type ExecutionHostControl =
   | ExecutionHostBindingControl
   | CancelPromptControl
   | CheckpointSessionControl
+  | Readonly<{
+      operation: "prepareMcp";
+      arguments: [FencedCommandEnvelope<"mcp.prepare", McpPreparationRequest>];
+    }>
   | CreateSessionControl
   | DeleteSessionControl
   | DeliverInputControl
@@ -786,9 +799,16 @@ export function permitsExecutionHostControl(
     return (!artifactKeys || effective.includes(workloadVariants.sendWorkspaceWorkload.token)) &&
       (!answerFiles || effective.includes(WORKSPACE_ANSWER_FILES));
   }
-  if (request.operation === "sendRetainedWorkspaceCommand" ||
-      (request.operation === "captureWorkspaceAttachment" && request.arguments[1].retained))
-    return effective.includes(workloadVariants.sendRetainedWorkspaceCommand.token);
+  if (
+    request.operation === "sendRetainedWorkspaceCommand" ||
+    (request.operation === "captureWorkspaceAttachment" &&
+      request.arguments[1].retained)
+  )
+    return effective.includes(
+      workloadVariants.sendRetainedWorkspaceCommand.token,
+    );
+  if (request.operation === "prepareMcp")
+    return effective.includes(workloadVariants.prepareMcp.token);
   if (request.operation === "sendWorkspaceGitCommand")
     return effective.includes(workloadVariants.sendWorkspaceGitCommand.token);
   if (request.operation === "resolveProjectModels")
@@ -836,8 +856,10 @@ export function executionHostControlTimeoutMs(
     return 60_000;
   if (operation === "checkProjectRunner")
     return PROJECT_RUNNER_CHECK_TIMEOUT_MS;
-  if (operation === "createSession") return 30_000;
-  if (operation === "deleteSession" || operation === "checkpointSession") return 30_000;
+  if (operation === "createSession" || operation === "prepareMcp")
+    return 30_000;
+  if (operation === "deleteSession" || operation === "checkpointSession")
+    return 30_000;
   if (operation === "diagnostics") return 15_000;
   if (operation === "probeProjectFacade") return 15_000;
   if (operation === "openRuntimeObjectContent") return 15_000;
@@ -1266,6 +1288,22 @@ export function readWssCommand(value: unknown): ExecutionHostControlCommand {
       },
     };
   }
+  if (payload?.operation === "prepareMcp") {
+    const args = payload.arguments;
+    if (!Array.isArray(args) || args.length !== 1)
+      throw new Error("Invalid MCP preparation arguments");
+    const envelope = parseFencedCommand(args[0], "mcp.prepare");
+    if (!isMcpPreparationRequest(envelope.payload))
+      throw new Error("Invalid MCP distribution");
+    return {
+      ...context,
+      kind: "command",
+      payload: {
+        operation: payload.operation,
+        arguments: [{ ...envelope, payload: envelope.payload }],
+      },
+    };
+  }
   if (payload?.operation === "createSession") {
     const args = payload.arguments;
     if (!Array.isArray(args) || args.length !== 1)
@@ -1365,6 +1403,7 @@ export function ledgerCommandId(request: ExecutionHostControl): string | undefin
     case "sendWorkspacePreparation":
     case "reserveRuntimeObject":
     case "uploadRuntimeObject":
+    case "prepareMcp":
     case "createSession":
       return request.arguments[0].command.id;
     case "cancelWorkspaceWorkload":

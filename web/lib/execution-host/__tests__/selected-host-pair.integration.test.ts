@@ -13,6 +13,11 @@ import { DatabaseSync } from "node:sqlite";
 import { eq, sql } from "drizzle-orm";
 import { expect, it, vi } from "vitest";
 
+import { issueCommand } from "@/lib/execution-host/ledger";
+import {claimDelivering,markSucceeded} from "@/lib/execution-host/commands";
+import { readLedgerControl } from "@/lib/execution-host/transports/ledger-control";
+import { requirePreparedDistributions } from "@/lib/execution-host/mcp-distribution-authority";
+import {packageInstalls} from "@/lib/db/schema";
 import { redeemProjectWindow } from "@/lib/execution-host/project-transfers";
 import { projectTransferAuthorization,projectTransferPath } from "../../../../runtime/project-transfer";
 import { projectLookup } from "../../../../runtime/execution-host-project-operation";
@@ -492,7 +497,7 @@ async function acknowledgeFixtureBinding(
   return revision;
 }
 
-it("IT-RPS-10 IT-RPW-02 IT-EDGE-RPW-01 IT-EDGE-RPS-08 retains the accepted remote commit across replica races and a branch advance", async () => {
+it("IT-RPS-10 IT-RPW-04 IT-EDGE-RPW-03 IT-RPW-02 IT-EDGE-RPW-01 IT-EDGE-RPS-08 retains the accepted remote commit across replica races and a branch advance", async () => {
   const database = await startMainPostgresTestDb({ databaseName: "remote_admission" });
   const db: Db = database.db;
   const root = await mkdtemp(join(tmpdir(), "remote-task-"));
@@ -534,11 +539,27 @@ it("IT-RPS-10 IT-RPW-02 IT-EDGE-RPW-01 IT-EDGE-RPS-08 retains the accepted remot
       );
 
       vi.stubEnv("HOME", root);
+      const distribution = {
+        registryName: "fixture/registry",
+        packageName: "fixture",
+        version: "1.0.0",
+        integrity:
+          "sha512-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==",
+        executable: "fixture",
+        artifactDigest: "f8e452eb94ed8f3afd656ff1e70cdf2632ff75d481cdcec26bc4bb7e0f0b9cc7",
+        runtime: "node",
+      } as const;
+      const packageMcp = {
+        id: "test-mcp",
+        transport: "stdio",
+        command: distribution.executable,
+        distribution,
+      } as const;
       const source = join(root, "setup-bundle");
       await mkdir(join(source, "bundle"), { recursive: true });
       await writeFile(
         join(source, "maister-package.yaml"),
-        "schemaVersion: 1\nname: test-setup\ncapabilities:\n  - {id: test-member, path: bundle}\n",
+        "schemaVersion: 1\nname: test-setup\ncapabilities:\n  - {id: test-member, path: bundle}\nmcps: "+JSON.stringify([packageMcp])+"\n",
       );
       await writeFile(join(source, "bundle", "instructions.md"), "Bundle for the remote task");
       await writeFile(join(source, "bundle", "setup.sh"), "echo prepared > prepared.txt\n");
@@ -640,6 +661,20 @@ it("IT-RPS-10 IT-RPW-02 IT-EDGE-RPW-01 IT-EDGE-RPS-08 retains the accepted remot
         },
       ]);
       const [reservation] = await readOwner();
+      const assigned = await getActiveAssignment(db, runId);
+      if (!assigned) throw new Error("Expected B assignment");
+      const request = { refId: packageMcp.id, ...distribution };
+      const issuePreparation = () =>
+        issueCommand(db, {
+          assignment: assigned,
+          host,
+          kind: "mcp.prepare",
+          payload: request,
+          maxAttempts: 2,
+        });
+      await expect(issuePreparation()).rejects.toMatchObject({
+        cause: { constraint: "host_setup_unverified" },
+      });
       await dispatchQueuedWorkspaceCommand(db, { runId, kinds: ["workspace.prepare"] });
       expect(
         (await listCommandsForRun(second, runId)).find(
@@ -752,6 +787,49 @@ it("IT-RPS-10 IT-RPW-02 IT-EDGE-RPW-01 IT-EDGE-RPS-08 retains the accepted remot
       const [workspace] = await readOwner();
       expect(workspace.executionWorkspaceId).toBeTruthy();
       expect(workspace.baseCommit).toBe(commit);
+      const prepared = await issuePreparation();
+      expect(prepared.row.targetSessionId).toBeNull();
+      expect(prepared.row.payload).not.toHaveProperty("executable");
+      await claimDelivering(db, prepared.row.id, 0);
+      const replay = () =>
+        readLedgerControl(second, hostId, {
+          operation: "prepareMcp",
+          arguments: [prepared.row.id],
+        });
+      expect(await replay()).toMatchObject({
+        operation: "prepareMcp",
+        arguments: [{ payload: request }],
+      });
+      const server = {
+        name: packageMcp.id,
+        command: distribution.executable,
+        distribution,
+        transport: "stdio" as const,
+        args: [],
+        env: {},
+      };
+      const authorize = () =>
+        requirePreparedDistributions(second, projectId, prepared.row, host.hostKey, [server]);
+      await expect(authorize()).rejects.toThrow();
+      await markSucceeded(db, prepared.row.id, 1, {
+        artifactDigest: distribution.artifactDigest,
+        hostId: host.hostKey,
+        cacheHit: false,
+      });
+      await authorize();
+      await second.transaction(async (tx) => {
+        await tx
+          .update(packageInstalls)
+          .set({ trustStatus: "untrusted" })
+          .where(eq(packageInstalls.id, pkg.id));
+        await expect(
+          requirePreparedDistributions(tx, projectId, prepared.row, host.hostKey, [server]),
+        ).rejects.toThrow();
+        await tx
+          .update(packageInstalls)
+          .set({ trustStatus: "trusted_by_policy" })
+          .where(eq(packageInstalls.id, pkg.id));
+      });
       expect(
         (await listCommandsForRun(second, runId)).filter(
           (row) => row.kind === "workspace.prepare",
