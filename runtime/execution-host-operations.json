@@ -1,6 +1,10 @@
 {
   "version": 1,
   "workloadVariants": {
+    "listRepositoryTree": { "token": "project.remote-source.v1", "required": true },
+    "readRepositoryBlob": { "token": "project.remote-source.v1", "required": true },
+    "readRepositoryHistory": { "token": "project.remote-source.v1", "required": true },
+    "readRepositoryDiff": { "token": "project.remote-source.v1", "required": true },
     "transferProjectWindow": { "token": "project.remote-source.v1", "required": true },
     "inspectRegistrationSource": { "token": "project.remote-source.v1", "required": true },
     "manageProjectRemotes": { "token": "project.managed-git.v1", "required": true },
@@ -21,6 +25,38 @@
     "upload": "delivery.https-poll.object-upload.v1"
   },
   "operations": {
+    "listRepositoryTree": {
+      "profile": "control",
+      "direction": "webToHost",
+      "authority": "approvedSource",
+      "owner": "visible repository revision and project_transfer_objects",
+      "deadlineMs": 60000,
+      "outcome": "read"
+    },
+    "readRepositoryBlob": {
+      "profile": "control",
+      "direction": "webToHost",
+      "authority": "approvedSource",
+      "owner": "visible repository revision and project_transfer_objects",
+      "deadlineMs": 60000,
+      "outcome": "read"
+    },
+    "readRepositoryHistory": {
+      "profile": "control",
+      "direction": "webToHost",
+      "authority": "approvedSource",
+      "owner": "visible repository revision and project_transfer_objects",
+      "deadlineMs": 60000,
+      "outcome": "read"
+    },
+    "readRepositoryDiff": {
+      "profile": "control",
+      "direction": "webToHost",
+      "authority": "approvedSource",
+      "owner": "visible repository revision and project_transfer_objects",
+      "deadlineMs": 60000,
+      "outcome": "read"
+    },
     "transferProjectWindow": {
       "profile": "data",
       "direction": "webToHost",

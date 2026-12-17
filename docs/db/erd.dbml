@@ -4117,6 +4117,7 @@ table project_transfer_objects {
   project_id text
   registration_intent_id text
   operation_id uuid
+  read_scope jsonb
   execution_host_id text [not null]
   host_store_id text [not null]
   direction text [not null]
@@ -4130,6 +4131,7 @@ table project_transfer_objects {
   indexes {
     operation_id [name: 'project_transfer_operation']
     expires_at [name: 'project_transfer_expiry']
+
 
   }
 }

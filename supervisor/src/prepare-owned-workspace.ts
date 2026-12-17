@@ -46,7 +46,7 @@ export async function privateDirectory(parent: string, name: string): Promise<st
   return path;
 }
 
-async function withRepositoryCache<T>(
+export async function withRepositoryCache<T>(
   source: string,
   managedRoot: string,
   use: (repositoryPath: string) => Promise<T>,

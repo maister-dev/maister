@@ -749,6 +749,102 @@ paths:
         "400": { description: Invalid generation or pagination bounds. }
         "404": { description: No retained workspace on this host. }
         "409": { description: "Host, generation or cursor mismatch, unavailable Git history, or a page above 64 KiB." }
+  /v1/repositories/{id}/tree:
+    post:
+      tags: [execution-host]
+      operationId: listRepositoryTree
+      summary: List immutable tree entries or tags reachable from the approved branch
+      description: Private workload IPC. The project, host, store, grant and source revision must match the installed binding. The response carries a descriptor. Bytes use a separate authorized window.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: X-Maister-Execution-Host-Key, in: header, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, x-json-schema: 'remote-project-execution.schema.yaml#/definitions/Tree' }
+      responses:
+        "200":
+          description: Immutable repository page descriptor.
+          content:
+            application/json:
+              schema: { type: object, x-json-schema: 'remote-project-execution.schema.yaml#/definitions/Page' }
+        "400": { description: Invalid source selection. }
+        "403": { description: Selection or representation unavailable to this reader. }
+        "413": { description: Repository read exceeds the configured limit. }
+        "503": { description: Repository unavailable. }
+  /v1/repositories/{id}/history:
+    post:
+      tags: [execution-host]
+      operationId: readRepositoryHistory
+      summary: Read a page of history reachable from a visible commit
+      description: Private workload IPC. The project, host, store, grant and source revision must match the installed binding. The response carries a descriptor. Bytes use a separate authorized window.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: X-Maister-Execution-Host-Key, in: header, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, x-json-schema: 'remote-project-execution.schema.yaml#/definitions/Browse' }
+      responses:
+        "200":
+          description: Immutable repository page descriptor.
+          content:
+            application/json:
+              schema: { type: object, x-json-schema: 'remote-project-execution.schema.yaml#/definitions/Page' }
+        "400": { description: Invalid source selection. }
+        "403": { description: Selection or representation unavailable to this reader. }
+        "413": { description: Repository read exceeds the configured limit. }
+        "503": { description: Repository unavailable. }
+  /v1/repositories/{id}/diff:
+    post:
+      tags: [execution-host]
+      operationId: readRepositoryDiff
+      summary: Read changes between two commits in visible history
+      description: Private workload IPC. The project, host, store, grant and source revision must match the installed binding. The response carries a descriptor. Bytes use a separate authorized window.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: X-Maister-Execution-Host-Key, in: header, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, x-json-schema: 'remote-project-execution.schema.yaml#/definitions/Diff' }
+      responses:
+        "200":
+          description: Immutable repository page descriptor.
+          content:
+            application/json:
+              schema: { type: object, x-json-schema: 'remote-project-execution.schema.yaml#/definitions/Page' }
+        "400": { description: Invalid source selection. }
+        "403": { description: Selection or representation unavailable to this reader. }
+        "413": { description: Repository read exceeds the configured limit. }
+        "503": { description: Repository unavailable. }
+  /v1/repositories/{id}/blob:
+    post:
+      tags: [execution-host]
+      operationId: readRepositoryBlob
+      summary: Pin an immutable file or request its next contiguous range
+      description: Private workload IPC. The project, host, store, grant and source revision must match the installed binding. The response carries a descriptor. Bytes use a separate authorized window.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: X-Maister-Execution-Host-Key, in: header, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, x-json-schema: 'remote-project-execution.schema.yaml#/definitions/Blob' }
+      responses:
+        "200":
+          description: Immutable repository range descriptor.
+          content:
+            application/json:
+              schema: { type: object, x-json-schema: 'remote-project-execution.schema.yaml#/definitions/Range' }
+        "400": { description: Invalid source selection. }
+        "403": { description: Selection or representation unavailable to this reader. }
+        "413": { description: Repository read exceeds the configured limit. }
+        "503": { description: Repository unavailable. }
   /_workload/registration-inspect:
     post:
       tags: [execution-host]

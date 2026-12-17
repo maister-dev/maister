@@ -13934,6 +13934,7 @@ export const projectTransferObjects = pgTable(
     projectId: text("project_id").references(() => projects.id, { onDelete: "restrict" }),
     registrationIntentId: text("registration_intent_id").references(() => projectRegistrationIntents.id, { onDelete: "restrict" }),
     operationId: uuid("operation_id").references(() => projectHostOperations.id, { onDelete: "restrict" }),
+    readScope: jsonb("read_scope").$type<Record<string, unknown>>(),
     executionHostId: text("execution_host_id").notNull().references(() => executionHosts.id, { onDelete: "restrict" }),
     hostStoreId: text("host_store_id").notNull(),
     direction: text("direction", { enum: ["toHost","fromHost"] }).notNull(),
@@ -13947,6 +13948,12 @@ export const projectTransferObjects = pgTable(
   (t) => [
     index("project_transfer_operation").on(t.operationId).where(sql`${t.operationId} IS NOT NULL`),
     index("project_transfer_expiry").on(t.expiresAt),
+    check("project_transfer_read_scope", sql`${t.readScope} IS NULL OR (
+      ${t.operationId} IS NULL AND ${t.projectId} IS NOT NULL AND ${t.direction}='fromHost'
+      AND jsonb_typeof(${t.readScope})='object' AND octet_length(${t.readScope}::text)<=8192
+      AND ${t.readScope}#>>'{arguments,1,projectId}'=${t.projectId}
+      AND ${t.readScope}#>>'{arguments,1,hostId}'=${t.executionHostId}
+      AND ${t.readScope}#>>'{arguments,1,storeId}'=${t.hostStoreId}) IS TRUE`),
     check("project_transfer_objects_shape", sql`(${t.direction} IN ('toHost','fromHost'))
       AND (${t.authorityDigest} ~ '^[a-f0-9]{64}$')
       AND (${t.requestDigest} ~ '^[a-f0-9]{64}$')

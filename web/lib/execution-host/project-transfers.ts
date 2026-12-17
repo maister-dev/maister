@@ -1,4 +1,5 @@
 import "server-only";
+import { assembledRead,requireReadObject } from "./repository-transfer";
 import { activeInspection } from "@/lib/project-registration-intent";
 
 import type { Db } from "./db";
@@ -146,7 +147,7 @@ export async function issueProjectWindow(
   });
 }
 
-function windowOffer(
+export function windowOffer(
   object: typeof objects.$inferSelect,
   ticket: typeof windows.$inferSelect,
 ): TransferWindow {
@@ -176,8 +177,7 @@ async function authorizedWindow(tx: Db, request: Request, ticketId: string) {
   if (
     !match ||
     match.ticket.consumedAt ||
-    match.object.sealedAt ||
-    !match.object.operationId
+    match.object.sealedAt
   )
     invalid();
   const { object, ticket } = match;
@@ -212,14 +212,14 @@ async function authorizedWindow(tx: Db, request: Request, ticketId: string) {
       "invalid_project_transfer_proof",
       "Authenticate the project transfer",
     );
-  const { result, claim } = await authorizedResult(
-    tx,
-    match.object.operationId,
-  );
   const now = await databaseNow(tx);
+  if (ticket.expiresAt <= now || object.expiresAt <= now) invalid();
+  if (!object.operationId) {
+    await requireReadObject(tx, object, now);
+    return { ticket, object, offer, now };
+  }
+  const { result, claim } = await authorizedResult(tx, object.operationId);
   if (
-    ticket.expiresAt <= now ||
-    object.expiresAt <= now ||
     result.objectId !== object.id ||
     result.sha256 !== offer.sha256 ||
     result.byteLength !== offer.length ||
@@ -269,10 +269,13 @@ export async function redeemProjectWindow(
       .update(windows)
       .set({ body: bytes, consumedAt: now })
       .where(eq(windows.ticketId, ticketId));
-    await tx
-      .update(objects)
-      .set({ sealedAt: now })
-      .where(eq(objects.id, object.id));
+    if (ticket.startByte + BigInt(ticket.byteLength) === object.byteLength) {
+      if (!object.operationId) await assembledRead(tx, object);
+      await tx
+        .update(objects)
+        .set({ sealedAt: now })
+        .where(eq(objects.id, object.id));
+    }
     const headers = { "cache-control": "private, no-store, no-transform" };
     return upload
       ? new Response(null, { status: 204, headers })

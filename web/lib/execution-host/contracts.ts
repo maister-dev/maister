@@ -1,3 +1,4 @@
+import type { RepositoryRead } from "../../../runtime/repository-read";
 import type { ProjectOperationRelay } from "../../../runtime/execution-host-project-operation";
 import type { ProjectRunnerCheckRelay } from "../../../runtime/execution-host-runner-check";
 import type { ExecutionHostReadResult } from "../../../runtime/execution-host-reads";
@@ -274,6 +275,10 @@ export type RuntimeObjectReadOptions = {
 export type CommandCallOptions = { timeoutMs?: number | null };
 
 export interface ExecutionHostTransport {
+  listRepositoryTree?(request: RepositoryRead): Promise<ExecutionHostReadResult>;
+  readRepositoryBlob?(request: RepositoryRead): Promise<ExecutionHostReadResult>;
+  readRepositoryHistory?(request: RepositoryRead): Promise<ExecutionHostReadResult>;
+  readRepositoryDiff?(request: RepositoryRead): Promise<ExecutionHostReadResult>;
   inspectRegistrationSource?(request: ProjectOperationRelay & { operation: "inspectRegistrationSource" }): Promise<ExecutionHostReadResult>;
   manageProjectRemotes?(request: ProjectOperationRelay & { operation: "manageProjectRemotes" }): Promise<ExecutionHostReadResult>;
   transferProjectWindow?(request: ProjectOperationRelay & { operation: "transferProjectWindow" }): Promise<ExecutionHostReadResult>;

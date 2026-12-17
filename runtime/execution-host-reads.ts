@@ -6,6 +6,8 @@ import type {
   WorkspacePublicationTarget,
 } from "./workspace-prepare";
 
+import { repositoryReadOperations } from "./repository-methods";
+import { type RepositoryRead, isRepositoryMethod, readRepositoryRequest, readRepositoryRange, readRepositoryPage } from "./repository-read";
 import { isPublicChangePath } from "./workspace-change-preview";
 import { GIT_OBJECT_ID } from "./wait-head";
 import { isWorkspaceSourceRef, WORKSPACE_LOG_MAX_PAGE_SIZE } from "./workspace-prepare";
@@ -32,6 +34,7 @@ export const executionHostReadOperations = [
   "streamRuntimeEvents",
   "resolveWorkspaceRevision",
   "listWorkspaceSourceRefs",
+  ...repositoryReadOperations,
   "probeProjectFacade",
 ] as const;
 export type ExecutionHostReadOperation =
@@ -43,6 +46,7 @@ export type ProjectFacadeProbe = Readonly<{
 }>;
 
 export type ExecutionHostRead =
+  | RepositoryRead
   | { operation: "health"; arguments: [] }
   | { operation: "capabilities"; arguments: [] }
   | { operation: "diagnostics"; arguments: [refresh: boolean] }
@@ -337,6 +341,8 @@ export function readCommand(value: unknown): ExecutionHostReadCommand {
   if (!payload || !Array.isArray(payload.arguments))
     throw new Error("Invalid execution-host read arguments");
   const { operation, arguments: args } = payload;
+  if (isRepositoryMethod(operation))
+    return { ...context, kind: "command", payload: readRepositoryRequest(operation, args) };
   if (
     (operation === "health" || operation === "capabilities") &&
     args.length === 0
@@ -516,6 +522,11 @@ export function readReply(value: unknown): ExecutionHostReadReply {
     result.status > 599
   )
     throw new Error("Invalid execution-host read reply result");
+  if (isRepositoryMethod(operation) && result.status < 300) {
+    if (result.status !== 200) throw new Error("Invalid repository reply status");
+    if (operation === "readRepositoryBlob") readRepositoryRange(result.body);
+    else readRepositoryPage(result.body);
+  }
   return {
     ...context,
     kind: "reply",

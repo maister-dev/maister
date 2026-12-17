@@ -50,7 +50,9 @@ import {
 import {
   issueProjectWindow,
   readSealedProjectObject,
+  windowOffer,
 } from "./project-transfers";
+import { repositoryWindow } from "./repository-transfer";
 
 const log = pino({ name: "project-operations" });
 type Operation = typeof ops.$inferSelect;
@@ -326,6 +328,10 @@ export async function projectWorkloadControl(
     .select()
     .from(ops)
     .where(eq(ops.id, relay.arguments[0]));
+  if (!row && relay.operation === "transferProjectWindow") {
+    const { object, ticket } = await repositoryWindow(db, lease, relay, correlationId);
+    return {operation: relay.operation, arguments: [windowOffer(object, ticket)]};
+  }
   const now = await databaseNow(db);
   if (
     !row ||

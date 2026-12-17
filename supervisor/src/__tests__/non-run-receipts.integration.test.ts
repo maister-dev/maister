@@ -28,6 +28,13 @@ import {
   projectRemoteTargetDigest,
   type ProjectFetch,
 } from "../../../runtime/execution-host-project-operation";
+import {
+  repositoryReadOperations,
+  readRepositoryRange,
+  readRepositoryPage,
+  type RepositoryRead,
+  type RepositoryBlob,
+} from "../../../runtime/repository-read";
 import { discoveryDigest } from "../../../runtime/execution-host-registration";
 import { objectDigest } from "../../../runtime/object-integrity";
 import { deliveryRequestPaths } from "../../../runtime/execution-host-http-proof";
@@ -276,7 +283,7 @@ it("IT-EDGE-RPS-07 retains a single acceptance across workload restart, grant wi
 });
 
 it.each(["wss", "httpsPoll"] as const)(
-  "IT-RPS-07 %s acquires a pinned checkout once, recovers the result after restart and refuses changed destinations",
+  "IT-RPS-07 IT-RPS-06 IT-EDGE-RPS-06 %s reads pinned history without a Run, acquires a pinned checkout once, recovers the result after restart and refuses changed destinations",
   async (mode) => {
     const root = await mkdtemp(join(tmpdir(), "maister-acquire-"));
     const key = join(root, "tls.key");
@@ -298,6 +305,7 @@ it.each(["wss", "httpsPoll"] as const)(
     );
     const directory = join(root, "connector");
     const effectiveOperations = [
+      ...repositoryReadOperations,
       "manageProjectRemotes",
       "inspectRegistrationSource",
       "transferProjectWindow",
@@ -326,7 +334,7 @@ it.each(["wss", "httpsPoll"] as const)(
       replies.delete(reply.correlationId);
     }
     async function exchange(
-      payload: ProjectControl,
+      payload: ProjectControl | RepositoryRead,
     ): Promise<ExecutionHostReadResult> {
       const correlationId =
         payload.operation === "transferProjectWindow"
@@ -355,7 +363,8 @@ it.each(["wss", "httpsPoll"] as const)(
     const repo = join(root, "source.git");
     git("init", "-q", "-b", "main", repo);
     await writeFile(join(repo, "manifest"), "verified");
-    git("-C", repo, "add", "manifest");
+    await writeFile(join(repo, "empty"), "");
+    git("-C", repo, "add", "manifest", "empty");
     git(
       "-C",
       repo,
@@ -722,6 +731,149 @@ it.each(["wss", "httpsPoll"] as const)(
         status: 413,
         body: { reason: "source_limit_exceeded" },
       });
+      const selection = {
+        projectId: binding.projectId,
+        hostId,
+        storeId,
+        grantRevision: binding.revision,
+        sourceRevision: binding.sourceRevision,
+        ref: binding.ref,
+        commit: expectedHead,
+      };
+      const browse = async (request: RepositoryRead) => {
+        const response = await exchange(request);
+
+        expect(response.status).toBe(200);
+
+        return response.body;
+      };
+      const download = async (piece: {
+        objectId: string;
+        sha256: string;
+        ticketId?: string;
+        offset?: number;
+        length?: number;
+        byteLength: number;
+      }) => {
+        window = {
+          ...scope,
+          ticketId: piece.ticketId ?? randomUUID(),
+          objectId: piece.objectId,
+          hostId,
+          storeId,
+          correlationId: randomUUID(),
+          direction: "fromHost",
+          offset: piece.offset ?? 0,
+          length: piece.length ?? piece.byteLength,
+          sha256: piece.sha256,
+          expiresAt: new Date(Date.now() + 25000).toISOString(),
+        };
+        body = undefined;
+        expect(
+          await exchange({
+            operation: "transferProjectWindow",
+            arguments: [window],
+          }),
+        ).toEqual({ status: 204, body: null });
+        if (!body) throw new Error("Missing repository bytes");
+
+        return Buffer.from(body);
+      };
+      const page = async (read: RepositoryRead) => {
+        const parsed = readRepositoryPage(await browse(read));
+
+        expect(parsed.commit).toBe(expectedHead);
+
+        return JSON.parse((await download(parsed.entries)).toString());
+      };
+
+      git("-C", repo, "tag", "release", expectedHead);
+      expect(
+        await page({
+          operation: "listRepositoryTree",
+          arguments: ["admin", selection],
+        }),
+      ).toContainEqual(
+        expect.objectContaining({ name: "manifest", kind: "blob" }),
+      );
+      expect(
+        await page({
+          operation: "listRepositoryTree",
+          arguments: ["admin", { ...selection, view: "tags" }],
+        }),
+      ).toContainEqual({ name: "release", commit: expectedHead });
+      expect(
+        await page({
+          operation: "readRepositoryHistory",
+          arguments: ["admin", selection],
+        }),
+      ).toContainEqual(expect.objectContaining({ commit: expectedHead }));
+      expect(
+        await page({
+          operation: "readRepositoryDiff",
+          arguments: ["admin", { ...selection, base: expectedHead }],
+        }),
+      ).toEqual([]);
+      const file = { ...selection, path: "manifest", offset: 0, size: 3 };
+      const blob = (query: RepositoryBlob) =>
+        exchange({
+          operation: "readRepositoryBlob",
+          arguments: ["admin", query],
+        });
+      const empty = readRepositoryRange((await blob({ ...file, path: "empty" })).body);
+      expect(empty.byteLength).toBe(0);
+      expect(empty.ticketId).toBeUndefined();
+      const firstPart = readRepositoryRange((await blob(file)).body);
+
+      expect((await download(firstPart)).toString()).toBe("ver");
+      const { representation, etag, generation, objectId, byteLength } =
+        firstPart;
+      const rest = {
+        ...file,
+        representation,
+        etag,
+        generation,
+        objectId,
+        byteLength,
+        offset: 3,
+        size: 8,
+      };
+
+      expect(
+        (await blob({ ...rest, projectId: "another-project" })).status,
+      ).toBeGreaterThanOrEqual(400);
+      expect(
+        (await blob({ ...rest, etag: "other" })).status,
+      ).toBeGreaterThanOrEqual(400);
+      expect(
+        (await blob({ ...rest, offset: 4 })).status,
+      ).toBeGreaterThanOrEqual(400);
+      expect(
+        (
+          await download(readRepositoryRange((await blob(rest)).body))
+        ).toString(),
+      ).toBe("ified");
+      const linked = {
+        ...file,
+        path: "maister.yaml",
+        commit: git("-C", repo, "rev-parse", "HEAD~"),
+      };
+
+      expect((await blob(linked)).status).toBeGreaterThanOrEqual(400);
+      expect(
+        (await blob({ ...file, commit: "f".repeat(40) })).status,
+      ).toBeGreaterThanOrEqual(400);
+      expect(
+        (await blob({ ...file, grantRevision: "7" })).status,
+      ).toBeGreaterThanOrEqual(400);
+      expect(
+        (
+          await exchange({
+            operation: "listRepositoryTree",
+            arguments: ["admin", { ...selection, cursor: "foreign" }],
+          })
+        ).status,
+      ).toBeGreaterThanOrEqual(400);
       const finalFetches = fetches,
         finalPosts = posts;
       git(

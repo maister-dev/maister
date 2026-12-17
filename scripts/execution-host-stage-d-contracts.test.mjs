@@ -200,7 +200,19 @@ test("remote project design keeps one closed profile separate from live Stage D 
   // Conservative union includes even direct-only methods and connector-only offers.
   const capabilities = [...workloadTokens, ...Object.values(connectorCapabilities)];
   assert.equal(new Set(capabilities).size, capabilities.length);
-  for (const method of ["transferProjectWindow", "inspectRegistrationSource"]) {
+  const supervisor = YAML.parse(read("docs/api/supervisor.openapi.yaml"));
+  const repositoryMethods = ["listRepositoryTree", "readRepositoryHistory", "readRepositoryDiff", "readRepositoryBlob"];
+  assert.equal(check("Tree", { ...examples.Tree, path: "file" }), false);
+  assert.equal(check("Browse", examples.Tree), false);
+  for (const method of repositoryMethods) {
+    const route = operationsByName[method];
+    const endpoint = supervisor.paths[route.path].post;
+    assert.equal(endpoint.operationId, method);
+    assert.equal(operations[method].authority, "approvedSource");
+    assert.equal(endpoint.requestBody.content["application/json"].schema["x-json-schema"], profile + "#/definitions/" + route.request);
+    assert.equal(endpoint.responses[200].content["application/json"].schema["x-json-schema"], profile + "#/definitions/" + route.response);
+  }
+  for (const method of ["transferProjectWindow", "inspectRegistrationSource", ...repositoryMethods]) {
     const profile = [method, "project.remote-source.v1"];
     assert.deepEqual(intersectOperations(profile, profile), profile);
     assert.deepEqual(intersectOperations(profile, [method]), []);

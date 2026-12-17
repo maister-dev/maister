@@ -3578,6 +3578,13 @@
       "when": 1797463019416,
       "tag": "0514_project_transfer_windows",
       "breakpoints": true
+    },
+    {
+      "idx": 515,
+      "version": "7",
+      "when": 1797467850468,
+      "tag": "0515_repository_read_authority",
+      "breakpoints": true
     }
   ]
 }

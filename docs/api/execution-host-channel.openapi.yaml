@@ -1715,6 +1715,10 @@ components:
                 - streamRuntimeEvents
                 - resolveWorkspaceRevision
                 - listWorkspaceSourceRefs
+                - listRepositoryTree
+                - readRepositoryBlob
+                - readRepositoryHistory
+                - readRepositoryDiff
                 - probeProjectFacade
                 - checkProjectRunner
                 - manageProjectRemotes
@@ -1798,6 +1802,10 @@ components:
                 - streamRuntimeEvents
                 - resolveWorkspaceRevision
                 - listWorkspaceSourceRefs
+                - listRepositoryTree
+                - readRepositoryBlob
+                - readRepositoryHistory
+                - readRepositoryDiff
                 - probeProjectFacade
                 - checkProjectRunner
                 - manageProjectRemotes

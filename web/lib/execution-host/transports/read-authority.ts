@@ -1,3 +1,5 @@
+import { isRepositoryRead } from "../../../../runtime/repository-read";
+import { requireRepositoryRead, checkRepositoryReply } from "../repository-read-authority";
 import type { Db } from "../db";
 import type {
   ExecutionHostRead,
@@ -53,6 +55,10 @@ export async function assertExecutionHostReadOwner(
   hostId: string,
   request: ExecutionHostRead,
 ): Promise<void> {
+  if (isRepositoryRead(request)) {
+    await db.transaction((tx) => requireRepositoryRead(tx, hostId, request));
+    return;
+  }
   if (
     request.operation === "resolveWorkspaceRevision" ||
     request.operation === "listWorkspaceSourceRefs" ||
@@ -125,6 +131,11 @@ export async function validateExecutionHostReadResult(
   request: ExecutionHostRead,
   result: ExecutionHostReadResult,
 ): Promise<void> {
+  if (isRepositoryRead(request)) {
+    await db.transaction((tx) => requireRepositoryRead(tx, hostId, request));
+    checkRepositoryReply(request, result);
+    return;
+  }
   if (request.operation === "capabilities" && result.status === 200) {
     const parsed = parseExecutionHostCapabilities(result.body);
 

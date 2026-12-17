@@ -20,6 +20,8 @@ import {
   readProjectLookup,
   readProjectRetirement,
 } from "../../runtime/execution-host-project-operation";
+
+import { registerRepositoryReads } from "./repository-read-spool";
 import { acquireManagedCheckout } from "./managed-project-checkout";
 import { SupervisorError } from "./types";
 
@@ -59,6 +61,8 @@ export function registerProjectOperations(
         reason: "source_access_revoked",
       });
   };
+  const readRepositoryWindow = registerRepositoryReads(app, state, onRequest);
+
   app.route<{ Params: { objectId: string } }>({
     method: ["GET", "PUT"],
     url: "/_workload/project-objects/:objectId",
@@ -78,7 +82,7 @@ export function registerProjectOperations(
       if (
         window.objectId !== request.params.objectId ||
         window.storeId !== state.storeId ||
-        window.offset !== 0 ||
+        (window.offset !== 0 && window.direction !== "fromHost") ||
         (window.direction === "fromHost") !== (request.method === "GET")
       )
         return reply.code(409).send(conflict);
@@ -88,7 +92,14 @@ export function registerProjectOperations(
         byteLength: window.length,
       };
       if (window.direction === "fromHost") {
-        if (!state.projectOperations.resultHeld(object, window.hostId))
+        const snapshot = await readRepositoryWindow(window);
+
+        if (snapshot)
+          return reply.type("application/octet-stream").send(snapshot);
+        if (
+          window.offset !== 0 ||
+          !state.projectOperations.resultHeld(object, window.hostId)
+        )
           return reply.code(409).send(conflict);
         const path = join(
           await privateDirectory(state.stateDirReal, "project-results"),

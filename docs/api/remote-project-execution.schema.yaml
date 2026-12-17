@@ -39,7 +39,7 @@ x-operations:
   retry: {scope: web, method: POST, path: "/api/projects/registrations/{intentId}/retry", request: Revision, response: Intent, status: 202}
   register: {scope: web, method: POST, path: /api/projects, request: Register, response: Registration, status: 201}
   inspectRegistrationSource: {scope: project, method: POST, path: /_workload/registration-inspect, request: Discovery, response: Preview, status: 200}
-  listRepositoryTree: {scope: project, method: POST, path: "/v1/repositories/{id}/tree", request: Browse, response: Page, status: 200}
+  listRepositoryTree: {scope: project, method: POST, path: "/v1/repositories/{id}/tree", request: Tree, response: Page, status: 200}
   readRepositoryBlob: {scope: project, method: POST, path: "/v1/repositories/{id}/blob", request: Blob, response: Range, status: 200}
   readRepositoryHistory: {scope: project, method: POST, path: "/v1/repositories/{id}/history", request: Browse, response: Page, status: 200}
   readRepositoryDiff: {scope: project, method: POST, path: "/v1/repositories/{id}/diff", request: Diff, response: Page, status: 200}
@@ -301,6 +301,22 @@ definitions:
       - {"if":{"properties":{"state":{"const":"failed"}}},"then":{"required":["errorCode","errorReason"]},"else":{"properties":{"errorCode":false,"errorReason":false}}}
       - {"if":{"properties":{"state":{"const":"pending_consent"}}},"then":{"properties":{"consentRequired":{"const":true}}}}
       - {"if":{"properties":{"state":{"const":"failed"}}},"then":{"oneOf":[{"properties":{"errorCode":{"const":"PRECONDITION"},"errorReason":{"const":"invalid_project_request"}}},{"properties":{"errorCode":{"const":"UNAUTHENTICATED"},"errorReason":{"const":"session_required"}}},{"properties":{"errorCode":{"const":"UNAUTHORIZED"},"errorReason":{"const":"registration_consent_required"}}},{"properties":{"errorCode":{"const":"UNAUTHORIZED"},"errorReason":{"const":"source_access_revoked"}}},{"properties":{"errorCode":{"const":"PRECONDITION"},"errorReason":{"const":"source_not_visible"}}},{"properties":{"errorCode":{"const":"CONFLICT"},"errorReason":{"const":"registration_intent_expired"}}},{"properties":{"errorCode":{"const":"CONFLICT"},"errorReason":{"const":"registration_preview_stale"}}},{"properties":{"errorCode":{"const":"CONFLICT"},"errorReason":{"const":"idempotency_payload_mismatch"}}},{"properties":{"errorCode":{"const":"CONFLICT"},"errorReason":{"const":"non_run_operation_conflict"}}},{"properties":{"errorCode":{"const":"PRECONDITION"},"errorReason":{"const":"project_binding_required"}}},{"properties":{"errorCode":{"const":"PRECONDITION"},"errorReason":{"const":"host_setup_unverified"}}},{"properties":{"errorCode":{"const":"PRECONDITION"},"errorReason":{"const":"source_limit_exceeded"}}},{"properties":{"errorCode":{"const":"CONFIG"},"errorReason":{"const":"source_locator_unapproved"}}},{"properties":{"errorCode":{"const":"CONFIG"},"errorReason":{"const":"source_manifest_invalid"}}},{"properties":{"errorCode":{"const":"PRECONDITION"},"errorReason":{"const":"workspace_git_command_unsupported"}}},{"properties":{"errorCode":{"const":"EXECUTOR_UNAVAILABLE"},"errorReason":{"const":"project_operation_busy"}}},{"properties":{"errorCode":{"const":"EXECUTOR_UNAVAILABLE"},"errorReason":{"const":"source_unavailable"}}},{"properties":{"errorCode":{"const":"EXECUTOR_UNAVAILABLE"},"errorReason":{"const":"effect_unconfirmed"}}}]}}
+  Tree:
+    type: object
+    additionalProperties: false
+    required: [projectId, hostId, storeId, grantRevision, sourceRevision, ref, commit]
+    properties:
+      projectId: {"$ref":"#/definitions/Id"}
+      hostId: {"$ref":"#/definitions/Id"}
+      storeId: {"$ref":"#/definitions/Id"}
+      grantRevision: {"$ref":"#/definitions/GrantRevision"}
+      sourceRevision: {"$ref":"#/definitions/SourceRevision"}
+      ref: {"$ref":"#/definitions/Ref"}
+      commit: {"$ref":"#/definitions/Sha"}
+      path: {"$ref":"#/definitions/Path"}
+      cursor: {"$ref":"#/definitions/Cursor"}
+      view: {const: tags}
+    not: {required: [view, path]}
   Browse:
     type: object
     additionalProperties: false
@@ -959,6 +975,7 @@ x-examples:
   Discovery: {"intentId":"fixture","previewRevision":1,"operationId":"11111111-1111-4111-8111-111111111111","hostId":"fixture","storeId":"fixture","requestDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","authorityDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","deadline":"2026-12-15T18:00:00Z","actorId":"fixture","consentEpoch":0,"locator":"ssh://git@example.invalid/team/repo.git","step":"preview"}
   Preview: {"intentId":"fixture","previewRevision":1,"ref":"fixture","commit":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","manifestState":"present","manifest":{"objectId":"11111111-1111-4111-8111-111111111111","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","byteLength":1024},"previewDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
   Intent: {"intentId":"fixture","state":"reviewed","expiresAt":"2026-12-15T18:00:00Z","previewRevision":1,"consentEpoch":0,"preview":{"intentId":"fixture","previewRevision":1,"ref":"fixture","commit":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","manifestState":"present","manifest":{"objectId":"11111111-1111-4111-8111-111111111111","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","byteLength":1024},"previewDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"hostId":"fixture","locatorDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","consentRequired":false}
+  Tree: {"projectId":"fixture","hostId":"fixture","storeId":"fixture","grantRevision":"1","sourceRevision":"0","ref":"refs/heads/main","commit":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","view":"tags"}
   Browse: {"projectId":"fixture","hostId":"fixture","storeId":"fixture","grantRevision":"1","sourceRevision":"0","ref":"fixture","commit":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","path":"fixture","cursor":"fixture"}
   Blob: {"projectId":"fixture","hostId":"fixture","storeId":"fixture","grantRevision":"1","sourceRevision":"0","ref":"fixture","commit":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","path":"fixture","offset":0,"size":1024}
   Diff: {"projectId":"fixture","hostId":"fixture","storeId":"fixture","grantRevision":"1","sourceRevision":"0","ref":"fixture","commit":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","path":"fixture","cursor":"fixture","base":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}

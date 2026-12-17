@@ -91,6 +91,7 @@ export const laneSuites = {
     "lib/execution-host/__tests__/project-operations.integration.test.ts",
     "lib/execution-host/__tests__/registration-intent.integration.test.ts",
     "lib/execution-host/__tests__/remote-registration.integration.test.ts",
+    "lib/execution-host/__tests__/repository-read.integration.test.ts",
   ],
   // AT-16: one real production web (fresh `next build`, `server.ts`) under a
   // kernel isolation driver against a real supervisor — runs alone because

@@ -1,6 +1,7 @@
 import { readDiscovery, readDiscoveryPreview } from "./execution-host-registration";
 import { readTransferWindow } from "./project-transfer";
 import type { ProjectControl, ProjectOperationRelay } from "./execution-host-project-operation";
+import { isRepositoryMethod } from "./repository-read";
 import { readProjectFetch, readProjectLookup, readProjectRetirement, readProjectReceipt, projectOperationNames } from "./execution-host-project-operation";
 import type { WorkspaceAttachmentCapture } from "./workspace-change-preview";
 import type {
@@ -755,6 +756,8 @@ export function permitsExecutionHostControl(
     return effective.includes(workloadVariants.sendRetainedWorkspaceCommand.token);
   if (request.operation === "sendWorkspaceGitCommand")
     return effective.includes(workloadVariants.sendWorkspaceGitCommand.token);
+  if (isRepositoryMethod(request.operation))
+    return effective.includes(workloadVariants.transferProjectWindow.token) && effective.includes("transferProjectWindow");
   if (request.operation === "transferProjectWindow") return effective.includes(workloadVariants.transferProjectWindow.token);
   if (request.operation === "inspectRegistrationSource")
     return effective.includes(workloadVariants.inspectRegistrationSource.token) && effective.includes(connectorCapabilities.slots);
@@ -771,6 +774,7 @@ export function executionHostControlTimeoutMs(
   operation: ExecutionHostControl["operation"],
   options?: { multiWindowV2?: boolean },
 ): number {
+  if (isRepositoryMethod(operation)) return 60_000;
   if (operation === "transferProjectWindow") return 30_000;
   if (operation === "manageProjectRemotes" || operation === "inspectRegistrationSource") return 60_000;
   if (operation === "checkProjectRunner") return PROJECT_RUNNER_CHECK_TIMEOUT_MS;

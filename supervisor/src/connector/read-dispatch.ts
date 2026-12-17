@@ -48,6 +48,10 @@ import {
   readObjectWindowOffer,
 } from "../../../runtime/execution-host-object-transfer";
 import { deliveryAuthorization } from "../../../runtime/execution-host-http-proof";
+import {
+  repositoryResource,
+  type RepositoryRead,
+} from "../../../runtime/repository-read";
 
 import { RUNNER_EPOCH_HEADER } from "../workload-profile";
 import { transferProjectWindow } from "./project-transfer";
@@ -67,7 +71,10 @@ type JsonControl = Exclude<
 >;
 
 function workloadReadPath(
-  request: Exclude<ExecutionHostRead, { operation: "resolveWorkspaceRevision" }>,
+  request: Exclude<
+    ExecutionHostRead,
+    { operation: "resolveWorkspaceRevision" } | RepositoryRead
+  >,
 ): string {
   switch (request.operation) {
     case "health":
@@ -341,6 +348,21 @@ function workloadRequest(request: Exclude<JsonControl, { operation: "transferPro
   receiptLocation?: string;
 } {
   switch (request.operation) {
+    case "listRepositoryTree":
+    case "readRepositoryBlob":
+    case "readRepositoryHistory":
+    case "readRepositoryDiff": {
+      const [, input] = request.arguments;
+
+      return {
+        path:
+          "/v1/repositories/" +
+          encodeURIComponent(input.projectId) +
+          "/" +
+          repositoryResource[request.operation],
+        body: JSON.stringify(input),
+      };
+    }
     case "resolveWorkspaceRevision": {
       const [repositoryId, ref, pinnedCommit] = request.arguments;
       return {
