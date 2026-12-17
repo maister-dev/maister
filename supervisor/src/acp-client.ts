@@ -1186,6 +1186,9 @@ export async function createAcpConnection(
 
   const capabilities = readSessionCapabilities(initResp);
 
+  record.promptImageSupported =
+    initResp.agentCapabilities?.promptCapabilities?.image === true;
+
   logger.info(
     {
       sessionId,
@@ -1565,6 +1568,7 @@ export async function sendPromptOnConnection(
       stepId: args.stepId,
       len: args.prompt.length,
       blocks: prompt.length,
+      images: prompt.filter((block) => block.type === "image").length,
     },
     "acp prompt-sent",
   );

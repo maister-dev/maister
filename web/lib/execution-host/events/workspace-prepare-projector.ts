@@ -40,6 +40,7 @@ import {
 import { WorkspaceCommandReceiptSchema } from "../workspace-prepare-schema";
 
 import { ExecutionEventProjectionError } from "./projector";
+import { abandonActiveScratchCapturesInTx } from "@/lib/scratch-runs/pending-settlement";
 import { RELEASED_LIFECYCLE_CLAIM } from "@/lib/runs/lifecycle-claim";
 
 import {
@@ -370,6 +371,7 @@ export async function applyWorkspaceEvidence(
           updatedAt: occurredAt,
         })
         .where(eq(scratchRuns.runId, run.id));
+      await abandonActiveScratchCapturesInTx(tx, run.id, reason, occurredAt);
       await releaseAssignmentForRun(tx, run.id, reason);
       if (run.projectId) {
         await emitWebhookEvent({
@@ -503,6 +505,7 @@ export async function applyWorkspaceEvidence(
             updatedAt: new Date(event.occurredAt),
           })
           .where(eq(scratchRuns.runId, run.id));
+        await abandonActiveScratchCapturesInTx(tx, run.id, reason, new Date(event.occurredAt));
       }
       await releaseAssignmentForRun(tx, run.id, reason);
       await emitWebhookEvent({

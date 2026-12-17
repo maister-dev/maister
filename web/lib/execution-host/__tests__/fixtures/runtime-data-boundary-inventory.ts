@@ -2915,7 +2915,7 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
       "A checkpoint branch launches in a new local Git worktree and consumes verified files staged in that worktree.",
       [
         ["launchScratchRunStaged", "lib/scratch-runs/branch-history.ts#assertScratchBranchFiles", "wrapper"],
-        ["launchScratchRunStaged", "lib/scratch-runs/branch-history.ts#readStagedBranchUploads", "wrapper"],
+        ["publishScratchBranchHistory", "lib/scratch-runs/branch-history.ts#readStagedBranchUploads", "wrapper"],
       ],
     ),
     ...classified(

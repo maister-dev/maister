@@ -11,6 +11,7 @@ import pino, { type Logger } from "pino";
 import { executionHosts as defaultExecutionHosts } from "./client";
 import { getAssignmentById } from "./assignments";
 import {
+  abandonedScratchAttachment,
   evaluateRuntimeObjectHold,
   hasOpenRuntimeObjectCommand,
   RuntimeObjectHeldError,
@@ -145,6 +146,10 @@ async function dueCandidates(
     .where(
       and(
         or(
+          and(
+            inArray(executionRuntimeObjects.state, ["pending", "available"]),
+            abandonedScratchAttachment(),
+          ),
           and(eq(executionRuntimeObjects.state, "available"), expiredUpload(now)),
           and(
             eq(executionRuntimeObjects.state, "available"),

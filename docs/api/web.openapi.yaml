@@ -8981,10 +8981,15 @@ paths:
           in: query
           required: false
           schema: { type: string, format: uuid }
+        - name: placementKind
+          in: query
+          required: false
+          description: Omit both selectors to inherit the project policy. A pin requires executionHostId. Auto (anyEligible) excludes executionHostId.
+          schema: { type: string, enum: [pinned, anyEligible] }
         - name: executionHostId
           in: query
           required: false
-          description: "(Implemented — ADR-245) Optional candidate supervisor ID to scope host-side branches and runner readiness preview."
+          description: "(Implemented — ADR-245) Selects a project-authorized supervisor for branch and runner preview. Supplying the ID alone selects pinned placement."
           schema: { type: string, minLength: 1, maxLength: 128 }
       responses:
         "200":
@@ -8998,12 +9003,20 @@ paths:
                 allOf:
                   - $ref: "#/components/schemas/BranchOptions"
                   - $ref: "#/components/schemas/ScratchLaunchOptionsResponse"
+        "400":
+          description: Invalid placement selector or conflicting query parameters (CONFIG).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
         "401":
           $ref: "#/components/responses/Unauthenticated"
         "403":
           $ref: "#/components/responses/Forbidden"
         "409":
-          description: Filtered project not found or not visible (`PRECONDITION`).
+          description: |
+            Filtered project unavailable or selected machine unknown, revoked
+            or outside the caller's project scope (`PRECONDITION`). No candidate
+            details are returned.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
@@ -9051,22 +9064,26 @@ paths:
 
         Accepts JSON for text/metadata-only launches and multipart form data
         for binary uploads. Multipart requests carry a JSON `payload` field
-        matching `PostScratchRunBody` plus `files` parts. Uploaded files are
-        stored under the run artifact tree, never in the git worktree; accepted
-        upload count/bytes are INFO logged, and rejected uploads are WARN
-        logged without file contents.
+        matching `PostScratchRunBody` plus `files` parts. Web commits the input
+        manifest and temporary bytes with the Run. Publication replaces staged
+        bytes with Run-scoped attachment objects before the first prompt.
 
-        Implemented (FR-F1/F2, sub-plan 2026-06-17, Option 2): once the
-        no-side-effect gates pass, the launch streams staged progress on its OWN
-        `text/event-stream` response — `data: {"type":"scratch.launch_progress",
-        "stage":…,"adapter"?}` frames in order `precondition → worktree_created
-        → materializing(<adapter>) → spawning → session_ready`, then a terminal
-        `data: {"type":"scratch.launch_result","result":<ScratchRunResponse>}`
-        frame. A failure AFTER the stream opens is a
-        `data: {"type":"error","code":<MaisterError>,"message"}` frame; a client
-        disconnect cancels the launch and GCs the worktree/session. Frames carry
-        no `id:` line (not durable). The gate failures BELOW stay JSON errors
-        with their HTTP status because they precede the stream.
+        The launch POST opens its own `text/event-stream` after initial checks.
+        Progress frames have `type: scratch.launch_progress`, a stage and an
+        optional adapter. Local progress starts with `precondition`,
+        `worktree_created` and `materializing`. On commit, `spawning` (local)
+        or `workspace_preparing` (addressed) supplies both `runId` and
+        `dialogUrl`. Only an acknowledged local session emits `session_ready`.
+        An addressed launch can return `Pending` with dialog status `Starting`.
+        A replay can return only the terminal `scratch.launch_result` frame.
+
+        Before the stream opens, failures use JSON with an HTTP status.
+        A failure after opening emits a sanitized `error` with code, message,
+        retryable flag and optional reason, even before commit. Disconnect
+        before commit cancels preparation and reclaims provisional resources.
+        After commit the worker owns recovery. Reopen the Run or retry the
+        same request ID to find it. Use Stop to cancel accepted work once
+        that control becomes available. Frames have no SSE event ID.
         **(Implemented — ADR-182 A4, 2026-09-27 review fix)** One post-open
         failure is not an `error` frame: when the first prompt yielded before
         admission (`PromptIncarnationPending`, nothing issued) and its launch
@@ -9404,8 +9421,10 @@ paths:
         refused `409 CONFLICT` while busy on this route too (ADR-097). The body carries
         message content and attachment refs only. It MUST NOT include session
         ids, project slug, worktree path, step id, or message sequence.
-        Accepts JSON for text/metadata-only messages and multipart form data
-        with a JSON `payload` plus binary `files` parts.
+        Accepts JSON or multipart with JSON `payload` and optional `files`.
+        Empty content requires a file part or a `file_path` attachment.
+        Notes and issue URLs alone are insufficient. Authorized retries return
+        their accepted outcome even if the original host is no longer online.
       operationId: postScratchRunMessage
       parameters:
         - name: runId
@@ -46645,6 +46664,26 @@ components:
             id: { type: string }
             label: { type: string }
             readOnly: { type: boolean }
+        placement:
+          type: object
+          description: Effective project selection and authorized selector choices for the current project.
+          required: [policy, inherited, autoPlacementEnabled, defaultExecutionHostId, choices]
+          properties:
+            policy:
+              nullable: true
+              allOf:
+                - $ref: "#/components/schemas/TaskLaunchPlacementV2"
+            inherited: { type: boolean }
+            autoPlacementEnabled: { type: boolean }
+            defaultExecutionHostId: { type: string, nullable: true }
+            choices:
+              type: array
+              items:
+                type: object
+                required: [id, displayName]
+                properties:
+                  id: { type: string }
+                  displayName: { type: string }
         placementOptions:
           type: object
           description: "(Implemented — ADR-245) Project default placement and eligible supervisor candidates for Scratch launch."
@@ -46713,7 +46752,9 @@ components:
               providerKind: { type: string }
               permissionPolicy: { type: string }
               enabled: { type: boolean }
-              ready: { type: boolean }
+              ready:
+                type: boolean
+                description: Ready for the selected machine or at least one eligible machine under Auto. Admission rechecks the final candidate.
         workModes:
           type: array
           items:
@@ -46858,11 +46899,11 @@ components:
         launchKey:
           type: string
           format: uuid
-          description: Optional per-user and per-project product/keyed launch intent. Mutually exclusive with `requestId` (combining both returns `400 VALIDATION_ERROR`). Repeating the same keyed input opens the original Run. Receipts from before migration 0440 replay their original input with implicit Project team visibility. Changed input under the same key returns `409 CONFLICT` (`launch_key_conflict`).
+          description: Optional per-user and per-project product/keyed launch intent. Mutually exclusive with `requestId` (combining both returns `400 CONFIG, reason validation_error`). Repeating the same keyed input opens the original Run. Receipts from before migration 0440 replay their original input with implicit Project team visibility. Changed input under the same key returns `409 CONFLICT` (`launch_key_conflict`).
         requestId:
           type: string
           format: uuid
-          description: "(Implemented — ADR-245) Optional client idempotency UUID for ordinary Scratch launch retries. Strictly separate from `launchKey` (never confers `product_scratch` capability) and mutually exclusive with `launchKey` (`400 VALIDATION_ERROR`). Identical canonical replay returns the authorized existing Run; changed canonical payload returns `409 CONFLICT` (`request_id_conflict`)."
+          description: "(Implemented — ADR-245) Optional client idempotency UUID for ordinary Scratch launch retries. Strictly separate from `launchKey` (never confers `product_scratch` capability) and mutually exclusive with `launchKey` (`400 CONFIG, reason validation_error`). Identical canonical replay returns the authorized existing Run; changed canonical payload returns `409 CONFLICT` (`request_id_conflict`)."
         placement:
           $ref: "#/components/schemas/TaskLaunchPlacementV2"
         productSource:
@@ -46944,29 +46985,15 @@ components:
           type: string
           minLength: 0
           maxLength: 60000
-          description: Non-empty message text for `application/json` requests. For `multipart/form-data` with one or more `files`, `payload.content` may be empty (`""`).
+          description: May be empty with a file_path attachment in either encoding or a binary files part in multipart.
         requestId:
           type: string
           format: uuid
-          description: "(Implemented — ADR-245) Optional client idempotency UUID scoped to actor and Run. Identical canonical replay returns the existing accepted outcome; changed payload returns `409 CONFLICT` (`request_id_conflict`). Conflicting `requestId` + `viaOperationId` pairs are rejected."
+          description: "(Implemented — ADR-245) Optional client idempotency UUID scoped to actor and Run. Identical canonical replay returns the existing accepted outcome; changed payload returns `409 CONFLICT` (`request_id_conflict`). The internal viaOperationId is never a public input."
         attachments:
           type: array
           maxItems: 20
           items: { $ref: "#/components/schemas/ScratchAttachmentInput" }
-        contentBlocks:
-          type: array
-          maxItems: 64
-          description: >-
-            (Designed — capability composer, FR-D5) Optional structured ACP
-            content blocks assembled by the composer (a `text` block plus
-            `resource_link`/`resource` blocks for @file mentions and
-            attachments). When present the server forwards the assembled blocks
-            verbatim to the supervisor (verbatim-forward invariant); `content`
-            stays the plain-text transcript body / fallback. Skill/agent chips
-            are NOT blocks — they normalize to wire text inside the `text` block
-            (FR-E). `resource`/`resource_link` URIs MUST be confined to the run
-            worktree server-side before becoming ACP blocks.
-          items: { $ref: "#/components/schemas/PromptContentBlock" }
     PromptContentBlock:
       description: |
         (Designed — capability composer, FR-D4/D5) One ACP prompt content block,
@@ -47303,10 +47330,6 @@ components:
           minLength: 0
           maxLength: 60000
           description: Non-empty message text for `application/json` requests. For `multipart/form-data` with one or more `files`, `payload.content` may be empty (`""`).
-        requestId:
-          type: string
-          format: uuid
-          description: "(Implemented — ADR-245) Optional client idempotency UUID scoped to actor and Run. Identical canonical replay returns the existing accepted outcome; changed payload returns `409 CONFLICT` (`request_id_conflict`). Conflicting `requestId` + `viaOperationId` pairs are rejected."
         attachments:
           type: array
           maxItems: 0

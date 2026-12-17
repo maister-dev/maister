@@ -24,6 +24,7 @@ import { type NodePgDatabase } from "drizzle-orm/node-postgres";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import * as schema from "@/lib/db/schema";
+import { advancePendingScratchWorkPass } from "@/lib/scratch-runs/pending-recovery";
 import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
 import {
   createFakeExecutionHost,
@@ -43,13 +44,8 @@ const USER_ID = "scratch-mcp-gate-user";
 const LITERAL_SENTINEL = "lit-9f3a";
 
 vi.mock("@/lib/db/client", () => ({ getDb: () => db }));
-vi.mock("@/lib/authz", () => ({
-  requireActiveSession: vi.fn(async () => ({
-    id: USER_ID,
-    email: "scratch@test",
-    role: "admin",
-  })),
-  requireProjectAction: vi.fn(async () => undefined),
+vi.mock("@/auth", () => ({
+  auth: async () => ({ user: { id: USER_ID } }),
 }));
 
 let launchScratchRunStaged: typeof import("@/lib/scratch-runs/service").launchScratchRunStaged;
@@ -168,6 +164,11 @@ beforeAll(async () => {
     name: "Scratch MCP gate",
     repoPath: repo,
     taskKey: "SMG",
+  });
+  await db.insert(schema.projectMembers).values({
+    projectId,
+    userId: USER_ID,
+    role: "owner",
   });
 
   await seedPlatformMcp({
@@ -351,5 +352,66 @@ describe("scratch launch takes the shared MCP gate (ADR-179 D17)", () => {
     ) as { env?: Record<string, string> } | undefined;
 
     expect(server?.env).toEqual({ GH_HOST: "ghe.internal" });
+  });
+
+  it("replays the selected MCPs through the live gate and preserves memory authoring after local upload recovery", async () => {
+    const bytes = new TextEncoder().encode("retained notes");
+    const generator = launchScratchRunStaged(
+      {
+        body: launchBody(["trusted-stdio", "untrusted-stdio"]),
+        userId: USER_ID,
+        uploadedFiles: [
+          {
+            fileName: "notes.txt",
+            mimeType: "text/plain",
+            bytes,
+            byteSize: bytes.byteLength,
+          },
+        ],
+      },
+      { executionHosts: hosts },
+    );
+    let step = await generator.next();
+
+    while (!step.done && step.value.stage !== "spawning")
+      step = await generator.next();
+    if (step.done || !step.value.runId)
+      throw new Error("Launch was never committed");
+    const runId = step.value.runId;
+
+    await db
+      .update(schema.scratchRuns)
+      .set({ preCreateLeaseExpiresAt: new Date(0) })
+      .where(eq(schema.scratchRuns.runId, runId));
+    await advancePendingScratchWorkPass(db, { executionHosts: hosts });
+    await vi.waitFor(
+      async () => {
+        const [row] = await db
+          .select()
+          .from(schema.scratchRuns)
+          .where(eq(schema.scratchRuns.runId, runId));
+
+        expect(row?.dialogStatus).toBe("WaitingForUser");
+      },
+      { timeout: 5000 },
+    );
+
+    const servers = mcpServersOfLastCreate().map(({ name }) => name);
+
+    expect(servers).toContain("trusted-stdio");
+    expect(servers).not.toContain("untrusted-stdio");
+    expect(servers).not.toContain("legacy-sse");
+    expect(await withheldOf(runId)).toContainEqual(
+      expect.objectContaining({
+        refId: "untrusted-stdio",
+        reason: "platform-untrusted",
+      }),
+    );
+    expect(fake.callsOf("sendPrompt").at(-1)?.envelope?.payload).toMatchObject({
+      prompt: expect.stringContaining("## MAIster memory-authoring"),
+      contentBlocks: expect.arrayContaining([
+        expect.objectContaining({ type: "runtime_object" }),
+      ]),
+    });
   });
 });

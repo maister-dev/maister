@@ -7,7 +7,7 @@ import type { CommandReceipt } from "./contracts";
 import type { CommandEnvelope, CommandKind } from "./types";
 
 import pino, { type Logger } from "pino";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 
 import { admitsCommandEffect, readCommandAssignment, requiresOrdinaryReceipt } from "./command-authority";
 import {
@@ -43,6 +43,7 @@ import {
   promptEvidenceConflict,
 } from "./prompt-evidence";
 import { commandStreamLost } from "./events/stream-health";
+import { isAbandonedScratchAttachment } from "./runtime-object-holds";
 import {
   hostPressuredError,
   isHostPressureRefusal,
@@ -51,7 +52,7 @@ import {
 } from "./host-pressure";
 
 import { isMaisterError, MaisterError } from "@/lib/errors";
-import { runs } from "@/lib/db/schema";
+import { executionAssignments, runs } from "@/lib/db/schema";
 import { assertProductScratchSourceAccess } from "@/lib/product-workspace/scratch-source";
 
 const defaultLog = pino({
@@ -405,6 +406,42 @@ async function assertDeliveryAuthority(
     );
 }
 
+// Stop locks the assignment before its command rows. A retry must observe that
+// fence too, even when its original publisher was already past admission.
+async function claimUpload(
+  db: Db,
+  command: ExecutionCommand,
+  attempts: number,
+  options: { logger: Logger; now: Date },
+) {
+  return db.transaction(async (tx) => {
+    const [owner] = await tx
+      .select({ stop: executionAssignments.addressedStopRequestedAt })
+      .from(executionAssignments)
+      .where(
+        and(
+          eq(executionAssignments.id, command.executionAssignmentId),
+          eq(executionAssignments.epoch, command.assignmentEpoch),
+        ),
+      )
+      .for("share");
+    if (
+      !owner ||
+      owner.stop ||
+      (command.targetSessionId &&
+        (await isAbandonedScratchAttachment(tx, command.targetSessionId)))
+    )
+      throw new MaisterError(
+        "EXECUTOR_UNAVAILABLE",
+        "Upload blocked by assignment retirement",
+        {
+          details: { reason: "delivery_deferred", commandId: command.id },
+        },
+      );
+    return claimDelivering(tx, command.id, attempts, options);
+  });
+}
+
 // ADR-166 D4/D5 for IMMEDIATE kinds: claim → wire → ack. Unknown-outcome
 // failures retry the same id up to the kind's budget with exponential
 // backoff; FENCED is terminal (`fenced`); everything else is a definitive
@@ -420,10 +457,16 @@ export async function deliverCommand<TResult>(
   let attempts = opts.command.attempts;
 
   for (;;) {
-    const claimed = await claimDelivering(opts.db, opts.command.id, attempts, {
-      logger,
-      now: now(),
-    });
+    const claimOptions = { logger, now: now() };
+    const claimed =
+      kind === "runtime_object.upload"
+        ? await claimUpload(opts.db, opts.command, attempts, claimOptions)
+        : await claimDelivering(
+            opts.db,
+            opts.command.id,
+            attempts,
+            claimOptions,
+          );
 
     if (!claimed.changed) {
       throw new MaisterError(
@@ -637,7 +680,12 @@ export async function deliverCommand<TResult>(
         throw hostPressuredError(err as MaisterError, opts.command.id);
       }
 
-      if (isUnknownOutcome(err)) {
+      const interruptedUpload =
+        kind === "runtime_object.upload" &&
+        isMaisterError(err) &&
+        (err.details?.reason === "runtime_object_upload_interrupted" ||
+          err.details?.reason === "command_in_progress");
+      if (isUnknownOutcome(err) || interruptedUpload) {
         if (kind === "runtime_object.upload" && attempts >= opts.command.maxAttempts) {
           const at = now();
           await casTransition(opts.db, opts.command.id, ["delivering"], attempts, {

@@ -6,12 +6,19 @@ import {
   MAX_OBJECT_RESPONSE_BYTES,
   objectDigest,
 } from "../../../../../../../../runtime/object-integrity";
-import { safeDownloadHeaders } from "@/lib/http/safe-download";
 
+import { safeDownloadHeaders } from "@/lib/http/safe-download";
 import { privateErrorResponse, privateJson } from "@/lib/api/private-json";
 import { sniffRasterMediaType } from "@/lib/attachments/dialogue-attachments";
-import { hasActiveGlobalRole, requireActiveSession } from "@/lib/authz";
-import { assertRunKnowledgeDisclosure, protectRunKnowledgeStream } from "@/lib/brain/knowledge-run-disclosure";
+import {
+  hasActiveGlobalRole,
+  requireActiveSession,
+  requireActiveUserById,
+} from "@/lib/authz";
+import {
+  assertRunKnowledgeDisclosure,
+  protectRunKnowledgeStream,
+} from "@/lib/brain/knowledge-run-disclosure";
 import { getDb } from "@/lib/db/client";
 import { runs, scratchAttachments } from "@/lib/db/schema";
 import { isMaisterError, MaisterError } from "@/lib/errors";
@@ -65,10 +72,17 @@ export async function GET(request: Request, { params }: Context) {
         ? "original"
         : "preview";
 
-    log.debug({ runId, attachmentId, view }, "scratch attachment preview entry");
+    log.debug(
+      { runId, attachmentId, view },
+      "scratch attachment preview entry",
+    );
 
     const db = getDb();
-    const authorizeForRun = async (tx: Parameters<Parameters<typeof db.transaction>[0]>[0]) => {
+    // Stream pulls can run outside Next's request context. Bind the session
+    // once, then load current account and project grants by that user's ID.
+    const authorizeForRun = async (
+      tx: Parameters<Parameters<typeof db.transaction>[0]>[0],
+    ) => {
       const [run] = await tx
         .select({
           id: runs.id,
@@ -84,7 +98,7 @@ export async function GET(request: Request, { params }: Context) {
 
       if (run.projectId) {
         await authorizeProjectScratchRun(tx, runId, user.id, "readScratchRun", {
-          authMode: "session",
+          authMode: "user",
         });
         await authorizeRunMediaReader(runId, user.id)(tx);
         await assertRunKnowledgeDisclosure(
@@ -93,7 +107,9 @@ export async function GET(request: Request, { params }: Context) {
           runId,
         );
       } else if (run.localPackageId) {
-        if (!hasActiveGlobalRole(user, "member")) return null;
+        const current = await requireActiveUserById(user.id);
+
+        if (!hasActiveGlobalRole(current, "member")) return null;
         await assertLocalPackageAssistantActor(
           run,
           user.id,
@@ -148,14 +164,17 @@ export async function GET(request: Request, { params }: Context) {
     // any bytes from the execution host.
     if (view === "preview") {
       let knownByteSize: number | null = attachment.byteSize;
+
       if (knownByteSize === null) {
         const meta = await getRuntimeObjectForRun({
           db,
           runId,
           objectId: attachment.value,
         });
+
         knownByteSize =
-          meta?.object.sizeBytes !== null && meta?.object.sizeBytes !== undefined
+          meta?.object.sizeBytes !== null &&
+          meta?.object.sizeBytes !== undefined
             ? Number(meta.object.sizeBytes)
             : null;
       }
@@ -202,7 +221,13 @@ export async function GET(request: Request, { params }: Context) {
         return unavailable();
       }
 
-      const body = await protectRunKnowledgeStream(db, { kind: "user", userId: user.id }, runId, content.body, recheck);
+      const body = await protectRunKnowledgeStream(
+        db,
+        { kind: "user", userId: user.id },
+        runId,
+        content.body,
+        recheck,
+      );
       const headers = new Headers(
         safeDownloadHeaders({
           fileName: attachment.fileName ?? "attachment",
@@ -225,7 +250,7 @@ export async function GET(request: Request, { params }: Context) {
           view,
           byteSize: content.contentLength,
         },
-        "served scratch attachment download",
+        "[FIX:SID-12] guarded Scratch attachment download",
       );
 
       return new Response(body, { headers });
@@ -295,6 +320,7 @@ export async function GET(request: Request, { params }: Context) {
     return mediaPreviewResponse(representation);
   } catch (error) {
     const reason = isMaisterError(error) ? error.details?.reason : undefined;
+
     if (
       isRunUnavailableError(error) ||
       (isMaisterError(error) &&
@@ -305,7 +331,12 @@ export async function GET(request: Request, { params }: Context) {
           reason === "runtime_object_deleted"))
     ) {
       log.warn(
-        { runId, attachmentId, reason: reason ?? (isMaisterError(error) ? error.code : "unavailable") },
+        {
+          runId,
+          attachmentId,
+          reason:
+            reason ?? (isMaisterError(error) ? error.code : "unavailable"),
+        },
         "scratch attachment preview unavailable",
       );
 

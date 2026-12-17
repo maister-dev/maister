@@ -1,9 +1,11 @@
 #!/usr/bin/env node
-import { randomUUID } from "node:crypto";
+import { execFileSync } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
 import { appendFile, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { Readable, Writable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
 
 import * as acp from "@agentclientprotocol/sdk/unstable";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -89,6 +91,16 @@ function modelState(currentModelId = "observed-model") {
   };
 }
 
+const imageBarrier = process.env.MAISTER_FIXTURE_STAGE_D_IMAGE_BARRIER;
+
+async function waitForRelease(barrier) {
+  const until = performance.now() + 90_000;
+  while ((await readFile(barrier, "utf8")).trim() !== "release") {
+    if (performance.now() >= until) throw new Error("Timed out waiting for the qualification barrier");
+    await delay(50);
+  }
+}
+
 class CompatibilityAgent {
   constructor(connection) {
     this.connection = connection;
@@ -105,7 +117,7 @@ class CompatibilityAgent {
     return {
       protocolVersion: acp.PROTOCOL_VERSION,
       agentCapabilities: {
-        promptCapabilities: {},
+        promptCapabilities: imageBarrier ? { image: true } : {},
         sessionCapabilities: noResume
           ? {}
           : mode === "gemini-load-only"
@@ -255,6 +267,31 @@ class CompatibilityAgent {
       await appendFile(proof, "Rewound on the enrolled supervisor\n");
       return { stopReason: "end_turn" };
     }
+    const image = imageBarrier && params.prompt.find((block) => block.type === "image");
+    if (image || text.includes("Stage D qualification: verify Scratch resources")) {
+      const { cwd } = this.workspaces.get(params.sessionId);
+      const status = execFileSync("git", ["status", "--porcelain", "--untracked-files=all"], { cwd });
+      if (status.length) throw new Error("Scratch resources changed the host checkout");
+      const hashes = [];
+      if (image) {
+        if (image.mimeType !== "image/png") throw new Error("Expected the Scratch PNG image");
+        await waitForRelease(imageBarrier);
+        hashes.push(createHash("sha256").update(Buffer.from(image.data, "base64")).digest("hex"));
+      }
+      for (const block of params.prompt) {
+        if (block.type !== "resource_link") continue;
+        const bytes = await readFile(fileURLToPath(block.uri));
+        hashes.push(createHash("sha256").update(bytes).digest("hex"));
+      }
+      await this.connection.sessionUpdate({
+        sessionId: params.sessionId,
+        update: {
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "Scratch resources " + hashes.join(" ") },
+        },
+      });
+      return { stopReason: "end_turn" };
+    }
     if (text.includes("Stage D qualification: exercise permission and cancellation")) {
       const stopped = Promise.withResolvers();
       this.pendingQuestion.set(params.sessionId, stopped.resolve);
@@ -278,14 +315,7 @@ class CompatibilityAgent {
       const answer = text.match(/Stage D marker [a-f0-9-]{36}/u)?.[0];
       if (!answer) {
         const barrier = process.env.MAISTER_FIXTURE_STAGE_D_QUESTION_BARRIER;
-        if (barrier) {
-          const until = performance.now() + 90_000;
-          for (;;) {
-            if ((await readFile(barrier, "utf8")).trim() === "release") break;
-            if (performance.now() >= until) throw new Error("Timed out waiting for the qualification question barrier");
-            await delay(50);
-          }
-        }
+        if (barrier) await waitForRelease(barrier);
         return this.requestStageDAnswer(params.sessionId, session);
       }
       await appendFile(path.join(session.cwd, "stage-d-proof.txt"), `${answer}\n`);

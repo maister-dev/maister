@@ -2233,6 +2233,9 @@ components:
             delivery.object-upload.multi-window.v2 variants require probeProjectFacade,
             sendWorkspaceMaterialization and uploadRuntimeObject respectively.
             HTTPS polling also requires the corresponding transport subprofile.
+            The capabilities.profile.v2 marker in the offer and effective operations
+            enables identity and transfer flags in the capabilities response.
+            A peer without the marker receives the strict legacy response.
           type: array
           maxItems: 128
           items:

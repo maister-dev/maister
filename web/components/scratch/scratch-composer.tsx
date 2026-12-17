@@ -33,7 +33,7 @@ import {
   canRecover,
   canSend,
   canSendWhileBusy,
-  isPreSessionScratchPending,
+  hasScratchFileReference,
   pendingStartupStage,
   stableScratchFilesFingerprint,
 } from "@/lib/scratch-runs/dialog";
@@ -132,10 +132,7 @@ export function ScratchComposer({
     preCreateStage,
     errorCode: startupBlocked ? "blocked" : null,
   });
-  const preSessionPending = isPreSessionScratchPending({
-    runStatus,
-    preCreateStage,
-  });
+  const preSessionPending = startupStage !== null;
   const agentBusy = status === "Running" && !preSessionPending;
   const sendsWhileBusy =
     !preSessionPending &&
@@ -235,14 +232,12 @@ export function ScratchComposer({
       rememberLivePreviewDraftReceipt(staged, receipt);
     }
   }
-  const showStop =
-    !preSessionPending && (agentBusy || status === "Starting") && !!onInterrupt;
-  const hasMetadataAttachment = composerAttachments.some(
-    (attachment) => attachment.value.trim().length > 0,
-  );
+  const showStop = agentBusy && !!onInterrupt;
   const hasMessagePayload = recovering
     ? !!content.trim()
-    : !!content.trim() || composerFiles.length > 0 || hasMetadataAttachment;
+    : !!content.trim() ||
+      composerFiles.length > 0 ||
+      hasScratchFileReference(composerAttachments);
   const canSubmitMessage =
     hasMessagePayload && (canUseComposer || sendsWhileBusy);
   const placeholder = disabledReason

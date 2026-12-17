@@ -16,7 +16,8 @@ import {
   projectNeedsDependencySetup,
 } from "./project-setup-demand";
 import { evaluateHostCapability } from "./capability-decision";
-import { flowFormConsumerKinds, placementUploadCapabilityRefusal } from "./project-readiness-predicate";
+import { flowFormConsumerKinds } from "@/lib/flows/graph/form-consumers";
+import { placementUploadCapabilityRefusal } from "./project-readiness-predicate";
 
 import { compiledRunnerSlots } from "@/lib/acp-runners/runner-slots";
 import { normalizeNodeMcps } from "@/lib/config.schema";

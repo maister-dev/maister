@@ -11,6 +11,7 @@ import { isMaisterError } from "@/lib/errors";
 import { evaluateHostCapability } from "@/lib/execution-host/capability-decision";
 import { readActiveDeliveryLease } from "@/lib/execution-host/enrollment/session-lease";
 import { getHostByKey } from "@/lib/execution-host/hosts";
+import { eligibleDirectHostIds } from "@/lib/execution-host/project-preference";
 import {
   configuredSelectedExecutionEndpoint,
   selectedEndpointAllowsProject,
@@ -187,17 +188,18 @@ export async function resolveScratchEffectivePlacement(
   }
 
   const selectedEndpoint = configuredSelectedExecutionEndpoint();
+
   if (
     selectedEndpoint &&
     selectedEndpointAllowsProject(project.id, selectedEndpoint.hostKey)
   ) {
     const host = await getHostByKey(db, selectedEndpoint.hostKey);
+
     return {
       mode: "implicit_configured_direct",
       policy: null,
       inherited: true,
-      targetHostId:
-        host && usesHostWorkspacePreparation(host) ? host.id : null,
+      targetHostId: host && usesHostWorkspacePreparation(host) ? host.id : null,
       addressed: true,
     };
   }
@@ -225,6 +227,7 @@ export async function resolveScratchPlacementPolicy(
     project,
     requestedPlacement,
   );
+
   return {
     policy: effective.policy,
     inherited: effective.inherited,
@@ -255,7 +258,8 @@ export async function filterAddressedScratchBranches(
 export type ScratchPlacementCandidateOption = Readonly<{
   id: string;
   label: string;
-  transport: "local_direct" | "addressed_direct" | "outbound_wss" | "outbound_https";
+  transport:
+    "local_direct" | "addressed_direct" | "outbound_wss" | "outbound_https";
   ready: boolean;
   supportsUploads: boolean;
   supportsWorkspaceFileRef: boolean;
@@ -268,6 +272,7 @@ export type ScratchPlacementOptions = Readonly<{
   candidates: readonly ScratchPlacementCandidateOption[];
   projectDefault: "inherit" | "anyEligible" | "pinned";
   branchHostId: string | null;
+  runnerHostIds: readonly string[];
   usesAddressedCatalog: boolean;
 }>;
 
@@ -278,6 +283,7 @@ async function authorizeScratchSourceHostId(
 ): Promise<string | null> {
   try {
     const source = await readLaunchSourceHost(db, projectId, hostId);
+
     return source.hostId;
   } catch (error) {
     if (
@@ -302,29 +308,21 @@ export async function resolveScratchLaunchPlacementOptions(
   actorId: string,
   requestedPlacement?: TaskLaunchPlacementPolicy,
 ): Promise<ScratchPlacementOptions> {
-  const [resolved, enrolled] = await Promise.all([
+  const [resolved, enrolled, directIds] = await Promise.all([
     resolveScratchEffectivePlacement(db, project, requestedPlacement),
     projectEnrolledLaunchChoices(db, project, actorId),
+    eligibleDirectHostIds(db, project.id),
   ]);
 
   let branchHostId: string | null = null;
+  let runnerHostIds: readonly string[] = [];
   const usesAddressedCatalog = resolved.addressed;
 
-  if (resolved.policy) {
-    if (resolved.policy.kind === "pinned") {
-      // Never probe an unverified or revoked caller-supplied executionHostId.
-      branchHostId = await authorizeScratchSourceHostId(
-        db,
-        project.id,
-        resolved.policy.executionHostId,
-      );
-    } else {
-      const candidateIds = await launchSourceHostIds(
-        db,
-        project.id,
-        resolved.policy,
-      ).catch(() => [] as string[]);
-      branchHostId = candidateIds[0] ?? null;
+  if (resolved.policy?.kind === "anyEligible") {
+    runnerHostIds = await launchSourceHostIds(db, project.id, resolved.policy);
+    for (const hostId of runnerHostIds) {
+      branchHostId = await authorizeScratchSourceHostId(db, project.id, hostId);
+      if (branchHostId) break;
     }
   } else if (resolved.addressed && resolved.targetHostId) {
     branchHostId = await authorizeScratchSourceHostId(
@@ -332,20 +330,18 @@ export async function resolveScratchLaunchPlacementOptions(
       project.id,
       resolved.targetHostId,
     );
+    if (branchHostId) runnerHostIds = [branchHostId];
   }
 
-  const candidateDescriptors: Array<{ id: string; displayName?: string }> = [
-    ...enrolled.hosts,
+  // The resolved target is caller input. Only project-scoped choices and a
+  // verified source (possibly beyond the first picker page) can expose facts.
+  const candidateIds = [
+    ...new Set([
+      ...enrolled.hosts.map(({ id }) => id),
+      ...directIds,
+      ...(branchHostId ? [branchHostId] : []),
+    ]),
   ];
-  if (
-    resolved.addressed &&
-    resolved.targetHostId &&
-    !candidateDescriptors.some((choice) => choice.id === resolved.targetHostId)
-  ) {
-    candidateDescriptors.push({ id: resolved.targetHostId });
-  }
-
-  const candidateIds = candidateDescriptors.map((choice) => choice.id);
   const hostRows =
     candidateIds.length > 0
       ? await db
@@ -354,64 +350,45 @@ export async function resolveScratchLaunchPlacementOptions(
           .where(inArray(executionHosts.id, candidateIds))
       : [];
   const hostById = new Map(hostRows.map((h) => [h.id, h]));
+  const candidateHosts = candidateIds.flatMap((id) => {
+    const host = hostById.get(id);
+
+    return host && !host.retiredAt ? [host] : [];
+  });
+  const choices = candidateHosts.map(({ id, displayName }) => ({
+    id,
+    displayName,
+  }));
 
   const candidates: ScratchPlacementCandidateOption[] = await Promise.all(
-    candidateDescriptors.map(async (choice) => {
-      const host = hostById.get(choice.id);
-      if (!host) {
+    candidateHosts.map(
+      async (host): Promise<ScratchPlacementCandidateOption> => {
+        const outbound = host.kind === "outbound";
+        const lease = outbound
+          ? await readActiveDeliveryLease(db, host.id)
+          : null;
+
         return {
-          id: choice.id,
-          label: choice.displayName ?? choice.id,
-          transport: "addressed_direct" as const,
-          ready: false,
-          supportsUploads: false,
-          supportsWorkspaceFileRef: false,
+          id: host.id,
+          label: host.displayName,
+          transport: outbound
+            ? lease?.mode === "httpsPoll"
+              ? "outbound_https"
+              : "outbound_wss"
+            : usesHostWorkspacePreparation(host)
+              ? "addressed_direct"
+              : "local_direct",
+          ready: outbound ? Boolean(lease) : host.readiness === "ready",
+          supportsUploads: evaluateHostCapability(host, lease, {
+            kind: "data_plane_media",
+          }).allowed,
+          supportsWorkspaceFileRef: evaluateHostCapability(host, lease, {
+            kind: "data_plane_media",
+            requireWorkspaceFileRef: true,
+          }).allowed,
         };
-      }
-      if (host.kind === "outbound") {
-        const lease = await readActiveDeliveryLease(db, host.id);
-        const mode = lease?.mode;
-        const transport =
-          mode === "httpsPoll"
-            ? ("outbound_https" as const)
-            : ("outbound_wss" as const);
-        const ready = host.retiredAt === null && lease !== null;
-        const supportsUploads = evaluateHostCapability(host, lease, {
-          kind: "data_plane_media",
-        }).allowed;
-        const supportsWorkspaceFileRef = evaluateHostCapability(host, lease, {
-          kind: "data_plane_media",
-          requireWorkspaceFileRef: true,
-        }).allowed;
-        return {
-          id: choice.id,
-          label: choice.displayName ?? host.displayName,
-          transport,
-          ready,
-          supportsUploads,
-          supportsWorkspaceFileRef,
-        };
-      }
-      const ready = host.retiredAt === null && host.readiness === "ready";
-      const transport = usesHostWorkspacePreparation(host)
-        ? ("addressed_direct" as const)
-        : ("local_direct" as const);
-      const supportsUploads = evaluateHostCapability(host, null, {
-        kind: "data_plane_media",
-      }).allowed;
-      const supportsWorkspaceFileRef = evaluateHostCapability(host, null, {
-        kind: "data_plane_media",
-        requireWorkspaceFileRef: true,
-      }).allowed;
-      return {
-        id: choice.id,
-        label: choice.displayName ?? host.displayName,
-        transport,
-        ready,
-        supportsUploads,
-        supportsWorkspaceFileRef,
-      };
-    }),
+      },
+    ),
   );
 
   const projectDefault: "inherit" | "anyEligible" | "pinned" =
@@ -424,10 +401,11 @@ export async function resolveScratchLaunchPlacementOptions(
   return {
     effectivePolicy: resolved.policy,
     inherited: resolved.inherited,
-    choices: enrolled.hosts,
+    choices,
     candidates,
     projectDefault,
     branchHostId,
+    runnerHostIds,
     usesAddressedCatalog,
   };
 }

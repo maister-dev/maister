@@ -86,7 +86,7 @@ const binding = {
   ref: "refs/heads/main",
 } as const;
 
-it("IT-RPS-07 installs independent receipts on fresh and populated v27 stores without changing the binding or Run fence", async () => {
+it.each([27,28])("IT-RPS-07 installs independent receipts on fresh and populated v%d stores without changing the binding or Run fence", async (version) => {
   const stateDir = await mkdtemp(join(tmpdir(), "maister-project-upgrade-"));
   try {
     const original = openHostState({ stateDir });
@@ -107,7 +107,7 @@ it("IT-RPS-07 installs independent receipts on fresh and populated v27 stores wi
     ];
     expect.soft(inventory()).toEqual(expected);
     db.exec(
-      "DROP TABLE IF EXISTS managed_project_checkouts; DROP TABLE IF EXISTS non_run_command_receipts; PRAGMA user_version=27",
+      `DROP TABLE IF EXISTS managed_project_checkouts; DROP TABLE IF EXISTS non_run_command_receipts; PRAGMA user_version=${version}`,
     );
     const current = openHostState({ stateDir });
     try {
@@ -116,7 +116,7 @@ it("IT-RPS-07 installs independent receipts on fresh and populated v27 stores wi
       expect(current.getFence("retained")).toMatchObject({ epoch: 7 });
       expect(inventory()).toEqual(expected);
       expect(db.prepare("PRAGMA user_version").get()).toMatchObject({
-        user_version: 28,
+        user_version: 29,
       });
     } finally {
       current.close();

@@ -295,6 +295,7 @@ export async function runAddressedCliWorkload(
     );
   const recipient = input.formAnswers && {
     ...input.formAnswers,
+    runner: null,
     runId,
     client: await createExecutionHosts({ db }).forAssignment({ id: work.assignmentId }),
   };

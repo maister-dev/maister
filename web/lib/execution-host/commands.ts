@@ -213,7 +213,21 @@ async function applyCommandTransition(
 
   const rows = await db
     .update(executionCommands)
-    .set({ ...patch, updatedAt: now })
+    .set({
+      // A recovered upload can carry an old reconciliation marker. Its terminal
+      // receipt must settle that marker together with the command for Stop.
+      ...(typeof patch.state === "string" &&
+      isTerminalCommandState(patch.state) &&
+      patch.transportState === undefined
+        ? {
+            transportState: sql`CASE WHEN ${executionCommands.kind} = 'runtime_object.upload'
+              AND ${executionCommands.transportState} IN ('unknown', 'reconciliation_required')
+              THEN 'acknowledged' ELSE ${executionCommands.transportState} END`,
+          }
+        : {}),
+      ...patch,
+      updatedAt: now,
+    })
     .where(and(...predicate))
     .returning();
 

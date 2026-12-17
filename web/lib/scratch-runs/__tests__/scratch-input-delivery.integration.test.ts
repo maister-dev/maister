@@ -961,18 +961,25 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
 
       expect(recovered).toBe(1);
 
-      const [afterRecover] = await testDb.db
-        .select({
-          preCreateStage: schema.scratchRuns.preCreateStage,
-          preCreateAttempts: schema.scratchRuns.preCreateAttempts,
-          dialogStatus: schema.scratchRuns.dialogStatus,
-        })
-        .from(schema.scratchRuns)
-        .where(eq(schema.scratchRuns.runId, runId));
+      await vi.waitFor(
+        async () => {
+          const [afterRecover] = await testDb.db
+            .select({
+              preCreateStage: schema.scratchRuns.preCreateStage,
+              preCreateAttempts: schema.scratchRuns.preCreateAttempts,
+              dialogStatus: schema.scratchRuns.dialogStatus,
+            })
+            .from(schema.scratchRuns)
+            .where(eq(schema.scratchRuns.runId, runId));
 
-      expect(afterRecover?.preCreateStage).toBe("create_issued");
-      expect(afterRecover?.preCreateAttempts).toBe(2);
-      expect(afterRecover?.dialogStatus).toBe("WaitingForUser");
+          expect(afterRecover).toEqual({
+            preCreateStage: "create_issued",
+            preCreateAttempts: 2,
+            dialogStatus: "WaitingForUser",
+          });
+        },
+        { timeout: 5000 },
+      );
       expect(
         fake
           .callsOf("createSession")
@@ -1629,7 +1636,11 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
           .where(eq(schema.executionAssignments.id, placement.id));
         await tx
           .update(schema.runs)
-          .set({ status: "Running", resumeStartedAt: args.resumeStartedAt })
+          .set({
+            status: "Running",
+            startedAt: args.resumeStartedAt,
+            resumeStartedAt: args.resumeStartedAt,
+          })
           .where(eq(schema.runs.id, args.runId));
       });
     };
@@ -1713,10 +1724,14 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
         messageId: null,
       });
 
+      // The lease crosses its expiry after the dedicated recovery pass has
+      // selected work, before generic no-session classification.
+      const afterExpiry = new Date(t0.getTime() + 125_000);
+
       await runReconcileSweep({
         db: testDb.db as never,
         executionHosts: hosts,
-        now: () => now,
+        now: vi.fn(() => afterExpiry).mockReturnValueOnce(now),
       });
       const [midReconcile] = await testDb.db
         .select({
@@ -1737,9 +1752,7 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
         dialogStatus: "Starting",
       });
 
-      // Advance past lease expiry (t0 + 125s): sweep reclaims, refreshes resumeStartedAt & completes create
-      const afterExpiry = new Date(t0.getTime() + 125_000);
-
+      // The next recovery sweep reclaims the lease and completes create.
       await runReconcileSweep({
         db: testDb.db as never,
         executionHosts: hosts,
@@ -2607,8 +2620,20 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
         assignment_id: assignmentId,
       });
 
-      releasePrompt();
+      // Recovery completes while the independent prompt owner is still waiting.
       expect(await recoveryPromise).toBe(1);
+      releasePrompt();
+      await vi.waitFor(
+        async () => {
+          const [row] = await testDb.db
+            .select({ dialogStatus: schema.scratchRuns.dialogStatus })
+            .from(schema.scratchRuns)
+            .where(eq(schema.scratchRuns.runId, runId));
+
+          expect(row?.dialogStatus).toBe("WaitingForUser");
+        },
+        { timeout: 5000 },
+      );
     } finally {
       capSpy.mockRestore();
       fake.setPromptBehavior(async () => ({

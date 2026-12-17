@@ -21,6 +21,17 @@ const legacyReceipt = z.object({
   inflight: z.boolean().optional(),
 });
 
+/** Older peers can omit liveness. Only explicit inactivity releases an upload writer. */
+export function legacyReceiptInFlight(receipt: {
+  kind: string;
+  phase: string;
+  inflight?: boolean;
+}): boolean {
+  return receipt.kind === "runtime_object.upload" && receipt.phase === "accepted"
+    ? receipt.inflight !== false
+    : receipt.inflight === true;
+}
+
 export function readTransportCommandReceipt(value: unknown): CommandReceipt {
   if (value && typeof value === "object" && "receiptVersion" in value)
     return normalizeCommandReceiptV2(value);
@@ -28,7 +39,7 @@ export function readTransportCommandReceipt(value: unknown): CommandReceipt {
   return {
     ...receipt,
     completedAt: receipt.completedAt ?? null,
-    inflight: receipt.inflight === true,
+    inflight: legacyReceiptInFlight(receipt),
   };
 }
 

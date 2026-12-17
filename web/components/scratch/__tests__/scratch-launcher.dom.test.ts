@@ -142,6 +142,7 @@ it("T29: supports inherited/Auto/pinned placement surviving validation errors, o
   let abortedPostSignal = false;
   const streamHold = { release: () => {} };
   const stopUrls: string[] = [];
+  const firstPinnedOptions = Promise.withResolvers<Response>();
 
   const fetcher = vi.fn(async (url: string, init?: RequestInit) => {
     if (url.startsWith("/api/scratch-runs/launch-options")) {
@@ -149,6 +150,13 @@ it("T29: supports inherited/Auto/pinned placement surviving validation errors, o
       const parsedUrl = new URL(url, "https://maister.test");
       const pinnedHost = parsedUrl.searchParams.get("executionHostId");
       const placementKind = parsedUrl.searchParams.get("placementKind");
+
+      if (
+        pinnedHost === "host-b" &&
+        optionsUrls.filter((u) => u.includes("executionHostId=host-b"))
+          .length === 1
+      )
+        return firstPinnedOptions.promise;
 
       return Response.json({
         machine:
@@ -315,6 +323,24 @@ it("T29: supports inherited/Auto/pinned placement surviving validation errors, o
       'button[type="submit"]',
     )!;
 
+    expect(submit.disabled).toBe(true);
+    await act(async () => submit.form!.requestSubmit());
+    expect(postedPayloads).toEqual([]);
+    await act(async () =>
+      firstPinnedOptions.resolve(
+        Response.json({ code: "CONFLICT" }, { status: 409 }),
+      ),
+    );
+    expect(submit.disabled).toBe(true);
+    await act(async () => submit.form!.requestSubmit());
+    expect(postedPayloads).toEqual([]);
+    const retry = [...host.querySelectorAll("button")].find(
+      (button) => button.textContent === "retryOptions",
+    );
+
+    expect(retry).toBeDefined();
+    await act(async () => retry!.click());
+    expect(submit.disabled).toBe(false);
     await act(async () => submit.click());
     expect(postedPayloads[0]).toMatchObject({
       projectId: "project",

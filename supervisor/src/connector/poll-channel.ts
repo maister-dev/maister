@@ -42,6 +42,7 @@ import {
 } from "./enrollment";
 import { executeWorkloadControl, ledgerIpcFailure } from "./read-dispatch";
 import {
+  interruptedUploadReply,
   receiveMultiWindowUpload,
   receiveObjectUploadOverHttps,
   uploadObjectRangeOverHttps,
@@ -332,30 +333,11 @@ export async function runHttpsControlChannel(
           origin,
           input.admitLocalSlot,
           { scope, connector: { origin, privateKey }, serverClock: () => serverEpoch + performance.now() - started },
+          input.effectiveOperations,
         );
     } catch (error) {
       if (command.payload.operation === "uploadRuntimeObject") {
-        // Per-transfer upload failure must never abort the HTTPS poll channel (ADR-245).
-        const reason =
-          error instanceof Error &&
-          /^[a-z][a-z0-9_]{0,63}$/u.test(error.message)
-            ? error.message
-            : "upload_transfer_failed";
-        log.warn(
-          {
-            operation: command.payload.operation,
-            reason,
-            errorType: error instanceof Error ? error.name : typeof error,
-          },
-          "HTTPS workload upload failed without aborting poll loop",
-        );
-        result = {
-          status: 502,
-          body: {
-            reason,
-            message: "The runtime object upload transfer failed",
-          },
-        };
+        result = interruptedUploadReply(error);
       } else if (
         executionHostLedgerOperations.some(
           (operation) => operation === command.payload.operation,

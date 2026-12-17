@@ -1,4 +1,5 @@
 import type { Logger } from "pino";
+import type { WorkspaceFileRoots } from "./workspace-file-root";
 import type {
   ProjectBindingOutcome,
   ProjectBindingUpdate,
@@ -137,7 +138,7 @@ export type ReceiptRetirementOutcome =
     };
 export const EXECUTION_HOST_PROTOCOL_VERSION = 1;
 // `PRAGMA user_version` of the state file; bumped with every migration below.
-export const HOST_STATE_SCHEMA_VERSION = 28;
+export const HOST_STATE_SCHEMA_VERSION = 29;
 
 /** Native retirement survives registry loss. Released identities share the receipt tombstone's permanent retention and cannot reactivate. */
 export type SessionProcessObligation = Readonly<{
@@ -266,6 +267,7 @@ export type WorkspaceRow = {
   kind: string;
   path: string;
   realPath: string;
+  fileRoots?: WorkspaceFileRoots;
   repoPath: string | null;
   runDir: string;
   contextMounts: unknown[] | null;
@@ -873,7 +875,7 @@ CREATE TABLE IF NOT EXISTS run_fences (
   epoch INTEGER NOT NULL,
   updated_at TEXT NOT NULL
 );
-CREATE TABLE IF NOT EXISTS workspaces (${WORKSPACES_COLUMNS},company_id TEXT CHECK ((company_id IS NULL AND project_slug <> '_company') OR (company_id IS NOT NULL AND length(company_id) BETWEEN 1 AND 128 AND project_slug='_company' AND kind='directory' AND repo_path IS NULL AND context_mounts IS NULL)));
+CREATE TABLE IF NOT EXISTS workspaces (${WORKSPACES_COLUMNS},file_roots TEXT,company_id TEXT CHECK ((company_id IS NULL AND project_slug <> '_company') OR (company_id IS NOT NULL AND length(company_id) BETWEEN 1 AND 128 AND project_slug='_company' AND kind='directory' AND repo_path IS NULL AND context_mounts IS NULL)));
 ${WORKSPACES_ACTIVE_INDEX};
 ${WORKSPACE_WAIT_SCHEMA}
 ${WORKSPACE_EXECUTION_SCHEMA}
@@ -1267,7 +1269,12 @@ function assertSupportedHostStore(db: DatabaseSync, version: number): void {
   if (version >= 23) required.push("session_process_run_idx");
   if (version >= 24) required.push("host_channel_state");
   if (version >= 25) required.push("host_project_bindings");
-  if (version >= 28) required.push("non_run_command_receipts", "managed_project_checkouts", "managed_project_current");
+  const receipts = ["non_run_command_receipts", "managed_project_checkouts", "managed_project_current"];
+  const hasRoots = db.prepare("SELECT 1 FROM pragma_table_info('workspaces') WHERE name='file_roots'").get() !== undefined;
+  if (version >= 29 || (version === 28 && (!hasRoots || receipts.some((name) => names.has(name)))))
+    required.push(...receipts);
+  if (version >= 29 && !hasRoots)
+    throw new HostRuntimeEventError("stream_corrupt", "missing workspace root identity column");
   const divergences = objects.filter(({ name }) =>
     name.startsWith("operation_") || name === "session_isolation_scopes" ||
     name === "workspace_root_identities",
@@ -1388,8 +1395,20 @@ function applySchema(
       throw error;
     }
   }
-  if (userVersion < 28) {
-    db.exec(`BEGIN IMMEDIATE; ${PROJECT_RECEIPTS_SCHEMA} PRAGMA user_version = 28; COMMIT;`);
+  // Both v28 lineages exist. Install missing receipt tables and leave old root identities unknown.
+  if (userVersion < 29) {
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      db.exec(PROJECT_RECEIPTS_SCHEMA);
+      // A pre-upgrade directory may already have changed. Never backfill a
+      // witness from a later observation of an untrusted filesystem path.
+      if (!db.prepare("SELECT 1 FROM pragma_table_info('workspaces') WHERE name='file_roots'").get())
+        db.exec("ALTER TABLE workspaces ADD COLUMN file_roots TEXT");
+      db.exec("PRAGMA user_version = 29; COMMIT");
+    } catch (error) {
+      if (db.isTransaction) db.exec("ROLLBACK");
+      throw error;
+    }
   }
 }
 
@@ -3017,8 +3036,8 @@ export function openHostState(opts: OpenHostStateOptions = {}): HostState {
           });
         db.prepare(
           `INSERT INTO workspaces
-           (id, run_id, project_slug, kind, path, real_path, repo_path, run_dir, context_mounts, adopted_at, released_at, company_id)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           (id, run_id, project_slug, kind, path, real_path, repo_path, run_dir, context_mounts, adopted_at, released_at, company_id, file_roots)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         ).run(
           row.id,
           row.runId,
@@ -3032,6 +3051,7 @@ export function openHostState(opts: OpenHostStateOptions = {}): HostState {
           row.adoptedAt,
           row.releasedAt,
           row.companyId ?? null,
+          row.fileRoots ? JSON.stringify(row.fileRoots) : null,
         );
       });
     },
@@ -4343,6 +4363,9 @@ function toWorkspaceRow(row: Record<string, unknown>): WorkspaceRow {
     kind: String(row.kind),
     path: String(row.path),
     realPath: String(row.real_path),
+    ...(typeof row.file_roots === "string"
+      ? { fileRoots: JSON.parse(row.file_roots) as WorkspaceFileRoots }
+      : {}),
     repoPath: row.repo_path === null ? null : String(row.repo_path),
     runDir: String(row.run_dir),
     contextMounts:

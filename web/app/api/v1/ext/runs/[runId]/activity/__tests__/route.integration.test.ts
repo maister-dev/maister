@@ -35,14 +35,12 @@ vi.mock("@/lib/tokens/audit", async (importOriginal) => {
   };
 });
 
-vi.mock("@/lib/tokens/verify", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/tokens/verify")>();
-
-  return {
-    ...actual,
-    verifyToken: routeMocks.verifyToken,
-  };
-});
+// Loading the real verifier here re-enters the route before the actor is bound.
+vi.mock("@/lib/tokens/verify", () => ({
+  verifyToken: routeMocks.verifyToken,
+  actorUserIdForToken: (actor: { ownerUserId: string | null }) =>
+    actor.ownerUserId,
+}));
 
 vi.mock("@/lib/authz", () => ({
   requireProjectActionForUser: vi.fn(async () => {}),

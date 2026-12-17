@@ -27,6 +27,8 @@ import { request as httpRequest } from "node:http";
 import pino from "pino";
 
 import {
+  CAPABILITY_PROFILE_HEADER,
+  CAPABILITY_PROFILE_V2,
   EXECUTION_HOST_KEY_HEADER,
   WORKLOAD_WEB_ORIGIN_HEADER,
 } from "../../../runtime/execution-host-address";
@@ -58,6 +60,7 @@ import { transferProjectWindow } from "./project-transfer";
 import { runnerCheckEpoch } from "./enrollment";
 import {
   prepareObjectSend,
+  interruptedUploadReply,
   receiveMultiWindowUpload,
   receiveObjectUpload,
 } from "./object-data";
@@ -212,6 +215,7 @@ export async function executeWorkloadControl(
   webOrigin?: string,
   admitLocalSlot?: SlotAdmission,
   delivery?: Readonly<{ scope: ExecutionDeliveryScope; connector: ObjectDataConnector; serverClock: () => number }>,
+  effectiveOperations: readonly string[] = [],
 ): Promise<ExecutionHostReadResult> {
   // A successful drain invalidates checks that passed the pause guard but have not reached the workload.
   const epoch = request.operation === "checkProjectRunner" ? await runnerCheckEpoch() : undefined;
@@ -269,6 +273,9 @@ export async function executeWorkloadControl(
             "x-maister-project-request": request.arguments[0].requestDigest,
           } : {}),
           ...(epoch ? { [RUNNER_EPOCH_HEADER]: epoch } : {}),
+          ...(request.operation === "capabilities" && effectiveOperations.includes(CAPABILITY_PROFILE_V2)
+            ? { [CAPABILITY_PROFILE_HEADER]: "2" }
+            : {}),
           ...(hostKey === undefined
             ? {}
             : { [EXECUTION_HOST_KEY_HEADER]: hostKey }),
@@ -857,30 +864,11 @@ export function bindWorkloadControl(
               objectData?.origin,
               admitLocalSlot,
               objectData ? { scope: lease, connector: objectData, serverClock: await clock } : undefined,
+              lease.effectiveOperations,
             );
         } catch (error) {
           if (command.payload.operation === "uploadRuntimeObject") {
-            // Per-transfer upload failure is strictly non-fatal to the WSS control channel (ADR-245).
-            const reason =
-              error instanceof Error &&
-              /^[a-z][a-z0-9_]{0,63}$/u.test(error.message)
-                ? error.message
-                : "upload_transfer_failed";
-            log.warn(
-              {
-                operation: command.payload.operation,
-                reason,
-                errorType: error instanceof Error ? error.name : typeof error,
-              },
-              "workload upload failed without closing control socket",
-            );
-            result = {
-              status: 502,
-              body: {
-                reason,
-                message: "The runtime object upload transfer failed",
-              },
-            };
+            result = interruptedUploadReply(error);
           } else if (
             executionHostLedgerOperations.some(
               (operation) => operation === command.payload.operation,

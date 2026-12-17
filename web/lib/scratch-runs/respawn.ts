@@ -18,6 +18,10 @@ import { and, eq } from "drizzle-orm";
 import pino from "pino";
 
 import { assertScratchCreateContinuation } from "./create-continuation";
+import {
+  commitScratchQuestionRebind,
+  type ScratchQuestionRebind,
+} from "./epoch-rebind";
 import { scratchQuestionFacade } from "./question-facade";
 import { issueScratchKnowledgeFacade } from "./knowledge-credential";
 
@@ -410,6 +414,7 @@ export async function respawnScratchSession(args: {
   >;
   continuation: ScratchRecoveryCreateContinuation;
   recordSuccessAudit?: (tx: ExecutionDb) => Promise<void>;
+  questionRebind?: ScratchQuestionRebind | null;
   observed: ScratchClaimObserved;
   releaseReason: string;
 }) {
@@ -600,6 +605,16 @@ export async function respawnScratchSession(args: {
               });
           }
           await args.recordSuccessAudit?.(tx);
+        },
+        // assertCommit also runs for lookups and retries. Publish answer
+        // objects exactly once, in the transaction issuing the new create.
+        afterIssueCommand: async (tx, issued) => {
+          if (args.questionRebind)
+            await commitScratchQuestionRebind(
+              tx,
+              args.questionRebind,
+              issued.id,
+            );
         },
       },
     );

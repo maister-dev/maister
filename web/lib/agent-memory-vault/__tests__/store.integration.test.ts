@@ -466,6 +466,10 @@ it("AV-12 retains the exact revision in a versioned native capture and rechecks 
     restrictions: [],
   };
 
+  await fixture.pool.query("UPDATE runs SET knowledge_access=$2::jsonb WHERE id=$1", [
+    runId,
+    capture,
+  ]);
   await fixture.db.transaction(async (tx) => {
     await authorizeSourceRestrictions(tx, principal, [restriction]);
     await recordKnowledgeDisclosure(tx, { runId, capture }, [restriction]);

@@ -18,7 +18,11 @@ import { launchBranches } from "@/lib/execution-host/project-repository-view";
 import { getDb } from "@/lib/db/client";
 import * as schemaModule from "@/lib/db/schema";
 import { isMaisterError, MaisterError } from "@/lib/errors";
-import { loadAddressedRunnerCatalog } from "@/lib/acp-runners/catalog";
+import {
+  loadAddressedRunnerCatalog,
+  loadRunnerCatalog,
+} from "@/lib/acp-runners/catalog";
+import { readyInteractiveProjectRunnerIds } from "@/lib/execution-host/project-placement";
 import { deriveScratchBranchName } from "@/lib/scratch-runs/launch";
 import {
   resolveScratchLaunchPlacementOptions,
@@ -28,12 +32,8 @@ import {
   type TaskLaunchPlacementPolicy,
 } from "@/lib/tasks/launch-schema";
 
-const {
-  platformAcpRunners,
-  platformRuntimeSettings,
-  projectMembers,
-  projects,
-} = schemaModule as unknown as Record<string, any>;
+const { platformRuntimeSettings, projectMembers, projects } =
+  schemaModule as unknown as Record<string, any>;
 
 const log = pino({
   name: "api-scratch-launch-options",
@@ -134,36 +134,6 @@ function capabilityOption(record: any) {
   };
 }
 
-function runnerProviderKind(provider: unknown): string {
-  if (
-    provider &&
-    typeof provider === "object" &&
-    "kind" in provider &&
-    typeof provider.kind === "string"
-  ) {
-    return provider.kind;
-  }
-
-  throw new MaisterError(
-    "CONFIG",
-    `platform ACP runner has invalid provider payload: ${JSON.stringify(provider)}`,
-  );
-}
-
-function runnerCatalogEntry(row: Record<string, any>): RunnerCatalogEntry {
-  return {
-    id: row.id,
-    adapter: row.adapter,
-    capabilityAgent: row.capabilityAgent,
-    model: row.model,
-    env: row.env,
-    providerKind: runnerProviderKind(row.provider),
-    permissionPolicy: row.permissionPolicy,
-    enabled: row.enabled,
-    ready: row.readinessStatus === "Ready",
-  };
-}
-
 function runnerLabel(row: RunnerCatalogEntry): string {
   return `${row.id} · ${row.model}`;
 }
@@ -178,6 +148,7 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
     const placementKindParam = url.searchParams.get("placementKind");
     const executionHostIdParam = url.searchParams.get("executionHostId");
     let requestedPlacement: TaskLaunchPlacementPolicy | undefined;
+
     if (placementKindParam || executionHostIdParam) {
       const candidatePlacement =
         !placementKindParam && executionHostIdParam
@@ -191,6 +162,7 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
                   executionHostId: executionHostIdParam,
                 };
       const parsed = taskLaunchPlacementSchema.safeParse(candidatePlacement);
+
       if (!parsed.success) {
         throw new MaisterError("CONFIG", "Invalid Scratch placement selector", {
           details: { reason: "invalid_placement" },
@@ -248,6 +220,43 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
       requestedPlacement,
     );
 
+    if (
+      requestedPlacement?.kind === "pinned" &&
+      !placementOptions.choices.some(
+        ({ id }) => id === requestedPlacement.executionHostId,
+      )
+    ) {
+      log.warn(
+        { projectId: project.id },
+        "Scratch launch options refused an ineligible host",
+      );
+      throw new MaisterError(
+        "PRECONDITION",
+        "The selected supervisor is unavailable for this project",
+      );
+    }
+
+    const loadRunners = async (): Promise<RunnerCatalogEntry[]> => {
+      const catalog = placementOptions.usesAddressedCatalog
+        ? await loadAddressedRunnerCatalog(client)
+        : await loadRunnerCatalog(client);
+
+      if (!placementOptions.usesAddressedCatalog) return catalog;
+      const enabled = catalog.filter((runner) => runner.enabled);
+      const ready = await readyInteractiveProjectRunnerIds(
+        client,
+        project.id,
+        placementOptions.runnerHostIds,
+        enabled.map(({ id }) => id),
+        placementOptions.effectivePolicy,
+      );
+
+      return enabled.map((runner) => ({
+        ...runner,
+        ready: ready.has(runner.id),
+      }));
+    };
+
     const [branchRows, runnerCatalog, runtimeRows, { catalog: capabilities }] =
       await Promise.all([
         launchBranches(client, {
@@ -257,14 +266,7 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
           hostId: placementOptions.branchHostId ?? undefined,
           addressed: placementOptions.usesAddressedCatalog,
         }),
-        placementOptions.usesAddressedCatalog
-          ? loadAddressedRunnerCatalog(client as never)
-          : db
-              .select()
-              .from(platformAcpRunners)
-              .then((rows: Record<string, any>[]) =>
-                rows.map(runnerCatalogEntry),
-              ),
+        loadRunners(),
         db
           .select()
           .from(platformRuntimeSettings)
@@ -287,20 +289,29 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
       );
     }
 
-    const defaultRunnerId = resolveRunner({
-      launchOverrideRunnerId: null,
-      step: { runnerId: null },
-      projectFlow: { defaultRunnerId: null },
-      platformFlow: { defaultRunnerId: null },
-      project: { defaultRunnerId: project.defaultRunnerId },
-      platform: { defaultRunnerId: platformRuntime.defaultRunnerId },
-      runners: runnerCatalog,
-    }).runnerId;
+    const configuredDefault =
+      project.defaultRunnerId ?? platformRuntime.defaultRunnerId;
+    const defaultRunnerId = runnerCatalog.some(
+      (runner) =>
+        runner.id === configuredDefault && runner.enabled && runner.ready,
+    )
+      ? resolveRunner({
+          launchOverrideRunnerId: null,
+          step: { runnerId: null },
+          projectFlow: { defaultRunnerId: null },
+          platformFlow: { defaultRunnerId: null },
+          project: { defaultRunnerId: project.defaultRunnerId },
+          platform: { defaultRunnerId: platformRuntime.defaultRunnerId },
+          runners: runnerCatalog,
+        }).runnerId
+      : null;
 
     const pinnedHostId =
       placementOptions.effectivePolicy?.kind === "pinned"
         ? placementOptions.effectivePolicy.executionHostId
-        : null;
+        : placementOptions.effectivePolicy === null
+          ? placementOptions.branchHostId
+          : null;
     const selectedHostChoice = pinnedHostId
       ? placementOptions.choices.find((c) => c.id === pinnedHostId)
       : undefined;
@@ -313,12 +324,17 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
             readOnly: false,
           }
         : {
-            id: placementOptions.effectivePolicy?.kind === "anyEligible" ? "auto" : "local",
+            id:
+              placementOptions.effectivePolicy?.kind === "anyEligible"
+                ? "auto"
+                : "local",
             label:
               placementOptions.effectivePolicy?.kind === "anyEligible"
                 ? "Auto"
                 : "Local machine",
-            readOnly: placementOptions.choices.length === 0 && !project.executionHostAutoPlacement,
+            readOnly:
+              placementOptions.choices.length === 0 &&
+              !project.executionHostAutoPlacement,
           },
       placementOptions: {
         projectDefault: placementOptions.projectDefault,

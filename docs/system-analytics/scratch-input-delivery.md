@@ -1,6 +1,6 @@
 # Scratch input delivery, file capabilities, and multi-window runtime objects
 
-**Status:** Implemented ([ADR-245](../decisions/adr-245.md)). Requirements are frozen below; implementation progress and primary test ownership are tracked in [Scratch input delivery traceability](scratch-input-delivery-traceability.md).
+**Status:** Implemented ([ADR-245](../decisions/adr-245.md)). The [traceability matrix](scratch-input-delivery-traceability.md) distinguishes implementation from release qualification.
 
 ## Purpose
 
@@ -31,12 +31,12 @@ stateDiagram-v2
     claimed_for_create --> ready_for_create: pre_create_lease expired before create
     claimed_for_create --> create_issued: owned session.create command persisted
     create_issued --> [*]: session bound & first prompt admitted or WaitingForUser
-    blocked --> [*]: operator stop/discard (Abandoned)
+    blocked --> [*]: failure (Crashed) or quiesced Stop/Discard (Abandoned)
 ```
 
 ## Process flows
 
-The diagram shows how an addressed Scratch launch or follow-up turn delivers ordered uploads (using negotiated multi-window transfers up to 25 MiB) and workspace-relative `file_path` references to the owning supervisor's ACP child without leaking raw paths or blocking control traffic.
+The diagram shows how an addressed Scratch launch delivers ordered uploads (using negotiated multi-window transfers up to 25 MiB) and workspace-relative `file_path` references to the owning supervisor's ACP child without leaking raw paths or blocking control traffic.
 
 ```mermaid
 sequenceDiagram
@@ -58,39 +58,59 @@ sequenceDiagram
         C->>W: window_ack (advances execution_commands.updated_at under fence)
     end
     W->>PG: Link ordered scratch_attachments, delete scratch_turn_input_bytes, set ready_for_create
-    W->>PG: Scheduler C1 claims scratch_create -> create_issued
+    W->>PG: Scheduler C1 claims scratch_create -> claimed_for_create
+    W->>PG: Verify frozen intent and ordered manifest, commit create_issued
     W->>S: session.create + session.prompt (runtime_object + workspace_file_ref blocks)
     S->>S: Confine workspace_file_ref (O_NOFOLLOW), pin read-only turn view, verify all bytes
     S->>A: Single ordered ACP prompt (zero calls if any block fails)
 ```
 
+### Delivery and acceptance boundaries
+
+| Boundary | Required observation |
+| --- | --- |
+| Discovery | Direct clients request `x-maister-capability-profile: 2`. Enrolled WSS and HTTPS peers agree on `capabilities.profile.v2`. Older readers receive the strict legacy response. A missing flag never authorizes an extension. |
+| Outbound refresh | Refresh on an authenticated `capabilities` lease even without a project binding. Conversion, rotation, revocation and expiry invalidate stale evidence. Compare host, store, boot, observation, session, mode, credentials, delivery generation and effective profile under the registry writer lock. |
+| Recipients | Host-only publication, Scratch uploads and CLI/check forms use `data_plane_media`. AI file questions require `ai_file_question` for each actual recipient, including named solo and package sessions. Recheck at placement, materialization and command admission. |
+| Placement | Omitted selectors inherit the project policy. Auto shows the union of eligible runner choices. A pin scopes branch and runner discovery to an authorized machine. Unknown, foreign or revoked pins return the same `409 PRECONDITION`. |
+| Transfer | Keep at most 2 active transfers per host and 8 per installation across both transports and all replicas. One attempt lasts at most 120 s. Each 20 s window includes its producer and acknowledgement. Tickets expire within 15 s and never outlive their window. A zero-byte upload uses HTTP 200 without Range. |
+| Publication | The original actor, live assignment and current lease authorize reservation, each staged byte read and the final link. A sealed ACK can support delivery while the catalog awaits the availability event. Only committed history is readable. Verify the captured ordinal sequence, metadata, generation, assignment, size and digest before create. |
+| Reclamation | Publication deletes transient bytes in the history transaction. Refusal, quiesced Stop and expired interrupted sends retire staging and release provisional holds. Migration `0520` preserves the declaration when an abandoned, unsealed attachment is deleted. An expired worker cannot reschedule, discard or delete its successor's objects. |
+| Launch | Commit the Run, input manifest and capacity debit together. A disconnect before commit rolls back temporary work. After commit return or reopen the durable Run. A local foreground lease excludes the worker. Recovery uses the same frozen input and the same create command after issue. |
+| File lifetime | SQLite v29 records the adopted directory identity. Check it again on resolution and validate idle paths before session creation. Pin a read-only copy through the consuming turn, including a steer through its parent prompt. A handle without a witness requires fresh adoption for paths. |
+| Image input | Keep the opaque object ID on the wire. Only the assigned supervisor may turn a sealed Scratch upload into an ACP `image` at its original ordinal. Require the session's advertised image input, matching declared and sealed PNG/JPEG types and a matching signature in the digest-verified bytes. Cap the combined base64 payload at 512 KiB per turn, including padding. Other uploads remain confined `resource_link` blocks. An integrity failure refuses the whole turn. |
+| Follow-up | Empty content requires an upload or `file_path`. Notes and links alone are insufficient. Preserve `scratch-ask:` priority, sequence, ordinal and pinned skills. Rebind only proven unsent inputs to a replacement epoch, including checkpointed answers with their original attribution. |
+| Stop | Disable Stop during an unresolved create handoff. An interrupted upload requires evidence that the writer is inactive before release. Settle a stopped Pending Run to Abandoned and release its capacity once. |
+| Disclosure | Require the same Run's committed attachment for every Scratch upload. Bind the authenticated account at request entry and recheck its current status, visibility and knowledge grants while streaming originals. Keep names, paths, hashes, host URIs and prompt text out of errors and logs. |
+| Qualification | A real provider result binds to the assigned host, boot, store and frozen runner. Score the file value, pixel-only fact and ACP image block independently. Match the image count to the same ACP session and exclude image tools. See the [qualification plan](../../.ai-factory/plans/feature-scratch-run-input-delivery.md). |
+
 ## Expectations
 
-- **SID-01:** One strict Zod schema (`runtime/structured-ask-capability.ts`) validates capability tuples (`structuredAskMediaVersion: 2` paired with 1–20 unique exact `adapter:model` entries) across supervisor, Web client, registrar, and outbound read-authority; `GET /capabilities` carries optional identity correlation (`hostKey`, `bootId`, `storeId`), degrades malformed `MAISTER_STRUCTURED_ASK_FILE_RUNNERS` fail-closed with WARN (never HTTP 500), and all supported deploy templates forward the env var strictly to the workload process.
-- **SID-02:** Outbound enrollment (`wss-gateway.ts`, `https-poll.ts`, `session-lease.ts`) clears stale capability evidence on direct-to-outbound conversion, session activation, rotation, revocation, and expiry, triggers authenticated `capabilities()` refresh whenever `lease.effectiveOperations.includes("capabilities")` independently of `applyProjectBinding`, and commits under `takeSchedulerLock` + `declareStageDHostRegistryWriter` only when `hostId`, `storeId`, `bootId`, `observationId`, `credentialGeneration`, `deliveryGeneration`, `sessionId`, `mode`, and `effectiveProfileDigest` still match.
-- **SID-03:** Every capability consumer routes through one typed evaluator (`web/lib/execution-host/capability-decision.ts`) that separates `data_plane_media` (`run_attachment:publish`, CLI/check Flow v2 `MAISTER_ANSWER_<alias>` bindings, Scratch plain uploads — independent of `MAISTER_STRUCTURED_ASK_FILE_RUNNERS`) from `ai_file_question` (exact `adapter:model` tuple + fresh direct or live outbound lease + native flag), keeping preview, placement filtering, and locked admission predicates identical.
-- **SID-04:** Migration `0506_stage_d_multi_window_relay` extends `execution_host_read_relays` with `attempt_id`, `window_index`, `window_offset`, `window_length`, `window_sha256`, `window_state`, and `window_expires_at` while enforcing `octet_length(transfer_bytes) <= 8388608`, counting active transfer slots strictly over `state IN ('queued', 'running')`, enforcing 2 live transfers per `hostId` (8 installation-wide), applying fixed v2 attempt (120 s), window (20 s), and ticket (15 s) deadlines, and failing fast across Replica A/B crashes.
-- **SID-05:** Negotiated `multiWindowUploadV2` streams 0 B through 25 MiB (`26_214_400`) uploads over sequential ≤8 MiB `window_offer`/`window_ack` frames on both WSS and HTTPS-only into one local workload PUT under one `runtime_object.upload` command ID, sets `Content-Digest` to window SHA-256 and `Repr-Digest`/`ETag` to full-object SHA-256 (`Range: null`, HTTP 200 for `sizeBytes === 0`), updates `execution_commands.updated_at` on verified advancing `window_ack` so >60 s uploads survive recovery, and preserves `CommandReceipts.phase = "accepted"` on aborted streams for restart-from-zero.
-- **SID-06:** Whole-object (>8 MiB) and multi-window/open-ended `Range` reads assemble sequential verified ≤8 MiB windows pinned to `(generation, ETag, Repr-Digest)` with bounded memory/spool budgets, single-pass S3 streaming in `shared-media-locations.ts`, pre-fetch 8 MiB metadata rejection for `view=preview`, streamed `view=original`, unified `runtime_object_range_invalid` → HTTP `416`, and `ORDER BY id` sorting before `FOR UPDATE` in `assertRuntimeObjectsReferenceable`.
-- **SID-07:** Migration `0507_scratch_input_delivery` adds `scratch_runs.{launch_request_id,launch_request_digest,pre_create_*}`, dedicated `scratch_turn_input_{captures,items,bytes}` tables, and `scratch_attachments.{ordinal,runtime_object_id}` preserving pre-0507 rows; Scratch launch options and placement reuse `taskLaunchPlacementSchema` with host-scoped refs/runners, commit trusted setup with null Web paths, and drive lone `Pending` project Scratch runs through workspace preparation on outbound-only installations while syncing `scratch_runs.dialog_status` on `Pending` failure.
-- **SID-08:** Scheduler C1 claims `pre_create_stage = 'ready_for_create'` Scratch Runs under shared Flow-pool accounting and host capacity as a dedicated `{ kind: "scratch_create", runId }` action (never `runFlow`), recovers expired `claimed_for_create` leases, drives the first owned turn (or `WaitingForUser` for empty prompt) across L/D/W/H, emits allowlisted sanitized launch error frames without leaking raw `err.message`, and detaches `req.signal` immediately upon durable commit. Recovery verifies the retained host setup, workspace and runner before accepting a prompt and again at session admission. Missing, legacy or mismatched setup returns `409 unsafe_to_retry` without accepting the prompt. Local project recovery verifies the selected MCP profile against its recorded digest. Both paths apply current trust and overlay rules.
-- **SID-09:** Launch and follow-up routes share canonical validation, post-buffer byte-length checks, `requestId` vs `launchKey` mutual exclusion, and sanitized error messages with zero raw filenames/paths/hashes; atomic launch commit persists turn input captures and transient bytes before dispatch, `input-publication.ts` reconciles outbound uploads via DB + `getCommandReceipt` (never unsupported `getRuntimeObject`), `evaluateRuntimeObjectHold` protects `scratch_turn_input_items`, and `scratch_turn_input_bytes` deletes atomically after full verification.
-- **SID-10:** Negotiated `workspace_file_ref` prompt blocks resolve repository/worktree `file_path` references on the owning supervisor using race-safe `O_NOFOLLOW` confinement into a pinned turn-bound private read-only view, allowing null `worktreePath` on Web and requiring complete ordered byte verification across uploads, pasted images, and file references before issuing a single ACP prompt or steer.
-- **SID-11:** Follow-up turns unify immediate, steered, and queued delivery with `requestId` replay and null-path safety, preserve `scratch-ask:` priority, `asc(sequence)`, `ORDER BY ordinal ASC NULLS LAST, created_at ASC, id ASC`, and pinned host skills on dequeue, gate `prepareBusyScratchSteer` on both adapter `steeringSupported` and transport `steer` capability, rebind proven unsent inputs on idle resume/Recover, and settle `Pending` stop/discard to `Abandoned` with once-only capacity release after positive host quiescence.
-- **SID-12:** Scratch launcher, composer, and detail surfaces expose inherited/pinned/Auto placement, `Pending`/`Starting` progress, post-commit cancel transition, busy `+ Attachment` parity, `requestId` draft retry, and localized EN/RU allowlisted error copy within existing `CLIENT_NAMESPACES`; zero privacy canaries leak at any log level or response; non-Scratch media/workspace consumers preserve their existing limits; and `deploy/maister-web.nginx.conf` + mixed-version cutover/docs gates pass cleanly.
+- **SID-01:** The shared capability parser accepts `structuredAskMediaVersion: 2` only with 1–20 unique, exact `adapter:model` entries.
+- **SID-02:** Outbound capability refresh can commit only for the current authenticated lease and observation.
+- **SID-03:** Preview, admission and dispatch use the same capability decision for the actual consumer.
+- **SID-04:** All replicas enforce the same active transfer budget over `queued` and `running` relays.
+- **SID-05:** A negotiated upload of 0 through 26,214,400 bytes streams sequential windows of at most 8 MiB into one workload PUT per attempt under the original command ID.
+- **SID-06:** A whole or range read verifies every window against the same generation, ETag and full-object digest before delivery.
+- **SID-07:** A launch uses only project-authorized placement and runner options revalidated at admission.
+- **SID-08:** One owner advances a frozen launch from durable admission through session creation, including recovery after a lost acknowledgement.
+- **SID-09:** Publication links the entire accepted manifest or leaves the turn unpublished.
+- **SID-10:** The owning supervisor validates all ordered resources before any ACP prompt or steer reaches the child.
+- **SID-11:** An authorized identical `requestId` replay returns the accepted operation without a second dispatch, including after host loss.
+- **SID-12:** The launcher preserves the accepted Run across disconnect and retry, with localized progress and recovery controls in English and Russian.
 
 ## Edge cases
 
-- **EDGE-SID-01:** Malformed `MAISTER_STRUCTURED_ASK_FILE_RUNNERS` degrades fail-closed with WARN (never HTTP 500 on `GET /capabilities`), and a direct `/health` → `/capabilities` `bootId` mismatch or stale outbound lease rejects capability application without mutating `execution_hosts.capabilities`.
-- **EDGE-SID-02:** Version-only `{ structuredAskMediaVersion: 2 }` without 1–20 valid unique `adapter:model` pairs is refused for AI file-question recipients (`ai_file_question`), while host-only `run_attachment:publish` and CLI/check-only Flow v2 `MAISTER_ANSWER_<alias>` bindings succeed under `data_plane_media`; forged `scratch-ask` origin/toolset pairs are rejected.
-- **EDGE-SID-03:** A mid-transfer upload window error tears down only that upload coroutine and emits a typed reply without closing the WSS control socket (`1011`) or aborting the HTTPS poll loop, so concurrent heartbeats, cancel, and HITL stay responsive while a healthy >60 s upload completes under one attempt and a stalled window expires at `window_expires_at`.
-- **EDGE-SID-04:** An aborted/truncated local workload PUT destroys the socket with error, unlinks `.partial`, and leaves `CommandReceipts` at `phase = "accepted"` so restart-from-zero under the same `commandId` succeeds, whereas a complete-length SHA-256 mismatch commits terminal `phase = "rejected"`.
-- **EDGE-SID-05:** Malformed, multi-range, or out-of-bounds object reads return HTTP `416` (`runtime_object_range_invalid`) across both direct and outbound gateways (never 409), and `GET .../attachments/{id}/preview?view=preview` refuses objects >8 MiB from catalog metadata without downloading bytes.
-- **EDGE-SID-06:** Combining `launchKey` and `requestId` returns `400 VALIDATION_ERROR`; `scratch_runs.launch_request_id` never triggers `product_scratch` publication capability or `guard_project_token_run_origin`; replaying a key with changed canonical content/order returns sanitized `409 CONFLICT` (`request_id_conflict` / `launch_key_conflict`).
-- **EDGE-SID-07:** Closing the client HTTP connection (`req.signal.abort()`) after `persistScratchRun` commits does not crash accepted work on local or addressed launches; a `Pending` workspace setup/probe refusal updates both `runs.status = "Failed"` and `scratch_runs.dialog_status = "Crashed"`; scheduler C1 never routes a Scratch Run into `runFlow`.
-- **EDGE-SID-08:** Absolute paths, `..` traversal, ambiguous separators, `.git/` internals, symlinks/reparse points, hard-link swaps, non-regular files, parent swaps on retry, or any single bad item in a mixed turn fails closed with zero ACP prompt/steer invocations and zero raw path disclosure.
-- **EDGE-SID-09:** A busy follow-up on an outbound host whose adapter advertises `steeringSupported = true` queues cleanly (`delivery: "queued"`) instead of invoking unsupported outbound `steer`; stopping or discarding a `Pending` Scratch Run (`executionWorkspaceId: null`) settles to `Abandoned` (never `Review`) and releases capacity strictly once after positive quiescence.
-- **EDGE-SID-10:** Synthetic privacy canaries (filename, path, prompt snippet, SHA-256, host URI) never appear in DEBUG–ERROR logs, SSE frames, RSC props, or HTTP error responses; non-author reads of private Scratch runs stay concealed (`404 run_unavailable`); and downlevel peers without `multiWindowUploadV2` or `workspace_file_ref` stay single-window and refuse incompatible >8 MiB or remote-file requests before acceptance.
+- **EDGE-SID-01:** Invalid `MAISTER_STRUCTURED_ASK_FILE_RUNNERS` disables the tuple with a warning. A boot mismatch leaves prior evidence unchanged.
+- **EDGE-SID-02:** A version-only tuple cannot qualify an AI recipient. An invalid question origin is refused before REST dispatch.
+- **EDGE-SID-03:** A stalled producer loses its window without closing the control channel. Verified advancing acknowledgements keep a healthy transfer alive beyond 60 s.
+- **EDGE-SID-04:** A truncated PUT leaves an accepted receipt for restart from byte zero. A complete body with the wrong digest receives terminal rejection.
+- **EDGE-SID-05:** Invalid ranges return `416 runtime_object_range_invalid`. Passive preview rejects objects above 8 MiB before fetching content.
+- **EDGE-SID-06:** Combining `launchKey` and `requestId` returns `400 CONFIG` with reason `validation_error`. Changed content or order under the same key returns `409 CONFLICT`. Ordinary retries confer no product publication rights.
+- **EDGE-SID-07:** A failed Pending workspace setup or probe marks the Run Failed and the dialog Crashed, retires staging and releases its assignment. The scheduler never routes Scratch to `runFlow`.
+- **EDGE-SID-08:** Reject traversal, absolute paths, ambiguous separators, Git internals, replaced roots, symlinks, hard links and non-regular files before consuming any part of a mixed turn.
+- **EDGE-SID-09:** A busy host without transport-level steer support queues the message even when its adapter supports steering.
+- **EDGE-SID-10:** Private Runs stay concealed from non-authors. Unlinked provisional objects remain unreadable even after abandonment or when cleanup is delayed.
 
 ## Linked artifacts
 

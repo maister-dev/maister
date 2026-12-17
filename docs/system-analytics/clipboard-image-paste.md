@@ -4,14 +4,14 @@
 
 ## Purpose
 
-Users can paste screenshots and images (`Ctrl+V` / `Cmd+V`), drag-and-drop, or pick image files at the start of and during interactive dialogues across MAIster: Scratch Runs (launch and follow-up), Flow Studio AI Assistant, Personal Librarian, Space Discussions, Specialist Assignments, Run HITL Gate Chat, and Structured Ask upload fields. Every pasted image is validated on the Web control plane, stored with its owning message or assignment input, previewed under current authorization and sandboxed CSP headers, and materialized onto the assigned execution host as an opaque `runtime_object` (`kind: "attachment"`) resolved by the supervisor into an ACP `resource_link`.
+Users can paste screenshots and images (`Ctrl+V` / `Cmd+V`), drag-and-drop, or pick image files at the start of and during interactive dialogues across MAIster: Scratch Runs (launch and follow-up), Flow Studio AI Assistant, Personal Librarian, Space Discussions, Specialist Assignments, Run HITL Gate Chat, and Structured Ask upload fields. Every pasted image is validated on the Web control plane, stored with its owning message or assignment input, previewed under current authorization and sandboxed CSP headers, and materialized onto the assigned execution host as an opaque `runtime_object` (`kind: "attachment"`) that the supervisor resolves for the receiving session.
 
 ## Domain entities
 
 - **Clipboard image candidate** (client-only): a browser `File` extracted from `clipboardData.items` or `clipboardData.files`, normalized to PNG/JPEG with a collision-free filename before upload.
 - **Dialogue attachment** ([media-domain ERD](../db/media-domain.md), `dialogue_attachments`): a validated, metadata-stripped PNG or JPEG image bound to exactly one owner (`librarian_message`, `space_message`, `specialist_input`, or `gate_chat_message`) via a typed 4-way XOR foreign key with `ON DELETE CASCADE`.
 - **Scratch uploaded attachment** (`scratch_attachments`, `kind = 'uploaded_file'`): an execution-host runtime object published directly onto the active Scratch or Flow Studio AI Assistant assignment.
-- **Host prompt resource block** (`PromptContentBlock` `{ type: "runtime_object", objectId, name, mimeType }`): an opaque run-scoped attachment reference materialized onto the assigned supervisor and translated to an ACP `resource_link` at the host trust boundary.
+- **Host prompt resource block** (`PromptContentBlock` `{ type: "runtime_object", objectId, name, mimeType }`): an opaque run-scoped attachment reference materialized onto the assigned supervisor and translated to a confined ACP `resource_link` or, for [eligible Scratch uploads](scratch-input-delivery.md#delivery-and-acceptance-boundaries), a native ACP `image` on the host.
 
 ## State machine
 

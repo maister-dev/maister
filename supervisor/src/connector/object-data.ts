@@ -53,6 +53,28 @@ const log = pino({
   level: process.env.LOG_LEVEL ?? "info",
 });
 
+// A lost local PUT reply may follow a committed receipt. Keep both control
+// channels alive and leave the original command available for reconciliation.
+export function interruptedUploadReply(
+  error: unknown,
+): ExecutionHostReadResult {
+  log.warn(
+    {
+      operation: "uploadRuntimeObject",
+      errorType: error instanceof Error ? error.name : typeof error,
+    },
+    "workload upload reply unavailable",
+  );
+  return {
+    status: 502,
+    body: {
+      code: "EXECUTOR_UNAVAILABLE",
+      details: { reason: "runtime_object_upload_interrupted" },
+      message: "The runtime object upload transfer was interrupted",
+    },
+  };
+}
+
 export type ObjectDataConnector = Readonly<{
   origin: string;
   privateKey: KeyObject;

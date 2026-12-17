@@ -170,9 +170,8 @@ export type ReconcileReason =
   | "live-session"
   | "live-session-by-step"
   | "live-scratch-session"
-  // Host-owned Scratch Run promoted by C1 holds an unexpired pre-create lease
-  // (`pre_create_stage = 'claimed_for_create'`); wait for session.create or
-  // lease expiry recovery rather than crashing at the shorter reconcile grace.
+  // Local input publication and the owned session-create lease have their
+  // own deadlines. Neither has a host session yet.
   | "scratch-pre-create-leased"
   // A live agent session with / without an in-process observer.
   | "agent-observer-live"
@@ -264,8 +263,7 @@ export interface ReconcileInput {
   // has taken yet (`resume_started_at` set with `current_step_id` parked).
   // Resolved by the caller from the run row; the classifier stays pure.
   crashRecoverPending?: boolean;
-  // True when a promoted host-owned Scratch Run still holds an unexpired
-  // `claimed_for_create` pre-create lease (120 s > default 90 s reconcile grace).
+  // Local upload recovery or a claimed session create (120 s > 90 s grace).
   scratchPreCreateLeased?: boolean;
   resumeStartedAt: Date | null;
   latestAttemptStartedAt: Date | null;
@@ -2415,10 +2413,13 @@ export async function runReconcileSweep(
         .from(scratchRuns)
         .where(eq(scratchRuns.runId, cand.runId))
         .limit(1);
+      // The dedicated recovery pass is bounded, and a lease can expire after
+      // it selects work. Leave expired claims for that pass's next tick.
       scratchPreCreateLeased =
-        preCreateRow?.preCreateStage === "claimed_for_create" &&
-        preCreateRow.preCreateLeaseExpiresAt != null &&
-        preCreateRow.preCreateLeaseExpiresAt.getTime() > nowMs;
+        preCreateRow?.preCreateStage === "pending_inputs" ||
+        preCreateRow?.preCreateStage === "ready_for_create" ||
+        (preCreateRow?.preCreateStage === "claimed_for_create" &&
+          preCreateRow.preCreateLeaseExpiresAt != null);
     }
 
     const { action, reason } = classifyRunReconcile(

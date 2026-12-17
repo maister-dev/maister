@@ -6861,6 +6861,9 @@ export const executionRuntimeObjects = pgTable(
     idxRetentionScan: index("execution_runtime_objects_retention_scan_idx")
       .on(t.createdAt, t.id)
       .where(sql`${t.state} IN ('available', 'deleting')`),
+    idxPendingAttachments: index("execution_runtime_objects_pending_attachments_idx")
+      .on(t.createdAt, t.id)
+      .where(sql`${t.state} = 'pending' AND ${t.kind} = 'attachment'`),
     sizeCheck: check(
       "execution_runtime_objects_size_check",
       sql`${t.sizeBytes} IS NULL OR ${t.sizeBytes} >= 0`,
@@ -6875,7 +6878,7 @@ export const executionRuntimeObjects = pgTable(
     ),
     metadataStateCheck: check(
       "execution_runtime_objects_metadata_state_check",
-      sql`(${t.state} = 'pending' AND ${t.sizeBytes} IS NULL AND ${t.sha256} IS NULL AND ${t.sealedAt} IS NULL) OR (${t.state} IN ('pending', 'available', 'deleting', 'missing', 'deleted', 'expired', 'corrupt') AND ${t.sizeBytes} IS NOT NULL AND ${t.sha256} IS NOT NULL AND ${t.sha256} ~ '^[a-f0-9]{64}$' AND ${t.sealedAt} IS NOT NULL)`,
+      sql`((${t.state} = 'pending' OR (${t.state} IN ('deleting', 'deleted') AND ${t.kind} = 'attachment' AND ${t.retentionClass} = 'run' AND ${t.declaredSizeBytes} IS NOT NULL AND ${t.declaredSha256} IS NOT NULL)) AND ${t.sizeBytes} IS NULL AND ${t.sha256} IS NULL AND ${t.sealedAt} IS NULL) OR (${t.state} IN ('pending', 'available', 'deleting', 'missing', 'deleted', 'expired', 'corrupt') AND ${t.sizeBytes} IS NOT NULL AND ${t.sha256} IS NOT NULL AND ${t.sha256} ~ '^[a-f0-9]{64}$' AND ${t.sealedAt} IS NOT NULL)`,
     ),
     declarationCheck: check(
       "execution_runtime_objects_declaration_check",

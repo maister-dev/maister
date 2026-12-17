@@ -1457,50 +1457,97 @@ describe("runtime object crash-gap recovery", () => {
     expect(Buffer.from(await content.arrayBuffer())).toEqual(payload);
   });
 
-  it("IT-SID-05(e): mid-stream socket abort leaves upload receipt accepted so restart-from-zero under the same commandId succeeds", async () => {
-    const { host, fence, objectId } = await reservedHost();
-    const row = host.hostState.getRuntimeObject(objectId)!;
-    const partial = `${row.privatePath}.1.partial`;
-    const commandId = randomUUID();
-    const headers = uploadHeaders(fence, commandId);
+  it.each(["resume", "delete"] as const)(
+    "IT-SID-05(e): a mid-stream socket abort permits %s only after writer quiescence",
+    async (action) => {
+      const { host, fence, objectId } = await reservedHost();
+      const row = host.hostState.getRuntimeObject(objectId)!;
+      const partial = `${row.privatePath}.1.partial`;
+      const commandId = randomUUID();
+      const headers = uploadHeaders(fence, commandId);
 
-    // Send only the first half of the declared body, then destroy the raw TCP socket!
-    const url = new URL(`${host.url}/runtime-objects/${objectId}/content`);
-    await new Promise<void>((resolve) => {
-      const req = request({
-        hostname: url.hostname,
-        port: Number(url.port),
-        path: url.pathname,
-        method: "PUT",
-        headers,
+      // Send only the first half of the declared body, then destroy the raw TCP socket!
+      const url = new URL(`${host.url}/runtime-objects/${objectId}/content`);
+      await new Promise<void>((resolve, reject) => {
+        const req = request({
+          hostname: url.hostname,
+          port: Number(url.port),
+          path: url.pathname,
+          method: "PUT",
+          headers,
+        });
+        req.on("error", () => resolve());
+        req.on("close", () => resolve());
+        req.write(payload.subarray(0, Math.floor(payload.byteLength / 2)));
+        void waitFor(() => existsSync(partial)).then(
+          () => req.destroy(),
+          reject,
+        );
       });
-      req.on("error", () => resolve());
-      req.on("close", () => resolve());
-      req.write(payload.subarray(0, Math.floor(payload.byteLength / 2)));
-      setTimeout(() => req.destroy(), 30);
-    });
 
-    // Wait until server recorded the accepted receipt AND rolled back partial bytes
-    await waitFor(() => {
-      const receipt = host.hostState.getReceipt(commandId);
-      const file = host.hostState.getRuntimeFile(`object:${objectId}`);
-      return receipt !== null && file?.writtenBytes === 0 && !existsSync(partial);
-    });
+      // The partial can disappear before the in-flight receipt owner is released.
+      await vi.waitFor(
+        async () => {
+          const receipt = await fetch(`${host.url}/commands/${commandId}`);
+          expect(await receipt.json()).toMatchObject({
+            phase: "accepted",
+            inflight: false,
+          });
+        },
+        { timeout: 5000 },
+      );
+      expect(
+        host.hostState.getRuntimeFile(`object:${objectId}`)?.writtenBytes,
+      ).toBe(0);
 
-    expect(await exists(partial)).toBe(false);
-    const receiptAfterAbort = host.hostState.getReceipt(commandId);
-    expect(receiptAfterAbort?.phase).toBe("accepted");
+      expect(await exists(partial)).toBe(false);
+      const receiptAfterAbort = host.hostState.getReceipt(commandId);
+      expect(receiptAfterAbort?.phase).toBe("accepted");
 
-    // Restart from byte 0 under the EXACT SAME commandId MUST succeed!
-    const retried = await upload(host, objectId, headers);
-    expect(retried.status).toBe(200);
-    expect(await retried.json()).toMatchObject({
-      objectId,
-      state: "available",
-      sha256: checksum,
-    });
-    expect(host.hostState.getReceipt(commandId)?.phase).toBe("completed");
-  });
+      if (action === "delete") {
+        const deletion = envelope(
+          "runtime_object.delete",
+          fence,
+          { generation: 1 },
+          randomUUID(),
+        );
+        const deleted = await postJson(
+          `${host.url}/runtime-objects/${objectId}`,
+          deletion,
+          "DELETE",
+        );
+        expect(deleted.status).toBe(204);
+        expect(host.hostState.getRuntimeObject(objectId)).toMatchObject({
+          state: "deleted",
+          sealedAt: null,
+          sha256: row.sha256,
+          sizeBytes: row.sizeBytes,
+        });
+        expect(
+          host.hostState.getRuntimeFile(`object:${objectId}`),
+        ).toMatchObject({
+          capacityBytes: 0,
+          writtenBytes: 0,
+        });
+        const stale = await upload(host, objectId, headers);
+        expect(stale.ok).toBe(false);
+        expect(host.hostState.getRuntimeObject(objectId)?.state).toBe(
+          "deleted",
+        );
+        return;
+      }
+
+      // Restart from byte 0 under the EXACT SAME commandId MUST succeed!
+      const retried = await upload(host, objectId, headers);
+      expect(retried.status).toBe(200);
+      expect(await retried.json()).toMatchObject({
+        objectId,
+        state: "available",
+        sha256: checksum,
+      });
+      expect(host.hostState.getReceipt(commandId)?.phase).toBe("completed");
+    },
+  );
 
   it("IT-SID-05(f): complete-length SHA-256 mismatch terminally rejects the receipt", async () => {
     const { host, fence, objectId } = await reservedHost();

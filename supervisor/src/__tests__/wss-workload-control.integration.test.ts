@@ -246,6 +246,7 @@ it("IT-RPW-06 IT-EDGE-RPW-04 IT-RPW-03 IT-EDGE-RPW-02 IT-RPC-03 IT-EDGE-RPC-02 r
     effectiveOperations: [
       "prepareMcp",
       "mcp.prepare.v1",
+      "capabilities",
       "createSession",
       "startPrompt",
       "deliverInput",
@@ -315,6 +316,10 @@ it("IT-RPW-06 IT-EDGE-RPW-04 IT-RPW-03 IT-EDGE-RPW-02 IT-RPC-03 IT-EDGE-RPC-02 r
       return pending;
     }
     let original = await connect(lease);
+    const capabilityRead = { operation: "capabilities", arguments: [] };
+    const [legacy] = await exchange(original, lease, capabilityRead);
+
+    expect(readWssReply(decodeControlJson(legacy)).payload.result.body).not.toHaveProperty("hostKey");
 
     const preparedRunId = randomUUID();
     const prepareId = randomUUID();
@@ -355,9 +360,18 @@ it("IT-RPW-06 IT-EDGE-RPW-04 IT-RPW-03 IT-EDGE-RPW-02 IT-RPC-03 IT-EDGE-RPC-02 r
     await saveConnectorState(connectorState, { version: 1, slots: 1, paused: false });
     const qualified = {
       ...lease,
-      effectiveOperations: [...lease.effectiveOperations, "health", "delivery.command-outcome.v1"],
+      effectiveOperations: [...lease.effectiveOperations, "health", "delivery.command-outcome.v1", "capabilities.profile.v2"],
     };
     original = await connect(qualified);
+    const [extended] = await exchange(original, lease, capabilityRead);
+
+    expect(readWssReply(decodeControlJson(extended)).payload.result.body).toMatchObject({
+      hostKey: host.hostState.hostKey,
+      bootId: host.hostState.bootId,
+      workspaceFileRefV1: true,
+      multiWindowUploadV2: true,
+    });
+
     const fault = async () => {
       const [reply] = await Promise.race([
         exchange(original, qualified, prepare),
@@ -1952,7 +1966,10 @@ it("IT-SID-05(a): WSS multi-window uploads stream 0B, 8MiB+1, and 25MiB into one
 
     // 4. Mid-transfer window error on window 1 MUST NOT close control WSS socket (1011)!
     const corrupted = await runMultiWindowUpload(MAX_OBJECT_RESPONSE_BYTES + 1024, 1);
-    expect(corrupted.reply.payload.result.status).toBeGreaterThanOrEqual(400);
+    expect(corrupted.reply.payload.result).toMatchObject({
+      status: 502,
+      body: { details: { reason: "runtime_object_upload_interrupted" } },
+    });
     expect(manager.readyState).toBe(WebSocket.OPEN);
     expect(connector.readyState).toBe(WebSocket.OPEN);
 

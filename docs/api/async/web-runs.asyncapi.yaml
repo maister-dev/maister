@@ -61,7 +61,8 @@ channels:
       description: |
         Emitted on `POST /api/scratch-runs` (`text/event-stream`, no SSE `id:`)
         once request validation and pre-stream authorization pass.
-        Pre-commit failures return JSON errors with their HTTP status.
+        Only failures before the stream opens return HTTP JSON errors.
+        Later failures use an error frame even when the Run has not committed.
         On an identical `requestId` or `launchKey` replay hit, emits a single
         terminal `scratch.launch_result` frame with the authorized existing Run.
         Once `persistScratchRun` commits durable ownership, `req.signal` is
@@ -514,7 +515,7 @@ components:
         type: session.stream_timeout
         reason: no canonical events within keepalive window
     ScratchLaunchProgressEvent:
-      x-implementation-status: Designed
+      x-implementation-status: Implemented
       type: object
       additionalProperties: false
       required: [type, stage]
@@ -531,13 +532,34 @@ components:
             - spawning
             - session_ready
             - workspace_preparing
-            - inputs_publishing
-            - ready_for_create
+        runId:
+          type: string
+          format: uuid
+        dialogUrl:
+          type: string
+          pattern: '^/scratch-runs/[0-9a-f-]{36}$'
         adapter:
           type: string
           enum: [claude, codex, gemini, opencode, mimo, agy]
+      description: |
+        On project Scratch launches the first committed frame includes the Run
+        and its dialog URL. Addressed launches emit workspace_preparing and
+        return Pending. Local launches emit spawning, followed by session_ready
+        only after the create acknowledgement. Later publication and scheduler
+        stages are durable Run state.
+      if:
+        properties:
+          stage:
+            enum: [workspace_preparing, spawning, session_ready]
+      then:
+        required: [runId, dialogUrl]
+      else:
+        not:
+          anyOf:
+            - required: [runId]
+            - required: [dialogUrl]
     ScratchLaunchResultEvent:
-      x-implementation-status: Designed
+      x-implementation-status: Implemented
       type: object
       additionalProperties: false
       required: [type, result]
@@ -550,10 +572,10 @@ components:
           additionalProperties: true
           description: Authorized ScratchRunResponse DTO (no raw host paths or secret fields).
     ScratchLaunchErrorEvent:
-      x-implementation-status: Designed
+      x-implementation-status: Implemented
       type: object
       additionalProperties: false
-      required: [type, code, message]
+      required: [type, code, message, retryable]
       properties:
         type:
           type: string

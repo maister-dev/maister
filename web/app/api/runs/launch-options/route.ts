@@ -86,7 +86,7 @@ import {
   taskLaunchPlacementSchema,
 } from "@/lib/tasks/launch-schema";
 import { requiresVersionedTaskLaunchPlacement } from "@/lib/tasks/launch-intent";
-import { enrolledLaunchRunnerPreview } from "@/lib/execution-host/project-placement";
+import { enrolledLaunchRunnerPreview, flowPlacement } from "@/lib/execution-host/project-placement";
 import { activeVersionedTaskLaunch, projectEnrolledLaunchChoices, taskLaunchV2Preview } from "@/lib/tasks/launch-v2";
 import { assertTaskLaunchUserAuthority } from "@/lib/tasks/launch-authority";
 import { launchSourceHostIds } from "@/lib/tasks/launch-source-authority";
@@ -938,10 +938,7 @@ async function readLaunchOptions(
 
   return {
     options,
-    sessionRunners: Object.fromEntries([
-      ...sessionResolutions.flatMap((slot) => slot.runnerId ? [[slot.sessionName, slot.runnerId]] : []),
-      ...consensusRunnerSlots.flatMap((slot) => slot.runnerId ? [[slot.slotKey, slot.runnerId]] : []),
-    ]),
+    placementFlow: versioned && revision ? flowPlacement(revision.id, [...sessionResolutions,...consensusRunnerSlots.map(slot=>({sessionName:slot.slotKey,runnerId:slot.runnerId}))]) : undefined,
     previewFence,
     placement,
     versioned: versioned ? { selection, mainBranch: project.mainBranch as string } : null,
@@ -956,7 +953,7 @@ async function finalizeLaunchOptions(
   db: Db,
   {
     options,
-    sessionRunners,
+    placementFlow,
     previewFence,
     placement,
     versioned,
@@ -977,8 +974,7 @@ async function finalizeLaunchOptions(
         projectId,
         versionedPreview.placement.executionHostId,
         options.selectedProjectRunnerIds,
-        options.selectedFlowRevisionId ?? undefined,
-        sessionRunners,
+        placementFlow,
       )
     : null;
   const verifiedSource = versionedPreview && (await launchSourceHostIds(db, projectId, versionedPreview.placement))[0];

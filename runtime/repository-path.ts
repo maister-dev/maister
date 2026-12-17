@@ -1,6 +1,11 @@
 /** Maximum UTF-16 length of a negotiated `workspace_file_ref` relative path. */
 export const WORKSPACE_FILE_REF_MAX_LENGTH = 1024;
 
+/** A local adopted worktree may also reference its registered repository. */
+export type WorkspaceFileValidation =
+  | string
+  | Readonly<{ root: "repo"; relativePath: string }>;
+
 /** A literal, relative Git path without boundary-changing segments or controls. */
 export function isLiteralRepositoryPath(path: string): boolean {
   return (

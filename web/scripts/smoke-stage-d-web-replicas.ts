@@ -55,6 +55,7 @@ import {
   TASK_LAUNCH_V2_MEDIA_TYPE,
   taskLaunchV2ReceiptSchema,
 } from "@/lib/tasks/launch-v2-receipt";
+import { qualifyInstalledScratch } from "./stage-d-scratch";
 import { LOCALE_COOKIE } from "@/lib/i18n";
 import type { Db } from "@/lib/execution-host/db";
 import { createExecutionHosts } from "@/lib/execution-host/client";
@@ -63,7 +64,7 @@ import { createExecutionHostWssGateway } from "@/lib/execution-host/transports/w
 import { openVerifiedMultiRangeStream } from "@/lib/execution-host/runtime-object-multi-range";
 import { applicationLifecycle, registerApplicationLifecycle } from "@/lib/server-lifecycle";
 import { declareStageDHostRegistryWriter } from "@/lib/db/stage-d-writer-capability";
-import { executionAssignments, executionHosts, executionRuntimeObjects, projects, runs } from "@/lib/db/schema";
+import { executionAssignments, executionEvents, executionHosts, executionRuntimeObjects, projects, runs } from "@/lib/db/schema";
 import { MAX_LOGICAL_OBJECT_BYTES } from "../../runtime/execution-host-object-transfer";
 import { eq } from "drizzle-orm";
 
@@ -97,7 +98,12 @@ const { values } = parseArgs({ options: {
   "incompatible-release-dir": { type: "string" },
   "browser-authorization-only": { type: "boolean" },
   "multi-window-transfers": { type: "boolean" },
+  "scratch-inputs": { type: "boolean" },
 } });
+if (values["scratch-inputs"]) {
+  assert(values["release-dir"] && Object.keys(values).length === 2,
+    "Run --scratch-inputs with --release-dir as a separate installed qualification");
+}
 const verifyMultiWindowTransfers = values["multi-window-transfers"] === true;
 const browserAuthorizationOnly = values["browser-authorization-only"] === true;
 const browserOutputLimit = 4 * 1024 * 1024;
@@ -424,6 +430,7 @@ async function qualifyBetweenReplicas(): Promise<string> {
   let dropBrowserRecovery = false;
   let completingConnector: ChildProcess | undefined;
   let denyUpgrade = false;
+  let interruptedScratchWindow = false;
   let denyFacadeProbe = Boolean(values["facade-probe-transition"]);
   let firstUpgradeRefusalAt: number | undefined;
   const controlTunnels = new Set<() => void>();
@@ -582,7 +589,9 @@ async function qualifyBetweenReplicas(): Promise<string> {
   tls.on("upgrade", (incoming, socket, head) => {
     requested.upgrade += 1;
     const control = incoming.headers["sec-websocket-protocol"] === EXECUTION_HOST_CONTROL_PROTOCOL;
-    if (denyUpgrade && (!questionRecovery || control)) {
+    // Only the new control connection needs a refusal when another enrolled
+    // peer is still opening WSS data sockets on this proxy.
+    if (denyUpgrade && (control || (!questionRecovery && !values["scratch-inputs"]))) {
       firstUpgradeRefusalAt ??= performance.now();
       if (halfOpenSince !== undefined) {
         blackholeUpgradeAttempts += 1;
@@ -646,7 +655,19 @@ async function qualifyBetweenReplicas(): Promise<string> {
       ].join("\r\n"));
       backend.write(head);
       backend.pipe(socket);
-      if (incoming.headers["sec-websocket-protocol"] === OBJECT_DATA_PROTOCOL) controlBulk.observe(socket);
+      if (incoming.headers["sec-websocket-protocol"] === OBJECT_DATA_PROTOCOL) {
+        controlBulk.observe(socket);
+        // Interrupt the first large upload after the workload has received
+        // part of the window. Leave its control lease and the HTTPS peer up.
+        if (values["scratch-inputs"] && !interruptedScratchWindow) {
+          backend.on("data", () => {
+            if (interruptedScratchWindow || backend.bytesRead < 1024 * 1024) return;
+            interruptedScratchWindow = true;
+            backend.destroy();
+            socket.destroy();
+          });
+        }
+      }
       socket.pipe(backend);
     });
     const blackhole = (): void => {
@@ -707,17 +728,17 @@ async function qualifyBetweenReplicas(): Promise<string> {
     server: proxyUrl,
     ...(browserAuthorizationOnly ? { bypass: "127.0.0.1,localhost" } : {}),
   } });
-  async function signInAdmin(page: Page): Promise<void> {
+  async function signIn(page: Page, account = WORKER_ADMIN): Promise<void> {
     await page.goto("/login");
-    await page.locator('input[name="email"]').fill(WORKER_ADMIN.email);
-    await page.locator('input[name="password"]').fill(WORKER_ADMIN.password);
+    await page.locator('input[name="email"]').fill(account.email);
+    await page.locator('input[name="password"]').fill(account.password);
     await page.locator('form button[type="submit"]').click();
     await page.waitForURL((url) => url.pathname !== "/login");
   }
   const context = await browser.newContext({ ignoreHTTPSErrors: true, baseURL: origin });
   const page = await context.newPage();
   if (browserAuthorizationOnly) observeBrowserPage(page);
-  await signInAdmin(page);
+  await signIn(page);
   if (browserAuthorizationOnly) {
     browserCheckpoint = "policy and connector discovery";
     await page.goto("/connect-computer");
@@ -847,7 +868,7 @@ async function qualifyBetweenReplicas(): Promise<string> {
       const legacyContext = await browser.newContext({ ignoreHTTPSErrors: true, baseURL: origin });
       const legacyPage = await legacyContext.newPage();
       observeBrowserPage(legacyPage);
-      await signInAdmin(legacyPage);
+      await signIn(legacyPage);
       await enrollWithInvitation(legacyPage, previousDatabase, connectorArgs, "new-cli");
       await captureBrowserHistory(legacyPage);
       await legacyContext.close();
@@ -907,7 +928,7 @@ async function qualifyBetweenReplicas(): Promise<string> {
       const switchTab = await staleTab.context().newPage();
       observeBrowserPage(switchTab);
       await switchTab.goto("/api/auth/session-invalidated?reason=none");
-      await signInAdmin(switchTab);
+      await signIn(switchTab);
       await captureBrowserHistory(switchTab);
       await switchTab.close();
 
@@ -1294,6 +1315,40 @@ async function qualifyBetweenReplicas(): Promise<string> {
     [key],
   )).rows[0];
 
+  if (values["scratch-inputs"] && installed && projectId) {
+    const peer = await prepareInstalledHost(join(root, "peer"), resolve(values["release-dir"]!),
+      `eh_${randomUUID().replaceAll("-", "")}`, installed.fixture);
+    const connectScratchHost = async (host: InstalledHost, mode: "wss" | "httpsPoll") => {
+      const imageBarrier = join(host.root, "scratch-image-barrier");
+      await writeFile(imageBarrier, "hold", { mode: 0o600 });
+      await writeFile(host.fixtureNetwork, JSON.stringify({ MAISTER_FIXTURE_STAGE_D_IMAGE_BARRIER: imageBarrier }),
+        { mode: 0o600 });
+      denyUpgrade = mode === "httpsPoll";
+      await startEnrolledHost(`Scratch ${mode}`, host);
+      await expect.poll(() => readHostLease(host.hostKey), { timeout: 20_000 }).toMatchObject({ mode });
+      const lease = await readHostLease(host.hostKey);
+      assert(lease);
+      await approveInstalledHost(page, projectId, lease.host_id, origin);
+      return { hostId: lease.host_id, storeId: lease.store_id, bootId: lease.boot_id, mode, imageBarrier };
+    };
+    const hosts = [await connectScratchHost(installed, "wss"), await connectScratchHost(peer, "httpsPoll")];
+    for (const key of ["hostId", "storeId", "bootId"] as const)
+      assert.equal(new Set(hosts.map((h) => h[key])).size, 2, `Expected separate ${key} values`);
+    const memberId = await seedMember(database.db);
+    await database.pool.query(
+      "INSERT INTO project_members(id,project_id,user_id,role) VALUES ($1,$2,$3,'member')",
+      [randomUUID(), projectId, memberId],
+    );
+    const member = await browser.newPage({ ignoreHTTPSErrors: true, baseURL: origin });
+    await signIn(member, WORKER_MEMBER);
+    const results = await qualifyInstalledScratch(database, page, member, origin, installed.fixture, hosts);
+    assert(interruptedScratchWindow, "The Scratch WSS transfer never reached the interruption point");
+    return JSON.stringify({
+      evidence: "installed-scratch-inputs", topology: "same-machine", interruptedScratchWindow, artifactBuild: installed.manifest.buildId,
+      webBuildId: (await readFile(".next/BUILD_ID", "utf8")).trim(), results,
+    });
+  }
+
   const busyRuns: string[] = [];
   const peersByHost = new Map<string, InstalledHost>();
   const artifactObservations: { hostId: string; storeId: string; buildId: string }[] = [];
@@ -1610,42 +1665,53 @@ async function qualifyBetweenReplicas(): Promise<string> {
           retentionClass: "run",
         });
 
-        const uploadPromise = client.uploadRuntimeObject({
+        let probed = false;
+        const sealed = await client.uploadRuntimeObject({
           objectId,
           generation: 1,
           sha256,
           sizeBytes,
-          bytes,
+          readWindow: async (offset, length) => {
+            // The second window cannot start until the first ACK. Hold the
+            // producer here so the diagnostic must complete during transfer.
+            if (sizeBytes === MAX_LOGICAL_OBJECT_BYTES && offset > 0 && !probed) {
+              probed = true;
+              const ctrlStart = performance.now();
+              const diagResp = await diagnostics(active.host_id);
+              controlResponsiveMs = Math.round(performance.now() - ctrlStart);
+              assert.equal(diagResp.status(), 200, "Control diagnostics during multi-window upload");
+              assert(controlResponsiveMs < 20_000, "Diagnostics exceeded the producer window deadline");
+            }
+            return bytes.subarray(offset, offset + length);
+          },
         });
 
-        const ctrlStart = performance.now();
-        const [sealed] = await Promise.all([
-          uploadPromise,
-          sizeBytes === MAX_LOGICAL_OBJECT_BYTES
-            ? diagnostics(active.host_id).then((diagResp) => {
-                controlResponsiveMs = Math.round(performance.now() - ctrlStart);
-                assert.equal(diagResp.status(), 200, "Control diagnostics must remain responsive during 25 MiB multi-window upload");
-                largestObjectId = objectId;
-                largestSha = sha256;
-              })
-            : undefined,
-        ]);
+        if (sizeBytes === MAX_LOGICAL_OBJECT_BYTES) {
+          assert(probed, "The 25 MiB upload did not reach its second window");
+          largestObjectId = objectId;
+          largestSha = sha256;
+        }
         uploadMs.push(Math.round(performance.now() - tStart));
         assert.equal(sealed.sizeBytes, sizeBytes);
         assert.equal(sealed.sha256, sha256);
       }
 
-      // Wait for durable runtime.object.available projection into execution_runtime_objects
+      // Verify the durable host event independently of the upload ACK.
       await expect.poll(async () => {
         const [row] = await db
           .select({
+            event: executionEvents.eventType,
+            hostId: executionEvents.executionHostId,
             state: executionRuntimeObjects.state,
             sizeBytes: executionRuntimeObjects.sizeBytes,
             sha256: executionRuntimeObjects.sha256,
           })
           .from(executionRuntimeObjects)
+          .innerJoin(executionEvents, eq(executionEvents.id, executionRuntimeObjects.sourceEventId))
           .where(eq(executionRuntimeObjects.id, largestObjectId));
         return row?.state === "available"
+          && row.event === "runtime_object.available"
+          && row.hostId === active.host_id
           && Number(row.sizeBytes) === MAX_LOGICAL_OBJECT_BYTES
           && row.sha256 === largestSha;
       }, { timeout: 20_000 }).toBe(true);
@@ -2296,7 +2362,7 @@ async function qualifyBetweenReplicas(): Promise<string> {
       );
       const { rows: owners } = await database.pool.query(
         `SELECT a.id,a.state,a.released_reason,host.readiness,host.readiness_reason,
-           slot.released_at IS NULL AND slot.assignment_id IS NOT NULL AS holds_slot,
+           slot.assignment_id IS NOT NULL AS has_reservation,
            lease.generation,lease.closed_at IS NULL AND lease.expires_at > statement_timestamp() AS lease_active,
            lease.effective_operations ?& ARRAY['createSession','startPrompt','checkpointSession'] AS can_resume
          FROM execution_assignments a JOIN execution_hosts host ON host.id=a.execution_host_id

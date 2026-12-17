@@ -1,6 +1,7 @@
 import type { CommandEnvelope, SessionEvent } from "../types";
 
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
 import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -230,6 +231,72 @@ function steerCommandEvents(stack: Stack, commandId: string) {
 }
 
 describe("POST /sessions/:id/steer (ADR-182)", () => {
+  it("keeps a steered file readable after injection until the parent settles", async () => {
+    const stack = await boot(["--steering", "--controlled-prompt"]);
+    const session = await openSession(stack);
+    const entry = stack.host.registry.get(session.sessionId)!;
+    const file = join(entry.record.worktreePath, "note.txt");
+
+    await writeFile(file, "before");
+    const parentCommandId = await startPrompt(stack, session);
+
+    await waitForInvocations(
+      stack.log,
+      (rows) => count(rows, "session/prompt") === 1,
+    );
+    const injected = await steer(
+      stack,
+      session,
+      envelope("session.steer", session.fence, {
+        parentCommandId,
+        contentBlocks: [
+          { type: "workspace_file_ref", relativePath: "note.txt", ordinal: 0 },
+        ],
+      }),
+    );
+
+    expect(injected.status).toBe(200);
+    await writeFile(file, "after");
+    await releasePrompt(stack, session, parentCommandId);
+    const read = (await invocations(stack.log)).find(
+      (row) => row.method === "steer/read",
+    );
+
+    expect(read?.sha256).toBe(
+      createHash("sha256").update("before").digest("hex"),
+    );
+    expect(read?.file).not.toBe(file);
+    await waitFor(() => !existsSync(read!.file as string), 5_000);
+  });
+
+  it("honors an interrupt accepted while a prompt is waiting at the steer barrier", async () => {
+    const stack = await boot(["--steering"]);
+    const session = await openSession(stack);
+    const entry = stack.host.registry.get(session.sessionId)!;
+    let release!: () => void;
+
+    entry.record.steerInFlight = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const parentCommandId = await startPrompt(stack, session);
+    const cancel = await postJson(
+      `${stack.host.url}/sessions/${session.sessionId}/cancel`,
+      envelope("session.cancel", session.fence, {}),
+    );
+
+    release();
+    expect(cancel.body.cancelled).toBe(true);
+    await waitFor(
+      () =>
+        stack.host.hostState.getReceipt(parentCommandId)?.phase === "completed",
+      5_000,
+    );
+    expect(
+      stack.host.hostState.getReceipt(parentCommandId)?.body,
+    ).toMatchObject({ stopReason: "cancelled" });
+    expect(count(await invocations(stack.log), "session/prompt")).toBe(0);
+  });
+
   it("refuses a bare body by name and an unknown session as retryable", async () => {
     const stack = await boot(["--steering"]);
     const session = await openSession(stack);

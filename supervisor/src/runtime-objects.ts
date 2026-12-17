@@ -11,6 +11,7 @@ import type {
 import type { Logger } from "pino";
 
 import { once } from "node:events";
+import { SCRATCH_UPLOAD_PREFIX } from "../../runtime/passive-media-profile";
 import { createHash, randomUUID } from "node:crypto";
 import {
   closeSync,
@@ -1115,7 +1116,12 @@ export class RuntimeObjectRegistry {
     assignmentEpoch: number;
     expectedKind: ReserveRuntimeObjectPayload["kind"];
     expectedGeneration?: number;
-  }): Promise<{ metadata: RuntimeObjectPublicMetadata; path: string }> {
+    imageByteBudget?: number;
+  }): Promise<{
+    metadata: RuntimeObjectPublicMetadata;
+    path: string;
+    imageBytes?: Buffer;
+  }> {
     const object = requireObject(this.state, input.objectId);
 
     if (
@@ -1174,8 +1180,16 @@ export class RuntimeObjectRegistry {
       throw objectIntegrityError();
     }
 
-    // ADR-245 T24: fresh byte & file-identity verification before handing a
-    // host-private link to ACP.
+    // Reuse the verified descriptor. No second path lookup or unbounded
+    // read is allowed between seal verification and the ACP image block.
+    const imageBytes =
+      expectedSizeBytes > 0 &&
+      expectedSizeBytes <= (input.imageByteBudget ?? 0) &&
+      object.kind === "attachment" &&
+      object.logicalName.startsWith(SCRATCH_UPLOAD_PREFIX) &&
+      (object.mimeType === "image/png" || object.mimeType === "image/jpeg")
+        ? Buffer.alloc(expectedSizeBytes)
+        : undefined;
     const openFlags =
       constants.O_RDONLY |
       (process.platform === "win32"
@@ -1221,6 +1235,7 @@ export class RuntimeObjectRegistry {
 
         if (bytesRead === 0) break;
         hash.update(chunkBuf.subarray(0, bytesRead));
+        if (imageBytes) chunkBuf.copy(imageBytes, total, 0, bytesRead);
         total += bytesRead;
         if (total > expectedSizeBytes) {
           throw objectIntegrityError();
@@ -1255,7 +1270,7 @@ export class RuntimeObjectRegistry {
       await fh?.close().catch(() => {});
     }
 
-    return { metadata, path: resolvedObject };
+    return { metadata, path: resolvedObject, imageBytes };
   }
 
   async remove(input: {

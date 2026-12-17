@@ -23,15 +23,6 @@ export function scratchRelativePath(value: string): string {
   return path;
 }
 
-export function idleWorkspaceChecks(attachments: readonly Attachment[]): {
-  workspaceFileChecks?: string[];
-} {
-  const paths = attachments
-    .filter((item) => item.kind === "file_path")
-    .map((item) => scratchRelativePath(item.value));
-  return paths.length ? { workspaceFileChecks: paths } : {};
-}
-
 export async function requireScratchFileSupport(
   db: Db,
   hostId: string,

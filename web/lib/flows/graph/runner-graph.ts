@@ -24,7 +24,7 @@ import type {
 } from "@/lib/config.schema";
 import type { ExecutionFlowContext, StepResult } from "../types";
 import type { AgentExecution, AgentSessionCapabilities } from "../runner-agent";
-import type { CompiledNode } from "./compile";
+import type { CompiledNode, FlowGraph } from "./compile";
 import type { Db, LoadedRun, RunFlowOptions } from "./runner-core";
 import type { FlowDriverClaim } from "./driver-claim";
 import type { EmitWebhookEventInput } from "@/lib/webhooks/outbox";
@@ -68,6 +68,7 @@ import {
   requireRepositoryFlowRun,
 } from "./runner-core";
 import { compileManifest, resolveTransition } from "./compile";
+import { flowFormConsumerKinds } from "./form-consumers";
 import {
   transitionFailureReason,
   transitionNodeId,
@@ -1564,7 +1565,7 @@ export async function runFormCollect(
   node: CompiledNode,
   loaded: LoadedRun,
   settings: FormSettings,
-  ctx: { runtimeRoot: string; db: Db; nodeAttemptId?: string },
+  ctx: { runtimeRoot: string; db: Db; nodeAttemptId?: string; graph: FlowGraph },
 ): Promise<NodeResult> {
   const startedAt = Date.now();
   const dir = runDir(ctx.runtimeRoot, loaded.projectSlug, loaded.run.id);
@@ -1632,49 +1633,26 @@ export async function runFormCollect(
         .from(runs)
         .where(eq(runs.id, loaded.run.id))
         .for("no key update");
-      const fileFields = new Set(
-        document.sections.flatMap((section) =>
-          section.questions.flatMap((question) =>
-            question.type === "file" || question.type === "image"
-              ? [question.id]
-              : [],
-          ),
-        ),
+      // formAnswerBindingProblem already verified that every binding names
+      // a declared file/image field of this form.
+      const { aiFormConsumerSessions, hasCliCheckFormAnswers } = flowFormConsumerKinds(
+        ctx.graph.nodes.values(),
+        {
+          formId: node.id,
+          delivery: isCompanyFlowRun(loaded) ? undefined : loaded.run.resolvedCapabilitySet?.delivery,
+        },
       );
-      const aiRecipients: Array<{ adapter: string; model: string }> = [];
 
-      for (const candidateNode of loaded.manifest.nodes ?? []) {
-        if (candidateNode.type === "cli" || candidateNode.type === "check") {
-          continue;
-        }
-        const consumesFormFile = candidateNode.input?.form_answers?.some(
-          ({ form, field }) => form === node.id && fileFields.has(field),
-        );
-
-        if (!consumesFormFile) continue;
-        const declaredSession =
-          (candidateNode.settings as { session?: string } | undefined)
-            ?.session ?? "default";
-        const recipientRunner =
-          loaded.sessions.get(declaredSession)?.runner ?? loaded.runner;
-
-        aiRecipients.push({
-          adapter: recipientRunner.adapter,
-          model: recipientRunner.model,
-        });
-      }
-
-      if (aiRecipients.length > 0) {
-        for (const recipientRunner of aiRecipients) {
-          await assertMediaQuestionAssignment(
-            tx,
-            run?.assignmentId ?? null,
-            recipientRunner,
-            { domain: "flow" },
-          );
-        }
-      } else {
+      if (hasCliCheckFormAnswers || aiFormConsumerSessions.length === 0)
         await assertDataPlaneMediaAssignment(tx, run?.assignmentId ?? null);
+      for (const sessionName of aiFormConsumerSessions) {
+        const recipient = loaded.sessions.get(sessionName);
+
+        if (!recipient)
+          throw new MaisterError("CONFIG", `Missing form recipient session "${sessionName}"`);
+        await assertMediaQuestionAssignment(tx, run?.assignmentId ?? null, recipient.runner, {
+          domain: "flow",
+        });
       }
     }
     await createHitlRequest(
@@ -1839,6 +1817,7 @@ async function executeNodeAction(
   loaded: LoadedRun,
   context: ExecutionFlowContext,
   ctx: {
+    graph: FlowGraph;
     runtimeRoot: string;
     worktreePath: string | undefined;
     execution?: AgentExecution;
@@ -2246,6 +2225,7 @@ async function executeNodeAction(
     }
     case "form":
       return runFormCollect(node, loaded, def.settings, {
+        graph: ctx.graph,
         runtimeRoot: ctx.runtimeRoot,
         db: ctx.db,
         nodeAttemptId: ctx.nodeAttemptId,
@@ -4766,6 +4746,7 @@ export async function runGraph(
           }
           try {
             result = await executeNodeAction(node, loaded, context, {
+              graph,
               runtimeRoot,
               worktreePath,
               execution: execution ?? undefined,

@@ -3613,6 +3613,13 @@
       "when": 1797478020721,
       "tag": "0519_freeze_workspace_setups",
       "breakpoints": true
+    },
+    {
+      "idx": 520,
+      "version": "7",
+      "when": 1797502014132,
+      "tag": "0520_scratch_provisional_tombstones",
+      "breakpoints": true
     }
   ]
 }

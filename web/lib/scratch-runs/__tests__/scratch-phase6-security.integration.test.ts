@@ -32,7 +32,9 @@ import {
   applicationLifecycle,
   registerApplicationLifecycle,
 } from "@/lib/server-lifecycle";
+import { scratchUploadLogicalName } from "@/lib/scratch-runs/attachments";
 import { readScratchTranscript } from "@/lib/scratch-runs/message-page";
+import { startTaskLaunchWorker } from "@/lib/tasks/launch-worker";
 import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
 import {
   createFakeExecutionHost,
@@ -226,7 +228,10 @@ describe("T30 — IT-EDGE-SID-10: Privacy canaries, provisional object concealme
     await rm(tmpRoot, { recursive: true, force: true });
   });
 
-  async function seedScratchWithObjects(visibility: "private" | "project") {
+  async function seedScratchWithObjects(
+    visibility: "private" | "project",
+    payload = tinyPng,
+  ) {
     const [hostRow] = await db.select().from(schema.executionHosts).limit(1);
     const runId = randomUUID();
     const assignmentId = randomUUID();
@@ -304,14 +309,14 @@ describe("T30 — IT-EDGE-SID-10: Privacy canaries, provisional object concealme
 
     const client = await hosts.forRun(runId);
     const committedObjId = randomUUID();
-    const pngSha = createHash("sha256").update(tinyPng).digest("hex");
+    const pngSha = createHash("sha256").update(payload).digest("hex");
 
     await client.reserveRuntimeObject({
       objectId: committedObjId,
       kind: "attachment",
       logicalName: CANARY_FILENAME,
       mimeType: "image/png",
-      sizeBytes: tinyPng.byteLength,
+      sizeBytes: payload.byteLength,
       sha256: pngSha,
       generation: 1,
       retentionClass: "run",
@@ -320,8 +325,8 @@ describe("T30 — IT-EDGE-SID-10: Privacy canaries, provisional object concealme
       objectId: committedObjId,
       generation: 1,
       sha256: pngSha,
-      sizeBytes: tinyPng.byteLength,
-      bytes: tinyPng,
+      sizeBytes: payload.byteLength,
+      bytes: payload,
     });
 
     const provisionalObjId = randomUUID();
@@ -329,7 +334,10 @@ describe("T30 — IT-EDGE-SID-10: Privacy canaries, provisional object concealme
     await client.reserveRuntimeObject({
       objectId: provisionalObjId,
       kind: "attachment",
-      logicalName: "provisional-secret.txt",
+      logicalName: scratchUploadLogicalName({
+        scope: messageId,
+        fileName: CANARY_FILENAME,
+      }),
       mimeType: "text/plain",
       sizeBytes: Buffer.byteLength(CANARY_BODY),
       sha256: CANARY_SHA256,
@@ -373,7 +381,7 @@ describe("T30 — IT-EDGE-SID-10: Privacy canaries, provisional object concealme
           value: committedObjId,
           fileName: CANARY_FILENAME,
           mimeType: "image/png",
-          byteSize: tinyPng.byteLength,
+          byteSize: payload.byteLength,
           sha256: pngSha,
           storagePath: null,
           createdAt: later,
@@ -422,6 +430,7 @@ describe("T30 — IT-EDGE-SID-10: Privacy canaries, provisional object concealme
       pathAttId,
       committedObjId,
       provisionalObjId,
+      captureId,
       pngSha,
     };
   }
@@ -477,6 +486,105 @@ describe("T30 — IT-EDGE-SID-10: Privacy canaries, provisional object concealme
       code: "PRECONDITION",
       details: { reason: "runtime_object_not_found" },
     });
+    // A later file failed and object deletion has not yet reached the host.
+    await db
+      .update(schema.scratchTurnInputCaptures)
+      .set({ state: "blocked" })
+      .where(eq(schema.scratchTurnInputCaptures.id, seeded.captureId));
+    await expect(
+      authorizeRuntimeObjectContentActor(loadedProvisional!, teammateId),
+    ).rejects.toMatchObject({
+      details: { reason: "runtime_object_not_found" },
+    });
+  });
+
+  it("retires an interrupted follow-up after its deadline without other pending launches", async () => {
+    const seeded = await seedScratchWithObjects("project");
+    const [item] = await db
+      .select()
+      .from(schema.scratchTurnInputItems)
+      .where(eq(schema.scratchTurnInputItems.captureId, seeded.captureId));
+
+    await db.insert(schema.scratchTurnInputBytes).values({
+      itemId: item!.id,
+      runId: seeded.runId,
+      bytes: Buffer.from(CANARY_BODY),
+      sha256: CANARY_SHA256,
+    });
+    await db
+      .update(schema.scratchTurnInputCaptures)
+      .set({
+        deadlineAt: new Date(Date.now() - 1000),
+        leaseExpiresAt: new Date(Date.now() - 1000),
+      })
+      .where(eq(schema.scratchTurnInputCaptures.id, seeded.captureId));
+    const worker = startTaskLaunchWorker({ db });
+
+    try {
+      await expect
+        .poll(
+          async () => {
+            const [row] = await db
+              .select()
+              .from(schema.scratchTurnInputCaptures)
+              .where(eq(schema.scratchTurnInputCaptures.id, seeded.captureId));
+
+            return row?.state;
+          },
+          { timeout: 5000 },
+        )
+        .toBe("abandoned");
+      expect(
+        await db
+          .select({ id: schema.scratchTurnInputBytes.itemId })
+          .from(schema.scratchTurnInputBytes)
+          .where(eq(schema.scratchTurnInputBytes.itemId, item!.id)),
+      ).toEqual([]);
+      const [retained] = await db
+        .select()
+        .from(schema.executionRuntimeObjects)
+        .where(eq(schema.executionRuntimeObjects.id, seeded.committedObjId));
+
+      expect(retained?.state).toBe("available");
+    } finally {
+      await worker.stop();
+    }
+  });
+
+  it("stops an original download before the next chunk when a shared Run is hidden", async () => {
+    const seeded = await seedScratchWithObjects(
+      "project",
+      Buffer.alloc(9 * 1024 * 1024, 0x37),
+    );
+
+    state.userId = teammateId;
+    const response = await getScratchPreview(
+      new Request(
+        `http://localhost/api/scratch-runs/${seeded.runId}/attachments/${seeded.committedAttId}/preview?view=original`,
+      ),
+      {
+        params: Promise.resolve({
+          runId: seeded.runId,
+          attachmentId: seeded.committedAttId,
+        }),
+      },
+    );
+
+    expect(response.status).toBe(200);
+    const reader = response.body!.getReader();
+
+    try {
+      expect((await reader.read()).value?.[0]).toBe(0x37);
+      await db
+        .update(schema.scratchRuns)
+        .set({ visibility: "private" })
+        .where(eq(schema.scratchRuns.runId, seeded.runId));
+      await expect(reader.read()).rejects.toMatchObject({
+        code: "PRECONDITION",
+      });
+    } finally {
+      await reader.cancel().catch(() => undefined);
+    }
   });
 
   it("IT-EDGE-SID-10: enforces private admin concealment, revoked-grant 404s, arbitrary-path refusal, and preview/original security headers", async () => {

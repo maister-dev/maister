@@ -12,6 +12,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { scratchRelativePath } from "./workspace-files";
+import { SCRATCH_UPLOAD_PREFIX } from "../../../runtime/passive-media-profile";
 
 import { MaisterError } from "@/lib/errors";
 import { sanitizeScratchUploadFileName } from "@/lib/scratch-runs/canonical-input";
@@ -106,6 +107,8 @@ export function safeUploadFileName(fileName: string): string {
   return sanitizeScratchUploadFileName(fileName);
 }
 
+export { SCRATCH_UPLOAD_PREFIX };
+
 export function scratchUploadLogicalName(input: {
   scope: string;
   fileName: string;
@@ -115,7 +118,7 @@ export function scratchUploadLogicalName(input: {
     .digest("hex")
     .slice(0, 16);
 
-  return `scratch-upload-${scopeDigest}-${safeUploadFileName(input.fileName)}`;
+  return `${SCRATCH_UPLOAD_PREFIX}${scopeDigest}-${safeUploadFileName(input.fileName)}`;
 }
 
 export function uploadedFileMetadata(args: {

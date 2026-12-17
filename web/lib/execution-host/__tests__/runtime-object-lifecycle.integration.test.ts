@@ -7,6 +7,7 @@ import type { ExecutionHost } from "@/lib/db/schema";
 import type { RealSupervisor } from "@/test-support/real-supervisor";
 
 import { createHash, randomUUID } from "node:crypto";
+import { createServer } from "node:http";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
@@ -48,6 +49,7 @@ import {
 import { authorizeRunMediaReader } from "@/lib/services/workspace-media";
 import { seedMember } from "@/test-support/durable-workers-seed";
 import { MaisterError } from "@/lib/errors";
+import { withPinnedSupervisorEndpoint } from "@/lib/supervisor-client";
 import { seedProjectRow, seedRun } from "@/test-support/execution-host-seed";
 import {
   startMainPostgresTestDb,
@@ -400,6 +402,63 @@ describe("runtime object intent and seal reconciliation through a real host", ()
 
     expect(commands).toHaveLength(1);
   });
+
+  it("IT-SID-04(e): direct uploads reuse the command after interruption and wait beyond the 10s read timeout", async () => {
+    const { client, reservation, input } = await fixture();
+    const attempts: Array<string | string[] | undefined> = [];
+    const server = createServer((request, response) => {
+      request.resume();
+      request.once("end", () => {
+        attempts.push(request.headers["x-maister-command-id"]);
+        response.setHeader("content-type", "application/json");
+        if (attempts.length === 1) {
+          response.writeHead(503).end(
+            JSON.stringify({
+              code: "EXECUTOR_UNAVAILABLE",
+              message: "Interrupted local PUT",
+              details: { reason: "runtime_object_upload_interrupted" },
+            }),
+          );
+          return;
+        }
+        setTimeout(() => {
+          const now = new Date().toISOString();
+          response.end(
+            JSON.stringify({
+              ...reservation,
+              state: "available",
+              createdAt: now,
+              sealedAt: now,
+              expiresAt: null,
+              deletedAt: null,
+            }),
+          );
+        }, 10_500);
+      });
+    });
+    await new Promise<void>((resolve) =>
+      server.listen(0, "127.0.0.1", resolve),
+    );
+    const address = server.address();
+    if (!address || typeof address === "string")
+      throw new Error("No fixture port");
+    try {
+      const metadata = await withPinnedSupervisorEndpoint(
+        { url: `http://127.0.0.1:${address.port}`, hostKey: host.hostKey },
+        () => client.uploadRuntimeObject(input),
+      );
+      expect(metadata.objectId).toBe(input.objectId);
+      expect(attempts).toHaveLength(2);
+      expect(typeof attempts[0]).toBe("string");
+      expect(attempts[1]).toBe(attempts[0]);
+      expect(await getCommand(db, String(attempts[0]))).toMatchObject({
+        state: "succeeded",
+        attempts: 2,
+      });
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  }, 30_000);
 
   it("replays the same upload after a lost ACK and waits for canonical availability", async () => {
     const commandIds: string[] = [];

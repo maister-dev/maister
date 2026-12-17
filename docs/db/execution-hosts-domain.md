@@ -57,6 +57,13 @@ Migration `0161_runtime_object_retention` adds the singleton
 retention sweep advances past protected objects and records why each was kept.
 See the [fair retention contract](../system-analytics/execution-runtime-objects.md#fair-retention-implemented--s36).
 
+Migration `0520_scratch_provisional_tombstones` indexes pending attachments in
+the same keyset order. An abandoned or blocked Scratch capture can surrender a
+run-scoped reservation once its exact assignment, epoch, object, generation and
+declared size/hash match and no command or reference still holds it. Deleting
+and deleted rows preserve the original declaration and any ACK seal. An
+unsealed reservation retains null size, hash and seal time throughout cleanup.
+
 ```mermaid
 erDiagram
     EXECUTION_HOSTS ||--o{ EXECUTION_ASSIGNMENTS : "placed on (RESTRICT)"

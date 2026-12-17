@@ -23,7 +23,10 @@ import {
 } from "vitest";
 
 import { canonicalCommandJson } from "../../../../runtime/command-json";
-import { EXECUTION_HOST_KEY_HEADER } from "../../../../runtime/execution-host-address";
+import {
+  CAPABILITY_PROFILE_HEADER,
+  EXECUTION_HOST_KEY_HEADER,
+} from "../../../../runtime/execution-host-address";
 import { machineCredentialProofBytes } from "../../../../runtime/execution-host-enrollment";
 import { helloOfferDigest } from "../../../../runtime/execution-host-hello";
 import {
@@ -47,6 +50,7 @@ import {
   assertInteractiveProjectPlacement,
   assertProjectLaunchFirstEffect,
   enrolledLaunchRunnerPreview,
+  flowPlacement,
   selectInteractiveProjectHost,
 } from "@/lib/execution-host/project-placement";
 import { MULTI_WINDOW_OBJECT_UPLOAD_CAPABILITY } from "../../../../runtime/object-transfer-windows";
@@ -363,7 +367,11 @@ describe("registrar (real supervisor)", () => {
         const chunks: Buffer[] = [];
         for await (const chunk of request) chunks.push(Buffer.from(chunk));
         const headers = new Headers();
-        for (const name of ["content-type", EXECUTION_HOST_KEY_HEADER]) {
+        for (const name of [
+          "content-type",
+          EXECUTION_HOST_KEY_HEADER,
+          CAPABILITY_PROFILE_HEADER,
+        ]) {
           const value = request.headers[name];
           if (typeof value === "string") headers.set(name, value);
         }
@@ -1150,8 +1158,13 @@ it("IT-SID-01: direct registration rejects /health -> /capabilities bootId misma
   let spoofBootId: string | null = null;
   const proxy = createServer(async (request, reply) => {
     const path = request.url ?? "/";
+    const profile = request.headers[CAPABILITY_PROFILE_HEADER];
     const response = await fetch(realSup.url + path, {
       method: request.method ?? "GET",
+      headers:
+        typeof profile === "string"
+          ? { [CAPABILITY_PROFILE_HEADER]: profile }
+          : {},
     });
     const body = await response.json();
     if (path === "/capabilities" && spoofBootId !== null) {
@@ -1181,6 +1194,8 @@ it("IT-SID-01: direct registration rejects /health -> /capabilities bootId misma
     const accepted = await ensureLocalExecutionHost({ db });
     expect(accepted.status).toBe("registered");
     if (accepted.status !== "registered") throw new Error("expected registered");
+    expect(accepted.host.capabilities.workspaceFileRefV1).toBe(true);
+    expect(accepted.host.capabilities.multiWindowUploadV2).toBe(true);
     expect(accepted.host.capabilities.structuredAskMediaVersion).toBe(2);
     expect(accepted.host.capabilities.structuredAskFileRunners).toEqual([
       "claude:claude-sonnet-4-6",
@@ -1828,8 +1843,14 @@ it("IT-RPC-04 IT-SID-04: placement filters Flow v2 AI vs CLI/check form consumer
             schemaVersion: 1,
             name: "multi-session-ai-form-v2",
             compat: { engine_min: "3.17.0" },
-            entry: "intake",
+            entry: "plan",
             nodes: [
+              {
+                id: "plan",
+                type: "ai_coding",
+                action: { prompt: "Outline the review" },
+                transitions: { success: "intake" },
+              },
               {
                 id: "intake",
                 type: "form",
@@ -1998,10 +2019,24 @@ it("IT-RPC-04 IT-SID-04: placement filters Flow v2 AI vs CLI/check form consumer
       await seedOutboundHost(hostQualId, sessionQualId, true);
     });
 
-    const checkpoint = await enrolledLaunchRunnerPreview(db, projId, hostQualId, [runnerId], rewindFlowRevId);
-    expect.soft(checkpoint?.readiness).toBe("host_transport_operations_unavailable");
+    const defaultSession = [{ sessionName: "default", runnerId }];
+    const aiFlow = flowPlacement(aiFlowRevId, defaultSession);
+    const checkpoint = await enrolledLaunchRunnerPreview(
+      db,
+      projId,
+      hostQualId,
+      [runnerId],
+      flowPlacement(rewindFlowRevId, defaultSession),
+    );
+    expect
+      .soft(checkpoint?.readiness)
+      .toBe("host_transport_operations_unavailable");
     const missingRole = await enrolledLaunchRunnerPreview(
-      db, projId, hostQualId, [runnerId, unqualRunnerId], multiSessionFlowRevId, { default: runnerId },
+      db,
+      projId,
+      hostQualId,
+      [runnerId, unqualRunnerId],
+      flowPlacement(multiSessionFlowRevId, defaultSession),
     );
     expect.soft(missingRole?.readiness).not.toBe("ready");
 
@@ -2011,7 +2046,7 @@ it("IT-RPC-04 IT-SID-04: placement filters Flow v2 AI vs CLI/check form consumer
       projId,
       [runnerId],
       { kind: "pinned", executionHostId: hostUnqualId },
-      { flowRevisionId: cliFlowRevId },
+      flowPlacement(cliFlowRevId, defaultSession),
     );
     expect(cliCandidate.hostId).toBe(hostUnqualId);
     const baseLease = await readActiveDeliveryLease(db, hostUnqualId);
@@ -2030,7 +2065,7 @@ it("IT-RPC-04 IT-SID-04: placement filters Flow v2 AI vs CLI/check form consumer
         projId,
         [runnerId],
         { kind: "pinned", executionHostId: hostUnqualId },
-        { flowRevisionId: aiFlowRevId },
+        aiFlow,
       ),
     ).rejects.toMatchObject({
       code: "EXECUTOR_UNAVAILABLE",
@@ -2043,7 +2078,7 @@ it("IT-RPC-04 IT-SID-04: placement filters Flow v2 AI vs CLI/check form consumer
       projId,
       [runnerId],
       { kind: "anyEligible" },
-      { flowRevisionId: aiFlowRevId },
+      aiFlow,
     );
     expect(aiCandidate.hostId).toBe(hostQualId);
 
@@ -2069,33 +2104,88 @@ it("IT-RPC-04 IT-SID-04: placement filters Flow v2 AI vs CLI/check form consumer
     );
     expect(largeUploadCandidate.hostId).toBe(hostQualId);
 
-    // 3c. Regression (Review Blocking #4): multi-session Flow evaluates the actual AI consumer session ("reviewer"), not runnerIds[0] ("default").
-    const previewRefused = await enrolledLaunchRunnerPreview(
+    const [projRow] = await db
+      .select()
+      .from(fullSchema.projects)
+      .where(eq(fullSchema.projects.id, projId));
+    const policy = { kind: "pinned", executionHostId: hostQualId } as const;
+    const eligible = flowPlacement(multiSessionFlowRevId, [
+      { sessionName: "default", runnerId: unqualRunnerId },
+      { sessionName: "reviewer", runnerId },
+    ]);
+    const runnerIds = [unqualRunnerId, runnerId];
+    await expect(
+      enrolledLaunchRunnerPreview(db, projId, hostQualId, runnerIds, eligible),
+    ).resolves.toMatchObject({ readiness: "ready" });
+    const candidate = await selectInteractiveProjectHost(
       db,
       projId,
-      hostQualId,
-      [runnerId, unqualRunnerId],
-      multiSessionFlowRevId,
-      { default: runnerId, reviewer: unqualRunnerId },
+      runnerIds,
+      policy,
+      eligible,
     );
-    expect(previewRefused?.readiness).not.toBe("ready");
+    const admit = (flow: ReturnType<typeof flowPlacement>) =>
+      db.transaction(async (tx) => {
+        await takeSchedulerLock(tx);
+        await assertInteractiveProjectPlacement(
+          tx,
+          projRow!,
+          runnerIds,
+          candidate,
+          policy,
+          flow,
+        );
+      });
+    await expect(admit(eligible)).resolves.toBeUndefined();
 
-    const previewAllowed = await enrolledLaunchRunnerPreview(
-      db,
-      projId,
-      hostQualId,
-      [unqualRunnerId, runnerId],
-      multiSessionFlowRevId,
-      { default: unqualRunnerId, reviewer: runnerId },
-    );
-    expect(previewAllowed?.readiness).toBe("ready");
+    // A missing recipient must also fail closed when the primary is qualified.
+    for (const reviewer of [unqualRunnerId, null]) {
+      const ineligible = flowPlacement(multiSessionFlowRevId, [
+        { sessionName: "default", runnerId },
+        { sessionName: "reviewer", runnerId: reviewer },
+      ]);
+      const refusal = {
+        code: "EXECUTOR_UNAVAILABLE",
+        details: { reason: "structured_ask_version_unavailable" },
+      };
+      await expect(
+        enrolledLaunchRunnerPreview(
+          db,
+          projId,
+          hostQualId,
+          [runnerId, unqualRunnerId],
+          ineligible,
+        ),
+      ).resolves.toMatchObject({
+        readiness: "host_transport_operations_unavailable",
+      });
+      await expect(
+        selectInteractiveProjectHost(
+          db,
+          projId,
+          [runnerId, unqualRunnerId],
+          policy,
+          ineligible,
+        ),
+      ).rejects.toMatchObject(refusal);
+      await expect(admit(ineligible)).rejects.toMatchObject(refusal);
+    }
 
     await db.transaction(async (tx) => {
       await declareStageDHostRegistryWriter(tx);
       await tx.update(fullSchema.executionHostProjectReadiness).set({ runnerSmokeProfileDigest: "f".repeat(64) })
         .where(eq(fullSchema.executionHostProjectReadiness.hostId, hostQualId));
     });
-    expect.soft(await enrolledLaunchRunnerPreview(db, projId, hostQualId, [runnerId], aiFlowRevId))
+    expect
+      .soft(
+        await enrolledLaunchRunnerPreview(
+          db,
+          projId,
+          hostQualId,
+          [runnerId],
+          aiFlow,
+        ),
+      )
       .toMatchObject({ readiness: "probe_pending" });
 
     // A Run without a task reservation must also recheck its pinned Flow before the first delivery.
@@ -2120,10 +2210,6 @@ it("IT-RPC-04 IT-SID-04: placement filters Flow v2 AI vs CLI/check form consumer
       runtimeObjects: true,
       limits: EXECUTION_HOST_CAPABILITY_LIMITS,
     });
-    const [projRow] = await db
-      .select()
-      .from(fullSchema.projects)
-      .where(eq(fullSchema.projects.id, projId));
     await expect(
       db.transaction(async (tx) => {
         await takeSchedulerLock(tx);
@@ -2133,7 +2219,7 @@ it("IT-RPC-04 IT-SID-04: placement filters Flow v2 AI vs CLI/check form consumer
           [runnerId],
           aiCandidate,
           { kind: "anyEligible" },
-          { flowRevisionId: aiFlowRevId },
+          aiFlow,
         );
       }),
     ).rejects.toMatchObject({

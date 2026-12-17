@@ -26,10 +26,14 @@ import { closeDb } from "@/lib/db/client";
 import * as schema from "@/lib/db/schema";
 import { declareStageDHostRegistryWriter } from "@/lib/db/stage-d-writer-capability";
 import { createExecutionHosts, mintPlacement } from "@/lib/execution-host";
+import { readTransportCommandReceipt } from "@/lib/execution-host/command-receipt";
+import { MaisterError } from "@/lib/errors";
+import { recoverExecutionCommands } from "@/lib/execution-host/recovery";
 import { readActiveDeliveryLease } from "@/lib/execution-host/enrollment/session-lease";
 import { reservedHostOccupancy } from "@/lib/execution-host/host-capacity-evidence";
 import { executionProfileDigest } from "@/lib/execution-host/project-run-readiness";
 import { evaluateRuntimeObjectHold } from "@/lib/execution-host/runtime-object-holds";
+import { sweepExpiredRuntimeObjects } from "@/lib/execution-host/runtime-object-retention";
 import { asExecutionWorkspaceId } from "@/lib/execution-host/types";
 import {
   assertScratchTurnProvenUnsent,
@@ -46,6 +50,7 @@ import {
 } from "@/lib/scratch-runs/launch-commit";
 import { startTaskLaunchWorker } from "@/lib/tasks/launch-worker";
 import { publishScratchTurnInputCaptureById } from "@/lib/scratch-runs/input-publication";
+import { abandonActiveScratchCapturesInTx } from "@/lib/scratch-runs/pending-settlement";
 import {
   readScratchQuestionMediaForPrompt,
   scratchAskRebindObjectId,
@@ -890,7 +895,48 @@ describe("Phase 5 — Follow-Up Turns, Queue/Steer, Resume/Recover & Settlement 
       await stopScratchWorkbench(env.runId, { db, executionHosts: env.hosts, requestedBy: userId });
     });
 
-    it("abandons provisional capture, deletes staging bytes, releases GC hold, and deletes provisional runtime object when authorization is revoked after upload", async () => {
+    it("B14: answers an authorized follow-up retry and conflict after the outbound lease closes without resolving an execution client", async () => {
+      const env = await seedHostOwnedActiveScratchRun();
+      const request = {
+        runId: env.runId,
+        body: {
+          content: "Check the file",
+          requestId: randomUUID(),
+          attachments: [{ kind: "file_path" as const, value: "docs/spec.md" }],
+        },
+        executionHosts: env.hosts,
+      };
+      const accepted = await sendScratchUserMessage(request);
+
+      await db.transaction(async (tx) => {
+        await declareStageDHostRegistryWriter(tx as never);
+        await tx
+          .update(schema.executionHostDelivery)
+          .set({ closedAt: new Date() })
+          .where(eq(schema.executionHostDelivery.hostId, env.hostId));
+      });
+      expect(await readActiveDeliveryLease(db, env.hostId)).toBeUndefined();
+      const bind = vi.spyOn(env.hosts, "executionFor");
+
+      await expect(sendScratchUserMessage(request)).resolves.toMatchObject({
+        messageId: accepted.messageId,
+        sequence: accepted.sequence,
+        delivery: accepted.delivery,
+      });
+      await expect(
+        sendScratchUserMessage({
+          ...request,
+          body: { ...request.body, content: "Changed" },
+        }),
+      ).rejects.toMatchObject({
+        code: "CONFLICT",
+        details: { reason: "request_id_conflict" },
+      });
+      expect(bind).not.toHaveBeenCalled();
+      expect(env.capturedPrompts).toHaveLength(1);
+    });
+
+    async function seedRevocableScratchMember() {
       const memberId = randomUUID();
 
       await db.insert(schema.users).values({
@@ -912,6 +958,41 @@ describe("Phase 5 — Follow-Up Turns, Queue/Steer, Resume/Recover & Settlement 
         dialogStatus: "WaitingForUser",
         ownerUserId: memberId,
       });
+
+      return { memberId, env };
+    }
+
+    it("B14: denies the locked replay when another request wins and the sender loses access before commit", async () => {
+      const { memberId, env } = await seedRevocableScratchMember();
+      const request = {
+        runId: env.runId,
+        body: { content: "Race", attachments: [], requestId: randomUUID() },
+        executionHosts: env.hosts,
+      };
+
+      await expect(
+        sendScratchUserMessage({
+          ...request,
+          onBeforeCommitAfterUpload: async () => {
+            await sendScratchUserMessage(request);
+            await db
+              .delete(schema.projectMembers)
+              .where(
+                and(
+                  eq(schema.projectMembers.projectId, projectId),
+                  eq(schema.projectMembers.userId, memberId),
+                ),
+              );
+          },
+        }),
+      ).rejects.toMatchObject({
+        code: expect.stringMatching(/UNAUTHORIZED|NOT_FOUND/),
+      });
+      expect(env.capturedPrompts).toHaveLength(1);
+    });
+
+    it("abandons provisional capture, deletes staging bytes, releases GC hold, and deletes provisional runtime object when authorization is revoked after upload", async () => {
+      const { memberId, env } = await seedRevocableScratchMember();
       const bytes = Buffer.from("secret-before-revocation", "utf8");
       let observedProvisionalObjectId: string | null = null;
       let holdReasonDuringUpload: string | null = null;
@@ -2144,6 +2225,12 @@ describe("Phase 5 — Follow-Up Turns, Queue/Steer, Resume/Recover & Settlement 
           updatedAt: now,
         });
 
+        await tx.insert(schema.workspaceInputCaptures).values({
+          workspaceId,
+          originUserId: userId,
+          contentDigest: "a".repeat(64),
+          files: [],
+        });
         if (opts.prepareCommandState) {
           await tx.insert(schema.executionCommands).values({
             id: prepareCmdId,
@@ -2366,9 +2453,8 @@ describe("Phase 5 — Follow-Up Turns, Queue/Steer, Resume/Recover & Settlement 
         .where(eq(schema.scratchAttachments.runId, pending.runId));
 
       expect(linkedAtts).toHaveLength(0);
-      expect(
-        pending.fake.callsOf("deleteRuntimeObject").length,
-      ).toBeGreaterThanOrEqual(1);
+      // An obsolete publisher cannot delete an object before Stop owns settlement.
+      expect(pending.fake.callsOf("deleteRuntimeObject")).toHaveLength(0);
 
       if (prepareCommandState) await db
         .update(schema.executionCommands)
@@ -2387,6 +2473,7 @@ describe("Phase 5 — Follow-Up Turns, Queue/Steer, Resume/Recover & Settlement 
 
       expect(finalStop.stopped).toBe(true);
       expect(finalStop.runStatus).toBe("Abandoned");
+      expect(pending.fake.callsOf("deleteRuntimeObject")).toHaveLength(1);
       const occAfterQuiescence = await db.execute<{ occupied: number }>(
         sql`SELECT ${reservedHostOccupancy(pending.hostId)}::int AS occupied`,
       );
@@ -2817,241 +2904,456 @@ describe("Phase 5 — Follow-Up Turns, Queue/Steer, Resume/Recover & Settlement 
       });
     });
 
-    it("B2 & B3: stopScratchWorkbench racing in-flight runtime_object.upload holds capacity until quiescence, recoverAddressedFlowStop never wedges on Scratch, and recoverAddressedScratchStop finishes cleanup once", async () => {
-      const seeded = await seedReadyProjectSupervisor(db, {
-        projectId,
-        adminId: userId,
-        runnerId: runnerRow.id,
-        slots: 2,
+    it("B9: sweeps an abandoned partial upload after the original host confirms inactivity, while retaining an unrelated reservation", async () => {
+      const env = await seedHostOwnedActiveScratchRun({
+        dialogStatus: "Running",
+        workspaceFileRefV1: true,
       });
-      const hostId = seeded.hostId;
-      const delivery = await readActiveDeliveryLease(db, hostId);
-      const hostFake = createFakeExecutionHost({
-        hostKey: seeded.hostKey,
-        bootId: seeded.bootId,
+      const bytes = Buffer.from("abandoned partial upload");
+      const sha256 = createHash("sha256").update(bytes).digest("hex");
+      const unrelated = randomUUID();
+      const client = await env.hosts.forRun(env.runId);
+      await client.reserveRuntimeObject({
+        objectId: unrelated,
+        kind: "attachment",
+        generation: 1,
+        retentionClass: "run",
+        logicalName: "unrelated.txt",
+        mimeType: "text/plain",
+        sizeBytes: bytes.length,
+        sha256,
       });
-
-      await attachFakeCanonicalEventSink(db, hostFake, hostId, {
-        delivery: delivery!,
-      });
-
-      let uploadStartedResolve!: () => void;
-      const uploadStarted = new Promise<void>((r) => {
-        uploadStartedResolve = r;
-      });
-      let releaseUploadResolve!: () => void;
-      const releaseUpload = new Promise<void>((r) => {
-        releaseUploadResolve = r;
-      });
-
-      const baseTransport = hostFake.transport;
-      const gatedTransport: typeof baseTransport = {
-        ...baseTransport,
+      const transport: typeof env.fake.transport = {
+        ...env.fake.transport,
         async uploadRuntimeObject(input) {
-          uploadStartedResolve();
-          await releaseUpload;
-
-          return baseTransport.uploadRuntimeObject(input);
+          await input.readWindow!(0, bytes.length);
+          // The coordinator expires the lease while the physical upload is still in flight.
+          await db.transaction(async (tx) => {
+            await tx
+              .update(schema.scratchTurnInputCaptures)
+              .set({ leaseExpiresAt: new Date(Date.now() - 1000) })
+              .where(eq(schema.scratchTurnInputCaptures.runId, env.runId));
+            await abandonActiveScratchCapturesInTx(
+              tx,
+              env.runId,
+              "delivery_expired",
+            );
+          });
+          throw new MaisterError("EXECUTOR_UNAVAILABLE", "Interrupted upload", {
+            details: { reason: "runtime_object_upload_interrupted" },
+          });
         },
       };
+      hostTransports.set(env.hostId, transport);
+      const hosts = createExecutionHosts({ db, transport });
+      await expect(
+        sendScratchUserMessage({
+          runId: env.runId,
+          body: { content: "Dropped turn", attachments: [] },
+          uploadedFiles: [
+            {
+              fileName: "dropped.txt",
+              mimeType: "text/plain",
+              byteSize: bytes.length,
+              bytes,
+            },
+          ],
+          executionHosts: hosts,
+        }),
+      ).rejects.toThrow();
+      const [item] = await db
+        .select()
+        .from(schema.scratchTurnInputItems)
+        .where(eq(schema.scratchTurnInputItems.runId, env.runId));
+      expect(item.runtimeObjectId).toBeTruthy();
+      await expect(
+        sweepExpiredRuntimeObjects({ db, hosts }),
+      ).resolves.toMatchObject({ protected: 1, deleted: 0 });
+      const recovery = await recoverExecutionCommands({
+        db,
+        transport,
+        now: () => new Date(Date.now() + 130_000),
+      });
+      expect(recovery.folded).toBe(1);
+      await expect(
+        sweepExpiredRuntimeObjects({ db, hosts }),
+      ).resolves.toMatchObject({ deleted: 1 });
+      expect(env.fake.callsOf("deleteRuntimeObject")).toHaveLength(1);
+      expect(JSON.stringify(env.fake.callsOf("deleteRuntimeObject"))).toContain(
+        item.runtimeObjectId,
+      );
+      await expect(
+        client.deleteRuntimeObject({ objectId: unrelated, generation: 1 }),
+      ).rejects.toMatchObject({
+        details: { reason: "runtime_object_missing" },
+      });
+    });
 
-      hostTransports.set(hostId, gatedTransport);
-      const hosts = createExecutionHosts({ db, transport: gatedTransport });
-
-      const runId = randomUUID();
-      const assignmentId = randomUUID();
-      const workspaceId = randomUUID();
-      const now = new Date();
-      let captureId = "";
-
-      await db.transaction(async (tx) => {
-        await declareStageDHostRegistryWriter(tx as never);
-        await tx.insert(schema.runs).values({
-          id: runId,
+    it.each(["completed", "interrupted", "missing", "fenced source"] as const)(
+      "B2 & B3: Stop holds capacity until upload quiescence and recovers once with %s",
+      async (outcome) => {
+        const seeded = await seedReadyProjectSupervisor(db, {
           projectId,
-          runKind: "scratch",
-          flowVersion: "scratch",
-          status: "Pending",
-          createdByUserId: userId,
-          currentStepId: "scratch",
-          startedAt: now,
+          adminId: userId,
+          runnerId: runnerRow.id,
+          slots: 2,
         });
-        await tx.insert(schema.executionAssignments).values({
-          id: assignmentId,
-          runId,
-          executionHostId: hostId,
-          epoch: 1,
-          state: "active",
-          placementReason: "launch",
-          executionWorkspaceId: null,
-          createdAt: now,
-        });
-        await tx
-          .update(schema.runs)
-          .set({ executionAssignmentId: assignmentId })
-          .where(eq(schema.runs.id, runId));
-        await tx.insert(schema.executionHostSlotReservations).values({
-          assignmentId,
-          reservedAt: now,
-        });
-        await tx.insert(schema.workspaces).values({
-          id: workspaceId,
-          projectId,
-          runId,
-          ownershipKind: "host_owned",
-          executionHostId: hostId,
-          executionWorkspaceId: null,
-          preparationAssignmentId: assignmentId,
-          workspaceGeneration: 1,
-          workspaceMaterializationGeneration: null,
-          workspaceInputDigest: "a".repeat(64),
-          parentRepoPath: null,
-          worktreePath: null,
-          branch: `maister/scratch/${runId}`,
-          baseBranch: "main",
-          baseCommit,
-        });
-        await tx.insert(schema.scratchRuns).values({
-          runId,
-          projectId,
-          createdByUserId: userId,
-          visibility: "project",
-          dialogStatus: "Starting",
-          preCreateStage: "pending_inputs",
-          initialPrompt: "Race stop against upload",
-          baseBranch: "main",
-          baseCommit,
-          workMode: "auto",
-          reasoningEffort: "high",
-          planMode: "off",
-          createdAt: now,
-          updatedAt: now,
-        });
-        // Workspace prepare already succeeded; now in `pending_inputs`
-        await tx.insert(schema.executionCommands).values({
-          id: randomUUID(),
-          runId,
-          executionHostId: hostId,
-          executionAssignmentId: assignmentId,
-          assignmentEpoch: 1,
-          kind: "workspace.prepare",
-          targetSessionId: workspaceId,
-          state: "succeeded",
-          attempts: 1,
-          completedAt: now,
-          transportState: "acknowledged",
-          maxAttempts: 3,
-          payload: { generation: 1, inputDigest: "a".repeat(64) },
+        const hostId = seeded.hostId;
+        const delivery = await readActiveDeliveryLease(db, hostId);
+        const hostFake = createFakeExecutionHost({
+          hostKey: seeded.hostKey,
+          bootId: seeded.bootId,
         });
 
-        const bytes = Buffer.from("in-flight-upload-race-payload", "utf8");
-        const persisted = await persistScratchTurnInputCaptureInTx(
-          tx as never,
-          {
+        // Simulate a completed upload with a delayed canonical availability event.
+        if (outcome !== "completed")
+          await attachFakeCanonicalEventSink(db, hostFake, hostId, {
+            delivery: delivery!,
+          });
+
+        let uploadStartedResolve!: () => void;
+        const uploadStarted = new Promise<void>((r) => {
+          uploadStartedResolve = r;
+        });
+        let releaseUploadResolve!: () => void;
+        const releaseUpload = new Promise<void>((r) => {
+          releaseUploadResolve = r;
+        });
+
+        const baseTransport = hostFake.transport;
+        let uploadCommandId: string | undefined;
+        let attempts = 0;
+        let deleteCalls = 0;
+        let inflight: boolean | undefined;
+        const gatedTransport: typeof baseTransport = {
+          ...baseTransport,
+          async deleteRuntimeObject(...args) {
+            deleteCalls++;
+            return baseTransport.deleteRuntimeObject(...args);
+          },
+          async uploadRuntimeObject(input) {
+            uploadCommandId = input.envelope.command.id;
+            attempts++;
+            const bytes =
+              outcome === "completed"
+                ? await input.readWindow!(0, input.envelope.payload.sizeBytes)
+                : undefined;
+            uploadStartedResolve();
+            await releaseUpload;
+
+            if (outcome === "missing" || outcome === "interrupted")
+              throw new MaisterError(
+                "EXECUTOR_UNAVAILABLE",
+                "Upload interrupted",
+                {
+                  details: { reason: "runtime_object_upload_interrupted" },
+                },
+              );
+            return baseTransport.uploadRuntimeObject({ ...input, bytes });
+          },
+          async getCommandReceipt(id) {
+            if (id !== uploadCommandId || outcome !== "interrupted")
+              return baseTransport.getCommandReceipt(id);
+            return readTransportCommandReceipt({
+              commandId: id,
+              runId,
+              kind: "runtime_object.upload",
+              assignmentEpoch: 1,
+              phase: "accepted",
+              httpStatus: 202,
+              body: {},
+              receivedAt: now.toISOString(),
+              completedAt: null,
+              eventId: null,
+              ...(inflight === undefined ? {} : { inflight }),
+            });
+          },
+        };
+
+        hostTransports.set(hostId, gatedTransport);
+        const hosts = createExecutionHosts({ db, transport: gatedTransport });
+
+        const runId = randomUUID();
+        const assignmentId = randomUUID();
+        const workspaceId = randomUUID();
+        const now = new Date();
+        let captureId = "";
+
+        await db.transaction(async (tx) => {
+          await declareStageDHostRegistryWriter(tx as never);
+          await tx.insert(schema.runs).values({
+            id: runId,
+            projectId,
+            runKind: "scratch",
+            flowVersion: "scratch",
+            status: "Pending",
+            createdByUserId: userId,
+            currentStepId: "scratch",
+            startedAt: now,
+          });
+          await tx.insert(schema.executionAssignments).values({
+            id: assignmentId,
             runId,
-            messageId: null,
-            turnScopeKey: "launch",
-            actorUserId: userId,
+            executionHostId: hostId,
+            epoch: 1,
+            state: "active",
+            placementReason: "launch",
+            executionWorkspaceId: null,
+            createdAt: now,
+          });
+          await tx
+            .update(schema.runs)
+            .set({ executionAssignmentId: assignmentId })
+            .where(eq(schema.runs.id, runId));
+          await tx.insert(schema.executionHostSlotReservations).values({
+            assignmentId,
+            reservedAt: now,
+          });
+          await tx.insert(schema.workspaces).values({
+            id: workspaceId,
+            projectId,
+            runId,
+            ownershipKind: "host_owned",
+            executionHostId: hostId,
+            executionWorkspaceId: null,
+            preparationAssignmentId: assignmentId,
+            workspaceGeneration: 1,
+            workspaceMaterializationGeneration: null,
+            workspaceInputDigest: "a".repeat(64),
+            parentRepoPath: null,
+            worktreePath: null,
+            branch: `maister/scratch/${runId}`,
+            baseBranch: "main",
+            baseCommit,
+          });
+          await tx.insert(schema.scratchRuns).values({
+            runId,
+            projectId,
+            createdByUserId: userId,
+            visibility: "project",
+            dialogStatus: "Starting",
+            preCreateStage: "pending_inputs",
+            initialPrompt: "Race stop against upload",
+            baseBranch: "main",
+            baseCommit,
+            workMode: "auto",
+            reasoningEffort: "high",
+            planMode: "off",
+            createdAt: now,
+            updatedAt: now,
+          });
+          await tx.insert(schema.workspaceInputCaptures).values({
+            workspaceId,
+            originUserId: userId,
+            contentDigest: "a".repeat(64),
+            files: [],
+          });
+          // Workspace prepare already succeeded; now in `pending_inputs`
+          await tx.insert(schema.executionCommands).values({
+            id: randomUUID(),
+            runId,
+            executionHostId: hostId,
             executionAssignmentId: assignmentId,
             assignmentEpoch: 1,
-            workspaceId,
-            items: [
-              {
-                ordinal: 0,
-                kind: "uploaded_file",
-                fileName: "race.txt",
-                originalFileName: "race.txt",
-                mimeType: "text/plain",
-                byteSize: bytes.byteLength,
-                sha256: createHash("sha256").update(bytes).digest("hex"),
-                bytes,
-                sourceProvenance: null,
-              },
-            ],
-          },
-        );
+            kind: "workspace.prepare",
+            targetSessionId: workspaceId,
+            state: "succeeded",
+            attempts: 1,
+            completedAt: now,
+            transportState: "acknowledged",
+            maxAttempts: 3,
+            payload: { generation: 1, inputDigest: "a".repeat(64) },
+          });
 
-        captureId = persisted.captureId!;
-      });
+          const bytes = Buffer.from("in-flight-upload-race-payload", "utf8");
+          const persisted = await persistScratchTurnInputCaptureInTx(
+            tx as never,
+            {
+              runId,
+              messageId: null,
+              turnScopeKey: "launch",
+              actorUserId: userId,
+              executionAssignmentId: assignmentId,
+              assignmentEpoch: 1,
+              workspaceId,
+              items: [
+                {
+                  ordinal: 0,
+                  kind: "uploaded_file",
+                  fileName: "race.txt",
+                  originalFileName: "race.txt",
+                  mimeType: "text/plain",
+                  byteSize: bytes.byteLength,
+                  sha256: createHash("sha256").update(bytes).digest("hex"),
+                  bytes,
+                  sourceProvenance: null,
+                },
+              ],
+            },
+          );
 
-      const occ = async () => {
-        const [r] = await db
-          .select({ count: sql<number>`${reservedHostOccupancy(hostId)}::int` })
-          .from(schema.executionHosts)
-          .where(eq(schema.executionHosts.id, hostId));
+          captureId = persisted.captureId!;
+        });
 
-        return r?.count ?? 0;
-      };
+        const occ = async () => {
+          const [r] = await db
+            .select({
+              count: sql<number>`${reservedHostOccupancy(hostId)}::int`,
+            })
+            .from(schema.executionHosts)
+            .where(eq(schema.executionHosts.id, hostId));
 
-      expect(await occ()).toBe(1);
+          return r?.count ?? 0;
+        };
 
-      // Start publication and pause inside in-flight `runtime_object.upload`
-      const pubPromise = publishScratchTurnInputCaptureById(db, captureId, {
-        executionHosts: hosts,
-      });
+        expect(await occ()).toBe(1);
 
-      await uploadStarted;
-
-      // Stop MUST defer with `addressed_stop_pending` while upload is delivering
-      await expect(
-        stopScratchWorkbench(runId, {
-          db,
+        // Start publication and pause inside in-flight `runtime_object.upload`
+        const pubPromise = publishScratchTurnInputCaptureById(db, captureId, {
           executionHosts: hosts,
-          requestedBy: userId,
-          settleTimeoutMs: 350,
-        }),
-      ).rejects.toMatchObject({
-        code: "EXECUTOR_UNAVAILABLE",
-        details: { reason: "addressed_stop_pending" },
-      });
+        });
 
-      // Capacity slot & assignment MUST STILL be held while upload is in-flight
-      expect(await occ()).toBe(1);
-      const [midRun] = await db
-        .select()
-        .from(schema.runs)
-        .where(eq(schema.runs.id, runId));
-      const [midAssign] = await db
-        .select()
-        .from(schema.executionAssignments)
-        .where(eq(schema.executionAssignments.id, assignmentId));
+        await Promise.race([
+          uploadStarted,
+          pubPromise.then(() => {
+            throw new Error("Publication finished before upload");
+          }),
+        ]);
 
-      expect(midRun?.status).toBe("Pending");
-      expect(midAssign?.state).toBe("active");
-      expect(midAssign?.addressedStopRequestedAt).not.toBeNull();
+        // Stop MUST defer with `addressed_stop_pending` while upload is delivering
+        await expect(
+          stopScratchWorkbench(runId, {
+            db,
+            executionHosts: hosts,
+            requestedBy: userId,
+            settleTimeoutMs: 350,
+          }),
+        ).rejects.toMatchObject({
+          code: "EXECUTOR_UNAVAILABLE",
+          details: { reason: "addressed_stop_pending" },
+        });
 
-      // B3: `recoverAddressedFlowStop` MUST NOT crash or wedge on retained Scratch stop
-      await expect(
-        recoverAddressedFlowStop(db as never),
-      ).resolves.toBeUndefined();
+        // Capacity slot & assignment MUST STILL be held while upload is in-flight
+        expect(await occ()).toBe(1);
+        const [midRun] = await db
+          .select()
+          .from(schema.runs)
+          .where(eq(schema.runs.id, runId));
+        const [midAssign] = await db
+          .select()
+          .from(schema.executionAssignments)
+          .where(eq(schema.executionAssignments.id, assignmentId));
 
-      // Release upload barrier so upload finishes & becomes quiescent
-      releaseUploadResolve();
-      await pubPromise.catch(() => undefined);
+        expect(midRun?.status).toBe("Pending");
+        expect(midAssign?.state).toBe("active");
+        expect(midAssign?.addressedStopRequestedAt).not.toBeNull();
 
-      // B3: `recoverAddressedScratchStop` completes the deferred Scratch Stop cleanly
-      await expect(
-        recoverAddressedScratchStop(db as never),
-      ).resolves.toBeUndefined();
+        // B3: `recoverAddressedFlowStop` MUST NOT crash or wedge on retained Scratch stop
+        await expect(
+          recoverAddressedFlowStop(db as never),
+        ).resolves.toBeUndefined();
 
-      const [finalRun] = await db
-        .select()
-        .from(schema.runs)
-        .where(eq(schema.runs.id, runId));
-      const [finalAssign] = await db
-        .select()
-        .from(schema.executionAssignments)
-        .where(eq(schema.executionAssignments.id, assignmentId));
-      const remainingBytes = await db
-        .select()
-        .from(schema.scratchTurnInputBytes)
-        .where(eq(schema.scratchTurnInputBytes.runId, runId));
+        // Release upload barrier so upload finishes & becomes quiescent
+        releaseUploadResolve();
+        await pubPromise.catch(() => undefined);
+        expect(attempts).toBe(1);
+        if (outcome === "completed") {
+          const [pending] = await db
+            .select()
+            .from(schema.executionRuntimeObjects)
+            .where(eq(schema.executionRuntimeObjects.runId, runId));
+          expect(pending).toMatchObject({
+            state: "pending",
+            sealedAt: expect.any(Date),
+          });
+        } else {
+          const upload = async () => {
+            const [row] = await db
+              .select()
+              .from(schema.executionCommands)
+              .where(eq(schema.executionCommands.id, uploadCommandId!));
+            return row;
+          };
+          expect((await upload()).state).toBe("queued");
+          const recover = () =>
+            recoverExecutionCommands({
+              db,
+              transport: gatedTransport,
+              now: () => new Date(Date.now() + 130_000),
+            });
+          if (outcome === "interrupted") {
+            await recover();
+            expect((await upload()).state).toBe("queued");
+            inflight = true;
+            await recover();
+            await recoverAddressedScratchStop(db);
+            expect((await upload()).state).toBe("queued");
+            expect(await occ()).toBe(1);
+          }
+          inflight = false;
+          await recover();
+          expect(await upload()).toMatchObject({
+            state: "failed",
+            lastError: { reason: "addressed_stop_after_object_interruption" },
+          });
+        }
 
-      expect(finalRun?.status).toBe("Abandoned");
-      expect(finalAssign?.state).toBe("released");
-      expect(remainingBytes).toHaveLength(0);
-      expect(await occ()).toBe(0);
-    });
+        // B3: `recoverAddressedScratchStop` completes the deferred Scratch Stop cleanly
+        await expect(
+          recoverAddressedScratchStop(db as never),
+        ).resolves.toBeUndefined();
+        await recoverAddressedScratchStop(db);
+
+        const [finalRun] = await db
+          .select()
+          .from(schema.runs)
+          .where(eq(schema.runs.id, runId));
+        const [finalAssign] = await db
+          .select()
+          .from(schema.executionAssignments)
+          .where(eq(schema.executionAssignments.id, assignmentId));
+        const remainingBytes = await db
+          .select()
+          .from(schema.scratchTurnInputBytes)
+          .where(eq(schema.scratchTurnInputBytes.runId, runId));
+
+        expect(finalRun?.status).toBe("Abandoned");
+        expect(finalAssign?.state).toBe("released");
+        expect(remainingBytes).toHaveLength(0);
+        const commands = await db
+          .select({
+            kind: schema.executionCommands.kind,
+            state: schema.executionCommands.state,
+            transportState: schema.executionCommands.transportState,
+          })
+          .from(schema.executionCommands)
+          .where(eq(schema.executionCommands.runId, runId));
+        expect(
+          commands.filter(
+            (cmd) =>
+              ["queued", "delivering", "accepted", "fenced"].includes(
+                cmd.state,
+              ) ||
+              ["reconciliation_required", "unknown"].includes(
+                cmd.transportState,
+              ),
+          ),
+        ).toEqual([]);
+        expect(await occ()).toBe(0);
+        const [object] = await db
+          .select()
+          .from(schema.executionRuntimeObjects)
+          .where(eq(schema.executionRuntimeObjects.runId, runId));
+        expect(object).toMatchObject({
+          state: "deleted",
+          sealedAt: outcome === "completed" ? expect.any(Date) : null,
+          sizeBytes: outcome === "completed" ? object.declaredSizeBytes : null,
+          sha256: outcome === "completed" ? object.declaredSha256 : null,
+          declaredSha256: expect.stringMatching(/^[a-f0-9]{64}$/),
+        });
+        expect(deleteCalls).toBe(1);
+      },
+    );
 
     it("B4: isolates follow-up requestId replay by (runId, actorUserId, requestId) across two members of a project Scratch Run", async () => {
       const env = await seedHostOwnedActiveScratchRun({
@@ -3464,7 +3766,7 @@ describe("Phase 5 — Follow-Up Turns, Queue/Steer, Resume/Recover & Settlement 
       );
     });
 
-    it("N-B1: cross-epoch queued Structured Ask file answer rebinds, passes freezeScratchPromptIntent/admitFrozenScratchPrompt, and retains its GC hold", async () => {
+    async function seedQueuedFileAnswer() {
       const env = await seedHostOwnedActiveScratchRun({
         dialogStatus: "WaitingForUser",
         workspaceFileRefV1: true,
@@ -3571,6 +3873,179 @@ describe("Phase 5 — Follow-Up Turns, Queue/Steer, Resume/Recover & Settlement 
         });
       });
 
+      return {
+        env,
+        hitlRequestId,
+        publicationId,
+        answerSha,
+        epoch1ObjId,
+        queuedMsgId,
+        answerBytes,
+      };
+    }
+
+    async function claimCheckpointedFileAnswer() {
+      const answer = await seedQueuedFileAnswer();
+      const { env, queuedMsgId } = answer;
+      const now = new Date();
+      const [host] = await db
+        .select()
+        .from(schema.executionHosts)
+        .where(eq(schema.executionHosts.id, env.hostId));
+      const claimed = await db.transaction(async (tx) => {
+        await declareStageDHostRegistryWriter(tx as never);
+        await tx
+          .update(schema.runMessages)
+          .set({ delivery: "prompted" })
+          .where(eq(schema.runMessages.id, queuedMsgId));
+        await tx.insert(schema.executionCommands).values({
+          id: randomUUID(),
+          runId: env.runId,
+          executionHostId: env.hostId,
+          executionAssignmentId: env.assignmentId,
+          assignmentEpoch: 1,
+          kind: "session.prompt",
+          state: "accepted",
+          acceptedAt: now,
+          applicationState: "pending",
+          transportState: "acknowledged",
+          maxAttempts: 1,
+          targetSessionId: env.hostSessionId,
+          ownerKind: "scratch_message",
+          logicalOperationKey: `scratch_message:message:${queuedMsgId}`,
+          requestSchema: "maister.command.request.v1",
+          requestSha256: "c".repeat(64),
+          ownerRef: {
+            version: 1,
+            variant: "message",
+            runId: env.runId,
+            runSessionId: env.sessionId,
+            incarnationId: env.incarnationId,
+            assignmentId: env.assignmentId,
+            assignmentEpoch: 1,
+            turnId: queuedMsgId,
+            scratchRunId: env.runId,
+            messageId: queuedMsgId,
+            promptOrdinal: 1,
+          },
+          payload: { prompt: "Structured Ask answer submitted" },
+        });
+        await tx.insert(schema.hitlRequests).values({
+          id: randomUUID(),
+          runId: env.runId,
+          stepId: "scratch",
+          kind: "permission",
+          prompt: "Allow read?",
+          schema: { supervisorSessionId: env.hostSessionId },
+          response: { optionId: "allow_once" },
+          respondedAt: null,
+          createdAt: now,
+        });
+        await tx.insert(schema.scratchCapabilityProfiles).values({
+          id: randomUUID(),
+          runId: env.runId,
+          profileDigest: "a".repeat(64),
+          materializedPath: null,
+        });
+        await tx
+          .update(schema.scratchRuns)
+          .set({ dialogStatus: "NeedsInput" })
+          .where(eq(schema.scratchRuns.runId, env.runId));
+        await tx
+          .update(schema.runs)
+          .set({ status: "NeedsInputIdle", checkpointAt: now })
+          .where(eq(schema.runs.id, env.runId));
+        await tx
+          .update(schema.executionAssignments)
+          .set({
+            state: "released",
+            releasedReason: "checkpointed",
+            endedAt: now,
+          })
+          .where(eq(schema.executionAssignments.id, env.assignmentId));
+        await tx
+          .update(schema.runSessionIncarnations)
+          .set({ state: "checkpointed", endedAt: now })
+          .where(eq(schema.runSessionIncarnations.id, env.incarnationId));
+        await tx
+          .update(schema.runs)
+          .set({ status: "Done", endedAt: now })
+          .where(eq(schema.runs.status, "Running"));
+        return claimScratchIdleResume(tx, env.runId, { host: host! });
+      });
+
+      if (claimed.outcome !== "claimed") throw new Error("expected idle claim");
+      return {
+        ...answer,
+        resume: {
+          db,
+          hosts: env.hosts,
+          runId: env.runId,
+          assignmentId: claimed.assignmentId,
+          observed: claimed.observed,
+        },
+      };
+    }
+
+    it("B12: refuses a checkpointed answer with changed attribution before any transfer or create", async () => {
+      const { env, resume, hitlRequestId } =
+        await claimCheckpointedFileAnswer();
+      await db
+        .update(schema.hitlRequests)
+        .set({ answerAttribution: null })
+        .where(eq(schema.hitlRequests.id, hitlRequestId));
+      const priorUploads = env.fake.callsOf("uploadRuntimeObject").length;
+
+      await expect(driveScratchIdleResume(resume)).rejects.toMatchObject({
+        details: { reason: "answer_media_delivery_unavailable" },
+      });
+      expect(env.fake.callsOf("uploadRuntimeObject")).toHaveLength(
+        priorUploads,
+      );
+      expect(env.fake.callsOf("createSession")).toHaveLength(0);
+      const [run] = await db
+        .select()
+        .from(schema.runs)
+        .where(eq(schema.runs.id, env.runId));
+      expect(run?.status).toBe("NeedsInputIdle");
+    });
+
+    it("B12: resumes a permission-checkpointed Structured Ask answer with the accepted file on the replacement epoch", async () => {
+      const { env, hitlRequestId, publicationId, answerSha, resume } =
+        await claimCheckpointedFileAnswer();
+      await driveScratchIdleResume(resume);
+      const objectId = scratchAskRebindObjectId({
+        runId: env.runId,
+        assignmentId: resume.assignmentId,
+        assignmentEpoch: 2,
+        hitlRequestId,
+        publicationId,
+        sha256: answerSha,
+      });
+      await vi.waitFor(() => expect(env.capturedPrompts).toHaveLength(1), {
+        timeout: 5000,
+      });
+      expect(env.capturedPrompts[0]?.contentBlocks).toEqual([
+        expect.objectContaining({ type: "text" }),
+        expect.objectContaining({ type: "runtime_object", objectId }),
+      ]);
+      const [capture] = await db
+        .select()
+        .from(schema.scratchTurnInputCaptures)
+        .where(eq(schema.scratchTurnInputCaptures.runId, env.runId));
+      expect(capture).toMatchObject({ state: "published", leaseToken: null });
+    });
+
+    it("N-B1: cross-epoch queued Structured Ask file answer rebinds, passes freezeScratchPromptIntent/admitFrozenScratchPrompt, and retains its GC hold", async () => {
+      const {
+        env,
+        hitlRequestId,
+        publicationId,
+        answerSha,
+        epoch1ObjId,
+        answerBytes,
+      } = await seedQueuedFileAnswer();
+      const now = new Date();
       // Advance run to assignment epoch 2 with a live epoch-2 session
       const assignment2Id = randomUUID();
       const hostSession2Id = `hs-ask-e2-${randomUUID().slice(0, 8)}`;

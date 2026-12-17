@@ -1,3 +1,4 @@
+import { CAPABILITY_PROFILE_V2 } from "./execution-host-address.ts";
 import catalog from "./execution-host-operations.json" with { type: "json" };
 
 export const MAX_HOST_OPERATIONS = 128;
@@ -5,6 +6,7 @@ export const { workloadVariants, connectorCapabilities } = catalog;
 export const WORKSPACE_ANSWER_FILES = catalog.additionalWorkloadVariants.answerFiles.token;
 const variants = [
   ...Object.entries(workloadVariants),
+  ["capabilities", { token: CAPABILITY_PROFILE_V2, required: false }] as const,
   ...Object.values(catalog.additionalWorkloadVariants).map((variant) => [variant.method, variant] as const),
 ];
 export const workloadTokens = [...new Set(variants.map(([, variant]) => variant.token))];

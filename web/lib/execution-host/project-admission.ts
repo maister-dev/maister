@@ -23,7 +23,7 @@ import { matchesProjectRunnerEvidence, projectRunnerSmokeDigest, runnerTransport
 type Reader = Pick<Db, "select">;
 const log = pino({ name: "project-admission" });
 
-export async function assessRunnerEvidence(
+export async function readRunnerEvidence(
   db: Reader, lease: ActiveDeliveryLease, demand: PlacementDemand, grantRevision: string,
 ) {
   const runnerIds = [...new Set(demand.runnerIds)];
@@ -31,25 +31,68 @@ export async function assessRunnerEvidence(
   if (!lease.observationId) return { reason: "launch_execution_host_unavailable" } as const;
   const evidence = await db.select({ ready: executionHostProjectReadiness, runner: platformAcpRunners })
     .from(executionHostProjectReadiness)
-    .innerJoin(platformAcpRunners, eq(platformAcpRunners.id, executionHostProjectReadiness.runnerId))
-    .where(and(
-      eq(executionHostProjectReadiness.hostId, lease.hostId),
-      eq(executionHostProjectReadiness.projectId, demand.projectId),
-      eq(executionHostProjectReadiness.grantRevision, BigInt(grantRevision)),
-      eq(executionHostProjectReadiness.observationId, lease.observationId),
-      inArray(executionHostProjectReadiness.runnerId, runnerIds),
-      sql`${executionHostProjectReadiness.expiresAt} > statement_timestamp()`,
-    ));
-  const current = new Map(evidence
-    .filter(({ ready, runner }) => runner.enabled &&
-      (!demand.runnerConfigs?.[runner.id] ||
-        demand.runnerConfigs[runner.id] === workspaceEvidenceDigest(snapshotRunner(runnerCatalogEntry(runner)))) &&
-      matchesProjectRunnerEvidence(ready, projectRunnerRevision(runner), profile, projectRunnerSmokeDigest(runner)))
-    .map(({ ready }) => [ready.runnerId, ready.reason] as const));
-  log.debug({
-    hostId: lease.hostId, projectId: demand.projectId, profile, required: runnerIds.length, matched: current.size,
-    oldestEvidenceAgeMs: evidence.length ? Math.max(...evidence.map(({ ready }) => Date.now() - ready.checkedAt.getTime())) : null,
-  }, "checked project runner evidence");
+    .innerJoin(
+      platformAcpRunners,
+      eq(platformAcpRunners.id, executionHostProjectReadiness.runnerId),
+    )
+    .where(
+      and(
+        eq(executionHostProjectReadiness.hostId, lease.hostId),
+        eq(executionHostProjectReadiness.projectId, demand.projectId),
+        eq(executionHostProjectReadiness.grantRevision, BigInt(grantRevision)),
+        eq(executionHostProjectReadiness.observationId, lease.observationId),
+        inArray(executionHostProjectReadiness.runnerId, runnerIds),
+        sql`${executionHostProjectReadiness.expiresAt} > statement_timestamp()`,
+      ),
+    );
+  const current = new Map(
+    evidence
+      .filter(
+        ({ ready, runner }) =>
+          runner.enabled &&
+          (!demand.runnerConfigs?.[runner.id] ||
+            demand.runnerConfigs[runner.id] ===
+              workspaceEvidenceDigest(
+                snapshotRunner(runnerCatalogEntry(runner)),
+              )) &&
+          matchesProjectRunnerEvidence(
+            ready,
+            projectRunnerRevision(runner),
+            profile,
+            projectRunnerSmokeDigest(runner),
+          ),
+      )
+      .map(({ ready }) => [ready.runnerId, ready.reason] as const),
+  );
+  log.debug(
+    {
+      hostId: lease.hostId,
+      projectId: demand.projectId,
+      profile,
+      required: runnerIds.length,
+      matched: current.size,
+      oldestEvidenceAgeMs: evidence.length
+        ? Math.max(
+            ...evidence.map(
+              ({ ready }) => Date.now() - ready.checkedAt.getTime(),
+            ),
+          )
+        : null,
+    },
+    "checked project runner evidence",
+  );
+  return { current, profile, runnerIds, evidence };
+}
+
+export async function assessRunnerEvidence(
+  db: Reader,
+  lease: ActiveDeliveryLease,
+  demand: PlacementDemand,
+  grantRevision: string,
+) {
+  const result = await readRunnerEvidence(db, lease, demand, grantRevision);
+  if (!result.current) return result;
+  const { current, profile, runnerIds, evidence } = result;
   // Surface a known refusal before pending probes, in Flow order regardless of SQL row order.
   for (const runnerId of runnerIds) {
     const reason = current.get(runnerId);

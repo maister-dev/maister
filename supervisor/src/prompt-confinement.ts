@@ -1,3 +1,6 @@
+import type { BigIntStats } from "node:fs";
+import type { FileHandle } from "node:fs/promises";
+
 import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import {
@@ -17,6 +20,11 @@ import { normalizeWorkspaceRelativeFilePath } from "../../runtime/repository-pat
 
 import { MAX_RUNTIME_OBJECT_BYTES } from "./runtime-objects";
 import { SupervisorError } from "./types";
+import {
+  invalidFileRefError,
+  verifyWorkspaceFileRoot,
+  type WorkspaceFileRoot,
+} from "./workspace-file-root";
 import { isUnderRoot } from "./workspace-roots";
 
 // Defense-in-depth (ADR-041 trust boundary): the web tier already confines the
@@ -166,10 +174,11 @@ export async function readStableRegularFile(input: {
       ? 0
       : constants.O_NOFOLLOW | constants.O_NONBLOCK);
 
-  let descriptor;
+  let descriptor: FileHandle;
+  let linkInfo: BigIntStats;
 
   try {
-    const linkInfo = await lstat(input.filePath, { bigint: true });
+    linkInfo = await lstat(input.filePath, { bigint: true });
 
     if (linkInfo.isSymbolicLink() || !linkInfo.isFile()) {
       return input.onFailure("resource_unavailable");
@@ -187,6 +196,7 @@ export async function readStableRegularFile(input: {
     if (
       code === "ENOENT" ||
       code === "ENOTDIR" ||
+      code === "ENAMETOOLONG" ||
       code === "ELOOP" ||
       code === "EACCES" ||
       code === "EPERM" ||
@@ -201,7 +211,11 @@ export async function readStableRegularFile(input: {
   try {
     const before = await descriptor.stat({ bigint: true });
 
-    if (!before.isFile()) {
+    if (
+      !before.isFile() ||
+      before.dev !== linkInfo.dev ||
+      before.ino !== linkInfo.ino
+    ) {
       return input.onFailure("resource_unavailable");
     }
     if (input.requireSingleLink && before.nlink !== 1n) {
@@ -286,22 +300,34 @@ export async function readStableRegularFile(input: {
   }
 }
 
-function invalidFileRefError(): SupervisorError {
-  return new SupervisorError(
-    "PRECONDITION",
-    "Referenced workspace file is invalid or unavailable",
-    { details: { reason: "invalid_file_reference" } },
-  );
+// Legacy local file links use exactly the same source reader and private
+// views as negotiated workspace references. Never resolve the request path to
+// choose a root, since doing so would follow an untrusted symlink.
+export function localFileReference(
+  uri: string,
+  roots: readonly (WorkspaceFileRoot | undefined)[],
+): { root: WorkspaceFileRoot; relativePath: string } {
+  const file = fileUriToPath(uri);
+
+  if (!file) throw invalidFileRefError();
+  for (const root of roots) {
+    if (root && isUnderRoot(root.path, file))
+      return {
+        root,
+        relativePath: path.relative(root.path, file).split(path.sep).join("/"),
+      };
+  }
+  throw invalidFileRefError();
 }
 
 /**
- * Resolve and read a workspace-relative file under `rootRealPath` with
+ * Resolve and read a workspace-relative file under an adopted root with
  * segment-by-segment parent directory pinning (rejecting symlinks, intermediate
  * symlink hops, `.git/` internals, hard-link swaps, non-regular files,
  * unreadable files, and concurrent parent directory swaps).
  */
 export async function readConfinedWorkspaceFile(input: {
-  rootRealPath: string;
+  root: WorkspaceFileRoot;
   relativePath: string;
   maxBytes?: number;
 }): Promise<StableRegularFileResult> {
@@ -311,23 +337,8 @@ export async function readConfinedWorkspaceFile(input: {
     throw invalidFileRefError();
   }
 
-  let canonicalRoot: string;
-
-  try {
-    const rootStat = await lstat(input.rootRealPath, { bigint: true });
-
-    if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
-      throw invalidFileRefError();
-    }
-    canonicalRoot = await realpath(input.rootRealPath);
-    if (canonicalRoot !== path.resolve(input.rootRealPath)) {
-      throw invalidFileRefError();
-    }
-  } catch (err) {
-    if (err instanceof SupervisorError) throw err;
-    throw invalidFileRefError();
-  }
-
+  await verifyWorkspaceFileRoot(input.root);
+  const canonicalRoot = input.root.realPath;
   const segments = normalized.split("/");
   const parentChain: Array<{ dirPath: string; dev: bigint; ino: bigint }> = [];
   let cursor = canonicalRoot;
@@ -360,6 +371,15 @@ export async function readConfinedWorkspaceFile(input: {
     onFailure: () => {
       throw invalidFileRefError();
     },
+  }).catch((error: unknown) => {
+    if (error instanceof SupervisorError) throw error;
+    throw new SupervisorError(
+      "EXECUTOR_UNAVAILABLE",
+      "Workspace file storage is unavailable",
+      {
+        details: { reason: "runtime_storage_unavailable" },
+      },
+    );
   });
 
   // Re-verify every parent directory segment kept the exact same (dev, ino)
@@ -382,17 +402,7 @@ export async function readConfinedWorkspaceFile(input: {
     }
   }
 
-  // Re-verify root still points to canonicalRoot.
-  try {
-    const rootAfter = await realpath(input.rootRealPath);
-
-    if (rootAfter !== canonicalRoot) {
-      throw invalidFileRefError();
-    }
-  } catch (err) {
-    if (err instanceof SupervisorError) throw err;
-    throw invalidFileRefError();
-  }
+  await verifyWorkspaceFileRoot(input.root);
 
   return read;
 }
@@ -403,6 +413,7 @@ type PinnedViewMeta = Readonly<{
   ordinal: number;
   workspaceId: string;
   workspaceGeneration: number | null;
+  root: WorkspaceFileRoot;
   relativePath: string;
   viewPath: string;
   name: string;
@@ -494,11 +505,12 @@ export class TurnWorkspaceViewStore {
 
         return parsed;
       }
-    } catch {
-      // No prior pinned meta on disk.
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+      throw invalidFileRefError();
     }
 
-    return null;
+    throw invalidFileRefError();
   }
 
   async pinWorkspaceFileRef(input: {
@@ -506,7 +518,7 @@ export class TurnWorkspaceViewStore {
     commandId: string;
     workspaceId: string;
     workspaceGeneration: number | null;
-    rootRealPath: string;
+    root: WorkspaceFileRoot;
     relativePath: string;
     ordinal: number;
     name?: string;
@@ -519,14 +531,10 @@ export class TurnWorkspaceViewStore {
     if (this.startupSweep) {
       await this.startupSweep;
     }
-    const canonicalRoot = await realpath(input.rootRealPath).catch(() => {
-      throw invalidFileRefError();
-    });
-
     // Always confine and verify the live workspace file first (detects symlink
     // hops, hard-link swaps, parent swaps, and mutations even on retries).
     const live = await readConfinedWorkspaceFile({
-      rootRealPath: canonicalRoot,
+      root: input.root,
       relativePath: input.relativePath,
       maxBytes: MAX_RUNTIME_OBJECT_BYTES,
     });
@@ -541,6 +549,10 @@ export class TurnWorkspaceViewStore {
       const identityMatches =
         existing.workspaceId === input.workspaceId &&
         existing.workspaceGeneration === input.workspaceGeneration &&
+        existing.root?.realPath === input.root.realPath &&
+        existing.root.dev === input.root.dev &&
+        existing.root.ino === input.root.ino &&
+        existing.root.birthtimeNs === input.root.birthtimeNs &&
         existing.relativePath === input.relativePath &&
         existing.dev === live.dev &&
         existing.ino === live.ino &&
@@ -619,6 +631,7 @@ export class TurnWorkspaceViewStore {
       ordinal: input.ordinal,
       workspaceId: input.workspaceId,
       workspaceGeneration: input.workspaceGeneration,
+      root: input.root,
       relativePath: input.relativePath,
       viewPath,
       name: displayName,

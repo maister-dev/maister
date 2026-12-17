@@ -44,15 +44,18 @@ import {
 } from "@/lib/structured-ask";
 
 import { currentFlowNodeAnswer } from "./flow-node-answer";
+import { assertDataPlaneMediaAssignment, assertMediaQuestionAssignment } from "./structured-ask-media";
 
 type Recipient = Readonly<{
   client: BoundClient;
   runId: string;
   attemptId: string;
   promptOrdinal: number;
+  runner: { adapter: string; model: string };
 }>;
-type PackageRecipient = Omit<Recipient, "promptOrdinal"> & {
+type PackageRecipient = Omit<Recipient, "promptOrdinal" | "runner"> & {
   bindings: readonly FormAnswerBinding[];
+  runner: Recipient["runner"] | null;
 };
 type Resource = {
   original: string;
@@ -115,7 +118,8 @@ async function currentSpecialistAnswer(tx: Db, { runId, attemptId }: Recipient) 
 
 async function verifiedAnswerMedia(tx: Db, input: Recipient) {
   const { client, runId, attemptId, promptOrdinal } = input;
-  const answer = await currentFlowNodeAnswer(tx, runId, attemptId) ?? await currentSpecialistAnswer(tx, input);
+  const flowAnswer = await currentFlowNodeAnswer(tx, runId, attemptId);
+  const answer = flowAnswer ?? await currentSpecialistAnswer(tx, input);
   if (!answer) return [];
   const { question, attempt } = answer;
   if (attempt.actionPromptOrdinal !== promptOrdinal) unavailable();
@@ -155,6 +159,9 @@ async function verifiedAnswerMedia(tx: Db, input: Recipient) {
     attempt.executionAssignmentId !== assignment.id
   )
     unavailable();
+  await assertMediaQuestionAssignment(tx, assignment.id, input.runner, {
+    domain: flowAnswer ? "flow" : "specialist",
+  });
 
   return rows.map(({ publication, object }) => {
     const name = publication?.sourceWitness.name;
@@ -287,7 +294,7 @@ async function verifiedPackageMedia(
     assignmentId: client.assignment.id,
   });
   const [recipient] = await tx
-    .select({ id: nodeAttempts.id, projectId: runs.projectId })
+    .select({ nodeType: nodeAttempts.nodeType, projectId: runs.projectId })
     .from(nodeAttempts)
     .innerJoin(runs, eq(runs.id, nodeAttempts.runId))
     .where(
@@ -429,6 +436,14 @@ async function verifiedPackageMedia(
       mimeType: publication.verifiedMediaType,
       name: binding.as,
     });
+  }
+  // A host can lose support between opening the form and delivering its
+  // answer. This verifier runs before copying and again at command admission.
+  if (resources.length) {
+    if (recipient.nodeType === "cli" || recipient.nodeType === "check")
+      await assertDataPlaneMediaAssignment(tx, assignment.id);
+    else
+      await assertMediaQuestionAssignment(tx, assignment.id, input.runner, { domain: "flow" });
   }
   return resources;
 }

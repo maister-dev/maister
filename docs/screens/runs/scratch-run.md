@@ -55,8 +55,9 @@ it interrupts the current turn (ACP `session/cancel`) while keeping the session
 live; the interrupted turn's end then dispatches any queued message, as any
 turn end does — a queued message cannot be withdrawn. There is no client-side
 queue: queued messages live on the server, so a reload loses nothing, and they
-are dispatched oldest first when the turn ends. While the dialog is `Starting`
-there is no session yet: only Stop is offered. A queued row on a dialog that
+are dispatched oldest first when the turn ends. While the dialog is `Starting`,
+users can draft text. Send and turn Stop stay hidden until the session is ready.
+A queued row on a dialog that
 ended (Review, Done, Abandoned) reads "Not sent". A
 crashed run may expose a recover composer that sends the resume prompt instead
 of a normal message.
@@ -202,7 +203,7 @@ stateDiagram-v2
 
 | State | Main focus |
 | --- | --- |
-| `Starting` | Transcript; composer editable for drafting, Stop only (no session to send to yet) |
+| `Starting` | Transcript, startup progress and an editable draft. Send and turn Stop remain hidden until the session is ready. |
 | `Running` | Transcript with latest tool group expanded; composer editable with Send primary (steer or queue) and a secondary Stop button to interrupt the turn |
 | `WaitingForUser` | Transcript plus enabled composer and live slash-command suggestions; while `errorMetadata.cause = host_pressure` a notice above the composer reads `scratch.hostPaused` ("Paused by the execution host — send again when it recovers"; Implemented — ADR-183); after a turn whose prompt was quarantined (`errorMetadata.reason = prompt_terminal_conflict`) an error notice reads `scratch.turnQuarantined` ("The last turn's result could not be stored, so it ended without one. Send a new message to continue.") with the `causeCode` as its diagnostic (Implemented — ADR-184 amendment 2026-09-28). Both notices keep the column's gutter, like the error notice |
 | `NeedsInput` | Pending permission/HITL prompt in the conversation |
@@ -340,6 +341,6 @@ A project-visible message or result supports Suggest a project lesson. An owner-
 
 ## Pending preparation, busy attachments & recoverable sends (Implemented — ADR-245)
 
-- **`Pending` / `Starting` stage progress:** While an addressed Scratch Run is `Pending` or `Starting`, the conversation renders explicit stage feedback derived from `scratch.preCreateStage` (`pending_workspace`, `pending_inputs`, `ready_for_create`, `claimed_for_create`, `blocked`) instead of an active-agent spinner or a no-op turn-interrupt button. Stopping a `Pending` Run uses the generalized Stop/Discard flow and settles to `Abandoned` after host quiescence.
-- **Busy `+ Attachment` parity & `requestId` retry:** When `sendsWhileBusy` is true, `ScratchComposer` keeps both uploaded files and structured metadata attachments (`+ Attachment`: `file_path`, `issue_url`, `text_note`) enabled so queued/steered turns support full input parity. `ScratchComposer` tracks a draft-scoped `requestId` UUID reused on network-drop retry until the draft changes or succeeds.
+- **Startup progress** covers workspace preparation, attachment publication, waiting for a slot and starting a session. A `create_issued` command can still be awaiting acknowledgement while the Run is `Running` and the dialog is `Starting`. The composer shows progress until the dialog leaves startup. A blocked launch displays its error. Stopping a `Pending` Run uses the inspector’s Stop/Discard action and settles to `Abandoned` after host quiescence.
+- **Follow-up attachments and retries** work while idle and during an active turn. Send requires text, an uploaded file or a repository file reference (`file_path`). The conversation stores issue links (`issue_url`) and notes (`text_note`) as context alongside those inputs. Each draft keeps its `requestId` until the draft changes or the send succeeds.
 - **Localized allowlisted feedback:** `dialog.ts` and `ScratchConversation` map allowlisted error reasons to localized EN/RU copy and clear next actions within existing `CLIENT_NAMESPACES`, never surfacing raw filenames, paths, hashes, or generic `"errorGeneric"` for recognized reasons. See [Scratch input delivery](../../system-analytics/scratch-input-delivery.md).

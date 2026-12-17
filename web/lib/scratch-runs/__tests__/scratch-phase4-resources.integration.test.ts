@@ -3,11 +3,11 @@ import type { Db } from "@/lib/execution-host/db";
 import type { ExecutionHosts } from "@/lib/execution-host";
 
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path, { join } from "node:path";
 
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, eq, sql } from "drizzle-orm";
 import {
   afterAll,
   afterEach,
@@ -33,6 +33,8 @@ import { readActiveDeliveryLease } from "@/lib/execution-host/enrollment/session
 import { executionProfileDigest } from "@/lib/execution-host/project-run-readiness";
 import { evaluateRuntimeObjectHold } from "@/lib/execution-host/runtime-object-holds";
 import { asExecutionWorkspaceId } from "@/lib/execution-host/types";
+import { readLaunchStream } from "@/lib/runs/launch-progress";
+import { runReconcileSweep } from "@/lib/reconcile";
 import {
   applicationLifecycle,
   registerApplicationLifecycle,
@@ -42,7 +44,6 @@ import {
   advancePendingScratchInputPublications,
   publishScratchTurnInputCaptureById,
 } from "@/lib/scratch-runs/input-publication";
-import { computeScratchTurnManifestDigest, normalizeScratchTurnInputs } from "@/lib/scratch-runs/canonical-input";
 import { dispatchOwnedScratchCreate } from "@/lib/scratch-runs/owned-create-dispatch";
 import { recoverLocalPendingScratchRuns } from "@/lib/scratch-runs/pending-recovery";
 import {
@@ -91,7 +92,10 @@ describe("Phase 4 — Durable Scratch Launch Resources (T22–T24)", () => {
     process.env.DB_URL = testDb.databaseUrl;
     db = testDb.db as unknown as Db;
 
-    tmpRoot = await mkdtemp(path.join(tmpdir(), "maister-scratch-p4-"));
+    // Match Git's worktree inventory on systems with an aliased temp root.
+    tmpRoot = await mkdtemp(
+      path.join(await realpath(tmpdir()), "maister-scratch-p4-"),
+    );
     repoPath = join(tmpRoot, "repo");
     worktreesDir = join(tmpRoot, "worktrees");
     runtimeDir = join(tmpRoot, "runtime");
@@ -265,6 +269,51 @@ describe("Phase 4 — Durable Scratch Launch Resources (T22–T24)", () => {
       [2, "uploaded_file"],
     ]);
     expect(items[2]?.sha256).toBe(uploadSha);
+
+    // Exercise the multipart parser and its SSE reply against the committed Run.
+    vi.stubEnv("AUTH_URL", "http://localhost:3000");
+    const form = new FormData();
+
+    form.set("payload", JSON.stringify(buildBody({ requestId })));
+    form.append(
+      "files",
+      new File([uploadBytes], "report.txt", { type: "text/plain" }),
+    );
+    const response = await postScratchRuns(
+      new Request("http://localhost:3000/api/scratch-runs", {
+        method: "POST",
+        headers: { origin: "http://localhost:3000" },
+        body: form,
+      }) as NextRequest,
+    );
+
+    expect(response.headers.get("content-type")).toContain("text/event-stream");
+    const stages: string[] = [];
+    const replay = await readLaunchStream<{ runId: string }>(
+      response,
+      (stage) => stages.push(stage),
+    );
+
+    expect(replay.result?.runId).toBe(first.runId);
+    expect(stages).toEqual([]);
+    const [uploaded] = await db
+      .select()
+      .from(schema.scratchAttachments)
+      .where(
+        and(
+          eq(schema.scratchAttachments.runId, first.runId),
+          eq(schema.scratchAttachments.kind, "uploaded_file"),
+        ),
+      );
+
+    expect(uploaded).toMatchObject({
+      fileName: "report.txt",
+      mimeType: "text/plain",
+      byteSize: uploadBytes.byteLength,
+      storagePath: null,
+      value: expect.stringMatching(/^[0-9a-f-]{36}$/),
+      runtimeObjectId: items[2]?.runtimeObjectId,
+    });
 
     // 2. Changed content or changed metadata order under the same requestId -> 409 request_id_conflict
     await expect(
@@ -784,8 +833,32 @@ describe("Phase 4 — Durable Scratch Launch Resources (T22–T24)", () => {
     const outboundFake = createFakeExecutionHost({
       hostKey: outboundHostRow!.hostKey,
     });
+    let revokedWindowRefused = false;
     const outboundNoGetTransport = {
       ...outboundFake.transport,
+      uploadRuntimeObject: async (
+        input: Parameters<typeof outboundFake.transport.uploadRuntimeObject>[0],
+      ) => {
+        if (input.readWindow && !revokedWindowRefused) {
+          await db
+            .update(schema.users)
+            .set({ accountStatus: "disabled" })
+            .where(eq(schema.users.id, userId));
+          try {
+            await expect(input.readWindow(0, 1)).rejects.toMatchObject({
+              code: "UNAUTHORIZED",
+            });
+            revokedWindowRefused = true;
+          } finally {
+            await db
+              .update(schema.users)
+              .set({ accountStatus: "active" })
+              .where(eq(schema.users.id, userId));
+          }
+        }
+
+        return outboundFake.transport.uploadRuntimeObject(input);
+      },
       observeWorkspaceRevision: async () => baseCommit,
       getRuntimeObject: async () => {
         getRuntimeObjectCalls += 1;
@@ -860,15 +933,26 @@ describe("Phase 4 — Durable Scratch Launch Resources (T22–T24)", () => {
 
       expect(capture?.state).toBe("staged");
 
-      // Crash window 1: fail BEFORE reserve
-      await expect(
-        publishScratchTurnInputCaptureById(db, capture!.id, {
-          executionHosts: outboundHosts,
-          onBeforeReserve: async () => {
-            throw new Error("simulated crash before reserve");
-          },
-        }),
-      ).rejects.toThrow("simulated crash before reserve");
+      // Revoke the actor between claim and reserve.
+      try {
+        await expect(
+          publishScratchTurnInputCaptureById(db, capture!.id, {
+            executionHosts: outboundHosts,
+            onBeforeReserve: async () => {
+              await db
+                .update(schema.users)
+                .set({ accountStatus: "disabled" })
+                .where(eq(schema.users.id, userId));
+            },
+          }),
+        ).rejects.toMatchObject({ code: "UNAUTHORIZED" });
+        expect(outboundFake.callsOf("reserveRuntimeObject")).toHaveLength(0);
+      } finally {
+        await db
+          .update(schema.users)
+          .set({ accountStatus: "active" })
+          .where(eq(schema.users.id, userId));
+      }
 
       // Bytes must still exist intact; zero scratch_attachments uploaded rows
       expect(
@@ -887,15 +971,21 @@ describe("Phase 4 — Durable Scratch Launch Resources (T22–T24)", () => {
         })
         .where(eq(schema.scratchTurnInputCaptures.id, capture!.id));
 
-      // Crash window 2: fail AFTER upload completes, BEFORE history link & byte deletion
+      // An expired publisher cannot commit or delete objects that recovery will reuse.
       await expect(
         publishScratchTurnInputCaptureById(db, capture!.id, {
           executionHosts: outboundHosts,
           onAfterUploadBeforeLink: async () => {
-            throw new Error("simulated crash after upload before link");
+            await db
+              .update(schema.scratchTurnInputCaptures)
+              .set({ leaseExpiresAt: new Date(Date.now() - 1_000) })
+              .where(eq(schema.scratchTurnInputCaptures.id, capture!.id));
           },
         }),
-      ).rejects.toThrow("simulated crash after upload before link");
+      ).resolves.toMatchObject({ outcome: "skipped", reason: "commit_fenced" });
+      expect(outboundFake.callsOf("deleteRuntimeObject")).toHaveLength(0);
+
+      expect(revokedWindowRefused).toBe(true);
 
       // Provisional runtime_object_id is recorded on scratch_turn_input_items AND held by evaluateRuntimeObjectHold!
       const itemsAfterCrash2 = await db
@@ -949,11 +1039,36 @@ describe("Phase 4 — Durable Scratch Launch Resources (T22–T24)", () => {
         "uploadRuntimeObject",
       ).length;
 
-      const progressed = await advancePendingScratchInputPublications(db, {
-        executionHosts: outboundHosts,
-      });
+      // Hold the first worker after its claim. Its late transient failure must
+      // not roll back a successful takeover or schedule another upload.
+      let successorPublished = false;
+      const staleWorkerProgress = await advancePendingScratchInputPublications(
+        db,
+        {
+          executionHosts: {
+            ...outboundHosts,
+            async forRun() {
+              await db
+                .update(schema.scratchTurnInputCaptures)
+                .set({ leaseExpiresAt: new Date(Date.now() - 1000) })
+                .where(eq(schema.scratchTurnInputCaptures.id, capture!.id));
+              successorPublished = await advancePendingScratchInputPublications(
+                db,
+                {
+                  executionHosts: outboundHosts,
+                },
+              );
+              throw new MaisterError(
+                "EXECUTOR_UNAVAILABLE",
+                "Delayed host response",
+              );
+            },
+          },
+        },
+      );
 
-      expect(progressed).toBe(true);
+      expect(successorPublished).toBe(true);
+      expect(staleWorkerProgress).toBe(false);
 
       // Zero calls to unsupported outbound getRuntimeObject AND zero duplicate uploads!
       expect(getRuntimeObjectCalls).toBe(0);
@@ -1144,238 +1259,313 @@ describe("Phase 4 — Durable Scratch Launch Resources (T22–T24)", () => {
     }
   });
 
-  it.each(["staged", "blocked", "missing", "expired"] as const)("IT-SID-09(d): restores or settles a locally Running pre-create owner with %s inputs", async (mode) => {
-    const uploadBytes = new TextEncoder().encode("local-crash-recovery-bytes");
-    const uploadSha = createHash("sha256").update(uploadBytes).digest("hex");
+  function localUploadLaunch(requestId: string, signal?: AbortSignal) {
+    const bytes = new TextEncoder().encode("local-crash-recovery-bytes");
 
-    const control = await launchScratchRun(
+    return launchScratchRunStaged(
+      {
+        body: {
+          projectId,
+          requestId,
+          baseBranch: "main",
+          runnerId: runnerRow.id,
+          reasoningEffort: "high",
+          prompt: "Inspect recovered local upload",
+          attachments: [{ kind: "text_note", value: "Original context" }],
+        },
+        uploadedFiles: [
+          {
+            fileName: "recovered.txt",
+            mimeType: "text/plain",
+            byteSize: bytes.byteLength,
+            bytes,
+          },
+        ],
+        userId,
+      },
+      { executionHosts: hosts, signal },
+    );
+  }
+
+  async function pauseCommittedLocalLaunch() {
+    const generator = localUploadLaunch(randomUUID());
+
+    let step = await generator.next();
+
+    while (!step.done) {
+      if (step.value.stage === "spawning" && step.value.runId)
+        return { runId: step.value.runId, generator };
+      step = await generator.next();
+    }
+    throw new Error("Local launch did not commit before session creation");
+  }
+
+  async function expireLocalLaunch(runId: string) {
+    const past = new Date(Date.now() - 1000);
+
+    await db
+      .update(schema.scratchRuns)
+      .set({
+        preCreateLeaseExpiresAt: past,
+        preCreateNextAttemptAt: past,
+      })
+      .where(eq(schema.scratchRuns.runId, runId));
+  }
+
+  it("IT-SID-09(d): leaves a live foreground launch alone, then recovers the real committed intent without waiting for turn completion", async () => {
+    const { runId, generator } = await pauseCommittedLocalLaunch();
+    const creates = fake.callsOf("createSession").length;
+    const prompts = fake.callsOf("sendPrompt").length;
+
+    // The ordinary missing-session grace expires before the foreground lease.
+    const pastGrace = new Date(Date.now() + 95_000);
+
+    const sweep = await runReconcileSweep({
+      db,
+      executionHosts: hosts,
+      now: () => pastGrace,
+    });
+
+    expect(sweep.crashed).toBe(0);
+    expect(
+      await advancePendingScratchInputPublications(db, {
+        executionHosts: hosts,
+      }),
+    ).toBe(false);
+    expect(
+      await recoverLocalPendingScratchRuns(db, { executionHosts: hosts }),
+    ).toBe(0);
+    expect(fake.callsOf("createSession")).toHaveLength(creates);
+
+    await expireLocalLaunch(runId);
+    const upload = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const detach = fake.onCall("uploadRuntimeObject", async () => {
+      upload.resolve();
+      await release.promise;
+    });
+    const published = advancePendingScratchInputPublications(db, {
+      executionHosts: hosts,
+    });
+
+    try {
+      await Promise.race([
+        upload.promise,
+        published.then(() => {
+          throw new Error("Worker did not claim the upload");
+        }),
+      ]);
+      // The interrupted foreground resumes after the worker acquires the
+      // publication lease. It must yield without publishing or settling.
+      await expect(generator.next()).resolves.toMatchObject({
+        done: true,
+        value: {
+          runId,
+          status: { dialogStatus: "Starting", runStatus: "Running" },
+        },
+      });
+      expect(fake.callsOf("createSession")).toHaveLength(creates);
+    } finally {
+      detach();
+      release.resolve();
+    }
+    await expect(published).resolves.toBe(true);
+
+    const gate = Promise.withResolvers<void>();
+    const remove = fake.onCall("sendPrompt", () => gate.promise);
+
+    try {
+      const recovered = recoverLocalPendingScratchRuns(db, {
+        executionHosts: hosts,
+      });
+      let settled = false;
+
+      void recovered.then(() => {
+        settled = true;
+      });
+      await vi.waitFor(
+        () => expect(fake.callsOf("sendPrompt")).toHaveLength(prompts + 1),
+        { timeout: 5000 },
+      );
+      await vi.waitFor(() => expect(settled).toBe(true));
+      expect(await recovered).toBe(1);
+      expect(fake.callsOf("createSession")).toHaveLength(creates + 1);
+      const [attachment] = await db
+        .select()
+        .from(schema.scratchAttachments)
+        .where(
+          and(
+            eq(schema.scratchAttachments.runId, runId),
+            eq(schema.scratchAttachments.kind, "uploaded_file"),
+          ),
+        );
+
+      expect(attachment?.ordinal).toBe(1);
+      expect(attachment?.runtimeObjectId).toBeTruthy();
+      expect(
+        fake.callsOf("sendPrompt").at(-1)?.envelope?.payload,
+      ).toMatchObject({
+        prompt: expect.stringContaining("Inspect recovered local upload"),
+        contentBlocks: expect.arrayContaining([
+          expect.objectContaining({
+            type: "runtime_object",
+            objectId: attachment?.runtimeObjectId,
+          }),
+        ]),
+      });
+    } finally {
+      remove();
+      gate.resolve();
+    }
+    await vi.waitFor(
+      async () => {
+        const [row] = await db
+          .select()
+          .from(schema.scratchRuns)
+          .where(eq(schema.scratchRuns.runId, runId));
+
+        expect(row?.dialogStatus).toBe("WaitingForUser");
+      },
+      { timeout: 5000 },
+    );
+  });
+
+  it.each(["blocked", "abandoned", "missing", "unlinked", "changed"] as const)(
+    "IT-SID-09(d): refuses a %s launch capture without creating a session or sending a partial prompt",
+    async (failure) => {
+      const { runId } = await pauseCommittedLocalLaunch();
+      const creates = fake.callsOf("createSession").length;
+      const prompts = fake.callsOf("sendPrompt").length;
+      const [capture] = await db
+        .select()
+        .from(schema.scratchTurnInputCaptures)
+        .where(eq(schema.scratchTurnInputCaptures.runId, runId));
+
+      await expireLocalLaunch(runId);
+      if (failure === "missing") {
+        await db
+          .delete(schema.scratchTurnInputCaptures)
+          .where(eq(schema.scratchTurnInputCaptures.runId, runId));
+      } else if (failure === "blocked" || failure === "abandoned") {
+        await abandonScratchTurnInputCapture(
+          db,
+          capture!.id,
+          failure,
+          "transfer_interrupted",
+          { executionHosts: hosts },
+        );
+      } else {
+        await advancePendingScratchInputPublications(db, {
+          executionHosts: hosts,
+        });
+        if (failure === "unlinked") {
+          await db
+            .delete(schema.scratchAttachments)
+            .where(
+              and(
+                eq(schema.scratchAttachments.runId, runId),
+                eq(schema.scratchAttachments.kind, "uploaded_file"),
+              ),
+            );
+        } else {
+          await db
+            .update(schema.scratchTurnInputItems)
+            .set({ value: "different context" })
+            .where(
+              and(
+                eq(schema.scratchTurnInputItems.runId, runId),
+                eq(schema.scratchTurnInputItems.kind, "text_note"),
+              ),
+            );
+        }
+      }
+      await recoverLocalPendingScratchRuns(db, { executionHosts: hosts });
+      expect(fake.callsOf("createSession")).toHaveLength(creates);
+      expect(fake.callsOf("sendPrompt")).toHaveLength(prompts);
+      const [row] = await db
+        .select()
+        .from(schema.runs)
+        .where(eq(schema.runs.id, runId));
+
+      expect(row?.status).toBe("Failed");
+      const [assignment] = await db
+        .select()
+        .from(schema.executionAssignments)
+        .where(eq(schema.executionAssignments.runId, runId));
+
+      expect(assignment?.state).toBe("released");
+    },
+  );
+
+  it("IT-EDGE-SID-07: rolls back cancellation while waiting for the launch receipt lock", async () => {
+    const requestId = randomUUID();
+    const controller = new AbortController();
+    const generator = localUploadLaunch(requestId, controller.signal);
+    let step = await generator.next();
+
+    while (!step.done && step.value.stage !== "materializing")
+      step = await generator.next();
+    expect(step.done).toBe(false);
+    let pending!: ReturnType<typeof generator.next>;
+
+    await db.transaction(async (tx) => {
+      const key = JSON.stringify([projectId, userId, requestId]);
+
+      await tx.execute(
+        sql`SELECT pg_advisory_xact_lock(hashtextextended(${key}, 297312))`,
+      );
+      pending = generator.next();
+      await vi.waitFor(
+        async () => {
+          const result = await tx.execute(
+            sql`SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))`,
+          );
+
+          expect(result.rows).toHaveLength(1);
+        },
+        { timeout: 5000 },
+      );
+      controller.abort();
+    });
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+    expect(
+      await db
+        .select()
+        .from(schema.scratchRuns)
+        .where(eq(schema.scratchRuns.launchRequestId, requestId)),
+    ).toEqual([]);
+  });
+
+  it("IT-SID-10(b): validates idle local files against their original workspace and repository roots without sending a turn", async () => {
+    const prompts = fake.callsOf("sendPrompt").length;
+    const launch = await launchScratchRun(
       {
         body: {
           projectId,
           baseBranch: "main",
           runnerId: runnerRow.id,
           reasoningEffort: "high",
-          prompt: "control run",
-          attachments: [],
+          prompt: "",
+          attachments: [
+            { kind: "file_path", value: "README.md" },
+            { kind: "file_path", value: path.join(repoPath, "README.md") },
+          ],
         },
         userId,
       },
       { executionHosts: hosts },
     );
-    const [controlRun] = await db
-      .select({ executionDataPlaneMode: schema.runs.executionDataPlaneMode })
-      .from(schema.runs)
-      .where(eq(schema.runs.id, control.runId));
-    const [controlWs] = await db
-      .select()
-      .from(schema.workspaces)
-      .where(eq(schema.workspaces.runId, control.runId));
-    const [controlCap] = await db
-      .select()
-      .from(schema.scratchCapabilityProfiles)
-      .where(eq(schema.scratchCapabilityProfiles.runId, control.runId));
-    const [controlSession] = await db
-      .select()
-      .from(schema.runSessions)
-      .where(eq(schema.runSessions.runId, control.runId));
 
-    const crashedRunId = randomUUID();
-    const crashedMsgId = randomUUID();
-    const captureId = randomUUID();
-    const itemId = randomUUID();
-    const wsId = randomUUID();
-    const crashedWorktreePath = join(
-      worktreesDir,
-      "recovered-local",
-      crashedRunId,
-    );
-
-    await mkdir(crashedWorktreePath, { recursive: true });
-    const now = new Date();
-    const [localHostRow] = await db
-      .select()
-      .from(schema.executionHosts)
-      .where(eq(schema.executionHosts.kind, "local_direct"))
-      .limit(1);
-
-    await db.transaction(async (tx) => {
-      await tx.insert(schema.runs).values({
-        id: crashedRunId,
-        runKind: "scratch",
-        executionDataPlaneMode: controlRun!.executionDataPlaneMode,
-        projectId,
-        brainContext: false,
-        status: "Running",
-        currentStepId: "dialog",
-        flowVersion: "scratch",
-        flowRevision: "manual",
-        createdByUserId: userId,
-        startedAt: now,
-        resumeStartedAt: now,
-      });
-      await tx.insert(schema.runSessions).values({
-        id: randomUUID(),
-        runId: crashedRunId,
-        sessionName: "default",
-        runnerId: controlSession!.runnerId,
-        runnerResolutionTier: controlSession!.runnerResolutionTier,
-        capabilityAgent: controlSession!.capabilityAgent,
-        runnerSnapshot: controlSession!.runnerSnapshot,
-      });
-      await tx.insert(schema.scratchRuns).values({
-        runId: crashedRunId,
-        projectId,
-        name: "Recovered local run",
-        initialPrompt: "Inspect recovered local upload",
-        preCreateStage: "pending_inputs",
-        preCreateNextAttemptAt: new Date(now.getTime() - 1000),
-        preCreateDeadlineAt: new Date(now.getTime() + 600_000),
-        workMode: "auto",
-        reasoningEffort: "high",
-        planMode: "off",
-        baseBranch: "main",
-        baseCommit,
-        targetBranch: "main",
-        dialogStatus: "Starting",
-        createdByUserId: userId,
-        visibility: "private",
-        lastUserMessageAt: now,
-        updatedAt: now,
-      });
-      const assignmentId = randomUUID();
-
-      await tx.insert(schema.executionAssignments).values({
-        id: assignmentId,
-        runId: crashedRunId,
-        executionHostId: localHostRow!.id,
-        epoch: 1,
-        state: "active",
-        placementReason: "launch",
-      });
-      await tx
-        .update(schema.runs)
-        .set({ executionAssignmentId: assignmentId })
-        .where(eq(schema.runs.id, crashedRunId));
-      await tx.insert(schema.workspaces).values({
-        id: wsId,
-        runId: crashedRunId,
-        projectId,
-        branch: `maister/private-scratch/${crashedRunId}`,
-        worktreePath: crashedWorktreePath,
-        parentRepoPath: controlWs!.parentRepoPath,
-        baseCommit,
-      });
-      await tx.insert(schema.runMessages).values({
-        id: crashedMsgId,
-        runId: crashedRunId,
-        senderUserId: userId,
-        role: "user",
-        sequence: 1,
-        content: "Inspect recovered local upload",
-      });
-      await tx.insert(schema.scratchCapabilityProfiles).values({
-        id: randomUUID(),
-        runId: crashedRunId,
-        profileDigest: controlCap!.profileDigest,
-        materializedPath: controlCap!.materializedPath,
-        selectedMcpIds: [],
-        selectedSkillIds: [],
-        selectedRuleIds: [],
-        adapterLaunch: controlCap!.adapterLaunch,
-      });
-      await tx.insert(schema.scratchTurnInputCaptures).values({
-        id: captureId,
-        runId: crashedRunId,
-        messageId: crashedMsgId,
-        turnScopeKey: "launch",
-        actorUserId: userId,
-        executionAssignmentId: assignmentId,
-        assignmentEpoch: 1,
-        workspaceId: wsId,
-        manifestDigest: computeScratchTurnManifestDigest(normalizeScratchTurnInputs({
-          attachments: [],
-          uploadedFiles: [{ fileName: "recovered.txt", mimeType: "text/plain", byteSize: uploadBytes.byteLength, bytes: uploadBytes }],
-        })),
-        state: "staged",
-        nextAttemptAt: new Date(now.getTime() - 1000),
-        deadlineAt: new Date(now.getTime() + 600_000),
-      });
-      await tx.insert(schema.scratchTurnInputItems).values({
-        id: itemId,
-        captureId,
-        runId: crashedRunId,
-        ordinal: 0,
-        kind: "uploaded_file",
-        label: "recovered.txt",
-        value: "recovered.txt",
-        fileName: "recovered.txt",
-        mimeType: "text/plain",
-        byteSize: uploadBytes.byteLength,
-        sha256: uploadSha,
-        publicationState: "pending",
-      });
-      await tx.insert(schema.scratchTurnInputBytes).values({
-        itemId,
-        runId: crashedRunId,
-        bytes: Buffer.from(uploadBytes),
-        sha256: uploadSha,
-      });
-    });
-
-    if (mode !== "staged") {
-      if (mode === "missing")
-        await db.delete(schema.scratchTurnInputCaptures).where(eq(schema.scratchTurnInputCaptures.id, captureId));
-      else if (mode === "blocked")
-        await abandonScratchTurnInputCapture(db, captureId, "blocked", "test_blocked", { executionHosts: hosts });
-      else
-        await db.update(schema.scratchRuns).set({ preCreateDeadlineAt: new Date(now.getTime() - 500) })
-          .where(eq(schema.scratchRuns.runId, crashedRunId));
-      await recoverLocalPendingScratchRuns(db, { executionHosts: hosts });
-      expect(await db.select().from(schema.executionCommands)
-        .where(and(eq(schema.executionCommands.runId, crashedRunId),
-          eq(schema.executionCommands.kind, "session.create")))).toHaveLength(0);
-      const [run] = await db.select().from(schema.runs).where(eq(schema.runs.id, crashedRunId));
-      expect(run.status).toBe("Failed");
-      const [owner] = await db.select().from(schema.executionAssignments)
-        .where(eq(schema.executionAssignments.runId, crashedRunId));
-      expect(owner.state).toBe("released");
-      expect(await db.select().from(schema.scratchTurnInputBytes)
-        .where(eq(schema.scratchTurnInputBytes.runId, crashedRunId))).toHaveLength(0);
-      return;
-    }
-    const recovered = await recoverLocalPendingScratchRuns(db, {
-      executionHosts: hosts,
-    });
-
-    expect(recovered).toBeGreaterThanOrEqual(1);
-
-    const atts = await db
-      .select()
-      .from(schema.scratchAttachments)
-      .where(eq(schema.scratchAttachments.runId, crashedRunId));
-
-    expect(atts).toHaveLength(1);
-    expect(atts[0]?.fileName).toBe("recovered.txt");
-    expect(atts[0]?.ordinal).toBe(0);
-    expect(atts[0]?.runtimeObjectId).toBeTruthy();
-
+    expect(launch.status.dialogStatus).toBe("WaitingForUser");
+    expect(fake.callsOf("sendPrompt")).toHaveLength(prompts);
     expect(
-      await db
-        .select()
-        .from(schema.scratchTurnInputBytes)
-        .where(eq(schema.scratchTurnInputBytes.runId, crashedRunId)),
-    ).toEqual([]);
-
-    const [srAfter] = await db
-      .select({
-        dialogStatus: schema.scratchRuns.dialogStatus,
-        preCreateStage: schema.scratchRuns.preCreateStage,
-      })
-      .from(schema.scratchRuns)
-      .where(eq(schema.scratchRuns.runId, crashedRunId));
-
-    expect(srAfter?.preCreateStage).toBe("create_issued");
-    expect(["Running", "WaitingForUser"]).toContain(srAfter?.dialogStatus);
+      fake.callsOf("createSession").at(-1)?.envelope?.payload,
+    ).toMatchObject({
+      validateWorkspaceFiles: [
+        "README.md",
+        { root: "repo", relativePath: "README.md" },
+      ],
+    });
   });
 
   it("IT-SID-10(b): carries remote-only workspace_file_ref with worktreePath: null, enforces workspaceFileRefV1 capability, rejects invalid paths cleanly, and validates path-only idle metadata without prompting", async () => {
@@ -1768,8 +1958,11 @@ describe("Phase 4 — Durable Scratch Launch Resources (T22–T24)", () => {
         outcome: "dispatched",
         prompted: false,
       });
-      expect(modernFake.callsOf("createSession").at(-1)).toMatchObject({
-        envelope: { payload: { workspaceFileChecks: ["remote-only/spec.md"] } },
+      expect(
+        modernFake.callsOf("createSession").at(-1)?.envelope?.payload,
+      ).toMatchObject({
+        executionWorkspaceId: idleWsId,
+        validateWorkspaceFiles: ["remote-only/spec.md"],
       });
       expect(modernFake.callsOf("sendPrompt").length).toBe(promptsBeforeIdle);
       const [idleScratch] = await db

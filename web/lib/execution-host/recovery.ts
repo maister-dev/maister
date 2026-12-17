@@ -53,6 +53,7 @@ import {
   RuntimeObjectEvidenceError,
 } from "./runtime-object-evidence";
 import { runEventWakeBus } from "./events/run-wake";
+import { isAbandonedScratchAttachment } from "./runtime-object-holds";
 import {
   settleSteerCommand,
   type SteerOutcome,
@@ -116,6 +117,95 @@ function ageMs(row: ExecutionCommand, now: Date): number {
   const since = row.deliveringSince ?? row.updatedAt;
 
   return now.getTime() - since.getTime();
+}
+
+// Legacy WSS progress used PostgreSQL microseconds. Drizzle returns a Date,
+// so comparing that value to an untruncated timestamptz can never match.
+function observedUpload(row: ExecutionCommand) {
+  return and(
+    eq(executionCommands.id, row.id),
+    eq(executionCommands.state, row.state),
+    eq(executionCommands.attempts, row.attempts),
+    sql`date_trunc('milliseconds', ${executionCommands.updatedAt}) = ${row.updatedAt.toISOString()}::timestamptz`,
+  );
+}
+
+/** A stopped or abandoned Scratch publisher cannot resume. Only its original
+ * host's authoritative absence or explicit inactive V1 receipt proves that no
+ * writer remains. A V2 receipt carries no liveness information. */
+async function settleRetiredUpload(
+  db: Db,
+  row: ExecutionCommand,
+  receipt: CommandReceipt | null,
+  at: Date,
+  logger: Logger,
+): Promise<"folded" | "skippedInFlight" | null> {
+  return db.transaction(async (tx) => {
+    const [owner] = await tx
+      .select({
+        id: executionAssignments.id,
+        stop: executionAssignments.addressedStopRequestedAt,
+        state: executionAssignments.state,
+        current: runs.executionAssignmentId,
+      })
+      .from(executionAssignments)
+      .innerJoin(runs, eq(runs.id, executionAssignments.runId))
+      .where(
+        and(
+          eq(runs.id, row.runId),
+          eq(runs.runKind, "scratch"),
+          eq(executionAssignments.id, row.executionAssignmentId),
+          eq(executionAssignments.epoch, row.assignmentEpoch),
+          eq(executionAssignments.executionHostId, row.executionHostId),
+        ),
+      )
+      .for("share", { of: executionAssignments });
+    if (!owner) return null;
+    const stopped =
+      owner.stop && owner.state === "active" && owner.current === owner.id;
+    if (
+      !stopped &&
+      (!row.targetSessionId ||
+        !(await isAbandonedScratchAttachment(tx, row.targetSessionId)))
+    )
+      return null;
+    if (
+      (receipt && (receipt.evidenceV2 || receipt.inflight !== false)) ||
+      (row.state === "delivering" &&
+        (!row.deliveringSince ||
+          at.getTime() - row.deliveringSince.getTime() <
+            MULTI_WINDOW_ATTEMPT_DEADLINE_MS))
+    )
+      return "skippedInFlight";
+    const reason = stopped
+      ? "addressed_stop_after_object_interruption"
+      : "scratch_input_abandoned";
+    const [settled] = await tx
+      .update(executionCommands)
+      .set({
+        state: "failed",
+        transportState: receipt ? "acknowledged" : "not_sent",
+        completedAt: at,
+        updatedAt: at,
+        deliveringSince: null,
+        nextAttemptAt: null,
+        lastError: { reason },
+      })
+      .where(observedUpload(row))
+      .returning({ id: executionCommands.id });
+    if (settled)
+      logger.info(
+        {
+          commandId: row.id,
+          runId: row.runId,
+          assignmentId: owner.id,
+          reason,
+          receipt: receipt?.phase ?? "missing",
+        },
+        "scratch-upload-quiescent",
+      );
+    return settled ? "folded" : "skippedInFlight";
+  });
 }
 
 function envelopeFor(
@@ -804,16 +894,33 @@ export async function recoverExecutionCommands(
           summary[await foldReceipt(db, row, receipt, at, logger)] += 1;
           return;
         }
-        const claimed = await casTransition(db, row.id, ["queued"], row.attempts, {
-          state: "delivering", deliveringSince: at, nextAttemptAt: null,
-        }, { logger, now: at });
+        const claimed = await casTransition(
+          db,
+          row.id,
+          ["queued"],
+          row.attempts,
+          {
+            state: "delivering",
+            deliveringSince: at,
+            nextAttemptAt: null,
+          },
+          { logger, now: at },
+        );
         if (claimed.changed && claimed.row)
           summary[await foldReceipt(db, claimed.row, receipt, at, logger)] += 1;
         else summary.skippedInFlight += 1;
         return;
       }
-      if (row.state === "delivering" && !receipt?.inflight &&
-        (!row.nextAttemptAt || row.nextAttemptAt <= at)) {
+      const retired = await settleRetiredUpload(db, row, receipt, at, logger);
+      if (retired) {
+        summary[retired] += 1;
+        return;
+      }
+      if (
+        row.state === "delivering" &&
+        !receipt?.inflight &&
+        (!row.nextAttemptAt || row.nextAttemptAt <= at)
+      ) {
         // ADR-245 Decision B: recheck verified progress timestamp (updated_at)
         // inside the recovery CAS so a racing verified window_ack cannot be
         // clobbered by a stale recovery sweep.
@@ -827,14 +934,7 @@ export async function recoverExecutionCommands(
             transportState: "reconciliation_required",
             updatedAt: at,
           })
-          .where(
-            and(
-              eq(executionCommands.id, row.id),
-              eq(executionCommands.state, "delivering"),
-              eq(executionCommands.attempts, row.attempts),
-              eq(executionCommands.updatedAt, row.updatedAt),
-            ),
-          )
+          .where(observedUpload(row))
           .returning({ id: executionCommands.id });
         if (requeued) {
           logger.info(

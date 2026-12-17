@@ -2065,6 +2065,10 @@ async function runNewSession(
 > {
   const startedAt = Date.now();
   const { client } = execution;
+  const recipientRunner = {
+    adapter: ctx.runner?.adapter ?? ctx.executor.agent,
+    model: ctx.runner?.model ?? ctx.executor.model,
+  };
   let session: (CreateSessionResult & { hostSessionId: HostSessionId }) | null =
     null;
   let consumer: EventConsumer | null = null;
@@ -2158,10 +2162,7 @@ async function runNewSession(
               .readMediaQuestionVersion(
                 ctx.db ?? getDb(),
                 client.assignment.id,
-                {
-                  adapter: ctx.runner?.adapter ?? ctx.executor.agent,
-                  model: ctx.executor.model,
-                },
+                recipientRunner,
                 { domain: "flow" },
               )
           : undefined;
@@ -2268,10 +2269,10 @@ async function runNewSession(
         ctx.signal,
       );
       const mediaRecipient = promptOwner.variant === "node" && promptOwner.promptOrdinal > 0 && ctx.nodeAttemptId
-        ? { client, runId: ctx.runId, attemptId: ctx.nodeAttemptId, promptOrdinal: promptOwner.promptOrdinal }
+        ? { client, runId: ctx.runId, attemptId: ctx.nodeAttemptId, runner: recipientRunner, promptOrdinal: promptOwner.promptOrdinal }
         : null;
       const packageRecipient = ctx.formAnswerBindings?.length && ctx.nodeAttemptId
-        ? { client, runId: ctx.runId, attemptId: ctx.nodeAttemptId, bindings: ctx.formAnswerBindings }
+        ? { client, runId: ctx.runId, attemptId: ctx.nodeAttemptId, runner: recipientRunner, bindings: ctx.formAnswerBindings }
         : null;
       const mediaDelivery = mediaRecipient || packageRecipient ? await import("@/lib/services/flow-question-media-delivery") : null;
       const answerMedia = mediaRecipient && mediaDelivery

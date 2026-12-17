@@ -1,6 +1,7 @@
 import "server-only";
 
 import type { NoProgressDiagnostics } from "@/lib/runs/no-progress-diagnostics";
+import type { WorkspaceFileValidation } from "../../runtime/repository-path";
 import type { ClaudeNativePermissions } from "../../runtime/claude-native-permissions";
 import type { SharedMediaReceipt, SharedMediaWrite } from "../../runtime/s3-media-store";
 import type { LivePreviewContainer, LivePreviewProfile } from "../../runtime/live-preview-profile";
@@ -65,6 +66,7 @@ import {
   type CommandReceiptV2,
 } from "../../runtime/command-evidence";
 import {
+  CAPABILITY_PROFILE_HEADER,
   EXECUTION_HOST_KEY_HEADER,
   EXECUTION_HOST_KEY_PATTERN,
 } from "../../runtime/execution-host-address";
@@ -92,6 +94,7 @@ import {
   type MaisterErrorCode,
 } from "@/lib/errors";
 import { configuredSelectedExecutionEndpoint } from "@/lib/execution-host/selected-endpoint";
+import { legacyReceiptInFlight } from "@/lib/execution-host/command-receipt";
 import {
   WorkspaceRepositoryFilesSchema,
   WorkspaceChangePreviewSchema,
@@ -196,6 +199,7 @@ export type SupervisorRunnerInput = {
 export type CreateSessionInput = {
   packageSkillView?: PackageSkillView;
   addressedPackageSkills?: readonly AddressedPackageSkill[];
+  validateWorkspaceFiles?: readonly WorkspaceFileValidation[];
   stepId: string;
   nodeAttemptId?: string;
   // M42 (ADR-114): the logical Flow session this ACP process serves — stamped
@@ -2003,7 +2007,7 @@ export async function getCommandReceipt(
 
     if ("receiptVersion" in res.body) return parseCommandReceiptV2(res.body);
 
-    return { ...res.body, inflight: res.body.inflight === true };
+    return { ...res.body, inflight: legacyReceiptInFlight(res.body) };
   } catch (err) {
     if (httpStatusOf(err) === 404) return null;
     throw err;
@@ -2935,6 +2939,7 @@ export async function getExecutionHostCapabilities(): Promise<ExecutionHostDataP
     const res = await request<unknown>({
       method: "GET",
       path: "/capabilities",
+      headers: { [CAPABILITY_PROFILE_HEADER]: "2" },
       ctx: "getExecutionHostCapabilities",
       fallbackCode: "ACP_PROTOCOL",
       timeoutMs: ADMIN_READ_TIMEOUT_MS,

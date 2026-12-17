@@ -24,6 +24,7 @@ const claims = z.strictObject({
   capture: provenance,
 });
 export type LivePreviewCapture = z.infer<typeof provenance>;
+export { provenance as livePreviewCaptureSchema };
 
 function sign(encoded: string): Buffer {
   const key = process.env.MAISTER_LIVE_PREVIEW_CONTROL_KEY;

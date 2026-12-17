@@ -1406,7 +1406,7 @@ existing permanent command tombstone and cannot reactivate that command. The
 existing private state directory and Node 24 runtime provide storage and gating;
 no new service, mount, environment variable or port is required.
 
-The file carries a `PRAGMA user_version` (currently 23)
+The file carries a `PRAGMA user_version` (currently 28)
 that gates in-place migrations at open: a version-0 store (inline
 `UNIQUE (run_id, real_path)`, which blocked re-adoption after a release) is
 rebuilt under the partial index with every row kept; a fresh store starts at
@@ -1423,6 +1423,15 @@ is lost, the host mints a new key (unless pinned) — the web registrar then
 retires the idle old row or refuses registration while the old row still owns
 non-terminal runs; fences restart at the first command; handles are
 re-adopted lazily. Cross-host ACP resume is out of scope.
+
+**Version 28 (Implemented, ADR-245)** stores the adopted directory and optional
+repository identity in `workspaces.file_roots`. The Supervisor verifies the
+canonical path, device, inode and birth time before and after each file read.
+Existing handles retain their previous state. They can serve text and runtime
+objects but cannot prove the original file roots. Finish the old workload,
+release its workspace and adopt a fresh handle before using file references.
+The migration never derives identity from the path present at upgrade time.
+Back up the state directory before upgrading. Older binaries refuse version 28.
 
 **Version 23 (Implemented, IDX-12)** adds `session_process_run_idx` on
 `session_process_obligations (run_id, registered_at, command_id)`. The existing
@@ -1715,8 +1724,10 @@ Body validated by `SendPromptRequestSchema` (`stepId` must match
 the body MAY also carry an optional `contentBlocks` array (ACP `text` +
 `resource_link`/`resource` blocks). A `runtime_object` block instead carries an
 opaque object ID: the supervisor verifies its run and assignment epoch, resolves
-the host-private file internally, and forwards only the resulting confined ACP
-resource link. The manager never receives that path. Other ACP blocks are
+the host-private file internally and normally forwards a confined ACP resource
+link. For eligible Scratch images the host sends a bounded native ACP image
+under the [Scratch delivery contract](system-analytics/scratch-input-delivery.md#delivery-and-acceptance-boundaries).
+The manager never receives that path. Other ACP blocks are
 forwarded unchanged after session-bound URI confinement. `prompt` stays the
 plain-text equivalent. (Implemented — ADR-183) A prompt is a `new_work`
 admission, refused `409 PRECONDITION {reason: event_outbox_backpressure,

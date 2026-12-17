@@ -425,13 +425,18 @@ launch SSE streams work without raising limits on `/api/execution-host/v1/transf
 (which stays bounded at `8m`) or other routes. (Caddy: `reverse_proxy 127.0.0.1:3000`
 with `flush_interval -1` for `/api/runs/` and `/api/scratch-runs`.)
 
-This lineage reserves `0508` for execution command requests and `0509` for Scratch composite ownership. A database that applied the separate Scratch branch's `0508` requires a reviewed lineage migration before using this build. Preserve the original migration journal.
+This lineage reserves `0508` for execution command requests and `0509` for Scratch composite ownership. A database that applied the separate Scratch branch's `0508` or `0509` requires a reviewed lineage migration before using this build. Preserve the original migration journal.
 
-For ADR-245 multi-window outbound uploads and addressed Scratch input delivery,
-apply the ordered migrations through `0509`, update Web replicas before
-enabling new admission or multi-window relay writers, and upgrade enrolled
-workload/connector pairs; downlevel peers stay single-window (≤8 MiB) without
-breaking existing Runs.
+For [ADR-245](decisions/adr-245.md), drain older Web writers before applying
+migrations `0506` through `0520`. Upgrade all Web replicas before accepting
+new work, then upgrade workload and connector pairs together. Direct Web
+requests use `x-maister-capability-profile: 2`. Enrolled peers negotiate
+`capabilities.profile.v2` for WSS and HTTPS. Verify the observed flags for
+each live assignment. Older peers keep the single-window limit of 8 MiB and
+cannot handle workspace file references. Supervisor SQLite v29 is a one-way
+upgrade. Adopt a fresh workspace before sending file paths on an older
+handle that lacks a recorded root identity. Text and object inputs remain
+usable on that handle.
 
 ### Outbound supervisor TLS
 

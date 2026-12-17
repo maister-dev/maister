@@ -12,8 +12,16 @@ import { requireProjectAction } from "@/lib/authz";
 import { assertCompanyRunReadAccess } from "@/lib/agents/company-run-read-access";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { getDb } from "@/lib/db/client";
-import { mediaPublications, scratchAttachments, scratchTurnInputCaptures, scratchTurnInputItems } from "@/lib/db/schema";
-import { assertRunKnowledgeDisclosure, isRunKnowledgeUnavailable } from "@/lib/brain/knowledge-run-disclosure";
+import {
+  mediaPublications,
+  scratchAttachments,
+  scratchTurnInputItems,
+} from "@/lib/db/schema";
+import {
+  assertRunKnowledgeDisclosure,
+  isRunKnowledgeUnavailable,
+} from "@/lib/brain/knowledge-run-disclosure";
+import { SCRATCH_UPLOAD_PREFIX } from "@/lib/scratch-runs/attachments";
 import { assertLocalPackageAssistantActor } from "@/lib/scratch-runs/authorization";
 import { authorizeProjectScratchRun } from "@/lib/scratch-runs/visibility";
 import { authorizeRunMediaReader } from "@/lib/services/workspace-media";
@@ -55,12 +63,6 @@ export function authorizeProjectObjectRead(
   };
 }
 
-const PROVISIONAL_CAPTURE_STATES = [
-  "staged",
-  "publishing",
-  "abandoned",
-] as const;
-
 async function assertNotProvisionalScratchObject(
   loaded: RuntimeObjectWithRun,
 ): Promise<void> {
@@ -86,20 +88,16 @@ async function assertNotProvisionalScratchObject(
 
   if (committed) return;
 
-  if (loaded.object.logicalName.startsWith("scratch-upload/")) {
+  if (
+    loaded.object.logicalName.startsWith(SCRATCH_UPLOAD_PREFIX) ||
+    loaded.object.logicalName.startsWith("scratch-upload/")
+  ) {
     throw runtimeObjectNotFound();
   }
 
   const [provisionalItem] = await db
-    .select({
-      state: scratchTurnInputCaptures.state,
-      turnScopeKey: scratchTurnInputCaptures.turnScopeKey,
-    })
+    .select({ id: scratchTurnInputItems.id })
     .from(scratchTurnInputItems)
-    .innerJoin(
-      scratchTurnInputCaptures,
-      eq(scratchTurnInputItems.captureId, scratchTurnInputCaptures.id),
-    )
     .where(
       and(
         eq(scratchTurnInputItems.runId, loaded.object.runId),
@@ -108,15 +106,7 @@ async function assertNotProvisionalScratchObject(
     )
     .limit(1);
 
-  if (
-    provisionalItem &&
-    ((PROVISIONAL_CAPTURE_STATES as readonly string[]).includes(
-      provisionalItem.state,
-    ) ||
-      provisionalItem.turnScopeKey.startsWith("rebind-ask:"))
-  ) {
-    throw runtimeObjectNotFound();
-  }
+  if (provisionalItem) throw runtimeObjectNotFound();
 }
 
 async function authorizeCapturedObject(

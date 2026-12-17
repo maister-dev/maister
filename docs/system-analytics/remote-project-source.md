@@ -80,12 +80,12 @@ For reads, authorize the visible containing ref, commit and cursor on every page
 - **RPS-04:** `project_registration_intents` + `POST /api/projects/registrations` enforce admin authority, explicit authenticated personal-owner consent with expiry/revoke, unified `approvedGitLocator` (supporting HTTPS + SSH/SCP, rejecting local paths/credentials/redirects), and bounded default-ref/manifest proof.
 - **RPS-05:** `POST /api/projects` (`mode: "remote"`) commits project, roles, runner config, and dependency declarations atomically under `withRegistrationLock` + `lockRegistrationDecision`, preserving existing `execution_host_project_offers`/`grants` ACK flow and keeping setup closed until binding ACK.
 - **RPS-06:** Scoped non-Run reads serve trees, blobs, tags, visible-ref history, and diffs from B's approved source without synthetic Runs or pool debits, rechecking project grant and source revision on reply.
-- **RPS-07:** Remote inspection, fetch, and managed-checkout mutations use isolated `managed_project_checkouts` (`host-state` v28) and `project_host_operations`. Source replacement advances `execution_host_source_revision`, tombstones prior grants, and preserves historical Run provenance.
+- **RPS-07:** Remote inspection, fetch, and managed-checkout mutations use isolated `managed_project_checkouts` (`host-state` v29) and `project_host_operations`. Source replacement advances `execution_host_source_revision`, tombstones prior grants, and preserves historical Run provenance.
 - **RPS-08:** `project_config_persist_operations` and `project_config_push_intents` run checkout locks, exact file writes, commit, and separate push on B via `project_host_operations` with disjoint `repository_key` and crash recovery.
 - **RPS-09:** Board, task detail, launch dialogs, settings, and repository-backed Ask options consume immutable remote reads with `readBoard`/`readRepoFiles` separation and explicit unavailable/retry UX.
 - **RPS-10:** Human assessment, requalification, source wait, and `task_launch_intents` pin immutable remote content proofs and revisions without local tree hashing or remote Triager dependency.
 - **RPS-11:** `project_worktree_retry_source.sql` and `project_readonly_retry_source.sql` handle `source_kind = 'remote'` with `repo_path IS NULL` while keeping local `repositorySha256` digests byte-identical.
-- **RPS-12:** Additive `RPE-M1`..`RPE-M4` and SQLite v28 pass fresh, predecessor, master, and Scratch upgrades, reject unupgraded writers at PostgreSQL level, preserve L/D workflows, and support drain-first rollback.
+- **RPS-12:** Additive `RPE-M1`..`RPE-M4` and SQLite v29 pass fresh, predecessor, master, and Scratch upgrades, reject unupgraded writers at PostgreSQL level, preserve L/D workflows, and support drain-first rollback.
 
 ## Edge cases
 

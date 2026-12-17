@@ -18,6 +18,7 @@ import { safeErrorCauseChain } from "../../runtime/safe-error-cause";
 import { claudeContextWindow } from "../../runtime/acp-context";
 
 import { workloadAnthropicCredential } from "./workload-provider-credential";
+import { captureWorkspaceFileRoot } from "./workspace-file-root";
 import { preparePackageSkillHome } from "./package-skill-home";
 import { prepareProducerFiles, type ProducerFiles } from "./producer-files";
 import { HostRuntimeEventError } from "./host-runtime-errors";
@@ -190,6 +191,7 @@ export async function spawnSession(
     const logPath = join(dirname(workspace.logPath), `${sessionId}.log`);
 
     await mkdir(dirname(logPath), { recursive: true });
+    const runFileRoot = await captureWorkspaceFileRoot(dirname(logPath));
     const seedMonotonicId = 0;
     // M42 (ADR-114): a single-session run omits sessionName → "default".
     const sessionName = request.sessionName ?? "default";
@@ -407,6 +409,7 @@ export async function spawnSession(
       pid,
       startedAt: new Date().toISOString(),
       logPath,
+      runFileRoot,
       worktreePath: workspace.cwd,
       repoPath: workspace.repoPath,
       confineRoot: workspace.confineRoot,

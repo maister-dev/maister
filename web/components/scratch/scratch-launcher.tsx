@@ -360,7 +360,6 @@ export function ScratchLauncher({
 }: ScratchLauncherProps = {}): ReactElement {
   const t = useTranslations("scratch");
   const common = useTranslations("common");
-  const [branchAttempt, retryBranches] = useState(0);
   const tApiErrors = useTranslations("apiErrors");
   const workspace = useTranslations("productWorkspace");
   const router = useRouter();
@@ -369,7 +368,10 @@ export function ScratchLauncher({
   const requestedProjectId = initialProjectId ?? routeProjectId ?? "";
 
   const [options, setOptions] = useState<LaunchOptions | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [optionsState, setOptionsState] = useState<
+    "loading" | "ready" | "failed"
+  >("loading");
+  const [reloadOptions, setReloadOptions] = useState(0);
   const [pending, setPending] = useState(false);
   const [selectedVisibility, setSelectedVisibility] =
     useState<ScratchVisibility>("private");
@@ -419,7 +421,7 @@ export function ScratchLauncher({
   if (optionsProjectId !== projectId) {
     setOptionsProjectId(projectId);
     setPlacementSelection("inherit");
-    setLoading(true);
+    setOptionsState("loading");
     setError(null);
   }
 
@@ -450,20 +452,31 @@ export function ScratchLauncher({
         return (await response.json()) as LaunchOptions;
       })
       .then((payload) => {
+        if (controller.signal.aborted) return;
         const nextProjectId = payload.selectedProjectId ?? "";
+
+        if (projectId && nextProjectId !== projectId) {
+          setOptionsState("failed");
+
+          return;
+        }
         const sameProject =
           lastLoadedProjectIdRef.current !== null &&
           lastLoadedProjectIdRef.current === nextProjectId;
 
         lastLoadedProjectIdRef.current = nextProjectId;
         setOptions(payload);
+        setOptionsState("ready");
         setProjectId(nextProjectId);
         setBaseBranch((current) =>
           sameProject &&
           current &&
           (payload.branchesUnavailable || payload.branches.includes(current))
             ? current
-            : (payload.defaultBaseBranch ?? payload.branches[0] ?? ""),
+            : payload.defaultBaseBranch &&
+                payload.branches.includes(payload.defaultBaseBranch)
+              ? payload.defaultBaseBranch
+              : (payload.branches[0] ?? ""),
         );
         setRunnerId((current) =>
           sameProject &&
@@ -472,7 +485,7 @@ export function ScratchLauncher({
             (runner) => runner.id === current && runner.enabled && runner.ready,
           )
             ? current
-            : (payload.defaultRunnerId ?? payload.runners[0]?.id ?? ""),
+            : (payload.defaultRunnerId ?? ""),
         );
         if (!sameProject) {
           setBranchName("");
@@ -496,14 +509,14 @@ export function ScratchLauncher({
       })
       .catch(() => {
         if (controller.signal.aborted) return;
-        setError(t("errorGeneric"));
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) setLoading(false);
+        setOptionsState("failed");
       });
 
     return () => controller.abort();
-  }, [projectId, placementSelection, branchAttempt]);
+  }, [projectId, placementSelection, reloadOptions]);
+
+  const optionsReady =
+    optionsState === "ready" && options?.selectedProjectId === projectId;
 
   const selectedProject = useMemo(
     () => options?.projects.find((project) => project.id === projectId) ?? null,
@@ -555,11 +568,11 @@ export function ScratchLauncher({
     selectedCount(mcpIds, ruleIds, agentDefinitionIds, restrictionIds) +
     (options?.capabilities.skills.length ?? 0);
   const canSubmit =
+    optionsReady &&
     !!projectId &&
     !!baseBranch &&
-    !!options?.branches.includes(baseBranch) &&
+    options.branches.includes(baseBranch) &&
     !options.branchesUnavailable &&
-    !loading &&
     !!runnerId &&
     Boolean(selectedRunner?.enabled && selectedRunner.ready) &&
     (files.length === 0 || prompt.trim().length > 0) &&
@@ -598,11 +611,14 @@ export function ScratchLauncher({
     if (fileInputRef.current) fileInputRef.current.value = "";
   }
 
-  const placement = options?.placement;
+  const placement =
+    options?.selectedProjectId === projectId ? options.placement : undefined;
+  const hasSelectablePlacement = Boolean(
+    placement &&
+    (placement.choices.length > 0 || placement.autoPlacementEnabled),
+  );
   const machineSelectOptions = useMemo(() => {
-    if (!placement || (!placement.choices.length && !placement.autoPlacementEnabled)) {
-      return [];
-    }
+    if (!placement) return [];
     const defaultHost = placement.defaultExecutionHostId
       ? placement.choices.find(
           (choice) => choice.id === placement.defaultExecutionHostId,
@@ -623,7 +639,6 @@ export function ScratchLauncher({
       })),
     ];
   }, [placement, t]);
-  const hasSelectablePlacement = machineSelectOptions.length > 0;
 
   function openAcceptedRun(result: ScratchLaunchResponse): void {
     if (onLaunched) {
@@ -660,6 +675,7 @@ export function ScratchLauncher({
     event: React.FormEvent<HTMLFormElement>,
   ): Promise<void> {
     event.preventDefault();
+    if (!canSubmit) return;
     setPending(true);
     setError(null);
     setAcceptedRun(null);
@@ -799,9 +815,12 @@ export function ScratchLauncher({
     }
   }
 
-  if (loading && !options) {
+  if (optionsState === "loading" && !options) {
     return (
-      <div className="rounded-lg border border-line bg-paper px-4 py-5 font-mono text-[12px] text-mute">
+      <div
+        className="rounded-lg border border-line bg-paper px-4 py-5 font-mono text-[12px] text-mute"
+        role="status"
+      >
         {t("loadingOptions")}
       </div>
     );
@@ -1038,21 +1057,26 @@ export function ScratchLauncher({
           <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
             <div className="flex min-w-0 flex-wrap items-center gap-2">
               <div className="flex min-w-0 items-center gap-1.5">
-                {selectedRunner ? (
+                {optionsReady && selectedRunner ? (
                   <AgentMark agent={selectedRunner.capabilityAgent} />
                 ) : null}
                 <SelectField
                   aria-label={t("runner")}
                   className="max-w-[260px]"
-                  options={(options?.runners ?? []).map((runner) => ({
-                    value: runner.id,
-                    label: runner.ready
-                      ? runner.displayLabel
-                      : `${runner.displayLabel} / NotReady`,
-                    disabled: !runner.enabled || !runner.ready,
-                  }))}
+                  disabled={!optionsReady || pending}
+                  options={(optionsReady ? options.runners : []).map(
+                    (runner) => ({
+                      value: runner.id,
+                      label: runner.ready
+                        ? runner.displayLabel
+                        : t("runnerUnavailable", {
+                            label: runner.displayLabel,
+                          }),
+                      disabled: !runner.enabled || !runner.ready,
+                    }),
+                  )}
                   size="sm"
-                  value={runnerId}
+                  value={optionsReady ? runnerId : ""}
                   onChange={setRunnerId}
                 />
               </div>
@@ -1161,7 +1185,12 @@ export function ScratchLauncher({
                 options={machineSelectOptions}
                 size="sm"
                 value={placementSelection}
-                onChange={setPlacementSelection}
+                onChange={(selection) => {
+                  if (selection === placementSelection) return;
+                  setOptionsState("loading");
+                  setError(null);
+                  setPlacementSelection(selection);
+                }}
               />
             </div>
           ) : (
@@ -1174,7 +1203,7 @@ export function ScratchLauncher({
             <ProjectIcon />
             <SelectField
               aria-label={t("project")}
-              disabled={projectConversation}
+              disabled={projectConversation || pending}
               options={(options?.projects ?? []).map((project) => ({
                 value: project.id,
                 label: project.name,
@@ -1188,13 +1217,17 @@ export function ScratchLauncher({
             <BranchIcon />
             <SelectField
               aria-label={t("baseBranch")}
-
-              options={(options?.branches ?? []).map((branch) => ({
+              disabled={!optionsReady || pending}
+              options={(optionsReady ? options.branches : []).map((branch) => ({
                 value: branch,
                 label: branch,
               }))}
               size="sm"
-              value={options?.branches.includes(baseBranch) ? baseBranch : ""}
+              value={
+                optionsReady && options.branches.includes(baseBranch)
+                  ? baseBranch
+                  : ""
+              }
               onChange={setBaseBranch}
             />
             {options?.branchesUnavailable ? (
@@ -1204,8 +1237,8 @@ export function ScratchLauncher({
                   type="button"
                   className="underline"
                   onClick={() => {
-                    setLoading(true);
-                    retryBranches((value) => value + 1);
+                    setOptionsState("loading");
+                    setReloadOptions((value) => value + 1);
                   }}
                 >
                   {common("retry")}
@@ -1298,6 +1331,34 @@ export function ScratchLauncher({
           />
         </div>
       </details>
+
+      {optionsState === "loading" ? (
+        <p className="text-sm text-mute" role="status">
+          {t("loadingOptions")}
+        </p>
+      ) : optionsState === "failed" || (optionsReady && !runnerId) ? (
+        <div
+          className="flex items-center gap-2 text-sm text-ink-2"
+          role="status"
+        >
+          <span>
+            {optionsState === "failed"
+              ? t("optionsUnavailable")
+              : t("chooseReadyRunner")}
+          </span>
+          <Button
+            size="sm"
+            type="button"
+            variant="secondary"
+            onClick={() => {
+              setOptionsState("loading");
+              setReloadOptions((current) => current + 1);
+            }}
+          >
+            {t("retryOptions")}
+          </Button>
+        </div>
+      ) : null}
 
       {launchStage ? (
         <div

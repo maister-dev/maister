@@ -787,14 +787,13 @@ stateDiagram-v2
   spawn** happens during entry (D1, D10). Native/global agent commands are not
   shown yet because no session exists.
 - **Submit (Implemented).** Materialization runs for the **final** chosen runner
-  (broad policy below) and the supervisor session is spawned. Launch progress
-  streams on the launch POST's OWN `text/event-stream` response (NOT the run
-  SSE — the run row and its stream do not exist until launch finishes; sub-plan
-  2026-06-17, Option 2) as staged frames `precondition → worktree_created →
-  materializing(<adapter>) → spawning → session_ready`, then a terminal
-  `scratch.launch_result` frame; the launcher renders a live loader instead of
-  freezing, and cancelling (client disconnect) GCs the worktree/session
-  pre-commit or marks the run Crashed post-commit (D9, FR-F1/FR-F2).
+  (broad policy below). The launch POST streams progress until the terminal
+  result or sanitized error. Local worktree creation and materialization run
+  before commit. The first committed frame supplies the Run ID and dialog URL
+  at `spawning` (local) or `workspace_preparing` (addressed). The launcher
+  opens the durable Run, which may still be `Pending` or `Starting`. Only
+  acknowledged sessions can emit `session_ready`. See the
+  [launch stream contract](../api/async/web-runs.asyncapi.yaml).
 - **Running (Designed).** Autocomplete keeps the static project-skill catalog as
   the floor, then adds the live ACP `available_commands_update` snapshot
   (latest-wins per session — the feature stops discarding this event) plus static
@@ -944,7 +943,7 @@ An accepted private lesson retains the exact personal revisions and project gran
 | --- | --- |
 | Invisible project or project without membership | `409 PRECONDITION`; no filesystem or supervisor side effects. |
 | Missing/unready runner override or unsupported runner profile | `409 PRECONDITION` or `503 EXECUTOR_UNAVAILABLE` depending on validation vs runtime availability. |
-| Empty prompt (or empty `application/json` message without uploaded files) or malformed JSON/multipart payload | `400 CONFIG`; no launch/message side effects. Image-only follow-up messages are accepted over `multipart/form-data` with at least one `files` part ([`clipboard-image-paste.md`](clipboard-image-paste.md)). |
+| Empty input | A launch without a prompt or uploaded files opens a waiting dialog. A binary launch requires a prompt. A follow-up with empty content requires a `file_path` in either encoding or a binary `files` part, including a [pasted image](clipboard-image-paste.md). Notes and issue URLs alone are insufficient. Invalid requests return `400 CONFIG` without side effects. |
 | Invalid base branch or branch name | `409 PRECONDITION`; no worktree is created. |
 | Scratch branch already exists or worktree path is occupied | `409 PRECONDITION` or `409 CONFLICT`; no supervisor session is started. |
 | Shared live-session capacity is full | `409 CONFLICT` or `409 PRECONDITION`; launch capacity is not queued (the message queue is per dialog and server-side — ADR-182). |
@@ -967,7 +966,7 @@ An accepted private lesson retains the exact personal revisions and project gran
 | A stop or discard races another terminal writer | Re-read under the run's locks, stop writes nothing once the dialog is terminal and discard once it is `Done \| Abandoned`, so the loser emits nothing and `run.abandoned` is emitted once (2026-09-27 review fix). |
 | Promote merge conflict | `409 CONFLICT`; run remains `Review` and the worktree stays available. |
 | Shared lifecycle drop from scratch detail | Preserve first, remove only a MAIster-owned worktree, set `removed_at`, and mark non-`Done` runs/dialog metadata `Abandoned`. |
-| Composer launch canceled mid-stream (Implemented — FR-F2) | A client disconnect aborts at the next stage boundary: pre-commit (during `materializing`) it GCs the worktree+branch; post-commit it marks the run `Crashed` (a tracked row, not an orphan). No orphan worktree/session remains. |
+| Composer launch canceled mid-stream (Implemented — FR-F2) | Before commit the server cancels preparation and cleans up the temporary worktree and branch. After commit a disconnect leaves the Run with its durable owner. Retry the same `requestId` to recover a lost response. Use Stop when available to request quiescence. |
 | Recovering a `Crashed` scratch run under `<RunStreamProvider>` (`EDGE-PERF-05`, Implemented) | Opening a `Crashed` scratch run holds 0 `/api/runs/{runId}/stream` sockets; a successful `recover()` calls `router.refresh()` so `ScratchRunDetailLayout` re-renders with `Running` and re-activates `<RunStreamProvider>` without wiping error alerts or re-fetching the static capability catalog. |
 | `EDGE-VIS-01` *(Implemented)*: Non-author (including global admin) requests `private` scratch route (`/api/scratch-runs/{runId}*`, `/api/runs/{runId}/*`, `/api/v1/ext/runs/{runId}*`, HITL) | Browser routes use their unavailable Run `404` or RSC `notFound()`. External Run routes use generic `404 NOT_FOUND`. Both omit private content. |
 | `EDGE-VIS-02` *(Implemented)*: Author of a `private` scratch is removed from the project | Author receives `404 PRECONDITION { reason: "run_unavailable" }` on point routes and the run disappears from all lists and rails. |

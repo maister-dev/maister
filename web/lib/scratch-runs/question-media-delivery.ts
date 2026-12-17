@@ -45,22 +45,16 @@ function unavailable(): never {
   );
 }
 
-/** Project only accepted files belonging to the exact native answer and current host assignment. */
-export async function readScratchQuestionMediaForPrompt(
+/** Resolve the original accepted publications and lock the answer owner's grants. */
+export async function readAuthorizedScratchAnswerSources(
   tx: Db,
   input: Readonly<{
     runId: string;
     assignmentId: string;
-    assignmentEpoch: number;
     operationId: string | null;
   }>,
-): Promise<StoredScratchAttachment[]> {
-  const {
-    runId,
-    assignmentId,
-    assignmentEpoch,
-    operationId,
-  } = input;
+) {
+  const { runId, assignmentId, operationId } = input;
 
   if (!operationId?.startsWith("scratch-ask:")) return [];
   const requestId = operationId.slice("scratch-ask:".length);
@@ -120,26 +114,62 @@ export async function readScratchQuestionMediaForPrompt(
     runId,
   ]);
 
+  return rows.map(({ object, publication }) => {
+    if (
+      !object?.sha256 ||
+      object.sizeBytes === null ||
+      object.state !== "available" ||
+      object.kind !== "attachment" ||
+      object.logicalName !== STRUCTURED_ASK_UPLOAD_OBJECT_NAME ||
+      publication?.state !== "available" ||
+      publication.sha256 !== object.sha256 ||
+      publication.sizeBytes !== object.sizeBytes ||
+      typeof publication.sourceWitness.name !== "string"
+    )
+      unavailable();
+
+    return {
+      object,
+      publication,
+      name: publication.sourceWitness.name,
+      sha256: object.sha256,
+    };
+  });
+}
+
+/** Project only accepted files belonging to the exact native answer and current host assignment. */
+export async function readScratchQuestionMediaForPrompt(
+  tx: Db,
+  input: Readonly<{
+    runId: string;
+    assignmentId: string;
+    assignmentEpoch: number;
+    operationId: string | null;
+  }>,
+): Promise<StoredScratchAttachment[]> {
+  const { runId, assignmentId, assignmentEpoch, operationId } = input;
+
+  if (!operationId?.startsWith("scratch-ask:")) return [];
+  const requestId = operationId.slice("scratch-ask:".length);
+  const rows = await readAuthorizedScratchAnswerSources(tx, input);
   const result: StoredScratchAttachment[] = [];
 
-  for (const { object: originalObject, publication } of rows) {
-    const name = publication?.sourceWitness.name;
+  for (const { object: originalObject, publication, name, sha256 } of rows) {
     let object = originalObject;
 
     if (
-      originalObject &&
-      (originalObject.executionAssignmentId !== assignmentId ||
-        originalObject.assignmentEpoch !== assignmentEpoch)
+      originalObject.executionAssignmentId !== assignmentId ||
+      originalObject.assignmentEpoch !== assignmentEpoch
     ) {
-      if (!publication?.sha256) unavailable();
       const reboundId = scratchAskRebindObjectId({
         runId,
         assignmentId,
         assignmentEpoch,
         hitlRequestId: requestId,
         publicationId: publication.id,
-        sha256: publication.sha256,
+        sha256,
       });
+
       const [rebound] = await tx
         .select()
         .from(executionRuntimeObjects)
@@ -151,23 +181,19 @@ export async function readScratchQuestionMediaForPrompt(
         )
         .limit(1);
 
-      object = rebound ?? null;
+      if (
+        !rebound ||
+        rebound.kind !== "attachment" ||
+        rebound.logicalName !== STRUCTURED_ASK_UPLOAD_OBJECT_NAME ||
+        rebound.state !== "available" ||
+        rebound.executionAssignmentId !== assignmentId ||
+        rebound.assignmentEpoch !== assignmentEpoch ||
+        rebound.sha256 !== sha256 ||
+        rebound.sizeBytes !== publication.sizeBytes
+      )
+        unavailable();
+      object = rebound;
     }
-
-    if (
-      typeof name !== "string" ||
-      !object?.sha256 ||
-      object.sizeBytes === null ||
-      object.kind !== "attachment" ||
-      object.logicalName !== STRUCTURED_ASK_UPLOAD_OBJECT_NAME ||
-      object.state !== "available" ||
-      object.executionAssignmentId !== assignmentId ||
-      object.assignmentEpoch !== assignmentEpoch ||
-      publication?.state !== "available" ||
-      publication.sha256 !== object.sha256 ||
-      publication.sizeBytes !== object.sizeBytes
-    )
-      unavailable();
 
     result.push({
       kind: "uploaded_file",
@@ -175,7 +201,7 @@ export async function readScratchQuestionMediaForPrompt(
       fileName: name,
       label: name,
       mimeType: publication.verifiedMediaType,
-      sha256: object.sha256,
+      sha256,
       byteSize: Number(object.sizeBytes),
       storagePath: null,
     });

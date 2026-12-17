@@ -1,6 +1,8 @@
 import { requireLocalProjectPath } from "@/lib/project-source";
 import "server-only";
 
+import type { Db as ExecutionDb } from "@/lib/execution-host/db";
+import type { LocalScratchLaunch } from "./launch-commit";
 import type { AmbientMemoryBundle } from "@/lib/brain/ambient-context";
 import type {
   RunStatus,
@@ -42,7 +44,6 @@ import { PROJECT_DEFAULT_RUNNER_READINESS } from "../../../runtime/execution-hos
 import {
   assertScratchCreateContinuation,
   completeOwnedScratchCreate,
-  dispatchOwnedScratchCreatePrompt,
   ScratchCreateHandoffPending,
 } from "./create-continuation";
 import {
@@ -66,11 +67,15 @@ import {
   applyScratchCheckpointTree,
   resolveScratchCheckpointParent,
 } from "./checkpoint-worktree";
+import {
+  claimLocalScratchCreate,
+  prepareOwnedScratchCreate,
+} from "./owned-create-dispatch";
 import { scratchQuestionFacade } from "./question-facade";
 import { issueScratchKnowledgeFacade } from "./knowledge-credential";
 
 import { readActiveDeliveryLease } from "@/lib/execution-host/enrollment/session-lease";
-import { idleWorkspaceChecks, requireScratchFileSupport } from "./workspace-files";
+import { requireScratchFileSupport } from "./workspace-files";
 
 import { pgErrorOf } from "@/lib/db/pg-error";
 import { evaluateHostCapability } from "@/lib/execution-host/capability-decision";
@@ -113,16 +118,15 @@ import { claimAddressedRunStop, settleAddressedWorkloadStops } from "@/lib/execu
 import { runEventWakeBus } from "@/lib/execution-host/events/run-wake";
 import {
   buildScratchPreCreateIntent,
+  computeScratchSetupDigest,
+  SCRATCH_PRE_CREATE_LEASE_MS,
   persistScratchTurnInputCaptureInTx,
   prepareHostOwnedScratchSetup,
   SCRATCH_PRE_CREATE_DEADLINE_MS,
-  readPublishedLocalLaunch,
 } from "@/lib/scratch-runs/launch-commit";
-import { restoreLocalMcp } from "@/lib/scratch-runs/respawn";
 import {
   abandonScratchTurnInputCapture,
-  assertCaptureLeaseCurrent,
-  type ScratchPublicationLease,
+  assertScratchPublicationOwner,
   publishScratchTurnInputCaptureById,
 } from "@/lib/scratch-runs/input-publication";
 import {
@@ -188,7 +192,10 @@ import {
   materializeAdapterCapabilityHome,
   materializeFlowAuthoringSkill,
 } from "@/lib/capabilities/adapter-home";
-import { materializeCapabilityProfile } from "@/lib/capabilities/materialize";
+import {
+  materializeCapabilityProfile,
+  prepareAddressedCapabilityProfile,
+} from "@/lib/capabilities/materialize";
 import {
   appendPackageSkillsPrompt,
   workspacePackageSkillsPrompt,
@@ -226,7 +233,10 @@ import {
   validateScratchAttachments,
 } from "@/lib/scratch-runs/attachments";
 import {
+  abandonScratchQuestionRebind,
+  commitScratchQuestionRebind,
   rebindScratchQuestionMediaForEpoch,
+  type ScratchQuestionRebind,
   rebindScratchTurnUploadsForEpoch,
 } from "@/lib/scratch-runs/epoch-rebind";
 import {
@@ -234,7 +244,6 @@ import {
   settleScratchTerminalInTx,
   type AbandonedProvisionalObjectBatch,
 } from "@/lib/scratch-runs/pending-settlement";
-import { readScratchQuestionMediaForPrompt } from "@/lib/scratch-runs/question-media-delivery";
 import {
   deterministicRuntimeObjectId,
   publishRuntimeObject,
@@ -289,7 +298,6 @@ import {
   localHost,
   mintPlacement,
   publishCapabilityBundle,
-  releaseAssignmentForRun,
   type BoundClient,
   type ExecutionHosts,
   type HostAdminClient,
@@ -1069,7 +1077,7 @@ export async function markScratchCrashed(args: {
   // transition across transactions.
   preCreateFence?:
     | {
-        mode: "claimed_for_create";
+        mode: "claimed_for_create" | "pending_inputs" | "ready_for_create";
         leaseToken?: string;
       }
     | {
@@ -1137,8 +1145,8 @@ export async function markScratchCrashed(args: {
         args.preCreateFence.leaseToken === undefined ||
         scratch.preCreateLeaseToken === args.preCreateFence.leaseToken;
       const fenceMatches =
-        args.preCreateFence.mode === "claimed_for_create"
-          ? scratch.preCreateStage === "claimed_for_create" && leaseMatches
+        args.preCreateFence.mode !== "create_failed"
+          ? scratch.preCreateStage === args.preCreateFence.mode && leaseMatches
           : (scratch.preCreateStage === "claimed_for_create" && leaseMatches) ||
             (scratch.preCreateStage === "create_issued" &&
               scratch.dialogStatus === "Starting");
@@ -1159,7 +1167,7 @@ export async function markScratchCrashed(args: {
 
       // B3: Never terminate a Run from pre-create lease/deadline recovery once a
       // session.create command has already been durably admitted for this assignment.
-      if (args.preCreateFence.mode === "claimed_for_create") {
+      if (args.preCreateFence.mode !== "create_failed") {
         const assignmentId =
           args.expectedAssignmentId ?? run?.executionAssignmentId ?? null;
         const [existingCreate] = await tx
@@ -1459,8 +1467,8 @@ export async function markScratchPromptRetryable(args: {
 // a head-check failure into a JSON error (status preserved) BEFORE committing
 // to a `text/event-stream` response. Once past `precondition`, each side-effect
 // boundary yields a progress event and the final `return` is the result frame.
-// `opts.signal` is checked at each side-effect boundary so a client cancel GCs
-// the worktree (pre-commit) or marks the run Crashed (post-commit) — no orphan.
+// A pre-commit cancel rolls back and compensates local work. Once accepted,
+// the durable Run owns dispatch independently of the request connection.
 export async function* launchScratchRunStaged(
   args: {
     body: ScratchLaunchInput;
@@ -1860,9 +1868,10 @@ export async function* launchScratchRunStaged(
       projectRepoPath: hostPreparesWorkspace ? null : localRepoPath(),
       worktreePath: hostPreparesWorkspace ? null : worktreePath,
     },
-    { allowWorkspaceFileRef: true },
+    { allowWorkspaceFileRef: hostPreparesWorkspace },
   );
-  await requireScratchFileSupport(db, placementHost.id, validatedAttachments);
+  if (hostPreparesWorkspace)
+    await requireScratchFileSupport(db, placementHost.id, validatedAttachments);
   const canonicalTurnItems = normalizeScratchTurnInputs({
     attachments: validatedAttachments,
     uploadedFiles,
@@ -1872,7 +1881,8 @@ export async function* launchScratchRunStaged(
       ? computeScratchTurnManifestDigest(canonicalTurnItems)
       : null;
   let worktreeCreated = false;
-  let uploadedAttachments: ReturnType<typeof uploadedFileMetadata>[] = [];
+  const localLeaseToken =
+    !hostPreparesWorkspace && uploadedFiles.length > 0 ? randomUUID() : null;
 
   const hostOwnedSetup = hostPreparesWorkspace
     ? await prepareHostOwnedScratchSetup(db, {
@@ -1890,25 +1900,36 @@ export async function* launchScratchRunStaged(
       })
     : null;
   const defaultSession = defaultRunSessionValues(runId, runnerResolution);
-  const preCreateIntent = hostOwnedSetup
-    ? buildScratchPreCreateIntent({
-        runId,
-        projectId: project.id,
-        createdByUserId: args.userId,
-        hasInitialPrompt,
-        messageId,
-        rawPrompt,
-        prompt,
-        policy,
-        runnerId: runnerResolution.runnerId,
-        runnerSnapshot: defaultSession.runnerSnapshot,
-        baseCommit,
-        profileDigest: profile.profileDigest,
-        setup: hostOwnedSetup,
-        ...(turnInputManifestDigest !== null
-          ? { turnInputManifestDigest }
-          : {}),
-      })
+  const launchSource = {
+    branchSourceRunId: branchSource?.sourceRunId ?? null,
+    branchSourceMessageId: branchSource?.sourceMessageId ?? null,
+    productSource: productSource
+      ? {
+          runId: productSource.revision.runId,
+          revisionId: productSource.revision.id,
+          digest: productSource.revision.contentDigest,
+          targetId: productSource.target.id,
+          targetLabel: productSource.target.label,
+        }
+      : null,
+  };
+  const intentInput = {
+    runId,
+    projectId: project.id,
+    createdByUserId: args.userId,
+    hasInitialPrompt,
+    messageId,
+    rawPrompt,
+    prompt,
+    policy,
+    runnerId: runnerResolution.runnerId,
+    runnerSnapshot: defaultSession.runnerSnapshot,
+    baseCommit,
+    profileDigest: profile.profileDigest,
+    ...(turnInputManifestDigest !== null ? { turnInputManifestDigest } : {}),
+  };
+  let preCreateIntent = hostOwnedSetup
+    ? buildScratchPreCreateIntent({ ...intentInput, setup: hostOwnedSetup })
     : null;
 
   // Every precondition has passed; the route turns this first yield into the
@@ -1943,6 +1964,7 @@ export async function* launchScratchRunStaged(
 
         if (existing) return existing;
       }
+      opts.signal?.throwIfAborted();
       if (branchAdmission)
         await assertScratchBranchAdmission(tx, branchAdmission);
       if (productSource) {
@@ -2046,18 +2068,12 @@ export async function* launchScratchRunStaged(
         preCreateDeadlineAt: initialPreCreateStage
           ? new Date(now.getTime() + SCRATCH_PRE_CREATE_DEADLINE_MS)
           : null,
-        preCreateIntent: localMaterialization ? null : preCreateIntent,
-        branchSourceRunId: branchSource?.sourceRunId ?? null,
-        branchSourceMessageId: branchSource?.sourceMessageId ?? null,
-        productSource: productSource
-          ? {
-              runId: productSource.revision.runId,
-              revisionId: productSource.revision.id,
-              digest: productSource.revision.contentDigest,
-              targetId: productSource.target.id,
-              targetLabel: productSource.target.label,
-            }
+        preCreateLeaseToken: localLeaseToken,
+        preCreateLeaseExpiresAt: localLeaseToken
+          ? sql`clock_timestamp() + ${SCRATCH_PRE_CREATE_LEASE_MS} * interval '1 millisecond'`
           : null,
+        preCreateIntent,
+        ...launchSource,
         workMode: policy.workMode,
         reasoningEffort: policy.reasoningEffort,
         planMode: policy.planMode,
@@ -2194,6 +2210,8 @@ export async function* launchScratchRunStaged(
         downgradeNotes: downgradeNotes(profile),
       });
 
+      opts.signal?.throwIfAborted();
+
       return placement.id;
     });
 
@@ -2261,6 +2279,7 @@ export async function* launchScratchRunStaged(
     });
   }
 
+  opts.signal?.throwIfAborted();
   await addWorktree({
     projectRepoPath: localRepoPath(),
     branch,
@@ -2341,6 +2360,59 @@ export async function* launchScratchRunStaged(
         repoPath: localRepoPath(),
       });
     }
+    opts.signal?.throwIfAborted();
+    if (localLeaseToken) {
+      const { capabilityContent } = prepareAddressedCapabilityProfile({
+        runId,
+        executor: {
+          agent: executor.agent,
+          model: executor.model,
+          executorRefId: executor.executorRefId,
+        },
+        workMode: policy.workMode,
+        reasoningEffort: policy.reasoningEffort,
+        profile,
+      });
+      const setup = {
+        profileDigest: profile.profileDigest,
+        bundleContentDigest: contentDigest([]),
+        capabilityContent,
+        mcpServers: materialized.mcpServers,
+        supportedMcps: profile.supported
+          .filter((entry) => entry.kind === "mcp")
+          .map(({ capabilityRefId, source }) => ({ capabilityRefId, source })),
+      };
+
+      preCreateIntent = buildScratchPreCreateIntent({
+        ...intentInput,
+        setup: {
+          ...setup,
+          bundleFiles: [],
+          setupDigest: computeScratchSetupDigest(setup),
+        },
+        local: {
+          workspaceDigest: contentDigest({
+            baseCommit,
+            worktreePath,
+            parentRepoPath: project.repoPath,
+            materializedPath: materialized.rootPath,
+            adapterLaunch,
+          }),
+          sourceDigest: contentDigest(launchSource),
+          turnSeq: (checkpoint?.history.length ?? 0) + 1,
+          skillsPrompt: await resolveScratchWorkspaceSkillsPrompt(
+            {
+              ownershipKind: "local",
+              worktreePath,
+              parentRepoPath: project.repoPath,
+              removedAt: null,
+            },
+            runId,
+          ),
+          branchContext,
+        },
+      });
+    }
     const reservation = await persistScratchRun({
       materializedPath: materialized.rootPath,
       adapterLaunch,
@@ -2405,243 +2477,309 @@ export async function* launchScratchRunStaged(
       assignmentId: launchAssignmentId,
     });
 
-    for (const row of branchContext?.messagesWithAttachments ?? []) {
-      const copies = await storeUploadedFiles({
-        client,
-        runId,
-        messageId: row.childMessageId,
-        scope: row.childMessageId,
-        files: await readStagedBranchUploads(worktreePath, row.uploadedFiles),
-      });
-      const stored = storedAttachmentValues({
-        runId,
-        messageId: row.childMessageId,
-        uploadedAttachments: copies,
-        metadataAttachments: validateScratchAttachments(row.attachments, {
-          projectRepoPath: localRepoPath(),
-          worktreePath,
-        }).map(metadataAttachmentRow),
-      });
-
-      await db.transaction(async (tx: Db) => {
-        await assertRuntimeObjectsReferenceable(tx, uploadedObjectIds(stored));
-        await tx.insert(scratchAttachments).values(stored);
-      });
-    }
-    if (uploadedFiles.length > 0) {
-      if (!launchCaptureId)
-        throw new MaisterError("CONFLICT", "Committed Scratch upload has no launch capture", {
-          details: { reason: "unsafe_to_retry" },
-        });
-      const pubResult = await publishScratchTurnInputCaptureById(db, launchCaptureId, { client })
-        .catch((cause: unknown): never => {
-          // Only the durable publisher can distinguish an expired owner from its successor.
-          throw new MaisterError("EXECUTOR_UNAVAILABLE", "Scratch launch inputs await recovery", {
-            cause, details: { reason: "pending_recovery" },
-          });
-        });
-      if (pubResult.outcome !== "published")
-        throw new MaisterError("CONFLICT", "Scratch input publication is owned by recovery", {
-          details: { reason: "pending_recovery" },
-        });
-      uploadedAttachments = pubResult.uploaded.map((item) => ({
-        kind: "uploaded_file" as const,
-        label: item.label ?? item.fileName,
-        value: item.objectId,
-        fileName: item.fileName,
-        mimeType: item.mimeType,
-        byteSize: item.byteSize,
-        sha256: item.sha256,
-        storagePath: null,
-        ordinal: item.ordinal,
-        runtimeObjectId: item.objectId,
-        ...(item.sourceProvenance
-          ? { sourceProvenance: item.sourceProvenance }
-          : {}),
-      }));
-    }
-    // ADR-179 (D17): scratch takes the SAME shared gate as the flow node and the
-    // standalone agent. It did not before — `materializeCapabilityProfile`'s
-    // output went straight to the create payload, so an untrusted platform
-    // server was spawned, a project overlay was ignored, and a codex session
-    // with an `sse` server died at `session/new`.
-    //
-    // `execTrust` is "trusted" for the same reason the agent path constants it
-    // (`agents/effective.ts`): there is no flow revision behind a scratch
-    // session, and the operator selected these servers in this session. The
-    // PLATFORM trust gate still applies and is the meaningful one here.
-    const gated = await gateAndOverlayMcpServers({
-      db: db as never,
-      projectId: project.id,
-      runId,
-      supported: profile.supported,
-      mcpServers: materialized.mcpServers,
-      execTrust: "trusted",
-      adapter: executor.agent as never,
-    });
-
-    if (gated.withheld.length > 0) {
-      log.warn(
-        {
-          runId,
-          withheld: gated.withheld.map((w) => `${w.refId}:${w.reason}`),
-        },
-        "scratch MCP servers withheld (trust/transport) — persisted",
-      );
-    }
-
-    const capabilityBundle = await publishCapabilityBundle({
-      client,
-      runId,
-      sourceId: "scratch-session",
-      profileLogicalName: "scratch-capability-profile.json",
-      profilePath: materialized.profilePath,
-      instructionsLogicalName: "scratch-capability-instructions.md",
-      instructionsPath: materialized.instructionsPath,
-    });
-    const initialAmbient =
-      hasInitialPrompt && messageId
-        ? await assembleScratchAmbientContext({
-            db,
-            runId,
-            projectId: project.id,
-            projectSlug: project.slug,
-            brainContext: resolvedBrainContext,
-            userId: args.userId,
-            queryText: rawPrompt,
-            scratchMessageId: messageId,
-            scratchTurnSeq: (checkpoint?.history.length ?? 0) + 1,
-            persistSnapshot: true,
-          })
-        : null;
-    const policyPrompt = assembleScratchTurnPrompt({
-      rawPrompt: prompt,
-      capabilityAgent: executor.agent,
-      runId,
-      skillsPrompt: await resolveScratchWorkspaceSkillsPrompt(
-        {
-          ownershipKind: "local",
-          worktreePath,
-          parentRepoPath: localRepoPath(),
-          removedAt: null,
-        },
-        runId,
-      ),
-    });
-    const branchNotes = checkpoint
-      ? validatedAttachments
-          .filter(({ kind }) => kind === "text_note" || kind === "issue_url")
-          .map(({ kind, label, value }) =>
-            JSON.stringify({ kind, label, value }),
-          )
-      : [];
-    const baseLaunchPrompt = [
-      policyPrompt,
-      ...branchNotes,
-      branchContext?.prompt,
-    ]
-      .filter(Boolean)
-      .join("\n\n");
-    const launchPrompt =
-      initialAmbient && initialAmbient.promptBlock.length > 0
-        ? `${baseLaunchPrompt}\n\n${initialAmbient.promptBlock}`
-        : baseLaunchPrompt;
-    const launchBlocks = scratchPromptContentBlocks(launchPrompt, [
-      ...validatedAttachments.map(metadataAttachmentRow),
-      ...uploadedAttachments,
-    ]);
-    const launchPayload = {
-      stepId: scratchStepId(),
-      ...productScratchPrompt(launchPrompt, launchBlocks, productSource),
-    };
-
-    const createOwner: ScratchCreateOwner = {
-      variant: "scratch",
-      scratchRunId: runId,
-      turnId: client.assignment.id,
-      promptOrdinal: 0,
-    };
-    const createContinuation = {
-      version: 1 as const,
-      kind: "initial" as const,
-      sourceMessageId: messageId,
-      payload: hasInitialPrompt ? launchPayload : null,
-    };
-    const session = await client.createOwnedSession(
-      createOwner,
-      async () => {
-        const facade = launchKey
-          ? await productScratchFacade(db, client)
-          : null;
-        const questions = await scratchQuestionFacade(
+    const startLocalSession = async () => {
+      if (localLeaseToken) {
+        if (!launchCaptureId)
+          throw new MaisterError(
+            "CONFLICT",
+            "Local Scratch launch capture is missing",
+            {
+              details: { reason: "unsafe_to_retry" },
+            },
+          );
+        const published = await publishScratchTurnInputCaptureById(
           db,
-          client,
-          runnerResolution.runnerSnapshot,
-        );
-        const knowledge = await issueScratchKnowledgeFacade(db, client);
+          launchCaptureId,
+          { client, foregroundLeaseToken: localLeaseToken },
+        ).catch(async (error: unknown) => {
+          // A lost reply after publication must not turn a durable launch into
+          // a second request. Release only the foreground lease we still own.
+          const [retained] = await db
+            .update(scratchRuns)
+            .set({ preCreateLeaseToken: null, preCreateLeaseExpiresAt: null })
+            .where(
+              and(
+                eq(scratchRuns.runId, runId),
+                eq(scratchRuns.preCreateLeaseToken, localLeaseToken),
+                eq(scratchRuns.preCreateStage, "ready_for_create"),
+                sql`EXISTS (SELECT 1 FROM ${scratchTurnInputCaptures} c
+                WHERE c.id = ${launchCaptureId} AND c.run_id = ${runId}
+                AND c.turn_scope_key = 'launch' AND c.state = 'published')`,
+              ),
+            )
+            .returning({ runId: scratchRuns.runId });
+
+          if (!retained) throw error;
+          log.warn(
+            { runId, code: isMaisterError(error) ? error.code : "CRASH" },
+            "published scratch launch handed to recovery after a lost response",
+          );
+          return null;
+        });
+
+        if (published?.outcome !== "published") return null;
+
+        const token = await claimLocalScratchCreate(db, runId, localLeaseToken);
+
+        if (!token) return null;
+
+        const result = await prepareOwnedScratchCreate(runId, {
+          db,
+          executionHosts: hosts,
+          leaseToken: token,
+        });
+
+        if (result.outcome === "blocked")
+          throw new MaisterError(
+            "CONFLICT",
+            "Accepted Scratch launch inputs are no longer available",
+            {
+              details: { reason: "unsafe_to_retry" },
+            },
+          );
+        if (result.outcome !== "prepared") return null;
 
         return {
-          stepId: scratchStepId(),
-          ...(!hasInitialPrompt ? idleWorkspaceChecks(validatedAttachments) : {}),
-          executor: runnerExecutorInput(runnerResolution.runnerSnapshot),
-          runner: runnerSupervisorInput({
-            snapshot: runnerResolution.runnerSnapshot,
-          }),
-          capabilityProfileObjectId: capabilityBundle.profileObjectId,
-          capabilityInstructionsObjectId: capabilityBundle.instructionsObjectId,
-          adapterLaunch: mergeRunnerAdapterLaunch(
-            runnerResolution.runnerSnapshot,
-            adapterLaunch,
-          ),
-          mcpServers: [
-            ...gated.mcpServers,
-            ...(facade ? [facade] : []),
-            ...(questions ? [questions] : []),
-            ...(knowledge ? [knowledge] : []),
-          ],
+          session: { sessionId: result.sessionId },
+          completedCreate: result.continuation,
         };
-      },
-      {
-        prepareContinuation: async () => createContinuation,
-        assertCommit: async (tx) => {
-          await assertScratchCreateContinuation(
-            tx,
+      }
+
+      if (branchContext)
+        await publishScratchBranchHistory({
+          db,
+          client,
+          runId,
+          branchContext,
+          worktreePath,
+          projectRepoPath: project.repoPath,
+        });
+      // ADR-179 (D17): scratch takes the SAME shared gate as the flow node and the
+      // standalone agent. It did not before — `materializeCapabilityProfile`'s
+      // output went straight to the create payload, so an untrusted platform
+      // server was spawned, a project overlay was ignored, and a codex session
+      // with an `sse` server died at `session/new`.
+      //
+      // `execTrust` is "trusted" for the same reason the agent path constants it
+      // (`agents/effective.ts`): there is no flow revision behind a scratch
+      // session, and the operator selected these servers in this session. The
+      // PLATFORM trust gate still applies and is the meaningful one here.
+      const gated = await gateAndOverlayMcpServers({
+        db: db as never,
+        projectId: project.id,
+        runId,
+        supported: profile.supported,
+        mcpServers: materialized.mcpServers,
+        execTrust: "trusted",
+        adapter: executor.agent as never,
+      });
+
+      if (gated.withheld.length > 0) {
+        log.warn(
+          {
+            runId,
+            withheld: gated.withheld.map((w) => `${w.refId}:${w.reason}`),
+          },
+          "scratch MCP servers withheld (trust/transport) — persisted",
+        );
+      }
+
+      const capabilityBundle = await publishCapabilityBundle({
+        client,
+        runId,
+        sourceId: "scratch-session",
+        profileLogicalName: "scratch-capability-profile.json",
+        profilePath: materialized.profilePath,
+        instructionsLogicalName: "scratch-capability-instructions.md",
+        instructionsPath: materialized.instructionsPath,
+      });
+      const initialAmbient =
+        hasInitialPrompt && messageId
+          ? await assembleScratchAmbientContext({
+              db,
+              runId,
+              projectId: project.id,
+              projectSlug: project.slug,
+              brainContext: resolvedBrainContext,
+              userId: args.userId,
+              queryText: rawPrompt,
+              scratchMessageId: messageId,
+              scratchTurnSeq: (checkpoint?.history.length ?? 0) + 1,
+              persistSnapshot: true,
+            })
+          : null;
+      const policyPrompt = assembleScratchTurnPrompt({
+        rawPrompt: prompt,
+        capabilityAgent: executor.agent,
+        runId,
+        skillsPrompt: await resolveScratchWorkspaceSkillsPrompt(
+          {
+            ownershipKind: "local",
+            worktreePath,
+            parentRepoPath: project.repoPath,
+            removedAt: null,
+          },
+          runId,
+        ),
+      });
+      const branchNotes = checkpoint
+        ? validatedAttachments
+            .filter(({ kind }) => kind === "text_note" || kind === "issue_url")
+            .map(({ kind, label, value }) =>
+              JSON.stringify({ kind, label, value }),
+            )
+        : [];
+      const baseLaunchPrompt = [
+        policyPrompt,
+        ...branchNotes,
+        branchContext?.prompt,
+      ]
+        .filter(Boolean)
+        .join("\n\n");
+      const launchPrompt =
+        initialAmbient && initialAmbient.promptBlock.length > 0
+          ? `${baseLaunchPrompt}\n\n${initialAmbient.promptBlock}`
+          : baseLaunchPrompt;
+      const launchBlocks = scratchPromptContentBlocks(launchPrompt, [
+        ...validatedAttachments.map(metadataAttachmentRow),
+      ]);
+      const launchPayload = {
+        stepId: scratchStepId(),
+        ...productScratchPrompt(launchPrompt, launchBlocks, productSource),
+      };
+
+      const createOwner: ScratchCreateOwner = {
+        variant: "scratch",
+        scratchRunId: runId,
+        turnId: client.assignment.id,
+        promptOrdinal: 0,
+      };
+      const createContinuation = {
+        version: 1 as const,
+        kind: "initial" as const,
+        sourceMessageId: messageId,
+        payload: hasInitialPrompt ? launchPayload : null,
+      };
+      const session = await client.createOwnedSession(
+        createOwner,
+        async () => {
+          const facade = launchKey
+            ? await productScratchFacade(db, client)
+            : null;
+          const questions = await scratchQuestionFacade(
+            db,
             client,
-            createOwner,
-            createContinuation,
+            runnerResolution.runnerSnapshot,
           );
-          await requireScratchFileSupport(tx, client.host.id, validatedAttachments);
-          if (productSource || branchSource)
-            await authorizeRunsKnowledgeDisclosure(
-              tx,
-              { kind: "user", userId: args.userId },
-              [runId],
-            );
+          const knowledge = await issueScratchKnowledgeFacade(db, client);
+
+          return {
+            stepId: scratchStepId(),
+            executor: runnerExecutorInput(runnerResolution.runnerSnapshot),
+            runner: runnerSupervisorInput({
+              snapshot: runnerResolution.runnerSnapshot,
+            }),
+            capabilityProfileObjectId: capabilityBundle.profileObjectId,
+            capabilityInstructionsObjectId:
+              capabilityBundle.instructionsObjectId,
+            adapterLaunch: mergeRunnerAdapterLaunch(
+              runnerResolution.runnerSnapshot,
+              adapterLaunch,
+            ),
+            ...(!hasInitialPrompt && hasFilePathAttachment
+              ? {
+                  validateWorkspaceFiles: validatedAttachments
+                    .filter((attachment) => attachment.kind === "file_path")
+                    .map((attachment) => {
+                      const relativePath = path.relative(
+                        worktreePath,
+                        attachment.value,
+                      );
+
+                      return relativePath === ".." ||
+                        relativePath.startsWith(`..${path.sep}`) ||
+                        path.isAbsolute(relativePath)
+                        ? {
+                            root: "repo" as const,
+                            relativePath: path
+                              .relative(project.repoPath, attachment.value)
+                              .split(path.sep)
+                              .join("/"),
+                          }
+                        : relativePath.split(path.sep).join("/");
+                    }),
+                }
+              : {}),
+            mcpServers: [
+              ...gated.mcpServers,
+              ...(facade ? [facade] : []),
+              ...(questions ? [questions] : []),
+              ...(knowledge ? [knowledge] : []),
+            ],
+          };
         },
-        ...(uploadedFiles.length > 0
-          ? {
-              afterIssueCommand: async (tx) => {
-                await tx
-                  .update(scratchRuns)
-                  .set({
-                    preCreateStage: "create_issued",
-                    preCreateLeaseToken: null,
-                    preCreateLeaseExpiresAt: null,
-                    preCreateNextAttemptAt: null,
-                    updatedAt: new Date(),
-                  })
-                  .where(eq(scratchRuns.runId, runId));
-              },
-            }
-          : {}),
-      },
-    );
-    const completedCreate = await completeOwnedScratchCreate(
-      db,
-      { client, admin },
-      createOwner,
-      session,
-    );
+        {
+          prepareContinuation: async () => createContinuation,
+          assertCommit: async (tx) => {
+            await assertScratchCreateContinuation(
+              tx,
+              client,
+              createOwner,
+              createContinuation,
+            );
+            if (productSource || branchSource)
+              await authorizeRunsKnowledgeDisclosure(
+                tx,
+                { kind: "user", userId: args.userId },
+                [runId],
+              );
+          },
+        },
+      );
+      const completedCreate = await completeOwnedScratchCreate(
+        db,
+        { client, admin },
+        createOwner,
+        session,
+      );
+
+      return { session, completedCreate };
+    };
+    const started = await startLocalSession();
+
+    if (!started) {
+      log.info(
+        { runId },
+        "local scratch launch retained by durable dispatch owner",
+      );
+      const [current] = await db
+        .select({
+          runStatus: runs.status,
+          dialogStatus: scratchRuns.dialogStatus,
+        })
+        .from(runs)
+        .innerJoin(scratchRuns, eq(scratchRuns.runId, runs.id))
+        .where(eq(runs.id, runId));
+
+      if (!current) throw unavailableScratchRun();
+
+      return launchResponse({
+        runId,
+        projectId: project.id,
+        name,
+        runStatus: current.runStatus,
+        dialogStatus: current.dialogStatus,
+        branchName: branch,
+        baseBranch: args.body.baseBranch,
+        baseCommit,
+        targetBranch: args.body.baseBranch,
+        workMode: policy.workMode,
+        reasoningEffort: policy.reasoningEffort,
+        planMode: policy.planMode,
+        visibility: effectiveVisibility,
+      });
+    }
+    const { session, completedCreate } = started;
 
     yield launchProgress("session_ready", undefined, {
       runId,
@@ -2825,6 +2963,15 @@ export async function* launchScratchRunStaged(
       throw err;
     }
 
+    // The leased owner fences pre-create failures. In particular, a stale
+    // foreground publisher cannot terminate a successor after takeover.
+    if (localLeaseToken && !initialPromptStarted) {
+      log.warn(
+        { runId, code: isMaisterError(err) ? err.code : "CRASH" },
+        "local scratch launch retained for fenced recovery",
+      );
+      throw err;
+    }
     await markScratchCrashed({ db, runId, err }).catch((markErr) =>
       log.error(
         {
@@ -2905,214 +3052,72 @@ export async function launchScratchRun(
   return completeScratchLaunch(gen, opts.onProgress);
 }
 
-/**
- * Recover a locally committed Running Scratch Run whose process died after
- * `persistScratchRun` (while `pre_create_stage` was `pending_inputs` or
- * `ready_for_create`) WITHOUT re-running local worktree creation or
- * `materializeCapabilityProfile`.
- */
-export async function finishLocalCommittedScratchLaunch(
-  db: Db,
-  runId: string,
-  opts: Readonly<{ executionHosts?: ExecutionHosts }> = {},
-): Promise<boolean> {
-  const [row] = await db
-    .select({
-      run: runs,
-      scratch: scratchRuns,
-      project: projects,
-      workspace: workspaces,
-      capability: scratchCapabilityProfiles,
-      session: runSessions,
-    })
-    .from(runs)
-    .innerJoin(scratchRuns, eq(scratchRuns.runId, runs.id))
-    .innerJoin(projects, eq(projects.id, runs.projectId))
-    .innerJoin(
-      workspaces,
-      and(eq(workspaces.runId, runs.id), isNull(workspaces.removedAt)),
-    )
-    .innerJoin(
-      scratchCapabilityProfiles,
-      eq(scratchCapabilityProfiles.runId, runs.id),
-    )
-    .innerJoin(
-      runSessions,
-      and(
-        eq(runSessions.runId, runs.id),
-        eq(runSessions.sessionName, "default"),
-      ),
-    )
-    .where(eq(runs.id, runId))
-    .limit(1);
+/** Branch history is copied per message. The final write rechecks the
+ * create lease so a successor never duplicates an earlier committed copy. */
+export async function publishScratchBranchHistory(args: {
+  db: ExecutionDb;
+  client: BoundClient;
+  runId: string;
+  branchContext: NonNullable<LocalScratchLaunch["branchContext"]>;
+  worktreePath: string;
+  projectRepoPath: string;
+  assertOwner?: (tx: ExecutionDb) => Promise<void>;
+}): Promise<void> {
+  const { db, client, runId, branchContext, worktreePath, projectRepoPath } =
+    args;
 
-  if (
-    !row ||
-    row.run.runKind !== "scratch" ||
-    row.run.status !== "Running" ||
-    !row.run.executionAssignmentId ||
-    row.workspace.ownershipKind !== "legacy_path" ||
-    !row.workspace.worktreePath ||
-    !row.workspace.parentRepoPath ||
-    !row.capability.materializedPath ||
-    !row.session.runnerSnapshot ||
-    row.scratch.preCreateStage !== "ready_for_create"
-  ) {
-    return false;
-  }
-
-  const original = await readPublishedLocalLaunch(db, runId, row.run.executionAssignmentId, row.workspace.id);
-  const initialMessage = original.message;
-  const attachmentRows = original.attachments;
-  const gatedServers = await restoreLocalMcp(db, row.scratch, row.capability, row.session.runnerSnapshot.adapter);
-  const hosts = opts.executionHosts ?? createExecutionHosts({ db });
-  const { client, admin } = await hosts.executionFor(runId, {
-    assignmentId: row.run.executionAssignmentId,
-  });
-
-  const materializedRoot = row.capability.materializedPath;
-  const capabilityBundle = await publishCapabilityBundle({
-    client,
-    runId,
-    sourceId: "scratch-session",
-    profileLogicalName: "scratch-capability-profile.json",
-    profilePath: path.join(materializedRoot, "profile.json"),
-    instructionsLogicalName: "scratch-capability-instructions.md",
-    instructionsPath: path.join(materializedRoot, "instructions.md"),
-  });
-
-  const rawPrompt = initialMessage.content;
-  const decoratedPrompt = decoratePromptForPlanMode({
-        planMode: row.scratch.planMode,
-        workMode: row.scratch.workMode,
-        reasoningEffort: row.scratch.reasoningEffort,
-        prompt: rawPrompt,
-      });
-
-  const ambient = await assembleScratchAmbientContext({
-    db, runId, projectId: row.project.id, projectSlug: row.project.slug,
-    brainContext: row.run.brainContext, userId: initialMessage.senderUserId,
-    queryText: rawPrompt, scratchMessageId: initialMessage.id,
-    scratchTurnSeq: initialMessage.sequence, persistSnapshot: true,
-  });
-  const skillsPrompt = await resolveScratchWorkspaceSkillsPrompt(
-    {
-      ownershipKind: "local",
-      worktreePath: row.workspace.worktreePath,
-      parentRepoPath: row.workspace.parentRepoPath,
-      removedAt: null,
-    },
-    runId,
-  );
-  const policyPrompt = assembleScratchTurnPrompt({
-    rawPrompt: decoratedPrompt,
-    capabilityAgent: row.session.runnerSnapshot.adapter,
-    runId,
-    skillsPrompt,
-  });
-  const launchPrompt = [policyPrompt, ambient?.promptBlock].filter(Boolean).join("\n\n");
-  const launchBlocks = scratchPromptContentBlocks(launchPrompt, attachmentRows);
-  const launchPayload = {
-    stepId: scratchStepId(),
-    prompt: launchPrompt,
-    ...(launchBlocks && launchBlocks.length > 0
-      ? { contentBlocks: launchBlocks }
-      : {}),
-  };
-
-  const createOwner: ScratchCreateOwner = {
-    variant: "scratch",
-    scratchRunId: runId,
-    turnId: client.assignment.id,
-    promptOrdinal: 0,
-  };
-  const createContinuation = {
-    version: 1 as const,
-    kind: "initial" as const,
-    sourceMessageId: initialMessage.id,
-    payload: launchPayload,
-  };
-
-  const session = await client.createOwnedSession(
-    createOwner,
-    async () => {
-      const facade = row.scratch.launchKey
-        ? await productScratchFacade(db, client)
-        : null;
-      const questions = await scratchQuestionFacade(
-        db,
-        client,
-        row.session.runnerSnapshot,
-      );
-      const knowledge = await issueScratchKnowledgeFacade(db, client);
-
-      return {
-        stepId: scratchStepId(),
-        executor: runnerExecutorInput(row.session.runnerSnapshot),
-        runner: runnerSupervisorInput({ snapshot: row.session.runnerSnapshot }),
-        capabilityProfileObjectId: capabilityBundle.profileObjectId,
-        capabilityInstructionsObjectId: capabilityBundle.instructionsObjectId,
-        adapterLaunch: mergeRunnerAdapterLaunch(
-          row.session.runnerSnapshot,
-          row.capability.adapterLaunch ?? {},
-        ),
-        mcpServers: [
-          ...gatedServers,
-          ...(facade ? [facade] : []),
-          ...(questions ? [questions] : []),
-          ...(knowledge ? [knowledge] : []),
-        ],
-      };
-    },
-    {
-      prepareContinuation: async () => createContinuation,
-      assertCommit: async (tx) => {
-        await assertScratchCreateContinuation(
-          tx,
-          client,
-          createOwner,
-          createContinuation,
-          { expectedRawPrompt: rawPrompt },
+  for (const row of branchContext.messagesWithAttachments) {
+    const copied = async (tx: ExecutionDb) => {
+      const existing = await tx
+        .select({ id: scratchAttachments.id })
+        .from(scratchAttachments)
+        .where(
+          and(
+            eq(scratchAttachments.runId, runId),
+            eq(scratchAttachments.messageId, row.childMessageId),
+          ),
         );
-        const validated = await readPublishedLocalLaunch(tx, runId, client.assignment.id, row.workspace.id);
-        if (validated.message.id !== initialMessage.id || validated.digest !== original.digest)
-          throw new MaisterError("CONFLICT", "The Scratch launch changed before create", {
+
+      if (!existing.length) return false;
+      if (existing.length !== row.attachments.length + row.uploadedFiles.length)
+        throw new MaisterError(
+          "CONFLICT",
+          "Scratch branch history is incomplete",
+          {
             details: { reason: "unsafe_to_retry" },
-          });
-      },
-      afterIssueCommand: async (tx) => {
-        await tx
-          .update(scratchRuns)
-          .set({
-            preCreateStage: "create_issued",
-            preCreateLeaseToken: null,
-            preCreateLeaseExpiresAt: null,
-            preCreateNextAttemptAt: null,
-            updatedAt: new Date(),
-          })
-          .where(eq(scratchRuns.runId, runId));
-      },
-    },
-  );
+          },
+        );
 
-  const completedCreate = await completeOwnedScratchCreate(
-    db,
-    { client, admin },
-    createOwner,
-    session,
-  );
+      return true;
+    };
 
-  if (completedCreate?.payload) {
-    await dispatchOwnedScratchCreatePrompt(
-      db,
-      { client, admin },
-      createOwner,
-      session.sessionId,
-      completedCreate,
-    );
+    if (await copied(db)) continue;
+    await args.assertOwner?.(db);
+    const copies = await storeUploadedFiles({
+      client,
+      runId,
+      messageId: row.childMessageId,
+      scope: row.childMessageId,
+      files: await readStagedBranchUploads(worktreePath, row.uploadedFiles),
+    });
+    const stored = storedAttachmentValues({
+      runId,
+      messageId: row.childMessageId,
+      uploadedAttachments: copies,
+      metadataAttachments: validateScratchAttachments(row.attachments, {
+        projectRepoPath,
+        worktreePath,
+      }).map(metadataAttachmentRow),
+    });
+
+    await db.transaction(async (tx) => {
+      await lockScratchRunRows(tx, runId);
+      await args.assertOwner?.(tx);
+      if (await copied(tx)) return;
+      await assertRuntimeObjectsReferenceable(tx, uploadedObjectIds(stored));
+      await tx.insert(scratchAttachments).values(stored);
+    });
   }
-
-  return true;
 }
 
 // --- M36 Phase 5 (ADR-097): docked AI authoring assistant ------------------
@@ -4424,23 +4429,10 @@ export async function dispatchQueuedScratchMessages(
     ReturnType<typeof readProductScratchInitialSource>
   >;
   let execution: ScratchExecution;
-  let reboundQuestionObjects: ReadonlyMap<string, string> = new Map();
-  let reboundQuestionCaptureIds: readonly string[] = [];
-  let questionRebind: Awaited<ReturnType<typeof rebindScratchQuestionMediaForEpoch>> | undefined;
+  let reboundQuestion: ScratchQuestionRebind | null = null;
 
-  const cleanupUncommittedQuestionRebinds = async (reasonCode: string) => {
-    if (reboundQuestionCaptureIds.length === 0) return;
-    const ids = [...reboundQuestionCaptureIds];
-
-    reboundQuestionCaptureIds = [];
-    for (const capId of ids) {
-      const lease = questionRebind?.leases.get(capId);
-      if (!lease) throw new MaisterError("CONFLICT", "Missing Scratch answer rebind lease");
-      await abandonScratchTurnInputCapture(db, capId, "abandoned", reasonCode, {
-        client: execution.client, executionHosts, lease,
-      });
-    }
-  };
+  const cleanupUncommittedQuestionRebinds = (reasonCode: string) =>
+    abandonScratchQuestionRebind(db, reboundQuestion, reasonCode);
 
   try {
     execution = await scratchExecution(db, runId, executionHosts);
@@ -4452,7 +4444,7 @@ export async function dispatchQueuedScratchMessages(
       executionHosts,
       signal: opts.signal,
     });
-    const reboundQuestion = await rebindScratchQuestionMediaForEpoch({
+    reboundQuestion = await rebindScratchQuestionMediaForEpoch({
       db,
       runId,
       messageId: queued.id,
@@ -4462,9 +4454,6 @@ export async function dispatchQueuedScratchMessages(
       signal: opts.signal,
     });
 
-    questionRebind = reboundQuestion;
-    reboundQuestionObjects = reboundQuestion.overrides;
-    reboundQuestionCaptureIds = reboundQuestion.captureIds;
     initialSource = candidate.branchSourceRunId
       ? null
       : await readProductScratchInitialSource(db, runId, queued.id);
@@ -4696,41 +4685,9 @@ export async function dispatchQueuedScratchMessages(
           asc(scratchAttachments.createdAt),
           asc(scratchAttachments.id),
         );
-      const attachments = [
-        ...stored,
-        ...(await readScratchQuestionMediaForPrompt(tx, {
-          runId,
-          assignmentId: execution.client.assignment.id,
-          assignmentEpoch: execution.client.assignment.epoch,
-          operationId: oldest.viaOperationId,
-        })),
-      ];
-
-      if (reboundQuestionObjects.size > 0) {
-        await assertRuntimeObjectsReferenceable(tx, [
-          ...reboundQuestionObjects.values(),
-        ]);
-      }
-      if (reboundQuestionCaptureIds.length > 0) {
-        if (!questionRebind) throw new MaisterError("CONFLICT", "Missing Scratch answer ownership");
-        for (const check of questionRebind.rechecks) await check(tx);
-        await tx
-          .update(scratchTurnInputItems)
-          .set({ publicationState: "verified", updatedAt: now })
-          .where(
-            inArray(scratchTurnInputItems.captureId, [
-              ...reboundQuestionCaptureIds,
-            ]),
-          );
-        await tx
-          .update(scratchTurnInputCaptures)
-          .set({ state: "published", updatedAt: now, leaseToken: null, leaseExpiresAt: null })
-          .where(
-            inArray(scratchTurnInputCaptures.id, [
-              ...reboundQuestionCaptureIds,
-            ]),
-          );
-      }
+      if (reboundQuestion)
+        await commitScratchQuestionRebind(tx, reboundQuestion);
+      const attachments = [...stored, ...(reboundQuestion?.attachments ?? [])];
 
       const queuedSkillsPrompt =
         owner?.ownershipKind === "host_owned" || !owner?.worktreePath
@@ -5013,7 +4970,16 @@ async function appendScratchUserMessage(args: {
   // (and not the launcher after a lock takeover) can write into the locked dir.
   const operatorUserId = run.projectId ? args.operatorUserId : undefined;
   const actorUserId = operatorUserId ?? (await requireActiveSession()).id;
-  const authorizeProjectMessage = async (db: Db): Promise<void> => {
+  const authorizeMessage = async (db: Db): Promise<void> => {
+    if (!run.projectId) {
+      return assertLocalPackageAssistantActor(
+        run,
+        actorUserId,
+        { requireLock: true },
+        db,
+      );
+    }
+
     const auth = await authorizeProjectScratchRun(
       db,
       args.runId,
@@ -5027,16 +4993,88 @@ async function appendScratchUserMessage(args: {
     }
   };
 
-  if (run.projectId) {
-    await authorizeProjectMessage(args.db);
-  } else {
-    await assertLocalPackageAssistantActor(
-      run,
-      actorUserId,
-      { requireLock: true },
-      args.db,
+  await authorizeMessage(args.db);
+
+  // Replay uses the same canonical path as acceptance without requiring a
+  // live transport, a runnable session or current upload capabilities.
+  const preRows = await loadScratchRows(args.db, args.runId);
+  const preIsHostOwned = preRows.workspace.ownershipKind === "host_owned";
+  const preValidatedAttachments = validateScratchAttachments(
+    args.body.attachments,
+    {
+      projectRepoPath: preRows.workspace.parentRepoPath,
+      worktreePath: preRows.workspace.worktreePath,
+    },
+    { allowWorkspaceFileRef: preIsHostOwned },
+  );
+
+  const canonicalTurnItems = normalizeScratchTurnInputs({
+    attachments: preValidatedAttachments,
+    uploadedFiles: args.uploadedFiles,
+  });
+  const manifestDigest = computeScratchTurnManifestDigest(canonicalTurnItems);
+  const requestDigest = computeScratchMessageRequestDigest({
+    body: {
+      content: args.body.content,
+      attachments: preValidatedAttachments,
+    },
+    uploadedFiles: args.uploadedFiles,
+  });
+
+  const lookupReplay = async (
+    txOrDb: Db,
+  ): Promise<{
+    replayed: true;
+    messageId: string;
+    sequence: number;
+    delivery: ScratchMessageDelivery;
+  } | null> => {
+    if (!args.body.requestId) return null;
+    const [existing] = await txOrDb
+      .select({
+        messageId: runMessages.id,
+        sequence: runMessages.sequence,
+        delivery: runMessages.delivery,
+        requestDigest: scratchTurnInputCaptures.requestDigest,
+      })
+      .from(scratchTurnInputCaptures)
+      .innerJoin(
+        runMessages,
+        and(
+          eq(runMessages.id, scratchTurnInputCaptures.messageId),
+          eq(runMessages.runId, scratchTurnInputCaptures.runId),
+        ),
+      )
+      .where(
+        and(
+          eq(scratchTurnInputCaptures.runId, args.runId),
+          eq(scratchTurnInputCaptures.actorUserId, actorUserId),
+          eq(scratchTurnInputCaptures.requestId, args.body.requestId),
+          eq(scratchTurnInputCaptures.state, "published"),
+        ),
+      )
+      .limit(1);
+
+    if (!existing) return null;
+    compareScratchMessageReplay({
+      storedDigest: existing.requestDigest,
+      incomingDigest: requestDigest,
+    });
+    log.info(
+      { runId: args.runId, messageId: existing.messageId },
+      "scratch-message-replay",
     );
-  }
+
+    return {
+      replayed: true as const,
+      messageId: existing.messageId,
+      sequence: existing.sequence,
+      delivery: (existing.delivery ?? "prompted") as ScratchMessageDelivery,
+    };
+  };
+  const preReplay = await lookupReplay(args.db);
+
+  if (preReplay) return preReplay;
 
   const execution = await scratchExecution(
     args.db,
@@ -5044,9 +5082,9 @@ async function appendScratchUserMessage(args: {
     args.executionHosts,
   );
 
-  // Pre-upload workspace, capability, and attachment validation (no disk touch on host-owned).
-  const preRows = await loadScratchRows(args.db, args.runId);
-  await requireScratchFileSupport(args.db, execution.client.host.id, args.body.attachments);
+  const hasFilePathAttachment = args.body.attachments.some(
+    (attachment) => attachment.kind === "file_path",
+  );
   const maxUploadBytes =
     args.uploadedFiles.length > 0
       ? Math.max(...args.uploadedFiles.map((f) => f.bytes.byteLength))
@@ -5070,108 +5108,51 @@ async function appendScratchUserMessage(args: {
         );
       }
     }
-  }
+    if (hasFilePathAttachment) {
+      const wfrDecision = evaluateHostCapability(execution.client.host, lease, {
+        kind: "data_plane_media",
+        requireWorkspaceFileRef: true,
+      });
 
-  const preValidatedAttachments = validateScratchAttachments(
-    args.body.attachments,
-    {
-      projectRepoPath: preRows.workspace.parentRepoPath,
-      worktreePath: preRows.workspace.worktreePath,
-    },
-    { allowWorkspaceFileRef: true },
-  );
-
-  const canonicalTurnItems = normalizeScratchTurnInputs({
-    attachments: preValidatedAttachments,
-    uploadedFiles: args.uploadedFiles,
-  });
-  const manifestDigest = computeScratchTurnManifestDigest(canonicalTurnItems);
-  const requestDigest = computeScratchMessageRequestDigest({
-    body: {
-      content: args.body.content,
-      attachments: preValidatedAttachments,
-    },
-    uploadedFiles: args.uploadedFiles,
-  });
-
-  const lookupReplay = async (
-    txOrDb: Db,
-  ): Promise<{
-    replayed: true;
-    messageId: string;
-    sequence: number;
-    delivery: ScratchMessageDelivery;
-    steer: null;
-    promptIntent: null;
-    queuedBehind: false;
-    hostSessionId: string;
-    capabilityAgent: null;
-    isLocalPackageAssistant: boolean;
-    uploadedAttachments: ReturnType<typeof uploadedFileMetadata>[];
-    metadataAttachments: ReturnType<typeof metadataAttachmentRow>[];
-    execution: ScratchExecution;
-  } | null> => {
-    if (!args.body.requestId) return null;
-    const [existing] = await txOrDb
-      .select({
-        id: scratchTurnInputCaptures.id,
-        messageId: scratchTurnInputCaptures.messageId,
-        requestDigest: scratchTurnInputCaptures.requestDigest,
-        state: scratchTurnInputCaptures.state,
-      })
-      .from(scratchTurnInputCaptures)
-      .where(
-        and(
-          eq(scratchTurnInputCaptures.runId, args.runId),
-          eq(scratchTurnInputCaptures.actorUserId, actorUserId),
-          eq(scratchTurnInputCaptures.requestId, args.body.requestId),
-        ),
-      )
-      .limit(1);
-    if (!existing) return null;
-
-    compareScratchMessageReplay({
-      storedDigest: existing.requestDigest,
-      incomingDigest: requestDigest,
-    });
-    if (existing.messageId) {
-      const [msg] = await txOrDb
-        .select({
-          id: runMessages.id,
-          sequence: runMessages.sequence,
-          delivery: runMessages.delivery,
-        })
-        .from(runMessages)
-        .where(eq(runMessages.id, existing.messageId))
-        .limit(1);
-      if (msg) {
-        return {
-          replayed: true as const,
-          messageId: msg.id as string,
-          sequence: msg.sequence as number,
-          delivery: (msg.delivery ?? "prompted") as ScratchMessageDelivery,
-          steer: null,
-          promptIntent: null,
-          queuedBehind: false as const,
-          hostSessionId: "",
-          capabilityAgent: null,
-          isLocalPackageAssistant: !run.projectId,
-          uploadedAttachments: [],
-          metadataAttachments: [],
-          execution,
-        };
+      if (!wfrDecision.allowed) {
+        throw new MaisterError(
+          "PRECONDITION",
+          "Selected supervisor preparation requires staged workspace attachments",
+          { details: { reason: "workspace_protocol_unsupported" } },
+        );
       }
     }
-    return null;
-  };
-
-  // Fast pre-upload idempotent replay / conflict check before transmitting any bytes.
-  const preReplay = await lookupReplay(args.db);
-  if (preReplay) return preReplay;
+  }
 
   const messageId = args.messageId ?? randomUUID();
   let provisionalCaptureId: string | null = null;
-  let provisionalLease: ScratchPublicationLease | undefined;
+  const publicationToken = randomUUID();
+  const abandonProvisional = async (reason: string): Promise<void> => {
+    if (!provisionalCaptureId) return;
+    try {
+      await abandonScratchTurnInputCapture(
+        args.db,
+        provisionalCaptureId,
+        "abandoned",
+        reason,
+        {
+          client: execution.client,
+          executionHosts: args.executionHosts,
+          expectedLeaseToken: publicationToken,
+        },
+      );
+    } catch (error) {
+      // Expiry owns any unfinished cleanup. Do not mask a replay or refusal.
+      log.warn(
+        {
+          runId: args.runId,
+          captureId: provisionalCaptureId,
+          code: isMaisterError(error) ? error.code : "CRASH",
+        },
+        "scratch-message-upload-cleanup-deferred",
+      );
+    }
+  };
   let uploadedAttachments: ReturnType<typeof uploadedFileMetadata>[] = [];
 
   try {
@@ -5206,6 +5187,7 @@ async function appendScratchUserMessage(args: {
           client: execution.client,
           executionHosts: args.executionHosts,
           finalize: "uploads_only",
+          leaseToken: publicationToken,
         },
       );
       if (pubResult.outcome !== "published") {
@@ -5215,7 +5197,6 @@ async function appendScratchUserMessage(args: {
           { details: { reason: "transfer_interrupted" } },
         );
       }
-      provisionalLease = pubResult.lease;
       uploadedAttachments = pubResult.uploaded.map((item) => ({
         kind: "uploaded_file" as const,
         label: item.label ?? item.fileName,
@@ -5242,12 +5223,6 @@ async function appendScratchUserMessage(args: {
     const committed = await args.db.transaction(async (tx: Db) => {
       await lockScratchRunRows(tx, args.runId);
 
-      // Re-check requestId under lock to deduplicate concurrent or lost-commit retries.
-      const lockedReplay = await lookupReplay(tx);
-      if (lockedReplay) {
-        return lockedReplay;
-      }
-
       if (args.ambientContext?.userId) {
         await authorizeRunsKnowledgeDisclosure(
           tx,
@@ -5256,14 +5231,20 @@ async function appendScratchUserMessage(args: {
         );
       }
 
-      if (run.projectId) {
-        await authorizeProjectMessage(tx);
-      } else {
-        await assertLocalPackageAssistantActor(
-          run,
-          actorUserId,
-          { requireLock: true },
+      await authorizeMessage(tx);
+
+      // Re-check requestId under lock to deduplicate concurrent or lost-commit retries.
+      const lockedReplay = await lookupReplay(tx);
+
+      if (lockedReplay) {
+        return lockedReplay;
+      }
+
+      if (provisionalCaptureId) {
+        await assertScratchPublicationOwner(
           tx,
+          provisionalCaptureId,
+          publicationToken,
         );
       }
 
@@ -5311,14 +5292,19 @@ async function appendScratchUserMessage(args: {
       const hostSessionId = activeSession?.hostSessionId as string;
       const capabilityAgent = activeSession?.capabilityAgent ?? null;
       const isHostOwned = workspace.ownershipKind === "host_owned";
-      await requireScratchFileSupport(tx, execution.client.host.id, args.body.attachments);
+      if (isHostOwned)
+        await requireScratchFileSupport(
+          tx,
+          execution.client.host.id,
+          args.body.attachments,
+        );
       const attachments = validateScratchAttachments(
         args.body.attachments,
         {
           projectRepoPath: workspace.parentRepoPath,
           worktreePath: workspace.worktreePath,
         },
-        { allowWorkspaceFileRef: true },
+        { allowWorkspaceFileRef: isHostOwned },
       );
       const metadataAttachments = attachments.map((att, index) => ({
         ...metadataAttachmentRow(att),
@@ -5405,11 +5391,6 @@ async function appendScratchUserMessage(args: {
 
       // Atomically finalize capture receipt and retire transient staging bytes.
       if (provisionalCaptureId) {
-        if (!provisionalLease || !(await assertCaptureLeaseCurrent(tx, provisionalCaptureId,
-          provisionalLease.leaseToken, provisionalLease.assignmentId, provisionalLease.assignmentEpoch)))
-          throw new MaisterError("CONFLICT", "The Scratch input publisher lost its lease", {
-            details: { reason: "transfer_interrupted" },
-          });
         await tx
           .update(scratchTurnInputItems)
           .set({ publicationState: "verified", updatedAt: now })
@@ -5555,33 +5536,18 @@ async function appendScratchUserMessage(args: {
 
     // If a concurrent identical requestId won while we uploaded, retire our
     // unreferenced provisional capture & objects without disturbing the winner.
-    if (committed.replayed && provisionalCaptureId) {
-      await abandonScratchTurnInputCapture(
-        args.db,
-        provisionalCaptureId,
-        "abandoned",
-        "replayed",
-        { client: execution.client, executionHosts: args.executionHosts, lease: provisionalLease },
-      );
-    }
+    if (committed.replayed) await abandonProvisional("replayed");
 
     return committed;
   } catch (error) {
-    if (provisionalCaptureId) {
-      const reason =
-        isMaisterError(error) && typeof error.details?.reason === "string"
-          ? error.details.reason
-          : isMaisterError(error)
-            ? error.code
-            : "abandoned";
-      await abandonScratchTurnInputCapture(
-        args.db,
-        provisionalCaptureId,
-        "abandoned",
-        reason,
-        { client: execution.client, executionHosts: args.executionHosts, lease: provisionalLease },
-      );
-    }
+    const reason =
+      isMaisterError(error) && typeof error.details?.reason === "string"
+        ? error.details.reason
+        : isMaisterError(error)
+          ? error.code
+          : "abandoned";
+
+    await abandonProvisional(reason);
     throw error;
   }
 }
@@ -5845,6 +5811,14 @@ export async function sendLocalPackageAssistantMessage(args: {
     uploadedFiles: args.uploadedFiles ?? [],
   });
 
+  if (appended.replayed) {
+    return messageResponse({
+      messageId: appended.messageId,
+      sequence: appended.sequence,
+      dialogStatus: await readScratchDialogStatus(db, args.runId),
+      delivery: appended.delivery,
+    });
+  }
   try {
     if (!appended.promptIntent)
       throw new MaisterError(

@@ -35,6 +35,7 @@ import { safeErrorCauseChain } from "../../runtime/safe-error-cause";
 import { redactEvidenceText } from "../../runtime/evidence-redaction";
 import { GIT_OBJECT_ID } from "../../runtime/wait-head";
 import {
+  CAPABILITY_PROFILE_HEADER,
   EXECUTION_HOST_KEY_HEADER,
   WORKLOAD_WEB_ORIGIN_HEADER,
 } from "../../runtime/execution-host-address";
@@ -148,10 +149,18 @@ import { PRODUCER_PAUSE_MAX_MS } from "./producer-pressure";
 import { pendingPermissions } from "./pending-permissions";
 import {
   contentBlockUriViolation,
+  localFileReference,
   readConfinedWorkspaceFile,
   TurnWorkspaceViewStore,
 } from "./prompt-confinement";
-import { resolvePromptRuntimeObjects } from "./prompt-runtime-objects";
+import {
+  isWorkspaceFileBlock,
+  resolvePromptRuntimeObjects,
+} from "./prompt-runtime-objects";
+import {
+  invalidFileRefError,
+  type WorkspaceFileRoots,
+} from "./workspace-file-root";
 import { SESSION_EVENT_CHANNEL } from "./registry";
 import { RuntimeEventPublisher } from "./runtime-event-publisher";
 import { completeRecoveredRuntimeObjectReceipts } from "./runtime-object-recovery";
@@ -1445,6 +1454,16 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
           if (entry.record.activePromptCommandId === envelope.command.id) {
             delete entry.record.activePromptCommandId;
           }
+          const injected = entry.record.injectedSteerViewIds;
+
+          for (const [steerId, parentId] of injected ?? []) {
+            if (parentId !== envelope.command.id) continue;
+            injected?.delete(steerId);
+            void turnWorkspaceViews.releaseTurnViews(
+              entry.record.runId,
+              steerId,
+            );
+          }
           void turnWorkspaceViews.releaseTurnViews(
             entry.record.runId,
             envelope.command.id,
@@ -1468,6 +1487,29 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
 
     if (outcome.replayed) reply.header(REPLAYED_HEADER, "true");
     reply.status(outcome.status).send(outcome.body);
+  }
+
+  // Check authority again after asynchronous file preparation and steering
+  // barriers. A released or superseded handle must not reach the adapter.
+  function workspaceFileRootsForTurn(
+    entry: RegistryEntry,
+    blocks: readonly unknown[] | undefined,
+  ): WorkspaceFileRoots | undefined {
+    if (!blocks?.some(isWorkspaceFileBlock)) return undefined;
+    const ws = hostState.getWorkspace(entry.record.executionWorkspaceId);
+
+    if (!ws?.fileRoots || ws.releasedAt || ws.runId !== entry.record.runId)
+      throw invalidFileRefError();
+    if (
+      entry.record.workspaceGeneration !== undefined &&
+      hostState.getWorkspaceExecutionState(ws.id)?.generation !==
+        entry.record.workspaceGeneration
+    )
+      throw new SupervisorError("FENCED", "Workspace generation has changed", {
+        details: { reason: "stale_workspace_generation" },
+      });
+
+    return ws.fileRoots;
   }
 
   // ADR-182 / ADR-245: the prompt and steer routes confine and resolve content
@@ -1503,62 +1545,45 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
       );
     }
 
-    const hasWorkspaceFileRef = Boolean(
-      input.blocks?.some(
-        (b) =>
-          Boolean(b) &&
-          typeof b === "object" &&
-          (b as { type?: unknown }).type === "workspace_file_ref",
-      ),
-    );
-
-    let workspaceRootRealPath: string | null = null;
-    let authenticatedWorkspaceGeneration: number | null = null;
-    if (hasWorkspaceFileRef) {
-      const ws = hostState.getWorkspace(entry.record.executionWorkspaceId);
-      if (!ws || ws.releasedAt || ws.runId !== entry.record.runId) {
-        throw new SupervisorError(
-          "PRECONDITION",
-          "Referenced workspace is unavailable or no longer owned by this run",
-          { details: { reason: "invalid_file_reference" } },
-        );
-      }
-      const execState = hostState.getWorkspaceExecutionState(ws.id);
-      if (entry.record.workspaceGeneration !== undefined) {
-        if (!execState || execState.generation !== entry.record.workspaceGeneration) {
-          throw new SupervisorError(
-            "FENCED",
-            "Workspace generation has changed",
-            { details: { reason: "stale_workspace_generation" } },
-          );
-        }
-        authenticatedWorkspaceGeneration = execState.generation;
-      }
-      workspaceRootRealPath = entry.record.confineRoot ?? ws.realPath;
-    }
+    const roots = workspaceFileRootsForTurn(entry, input.blocks);
 
     try {
       return await resolvePromptRuntimeObjects({
         blocks: input.blocks,
         resolver: runtimeObjects,
-        workspaceFileResolver:
-          hasWorkspaceFileRef && workspaceRootRealPath
-            ? {
-                resolveWorkspaceFileRef: async (ref) => {
-                  const pinned = await turnWorkspaceViews.pinWorkspaceFileRef({
-                    runId: entry.record.runId,
-                    commandId: input.commandId,
-                    workspaceId: entry.record.executionWorkspaceId,
-                    workspaceGeneration: authenticatedWorkspaceGeneration,
-                    rootRealPath: workspaceRootRealPath,
-                    relativePath: ref.relativePath,
-                    ordinal: ref.ordinal,
-                    name: ref.name,
-                  });
-                  return { path: pinned.viewPath, name: pinned.name };
-                },
-              }
-            : undefined,
+        promptImageSupported: entry.record.promptImageSupported,
+        workspaceFileResolver: roots
+          ? {
+              resolveWorkspaceFileRef: async (block, index) => {
+                const reference =
+                  block.type === "workspace_file_ref"
+                    ? {
+                        root: roots.workspace,
+                        relativePath: block.relativePath,
+                        ordinal: block.ordinal,
+                      }
+                    : {
+                        ...localFileReference(block.uri, [
+                          roots.workspace,
+                          roots.repo,
+                          entry.record.runFileRoot,
+                        ]),
+                        // Negotiated workspace ordinals occupy 0 through 29.
+                        ordinal: 30 + index,
+                      };
+                const pinned = await turnWorkspaceViews.pinWorkspaceFileRef({
+                  runId: entry.record.runId,
+                  commandId: input.commandId,
+                  workspaceId: entry.record.executionWorkspaceId,
+                  workspaceGeneration: entry.record.workspaceGeneration ?? null,
+                  ...reference,
+                  name: block.name,
+                });
+
+                return { path: pinned.viewPath, name: pinned.name };
+              },
+            }
+          : undefined,
         runId: entry.record.runId,
         assignmentId: input.fence.assignmentId,
         assignmentEpoch: input.fence.assignmentEpoch,
@@ -1568,6 +1593,26 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
         entry.record.runId,
         input.commandId,
       );
+      if (roots) {
+        logger.warn(
+          {
+            sessionId: input.sessionId,
+            commandId: input.commandId,
+            reason: isSupervisorError(error)
+              ? error.code
+              : "runtime_storage_unavailable",
+          },
+          "[FIX:scratch-files] failed to prepare turn resources",
+        );
+        if (!isSupervisorError(error))
+          throw new SupervisorError(
+            "EXECUTOR_UNAVAILABLE",
+            "Turn resource storage is unavailable",
+            {
+              details: { reason: "runtime_storage_unavailable" },
+            },
+          );
+      }
       throw error;
     }
   }
@@ -1653,7 +1698,10 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
         message: "the session's adapter did not advertise steering",
       });
     }
-    if (entry.record.activePromptCommandId !== parentCommandId) {
+    if (
+      entry.record.cancelRequested ||
+      entry.record.activePromptCommandId !== parentCommandId
+    ) {
       throw steerRefusal({
         sessionId,
         commandId,
@@ -1685,9 +1733,7 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
       route: "steer",
     })) as acp.ContentBlock[];
 
-    assertSteerable(entry, sessionId, commandId, parentCommandId);
-    const connection = entry.connection as AcpConnection;
-    const acpSessionId = entry.acpSessionId as string;
+    let retainedByParent = false;
     let release: () => void = () => undefined;
     const current = new Promise<void>((resolve) => {
       release = resolve;
@@ -1703,10 +1749,13 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
       // Steers of one session reach the adapter one at a time: a steer that
       // makes the adapter start an unowned turn has that turn cancelled
       // before the next steer is checked, so none lands in it.
-      if (previous) {
-        await previous;
-        assertSteerable(entry, sessionId, commandId, parentCommandId);
-      }
+      if (previous) await previous;
+      throwIfFenced(entry, parsed.envelope);
+      assertSteerable(entry, sessionId, commandId, parentCommandId);
+      workspaceFileRootsForTurn(entry, parsed.payload.contentBlocks);
+      const connection = entry.connection as AcpConnection;
+      const acpSessionId = entry.acpSessionId as string;
+
       // One timeout budget per steer, waiting included, so the host still
       // answers before the manager's delivery timeout. A steer whose budget
       // went on the wait is refused without reaching the adapter.
@@ -1726,6 +1775,20 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
           : { kind: "timeout" };
 
       throwIfFenced(entry, parsed.envelope);
+      // Injection acknowledges delivery. The adapter can defer opening a
+      // resource until the parent continues, including after a lost ACK.
+      if (
+        (attempt.kind === "injected" ||
+          (attempt.kind === "timeout" && remainingMs > 0)) &&
+        entry.record.activePromptCommandId === parentCommandId &&
+        parsed.payload.contentBlocks.some(isWorkspaceFileBlock)
+      ) {
+        (entry.record.injectedSteerViewIds ??= new Map()).set(
+          commandId,
+          parentCommandId,
+        );
+        retainedByParent = true;
+      }
       if (attempt.kind === "injected") {
         const latencyMs = Date.now() - startedAt;
 
@@ -1778,7 +1841,11 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
       release();
       if (entry.record.steerInFlight === barrier)
         delete entry.record.steerInFlight;
-      await turnWorkspaceViews.releaseTurnViews(entry.record.runId, commandId);
+      if (!retainedByParent)
+        await turnWorkspaceViews.releaseTurnViews(
+          entry.record.runId,
+          commandId,
+        );
     }
   }
 
@@ -1952,27 +2019,34 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
 
     await awaitSteerBarrier(entry);
     try {
-      response = await sendPromptOnConnection(
-        entry.connection,
-        {
-          adapter: entry.record.adapter,
-          acpSessionId: entry.acpSessionId,
-          stepId: body.stepId,
-          prompt: body.prompt,
-          contentBlocks,
-          preamble: preamble || undefined,
-          isUserCancel: () => entry.record.cancelRequested === true,
-          checkpointStopReason: () =>
-            entry.intentionalShutdown &&
-            entry.intentionalReason === "checkpoint" &&
-            entry.checkpointTransportOpen === true &&
-            entry.intentionalCause !== "outbox_pressure" &&
-            !entry.record.outputFailure
-              ? (entry.record.hookHaltRule ?? "checkpoint")
-              : undefined,
-        },
-        logger,
-      );
+      throwIfFenced(entry, parsed.envelope);
+      if (!entry.record.cancelRequested)
+        workspaceFileRootsForTurn(entry, body.contentBlocks);
+      // A cancel during file preparation or the steering barrier reached
+      // the adapter before this turn. Do not start work after that ACK.
+      response = entry.record.cancelRequested
+        ? { stopReason: "cancelled" }
+        : await sendPromptOnConnection(
+            entry.connection,
+            {
+              adapter: entry.record.adapter,
+              acpSessionId: entry.acpSessionId,
+              stepId: body.stepId,
+              prompt: body.prompt,
+              contentBlocks,
+              preamble: preamble || undefined,
+              isUserCancel: () => entry.record.cancelRequested === true,
+              checkpointStopReason: () =>
+                entry.intentionalShutdown &&
+                entry.intentionalReason === "checkpoint" &&
+                entry.checkpointTransportOpen === true &&
+                entry.intentionalCause !== "outbox_pressure" &&
+                !entry.record.outputFailure
+                  ? (entry.record.hookHaltRule ?? "checkpoint")
+                  : undefined,
+            },
+            logger,
+          );
       awaitingAcpResponse = false;
       if (parsed.envelope.requestVersion === 2) {
         const accepted = hostState.getReceipt(parsed.envelope.command.id);
@@ -2273,17 +2347,21 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
   });
 
   app.get("/capabilities", async (req, reply) => {
+    const profileV2 = req.headers[CAPABILITY_PROFILE_HEADER] === "2";
     const capabilities = executionHostCapabilities({
-      identity: {
-        hostKey: hostState.hostKey,
-        bootId: hostState.bootId,
-        storeId: hostState.storeId,
-      },
+      identity: profileV2
+        ? {
+            hostKey: hostState.hostKey,
+            bootId: hostState.bootId,
+            storeId: hostState.storeId,
+          }
+        : undefined,
       logger,
     });
 
     logger.info(
       {
+        profileVersion: profileV2 ? 2 : 1,
         eventStream: capabilities.eventStream,
         asyncPrompt: capabilities.asyncPrompt,
         runtimeObjects: capabilities.runtimeObjects,
@@ -2291,7 +2369,12 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
       },
       "execution-host-capabilities-read",
     );
-    const canPrepare = req.headers[EXECUTION_HOST_KEY_HEADER] === hostState.hostKey &&
+    reply.header(
+      "Vary",
+      `${CAPABILITY_PROFILE_HEADER}, ${EXECUTION_HOST_KEY_HEADER}`,
+    );
+    const canPrepare =
+      req.headers[EXECUTION_HOST_KEY_HEADER] === hostState.hostKey &&
       (workspaceSources.size > 0 || process.env.MAISTER_WORKSPACE_DIRECTORIES);
 
     reply.status(200).send({
@@ -3447,12 +3530,6 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
             request.executionWorkspaceId,
             { stepId: request.stepId },
           );
-          for (const relativePath of request.workspaceFileChecks ?? []) {
-            await readConfinedWorkspaceFile({
-              rootRealPath: resolvedWorkspace.cwd,
-              relativePath,
-            });
-          }
           const workspaceInputs = await verifyWorkspaceSessionInputs(
             hostState,
             request.executionWorkspaceId,
@@ -3460,9 +3537,25 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
             request.stepId,
             request.addressedPackageSkills,
           );
-          const workspace: WorkspaceResolution = workspaceInputs === undefined
-            ? resolvedWorkspace
-            : { ...resolvedWorkspace, ...workspaceInputs };
+          const workspace: WorkspaceResolution =
+            workspaceInputs === undefined
+              ? resolvedWorkspace
+              : { ...resolvedWorkspace, ...workspaceInputs };
+
+          for (const file of [...(request.validateWorkspaceFiles ?? []), ...(request.workspaceFileChecks ?? [])]) {
+            const root =
+              typeof file === "string"
+                ? handle?.fileRoots?.workspace
+                : workspace.ownershipKind !== "host_owned"
+                  ? handle?.fileRoots?.repo
+                  : undefined;
+
+            if (!root) throw invalidFileRefError();
+            await readConfinedWorkspaceFile({
+              root,
+              relativePath: typeof file === "string" ? file : file.relativePath,
+            });
+          }
           const adapter = request.runner?.adapter ?? request.executor.agent;
           const addressedClaude = workspace.ownershipKind === "host_owned" && adapter === "claude";
           if ((request.claudePermissions || workspace.claudeSubagent) && !addressedClaude)

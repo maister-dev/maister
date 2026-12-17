@@ -364,7 +364,7 @@ class LifecycleAgent {
           : "promptRequired"
         : steerOutcome;
 
-    if (outcome === "injected") steerQueue.push(text);
+    if (outcome === "injected") steerQueue.push({ text, prompt: params.prompt });
     if (outcome === "startedNewTurn") this.startUnownedTurn(params.sessionId);
     await logInvocation({
       sessionId: params.sessionId,
@@ -603,7 +603,20 @@ class LifecycleAgent {
   // until released), so transcript order is the host's acceptance order.
   async drainSteers(sessionId) {
     while (steerQueue.length > 0) {
-      const text = steerQueue.shift();
+      const { text, prompt } = steerQueue.shift();
+
+      for (const block of prompt) {
+        if (block.type === "resource_link") {
+          const file = fileURLToPath(block.uri);
+          const bytes = await readFile(file);
+
+          await logInvocation({
+            method: "steer/read",
+            file,
+            sha256: createHash("sha256").update(bytes).digest("hex"),
+          });
+        }
+      }
 
       await this.connection.sessionUpdate({
         sessionId,

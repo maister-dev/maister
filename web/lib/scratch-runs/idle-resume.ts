@@ -14,7 +14,10 @@ import {
   dispatchOwnedScratchCreatePrompt,
 } from "./create-continuation";
 import {
+  abandonScratchQuestionRebind,
   assertScratchTurnProvenUnsent,
+  rebindScratchQuestionMediaForEpoch,
+  type ScratchQuestionRebind,
   rebindScratchTurnUploadsForEpoch,
 } from "./epoch-rebind";
 import { lockScratchRunRows } from "./turn-completion";
@@ -281,6 +284,7 @@ export async function driveScratchIdleResume(args: {
     );
     throw err;
   }
+  let questionRebind: ScratchQuestionRebind | null = null;
   const turn = await (db as ExecutionDb)
     .transaction(async (tx) => {
       await lockScratchRunRows(tx, runId);
@@ -289,6 +293,7 @@ export async function driveScratchIdleResume(args: {
           id: runMessages.id,
           content: runMessages.content,
           delivery: runMessages.delivery,
+          viaOperationId: runMessages.viaOperationId,
         })
         .from(runMessages)
         .where(
@@ -319,94 +324,82 @@ export async function driveScratchIdleResume(args: {
             )
         : [];
 
-      const orderedAttachments = promptAttachmentOrder(attachments);
+      return { message, attachments };
+    })
+    .then(async ({ message, attachments }) => {
+      const permissionResumeAssignmentId =
+        observed.status === "NeedsInputIdle" ? args.assignmentId : undefined;
+      let files = attachments;
+
+      if (message) {
+        await assertScratchTurnProvenUnsent(
+          db as ExecutionDb,
+          runId,
+          message.id,
+          { permissionResumeAssignmentId },
+        );
+        const hasUploads = attachments.some(
+          (att) => att.kind === "uploaded_file",
+        );
+        const operationId = message.viaOperationId;
+
+        if (hasUploads || operationId?.startsWith("scratch-ask:")) {
+          const client = await hosts.forAssignment({ id: args.assignmentId });
+          const input = {
+            db: db as ExecutionDb,
+            runId,
+            messageId: message.id,
+            client,
+            executionHosts: hosts,
+            permissionResumeAssignmentId,
+          };
+
+          questionRebind = await rebindScratchQuestionMediaForEpoch({
+            ...input,
+            operationId,
+          });
+          if (hasUploads) {
+            files = (await rebindScratchTurnUploadsForEpoch(input)).attachments;
+          }
+        }
+      }
+
+      const orderedAttachments = promptAttachmentOrder([
+        ...files,
+        ...(questionRebind?.attachments ?? []),
+      ]);
       const prompt = normalizeScratchPrompt(
         message?.content ?? rows.scratch.initialPrompt ?? "",
         rows.executor.agent,
         { runId },
       );
-      const useWorkspaceFileRef = rows.workspaceOwnershipKind === "host_owned";
-      const payload = {
-        stepId: scratchStepId(),
+      const contentBlocks = scratchPromptContentBlocks(
         prompt,
-        contentBlocks: scratchPromptContentBlocks(prompt, orderedAttachments, {
-          useWorkspaceFileRef,
-        }),
-      };
+        orderedAttachments,
+        {
+          useWorkspaceFileRef: rows.workspaceOwnershipKind === "host_owned",
+        },
+      );
+      const source = message
+        ? await readProductScratchInitialSource(db, runId, message.id)
+        : null;
 
       return {
-        payload,
-        message: (message ?? null) as {
-          id: string;
-          content: string;
-          delivery: string | null;
-        } | null,
-        attachments: orderedAttachments,
-        useWorkspaceFileRef,
+        message,
+        payload: {
+          stepId: scratchStepId(),
+          ...(source
+            ? productScratchPrompt(prompt, contentBlocks, source.preview)
+            : { prompt, contentBlocks }),
+        },
       };
     })
-    .then(async (turn) => {
-      if (!turn.message) return turn;
-      const permissionResumeAssignmentId =
-        observed.status === "NeedsInputIdle" ? args.assignmentId : undefined;
-      await assertScratchTurnProvenUnsent(
-        db as ExecutionDb,
-        runId,
-        turn.message.id,
-        { permissionResumeAssignmentId },
-      );
-      const hasUploads = turn.attachments.some(
-        (att) => att.kind === "uploaded_file",
-      );
-      let activeTurn = turn;
-
-      if (hasUploads) {
-        const client = await hosts.forAssignment({ id: args.assignmentId });
-        const rebound = await rebindScratchTurnUploadsForEpoch({
-          db: db as ExecutionDb,
-          runId,
-          messageId: turn.message.id,
-          client,
-          executionHosts: hosts,
-          permissionResumeAssignmentId,
-        });
-        const orderedRebound = promptAttachmentOrder(rebound.attachments);
-
-        activeTurn = {
-          ...turn,
-          attachments: orderedRebound,
-          payload: {
-            ...turn.payload,
-            contentBlocks: scratchPromptContentBlocks(
-              turn.payload.prompt,
-              orderedRebound,
-              { useWorkspaceFileRef: turn.useWorkspaceFileRef },
-            ),
-          },
-        };
-      }
-
-      const source = await readProductScratchInitialSource(
-        db,
-        runId,
-        activeTurn.message!.id,
-      );
-
-      return source
-        ? {
-            ...activeTurn,
-            payload: {
-              stepId: activeTurn.payload.stepId,
-              ...productScratchPrompt(
-                activeTurn.payload.prompt,
-                activeTurn.payload.contentBlocks,
-                source.preview,
-              ),
-            },
-          }
-        : activeTurn;
-    })
     .catch(async (error: unknown) => {
+      await abandonScratchQuestionRebind(
+        db,
+        questionRebind,
+        "idle_prepare_failed",
+      );
       await rollbackScratchClaim(
         db,
         runId,
@@ -439,6 +432,7 @@ export async function driveScratchIdleResume(args: {
         },
       },
       recordSuccessAudit: args.recordSuccessAudit,
+      questionRebind,
     });
   } catch (error) {
     if (error instanceof SessionCreatePending) {
@@ -453,6 +447,11 @@ export async function driveScratchIdleResume(args: {
 
       return;
     }
+    await abandonScratchQuestionRebind(
+      db,
+      questionRebind,
+      "idle_create_failed",
+    );
     throw error;
   }
   const { execution, session, createOwner } = resumed;

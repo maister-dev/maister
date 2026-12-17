@@ -1,12 +1,17 @@
 import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { promisify } from "node:util";
 
 import { test, expect } from "@playwright/test";
+import { sql } from "drizzle-orm";
+import { drizzle } from "drizzle-orm/node-postgres";
 
 import { chooseSelectOption, expectSelectedOption } from "./_seed/select-field";
-import { countRows } from "./_seed/db";
+import { countRows, withE2EDb } from "./_seed/db";
 import { loadFixtures } from "./_seed/fixtures";
+
+import { declareStageDHostRegistryWriter } from "@/lib/db/stage-d-writer-capability";
 
 const execFileAsync = promisify(execFile);
 
@@ -91,8 +96,6 @@ test("E2E-UIB-17 scratch launch controls render, while a launch precondition (ex
         "Try a deterministic scratch launch onto a branch that already exists.",
       );
 
-    await form.getByLabel("Files").setInputFiles(uploadPath);
-
     const beforeRuns = await countRows("runs", "project_id = $1", [
       fx.projectId,
     ]);
@@ -104,21 +107,44 @@ test("E2E-UIB-17 scratch launch controls render, while a launch precondition (ex
     const beforeWorkspaces = await countRows("workspaces", "project_id = $1", [
       fx.projectId,
     ]);
-    const launchResponse = page.waitForResponse(
-      (response) =>
-        response.url().endsWith("/api/scratch-runs") &&
-        response.request().method() === "POST",
-    );
+    const submitRefusedLaunch = async () => {
+      const launchResponse = page.waitForResponse(
+        (response) =>
+          response.url().endsWith("/api/scratch-runs") &&
+          response.request().method() === "POST",
+      );
 
-    await page.getByRole("button", { name: "Launch scratch run" }).click();
+      await form.getByRole("button", { name: "Launch scratch run" }).click();
+      const refusal = await launchResponse;
 
-    const refusal = await launchResponse;
+      expect(refusal.status()).toBe(409);
+      expect(await refusal.json()).toMatchObject({ code: "PRECONDITION" });
+      await expect(
+        form.getByText("Precondition failed", { exact: true }),
+      ).toBeVisible();
 
-    expect(refusal.status()).toBe(409);
-    expect(await refusal.json()).toMatchObject({ code: "PRECONDITION" });
+      return refusal.request();
+    };
+
+    const payload = (await submitRefusedLaunch()).postDataJSON();
+
+    expect(payload).toMatchObject({
+      projectId: fx.projectId,
+      runnerId: fx.runnerId,
+      requestId: expect.stringMatching(/^[0-9a-f-]{36}$/i),
+    });
+    expect(payload).not.toHaveProperty("launchKey");
+    expect(payload).not.toHaveProperty("placement");
+    expect((await submitRefusedLaunch()).postDataJSON()).toEqual(payload);
+
+    // Chromium omits file-backed request bytes from its network events.
+    await form.getByLabel("Files").setInputFiles(uploadPath);
     await expect(
-      form.getByText("Precondition failed", { exact: true }),
+      form.getByText("scratch-upload.txt", { exact: true }),
     ).toBeVisible();
+    const upload = await submitRefusedLaunch();
+
+    expect(upload.headers()["content-type"]).toMatch(/^multipart\/form-data;/);
 
     const afterRuns = await countRows("runs", "project_id = $1", [
       fx.projectId,
@@ -163,163 +189,93 @@ test("Cmd/Ctrl+K opens the primary launch dialog", async ({ page }) => {
   await expect(page.getByRole("dialog")).toHaveCount(0);
 });
 
-test("E2E-SID-12 T29 scratch launcher placement selector survives validation errors, sends valid placement payloads, and reuses requestId across retries", async ({
+test("E2E-SID-12 Scratch keeps the draft but blocks submission for an offline or revoked machine", async ({
   page,
 }) => {
-  const fx = loadFixtures().byKey.scratch;
-  const postedPayloads: Array<Record<string, unknown>> = [];
-  const optionQueries: string[] = [];
+  const fixtures = loadFixtures();
+  const projectId = fixtures.byKey.scratch.projectId;
+  const hostId = randomUUID();
+  const adminId = fixtures.users.admin.id;
+  const machine = `Offline scratch ${hostId}`;
 
-  await page.route("**/api/scratch-runs/launch-options*", async (route) => {
-    const reqUrl = new URL(route.request().url());
+  // An authorized but disconnected supervisor has no live branch or runner evidence.
+  await withE2EDb((pool) =>
+    drizzle(pool).transaction(async (tx) => {
+      await declareStageDHostRegistryWriter(tx);
+      await tx.execute(sql`
+      INSERT INTO execution_hosts (id,host_key,display_name,kind,transport)
+      VALUES (${hostId},${`eh_${hostId.replaceAll("-", "")}`},${machine},'outbound','{"kind":"outbound"}')
+    `);
+      await tx.execute(sql`
+      INSERT INTO execution_host_enrollments (host_id,instance_id,store_id)
+      VALUES (${hostId},${randomUUID()},${randomUUID()})
+    `);
+      await tx.execute(sql`
+      INSERT INTO execution_host_project_grants
+        (host_id,project_id,revision,approved_by_user_id,repository_id,source_revision,binding_digest)
+      SELECT ${hostId},id,1,${adminId},id,execution_host_source_revision::text,repeat('a',64)
+      FROM projects WHERE id = ${projectId}
+    `);
+    }),
+  );
 
-    optionQueries.push(reqUrl.search);
-    const placementKind = reqUrl.searchParams.get("placementKind");
-    const executionHostId = reqUrl.searchParams.get("executionHostId");
-    const pinnedB =
-      placementKind === "pinned" && executionHostId === "e2e-host-b";
+  try {
+    await page.goto(`/scratch-runs/new?projectId=${projectId}`);
+    const form = page.locator("main:visible");
+    const selector = form.locator('button[aria-label="Machine"]');
+    const prompt = form.getByLabel("What do you want to do?");
+    const launch = form.getByRole("button", { name: "Launch scratch run" });
 
-    await route.fulfill({
-      status: 200,
-      contentType: "application/json",
-      body: JSON.stringify({
-        machine: pinnedB
-          ? { id: "e2e-host-b", label: "Remote Host B", readOnly: false }
-          : placementKind === "anyEligible"
-            ? { id: "auto", label: "Auto", readOnly: false }
-            : { id: "local", label: "Local machine", readOnly: false },
-        placement: {
-          policy: pinnedB
-            ? { kind: "pinned", executionHostId: "e2e-host-b" }
-            : placementKind === "anyEligible"
-              ? { kind: "anyEligible" }
-              : null,
-          inherited: !placementKind && !executionHostId,
-          autoPlacementEnabled: true,
-          defaultExecutionHostId: null,
-          choices: [
-            { id: "e2e-host-a", displayName: "Remote Host A" },
-            { id: "e2e-host-b", displayName: "Remote Host B" },
-          ],
-        },
-        projects: [
-          {
-            id: fx.projectId,
-            slug: fx.projectSlug,
-            name: "E2E Scratch Placement",
-            mainBranch: "main",
-          },
-        ],
-        selectedProjectId: fx.projectId,
-        defaultBaseBranch: pinnedB ? "remote-b-main" : "main",
-        defaultRunnerId: fx.runnerId,
-        branches: pinnedB ? ["remote-b-main", "feature/host-b"] : ["main"],
-        runners: [
-          {
-            id: fx.runnerId,
-            displayLabel: pinnedB ? "Host B Runner" : "Default Runner",
-            adapter: "codex",
-            capabilityAgent: "codex",
-            model: "gpt-5",
-            providerKind: "openai",
-            permissionPolicy: "default",
-            enabled: true,
-            ready: true,
-          },
-        ],
-        workModes: [{ id: "auto", label: "Auto", selectedByDefault: true }],
-        reasoningEfforts: [
-          { id: "high", label: "High", selectedByDefault: true },
-        ],
-        capabilities: {
-          mcps: [],
-          skills: [],
-          rules: [],
-          agentDefinitions: [],
-          restrictions: [],
-          defaultSelectedMcpIds: [],
-        },
-      }),
+    await prompt.fill("Keep this draft when the machine changes.");
+    await expect(launch).toBeEnabled();
+    await chooseSelectOption(form, selector, { value: "anyEligible" });
+    await expect(
+      form.getByText(/The default runner is unavailable/),
+    ).toBeVisible();
+    await expect(launch).toBeDisabled();
+
+    const pin = page.waitForResponse((response) => {
+      const url = new URL(response.url());
+
+      return (
+        url.pathname === "/api/scratch-runs/launch-options" &&
+        url.searchParams.get("placementKind") === "pinned" &&
+        url.searchParams.get("executionHostId") === hostId
+      );
     });
-  });
 
-  await page.route("**/api/scratch-runs", async (route) => {
-    if (route.request().method() !== "POST") return route.continue();
-    const raw = route.request().postData() ?? "{}";
-
-    postedPayloads.push(JSON.parse(raw) as Record<string, unknown>);
-    await route.fulfill({
-      status: 409,
-      contentType: "application/json",
-      body: JSON.stringify({
-        code: "CONFLICT",
-        message: "transfer interrupted",
-        details: { reason: "transfer_interrupted" },
+    await chooseSelectOption(form, selector, { value: `pinned:${hostId}` });
+    expect((await pin).status()).toBe(200);
+    await expect(selector).toContainText(machine);
+    await expect(launch).toBeDisabled();
+    await withE2EDb((pool) =>
+      drizzle(pool).transaction(async (tx) => {
+        await declareStageDHostRegistryWriter(tx);
+        await tx.execute(
+          sql`UPDATE execution_host_project_grants SET revoked_at = now() WHERE host_id = ${hostId}`,
+        );
       }),
-    });
-  });
-
-  await page.goto(`/scratch-runs/new?projectId=${fx.projectId}`);
-  const form = page.locator("main");
-
-  await expect(form.locator('button[aria-label="Machine"]')).toBeVisible();
-  await form
-    .getByLabel("What do you want to do?")
-    .fill("Verify placement and retry idempotency.");
-
-  // 1. Inherited default omits `placement` and includes ordinary `requestId` UUID
-  await form.getByRole("button", { name: "Launch scratch run" }).click();
-  await expect(
-    form.getByText(
-      "Attachment transfer was interrupted before completion. Retry sending — your draft and request ID are preserved.",
-    ),
-  ).toBeVisible();
-  expect(postedPayloads[0]).not.toHaveProperty("placement");
-  expect(postedPayloads[0]).not.toHaveProperty("launchKey");
-  expect(postedPayloads[0]?.requestId).toMatch(/^[0-9a-f-]{36}$/i);
-
-  // 2. Select pinned host -> loads host-scoped branches & survives 409 error
-  const machineTrigger = form.locator('button[aria-label="Machine"]');
-
-  await chooseSelectOption(form, machineTrigger, { value: "pinned:e2e-host-b" });
-  await expectSelectedOption(form, "Base branch", "remote-b-main");
-  await form.getByRole("button", { name: "Launch scratch run" }).click();
-  await expect(
-    form.getByText(
-      "Attachment transfer was interrupted before completion. Retry sending — your draft and request ID are preserved.",
-    ),
-  ).toBeVisible();
-  expect(postedPayloads[1]).toMatchObject({
-    baseBranch: "remote-b-main",
-    placement: { kind: "pinned", executionHostId: "e2e-host-b" },
-  });
-  expect(postedPayloads[1]?.requestId).not.toBe(postedPayloads[0]?.requestId);
-
-  // 3. Unchanged retry preserves pinned host selection AND reuses exact requestId
-  await form.getByRole("button", { name: "Launch scratch run" }).click();
-  await expect
-    .poll(() => postedPayloads.length)
-    .toBe(3);
-  expect(postedPayloads[2]).toMatchObject({
-    baseBranch: "remote-b-main",
-    placement: { kind: "pinned", executionHostId: "e2e-host-b" },
-    requestId: postedPayloads[1]?.requestId,
-  });
-
-  // 4. Switch to Auto -> sends { kind: "anyEligible" }
-  await chooseSelectOption(form, machineTrigger, { value: "anyEligible" });
-  await form.getByRole("button", { name: "Launch scratch run" }).click();
-  await expect
-    .poll(() => postedPayloads.length)
-    .toBe(4);
-  expect(postedPayloads[3]).toMatchObject({
-    placement: { kind: "anyEligible" },
-  });
-  expect(
-    optionQueries.some(
-      (q) =>
-        q.includes("placementKind=pinned") &&
-        q.includes("executionHostId=e2e-host-b"),
-    ),
-  ).toBe(true);
+    );
+    await form.getByRole("button", { name: "Refresh launch options" }).click();
+    await expect(form.getByText(/Couldn’t load launch options/)).toBeVisible();
+    await expect(launch).toBeDisabled();
+    await chooseSelectOption(form, selector, { value: "inherit" });
+    await expect(launch).toBeEnabled();
+    await expect(prompt).toHaveText(
+      "Keep this draft when the machine changes.",
+    );
+  } finally {
+    await withE2EDb((pool) =>
+      drizzle(pool).transaction(async (tx) => {
+        await declareStageDHostRegistryWriter(tx);
+        await tx.execute(
+          sql`DELETE FROM execution_host_project_grants WHERE host_id = ${hostId}`,
+        );
+        await tx.execute(
+          sql`DELETE FROM execution_host_enrollments WHERE host_id = ${hostId}`,
+        );
+        await tx.execute(sql`DELETE FROM execution_hosts WHERE id = ${hostId}`);
+      }),
+    );
+  }
 });

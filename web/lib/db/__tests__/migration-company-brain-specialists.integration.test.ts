@@ -17,7 +17,10 @@ import {
   claimEventAgentAttempt,
 } from "@/lib/agents/trigger-attempts";
 import { projectSourceContentDigest } from "@/lib/agents/project-source-review";
-import { upgradeMainTestDb } from "@/test-support/migration-upgrade";
+import {
+  postLaunchIntentRunDefaults,
+  upgradeMainTestDb,
+} from "@/test-support/migration-upgrade";
 import {
   startMainPostgresTestDb,
   declareCurrentTestDatabaseWriter,
@@ -561,16 +564,11 @@ it("IT-CBX-01 company migration preserves existing project data and identity acr
     )
   ).rows[0]!.value;
 
-  expect(after).toMatchObject(before.rows[0]!.value as Record<string, unknown>);
-  expect(after.task_launch_intent_id).toBeNull();
-  expect(after.knowledge_access).toBeNull();
-  expect(after.company_id).toBeNull();
-  expect(after.company_execution_snapshot).toBeNull();
-  expect(after.company_cancellation_intent).toBeNull();
-  expect(after.agent_memory_hash_format).toBeNull();
-  expect(after.flow_publication_grant).toBeNull();
-  expect(after.autonomous_completion_grant).toBeNull();
-  expect(after.project_agent_profile).toBeNull();
+  expect(after).toEqual({
+    ...(before.rows[0]!.value as Record<string, unknown>),
+    task_launch_intent_id: null,
+    ...postLaunchIntentRunDefaults,
+  });
   expect(
     (
       await database.pool.query(
@@ -600,20 +598,6 @@ it("IT-CBX-01 company migration preserves existing project data and identity acr
     revocation_reason: null,
     space_discussion_turn_id: null,
   });
-  expect(Object.keys(after).sort()).toEqual(
-    [
-      ...Object.keys(before.rows[0]!.value as Record<string, unknown>),
-      "task_launch_intent_id",
-      "knowledge_access",
-      "company_id",
-      "company_execution_snapshot",
-      "company_cancellation_intent",
-      "agent_memory_hash_format",
-      "flow_publication_grant",
-      "autonomous_completion_grant",
-      "project_agent_profile",
-    ].sort(),
-  );
   expect(
     await database.pool.query("SELECT id FROM users WHERE id='legacy-admin'"),
   ).toMatchObject({ rowCount: 1 });

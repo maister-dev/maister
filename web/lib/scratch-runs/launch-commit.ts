@@ -7,6 +7,7 @@ import type {
   ExecutionAssignment,
   Run,
   RunSession,
+  ScratchAttachment,
   ScratchPlanMode,
   ScratchReasoningEffort,
   ScratchRun,
@@ -15,7 +16,7 @@ import type {
 
 import { randomUUID } from "node:crypto";
 
-import { and, asc, eq, isNull } from "drizzle-orm";
+import { and, eq, isNull } from "drizzle-orm";
 import { z } from "zod";
 
 import { prepareAddressedCapabilityProfile } from "@/lib/capabilities/materialize";
@@ -35,6 +36,7 @@ import {
 } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import { contentDigest } from "@/lib/evaluations/digest";
+import { livePreviewCaptureSchema } from "@/lib/product-workspace/live-preview-capture";
 import {
   captureWorkspaceBundles,
   encodeWorkspaceInputCapture,
@@ -43,6 +45,8 @@ import {
   computeScratchTurnManifestDigest,
   type CanonicalTurnInputItem,
 } from "@/lib/scratch-runs/canonical-input";
+import { verifyScratchLaunchManifest } from "@/lib/scratch-runs/launch-manifest";
+import { scratchAttachmentInputSchema } from "@/lib/scratch-runs/types";
 import { decoratePromptForPlanMode } from "@/lib/scratch-runs/launch";
 
 type AddressedCapabilityInput = Parameters<
@@ -89,8 +93,41 @@ const claudePermissionsSchema = z.strictObject({
   deny: z.array(z.string()).optional(),
 });
 
+// Local launches have no addressed workspace capture. Pin the already
+// materialized setup and the exact branch turn, including earlier copy work.
+const localLaunchSchema = z.strictObject({
+  workspaceDigest: sha256HexSchema,
+  sourceDigest: sha256HexSchema,
+  skillsPrompt: z.string(),
+  turnSeq: z.number().int().positive(),
+  branchContext: z
+    .strictObject({
+      prompt: z.string(),
+      messagesWithAttachments: z.array(
+        z.strictObject({
+          childMessageId: z.string().min(1),
+          attachments: z.array(scratchAttachmentInputSchema),
+          uploadedFiles: z.array(
+            z.strictObject({
+              fileName: z.string(),
+              mimeType: z.string(),
+              byteSize: z.number().int().nonnegative(),
+              path: z.string().min(1),
+              sha256: sha256HexSchema,
+              sourceProvenance: livePreviewCaptureSchema.optional(),
+            }),
+          ),
+        }),
+      ),
+    })
+    .nullable(),
+});
+
+export type LocalScratchLaunch = z.infer<typeof localLaunchSchema>;
+
 const scratchPreCreateIntentSchema = z.strictObject({
   version: z.literal(1),
+  local: localLaunchSchema.optional(),
   runId: z.string().min(1),
   projectId: z.string().min(1),
   createdByUserId: z.string().min(1),
@@ -121,6 +158,7 @@ const scratchPreCreateIntentSchema = z.strictObject({
 
 export type ScratchPreCreateIntentV1 = {
   version: 1;
+  local?: LocalScratchLaunch;
   runId: string;
   projectId: string;
   createdByUserId: string;
@@ -207,6 +245,7 @@ export function computeScratchIntentDigest(
 ): string {
   return contentDigest({
     version: intent.version,
+    ...(intent.local ? { local: intent.local } : {}),
     runId: intent.runId,
     projectId: intent.projectId,
     createdByUserId: intent.createdByUserId,
@@ -314,6 +353,7 @@ export function buildScratchPreCreateIntent(args: {
   baseCommit: string;
   profileDigest: string;
   setup: PreparedHostOwnedScratchSetup;
+  local?: LocalScratchLaunch;
   turnInputManifestDigest?: string | null;
 }): ScratchPreCreateIntentV1 {
   const runnerSnapshotDigest = computeScratchRunnerSnapshotDigest(
@@ -329,6 +369,7 @@ export function buildScratchPreCreateIntent(args: {
   });
   const base: Omit<ScratchPreCreateIntentV1, "intentDigest"> = {
     version: 1,
+    ...(args.local ? { local: args.local } : {}),
     runId: args.runId,
     projectId: args.projectId,
     createdByUserId: args.createdByUserId,
@@ -394,15 +435,7 @@ function intentMismatch(mismatch: string): never {
   );
 }
 
-/**
- * Verify that the retained `pre_create_intent` strictly matches its immutable
- * cryptographic digests, durable policy, source message content, runner
- * snapshot, capability profile, workspace capture, execution owner and
- * workspace generation before any publication or ACP effect occurs.
- */
-export async function verifyScratchPreCreateIntent(
-  db: Db,
-  args: Readonly<{
+type ScratchSetupOwner = Readonly<{
     run: Pick<Run, "id" | "projectId" | "executionAssignmentId">;
     scratch: Pick<
       ScratchRun,
@@ -414,13 +447,26 @@ export async function verifyScratchPreCreateIntent(
       | "reasoningEffort"
       | "planMode"
       | "preCreateIntent"
+      | "productSource"
+      | "branchSourceRunId"
+      | "branchSourceMessageId"
     >;
     session: Pick<RunSession, "runnerId" | "runnerSnapshot">;
     assignment: Pick<
       ExecutionAssignment,
       "id" | "executionHostId" | "executionWorkspaceId"
     >;
-  }>,
+  }>;
+
+/**
+ * Verify that the retained `pre_create_intent` strictly matches its immutable
+ * cryptographic digests, durable policy, source message content, runner
+ * snapshot, capability profile, workspace capture, execution owner and
+ * workspace generation before any publication or ACP effect occurs.
+ */
+async function verifyScratchSetup(
+  db: Db,
+  args: ScratchSetupOwner,
 ): Promise<ScratchPreCreateIntentV1> {
   const intent = parseScratchPreCreateIntent(args.scratch.preCreateIntent);
 
@@ -428,6 +474,8 @@ export async function verifyScratchPreCreateIntent(
 
   if (
     intent.runId !== args.run.id ||
+    intent.runId !== args.scratch.runId ||
+    args.run.executionAssignmentId !== args.assignment.id ||
     intent.projectId !== args.run.projectId ||
     intent.projectId !== args.scratch.projectId ||
     intent.createdByUserId !== args.scratch.createdByUserId
@@ -464,7 +512,11 @@ export async function verifyScratchPreCreateIntent(
     intentMismatch("policy_mismatch");
   }
 
-  if (args.scratch.initialPrompt.trim() !== intent.rawPrompt) {
+  if (
+    (intent.local?.branchContext
+      ? args.scratch.initialPrompt
+      : args.scratch.initialPrompt.trim()) !== intent.rawPrompt
+  ) {
     intentMismatch("initial_prompt_mismatch");
   }
 
@@ -493,7 +545,11 @@ export async function verifyScratchPreCreateIntent(
 
   // Verify durable capability profile digest.
   const [profileRow] = await db
-    .select({ profileDigest: scratchCapabilityProfiles.profileDigest })
+    .select({
+      profileDigest: scratchCapabilityProfiles.profileDigest,
+      adapterLaunch: scratchCapabilityProfiles.adapterLaunch,
+      materializedPath: scratchCapabilityProfiles.materializedPath,
+    })
     .from(scratchCapabilityProfiles)
     .where(eq(scratchCapabilityProfiles.runId, args.run.id))
     .limit(1);
@@ -507,6 +563,8 @@ export async function verifyScratchPreCreateIntent(
     .select({
       id: workspaces.id,
       ownershipKind: workspaces.ownershipKind,
+      worktreePath: workspaces.worktreePath,
+      parentRepoPath: workspaces.parentRepoPath,
       executionHostId: workspaces.executionHostId,
       executionWorkspaceId: workspaces.executionWorkspaceId,
       workspaceGeneration: workspaces.workspaceGeneration,
@@ -519,51 +577,77 @@ export async function verifyScratchPreCreateIntent(
     .where(and(eq(workspaces.runId, args.run.id), isNull(workspaces.removedAt)))
     .limit(1);
 
-  if (
-    !workspace ||
-    workspace.ownershipKind !== "host_owned" ||
-    !workspace.baseCommit ||
-    workspace.executionHostId !== args.assignment.executionHostId ||
-    workspace.executionWorkspaceId === null ||
-    workspace.executionWorkspaceId !== args.assignment.executionWorkspaceId ||
-    workspace.workspaceGeneration === null ||
-    workspace.workspaceMaterializationGeneration !==
-      workspace.workspaceGeneration
-  ) {
-    intentMismatch("workspace_ownership_mismatch");
-  }
-
-  const recomputedWorkspaceDigest = computeScratchWorkspaceInputDigest({
-    runId: args.run.id,
-    baseCommit: workspace.baseCommit,
-    profileDigest: intent.profileDigest,
-    setupDigest: intent.setupDigest,
-    prompt: intent.rawPrompt,
-    runnerId: intent.runnerId,
-  });
-
-  if (
-    workspace.workspaceInputDigest !== intent.workspaceInputDigest ||
-    recomputedWorkspaceDigest !== intent.workspaceInputDigest
-  ) {
-    intentMismatch("workspace_input_digest_mismatch");
-  }
-
-  // Verify retained bundle capture content digest when a capture row exists or was required.
-  const [capture] = await db
-    .select({ contentDigest: workspaceInputCaptures.contentDigest })
-    .from(workspaceInputCaptures)
-    .where(eq(workspaceInputCaptures.workspaceId, workspace.id))
-    .limit(1);
-
-  if (capture) {
-    if (capture.contentDigest !== intent.bundleContentDigest) {
-      intentMismatch("bundle_capture_digest_mismatch");
+  if (intent.local) {
+    if (
+      !intent.hasInitialPrompt ||
+      !intent.turnInputManifestDigest ||
+      !workspace ||
+      workspace.ownershipKind !== "legacy_path" ||
+      !workspace.worktreePath ||
+      !workspace.parentRepoPath ||
+      !profileRow.materializedPath ||
+      contentDigest({
+        baseCommit: workspace.baseCommit,
+        worktreePath: workspace.worktreePath,
+        parentRepoPath: workspace.parentRepoPath,
+        materializedPath: profileRow.materializedPath,
+        adapterLaunch: profileRow.adapterLaunch,
+      }) !== intent.local.workspaceDigest ||
+      contentDigest({
+        productSource: args.scratch.productSource,
+        branchSourceRunId: args.scratch.branchSourceRunId,
+        branchSourceMessageId: args.scratch.branchSourceMessageId,
+      }) !== intent.local.sourceDigest
+    )
+      intentMismatch("local_launch_mismatch");
+  } else {
+    if (
+      !workspace ||
+      workspace.ownershipKind !== "host_owned" ||
+      !workspace.baseCommit ||
+      workspace.executionHostId !== args.assignment.executionHostId ||
+      workspace.executionWorkspaceId === null ||
+      workspace.executionWorkspaceId !== args.assignment.executionWorkspaceId ||
+      workspace.workspaceGeneration === null ||
+      workspace.workspaceMaterializationGeneration !==
+        workspace.workspaceGeneration
+    ) {
+      intentMismatch("workspace_ownership_mismatch");
     }
-  } else if (
-    intent.bundleContentDigest !== encodeWorkspaceInputCapture([]).contentDigest
-  ) {
-    intentMismatch("bundle_capture_missing");
+
+    const recomputedWorkspaceDigest = computeScratchWorkspaceInputDigest({
+      runId: args.run.id,
+      baseCommit: workspace.baseCommit,
+      profileDigest: intent.profileDigest,
+      setupDigest: intent.setupDigest,
+      prompt: intent.rawPrompt,
+      runnerId: intent.runnerId,
+    });
+
+    if (
+      workspace.workspaceInputDigest !== intent.workspaceInputDigest ||
+      recomputedWorkspaceDigest !== intent.workspaceInputDigest
+    ) {
+      intentMismatch("workspace_input_digest_mismatch");
+    }
+
+    // Verify retained bundle capture content digest when a capture row exists or was required.
+    const [capture] = await db
+      .select({ contentDigest: workspaceInputCaptures.contentDigest })
+      .from(workspaceInputCaptures)
+      .where(eq(workspaceInputCaptures.workspaceId, workspace.id))
+      .limit(1);
+
+    if (capture) {
+      if (capture.contentDigest !== intent.bundleContentDigest) {
+        intentMismatch("bundle_capture_digest_mismatch");
+      }
+    } else if (
+      intent.bundleContentDigest !==
+      encodeWorkspaceInputCapture([]).contentDigest
+    ) {
+      intentMismatch("bundle_capture_missing");
+    }
   }
 
   // Verify source user message identity and exact prompt content.
@@ -573,6 +657,7 @@ export async function verifyScratchPreCreateIntent(
       .select({
         id: runMessages.id,
         role: runMessages.role,
+        sequence: runMessages.sequence,
         content: runMessages.content,
       })
       .from(runMessages)
@@ -585,40 +670,66 @@ export async function verifyScratchPreCreateIntent(
       )
       .limit(1);
 
-    if (!message || message.content !== intent.rawPrompt) {
+    if (
+      !message ||
+      message.content !== intent.rawPrompt ||
+      (intent.local && message.sequence !== intent.local.turnSeq)
+    ) {
       intentMismatch("source_message_mismatch");
     }
   }
 
-  // Verify launch turn input capture manifest digest when bound at admission.
-  if (
-    typeof intent.turnInputManifestDigest === "string" &&
-    intent.turnInputManifestDigest.length > 0
-  ) {
-    const [turnCapture] = await db
-      .select({
-        manifestDigest: scratchTurnInputCaptures.manifestDigest,
-        state: scratchTurnInputCaptures.state,
-      })
-      .from(scratchTurnInputCaptures)
-      .where(
-        and(
-          eq(scratchTurnInputCaptures.runId, args.run.id),
-          eq(scratchTurnInputCaptures.turnScopeKey, "launch"),
-        ),
-      )
-      .limit(1);
-
-    if (
-      !turnCapture ||
-      turnCapture.manifestDigest !== intent.turnInputManifestDigest ||
-      turnCapture.state !== "published"
-    ) {
-      intentMismatch("turn_input_manifest_mismatch");
-    }
-  }
-
   return intent;
+}
+
+// Launch attachment identities are verified before the initial create. A later
+// checkpoint resume binds uploaded files to the successor assignment instead.
+export async function verifyScratchPreCreateIntent(
+  db: Db,
+  args: ScratchSetupOwner,
+): Promise<{
+  intent: ScratchPreCreateIntentV1;
+  attachments: ScratchAttachment[];
+}> {
+  const intent = await verifyScratchSetup(db, args);
+  if (intent.turnInputManifestDigest) {
+    const attachments = await verifyScratchLaunchManifest(
+      db,
+      args.run.id,
+      intent.messageId,
+      intent.turnInputManifestDigest,
+    );
+
+    return { intent, attachments };
+  }
+  const [extra] = await db
+    .select({ id: scratchAttachments.id })
+    .from(scratchAttachments)
+    .where(
+      and(
+        eq(scratchAttachments.runId, args.run.id),
+        intent.messageId === null
+          ? isNull(scratchAttachments.messageId)
+          : eq(scratchAttachments.messageId, intent.messageId),
+      ),
+    )
+    .limit(1);
+
+  if (extra) intentMismatch("unexpected_launch_attachment");
+  const [unexpectedCapture] = await db
+    .select({ id: scratchTurnInputCaptures.id })
+    .from(scratchTurnInputCaptures)
+    .where(
+      and(
+        eq(scratchTurnInputCaptures.runId, args.run.id),
+        eq(scratchTurnInputCaptures.turnScopeKey, "launch"),
+      ),
+    )
+    .limit(1);
+
+  if (unexpectedCapture) intentMismatch("unexpected_launch_capture");
+
+  return { intent, attachments: [] };
 }
 
 /** Bind the retained launch to the current placement for both admission and recovery. */
@@ -648,44 +759,7 @@ export async function verifyCurrentScratchSetup(
     ))
     .limit(1);
   if (!owner) intentMismatch("assignment_owner_mismatch");
-  return verifyScratchPreCreateIntent(db, owner);
-}
-
-/** A local launch enters recovery only for a durable, non-empty upload manifest. */
-export async function readPublishedLocalLaunch(db: Db, runId: string, assignmentId: string, workspaceId: string) {
-  const [capture] = await db.select().from(scratchTurnInputCaptures).where(and(
-    eq(scratchTurnInputCaptures.runId, runId),
-    eq(scratchTurnInputCaptures.turnScopeKey, "launch"),
-    eq(scratchTurnInputCaptures.executionAssignmentId, assignmentId),
-    eq(scratchTurnInputCaptures.workspaceId, workspaceId),
-    eq(scratchTurnInputCaptures.state, "published"),
-  ));
-  if (!capture?.messageId) intentMismatch("launch_capture_missing");
-  const [message] = await db.select().from(runMessages).where(and(
-    eq(runMessages.id, capture.messageId), eq(runMessages.runId, runId), eq(runMessages.role, "user"),
-    eq(runMessages.senderUserId, capture.actorUserId),
-  ));
-  if (!message) intentMismatch("source_message_missing");
-  const attachments = await db.select().from(scratchAttachments)
-    .where(and(eq(scratchAttachments.runId, runId), eq(scratchAttachments.messageId, message.id)))
-    .orderBy(asc(scratchAttachments.ordinal));
-  const items = await db.select().from(scratchTurnInputItems)
-    .where(eq(scratchTurnInputItems.captureId, capture.id)).orderBy(asc(scratchTurnInputItems.ordinal));
-  if (!items.length || items.length !== attachments.length) intentMismatch("turn_input_manifest_mismatch");
-  const digest = computeScratchTurnManifestDigest(attachments.map((attachment, ordinal) => {
-    const item = items[ordinal];
-    if (!item || item.ordinal !== ordinal || attachment.ordinal !== ordinal ||
-        item.publicationState !== "verified" || item.kind !== attachment.kind || item.value !== attachment.value)
-      intentMismatch("turn_input_manifest_mismatch");
-    const { kind, value, label, fileName, mimeType, byteSize, sha256, sourceProvenance } = attachment;
-    if (kind !== "uploaded_file") return { kind, ordinal, value, label };
-    if (!fileName || !label || !mimeType || byteSize === null || !sha256 ||
-        attachment.runtimeObjectId !== value || item.runtimeObjectId !== value ||
-        item.sha256 !== sha256 || item.byteSize !== byteSize) intentMismatch("turn_upload_mismatch");
-    return { kind, ordinal, fileName, originalFileName: label, mimeType, byteSize, sha256, sourceProvenance };
-  }));
-  if (digest !== capture.manifestDigest) intentMismatch("turn_input_manifest_mismatch");
-  return { message, attachments, digest };
+  return verifyScratchSetup(db, owner);
 }
 
 export type PersistedScratchTurnInputCapture = Readonly<{

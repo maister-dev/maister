@@ -1471,11 +1471,8 @@ describe("agent application quiescence", () => {
   it("IT-APR-03 an absent host session and successful delete do not release an unconfirmed execution", async () => {
     const command = await detachedPrompt();
     const occupied = await countLiveRuns(db as never, "agent");
-    const session = fake.sessions.get(command.targetSessionId!);
-
-    expect(session).toBeDefined();
     try {
-      fake.sessions.delete(command.targetSessionId!);
+      expect(fake.sessions.delete(command.targetSessionId!)).toBe(true);
       await expect(stopOriginalSession(command)).rejects.toMatchObject({
         details: { causeCode: "agent_session_teardown_pending" },
       });
@@ -1487,16 +1484,12 @@ describe("agent application quiescence", () => {
       ).rejects.toMatchObject({
         details: { reason: "agent_execution_quiescence_unproven" },
       });
+      expect(fake.callsOf("deleteSession")).toHaveLength(1);
       await expectSlotRetained(command, occupied);
     } finally {
-      // Restore the host fixture so its pending promise can be stopped and
-      // drained; the assertions above deliberately observed no exit event.
-      fake.sessions.set(command.targetSessionId!, session!);
-      const client = await hosts.forAssignment({
-        id: command.executionAssignmentId,
-      });
-
-      await client.deleteSession(command.targetSessionId!);
+      // A repeated delete replays the retained "gone" receipt. Stop the
+      // detached fixture prompt without manufacturing a canonical exit.
+      fake.restart();
     }
   });
 

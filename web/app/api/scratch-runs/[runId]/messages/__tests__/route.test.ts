@@ -1,4 +1,4 @@
-import type { BoundClient } from "@/lib/execution-host/client";
+import { deterministicRuntimeObjectId } from "@/lib/execution-host/runtime-objects";
 import type { NextRequest } from "next/server";
 
 import { mkdtemp, rm } from "node:fs/promises";
@@ -98,6 +98,7 @@ const state: {
   runtimeRoot: string | null;
   stagedItems: Array<Record<string, unknown>>;
   stagedBytes: Map<string, Buffer>;
+  publicationLeases: Map<string, string>;
 } = {
   scratchStatus: "WaitingForUser",
   inserts: [],
@@ -105,6 +106,7 @@ const state: {
   runtimeRoot: null,
   stagedItems: [],
   stagedBytes: new Map(),
+  publicationLeases: new Map(),
 };
 const tableNameSymbol = Symbol.for("drizzle:Name");
 
@@ -282,13 +284,88 @@ vi.mock("@/lib/scratch-runs/input-publication", async (importOriginal) => {
     await importOriginal<
       typeof import("@/lib/scratch-runs/input-publication")
     >();
-  const { publishRouteUploads } = await import("@/test-support/scratch-route-publication");
   return {
     ...actual,
     abandonScratchTurnInputCapture: vi.fn(async () => undefined),
-    assertCaptureLeaseCurrent: async (_db: unknown, id: string, token: string) => id === token,
-    publishScratchTurnInputCaptureById: (_db: unknown, id: string, opts: { client: BoundClient }) =>
-      publishRouteUploads(opts.client, id, state.stagedItems, state.stagedBytes),
+    assertScratchPublicationOwner: async (
+      _db: unknown,
+      captureId: string,
+      leaseToken: string,
+    ) => {
+      if (!leaseToken || state.publicationLeases.get(captureId) !== leaseToken)
+        throw new Error("Message commit must own the published capture");
+    },
+    publishScratchTurnInputCaptureById: vi.fn(
+      async (
+        _db: unknown,
+        captureId: string,
+        opts: {
+          leaseToken: string;
+          client?: {
+            reserveRuntimeObject: (p: Record<string, unknown>) => Promise<{
+              generation: number;
+              state: string;
+            }>;
+            uploadRuntimeObject: (
+              p: Record<string, unknown>,
+            ) => Promise<unknown>;
+          };
+        },
+      ) => {
+        state.publicationLeases.set(captureId, opts.leaseToken);
+        const items = state.stagedItems.filter(
+          (item) =>
+            item.captureId === captureId && item.kind === "uploaded_file",
+        );
+        const uploaded = [];
+
+        for (const item of items) {
+          const itemId = String(item.id);
+          const bytes = state.stagedBytes.get(itemId) ?? Buffer.alloc(0);
+          const sha256 = String(item.sha256);
+          const objectId = deterministicRuntimeObjectId({
+            runId,
+            sourceKey: `scratch-turn:${captureId}:${String(item.ordinal)}`,
+            sha256,
+          });
+
+          if (opts.client) {
+            await opts.client.reserveRuntimeObject({
+              objectId,
+              kind: "attachment",
+              logicalName: String(item.fileName),
+              mimeType: String(item.mimeType),
+              generation: 1,
+              retentionClass: "run",
+              sizeBytes: Number(item.byteSize),
+              sha256,
+            });
+            await opts.client.uploadRuntimeObject({
+              objectId,
+              generation: 1,
+              sha256,
+              sizeBytes: Number(item.byteSize),
+              bytes,
+            });
+          }
+
+          uploaded.push({
+            itemId,
+            ordinal: Number(item.ordinal),
+            objectId,
+            generation: 1,
+            fileName: String(item.fileName),
+            label: (item.label as string | null) ?? null,
+            mimeType: String(item.mimeType),
+            byteSize: Number(item.byteSize),
+            sha256,
+            sourceProvenance: (item.sourceProvenance ?? null) as never,
+          });
+        }
+
+        return { outcome: "published" as const, captureId, runId, uploaded };
+      },
+    ),
   };
 });
 
@@ -373,6 +450,7 @@ beforeEach(async () => {
   state.updates = [];
   state.stagedItems = [];
   state.stagedBytes = new Map();
+  state.publicationLeases.clear();
   state.runtimeRoot = await mkdtemp(
     path.join(tmpdir(), "maister-scratch-message-"),
   );
@@ -461,6 +539,46 @@ describe("POST /api/scratch-runs/[runId]/messages", () => {
         prompt: "Continue please",
       }),
     );
+  });
+
+  it("accepts file_path as the only follow-up input and sends the reference to the supervisor", async () => {
+    const response = await POST(
+      new Request("http://x/api/scratch-runs/run/messages", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          content: "",
+          attachments: [{ kind: "file_path", value: "README.md" }],
+        }),
+      }) as NextRequest,
+      ctx(),
+    );
+
+    expect(response.status, await response.clone().text()).toBe(202);
+    expect(mocks.sendScratchPromptAndProjectEvents).toHaveBeenCalledWith(
+      expect.objectContaining({
+        contentBlocks: [
+          expect.objectContaining({ type: "resource_link", name: "README.md" }),
+        ],
+      }),
+    );
+  });
+
+  it("refuses an empty follow-up containing only history metadata", async () => {
+    const response = await POST(
+      multipartRequest({
+        content: " ",
+        attachments: [
+          { kind: "text_note", value: "note" },
+          { kind: "issue_url", value: "https://example.test" },
+        ],
+      }),
+      ctx(),
+    );
+
+    expect(response.status).toBe(400);
+    expect(state.inserts).toHaveLength(0);
+    expect(mocks.sendScratchPromptAndProjectEvents).not.toHaveBeenCalled();
   });
 
   it("accepts multipart messages with mixed metadata and uploaded files", async () => {

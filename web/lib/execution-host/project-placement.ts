@@ -26,7 +26,11 @@ import { noteInteractiveRunnerDemand } from "./project-run-readiness";
 import { projectRunnerRevision } from "@/lib/acp-runners/readiness";
 import { z } from "zod";
 import { runnerTransportRefusal } from "./project-readiness-predicate";
-import { assessRunnerEvidence, assertRetainedProjectDemand } from "./project-admission";
+import {
+  readRunnerEvidence,
+  assessRunnerEvidence,
+  assertRetainedProjectDemand,
+} from "./project-admission";
 import { assertProjectExecutionHost } from "./project-preference";
 import { usesHostWorkspacePreparation } from "./workspace-preparation";
 
@@ -87,7 +91,11 @@ type EnrolledEvidence =
   | { total: number; witness: Candidate["witness"]; reason?: never; runnerId?: never }
   | { reason: string; runnerId?: string; total?: never; witness?: never };
 
-async function enrolledPlacementEvidence(db: Db, host: ExecutionHost, demand: PlacementDemand): Promise<EnrolledEvidence> {
+async function enrolledRunnerScope(
+  db: Db,
+  host: ExecutionHost,
+  demand: PlacementDemand,
+) {
   const lease = await readActiveDeliveryLease(db, host.id);
   if (!lease) return { reason: "launch_execution_host_unavailable" } as const;
   const refusal = runnerTransportRefusal(lease.effectiveOperations);
@@ -110,25 +118,63 @@ async function enrolledPlacementEvidence(db: Db, host: ExecutionHost, demand: Pl
     return { reason: "project_binding_required" } as const;
   if (scoped.observed.observationId !== lease.observationId)
     return { reason: "launch_execution_host_unavailable" } as const;
-  const readiness = await assessRunnerEvidence(db, lease, demand, source.binding.grantRevision);
+  return { lease, source: source.binding, total, operationDemand } as const;
+}
+
+async function enrolledPlacementEvidence(
+  db: Db,
+  host: ExecutionHost,
+  demand: PlacementDemand,
+): Promise<EnrolledEvidence> {
+  const scope = await enrolledRunnerScope(db, host, demand);
+  if (!scope.lease) return scope;
+  const { lease, source, total, operationDemand } = scope;
+  const readiness = await assessRunnerEvidence(
+    db,
+    lease,
+    demand,
+    source.grantRevision,
+  );
   if (readiness.reason !== undefined) return readiness;
   return {
-    total, witness: {
-      kind: "outbound", policyKind: demand.policyKind, source: source.binding, observationId: lease.observationId,
-      ...readiness, demandDigest: operationDemand.digest,
+    total,
+    witness: {
+      kind: "outbound",
+      policyKind: demand.policyKind,
+      source,
+      observationId: lease.observationId,
+      ...readiness,
+      demandDigest: operationDemand.digest,
     },
   } as const;
 }
 
 const runnerReadiness = z.enum(PROJECT_DEFAULT_RUNNER_READINESS);
 
+type FlowPlacement = Readonly<{
+  flowRevisionId: string;
+  sessionRunners: Readonly<Record<string, string>>;
+}>;
+export function flowPlacement(
+  flowRevisionId: string,
+  sessions: readonly { sessionName: string; runnerId: string | null }[],
+): FlowPlacement {
+  return {
+    flowRevisionId,
+    sessionRunners: Object.fromEntries(
+      sessions.flatMap(({ sessionName, runnerId }) =>
+        runnerId ? [[sessionName, runnerId] as const] : [],
+      ),
+    ),
+  };
+}
+
 export async function enrolledLaunchRunnerPreview(
   db: Db,
   projectId: string,
   hostId: string,
   runnerIds: readonly string[],
-  flowRevisionId?: string,
-  sessionRunners?: Readonly<Record<string, string>>,
+  flow?: FlowPlacement,
 ) {
   const [host] = await db.select().from(executionHosts).where(eq(executionHosts.id, hostId));
   if (!host || host.retiredAt || host.kind !== "outbound") return null;
@@ -136,8 +182,7 @@ export async function enrolledLaunchRunnerPreview(
   const result = await enrolledPlacementEvidence(db, host, {
     projectId,
     runnerIds,
-    flowRevisionId,
-    sessionRunners,
+    ...flow,
   });
   const reason = runnerReadiness.safeParse(result.reason);
   const readiness = result.total !== undefined ? "ready" : reason.success ? reason.data
@@ -150,6 +195,86 @@ export async function enrolledLaunchRunnerPreview(
 }
 
 const directRunnerEvidence = z.strictObject({ checkedAt: z.iso.datetime(), revisions: z.record(z.string(), z.string()) });
+
+function readyDirectRunners(
+  host: ExecutionHost,
+  runners: readonly (typeof platformAcpRunners.$inferSelect)[],
+  requireEvidence: boolean,
+) {
+  if (!requireEvidence && host.capabilities.directProjectRunners === undefined)
+    return runners;
+  const evidence = directRunnerEvidence.safeParse(
+    host.capabilities.directProjectRunners,
+  );
+  if (!evidence.success) return [];
+  const ageMs = Date.now() - Date.parse(evidence.data.checkedAt);
+  if (!Number.isFinite(ageMs) || Math.abs(ageMs) > 60_000) return [];
+  return runners.filter(
+    (runner) =>
+      evidence.data.revisions[runner.id] === projectRunnerRevision(runner),
+  );
+}
+
+export async function readyInteractiveProjectRunnerIds(
+  db: Db,
+  projectId: string,
+  hostIds: readonly string[],
+  runnerIds: readonly string[],
+  policy: TaskLaunchPlacementPolicy | null,
+): Promise<ReadonlySet<string>> {
+  const ids = new Set<string>();
+  if (!hostIds.length || !runnerIds.length) return ids;
+  const hosts = await db
+    .select()
+    .from(executionHosts)
+    .where(inArray(executionHosts.id, hostIds));
+  if (hosts.some((host) => host.kind === "outbound"))
+    await noteInteractiveRunnerDemand(db, projectId, runnerIds);
+  const enabled = hosts.some((host) => host.kind === "local_direct")
+    ? await db
+        .select()
+        .from(platformAcpRunners)
+        .where(
+          and(
+            eq(platformAcpRunners.enabled, true),
+            inArray(platformAcpRunners.id, runnerIds),
+          ),
+        )
+    : [];
+  for (const host of hosts) {
+    if (host.retiredAt) continue;
+    if (host.kind === "outbound") {
+      const demand = { projectId, runnerIds, readOnlyCheckout: false };
+      const scope = await enrolledRunnerScope(db, host, demand);
+      if (!scope.lease) continue;
+      const evidence = await readRunnerEvidence(
+        db,
+        scope.lease,
+        demand,
+        scope.source.grantRevision,
+      );
+      if (!evidence.current) continue;
+      for (const [id, reason] of evidence.current) if (!reason) ids.add(id);
+    } else {
+      const direct = configuredExecutionEndpointForHost(host.hostKey);
+      if (
+        !direct ||
+        direct.draining ||
+        host.readiness !== "ready" ||
+        !usesHostWorkspacePreparation(host)
+      )
+        continue;
+      if (policy && direct.maxConcurrentRuns === undefined) continue;
+      for (const runner of readyDirectRunners(
+        host,
+        enabled,
+        policy?.kind === "anyEligible",
+      ))
+        ids.add(runner.id);
+    }
+  }
+  return ids;
+}
 
 async function directRunnersAreReady(
   db: Db,
@@ -182,15 +307,10 @@ async function directRunnersAreReady(
       }
     }
   }
-  const shouldCheckEvidence =
-    options.requireEvidence || host.capabilities.directProjectRunners !== undefined;
-  if (!shouldCheckEvidence) return true;
-  const evidence = directRunnerEvidence.safeParse(host.capabilities.directProjectRunners);
-  if (!evidence.success) return false;
-  const ageMs = Date.now() - Date.parse(evidence.data.checkedAt);
-  if (!Number.isFinite(ageMs) || ageMs > 60_000 || ageMs < -60_000) return false;
-  return runners.every((runner) =>
-    evidence.data.revisions[runner.id] === projectRunnerRevision(runner));
+  return (
+    readyDirectRunners(host, runners, options.requireEvidence).length ===
+    runners.length
+  );
 }
 
 function taskDemand(intent: Intent, policyKind?: PlacementDemand["policyKind"]): PlacementDemand {

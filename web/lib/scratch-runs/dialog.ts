@@ -268,16 +268,16 @@ export function pendingStartupStage(args: {
   return "starting_session";
 }
 
-export function isPreSessionScratchPending(args: {
-  runStatus: string | null | undefined;
-  preCreateStage?: ScratchPreCreateStage | null;
-}): boolean {
+/** Notes and issue links are history metadata. Only file references produce prompt blocks. */
+export function hasScratchFileReference(attachments: unknown): boolean {
   return (
-    args.runStatus === "Pending" ||
-    args.preCreateStage === "pending_workspace" ||
-    args.preCreateStage === "pending_inputs" ||
-    args.preCreateStage === "ready_for_create" ||
-    args.preCreateStage === "claimed_for_create"
+    Array.isArray(attachments) &&
+    attachments.some(
+      (attachment) =>
+        attachment?.kind === "file_path" &&
+        typeof attachment.value === "string" &&
+        attachment.value.trim().length > 0,
+    )
   );
 }
 

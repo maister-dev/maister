@@ -111,7 +111,11 @@ import {
   runtimeObjectBindingMatches,
   type RuntimeObjectBinding,
 } from "./runtime-object-evidence";
-import { assertRuntimeObjectHasNoMediaHold } from "./runtime-object-holds";
+import {
+  assertAbandonedAttachmentUnreferenced,
+  assertRuntimeObjectHasNoMediaHold,
+  isAbandonedScratchAttachment,
+} from "./runtime-object-holds";
 import { readRuntimeObjectMetadata } from "./runtime-object-metadata";
 import { runEventWakeBus } from "./events/run-wake";
 import {
@@ -274,13 +278,17 @@ export interface BoundClient {
   ): Promise<{ outcome: DeleteSessionOutcome }>;
   reserveRuntimeObject(
     payload: ReserveRuntimeObjectPayload,
+    options?: {
+      assertCommit: (tx: Db) => Promise<void>;
+      onIntent: (tx: Db) => Promise<void>;
+    },
   ): Promise<RuntimeObjectMetadata>;
   uploadRuntimeObject(input: {
     objectId: string;
     generation: number;
     bytes?: Uint8Array;
     sizeBytes?: number;
-    readWindow?: (offset: number, length: number) => Promise<Uint8Array>;
+    readWindow?: UploadReader;
     sha256: string;
   }): Promise<RuntimeObjectMetadata>;
   deleteRuntimeObject(
@@ -377,6 +385,31 @@ export type ExecutionHostsDeps = {
   now?: () => Date;
   sleep?: (ms: number) => Promise<void>;
 };
+
+type UploadReader = (offset: number, length: number) => Promise<Uint8Array>;
+
+function guardUploadSource(readWindow: UploadReader): UploadReader {
+  return async (offset, length) => {
+    try {
+      return await readWindow(offset, length);
+    } catch (error) {
+      // Revocation after an earlier window cannot prove the host fenced its writer.
+      if (
+        !isMaisterError(error) ||
+        error.details?.reason !== "assignment_fenced"
+      )
+        throw error;
+      throw new MaisterError(
+        "EXECUTOR_UNAVAILABLE",
+        "Upload source ownership changed",
+        {
+          cause: error,
+          details: { reason: "runtime_object_upload_interrupted" },
+        },
+      );
+    }
+  };
+}
 
 function throwSessionCreateFailure(
   error: unknown,
@@ -1273,7 +1306,7 @@ export function createExecutionHosts(
           pendingReason: "agent_execution_quiescence_unproven",
         });
       },
-      async reserveRuntimeObject(payload) {
+      async reserveRuntimeObject(payload, options) {
         const expiresAt = payload.expiresAt
           ? new Date(payload.expiresAt)
           : null;
@@ -1291,6 +1324,7 @@ export function createExecutionHosts(
             "runtime object declaration is invalid",
           );
         const issued = await db.transaction(async (tx) => {
+          await options?.assertCommit(tx);
           await tx
             .insert(executionRuntimeObjects)
             .values({
@@ -1359,6 +1393,7 @@ export function createExecutionHosts(
             );
           }
 
+          await options?.onIntent(tx);
           return issue(tx, "runtime_object.reserve", payload, payload.objectId);
         });
 
@@ -1521,6 +1556,7 @@ export function createExecutionHosts(
           return existing;
         });
 
+        const readWindow = input.readWindow && guardUploadSource(input.readWindow);
         const metadata = await deliverRetained({
           kind,
           original,
@@ -1529,8 +1565,8 @@ export function createExecutionHosts(
             const directBytes =
               input.bytes !== undefined
                 ? input.bytes
-                : host.kind !== "outbound" && input.readWindow
-                  ? await input.readWindow(0, resolvedSizeBytes)
+                : host.kind !== "outbound" && readWindow
+                  ? await readWindow(0, resolvedSizeBytes)
                   : undefined;
 
             if (
@@ -1559,7 +1595,7 @@ export function createExecutionHosts(
                 },
               },
               ...(directBytes !== undefined ? { bytes: directBytes } : {}),
-              ...(input.readWindow ? { readWindow: input.readWindow } : {}),
+              ...(readWindow ? { readWindow } : {}),
               timeoutMs: COMMAND_POLICY[kind].timeoutMs,
             });
           },
@@ -1602,7 +1638,13 @@ export function createExecutionHosts(
               { details: { reason: "assignment_fenced" } },
             );
           }
+          const abandoned =
+            (object.state === "pending" || object.state === "available") &&
+            object.kind === "attachment" &&
+            (await isAbandonedScratchAttachment(tx, object.id));
+
           if (
+            !abandoned &&
             object.state !== "available" &&
             object.state !== "deleting" &&
             object.state !== "deleted"
@@ -1613,7 +1655,9 @@ export function createExecutionHosts(
               { details: { reason: "runtime_object_missing" } },
             );
           }
-          if (object.state === "available")
+          if (abandoned)
+            await assertAbandonedAttachmentUnreferenced(tx, object);
+          if (abandoned || object.state === "available")
             await assertRuntimeObjectHasNoMediaHold(tx as Db, object);
           await opts?.guard?.(tx as Db, object);
           await reduceRuntimeObjectEvidence(
@@ -1621,7 +1665,7 @@ export function createExecutionHosts(
             objectBinding(input.objectId, input.generation),
             {
               kind: "state",
-              source: "delete_intent",
+              source: abandoned ? "abandoned_scratch_input" : "delete_intent",
               state: "deleting",
               deletedAt: null,
             },

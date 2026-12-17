@@ -41,7 +41,7 @@ class ResourceReaderAgent {
   async initialize() {
     return {
       protocolVersion: acp.PROTOCOL_VERSION,
-      agentCapabilities: { loadSession: false },
+      agentCapabilities: { loadSession: false, promptCapabilities: { image: true } },
     };
   }
 
@@ -60,6 +60,15 @@ class ResourceReaderAgent {
     for (const block of params.prompt ?? []) {
       if (block.type === "text") {
         inspectedBlocks.push({ type: "text", text: block.text });
+      } else if (block.type === "image") {
+        const bytes = Buffer.from(block.data, "base64");
+        inspectedBlocks.push({
+          type: "image",
+          mimeType: block.mimeType,
+          byteSize: bytes.byteLength,
+          sha256: createHash("sha256").update(bytes).digest("hex"),
+          png: decodePngMetadata(bytes),
+        });
       } else if (block.type === "resource_link") {
         const fsPath = fileURLToPath(block.uri);
         const bytes = readFileSync(fsPath);

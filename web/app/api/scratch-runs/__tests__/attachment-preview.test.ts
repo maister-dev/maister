@@ -62,6 +62,7 @@ vi.mock("@/lib/authz", async (original) => {
   return {
     ...actual,
     requireActiveSession: async () => sessionUserRef.value,
+    requireActiveUserById: async () => sessionUserRef.value,
   };
 });
 
@@ -111,6 +112,12 @@ vi.mock("@/lib/services/workspace-media", () => ({
 }));
 
 vi.mock("@/lib/brain/knowledge-run-disclosure", () => ({
+  // Stream-time revocation is exercised against Postgres in IT-EDGE-SID-10.
+  protectRunKnowledgeStream: (async (db, recipient, runId, body, authorize) => {
+    await authorizeDisclosureRef.value(db, recipient, runId);
+    await authorize?.();
+    return body;
+  }) satisfies typeof import("@/lib/brain/knowledge-run-disclosure").protectRunKnowledgeStream,
   assertRunKnowledgeDisclosure: (...args: unknown[]) =>
     authorizeDisclosureRef.value(...args),
 }));

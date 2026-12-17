@@ -52,6 +52,7 @@ See the [WSS frames contract](../api/async/execution-host-channel.asyncapi.yaml)
 stateDiagram-v2
   [*] --> pending: reserve command
   pending --> available: matching canonical availability
+  pending --> deleting: abandoned Scratch reservation with no open writer or reference
   available --> deleting: fenced delete command
   deleting --> deleted: durable host tombstone then unlink
   available --> missing: verified absent
@@ -64,10 +65,11 @@ manager's 60-second sweep walks due objects in `(created_at, id)` keyset order
 from a durable marker (`execution_runtime_object_retention_progress`), so
 protected rows at the front never starve later eligible ones; a held object
 keeps its reason in `retention_hold`, and a sweep that examines fewer rows than
-its page wraps to the start. Due means: an expired `ephemeral` object; a `run`
-or `delivery` object of a `Done`/`Abandoned` run past the workspace GC deadline
-(`scheduled_removal_at`, else `ended_at + MAISTER_GC_AGE_DAYS`); or a `deleting`
-row whose claim has no open command. Holds are evaluated inside the deletion
+its page wraps to the start. The sweep considers expired `ephemeral` objects,
+`run` or `delivery` objects of a `Done`/`Abandoned` run past the workspace GC
+deadline (`scheduled_removal_at`, else `ended_at + MAISTER_GC_AGE_DAYS`),
+`deleting` rows with no open command and [abandoned Scratch inputs](#fair-retention-implemented--s36).
+Holds are evaluated inside the deletion
 claim under the object row lock: required verifier evidence and artifact or
 attachment references, a live/checkpointed session, an open command naming the
 object, and — for `delivery` objects — unconfirmed delivery (local merge commit,
@@ -259,6 +261,17 @@ reference to a claimed object, `Done` with an open PR versus a merged PR and
 required evidence, and a lost delete retrying through recovery without a second
 claim.
 
+Scratch records the provisional attachment ID and generation in the same
+transaction as the reservation intent. An `abandoned` or `blocked` capture can
+release an unpublished run-scoped attachment even while the Run continues.
+The deletion claim checks the Run, assignment, epoch, object ID, generation,
+declared size and hash under the object lock. Other references, media holds
+and open object commands still prevent deletion. A missed cleanup is picked
+up by the same sweep, including pending attachments indexed by
+[`0520_scratch_provisional_tombstones`](../db/execution-hosts-domain.md).
+An ACK-only seal survives deletion. A reservation that never sealed keeps
+null seal fields as it moves through `deleting` to `deleted`.
+
 ## Crash-gap recovery (Implemented — S3.5)
 
 A host crash between a durable object effect and its receipt/event write, or
@@ -312,8 +325,22 @@ supervisor `PUT /runtime-objects/{id}/content` stream under one
 `runtime_object.upload` command ID. A mid-stream transport abort unlinks
 `.partial`, destroys the local socket with error, and keeps the supervisor
 command receipt in `phase = "accepted"` so restart-from-zero under the same
-`commandId` succeeds; only a complete-length SHA-256 mismatch transitions the
-receipt to terminal `rejected`. Whole-object reads (>8 MiB) and open-ended or
+`commandId` succeeds. A complete-length SHA-256 mismatch is terminal.
+The manager keeps the original command across interrupted responses. Once
+Stop or abandonment prevents further publication, only a matching terminal
+receipt, an explicit inactive legacy upload receipt or confirmed absence on
+the original host can settle an attempted upload. Unknown liveness keeps
+the hold. A live delivery retains the full attempt deadline before recovery
+can retire it on inactivity or absence.
+
+Same-gateway WSS, relayed WSS and HTTPS-only transfers share two slots per
+host and eight per installation. Each multi-window upload holds one slot
+from first byte production through the final reply. A window has 20 seconds
+from source read through verified acknowledgement, within a fixed 120-second
+attempt. Only advancing acknowledgements for the matching ticket and attempt
+refresh the command's progress timestamp.
+
+Whole-object reads (>8 MiB) and open-ended or
 multi-window `Range` requests assemble sequential verified ≤8 MiB windows
 pinned to `(generation, ETag, Repr-Digest)` without full-object double buffering
 or S3 amplification; invalid ranges unify on `runtime_object_range_invalid`

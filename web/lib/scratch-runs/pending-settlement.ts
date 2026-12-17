@@ -51,12 +51,34 @@ export async function abandonActiveScratchCapturesInTx(
     )
     .for("update");
 
-  if (activeCaptures.length === 0) return [];
   if (activeCaptures.some((cap) => cap.state === "publishing" && cap.leaseExpiresAt && cap.leaseExpiresAt > now))
     throw new MaisterError("EXECUTOR_UNAVAILABLE", "Scratch is waiting for an active input publisher", {
       details: { reason: "addressed_stop_pending" },
     });
 
+  return retireScratchCapturesInTx(
+    tx,
+    runId,
+    activeCaptures,
+    "abandoned",
+    reasonCode,
+    now,
+  );
+}
+
+/** Caller holds the Run and each active capture row lock. */
+export async function retireScratchCapturesInTx(
+  tx: Db,
+  runId: string,
+  activeCaptures: readonly Pick<
+    typeof scratchTurnInputCaptures.$inferSelect,
+    "id" | "executionAssignmentId"
+  >[],
+  state: "abandoned" | "blocked",
+  reasonCode: string,
+  now: Date,
+): Promise<AbandonedProvisionalObjectBatch[]> {
+  if (activeCaptures.length === 0) return [];
   const captureIds = activeCaptures.map((cap) => cap.id);
   const items = await tx
     .select()
@@ -86,7 +108,7 @@ export async function abandonActiveScratchCapturesInTx(
   await tx
     .update(scratchTurnInputCaptures)
     .set({
-      state: "abandoned",
+      state,
       leaseToken: null,
       leaseExpiresAt: null,
       nextAttemptAt: null,

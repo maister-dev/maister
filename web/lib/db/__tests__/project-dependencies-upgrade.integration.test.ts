@@ -5,7 +5,10 @@ import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { readExportSnapshot } from "@/lib/project-config-persistence/projection";
 import { assertDependencySource } from "@/lib/project-dependencies/source";
 import { pgErrorOf } from "@/lib/db/pg-error";
-import { upgradeMainTestDb } from "@/test-support/migration-upgrade";
+import {
+  memoryAuthoringRunDefaults,
+  upgradeMainTestDb,
+} from "@/test-support/migration-upgrade";
 import {
   declareCurrentTestDatabaseWriter,
   startMainPostgresTestDbUpTo,
@@ -133,10 +136,7 @@ it("AC02 aborts an inconsistent upgrade, preserves real attachment provenance an
       run: {
         ...original.run,
         project_agent_profile: null,
-        knowledge_language: null,
-        lesson_suggestion_generation: null,
-        memory_authoring_command_id: null,
-        memory_authoring_revision_id: null,
+        ...memoryAuthoringRunDefaults,
       },
     },
   ]);

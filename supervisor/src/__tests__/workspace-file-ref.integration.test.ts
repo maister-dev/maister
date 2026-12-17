@@ -13,14 +13,20 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { pathToFileURL } from "node:url";
 
 import { afterEach, describe, expect, it } from "vitest";
+
+import { HOST_STATE_FILE } from "../host-state";
+import { TurnWorkspaceViewStore } from "../prompt-confinement";
 
 import {
   adoptDirectory,
   bootHost,
   cleanupRuntimeRoot,
   completePrompt,
+  createBody,
   envelope,
   postJson,
   type BootedHost,
@@ -220,7 +226,9 @@ describe("T24 — Host-confined workspace_file_ref & ordered ACP resource verifi
     booted.push(host);
 
     // Capabilities must advertise workspaceFileRefV1: true
-    const capsRes = await fetch(`${host.url}/capabilities`);
+    const capsRes = await fetch(`${host.url}/capabilities`, {
+      headers: { "x-maister-capability-profile": "2" },
+    });
 
     expect(capsRes.status).toBe(200);
     const caps = (await capsRes.json()) as Record<string, unknown>;
@@ -251,6 +259,14 @@ describe("T24 — Host-confined workspace_file_ref & ordered ACP resource verifi
       bytes: VALID_PNG_BYTES,
     });
 
+    const scratchImage = await uploadAttachmentObject({
+      host,
+      fence: sessA.fence,
+      logicalName: "scratch-upload-0123456789abcdef-screenshot.png",
+      mimeType: "image/png",
+      bytes: VALID_PNG_BYTES,
+    });
+
     const promptA = await completePrompt(
       host,
       sessA.sessionId,
@@ -274,6 +290,12 @@ describe("T24 — Host-confined workspace_file_ref & ordered ACP resource verifi
             type: "runtime_object",
             objectId: uploadImg.objectId,
             name: "pasted.png",
+            mimeType: "image/png",
+          },
+          {
+            type: "runtime_object",
+            objectId: scratchImage.objectId,
+            name: "screenshot.png",
             mimeType: "image/png",
           },
         ],
@@ -320,8 +342,9 @@ describe("T24 — Host-confined workspace_file_ref & ordered ACP resource verifi
 
     const reportA = lines[0]!;
 
-    // Block 0 = full authored text prepended ONCE; then exact ordinal order: brief.txt, notes.txt, pasted.png
-    expect(reportA.blocks).toHaveLength(4);
+    // The generic PNG stays a link. The verified Scratch image reaches
+    // an image-capable child in its original position without a file URI.
+    expect(reportA.blocks).toHaveLength(5);
     expect(reportA.blocks[0]).toEqual({
       type: "text",
       text: "Full authored prompt text must survive intact",
@@ -347,6 +370,14 @@ describe("T24 — Host-confined workspace_file_ref & ordered ACP resource verifi
       png: { width: 2, height: 3, bitDepth: 8, colorType: 6 },
     });
 
+    expect(reportA.blocks[4]).toEqual({
+      type: "image",
+      mimeType: "image/png",
+      byteSize: VALID_PNG_BYTES.byteLength,
+      sha256: scratchImage.sha256,
+      png: { width: 2, height: 3, bitDepth: 8, colorType: 6 },
+    });
+
     // Run B saw its OWN text ONCE (not duplicated) and its OWN distinct private view + SHA-256
     const reportB = lines[1]!;
 
@@ -363,6 +394,168 @@ describe("T24 — Host-confined workspace_file_ref & ordered ACP resource verifi
       readOnly: true,
     });
     expect(reportB.blocks[1]!.fsPath).not.toBe(reportA.blocks[2]!.fsPath);
+  });
+
+  it("validates path-only idle launches before spawn without prompting ACP", async () => {
+    const root = await makeTempDir("idle-refs-");
+    const workspace = join(root, "ws");
+    const logFile = join(root, "acp.jsonl");
+
+    process.env.MAISTER_ACP_INVOCATION_LOG = logFile;
+    const host = await bootHost({
+      runtimeRoot: join(root, "runtime"),
+      workspaceRoots: [root],
+      fixture: "mock-acp-resource-reader.mjs",
+    });
+
+    booted.push(host);
+    const fence = {
+      hostKey: host.hostState.hostKey,
+      assignmentId: randomUUID(),
+      assignmentEpoch: 1,
+      runId: "idle",
+    };
+    const id = await adoptDirectory(host, fence, { dir: workspace });
+    const create = (files: string[]) =>
+      postJson(
+        `${host.url}/sessions`,
+        envelope(
+          "session.create",
+          fence,
+          createBody(id, {
+            validateWorkspaceFiles: files,
+          }),
+        ),
+      );
+
+    await writeFile(join(workspace, "good.txt"), "local");
+    const rejected = await create(["good.txt", "missing.txt"]);
+
+    expect(rejected.status).toBe(409);
+    expect(rejected.body.details).toMatchObject({
+      reason: "invalid_file_reference",
+      sessionCreateQuiescence: { version: 1, process: "not_started" },
+    });
+    expect(host.registry.list()).toHaveLength(0);
+    expect((await create(["good.txt"])).status).toBe(201);
+    expect(existsSync(logFile)).toBe(false);
+  });
+
+  it("retains adopted identity across restarts without inventing witnesses for old handles", async () => {
+    const root = await makeTempDir("upgrade-refs-");
+    const workspace = join(root, "ws");
+    const options = {
+      runtimeRoot: join(root, "runtime"),
+      workspaceRoots: [root],
+      fixture: "mock-acp-resource-reader.mjs",
+    };
+    const initial = await bootHost(options);
+    const fence = {
+      hostKey: initial.hostState.hostKey,
+      assignmentId: randomUUID(),
+      assignmentEpoch: 1,
+      runId: "upgrade",
+    };
+    const id = await adoptDirectory(initial, fence, { dir: workspace });
+
+    await initial.stop();
+    await rename(workspace, join(root, "original"));
+    await mkdir(workspace);
+    await writeFile(join(workspace, "note.txt"), "replacement");
+    const restart = await bootHost(options);
+    const create = (host: BootedHost, extra: Record<string, unknown>) =>
+      postJson(
+        `${host.url}/sessions`,
+        envelope("session.create", fence, createBody(id, extra)),
+      );
+
+    try {
+      expect(
+        (await create(restart, { validateWorkspaceFiles: ["note.txt"] }))
+          .status,
+      ).toBe(409);
+    } finally {
+      await restart.stop();
+    }
+
+    // Simulate a host upgraded from the last schema without file identity.
+    const db = new DatabaseSync(join(initial.stateDir, HOST_STATE_FILE));
+
+    try {
+      db.exec(
+        "ALTER TABLE workspaces DROP COLUMN file_roots; PRAGMA user_version = 28;",
+      );
+    } finally {
+      db.close();
+    }
+    const upgraded = await bootHost(options);
+
+    booted.push(upgraded);
+    expect(upgraded.hostState.getWorkspace(id)?.fileRoots).toBeUndefined();
+    expect(
+      (await create(upgraded, { validateWorkspaceFiles: ["note.txt"] })).status,
+    ).toBe(409);
+    expect((await create(upgraded, {})).status).toBe(201);
+  });
+
+  it("pins local file links and refuses replaced roots for both wire formats", async () => {
+    const root = await makeTempDir("root-binding-");
+    const workspace = join(root, "ws");
+    const file = join(workspace, "note.txt");
+    const logFile = join(root, "acp.jsonl");
+
+    process.env.MAISTER_ACP_INVOCATION_LOG = logFile;
+    const host = await bootHost({
+      runtimeRoot: join(root, "runtime"),
+      workspaceRoots: [root],
+      fixture: "mock-acp-resource-reader.mjs",
+    });
+
+    booted.push(host);
+    const session = await createReaderSession({
+      host,
+      workspaceDir: workspace,
+      runId: "root-binding",
+      assignmentId: randomUUID(),
+    });
+    const local = {
+      type: "resource_link",
+      uri: pathToFileURL(file).href,
+      name: "note.txt",
+    };
+    const relative = {
+      type: "workspace_file_ref",
+      relativePath: "note.txt",
+      ordinal: 0,
+    };
+    const send = (block: typeof local | typeof relative) =>
+      completePrompt(
+        host,
+        session.sessionId,
+        envelope("session.prompt", session.fence, {
+          stepId: "scratch-dialog",
+          prompt: "read note",
+          contentBlocks: [block],
+        }),
+      );
+
+    await writeFile(file, "original");
+    expect((await send(local)).status).toBe(200);
+    const initial = await readFile(logFile, "utf8");
+
+    expect(JSON.parse(initial).blocks[1].fsPath).not.toBe(file);
+    await rename(workspace, join(root, "original"));
+    await mkdir(workspace);
+    await writeFile(file, "replacement");
+    for (const block of [relative, local]) {
+      expect((await send(block)).status).toBe(409);
+    }
+    await rename(workspace, join(root, "replacement"));
+    await symlink(join(root, "replacement"), workspace);
+    for (const block of [relative, local]) {
+      expect((await send(block)).status).toBe(409);
+    }
+    expect(await readFile(logFile, "utf8")).toEqual(initial);
   });
 
   it("IT-EDGE-SID-08: blocks every workspace_file_ref confinement escape, symlink/hard-link/non-regular/unreadable/corrupt-object, and bad last item in mixed turn with ZERO ACP invocations", async () => {
@@ -431,6 +624,7 @@ describe("T24 — Host-confined workspace_file_ref & ordered ACP resource verifi
       "sub", // directory (non-regular)
       "unreadable.txt",
       "does-not-exist.txt",
+      "long-component".repeat(40),
     ];
 
     for (const badPath of badPaths) {
@@ -473,6 +667,7 @@ describe("T24 — Host-confined workspace_file_ref & ordered ACP resource verifi
 
       expect(bodyStr).not.toContain("secret.txt");
       expect(bodyStr).not.toContain("win.ini");
+      expect(bodyStr).not.toContain("long-component");
       expect(bodyStr).not.toContain("/etc/passwd");
     }
 
@@ -506,7 +701,8 @@ describe("T24 — Host-confined workspace_file_ref & ordered ACP resource verifi
     expect(existsSync(logFile)).toBe(false);
 
     // Also verify parent swap / mutation detection via TurnWorkspaceViewStore directly
-    const { TurnWorkspaceViewStore } = await import("../prompt-confinement");
+    const fileRoot = host.hostState.getWorkspace(sess.executionWorkspaceId)!
+      .fileRoots!.workspace;
     const store = new TurnWorkspaceViewStore(join(root, "runtime"));
     const swapDir = join(ws, "swap-dir");
 
@@ -519,7 +715,7 @@ describe("T24 — Host-confined workspace_file_ref & ordered ACP resource verifi
       commandId: cmdId,
       workspaceId: sess.executionWorkspaceId,
       workspaceGeneration: null,
-      rootRealPath: ws,
+      root: fileRoot,
       relativePath: "swap-dir/target.txt",
       ordinal: 0,
       name: "target.txt",
@@ -530,7 +726,7 @@ describe("T24 — Host-confined workspace_file_ref & ordered ACP resource verifi
       commandId: cmdId,
       workspaceId: sess.executionWorkspaceId,
       workspaceGeneration: null,
-      rootRealPath: ws,
+      root: fileRoot,
       relativePath: "swap-dir/target.txt",
       ordinal: 0,
       name: "target.txt",
@@ -547,7 +743,7 @@ describe("T24 — Host-confined workspace_file_ref & ordered ACP resource verifi
         commandId: cmdId,
         workspaceId: sess.executionWorkspaceId,
         workspaceGeneration: null,
-        rootRealPath: ws,
+        root: fileRoot,
         relativePath: "swap-dir/target.txt",
         ordinal: 0,
         name: "target.txt",
@@ -566,7 +762,7 @@ describe("T24 — Host-confined workspace_file_ref & ordered ACP resource verifi
         commandId: randomUUID(),
         workspaceId: sess.executionWorkspaceId,
         workspaceGeneration: null,
-        rootRealPath: ws,
+        root: fileRoot,
         relativePath: "swap-dir/secret.txt",
         ordinal: 0,
         name: "secret.txt",

@@ -2032,7 +2032,7 @@ describe("a quarantined scratch turn fails visibly (ADR-184 amendment)", () => {
     }
   }, 90_000);
 
-  it("compensates published host runtime objects via deleteRuntimeObject when a subsequent upload fails in sendScratchUserMessage", async () => {
+  it("deletes the sealed upload and the unsealed reservation when the second Scratch upload fails", async () => {
     const gen = launchScratchRunStaged(
       { body: launchBody(), userId: USER_ID },
       { executionHosts: hosts },
@@ -2043,6 +2043,17 @@ describe("a quarantined scratch turn fails visibly (ADR-184 amendment)", () => {
       step = await gen.next();
     }
     const runId = step.value.runId;
+
+    const memberId = randomUUID();
+
+    await db
+      .insert(schema.projectMembers)
+      .values({ id: memberId, projectId, userId: USER_ID, role: "owner" });
+    onTestFinished(async () => {
+      await db
+        .delete(schema.projectMembers)
+        .where(eq(schema.projectMembers.id, memberId));
+    });
 
     const origPut = fake.transport.uploadRuntimeObject;
     let putCalls = 0;
@@ -2060,12 +2071,11 @@ describe("a quarantined scratch turn fails visibly (ADR-184 amendment)", () => {
         return origPut.apply(fake.transport, args);
       });
 
-    const deleteCallsBefore = fake.callsOf("deleteRuntimeObject").length;
-
     try {
       await expect(
         sendScratchUserMessage({
           runId,
+          operatorUserId: USER_ID,
           body: { content: "two files", attachments: [] },
           uploadedFiles: [
             {
@@ -2085,9 +2095,30 @@ describe("a quarantined scratch turn fails visibly (ADR-184 amendment)", () => {
         }),
       ).rejects.toMatchObject({ code: "EXECUTOR_UNAVAILABLE" });
 
-      const deleteCallsAfter = fake.callsOf("deleteRuntimeObject").length;
+      expect(putCalls).toBe(2);
+      const objects = schema.executionRuntimeObjects;
+      const attachments = await db
+        .select({
+          name: objects.logicalName,
+          state: objects.state,
+          sealedAt: objects.sealedAt,
+        })
+        .from(objects)
+        .where(and(eq(objects.runId, runId), eq(objects.kind, "attachment")))
+        .orderBy(asc(objects.sealedAt));
 
-      expect(deleteCallsAfter).toBe(deleteCallsBefore + 1);
+      expect(attachments).toEqual([
+        {
+          name: expect.stringMatching(/-first\.png$/),
+          state: "deleted",
+          sealedAt: expect.any(Date),
+        },
+        {
+          name: expect.stringMatching(/-second\.png$/),
+          state: "deleted",
+          sealedAt: null,
+        },
+      ]);
     } finally {
       putSpy.mockRestore();
     }
@@ -2095,6 +2126,157 @@ describe("a quarantined scratch turn fails visibly (ADR-184 amendment)", () => {
 });
 
 describe("Addressed Scratch preparation", () => {
+  it("scopes pinned Scratch options, refs and runner evidence to the authorized host", async () => {
+    const { GET } = await import("@/app/api/scratch-runs/launch-options/route");
+    const [platform] = await db.select().from(schema.platformRuntimeSettings);
+    const defaultRunnerId = platform?.defaultRunnerId;
+
+    if (!defaultRunnerId) throw new Error("Missing fixture default runner");
+    const secondRunnerId = randomUUID();
+    const optionsProject = randomUUID();
+    const foreignProject = randomUUID();
+
+    await db
+      .insert(schema.platformAcpRunners)
+      .values(
+        testPlatformRunnerRow(
+          secondRunnerId,
+          "codex",
+        ) as typeof schema.platformAcpRunners.$inferInsert,
+      );
+    await db.insert(schema.projects).values(
+      [optionsProject, foreignProject].map((id) => ({
+        id,
+        slug: `scratch-options-${id}`,
+        name: "Scratch options",
+        repoPath: join(tmpRoot, id),
+        repoUrl: `https://git.example.test/${id}.git`,
+        taskKey: id === optionsProject ? "OPT" : "EXT",
+      })),
+    );
+    const scope = {
+      projectId: optionsProject,
+      adminId: USER_ID,
+      runnerId: defaultRunnerId,
+      slots: 1,
+    };
+    const a = await seedReadyProjectSupervisor(db, scope);
+    const b = await seedReadyProjectSupervisor(db, {
+      ...scope,
+      runnerId: secondRunnerId,
+    });
+    const foreign = await seedReadyProjectSupervisor(db, {
+      ...scope,
+      projectId: foreignProject,
+    });
+    const probedHosts: string[] = [];
+    const transport = vi
+      .spyOn(lifecycle, "applicationLifecycle")
+      .mockReturnValue({
+        quiesce: () => {},
+        drain: async () => {},
+        outboundExecutionHostTransport: (hostId) => ({
+          ...fake.transport,
+          async listWorkspaceSourceRefs() {
+            probedHosts.push(hostId);
+
+            return {
+              refs: ["refs/heads/main", `refs/heads/${hostId}`],
+              defaultRef: "main",
+              nextCursor: null,
+            };
+          },
+        }),
+      });
+    const options = (hostId: string) =>
+      GET(
+        new NextRequest(
+          `http://localhost/api/scratch-runs/launch-options?projectId=${optionsProject}&placementKind=pinned&executionHostId=${hostId}`,
+        ),
+      );
+
+    try {
+      for (const { hostId, runnerId } of [
+        { hostId: a.hostId, runnerId: defaultRunnerId },
+        { hostId: b.hostId, runnerId: secondRunnerId },
+      ]) {
+        const response = await options(hostId);
+
+        expect(response.status, await response.clone().text()).toBe(200);
+        const body = await response.json();
+
+        expect(body.branches).toContain(hostId);
+        expect(
+          body.placementOptions.candidates
+            .map((host: { id: string }) => host.id)
+            .sort(),
+        ).toEqual([a.hostId, b.hostId].sort());
+        expect(
+          body.runners.filter((runner: { ready: boolean }) => runner.ready),
+        ).toEqual([expect.objectContaining({ id: runnerId })]);
+        expect(body.defaultRunnerId).toBe(
+          runnerId === defaultRunnerId ? runnerId : null,
+        );
+      }
+      const auto = await GET(
+        new NextRequest(
+          `http://localhost/api/scratch-runs/launch-options?projectId=${optionsProject}&placementKind=anyEligible`,
+        ),
+      );
+
+      expect(auto.status).toBe(200);
+      const autoBody = await auto.json();
+
+      expect(autoBody.machine.id).toBe("auto");
+      expect(
+        autoBody.runners.filter((runner: { ready: boolean }) => runner.ready),
+      ).toHaveLength(2);
+      await db.transaction(async (tx) => {
+        await declareStageDHostRegistryWriter(tx);
+        await tx
+          .update(schema.executionHostDelivery)
+          .set({ closedAt: new Date() })
+          .where(eq(schema.executionHostDelivery.hostId, b.hostId));
+      });
+      const offline = await options(b.hostId);
+
+      expect(offline.status).toBe(200);
+      const offlineBody = await offline.json();
+
+      expect(offlineBody.placementOptions.candidates).toContainEqual(
+        expect.objectContaining({ id: b.hostId, ready: false }),
+      );
+      expect(
+        offlineBody.runners.some((runner: { ready: boolean }) => runner.ready),
+      ).toBe(false);
+      await db.transaction(async (tx) => {
+        await declareStageDHostRegistryWriter(tx);
+        await tx
+          .update(schema.executionHostProjectGrants)
+          .set({ revokedAt: new Date() })
+          .where(eq(schema.executionHostProjectGrants.hostId, b.hostId));
+      });
+      const unknown = await options(randomUUID());
+
+      expect(unknown.status).toBe(409);
+      const refusal = await unknown.json();
+
+      for (const { hostId } of [foreign, b]) {
+        const response = await options(hostId);
+
+        expect(response.status).toBe(409);
+        expect(await response.json()).toEqual(refusal);
+      }
+      expect(probedHosts).toEqual([
+        a.hostId,
+        b.hostId,
+        [a.hostId, b.hostId].sort()[0],
+      ]);
+    } finally {
+      transport.mockRestore();
+    }
+  });
+
   it("IT-EDGE-HPL-09 admits two concurrent Auto Scratch Runs on separate one-slot supervisors", async () => {
     await db
       .update(schema.runs)
@@ -2171,7 +2353,9 @@ describe("Addressed Scratch preparation", () => {
 
         return step.value;
       };
-      const results = await Promise.all(starts.map((staged) => finishStaged(staged)));
+      const results = await Promise.all(
+        starts.map((staged) => finishStaged(staged)),
+      );
       const runIds = results.map((result) => result.runId);
       const debits = await db
         .select({ hostId: schema.executionAssignments.executionHostId })
@@ -2219,6 +2403,7 @@ describe("Addressed Scratch preparation", () => {
       });
       const replacement = await seedReadyProjectSupervisor(db, scope);
       const result = await finishStaged(staged);
+
       expect(heads.at(-1)).toBe(replacement.hostId);
       expect(
         await db

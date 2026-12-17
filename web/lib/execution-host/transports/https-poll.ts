@@ -27,9 +27,7 @@ import {
   readWssReply,
 } from "../../../../runtime/execution-host-control";
 import {
-  MULTI_WINDOW_FINAL_REPLY_DEADLINE_MS,
   MULTI_WINDOW_OBJECT_UPLOAD_CAPABILITY,
-  MULTI_WINDOW_WINDOW_DEADLINE_MS,
   readObjectWindowAck,
 } from "../../../../runtime/execution-host-object-transfer";
 
@@ -48,13 +46,12 @@ import {
 } from "./https-object-data";
 import { workspaceCaptureControl } from "../workspace-capture-control";
 import { bindingControl } from "../project-binding-delivery";
+import { acknowledgeRelayWindow } from "./wss-read-relay";
 
 import {
-  executionCommands,
   executionHostDelivery,
   executionHostReadRelays,
 } from "@/lib/db/schema";
-import { databaseNow } from "@/lib/execution-host/enrollment/invitations";
 import {
   authorizeDeliveryRequest,
   lockPollLease,
@@ -190,6 +187,7 @@ export async function receiveHttpsFrames(
                 eq(executionHostReadRelays.generation, lease.generation),
                 eq(executionHostReadRelays.ownerGatewayId, lease.gatewayId),
                 eq(executionHostReadRelays.state, "queued"),
+                sql`(${executionHostReadRelays.windowExpiresAt} IS NULL OR ${executionHostReadRelays.windowExpiresAt} > statement_timestamp())`,
                 sql`${executionHostReadRelays.expiresAt} > statement_timestamp()`,
               ),
             )
@@ -520,12 +518,28 @@ export async function acceptHttpsFrames(
               eq(executionHostReadRelays.generation, lease.generation),
               eq(executionHostReadRelays.ownerGatewayId, lease.gatewayId),
               eq(executionHostReadRelays.attemptId, ack.payload.attemptId),
+              sql`${executionHostReadRelays.windowExpiresAt} > statement_timestamp()`,
               eq(executionHostReadRelays.state, "running"),
               sql`${executionHostReadRelays.expiresAt} > statement_timestamp()`,
             ),
           )
           .for("update");
         if (!mwRelay) continue;
+        if (
+          mwRelay.request.operation !== "uploadRuntimeObject" ||
+          !("multiWindow" in mwRelay.request) ||
+          !mwRelay.request.multiWindow.windowOffer ||
+          mwRelay.windowState !== "window_claimed" ||
+          mwRelay.windowIndex !== ack.payload.windowIndex ||
+          mwRelay.windowOffset !== BigInt(ack.payload.offset) ||
+          mwRelay.windowLength !== ack.payload.length ||
+          mwRelay.windowSha256 !== ack.payload.windowSha256 ||
+          mwRelay.request.multiWindow.windowOffer.transferId !==
+            ack.payload.transferId
+        ) {
+          // Neither a stale success nor a stale refusal owns the current window.
+          continue;
+        }
         if (ack.payload.status === "failed") {
           await tx
             .update(executionHostReadRelays)
@@ -542,92 +556,26 @@ export async function acceptHttpsFrames(
           );
           continue;
         }
-        if (
-          mwRelay.request.operation !== "uploadRuntimeObject" ||
-          !("multiWindow" in mwRelay.request) ||
-          !mwRelay.request.multiWindow.windowOffer ||
-          mwRelay.windowState !== "window_claimed" ||
-          mwRelay.windowIndex !== ack.payload.windowIndex ||
-          mwRelay.windowOffset !== BigInt(ack.payload.offset) ||
-          mwRelay.windowLength !== ack.payload.length ||
-          mwRelay.windowSha256 !== ack.payload.windowSha256 ||
-          mwRelay.request.multiWindow.windowOffer.transferId !==
-            ack.payload.transferId
-        ) {
-          // Duplicate or stale window_ack MUST NOT refresh progress or error the channel.
-          continue;
-        }
-        const now = await databaseNow(tx);
         const totalLength = mwRelay.request.multiWindow.totalLength;
         const offsetNum = Number(ack.payload.offset);
         const isFinal =
           totalLength === 0
             ? ack.payload.windowIndex === 0 && ack.payload.length === 0
             : offsetNum + ack.payload.length === totalLength;
-        const nextDeadlineMs = isFinal
-          ? MULTI_WINDOW_FINAL_REPLY_DEADLINE_MS
-          : MULTI_WINDOW_WINDOW_DEADLINE_MS;
-        const nextWindowExpiry = new Date(
-          Math.min(
-            now.getTime() + nextDeadlineMs,
-            mwRelay.expiresAt.getTime(),
-          ),
+        await acknowledgeRelayWindow(
+          tx,
+          {
+            ...mwRelay,
+            request: mwRelay.request,
+            hostId: lease.hostId,
+            ownerGatewayId: lease.gatewayId,
+          },
+          {
+            windowIndex: ack.payload.windowIndex,
+            nextOffset: offsetNum + ack.payload.length,
+            isFinal,
+          },
         );
-        const advanced = await tx
-          .update(executionHostReadRelays)
-          .set(
-            isFinal
-              ? {
-                  windowState: "awaiting_final_reply",
-                  windowLength: null,
-                  windowSha256: null,
-                  transferBytes: null,
-                  transferClaimed: false,
-                  windowExpiresAt: nextWindowExpiry,
-                }
-              : {
-                  windowState: "awaiting_producer",
-                  windowIndex: ack.payload.windowIndex + 1,
-                  windowOffset: BigInt(offsetNum + ack.payload.length),
-                  windowLength: null,
-                  windowSha256: null,
-                  transferBytes: null,
-                  transferClaimed: false,
-                  windowExpiresAt: nextWindowExpiry,
-                },
-          )
-          .where(
-            and(
-              eq(executionHostReadRelays.id, mwRelay.id),
-              eq(executionHostReadRelays.windowState, "window_claimed"),
-              eq(executionHostReadRelays.windowIndex, ack.payload.windowIndex),
-            ),
-          )
-          .returning({ id: executionHostReadRelays.id });
-        if (advanced.length > 0) {
-          const [commandId] = mwRelay.request.arguments;
-          const { assignmentId, commandAttempts } = mwRelay.request.multiWindow;
-          await tx
-            .update(executionCommands)
-            .set({ updatedAt: now })
-            .where(
-              and(
-                eq(executionCommands.id, commandId),
-                eq(executionCommands.executionHostId, lease.hostId),
-                ...(assignmentId !== undefined
-                  ? [eq(executionCommands.executionAssignmentId, assignmentId)]
-                  : []),
-                ...(commandAttempts !== undefined
-                  ? [eq(executionCommands.attempts, commandAttempts)]
-                  : []),
-                eq(executionCommands.kind, "runtime_object.upload"),
-                eq(executionCommands.state, "delivering"),
-              ),
-            );
-          await tx.execute(
-            sql`SELECT pg_notify(${EXECUTION_HOST_READ_WAKE_CHANNEL}, ${mwRelay.requesterGatewayId})`,
-          );
-        }
         continue;
       }
 
@@ -660,6 +608,7 @@ export async function acceptHttpsFrames(
         eq(executionHostReadRelays.ownerGatewayId, lease.gatewayId),
         eq(executionHostReadRelays.state, "running"),
         sql`${executionHostReadRelays.request}->>'operation' = ${reply.payload.operation}`,
+        sql`(${executionHostReadRelays.windowExpiresAt} IS NULL OR ${executionHostReadRelays.windowExpiresAt} > statement_timestamp())`,
         sql`${executionHostReadRelays.expiresAt} > statement_timestamp()`,
       );
       const [relay] = await tx

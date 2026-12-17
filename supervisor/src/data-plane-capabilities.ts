@@ -33,9 +33,9 @@ export type ExecutionHostCapabilities = ExecutionHostCapabilitiesWire;
 
 export function executionHostCapabilities(opts?: {
   identity?: {
-    hostKey?: string;
-    bootId?: string;
-    storeId?: string;
+    hostKey: string;
+    bootId: string;
+    storeId: string;
   };
   logger?: Pick<Logger, "warn">;
 }): ExecutionHostCapabilities {
@@ -55,14 +55,17 @@ export function executionHostCapabilities(opts?: {
 
   return {
     dataPlaneVersion: EXECUTION_HOST_DATA_PLANE_VERSION,
-    ...(opts?.identity?.hostKey ? { hostKey: opts.identity.hostKey } : {}),
-    ...(opts?.identity?.bootId ? { bootId: opts.identity.bootId } : {}),
-    ...(opts?.identity?.storeId ? { storeId: opts.identity.storeId } : {}),
+    // An older Web validates a strict v1 document, even for additive fields.
+    ...(opts?.identity
+      ? {
+          ...opts.identity,
+          multiWindowUploadV2: true,
+          workspaceFileRefV1: true,
+        }
+      : {}),
     eventStream: true,
     asyncPrompt: true,
     runtimeObjects: true,
-    multiWindowUploadV2: true,
-    workspaceFileRefV1: true,
     ...(fileRunners
       ? {
           structuredAskMediaVersion: 2 as const,

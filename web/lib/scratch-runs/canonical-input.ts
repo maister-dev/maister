@@ -178,8 +178,15 @@ export function normalizeScratchTurnInputs(args: {
   return items;
 }
 
-type ManifestItem = Exclude<CanonicalTurnInputItem, { kind: "uploaded_file" }> |
-  Omit<Extract<CanonicalTurnInputItem, { kind: "uploaded_file" }>, "bytes">;
+// Retained manifests have the digest of the bytes, never the bytes themselves.
+type ManifestItem =
+  | Exclude<CanonicalTurnInputItem, { kind: "uploaded_file" }>
+  | (Omit<
+      Extract<CanonicalTurnInputItem, { kind: "uploaded_file" }>,
+      "bytes" | "sourceProvenance"
+    > & {
+      sourceProvenance: Readonly<Record<string, unknown>> | null;
+    });
 
 function digestableTurnItems(items: readonly ManifestItem[]) {
   return items.map((item) =>

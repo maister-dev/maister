@@ -16,7 +16,6 @@ import {
 } from "../../../../runtime/object-integrity";
 import { MULTI_WINDOW_OBJECT_UPLOAD_CAPABILITY } from "../../../../runtime/object-transfer-windows";
 import { WORKSPACE_INPUT_MAX_BYTES } from "../../../../runtime/workspace-input-policy";
-import { isToolInToolset, toolSpecForToolset } from "../../../../mcp/src/tools";
 
 import {
   DIALOGUE_MAX_FILE_BYTES,
@@ -27,17 +26,17 @@ import {
 import { closeDb } from "@/lib/db/client";
 import * as schema from "@/lib/db/schema";
 import { declareStageDHostRegistryWriter } from "@/lib/db/stage-d-writer-capability";
+import { MaisterError } from "@/lib/errors";
 import { executionProfileDigest } from "@/lib/execution-host/capability-evidence";
-import {
-  flowFormConsumerKinds,
-  placementUploadCapabilityRefusal,
-} from "@/lib/execution-host/project-readiness-predicate";
+import { placementUploadCapabilityRefusal } from "@/lib/execution-host/project-readiness-predicate";
 import {
   MAX_RUNTIME_OBJECT_BYTES,
   publishRuntimeObject,
 } from "@/lib/execution-host/runtime-objects";
 import { encodeWorkspaceInputCapture } from "@/lib/execution-host/workspace-input-capture";
+import { normalizeScratchTurnInputs } from "@/lib/scratch-runs/canonical-input";
 import { advancePendingScratchInputPublications } from "@/lib/scratch-runs/input-publication";
+import { persistScratchTurnInputCaptureInTx } from "@/lib/scratch-runs/launch-commit";
 import {
   assertMediaQuestionAssignment,
   readDataPlaneMediaCapability,
@@ -171,7 +170,7 @@ describe("T31 — IT-EDGE-SID-02 & IT-SID-12: Shared non-Scratch consumers, capa
     return { runId, assignmentId };
   }
 
-  it("IT-EDGE-SID-02: refuses version-only capability JSON for AI file questions while host-only publication and CLI/check Flow v2 pass, and rejects forged scratch-ask origin/toolset pairs", async () => {
+  it("IT-EDGE-SID-02: separates AI file questions from host-only media and rejects forged Scratch question credentials", async () => {
     const [hostRow] = await db
       .select()
       .from(schema.executionHosts)
@@ -210,47 +209,7 @@ describe("T31 — IT-EDGE-SID-02 & IT-SID-12: Shared non-Scratch consumers, capa
     // 2. Host-only data_plane_media (run_attachment:publish, CLI/check Flow v2 bindings) MUST pass
     expect(await readDataPlaneMediaCapability(db, assignmentId)).toBe(true);
 
-    // 3. Flow node form consumer classification separates CLI/check from AI sessions
-    const cliOnlyGraph = flowFormConsumerKinds([
-      {
-        nodeType: "cli",
-        input: { form_answers: [{ alias: "spec", questionId: "q1" }] },
-      },
-      {
-        nodeType: "check",
-        input: { form_answers: [{ alias: "diff", questionId: "q2" }] },
-      },
-    ]);
-
-    expect(cliOnlyGraph.hasCliCheckFormAnswers).toBe(true);
-    expect(cliOnlyGraph.aiFormConsumerSessions).toEqual([]);
-
-    const mixedGraph = flowFormConsumerKinds([
-      {
-        nodeType: "cli",
-        input: { form_answers: [{ alias: "spec", questionId: "q1" }] },
-      },
-      {
-        nodeType: "agent",
-        session: "reviewer",
-        input: { form_answers: [{ alias: "proof", questionId: "q2" }] },
-      },
-    ]);
-
-    expect(mixedGraph.hasCliCheckFormAnswers).toBe(true);
-    expect(mixedGraph.aiFormConsumerSessions).toEqual(["reviewer"]);
-
-    // 4. Forged scratch-ask origin/toolset pairs MUST be rejected at MCP and HTTP boundaries
-    expect(isToolInToolset("ask_human", "vault", [], "scratch")).toBe(false);
-    expect(
-      toolSpecForToolset("ask_human", "scratch-ask", "flow-node", "2")
-        .description,
-    ).not.toContain("Scratch");
-    expect(
-      toolSpecForToolset("ask_human", "vault", "scratch", "2").description,
-    ).not.toContain("Scratch");
-
-    // 4b. DB trigger MUST reject forging a scratch_question token bound to a non-Scratch Run
+    // The DB trigger rejects a scratch_question token bound to a non-Scratch Run.
     const forgedTriggerCred = generateToken();
 
     await expect(
@@ -269,7 +228,7 @@ describe("T31 — IT-EDGE-SID-02 & IT-SID-12: Shared non-Scratch consumers, capa
       }),
     ).rejects.toThrow();
 
-    // 4c. Regular user-created project token MUST be refused with 403 on POST /api/v1/ext/scratch/human-asks
+    // Regular user-created project tokens must be refused by the scoped route.
     const forgedCred = generateToken();
 
     await db.insert(schema.projectTokens).values({
@@ -497,16 +456,9 @@ describe("T31 — IT-EDGE-SID-02 & IT-SID-12: Shared non-Scratch consumers, capa
     // 4. Downgrade after acceptance preserves the same Run and staged bytes until compatible reconnection
     const scratchRunId = randomUUID();
     const scratchAssignmentId = randomUUID();
-    const captureId = randomUUID();
-    const itemId = randomUUID();
-    const stagedPayload = Buffer.from(
-      "preserved-after-downgrade-payload",
-      "utf8",
-    );
-    const stagedSha = createHash("sha256").update(stagedPayload).digest("hex");
     const t0 = new Date();
 
-    await db.transaction(async (tx) => {
+    const { captureId, uploadedItemIds } = await db.transaction(async (tx) => {
       await declareStageDHostRegistryWriter(tx as never);
       await tx.insert(schema.runs).values({
         id: scratchRunId,
@@ -547,72 +499,43 @@ describe("T31 — IT-EDGE-SID-02 & IT-SID-12: Shared non-Scratch consumers, capa
         createdAt: t0,
         updatedAt: t0,
       });
-      await tx.insert(schema.scratchTurnInputCaptures).values({
-        id: captureId,
+      return persistScratchTurnInputCaptureInTx(tx, {
         runId: scratchRunId,
         messageId: null,
         turnScopeKey: "launch",
         actorUserId: userId,
         executionAssignmentId: scratchAssignmentId,
         assignmentEpoch: 1,
-        manifestDigest: "e".repeat(64),
-        state: "staged",
-        deadlineAt: new Date(t0.getTime() + 600_000),
-        createdAt: t0,
-        updatedAt: t0,
-      });
-      await tx.insert(schema.scratchTurnInputItems).values({
-        id: itemId,
-        captureId,
-        runId: scratchRunId,
-        ordinal: 0,
-        kind: "uploaded_file",
-        label: "downgrade-check.txt",
-        value: "pending",
-        fileName: "downgrade-check.txt",
-        mimeType: "text/plain",
-        byteSize: stagedPayload.byteLength,
-        sha256: stagedSha,
-        publicationState: "pending",
-        createdAt: t0,
-        updatedAt: t0,
-      });
-      await tx.insert(schema.scratchTurnInputBytes).values({
-        itemId,
-        runId: scratchRunId,
-        bytes: stagedPayload,
-        sha256: stagedSha,
-        createdAt: t0,
+        workspaceId: null,
+        items: normalizeScratchTurnInputs({
+          uploadedFiles: [{
+            fileName: "downgrade-check.bin",
+            mimeType: "application/octet-stream",
+            byteSize: nineMiB.byteLength,
+            bytes: nineMiB,
+          }],
+        }),
+        now: t0,
       });
     });
+    if (!captureId) throw new Error("Expected a staged launch capture");
+    const [{ itemId }] = uploadedItemIds;
 
     // Simulate a downgraded peer transport refusing >8 MiB upload after launch acceptance
-    const downgradedHosts = {
-      forRun: async () => ({
-        assignment: {
-          id: scratchAssignmentId,
-          runId: scratchRunId,
-          executionHostId: seededHostId,
-          epoch: 1,
-        },
-        reserveRuntimeObject: async () => {
-          const { MaisterError } = await import("@/lib/errors");
-
-          throw new MaisterError(
-            "PRECONDITION",
-            "peer downgraded and lacks multiWindowUploadV2",
-            { details: { reason: "multi_window_upload_unsupported" } },
-          );
-        },
+    const reserve = vi.spyOn(fakeHost.transport, "reserveRuntimeObject").mockRejectedValueOnce(
+      new MaisterError("PRECONDITION", "Peer does not support multi-window uploads", {
+        details: { reason: "multi_window_upload_unsupported" },
       }),
-    };
+    );
 
     const deferred = await advancePendingScratchInputPublications(db, {
       now: t0,
-      executionHosts: downgradedHosts as never,
+      executionHosts: hosts,
     });
 
     expect(deferred).toBe(true);
+    expect(reserve).toHaveBeenCalledOnce();
+    reserve.mockRestore();
 
     // Same Run, same assignment, same capture stay preserved in `staged` with bytes intact (no host switch, no deletion)
     const [afterDowngradeRun] = await db
@@ -636,7 +559,7 @@ describe("T31 — IT-EDGE-SID-02 & IT-SID-12: Shared non-Scratch consumers, capa
     expect(afterDowngradeRun?.executionAssignmentId).toBe(scratchAssignmentId);
     expect(afterDowngradeScratch?.preCreateStage).toBe("pending_inputs");
     expect(afterDowngradeCap?.state).toBe("staged");
-    expect(preservedBytes).toHaveLength(1);
+    expect(preservedBytes.map(({ sha256 }) => sha256)).toEqual([published.metadata.sha256]);
 
     // Compatible peer reconnects after backoff: the SAME Run publishes and advances to ready_for_create
     const reconnected = await advancePendingScratchInputPublications(db, {

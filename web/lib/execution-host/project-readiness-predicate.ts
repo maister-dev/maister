@@ -94,34 +94,3 @@ export function placementUploadCapabilityRefusal(
 
   return decision.reason;
 }
-
-export function flowFormConsumerKinds(
-  nodes: Iterable<{
-    nodeType: string;
-    session?: string;
-    input?: { form_answers?: readonly unknown[] };
-    settings?: unknown;
-  }>,
-): { hasCliCheckFormAnswers: boolean; aiFormConsumerSessions: string[] } {
-  let hasCliCheckFormAnswers = false;
-  const aiSessions = new Set<string>();
-
-  for (const node of nodes) {
-    if (!node.input?.form_answers?.length) continue;
-    if (node.nodeType === "cli" || node.nodeType === "check") {
-      hasCliCheckFormAnswers = true;
-    } else {
-      const session =
-        node.session ??
-        (node.settings as { session?: string } | undefined)?.session ??
-        "default";
-
-      aiSessions.add(session);
-    }
-  }
-
-  return {
-    hasCliCheckFormAnswers,
-    aiFormConsumerSessions: [...aiSessions],
-  };
-}

@@ -20,6 +20,7 @@ import {
   SCRATCH_MAX_UPLOAD_TOTAL_BYTES,
   sanitizeScratchUploadFileName,
 } from "@/lib/scratch-runs/canonical-input";
+import { hasScratchFileReference } from "@/lib/scratch-runs/dialog";
 import { assertInteractiveLaunchOrigin } from "@/lib/tasks/launch-http";
 
 const log = pino({
@@ -70,12 +71,13 @@ function assertPromptAndMessageRules(parsed: unknown, fileCount: number): void {
   if (
     fileCount === 0 &&
     "content" in parsed &&
-    typeof (parsed as { content?: unknown }).content === "string" &&
-    (parsed as { content: string }).content.trim().length === 0
+    typeof parsed.content === "string" &&
+    parsed.content.trim().length === 0 &&
+    !("attachments" in parsed && hasScratchFileReference(parsed.attachments))
   ) {
     throw new MaisterError(
       "CONFIG",
-      "Message content or at least one uploaded file is required",
+      "A message, uploaded file or workspace file reference is required",
       { details: { reason: "validation_error" } },
     );
   }

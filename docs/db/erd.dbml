@@ -2431,6 +2431,7 @@ table execution_runtime_objects {
     (run_id, state) [name: 'execution_runtime_objects_run_state_idx']
     expires_at [name: 'execution_runtime_objects_expiry_idx']
     (created_at, id) [name: 'execution_runtime_objects_retention_scan_idx']
+    (created_at, id) [name: 'execution_runtime_objects_pending_attachments_idx']
 
 
 
@@ -3849,7 +3850,11 @@ table project_dependency_declarations {
 
 table project_dependency_setup_receipts {
   material_key text [pk, not null]
-  physical_key text [unique]
+  physical_key text
+  execution_host_id text
+  host_store_id text
+  host_operation_id uuid
+  install_generation integer
   script_digest text
   content_witness text
   status text [not null]
@@ -3857,19 +3862,41 @@ table project_dependency_setup_receipts {
   owner_host text
   owner_pid integer
   updated_at "timestamp with time zone" [not null, default: `now()`]
+
+  indexes {
+    physical_key [name: 'setup_local_resource', unique]
+    (execution_host_id, host_store_id, physical_key) [name: 'setup_host_resource', unique]
+    host_operation_id [name: 'setup_host_operation', unique]
+
+
+  }
 }
 
 table project_flow_link_publications {
   operation_id text [not null]
   project_id text [not null]
   flow_ref_id text [not null]
-  workspace_root text [not null]
+  workspace_root text
+  target_kind text [not null, default: 'local_path']
+  parent_operation_id text
+  execution_host_id text
+  host_store_id text
+  host_operation_id uuid
+  checkout_generation integer
+  projection_revision bigint [not null, default: `1`]
+  action text
+  pin_digest text
+  settled_at "timestamp with time zone"
   due_at "timestamp with time zone" [not null, default: `now()`]
   reason text
 
   indexes {
     (operation_id, flow_ref_id) [pk]
     due_at [name: 'project_flow_link_publication_due_idx']
+    host_operation_id [name: 'flow_link_host_operation', unique]
+    (project_id, flow_ref_id, execution_host_id, host_store_id, projection_revision) [name: 'flow_link_projection_revision', unique]
+    (parent_operation_id, flow_ref_id, execution_host_id, host_store_id) [name: 'flow_link_parent_target', unique]
+
   }
 }
 
@@ -7136,6 +7163,7 @@ table workspace_input_captures {
   content_digest text [not null]
   requirement_probe_count integer [not null, default: 0]
   flow_setup_revision_id text
+  dependency_setup_keys text[] [not null, default: `'{}'::text[]`]
 }
 
 table workspace_input_publication_leases {
@@ -8516,7 +8544,15 @@ ref project_dependency_declarations_project_id_projects_id_fk: project_dependenc
 
 ref dependency_attachment_owner_fk: project_dependency_declarations.(project_id, effective_attachment_id) > project_package_attachments.(project_id, id) [delete: no action, update: no action]
 
+ref project_dependency_setup_receipts_execution_host_id_execution_hosts_id_fk: project_dependency_setup_receipts.execution_host_id > execution_hosts.id [delete: restrict, update: no action]
+
+ref project_dependency_setup_receipts_host_operation_id_project_host_operations_id_fk: project_dependency_setup_receipts.host_operation_id > project_host_operations.id [delete: restrict, update: no action]
+
 ref project_flow_link_publications_project_id_projects_id_fk: project_flow_link_publications.project_id > projects.id [delete: cascade, update: no action]
+
+ref project_flow_link_publications_execution_host_id_execution_hosts_id_fk: project_flow_link_publications.execution_host_id > execution_hosts.id [delete: restrict, update: no action]
+
+ref project_flow_link_publications_host_operation_id_project_host_operations_id_fk: project_flow_link_publications.host_operation_id > project_host_operations.id [delete: restrict, update: no action]
 
 ref project_flow_roles_project_id_projects_id_fk: project_flow_roles.project_id > projects.id [delete: cascade, update: no action]
 

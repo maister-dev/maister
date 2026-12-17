@@ -31,6 +31,60 @@ const REFERENCEABLE_STATES = new Set<ExecutionRuntimeObject["state"]>([
 ]);
 const OPEN_COMMAND_STATES = ["queued", "delivering", "accepted"] as const;
 
+/** Only the exact failed Scratch reservation may be reclaimed without a seal. */
+export function abandonedScratchAttachment() {
+  const object = executionRuntimeObjects;
+  const item = scratchTurnInputItems;
+  const capture = scratchTurnInputCaptures;
+
+  return sql<boolean>`(
+    ${object.kind} = 'attachment' AND ${object.retentionClass} = 'run'
+    AND EXISTS (
+      SELECT 1 FROM ${item}
+      JOIN ${capture} ON ${capture.id} = ${item.captureId} AND ${capture.runId} = ${item.runId}
+      WHERE ${item.runId} = ${object.runId}
+        AND ${item.runtimeObjectId} = ${object.id}
+        AND ${item.runtimeObjectGeneration} = ${object.generation}
+        AND ${item.kind} = 'uploaded_file'
+        AND ${item.sha256} = ${object.declaredSha256}
+        AND ${item.byteSize} = ${object.declaredSizeBytes}
+        AND ${capture.executionAssignmentId} = ${object.executionAssignmentId}
+        AND ${capture.assignmentEpoch} = ${object.assignmentEpoch}
+        AND ${capture.state} IN ('abandoned', 'blocked')
+    )
+  )`;
+}
+
+export async function isAbandonedScratchAttachment(
+  tx: Db,
+  objectId: string,
+): Promise<boolean> {
+  const [object] = await tx
+    .select({ id: executionRuntimeObjects.id })
+    .from(executionRuntimeObjects)
+    .where(
+      and(
+        eq(executionRuntimeObjects.id, objectId),
+        abandonedScratchAttachment(),
+      ),
+    );
+
+  return Boolean(object);
+}
+
+/** Caller holds the object lock. Abandoned, unpublished inputs were never
+ * delivered to a session, but other references and live commands still win. */
+export async function assertAbandonedAttachmentUnreferenced(
+  tx: Db,
+  object: ExecutionRuntimeObject,
+): Promise<void> {
+  const hold = await referenceHold(tx, object);
+
+  if (hold) throw new RuntimeObjectHeldError(hold);
+  if (await hasOpenRuntimeObjectCommand(tx, object.id))
+    throw new RuntimeObjectHeldError("open_command");
+}
+
 export async function assertRuntimeObjectHasNoMediaHold(
   tx: Db,
   object: ExecutionRuntimeObject,

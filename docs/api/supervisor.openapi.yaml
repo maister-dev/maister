@@ -1173,6 +1173,16 @@ paths:
         logging, never HTTP 500). Malformed or partial documents fail closed
         and cannot select canonical runs. No request-body identifier is accepted.
       operationId: getExecutionHostCapabilities
+      parameters:
+        - name: x-maister-capability-profile
+          in: header
+          required: false
+          schema: { type: string, enum: ["2"] }
+          description: |
+            Opt in to host identity, multiWindowUploadV2 and workspaceFileRefV1.
+            Without this header the response retains the strict v1 shape.
+            Connectors send it only when their active lease negotiated
+            `capabilities.profile.v2`.
       responses:
         "200":
           description: Versioned features and fixed negotiated limits.
@@ -5832,6 +5842,25 @@ components:
             → `409 PRECONDITION unknown_workspace`; released →
             `workspace_released`; the fence's `runId` must equal the handle's
             run → `run_mismatch`.
+        validateWorkspaceFiles:
+          type: array
+          minItems: 1
+          maxItems: 20
+          items:
+            oneOf:
+              - { type: string, minLength: 1, maxLength: 1024 }
+              - type: object
+                required: [root, relativePath]
+                additionalProperties: false
+                properties:
+                  root: { type: string, enum: [repo] }
+                  relativePath: { type: string, minLength: 1, maxLength: 1024 }
+          description: |
+            Workspace-relative file references on an idle Scratch launch.
+            Only locally adopted worktrees may name their registered repository.
+            Validate every file against the handle before spawning a session.
+            An invalid or unavailable reference rejects the whole request with
+            `409 PRECONDITION invalid_file_reference`. No prompt is sent.
         stepId:
           type: string
           minLength: 1
@@ -6231,6 +6260,11 @@ components:
             assignment fence, then derives a private confined `file:` URI before
             forwarding it to ACP. It is never forwarded verbatim and no host path
             is returned to the manager. `prompt` stays the plain-text equivalent.
+            The owner validates `workspace_file_ref` against its adopted directory
+            identity and pins a read-only copy for the turn. Locally adopted
+            workspaces resolve legacy file links through the same reader.
+            Host-owned workspaces reject caller-supplied file URIs.
+            A single invalid file prevents delivery of the entire turn.
           items:
             type: object
             required: [type]
@@ -7460,7 +7494,10 @@ components:
           type: array
           minItems: 1
           maxItems: 64
-          description: The prompt route's content-block shape (`SendPromptRequest.contentBlocks`).
+          description: |
+            The prompt route's content-block shape (`SendPromptRequest.contentBlocks`).
+            Pinned file views stay readable until the parent prompt settles,
+            including after a successful injection acknowledgment.
           items:
             type: object
             required: [type]

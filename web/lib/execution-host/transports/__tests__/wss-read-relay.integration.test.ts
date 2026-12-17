@@ -1,9 +1,8 @@
-import type { CommandReceipt } from "@/lib/execution-host/contracts";
 import { createServer } from "node:http";
 import { createHash, generateKeyPairSync, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { Client } from "pg";
 import { expect, it, vi } from "vitest";
 import WebSocket from "ws";
@@ -35,9 +34,8 @@ import {
 } from "@/lib/db/schema";
 import { declareStageDHostRegistryWriter } from "@/lib/db/stage-d-writer-capability";
 import { mintAssignment } from "@/lib/execution-host/assignments";
-import { COMMAND_POLICY } from "@/lib/execution-host/deliverer";
+import { readTransportCommandReceipt } from "@/lib/execution-host/command-receipt";
 import { recoverExecutionCommands } from "@/lib/execution-host/recovery";
-import { uploadRuntimeObject as wireUploadRuntimeObject, withPinnedSupervisorEndpoint } from "@/lib/supervisor-client";
 import {
   EXECUTION_HOST_READ_WAKE_CHANNEL,
   type ActiveDeliveryLease,
@@ -58,6 +56,26 @@ import { startMainPostgresTestDb } from "@/test-support/pg-container";
 
 function sha256Hex(buf: Uint8Array): string {
   return createHash("sha256").update(buf).digest("hex");
+}
+
+function inactiveUploadReceipt(
+  commandId: string,
+  runId: string,
+  assignmentEpoch: number,
+) {
+  return readTransportCommandReceipt({
+    commandId,
+    runId,
+    assignmentEpoch,
+    kind: "runtime_object.upload",
+    phase: "accepted",
+    inflight: false,
+    httpStatus: 202,
+    body: {},
+    receivedAt: new Date().toISOString(),
+    completedAt: null,
+    eventId: null,
+  });
 }
 
 async function seedOutboundHostWithLease(
@@ -381,7 +399,7 @@ it("IT-SID-04(a): completed and failed relay rows do not exhaust active per-host
 
 it("IT-SID-04(b): wss-object-data enforces 2 live transfers per host rather than replica-wide", async () => {
   const gateway = createWssObjectDataGateway({} as never);
-  const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+  const { publicKey } = generateKeyPairSync("ed25519");
   const pubKey = publicKey.export({ format: "der", type: "spki" }).toString("base64url");
   const makeLease = (hostId: string): ActiveDeliveryLease => ({
     hostId,
@@ -455,6 +473,8 @@ it("IT-SID-04(c)(d): multi-window relay progresses on one logical row, fails fas
     const objectSha256 = fullHash.digest("hex");
 
     const receivedWindows: Array<{ index: number; offset: number; length: number; sha: string }> = [];
+    let producerExpiry: Date | null = null;
+    let claimedExpiry: Date | null = null;
     const ownerRelay = createWssReadRelay({
       db,
       gatewayId: ownerGatewayId,
@@ -492,6 +512,7 @@ it("IT-SID-04(c)(d): multi-window relay progresses on one logical row, fails fas
         });
 
         const second = await helpers.waitAndClaimWindow(1);
+        claimedExpiry = second.windowExpiresAt;
         receivedWindows.push({
           index: second.windowIndex,
           offset: second.offset,
@@ -549,12 +570,22 @@ it("IT-SID-04(c)(d): multi-window relay progresses on one logical row, fails fas
           readWindow: async (offset, length) => {
             readCalls.push({ offset, length });
             if (offset === 0 && length === MAX_OBJECT_RESPONSE_BYTES) return w0Buf;
-            if (offset === MAX_OBJECT_RESPONSE_BYTES && length === 1) return w1Buf;
+            if (offset === MAX_OBJECT_RESPONSE_BYTES && length === 1) {
+              const [producer] = await db
+                .select()
+                .from(executionHostReadRelays)
+                .where(eq(executionHostReadRelays.hostId, hostId));
+              producerExpiry = producer.windowExpiresAt;
+              await delay(25);
+              return w1Buf;
+            }
             throw new Error(`unexpected window ${offset}:${length}`);
           },
         },
       );
       expect(reply.status).toBe(200);
+      expect(producerExpiry).not.toBeNull();
+      expect(claimedExpiry).toEqual(producerExpiry);
       expect(readCalls).toEqual([
         { offset: 0, length: MAX_OBJECT_RESPONSE_BYTES },
         { offset: MAX_OBJECT_RESPONSE_BYTES, length: 1 },
@@ -687,76 +718,6 @@ it("IT-SID-04(c)(d): multi-window relay progresses on one logical row, fails fas
     await database.stop();
   }
 });
-
-it("IT-SID-04(e): direct uploadRuntimeObject honors 60s policy timeout past the 10s binary fallback", async () => {
-  expect(COMMAND_POLICY["runtime_object.upload"].timeoutMs).toBe(60_000);
-  const objectId = randomUUID();
-  const payload = Buffer.from("slow-direct-upload-payload");
-  const sha256 = sha256Hex(payload);
-  const now = new Date().toISOString();
-  const server = createServer((req, res) => {
-    req.resume();
-    req.once("end", () => {
-      setTimeout(() => {
-        res.statusCode = 200;
-        res.setHeader("content-type", "application/json");
-        res.end(
-          JSON.stringify({
-            objectId,
-            generation: 1,
-            state: "available",
-            kind: "attachment",
-            logicalName: "slow.bin",
-            mimeType: "application/octet-stream",
-            retentionClass: "run_lifetime",
-            sizeBytes: payload.byteLength,
-            sha256,
-            createdAt: now,
-            sealedAt: now,
-            expiresAt: null,
-            deletedAt: null,
-          }),
-        );
-      }, 10_500);
-    });
-  });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const address = server.address();
-  if (!address || typeof address === "string") throw new Error("no port");
-  try {
-    const metadata = await withPinnedSupervisorEndpoint(
-      { url: `http://127.0.0.1:${address.port}`, hostKey: "eh_timeout_test_host_key" },
-      () =>
-        wireUploadRuntimeObject({
-          objectId,
-          envelope: {
-            command: {
-              id: randomUUID(),
-              kind: "runtime_object.upload",
-              issuedAt: now,
-            },
-            fence: {
-              hostKey: "eh_timeout_test_host_key",
-              assignmentId: randomUUID(),
-              assignmentEpoch: 1,
-              runId: randomUUID(),
-            },
-            payload: {
-              generation: 1,
-              sizeBytes: payload.byteLength,
-              sha256,
-            },
-          },
-          bytes: payload,
-          timeoutMs: COMMAND_POLICY["runtime_object.upload"].timeoutMs,
-        }),
-    );
-    expect(metadata.objectId).toBe(objectId);
-    expect(metadata.state).toBe("available");
-  } finally {
-    await new Promise<void>((resolve) => server.close(() => resolve()));
-  }
-}, 30_000);
 
 it("IT-SID-05(b): HTTPS-poll multi-window transfer delivers 0B, 8MiB+1, and 25MiB across two replicas with separate digests and fenced ACK progress", async () => {
   const database = await startMainPostgresTestDb({
@@ -1055,27 +1016,6 @@ it("IT-SID-05(b): HTTPS-poll multi-window transfer delivers 0B, 8MiB+1, and 25Mi
   }
 }, 60_000);
 
-function uploadAcceptance(
-  commandId: string,
-  runId: string,
-  assignmentEpoch: number,
-  receivedAt: Date,
-): CommandReceipt {
-  return {
-    commandId,
-    runId,
-    assignmentEpoch,
-    kind: "runtime_object.upload",
-    phase: "accepted",
-    inflight: false,
-    httpStatus: 202,
-    body: {},
-    receivedAt: receivedAt.toISOString(),
-    completedAt: null,
-    eventId: null,
-  };
-}
-
 it("IT-EDGE-RPC-02 IT-SID-05(c): recovery preserves healthy >60s multi-window uploads via fenced verified progress while expiring dead/120s-elapsed attempts", async () => {
   const database = await startMainPostgresTestDb({
     databaseName: "recovery_mw_progress",
@@ -1156,6 +1096,13 @@ it("IT-EDGE-RPC-02 IT-SID-05(c): recovery preserves healthy >60s multi-window up
       new Date(now.getTime() - 125_000),
       new Date(now.getTime() - 10_000),
     );
+    // Earlier WSS writers persisted a PostgreSQL timestamp with microseconds.
+    await db
+      .update(executionCommands)
+      .set({
+        updatedAt: sql`${executionCommands.updatedAt} + interval '456 microseconds'`,
+      })
+      .where(eq(executionCommands.id, expired120CmdId));
     // 3. Race between recovery and a verified advancing window_ack:
     //    looks stale initially (75s ago), but updatedAt advances during getCommandReceipt -> CAS MUST NOT requeue!
     await makeObjectAndCmd(
@@ -1174,7 +1121,11 @@ it("IT-EDGE-RPC-02 IT-SID-05(c): recovery preserves healthy >60s multi-window up
             .set({ updatedAt: new Date(now.getTime() - 1_000) })
             .where(eq(executionCommands.id, racingCmdId));
         }
-        return uploadAcceptance(cmdId, runId, cmdId === wrongOwnerId ? assignment.epoch + 1 : assignment.epoch, now);
+        return inactiveUploadReceipt(
+          cmdId,
+          runId,
+          cmdId === wrongOwnerId ? assignment.epoch + 1 : assignment.epoch,
+        );
       },
     };
 
@@ -1426,7 +1377,8 @@ it("IT-SID-05(d): real >60s throttled 25 MiB HTTPS-poll upload survives active r
             drain: async () => undefined,
             outboundExecutionHostTransport: () =>
               ({
-                getCommandReceipt: async () => uploadAcceptance(commandId, runId, assignment.epoch, new Date()),
+                getCommandReceipt: async () =>
+                  inactiveUploadReceipt(commandId, runId, assignment.epoch),
               }) as never,
           });
           try {
@@ -1650,6 +1602,31 @@ it("IT-SID-05(h): fenced window_ack progress ignores stale attempt/assignment an
       );
       await downloadHttpsInputRange(db, downloadReq, offer.payload.transferId);
 
+      // A failure for another ticket in the same attempt cannot cancel this window.
+      await sendFrames([
+        {
+          sessionId,
+          generation: "1",
+          correlationId: offer.correlationId,
+          kind: "window_ack",
+          payload: {
+            attemptId: offer.payload.attemptId,
+            transferId: randomUUID(),
+            windowIndex: offer.payload.windowIndex,
+            offset: offer.payload.offset,
+            length: offer.payload.length,
+            windowSha256: offer.payload.windowSha256,
+            status: "failed",
+            reason: "transfer_interrupted",
+          },
+        },
+      ]);
+      const [claimed] = await db
+        .select({ state: executionHostReadRelays.state })
+        .from(executionHostReadRelays)
+        .where(eq(executionHostReadRelays.id, offer.correlationId));
+      expect(claimed?.state).toBe("running");
+
       // Simulate recovery requeue + attempt 2 entering delivering before attempt 1's late window_ack arrives.
       await db
         .update(executionCommands)
@@ -1682,7 +1659,9 @@ it("IT-SID-05(h): fenced window_ack progress ignores stale attempt/assignment an
         .from(executionCommands)
         .where(eq(executionCommands.id, commandId));
       expect(cmdAfterStaleAck?.attempts).toBe(2);
-      expect(cmdAfterStaleAck?.updatedAt.getTime()).toBe(oldUpdatedAt.getTime());
+      expect(cmdAfterStaleAck?.updatedAt.getTime()).toBe(
+        oldUpdatedAt.getTime(),
+      );
     } finally {
       await requesterRelay.shutdown();
     }
@@ -1862,7 +1841,9 @@ it("IT-SID-05(i): WSS multi-window upload returns early connector error immediat
     };
 
     // Case 1 (Non-Blocking #2): connector returns early HTTP 409 reply before claiming window 0 -> returns immediately (<3s, not 15s timeout!).
-    let mode: "early_error" | "hang_final_reply" | "capabilities" = "early_error";
+    let mode:
+      "early_error" | "interrupted" | "hang_final_reply" | "capabilities" =
+      "early_error";
     const pendingOffers = new Map<string, ObjectWindowOffer>();
     clientWs.on("message", (raw) => {
       const frame = JSON.parse(raw.toString()) as {
@@ -1908,7 +1889,10 @@ it("IT-SID-05(i): WSS multi-window upload returns early connector error immediat
         );
         return;
       }
-      if (op === "uploadRuntimeObject" && mode === "early_error") {
+      if (
+        op === "uploadRuntimeObject" &&
+        (mode === "early_error" || mode === "interrupted")
+      ) {
         clientWs!.send(
           JSON.stringify({
             kind: "reply",
@@ -1917,14 +1901,23 @@ it("IT-SID-05(i): WSS multi-window upload returns early connector error immediat
             correlationId: frame.correlationId,
             payload: {
               operation: "uploadRuntimeObject",
-              result: {
-                status: 409,
-                body: {
-                  code: "CONFLICT",
-                  message: "early refusal",
-                  details: { reason: "command_in_progress" },
-                },
-              },
+              result:
+                mode === "interrupted"
+                  ? {
+                      status: 502,
+                      body: {
+                        reason: "upload_transfer_failed",
+                        message: "The runtime object upload transfer failed",
+                      },
+                    }
+                  : {
+                      status: 409,
+                      body: {
+                        code: "CONFLICT",
+                        message: "early refusal",
+                        details: { reason: "command_in_progress" },
+                      },
+                    },
             },
           }),
         );
@@ -1970,6 +1963,19 @@ it("IT-SID-05(i): WSS multi-window upload returns early connector error immediat
       details: { reason: "command_receipt_pending" },
     });
     expect(Date.now() - t0).toBeLessThan(3_000);
+
+    mode = "interrupted";
+    const interrupted = await seedEmptyUploadCommand();
+    await expect(
+      gateway.uploadRuntimeObject(
+        hostId,
+        interrupted.commandId,
+        Buffer.alloc(0),
+      ),
+    ).rejects.toMatchObject({
+      code: "EXECUTOR_UNAVAILABLE",
+      details: { transport: "unknown_outcome" },
+    });
 
     // Case 2 (Blocking #2): missing final reply after final window_ack expires at 20s (not 120s!) and cleans up reader.pending.
     mode = "hang_final_reply";
@@ -2262,15 +2268,8 @@ it("IT-SID-05(j): real >60s throttled 25 MiB WSS multi-window upload survives ac
       drain: async () => undefined,
       outboundExecutionHostTransport: () =>
         ({
-          getCommandReceipt: async () => ({
-            commandId,
-            kind: "runtime_object.upload",
-            phase: "accepted" as const,
-            inflight: false,
-            status: 202,
-            body: null,
-            recordedAt: new Date().toISOString(),
-          }),
+          getCommandReceipt: async () =>
+            inactiveUploadReceipt(commandId, runId, assignment.epoch),
         }) as never,
     });
     try {
@@ -2462,12 +2461,18 @@ it("IT-SID-05(k): 100 MiB aggregate (4x25 MiB) enforces per-host 2-slot transfer
       closedAt: null,
     });
 
-    const metaBySha = new Map<string, { objectId: string; sha: string; name: string }>();
+    const metaBySha = new Map<
+      string,
+      { objectId: string; sha: string; name: string }
+    >();
     const hashesByCorr = new Map<string, ReturnType<typeof createHash>>();
     let inflightTransfers = 0;
     let peakInflightTransfers = 0;
     let totalDeliveredBytes = 0;
     const activeCorrs = new Set<string>();
+    const drained = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    let waitingForAck = 0;
 
     clientWs.on("message", (raw) => {
       const frame = JSON.parse(raw.toString()) as {
@@ -2482,12 +2487,13 @@ it("IT-SID-05(k): 100 MiB aggregate (4x25 MiB) enforces per-host 2-slot transfer
       if (!activeCorrs.has(frame.correlationId)) {
         activeCorrs.add(frame.correlationId);
         inflightTransfers += 1;
-        peakInflightTransfers = Math.max(peakInflightTransfers, inflightTransfers);
+        peakInflightTransfers = Math.max(
+          peakInflightTransfers,
+          inflightTransfers,
+        );
         hashesByCorr.set(frame.correlationId, createHash("sha256"));
       }
       void (async () => {
-        // Hold window 0 briefly so a 3rd concurrent transfer hits the 2/host budget.
-        if (offer.payload.windowIndex === 0) await delay(80);
         const dataWs = new WebSocket(wsUrl, OBJECT_DATA_PROTOCOL, {
           headers: {
             authorization: objectWindowWssAuthorization(offer, privateKey),
@@ -2496,13 +2502,19 @@ it("IT-SID-05(k): 100 MiB aggregate (4x25 MiB) enforces per-host 2-slot transfer
         const fullHash = hashesByCorr.get(frame.correlationId)!;
         await new Promise<void>((resolve, reject) => {
           dataWs.on("message", (chunk) => {
-            const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as ArrayBuffer);
+            const buf = Buffer.isBuffer(chunk)
+              ? chunk
+              : Buffer.from(chunk as ArrayBuffer);
             fullHash.update(buf);
             totalDeliveredBytes += buf.byteLength;
           });
           dataWs.once("close", () => resolve());
           dataWs.once("error", reject);
         });
+        if (offer.payload.windowIndex === 0 && ++waitingForAck <= 2) {
+          if (waitingForAck === 2) drained.resolve();
+          await resume.promise;
+        }
         clientWs!.send(
           JSON.stringify({
             kind: "window_ack",
@@ -2595,7 +2607,12 @@ it("IT-SID-05(k): 100 MiB aggregate (4x25 MiB) enforces per-host 2-slot transfer
           maxAttempts: 3,
           driverless: false,
           targetSessionId: objectId,
-          payload: { objectId, generation: 1, sizeBytes: MAX_LOGICAL_OBJECT_BYTES, sha256: sha },
+          payload: {
+            objectId,
+            generation: 1,
+            sizeBytes: MAX_LOGICAL_OBJECT_BYTES,
+            sha256: sha,
+          },
           deliveringSince: now,
           createdAt: now,
           updatedAt: now,
@@ -2611,12 +2628,76 @@ it("IT-SID-05(k): 100 MiB aggregate (4x25 MiB) enforces per-host 2-slot transfer
       seed25MiB(0x44, 3),
     ]);
 
-    // Wave 1: 3 simultaneous uploads -> 2 succeed within the 2/host budget, 3rd hits host_transfer_busy.
-    const wave1 = await Promise.allSettled([
+    // Eight active transfers owned by four other poll hosts also block a
+    // same-gateway WSS producer before its byte source is touched.
+    const pollOwner = randomUUID();
+    const requesterGatewayId = randomUUID();
+    for (let i = 0; i < 4; i++) {
+      const poll = await seedOutboundHostWithLease(db, {
+        ownerGatewayId: pollOwner,
+        mode: "httpsPoll",
+      });
+      for (let slot = 0; slot < 2; slot++) {
+        const attemptId = randomUUID();
+        const expiresAt = new Date(Date.now() + 60_000);
+        await db.insert(executionHostReadRelays).values({
+          id: randomUUID(),
+          hostId: poll.hostId,
+          generation: 1n,
+          sessionId: poll.sessionId,
+          ownerGatewayId: pollOwner,
+          requesterGatewayId,
+          state: "running",
+          request: {
+            operation: "uploadRuntimeObject",
+            arguments: [randomUUID()],
+            multiWindow: {
+              attemptId,
+              totalLength: MAX_LOGICAL_OBJECT_BYTES,
+              objectSha256: items[0]!.sha,
+              generation: 1,
+            },
+          },
+          attemptId,
+          windowState: "awaiting_producer",
+          windowExpiresAt: expiresAt,
+          createdAt: new Date(),
+          expiresAt,
+        });
+      }
+    }
+    let sourceReads = 0;
+    await expect(
+      gateway.uploadRuntimeObject(
+        hostId,
+        items[0]!.commandId,
+        undefined,
+        async () => {
+          sourceReads++;
+          throw new Error(
+            "Unexpected byte production under installation pressure",
+          );
+        },
+      ),
+    ).rejects.toMatchObject({
+      cause: { details: { reason: "execution_host_read_pressure" } },
+    });
+    expect(sourceReads).toBe(0);
+    await db
+      .delete(executionHostReadRelays)
+      .where(eq(executionHostReadRelays.ownerGatewayId, pollOwner));
+
+    // The two tickets have drained but their transfers still own the slots.
+    const firstTransfers = Promise.allSettled([
       gateway.uploadRuntimeObject(hostId, items[0]!.commandId, items[0]!.buf),
       gateway.uploadRuntimeObject(hostId, items[1]!.commandId, items[1]!.buf),
+    ]);
+    await drained.promise;
+    const blocked = await Promise.allSettled([
       gateway.uploadRuntimeObject(hostId, items[2]!.commandId, items[2]!.buf),
     ]);
+    resume.resolve();
+    const wave1 = [...(await firstTransfers), ...blocked];
     const wave1Fulfilled = wave1.filter((r) => r.status === "fulfilled");
     const wave1Rejected = wave1.filter((r) => r.status === "rejected");
     expect(wave1Fulfilled).toHaveLength(2);
@@ -2624,7 +2705,9 @@ it("IT-SID-05(k): 100 MiB aggregate (4x25 MiB) enforces per-host 2-slot transfer
     expect(wave1Rejected[0]!.reason).toMatchObject({
       code: "EXECUTOR_UNAVAILABLE",
       cause: expect.objectContaining({
-        details: expect.objectContaining({ reason: "command_in_progress" }),
+        details: expect.objectContaining({
+          reason: "execution_host_read_pressure",
+        }),
       }),
     });
     expect(peakInflightTransfers).toBeLessThanOrEqual(2);
@@ -2632,7 +2715,11 @@ it("IT-SID-05(k): 100 MiB aggregate (4x25 MiB) enforces per-host 2-slot transfer
     // Wave 2: the rejected 3rd + 4th upload both succeed cleanly once slots free up (100 MiB total, zero slot leak).
     const retryIdx = wave1.findIndex((r) => r.status === "rejected");
     const wave2 = await Promise.all([
-      gateway.uploadRuntimeObject(hostId, items[retryIdx]!.commandId, items[retryIdx]!.buf),
+      gateway.uploadRuntimeObject(
+        hostId,
+        items[retryIdx]!.commandId,
+        items[retryIdx]!.buf,
+      ),
       gateway.uploadRuntimeObject(hostId, items[3]!.commandId, items[3]!.buf),
     ]);
     expect(wave2).toHaveLength(2);

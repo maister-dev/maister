@@ -15,6 +15,10 @@ import path from "node:path";
 
 import { SupervisorError } from "./types";
 import { isUnderRoot } from "./workspace-roots";
+import {
+  captureWorkspaceFileRoot,
+  type WorkspaceFileRoots,
+} from "./workspace-file-root";
 
 // ADR-166 D7: opaque adopted-workspace handles. `POST /workspaces/adopt` is the
 // ONLY path-bearing route; every later route derives its paths from the handle
@@ -137,7 +141,8 @@ export class WorkspaceRegistry {
   async adopt(
     payload: AdoptWorkspacePayload,
   ): Promise<{ handle: WorkspaceRow; replayed: boolean }> {
-    const realPath = await this.validate(payload);
+    const fileRoots = await this.validate(payload);
+    const realPath = fileRoots.workspace.realPath;
 
     if (payload.owner) {
       const expected = createHash("sha256")
@@ -182,6 +187,7 @@ export class WorkspaceRegistry {
       kind: payload.kind,
       path: payload.path,
       realPath,
+      fileRoots,
       repoPath: payload.repoPath ?? null,
       runDir: runDirFor(
         this.opts.runtimeRoot,
@@ -361,8 +367,10 @@ export class WorkspaceRegistry {
     return stateDir !== null && isUnderRoot(stateDir, real);
   }
 
-  // The D7 kind matrix. Returns the realpath the handle is keyed on.
-  private async validate(payload: AdoptWorkspacePayload): Promise<string> {
+  // Bind the same physical directories that passed the D7 kind checks.
+  private async validate(
+    payload: AdoptWorkspacePayload,
+  ): Promise<WorkspaceFileRoots> {
     const { kind } = payload;
 
     for (const candidate of [payload.path, payload.repoPath]) {
@@ -401,6 +409,8 @@ export class WorkspaceRegistry {
       }
     }
 
+    const workspace = await captureWorkspaceFileRoot(payload.path, real);
+
     if (kind === "git_worktree") {
       const repoPath = payload.repoPath as string;
       const repoReal = await realpathOrNull(repoPath);
@@ -416,6 +426,11 @@ export class WorkspaceRegistry {
       if (!gitdirReal || !isUnderRoot(worktreesDir, gitdirReal)) {
         throw this.reject("gitdir_mismatch", payload.path, { repoPath });
       }
+
+      return {
+        workspace,
+        repo: await captureWorkspaceFileRoot(repoPath, repoReal),
+      };
     }
 
     if (kind === "repo_checkout") {
@@ -432,7 +447,7 @@ export class WorkspaceRegistry {
       }
     }
 
-    return real;
+    return { workspace };
   }
 
   // Every mount must be a git checkout the host can actually read; the stored

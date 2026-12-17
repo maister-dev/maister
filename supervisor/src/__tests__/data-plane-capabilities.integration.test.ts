@@ -24,7 +24,7 @@ describe("Stage B capability discovery", () => {
       ((await health.json()) as { host: { protocolVersion: number } }).host
         .protocolVersion,
     ).toBe(1);
-    expect(await capabilities.json()).toMatchObject({
+    expect(await capabilities.json()).toEqual({
       dataPlaneVersion: "execution-host-data-plane.v1",
       eventStream: true,
       asyncPrompt: true,
@@ -67,10 +67,13 @@ describe("Stage B capability discovery", () => {
       const health = (await (await fetch(`${host.url}/health`)).json()) as {
         host: { hostKey: string; bootId: string };
       };
+      const profile = { headers: { "x-maister-capability-profile": "2" } };
       const first = (await (
-        await fetch(`${host.url}/capabilities`)
+        await fetch(`${host.url}/capabilities`, profile)
       ).json()) as Record<string, unknown>;
 
+      expect(first.multiWindowUploadV2).toBe(true);
+      expect(first.workspaceFileRefV1).toBe(true);
       expect(first.hostKey).toBe(health.host.hostKey);
       expect(first.bootId).toBe(health.host.bootId);
       expect(first.structuredAskMediaVersion).toBe(2);

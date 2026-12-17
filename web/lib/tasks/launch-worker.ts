@@ -28,6 +28,7 @@ import {
   advancePendingScratchWorkPass,
   pendingScratchActionableSql,
 } from "@/lib/scratch-runs/pending-recovery";
+import { expireOrphanedScratchCaptures } from "@/lib/scratch-runs/input-publication";
 import { upgradeMaintenanceEngaged } from "@/lib/maintenance/upgrade-fence";
 
 const log = pino({
@@ -111,6 +112,7 @@ async function readPoolWork(db: Db, pool: LaunchPool): Promise<PoolWork> {
             OR (
               ${runs.status} = 'Running'
               AND ${scratchRuns.preCreateStage} IN ('pending_inputs', 'ready_for_create')
+              AND (${scratchRuns.preCreateLeaseExpiresAt} IS NULL OR ${scratchRuns.preCreateLeaseExpiresAt} <= clock_timestamp())
               AND (${scratchRuns.preCreateNextAttemptAt} IS NULL OR ${scratchRuns.preCreateNextAttemptAt} <= clock_timestamp())
               AND EXISTS (
                 SELECT 1 FROM ${workspaces} w
@@ -152,7 +154,7 @@ async function readPoolWork(db: Db, pool: LaunchPool): Promise<PoolWork> {
           JOIN ${runs} ON ${runs.id} = ${scratchRuns.runId}
           WHERE ${pool} = 'flow'
             AND ${runs.status} = 'Running'
-            AND ${scratchRuns.preCreateStage} = 'claimed_for_create'
+            AND ${scratchRuns.preCreateStage} IN ('pending_inputs', 'ready_for_create', 'claimed_for_create')
             AND ${scratchRuns.preCreateLeaseExpiresAt} > clock_timestamp()
           ORDER BY ${scratchRuns.preCreateLeaseExpiresAt}, ${scratchRuns.runId} LIMIT 1)
         UNION ALL
@@ -293,6 +295,7 @@ export function startTaskLaunchWorker(input: { db: Db }): DurableWorkerHandle {
       if (upgradeMaintenanceEngaged()) {
         sourceCursor = undefined;
       } else {
+        if (sourceCursor === undefined) await expireOrphanedScratchCaptures(input.db);
         sourceCursor = await reconcilePendingTaskLaunchSources(
           input.db,
           sourceCursor,

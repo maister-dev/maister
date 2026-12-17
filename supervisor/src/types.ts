@@ -1,3 +1,4 @@
+import type { WorkspaceFileRoot } from "./workspace-file-root";
 import type { ProgressState } from "./guardrail-progress";
 import type { SessionCreateQuiescence } from "../../runtime/session-create-quiescence";
 import type { SessionCreateFailure } from "../../runtime/session-create-failure";
@@ -10,6 +11,7 @@ import {
   isMcpDistribution,
   type McpDistribution,
 } from "../../runtime/mcp-distribution";
+import { WORKSPACE_FILE_REF_MAX_LENGTH } from "../../runtime/repository-path";
 import { COMMAND_KINDS } from "../../runtime/command-kinds";
 import { CLAUDE_NATIVE_MODES } from "../../runtime/claude-native-permissions";
 import { ADDRESSED_PACKAGE_SKILL_SLUG } from "../../runtime/package-skill-tree";
@@ -484,11 +486,29 @@ export function legacySessionPathField(payload: unknown): string | null {
   return null;
 }
 
+const workspaceRelativePath = z
+  .string()
+  .min(1)
+  .max(WORKSPACE_FILE_REF_MAX_LENGTH);
+
 export const StartSessionRequestSchema = z
   .object({
     // The host derives cwd, the confinement roots, the run dir, and the
     // context mounts from the handle (server state) — never from the body.
     executionWorkspaceId: ExecutionWorkspaceIdSchema,
+    validateWorkspaceFiles: z
+      .array(
+        z.union([
+          workspaceRelativePath,
+          z.strictObject({
+            root: z.literal("repo"),
+            relativePath: workspaceRelativePath,
+          }),
+        ]),
+      )
+      .min(1)
+      .max(20)
+      .optional(),
     stepId: z
       .string()
       .min(1)
@@ -1108,8 +1128,8 @@ export const SessionCommandEventSchema = z
   .strict();
 
 // T5.4: structured ACP prompt content blocks. The web tier assembles these
-// (text + worktree-confined resource_link/resource) and the supervisor forwards
-// them VERBATIM (verbatim-forward invariant). Validation here is shape-only;
+// (text + worktree-confined resource_link/resource). A local file link keeps
+// its metadata but names a host-pinned copy. Validation here is shape-only;
 // `.passthrough()` preserves the ACP-optional fields (annotations, mimeType,
 // _meta, …) the supervisor must not strip. A `text` literal discriminates the
 // union, so the closed set rejects unknown block types.
@@ -1146,7 +1166,7 @@ const PromptContentBlockSchema = z.union([
   z
     .object({
       type: z.literal("workspace_file_ref"),
-      relativePath: z.string().min(1).max(1024),
+      relativePath: workspaceRelativePath,
       ordinal: z.number().int().min(0).max(29),
       name: z.string().min(1).max(255).optional(),
       mimeType: z.string().min(1).max(255).optional(),
@@ -1484,6 +1504,7 @@ export type SessionRecord = {
   exitCode?: number | null;
   signal?: NodeJS.Signals | null;
   logPath: string;
+  runFileRoot?: WorkspaceFileRoot;
   // Session-bound roots for prompt content-block URI confinement (set at
   // creation; a per-prompt caller cannot change them). See prompt-confinement.ts.
   worktreePath: string;
@@ -1501,8 +1522,11 @@ export type SessionRecord = {
   assignmentEpoch: number;
   createdByCommandId: string;
   activePromptCommandId?: string;
+  injectedSteerViewIds?: Map<string, string>;
   // ADR-182: recorded from `initialize` when the ACP connection attaches.
   capabilities?: SessionCapabilities;
+  // Local to this ACP connection. A resumed session negotiates afresh.
+  promptImageSupported?: boolean;
   // ADR-182 stdin-order barrier: set while a steer's ACP call is in flight so
   // the next prompt is never written to the adapter before the steer answers.
   steerInFlight?: Promise<void>;

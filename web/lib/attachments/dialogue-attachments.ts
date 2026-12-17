@@ -11,6 +11,7 @@ import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import pino from "pino";
 
 import { objectDigest } from "../../../runtime/object-integrity";
+import { sniffRasterMediaType, type RasterMediaType } from "../../../runtime/passive-media-profile";
 
 export type RuntimeObjectContentBlock = Extract<
   PromptContentBlock,
@@ -44,8 +45,6 @@ export const DIALOGUE_MAX_MULTIPART_BYTES =
   DIALOGUE_MAX_TOTAL_BYTES + 512 * 1024;
 export const ACP_CONTENT_BLOCK_LIMIT = 64;
 
-const PNG_SIGNATURE = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
-const JPEG_SIGNATURE = Buffer.from([255, 216, 255]);
 const MAX_FILE_NAME_LENGTH = 160;
 
 const log = pino({
@@ -53,7 +52,7 @@ const log = pino({
   level: process.env.LOG_LEVEL ?? "info",
 });
 
-export type DialogueVerifiedMediaType = "image/png" | "image/jpeg";
+export type DialogueVerifiedMediaType = RasterMediaType;
 
 export type DialogueAttachmentOwner =
   | { ownerKind: "librarian_message"; librarianMessageId: string }
@@ -135,17 +134,7 @@ function invalidMediaError(message: string): MaisterError {
   });
 }
 
-export function sniffRasterMediaType(
-  bytes: Buffer,
-): DialogueVerifiedMediaType | null {
-  if (bytes.length >= PNG_SIGNATURE.length && bytes.subarray(0, PNG_SIGNATURE.length).equals(PNG_SIGNATURE)) {
-    return "image/png";
-  }
-  if (bytes.length >= JPEG_SIGNATURE.length && bytes.subarray(0, JPEG_SIGNATURE.length).equals(JPEG_SIGNATURE)) {
-    return "image/jpeg";
-  }
-  return null;
-}
+export { sniffRasterMediaType };
 
 function sanitizeFileName(rawName: string, mediaType: DialogueVerifiedMediaType, ordinal: number): string {
   const defaultExt = mediaType === "image/png" ? "png" : "jpg";

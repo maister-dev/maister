@@ -15,7 +15,10 @@ import { canonicalCommandJson } from "../../../../runtime/command-json";
 import { taskLaunchIntents, runs, flows, flowRevisions } from "@/lib/db/schema";
 import { seedLocalHost, seedRun } from "@/test-support/execution-host-seed";
 import { qualificationFixture } from "@/test-support/task-qualification";
-import { upgradeMainTestDb } from "@/test-support/migration-upgrade";
+import {
+  postLaunchIntentRunDefaults,
+  upgradeMainTestDb,
+} from "@/test-support/migration-upgrade";
 import { retryDigest } from "@/lib/agents/retry-guards";
 import { testRunnerSnapshot } from "@/lib/__tests__/runner-fixtures";
 import {
@@ -915,7 +918,7 @@ it("DB03 preserves populated 0226 history and leaves new origin, context and par
     const readHistory = async () => ({
       run: (
         await partial.pool.query(
-          "SELECT to_jsonb(r)-ARRAY['knowledge_access','company_id','company_execution_snapshot','company_cancellation_intent','agent_memory_hash_format','flow_publication_grant','autonomous_completion_grant','project_agent_profile'] value FROM runs r WHERE id=$1",
+          "SELECT to_jsonb(r) value FROM runs r WHERE id=$1",
           [command.runId],
         )
       ).rows[0].value,
@@ -948,23 +951,9 @@ it("DB03 preserves populated 0226 history and leaves new origin, context and par
 
     await upgradeMainTestDb(partial, "0226_session_create_owner_continuation");
     await migrate(partial.db, { migrationsFolder: "./lib/db/migrations" });
-    expect(await readHistory()).toEqual(before);
-    expect(
-      (
-        await partial.pool.query(
-          "SELECT knowledge_access,company_id,company_execution_snapshot,company_cancellation_intent,agent_memory_hash_format,flow_publication_grant,autonomous_completion_grant,project_agent_profile FROM runs WHERE id=$1",
-          [command.runId],
-        )
-      ).rows[0],
-    ).toEqual({
-      knowledge_access: null,
-      company_id: null,
-      company_execution_snapshot: null,
-      company_cancellation_intent: null,
-      agent_memory_hash_format: null,
-      flow_publication_grant: null,
-      autonomous_completion_grant: null,
-      project_agent_profile: null,
+    expect(await readHistory()).toEqual({
+      ...before,
+      run: { ...before.run, ...postLaunchIntentRunDefaults },
     });
     expect(
       (

@@ -907,11 +907,8 @@ describe("steering a persistent agent's running turn (ADR-182)", () => {
         sendAgentMessage(runId, text, { db, mode: "steer" }),
       );
 
-      // The winner allocated its ordinal and waits inside its transaction;
-      // the loser waits for the run row it locks first (its full-row
-      // `SELECT … FOR UPDATE`, blocked by the winner) — not for the ordinal's
-      // unique index. The select list outgrows `track_activity_query_size`,
-      // so the statement is matched by its head and its blocker.
+      // Match the blocked SELECT FOR UPDATE by its relation lock and blocker.
+      // A truncated SQL projection cannot identify the locked Run.
       await expect
         .poll(
           async () => {
@@ -923,7 +920,10 @@ describe("steering a persistent agent's running turn (ADR-182)", () => {
                  (SELECT count(*)::int FROM pg_locks WHERE locktype = 'advisory' AND classid = 260925 AND objid = $1 AND NOT granted) AS advisory,
                  (SELECT count(*)::int FROM pg_stat_activity loser
                    WHERE loser.wait_event_type = 'Lock'
-                     AND loser.query ILIKE 'select "id", "run_kind"%'
+                     AND EXISTS (SELECT 1 FROM pg_locks held
+                       WHERE held.pid = loser.pid AND held.granted
+                         AND held.relation = 'runs'::regclass
+                         AND held.mode = 'RowShareLock')
                      AND EXISTS (SELECT 1 FROM pg_locks winner
                        WHERE winner.locktype = 'advisory' AND winner.classid = 260925
                          AND winner.objid = $1 AND NOT winner.granted

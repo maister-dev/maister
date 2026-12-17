@@ -403,7 +403,7 @@ describe("ScratchComposer while the agent is busy", () => {
     expect(sent).toEqual(["steer this", "and this"]);
   });
 
-  it("does not offer Send while the dialog is Starting — there is no session to steer or queue for yet", async () => {
+  it("keeps drafts editable without Send or turn Stop while session creation is unconfirmed", async () => {
     const sent: string[] = [];
     const starting = mountBusy({
       status: "Starting",
@@ -422,7 +422,8 @@ describe("ScratchComposer while the agent is busy", () => {
     expect(sendButton(starting.container)).toBeNull();
     expect(
       starting.container.querySelector('[data-testid="scratch-composer-stop"]'),
-    ).not.toBeNull();
+    ).toBeNull();
+    expect(starting.container.textContent).toContain("scratch.startupStage.starting_session");
     act(() => {
       textarea.dispatchEvent(
         new KeyboardEvent("keydown", {
@@ -434,6 +435,11 @@ describe("ScratchComposer while the agent is busy", () => {
     });
     await flush();
     expect(sent).toEqual([]);
+    starting.rerender("Running");
+    expect(
+      starting.container.querySelector('[data-testid="scratch-composer-stop"]'),
+    ).not.toBeNull();
+    expect(textarea.value).toBe("too early");
   });
 
   it("T29: renders dedicated Pending startup stage without agentBusy spinner or non-functional Stop button", async () => {
@@ -474,10 +480,11 @@ describe("ScratchComposer while the agent is busy", () => {
     ).toBeNull();
   });
 
-  it("T29: enables + Attachment metadata button while busy when sendsWhileBusy is true", async () => {
+  it("T29: sends a file reference while busy and keeps a note-only draft unsent", async () => {
+    const onSend = vi.fn(async () => true);
     const busy = mountBusy({
       status: "Running",
-      onSend: async () => true,
+      onSend,
       onInterrupt: async () => true,
     });
     const addMetaBtn = [...busy.container.querySelectorAll("button")].find(
@@ -486,6 +493,34 @@ describe("ScratchComposer while the agent is busy", () => {
 
     expect(addMetaBtn).toBeDefined();
     expect(addMetaBtn?.disabled).toBe(false);
+    await act(async () => addMetaBtn!.click());
+    const value = busy.container.querySelector<HTMLInputElement>(
+      'input[aria-label="scratch.attachmentValue"]',
+    )!;
+    const setter = Object.getOwnPropertyDescriptor(
+      window.HTMLInputElement.prototype,
+      "value",
+    )!.set!;
+
+    act(() => {
+      setter.call(value, "README.md");
+      value.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(sendButton(busy.container).disabled).toBe(true);
+    const kind = busy.container.querySelector<HTMLButtonElement>(
+      'button[aria-label="scratch.composerKindAria"]',
+    )!;
+    await act(async () => kind.click());
+    const path = document.querySelector<HTMLElement>(
+      '[role="option"][data-key="v:file_path"]',
+    )!;
+    await act(async () => path.click());
+    expect(sendButton(busy.container).disabled).toBe(false);
+    await act(async () => sendButton(busy.container).click());
+    expect(onSend).toHaveBeenCalledWith(expect.objectContaining({
+      content: "",
+      attachments: [expect.objectContaining({ kind: "file_path", value: "README.md" })],
+    }));
   });
 
   it("T29: reuses requestId UUID across unchanged retry and rotates on draft edit or after success", async () => {

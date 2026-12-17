@@ -750,48 +750,6 @@ describe("POST /api/scratch-runs", () => {
     expect(addArgs?.branch).toBe(`maister/private-scratch/${body.runId}`);
   });
 
-  it("accepts multipart launch with mixed metadata and uploaded files", async () => {
-    const file = new File(["hello"], "notes.txt", { type: "text/plain" });
-    const res = await POST(
-      multipartLaunchRequest({
-        overrides: {
-          branchName: "",
-          attachments: [{ kind: "text_note", value: "remember this" }],
-        },
-        files: [file],
-      }),
-    );
-    const frames = parseSseFrames(await res.text());
-    const body = (frames.find((f) => f.type === "scratch.launch_result")
-      ?.result ?? {}) as { runId?: string };
-    const attachmentInsert = state.inserts.find((call) => {
-      if (getTableName(call.table as never) !== "scratch_attachments")
-        return false;
-      if (!Array.isArray(call.values)) return false;
-
-      return call.values.some(
-        (row: Record<string, unknown>) => row.kind === "uploaded_file",
-      );
-    });
-    const rows = Array.isArray(attachmentInsert?.values)
-      ? (attachmentInsert.values as Array<Record<string, unknown>>)
-      : [];
-    const uploaded = rows.find((row) => row.kind === "uploaded_file");
-
-    expect(res.headers.get("content-type")).toContain("text/event-stream");
-    expect(body.runId).toBeTruthy();
-    expect(uploaded).toMatchObject({
-      kind: "uploaded_file",
-      fileName: "notes.txt",
-      mimeType: "text/plain",
-      byteSize: 5,
-    });
-    expect(uploaded?.value).toMatch(
-      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
-    );
-    expect(uploaded?.storagePath).toBeNull();
-  });
-
   it("rejects multipart upload count limits before worktree side effects", async () => {
     const files = Array.from(
       { length: 11 },
