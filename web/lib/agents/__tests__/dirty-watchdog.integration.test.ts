@@ -86,7 +86,7 @@ beforeEach(async () => {
   ]);
 });
 
-async function seedWorld(): Promise<{
+async function seedWorld(workspace: "none" | "repo_read" | "worktree" = "repo_read"): Promise<{
   projectId: string;
   taskId: string;
   runId: string;
@@ -108,7 +108,8 @@ async function seedWorld(): Promise<{
   );
   await pool.query(
     `INSERT INTO "agents" ("id", "package_name", "version_label", "origin", "name", "description", "workspace", "mode", "triggers", "risk_tier", "source_path")
-     VALUES ('watchdog-agent', 'test-pkg', 'v1.0.0', 'git', 'W', 'd', 'repo_read', 'session', '["manual"]'::jsonb, 'read_only', '/tmp/agent.md')`,
+     VALUES ('watchdog-agent', 'test-pkg', 'v1.0.0', 'git', 'W', 'd', $1, 'session', '["manual"]'::jsonb, 'read_only', '/tmp/agent.md')`,
+    [workspace],
   );
   await pool.query(
     `INSERT INTO "agent_project_links" ("id", "agent_id", "project_id") VALUES ($1, 'watchdog-agent', $2)`,
@@ -133,8 +134,8 @@ async function seedWorld(): Promise<{
     // Seeding without it left that fallback untestable: the
     // agent-row-is-absent case had no provenance to fall back TO.
     `INSERT INTO "runs" ("id", "run_kind", "agent_id", "agent_workspace", "trigger_source", "task_id", "project_id", "flow_version", "flow_revision", "status")
-     VALUES ($1, 'agent', 'watchdog-agent', 'repo_read', 'manual', $2, $3, 'agent', 'manual', 'Running')`,
-    [runId, taskId, projectId],
+     VALUES ($1, 'agent', 'watchdog-agent', $4, 'manual', $2, $3, 'agent', 'manual', 'Running')`,
+    [runId, taskId, projectId, workspace],
   );
 
   return { projectId, taskId, runId };
@@ -177,7 +178,7 @@ describe("filterManifestPorcelain", () => {
 
 describe("dirty-watchdog terminal choke point (ADR-090 L3)", () => {
   it("restores materialization before removing a terminal workspace=none agent directory", async () => {
-    const { projectId, runId } = await seedWorld();
+    const { projectId, runId } = await seedWorld("none");
     const projectRows = await pool.query(
       `SELECT "slug" FROM "projects" WHERE "id" = $1`,
       [projectId],
@@ -185,13 +186,6 @@ describe("dirty-watchdog terminal choke point (ADR-090 L3)", () => {
     const projectSlug = String(projectRows.rows[0]?.slug);
     const agentDirectory = path.join(worktreesRoot(), projectSlug, runId);
 
-    await pool.query(
-      `UPDATE "agents" SET "workspace" = 'none' WHERE "id" = 'watchdog-agent'`,
-    );
-    await pool.query(
-      `UPDATE "runs" SET "agent_workspace" = 'none' WHERE "id" = $1`,
-      [runId],
-    );
     await mkdir(agentDirectory, { recursive: true });
     await materializeWithAgentLease({
       cwd: agentDirectory,
@@ -387,7 +381,7 @@ describe("dirty-watchdog terminal choke point (ADR-090 L3)", () => {
   });
 
   it("clean worktree run → Review, not Done, so promotion remains explicit", async () => {
-    const { runId, projectId } = await seedWorld();
+    const { runId, projectId } = await seedWorld("worktree");
     const worktreePath = await mkdtempReal("maister-review-materialization-");
     const materializedPath = path.join(
       worktreePath,
@@ -397,9 +391,6 @@ describe("dirty-watchdog terminal choke point (ADR-090 L3)", () => {
     );
 
     try {
-      await pool.query(
-        `UPDATE "agents" SET "workspace" = 'worktree' WHERE "id" = 'watchdog-agent'`,
-      );
       await pool.query(
         `INSERT INTO "workspaces" ("id", "run_id", "project_id", "branch", "worktree_path", "parent_repo_path", "base_branch", "base_commit", "target_branch")
          VALUES ($1, $2, $3, 'maister/agent-watchdog-agent-12345678', $4, $5, 'main', 'base0000', 'main')`,
@@ -568,20 +559,13 @@ describe("dirty-watchdog terminal choke point (ADR-090 L3)", () => {
   });
 
   it("commits a none-workspace terminal status when post-commit cleanup refuses a symlink", async () => {
-    const { runId } = await seedWorld();
+    const { runId } = await seedWorld("none");
     const worktreesTmp = await mkdtempReal("maister-none-finalize-");
     const outside = await mkdtempReal("maister-none-owned-target-");
     const originalWorktreesRoot = process.env.MAISTER_WORKTREES_ROOT;
 
     try {
       process.env.MAISTER_WORKTREES_ROOT = worktreesTmp;
-      await pool.query(
-        `UPDATE "agents" SET "workspace" = 'none' WHERE "id" = 'watchdog-agent'`,
-      );
-      await pool.query(
-        `UPDATE "runs" SET "agent_workspace" = 'none' WHERE "id" = $1`,
-        [runId],
-      );
 
       const slugRow = await pool.query(`SELECT "slug" FROM "projects" LIMIT 1`);
       const { agentWorkdirPath } = await import("@/lib/agents/launch");

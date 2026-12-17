@@ -10,8 +10,7 @@ import type { ExecutionHosts, SupervisorEvent } from "@/lib/execution-host";
 
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
-import os from "node:os";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 
@@ -36,19 +35,13 @@ import {
   startMainPostgresTestDb,
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
+import { mkdtempReal } from "@/test-support/worktree-test-root";
 
-// Stub the scheduler so launchAgentRun never spawns a supervisor session — the
-// run stays Pending and the execution_policy snapshot (set at the INSERT) is
-// asserted in isolation, with no fire-and-forget background DB work to race the
-// container teardown.
-vi.mock("@/lib/scheduler", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/scheduler")>();
-
-  return {
-    ...actual,
-    tryStartRun: vi.fn(async () => ({ started: false, queuePosition: 1 })),
-  };
-});
+// Keep the allocated Run pending until the test explicitly starts its session.
+vi.mock(
+  import("@/lib/scheduler/start-allocated-run"),
+  () => import("@/test-support/queued-allocated-run"),
+);
 
 const exec = promisify(execFile);
 
@@ -67,9 +60,9 @@ let launchAgentRun: typeof import("@/lib/agents/launch").launchAgentRun;
 let startAgentSession: typeof import("@/lib/agents/launch").startAgentSession;
 
 beforeAll(async () => {
-  agentsRoot = await mkdtemp(path.join(os.tmpdir(), "maister-aexec-"));
+  agentsRoot = await mkdtempReal("maister-aexec-");
   await mkdir(path.join(agentsRoot, "maister-agents"), { recursive: true });
-  worktreesTmp = await mkdtemp(path.join(os.tmpdir(), "maister-aexec-wt-"));
+  worktreesTmp = await mkdtempReal("maister-aexec-wt-");
   originalWorktreesRoot = process.env.MAISTER_WORKTREES_ROOT;
   process.env.MAISTER_WORKTREES_ROOT = worktreesTmp;
 
@@ -104,7 +97,7 @@ beforeEach(async () => {
   await pool.query(`DELETE FROM "package_installs"`);
   await pool.query(`DELETE FROM "projects"`);
 
-  repoPath = await mkdtemp(path.join(os.tmpdir(), "maister-aexec-repo-"));
+  repoPath = await mkdtempReal("maister-aexec-repo-");
   await exec("git", ["-C", repoPath, "init", "-q", "-b", "main"]);
   await writeFile(path.join(repoPath, "README.md"), "hello\n");
   await exec("git", ["-C", repoPath, "add", "-A"]);
