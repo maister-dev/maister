@@ -1665,7 +1665,7 @@ it("IT-SID-02: outbound WSS/HTTPS-only capability refresh works without applyPro
   }
 }, 60_000);
 
-it("IT-RPC-04 IT-SID-04: placement filters Flow v2 AI vs CLI/check form consumers, gates >8 MiB uploads, and rejects competing downgrade under lock", async () => {
+it("IT-RPC-04 IT-SID-03: placement filters Flow v2 AI vs CLI/check form consumers, gates >8 MiB uploads, and rejects competing downgrade under lock", async () => {
   const origin = "https://maister.example.test";
   vi.stubEnv("AUTH_URL", origin);
   vi.stubEnv("MAISTER_PUBLIC_ORIGIN", origin);

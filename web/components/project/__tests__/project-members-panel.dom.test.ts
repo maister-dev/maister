@@ -200,7 +200,10 @@ it("shows synced provider badge and disables role/remove buttons only when isIdp
     vi.fn(
       async () =>
         new Response(
-          JSON.stringify({ code: "UNRECOGNIZED", message: "raw internal secret" }),
+          JSON.stringify({
+            code: "UNKNOWN_ERROR",
+            message: "raw internal secret",
+          }),
           { status: 500, headers: { "content-type": "application/json" } },
         ),
     ),
