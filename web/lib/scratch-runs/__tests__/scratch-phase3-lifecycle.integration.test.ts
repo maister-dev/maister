@@ -1211,7 +1211,10 @@ describe.each<TransportMode>(["L", "D", "W", "H"])(
       await harness?.stop();
     }, 60_000);
 
-    it.runIf(mode !== "L")("IT-RPC-11 IT-EDGE-RPC-07 fences an uncertain initial checkout on the assigned host", async () => {
+    // Register only applicable transport cases. The A/B reporter rejects skipped cases.
+    const outbound = mode === "W" || mode === "H";
+
+    if (mode !== "L") it("IT-RPC-11 IT-EDGE-RPC-07 fences an uncertain initial checkout on the assigned host", async () => {
       const { projectId, runnerId, userId, db } = harness;
       const runId = await consumeLaunchGenerator(launchScratchRunStaged({
         body: { projectId, runnerId, prompt: fixturePrompt("STOP-" + mode), baseBranch: "main",
@@ -1232,7 +1235,7 @@ describe.each<TransportMode>(["L", "D", "W", "H"])(
       });
     }, 60_000);
 
-    it.runIf(mode === "W" || mode === "H")("IT-RPC-12 IT-EDGE-RPC-08 applies only the original physical disposal receipt", async () => {
+    if (outbound) it("IT-RPC-12 IT-EDGE-RPC-08 applies only the original physical disposal receipt", async () => {
       const { db, hostId, projectId, userId, repoDir, supervisorRuntimeRoot } = harness;
       const [host] = await db.select().from(schema.executionHosts).where(eq(schema.executionHosts.id, hostId));
       for (const allocation of ["readOnlyCheckout", "emptyDirectory", "ownWorktree"] as const) {
@@ -1429,7 +1432,7 @@ describe.each<TransportMode>(["L", "D", "W", "H"])(
       }
     }, 150_000);
 
-    it.runIf(mode === "W" || mode === "H")("IT-RPC-12 IT-EDGE-RPC-08 syncs a retained Flow on its original host after reconnect", async () => {
+    if (outbound) it("IT-RPC-12 IT-EDGE-RPC-08 syncs a retained Flow on its original host after reconnect", async () => {
       const { db, hostId, projectId, userId, repoDir, supervisorRuntimeRoot } = harness;
       const [host] = await db.select().from(schema.executionHosts).where(eq(schema.executionHosts.id, hostId));
       const runId = await seedRun(db, { projectId, runKind: "flow", status: "Pending", createdByUserId: userId });
@@ -1561,7 +1564,7 @@ describe.each<TransportMode>(["L", "D", "W", "H"])(
       }
     }, 180_000);
 
-    it.runIf(mode === "W" || mode === "H")(
+    if (outbound) it(
       "IT-RPW-10 IT-EDGE-RPW-07 IT-RPW-12 steers a busy Scratch turn with a file on its pathless project owner",
       async () => {
         const { db, projectId, runnerId, userId, supervisorRuntimeRoot, hostId } =
