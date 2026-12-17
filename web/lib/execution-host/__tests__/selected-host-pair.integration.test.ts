@@ -28,7 +28,7 @@ import { projectRunnerRevision } from "@/lib/acp-runners/readiness";
 import { executionProfileDigest } from "@/lib/execution-host/project-run-readiness";
 import { PROJECT_RUNNER_CHECK_CAPABILITY } from "../../../../runtime/execution-host-runner-check";
 import { connectorCapabilities,workloadTokens } from "../../../../runtime/execution-host-profile";
-import { executionHostWssOperations } from "../../../../runtime/execution-host-control";
+import { executionHostWssOperations, PROTECTED_WORKSPACE_INPUTS } from "../../../../runtime/execution-host-control";
 import { MAX_OBJECT_RESPONSE_BYTES } from "../../../../runtime/object-integrity";
 import { workspaceEvidenceDigest, WORKSPACE_WORKLOAD_FILE } from "../../../../runtime/workspace-prepare";
 import { closeDb } from "@/lib/db/client";
@@ -41,7 +41,7 @@ import { capabilityImports,projectDependencySetupReceipts,platformAcpRunners,exe
 import { getActiveAssignment, mintAssignment, releaseAssignmentForRun } from "@/lib/execution-host/assignments";
 import { assertExecutionHostReadOwner, validateExecutionHostReadResult } from "@/lib/execution-host/transports/read-authority";
 import { createExecutionHosts } from "@/lib/execution-host/client";
-import { testRunnerSnapshot } from "@/lib/__tests__/runner-fixtures";
+import { testPlatformRunnerRow, testRunnerSnapshot } from "@/lib/__tests__/runner-fixtures";
 import { evaluateOperationDemand, retainedOperationDemand } from "@/lib/execution-host/operation-demand";
 import { reserveWorkspaceGitOperation } from "@/lib/execution-host/workspace-checkpoint";
 import { projectCanonicalRuntimeObjects } from "@/lib/execution-host/events/runtime-object-projector";
@@ -588,7 +588,13 @@ it.each(["detached", "attached"])("IT-RPS-10 IT-RPW-04 IT-EDGE-RPW-03 IT-RPW-02 
         const assess = async (input: Parameters<typeof evaluateOperationDemand>[3]) =>
           (await evaluateOperationDemand(db, host, lease, input)).reason;
         expect(await assess(demand)).toBeNull();
-        expect.soft(await assess({ projectId, runnerIds: [runnerId], agentId: randomUUID() })).toBe(blocked);
+        const withoutOperation = (method: string) => ({
+          ...lease, effectiveOperations: lease.effectiveOperations.filter((op) => op !== method),
+        });
+        const agentDemand = { projectId, runnerIds: [runnerId], agentId: randomUUID() };
+        expect(await assess(agentDemand)).toBeNull();
+        expect(await evaluateOperationDemand(db, host, withoutOperation("startPrompt"), agentDemand))
+          .toMatchObject({ reason: blocked, missing: "startPrompt" });
         const consensusId = randomUUID();
         await db.insert(flowRevisions).values({
           id: consensusId, flowRefId: flowId, source: "local", versionLabel: "v2",
@@ -612,10 +618,24 @@ it.each(["detached", "attached"])("IT-RPS-10 IT-RPW-04 IT-EDGE-RPW-03 IT-RPW-02 
           schemaVersion: 1, installedPath: join(root, "consensus"), setupStatus: "not_required",
           packageStatus: "Installed", execTrust: "trusted",
         });
-        expect.soft(await assess({ ...demand, flowRevisionId: consensusId })).toBe(blocked);
+        const independentId = randomUUID();
+        await db.insert(platformAcpRunners).values(testPlatformRunnerRow(independentId, "codex"));
+        const consensusDemand = { projectId, flowRevisionId: consensusId, runnerIds: [runnerId, independentId] };
+        expect(await assess(consensusDemand)).toBe("structured_ask_version_unavailable");
+        const boundConsensus = {
+          ...consensusDemand,
+          sessionRunners: {
+            "consensus:plan_consensus:first": runnerId,
+            "consensus:plan_consensus:second": independentId,
+            "consensus:plan_consensus:synthesizer": runnerId,
+          },
+        };
+        expect(await assess(boundConsensus)).toBeNull();
+        expect(await evaluateOperationDemand(db, host, withoutOperation(PROTECTED_WORKSPACE_INPUTS), boundConsensus))
+          .toMatchObject({ reason: blocked, missing: PROTECTED_WORKSPACE_INPUTS });
         for (const method of ["runProjectSetup", "transferProjectWindow", "getProjectOperationReceipt"]) {
-          const peer = { ...lease, effectiveOperations: lease.effectiveOperations.filter((op) => op !== method) };
-          expect.soft((await evaluateOperationDemand(db, host, peer, demand)).reason, method).toBe(blocked);
+          expect.soft(await evaluateOperationDemand(db, host, withoutOperation(method), demand), method)
+            .toMatchObject({ reason: blocked, missing: method });
         }
         expect.soft((await evaluateOperationDemand(db, { ...host, kind: "local_direct" }, null, demand)).reason).toBe(blocked);
       }
