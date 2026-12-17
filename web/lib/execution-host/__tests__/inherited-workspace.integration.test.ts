@@ -3257,6 +3257,93 @@ it("C-09 keeps the same prepared checkout and reuses its checkpoint after a new 
   }
 }, 60_000);
 
+it("IT-RPW-10 IT-EDGE-RPW-07 reworks a failed CLI on its retained owner with explicit empty confirmation", async () => {
+  const { db, runId, host, initial, readWorkspace } =
+    await prepareWorkspaceFixture();
+  const { loadRepositoryRun } = await import("@/lib/flows/graph/runner-core");
+  const {
+    assertReworkRouteRunAndWorkspace,
+    claimRunForRework,
+    returnRunFromReworkClaim,
+  } = await import("@/lib/runs/rework-claim-service");
+  const workspace = await readWorkspace();
+  await db.insert(nodeAttempts).values({
+    id: randomUUID(),
+    runId,
+    nodeId: "validate",
+    nodeType: "cli",
+    attempt: 1,
+    status: "Failed",
+    endedAt: new Date(),
+    executionAssignmentId: initial.id,
+  });
+  await db.transaction(async (tx) => {
+    await tx
+      .update(runs)
+      .set({ status: "Failed", currentStepId: "validate", endedAt: new Date() })
+      .where(eq(runs.id, runId));
+    await releaseAssignmentForRun(tx, runId, "run_terminal");
+  });
+  startCanonicalProjectionWorker();
+  const user = { id: session.userId };
+  await assertReworkRouteRunAndWorkspace(db, runId, "claim");
+  const claim = await claimRunForRework({
+    db,
+    runId,
+    user,
+    cap: 32,
+    loaded: await loadRepositoryRun(db, runId),
+  });
+  expect(claim).toMatchObject({
+    worktreePath: null,
+    executionHostId: host.id,
+    workspaceHandle: workspace.executionWorkspaceId,
+    workspaceGeneration: workspace.workspaceGeneration,
+    anchorNodeId: "validate",
+  });
+  const loaded = await loadRepositoryRun(db, runId);
+  const submit = (allowEmptyCommits: boolean) =>
+    returnRunFromReworkClaim({
+      db,
+      runId,
+      user,
+      loaded,
+      input: { mode: "restart_node", allowEmptyCommits },
+    });
+  await expect(submit(false)).rejects.toMatchObject({
+    details: { reason: "empty_commits_confirmation_required" },
+  });
+  const { captureAddressedReworkOutputs } =
+    await import("@/lib/runs/rework-claim-produces");
+  const seal = (path: string) =>
+    captureAddressedReworkOutputs(db, workspace, workspace.baseCommit!, {
+      runId,
+      nodeId: "validate",
+      produces: [{ id: "notes", kind: "file", path }],
+      summary: null,
+    });
+  await expect(seal("missing.txt")).rejects.toThrow();
+  const output = await seal("README.md");
+  expect(output.files).toMatchObject([
+    {
+      objectId: expect.any(String),
+      sha256: expect.stringMatching(/^[0-9a-f]{64}$/),
+      origin: "supervisor",
+    },
+  ]);
+  expect(await submit(true)).toMatchObject({
+    ok: true,
+    returnedCommitCount: 0,
+    runStatus: "Running",
+    reentryNodeId: "validate",
+  });
+  await expect(submit(true)).rejects.toMatchObject({ code: "PRECONDITION" });
+  expect(await getLatestAssignment(db, runId)).toMatchObject({
+    executionHostId: host.id,
+    executionWorkspaceId: workspace.executionWorkspaceId,
+  });
+}, 90000);
+
 it("C-09 claims and returns operator commits from the selected supervisor through the normal Run routes", async () => {
   const {
     db,

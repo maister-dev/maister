@@ -11,7 +11,7 @@ import { getDb } from "@/lib/db/client";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { authorizeProjectScratchRun } from "@/lib/scratch-runs/visibility";
 import {
-  loadProjectRun as loadRun,
+  loadRepositoryRun as loadRun,
   loadRunProjectId,
 } from "@/lib/flows/graph/runner-core";
 import { reworkClaimErrorResponse } from "@/lib/runs/rework-claim-http";
@@ -140,6 +140,8 @@ export async function POST(
       throw err;
     }
 
+    if (loaded.workspace.ownershipKind === "host_owned")
+      await requireProjectAction(projectId, "readRepoFiles");
     const result = await returnRunFromReworkClaim({
       db,
       runId,

@@ -4,6 +4,7 @@ import type { CapabilityAgent } from "@/lib/config.schema";
 import type {
   Assignment,
   AssignmentEvent,
+  Workspace,
   CapabilityImport,
   EnforcementSnapshotEntry,
   GateResult,
@@ -413,6 +414,9 @@ async function deriveRunContinuation(args: {
     removedAt?: Date | null;
     workspaceArchivedAt?: Date | null;
     workspaceOwnership?: string | null;
+    workspaceHandle?: string | null;
+    workspaceGeneration?: number | null;
+    gitRecoveryClaim?: Workspace["gitRecoveryClaim"];
     worktreePath?: string | null;
     projectId?: string | null;
     projectArchivedAt?: Date | null;
@@ -562,6 +566,8 @@ async function deriveRunContinuation(args: {
             archivedAt: row.workspaceArchivedAt ?? null,
             worktreePath: row.worktreePath ?? null,
             ownershipKind: row.workspaceOwnership ?? null,
+            workspaceHandle: row.workspaceHandle,
+            workspaceGeneration: row.workspaceGeneration,
             claimBusy: claim === null ? claimBusy : false,
           }
         : null,
@@ -845,6 +851,8 @@ export const getRunDetail = cache(async function getRunDetail(
       workspaceId: workspaces.id,
       workspaceOwnership: workspaces.ownershipKind,
       workspaceHandle: workspaces.executionWorkspaceId,
+      workspaceGeneration: workspaces.workspaceGeneration,
+      gitRecoveryClaim: workspaces.gitRecoveryClaim,
       workspaceHostName: executionHosts.displayName,
       branch: workspaces.branch,
       worktreePath: workspaces.worktreePath,

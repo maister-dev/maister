@@ -412,7 +412,12 @@ export interface ExecutionHostTransport {
     handle: string,
     query: WorkspaceChangeQuery,
   ): Promise<WorkspaceChangePreview>;
-  getWorkspaceFileMedia?(handle: string, query: WorkspaceFileMediaQuery, signal?: AbortSignal): Promise<WorkspaceMediaEvidence | Uint8Array>;
+  getWorkspaceFileMedia?(
+    handle: string,
+    query: WorkspaceFileMediaQuery,
+    signal?: AbortSignal,
+    representation?: "object",
+  ): Promise<WorkspaceMediaEvidence | Uint8Array>;
   captureWorkspaceAttachment?(
     handle: string,
     input: WorkspaceAttachmentCapture,

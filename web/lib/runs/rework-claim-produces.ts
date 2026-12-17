@@ -1,11 +1,19 @@
 import "server-only";
 
+import type { Workspace } from "@/lib/db/schema";
+import type { Db } from "@/lib/execution-host/db";
+
 import { createHash } from "node:crypto";
 import { lstat, mkdir, readFile, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 
 import pino from "pino";
 
+import {
+  readAddressedWorkspaceChangePreview,
+  readAddressedWorkspaceStatus,
+  sealReworkFile,
+} from "@/lib/execution-host/workspace-preparation";
 import { atomicWriteBuffer } from "@/lib/atomic";
 import { MaisterError } from "@/lib/errors";
 
@@ -27,7 +35,8 @@ export type CapturedReworkFileArtifact = {
   artifactDefId: string;
   kind: string;
   path: string;
-  origin: "worktree" | "runDir";
+  origin: "worktree" | "runDir" | "supervisor";
+  objectId?: string;
   sha256: string;
   sizeBytes: number;
   requiredFor?: ("review" | "merge")[];
@@ -60,6 +69,117 @@ export type CaptureReworkProducesResult = {
   files: CapturedReworkFileArtifact[];
   inlineSummaryArtifacts: CapturedReworkInlineArtifact[];
 };
+
+function appendInlineOutput(
+  args: Pick<CaptureReworkProducesArgs, "runId" | "nodeId">,
+  spec: ReworkProducesDeclaration,
+  trimmedSummary: string,
+  inlineSummaryArtifacts: CapturedReworkInlineArtifact[],
+): void {
+  if (spec.kind === "diff" || spec.kind === "commit_set") {
+    return;
+  }
+
+  if (trimmedSummary.length === 0) {
+    log.warn(
+      {
+        runId: args.runId,
+        nodeId: args.nodeId,
+        artifactId: spec.id,
+        kind: spec.kind,
+      },
+      "[rework-produces] non-path produces entry missing human summary",
+    );
+    throw new MaisterError(
+      "PRECONDITION",
+      `Artifact "${spec.id}" (${spec.kind}) requires a non-empty summary when completing the node manually.`,
+      {
+        details: {
+          reason: "missing_produced_artifact",
+          artifactId: spec.id,
+        },
+      },
+    );
+  }
+
+  inlineSummaryArtifacts.push({
+    artifactDefId: spec.id,
+    kind: spec.kind,
+    text: trimmedSummary.slice(0, 1024 * 1024),
+    requiredFor: spec.requiredFor ? [...spec.requiredFor] : undefined,
+    visibility: spec.visibility ?? "internal",
+    retention: spec.retention ?? "run",
+  });
+}
+
+export async function captureAddressedReworkOutputs(
+  db: Db,
+  workspace: Workspace,
+  head: string,
+  args: Pick<
+    CaptureReworkProducesArgs,
+    "runId" | "nodeId" | "summary" | "produces"
+  >,
+): Promise<CaptureReworkProducesResult> {
+  const base = workspace.baseCommit;
+  if (!base)
+    throw new MaisterError("PRECONDITION", "Rework needs a pinned base commit");
+  const files: CapturedReworkFileArtifact[] = [];
+  const inlineSummaryArtifacts: CapturedReworkInlineArtifact[] = [];
+  const signal = AbortSignal.timeout(60_000);
+  const { sourceWitness } = await readAddressedWorkspaceChangePreview(
+    db,
+    workspace,
+    {
+      base,
+      mode: "changes",
+      limit: 1,
+    },
+  );
+  for (const spec of args.produces) {
+    if (spec.path === undefined) {
+      appendInlineOutput(
+        args,
+        spec,
+        (args.summary ?? "").trim(),
+        inlineSummaryArtifacts,
+      );
+      continue;
+    }
+    const seal = await sealReworkFile(
+      db,
+      workspace,
+      {
+        base,
+        path: spec.path,
+        side: "worktree",
+        sourceWitness,
+      },
+      signal,
+      DEFAULT_MAX_PRODUCED_FILE_BYTES,
+    );
+    files.push({
+      ...seal,
+      artifactDefId: spec.id,
+      kind: spec.kind,
+      path: spec.path,
+      origin: "supervisor",
+      requiredFor: spec.requiredFor ? [...spec.requiredFor] : undefined,
+      visibility: spec.visibility ?? "internal",
+      retention: spec.retention ?? "run",
+    });
+  }
+  const current = await readAddressedWorkspaceStatus(db, workspace);
+  if (
+    current.workingTree !== "clean" ||
+    current.workspace.observedCommit !== head
+  )
+    throw new MaisterError(
+      "CONFLICT",
+      "The checkout changed while sealing the declared outputs",
+    );
+  return { files, inlineSummaryArtifacts };
+}
 
 function isInsideRoot(root: string, candidate: string): boolean {
   const rel = path.relative(root, candidate);
@@ -470,40 +590,7 @@ export async function captureReworkProducedFiles(
       );
     }
 
-    if (spec.kind === "diff" || spec.kind === "commit_set") {
-      continue;
-    }
-
-    if (trimmedSummary.length === 0) {
-      log.warn(
-        {
-          runId: args.runId,
-          nodeId: args.nodeId,
-          artifactId: spec.id,
-          kind: spec.kind,
-        },
-        "[rework-produces] non-path produces entry missing human summary",
-      );
-      throw new MaisterError(
-        "PRECONDITION",
-        `Artifact "${spec.id}" (${spec.kind}) requires a non-empty summary when completing the node manually.`,
-        {
-          details: {
-            reason: "missing_produced_artifact",
-            artifactId: spec.id,
-          },
-        },
-      );
-    }
-
-    inlineSummaryArtifacts.push({
-      artifactDefId: spec.id,
-      kind: spec.kind,
-      text: trimmedSummary.slice(0, 1024 * 1024),
-      requiredFor: spec.requiredFor ? [...spec.requiredFor] : undefined,
-      visibility: spec.visibility ?? "internal",
-      retention: spec.retention ?? "run",
-    });
+    appendInlineOutput(args, spec, trimmedSummary, inlineSummaryArtifacts);
   }
 
   // Pass 2: stage all validated worktree files atomically into runDir.

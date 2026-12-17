@@ -583,6 +583,7 @@ export async function claimTakeover(args: {
   // commit the flow made. Null when git could not resolve it — the return then
   // degrades to the historical merge-base count.
   claimHeadSha?: string | null;
+  executionAssignmentId?: string | null;
   db?: Db;
 }): Promise<{ id: string; attempt: number }> {
   const db = args.db ?? getDb();
@@ -600,6 +601,7 @@ export async function claimTakeover(args: {
     status: "NeedsInput" as NodeAttemptStatus,
     ownerUserId: args.userId,
     claimHeadSha: args.claimHeadSha ?? null,
+    executionAssignmentId: args.executionAssignmentId ?? null,
     reworkBaseline,
     ...(args.decision !== undefined ? { decision: args.decision } : {}),
   });
@@ -680,6 +682,7 @@ export async function appendHumanReworkGatesAttempt(args: {
   nodeType?: NodeAttemptType;
   executionAssignmentId: string;
   summary?: string | null;
+  sealedArtifacts?: Parameters<typeof buildHumanReworkActionCompletion>[1];
   db?: Db;
 }): Promise<{ id: string; attempt: number }> {
   const db = args.db ?? getDb();
@@ -699,7 +702,10 @@ export async function appendHumanReworkGatesAttempt(args: {
     reworkBaseline,
     executionAssignmentId: args.executionAssignmentId,
     actionPromptOrdinal: 0,
-    actionCompletion: buildHumanReworkActionCompletion(args.summary ?? null),
+    actionCompletion: buildHumanReworkActionCompletion(
+      args.summary ?? null,
+      args.sealedArtifacts,
+    ),
     ...(args.summary !== undefined ? { stdout: truncate(args.summary) } : {}),
   });
 

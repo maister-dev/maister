@@ -10,7 +10,7 @@ import { getDb } from "@/lib/db/client";
 import { isMaisterError } from "@/lib/errors";
 import { authorizeProjectScratchRun } from "@/lib/scratch-runs/visibility";
 import {
-  loadProjectRun as loadRun,
+  loadRepositoryRun as loadRun,
   loadRunProjectId,
 } from "@/lib/flows/graph/runner-core";
 import { reworkClaimErrorResponse } from "@/lib/runs/rework-claim-http";
@@ -68,7 +68,7 @@ export async function POST(
     }
 
     // Pre-check run & workspace eligibility BEFORE `loadProjectRun` so
-    // `host_owned`, removed/missing workspaces, and non-flow runs surface the
+    // removed/missing workspaces and non-flow runs surface the
     // documented 409 PRECONDITION rather than 503 or a false 404.
     const preCheck = await assertReworkRouteRunAndWorkspace(db, runId, "claim");
 
@@ -109,6 +109,8 @@ export async function POST(
 
     // ADR-183 D9: keep the raw cap read in this route file (exempt list).
     const cap = maxConcurrentRunsCap();
+    if (loaded.workspace.ownershipKind === "host_owned")
+      await requireProjectAction(projectId, "readRepoFiles");
     const result = await claimRunForRework({
       db,
       runId,

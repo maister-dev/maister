@@ -356,8 +356,10 @@ export function createLocalDirectTransport(
     getWorkspaceChangePreview(...args) {
       return call(wire.getWorkspaceChangePreview, ...args);
     },
-    getWorkspaceFileMedia(...args) {
-      return call(wire.getWorkspaceFileMedia, ...args);
+    getWorkspaceFileMedia(handle, query, signal, representation) {
+      return representation === "object"
+        ? call(wire.getWorkspaceFileObject, handle, query, signal)
+        : call(wire.getWorkspaceFileMedia, handle, query, signal);
     },
     captureWorkspaceAttachment(...args) {
       return call(wire.captureWorkspaceAttachment, ...args);

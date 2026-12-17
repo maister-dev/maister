@@ -458,6 +458,50 @@ export async function captureAddressedWorkspaceAttachment(
   return seal;
 }
 
+export async function sealReworkFile(
+  db: Db,
+  workspace: RetainedWorkspaceRead,
+  input: Omit<WorkspaceFileMediaQuery, "generation">,
+  signal: AbortSignal,
+  maxBytes: number,
+): Promise<{ objectId: string; sha256: string; sizeBytes: number }> {
+  const { handle, generation, transport } = await resolveAddressedWorkspaceRead(
+    db,
+    workspace,
+    defaultTransport(),
+  );
+  const send = transport.getWorkspaceFileMedia;
+  if (!send)
+    throw new MaisterError(
+      "EXECUTOR_UNAVAILABLE",
+      "Transport cannot seal a checkout file",
+    );
+  const query = { ...input, generation };
+  const { result, recheck } = await readScopedWorkspace(
+    db,
+    workspace,
+    { operation: "getWorkspaceFileMedia", arguments: [handle, query] },
+    () => send(handle, query, signal, "object"),
+  );
+  if (result instanceof Uint8Array)
+    throw new MaisterError(
+      "PRECONDITION",
+      "A retained checkout object is required for rework",
+    );
+  const bytes = await readWorkspaceEvidence(
+    { db, workspace, signal },
+    result.object,
+    recheck,
+    {
+      logicalName: WORKSPACE_MEDIA_OBJECT_NAME,
+      mimeType: "application/octet-stream",
+      maxBytes,
+      pendingReason: "workspace_media_pending",
+    },
+  );
+  return { ...result.object, sizeBytes: bytes.byteLength };
+}
+
 export async function readAddressedWorkspaceFileMedia(
   db: Db,
   workspace: RetainedWorkspaceRead,

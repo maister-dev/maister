@@ -99,6 +99,7 @@ import { legacyReceiptInFlight } from "@/lib/execution-host/command-receipt";
 import {
   WorkspaceRepositoryFilesSchema,
   WorkspaceChangePreviewSchema,
+  WorkspaceMediaEvidenceSchema,
   WorkspacePrepareAcceptanceSchema,
   WorkspaceCommandReceiptSchema,
   WorkspaceEvidenceObjectSchema,
@@ -2766,6 +2767,27 @@ export async function openRuntimeObjectContent(
   opts: { range?: { start: number; end?: number }; signal?: AbortSignal } = {},
 ): Promise<RuntimeObjectContentStream> {
   return openBoundedHostContent(`/runtime-objects/${encodeURIComponent(objectId)}/content`, "getRuntimeObjectContent", opts);
+}
+
+export async function getWorkspaceFileObject(
+  handle: string,
+  input: WorkspaceFileMediaQuery,
+  signal?: AbortSignal,
+) {
+  const query = new URLSearchParams({
+    ...input,
+    generation: String(input.generation),
+  });
+  signal?.throwIfAborted();
+  const result = await request<unknown>({
+    method: "GET",
+    path: `/v1/workspaces/${encodeURIComponent(handle)}/media-object?${query}`,
+    ctx: "getWorkspaceFileMedia",
+    fallbackCode: "ACP_PROTOCOL",
+    timeoutMs: ADMIN_READ_TIMEOUT_MS,
+  });
+  signal?.throwIfAborted();
+  return WorkspaceMediaEvidenceSchema.parse(result.body);
 }
 
 export async function getWorkspaceFileMedia(
