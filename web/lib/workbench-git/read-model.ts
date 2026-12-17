@@ -7,7 +7,11 @@ import pino from "pino";
 
 import { getDb } from "@/lib/db/client";
 import * as schemaModule from "@/lib/db/schema";
-import { readAddressedWorkspaceStatus } from "@/lib/execution-host/workspace-preparation";
+import { MaisterError } from "@/lib/errors";
+import {
+  readAddressedWorkspacePublicationTarget,
+  readAddressedWorkspaceStatus,
+} from "@/lib/execution-host/workspace-preparation";
 import { workbenchClaimHoldsTree } from "@/lib/runs/lifecycle-claim";
 import { loadWorkbenchGitFacts } from "@/lib/workbench-git/facts";
 import {
@@ -329,6 +333,47 @@ export async function loadGitState(args: {
     rescueRefs: [] as RescueRef[],
   };
   const git = { ...empty };
+  if (
+    addressed &&
+    project &&
+    run.runKind !== "scratch" &&
+    status?.workspace.mode === "ownWorktree"
+  ) {
+    const observe = (
+      branch: string,
+      field: "targetHead" | "publishedRemoteHead",
+    ) =>
+      read(field, async () => {
+        const target = await readAddressedWorkspacePublicationTarget(
+          db,
+          workspace,
+          {
+            remoteId: project.id,
+            targetRef: "refs/heads/" + branch,
+          },
+        );
+        if (target.workspaceHead !== status.workspace.observedCommit)
+          throw new MaisterError(
+            "CONFLICT",
+            "The workspace changed during publication preview",
+            {
+              details: { reason: "review_source_changed" },
+            },
+          );
+        return target;
+      });
+    const target = await observe(targetBranch, "targetHead");
+    git.remoteReachable = target !== null;
+    git.targetHead = target?.priorTarget ?? null;
+    if (publicBranch && publishedRemote === "origin") {
+      const published =
+        publicBranch === targetBranch
+          ? target
+          : await observe(publicBranch, "publishedRemoteHead");
+      git.remoteReachable &&= published !== null;
+      git.publishedRemoteHead = published?.priorTarget ?? null;
+    }
+  }
 
   if (legacyWorkspace) {
     const repo: string = legacyWorkspace.parentRepoPath;

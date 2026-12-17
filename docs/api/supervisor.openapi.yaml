@@ -486,11 +486,14 @@ paths:
               schema:
                 type: object
                 additionalProperties: false
-                required: [generation, remoteId, targetRef, priorTarget]
+                required: [generation, remoteId, targetRef, priorTarget, workspaceHead, reviewDigest, observationRevision]
                 properties:
                   generation: { type: integer, minimum: 1 }
                   remoteId: { type: string }
                   targetRef: { type: string }
+                  workspaceHead: { type: string, pattern: '^(?:[0-9a-f]{40}|[0-9a-f]{64})$' }
+                  reviewDigest: { type: string, pattern: '^[a-f0-9]{64}$' }
+                  observationRevision: { type: string, pattern: '^[a-f0-9]{64}$' }
                   priorTarget: { type: string, nullable: true, pattern: '^(?:[0-9a-f]{40}|[0-9a-f]{64})$' }
         "400": { description: Invalid query. }
         "404": { description: No retained workspace on this host. }
@@ -512,7 +515,7 @@ paths:
         - { name: url, in: query, required: true, schema: { type: string, format: uri, maxLength: 2048 } }
         - { name: baseRef, in: query, required: true, schema: { type: string, maxLength: 256 } }
       responses:
-        "200": { description: The current provider and checkout evidence. }
+        "200": { description: The verified provider identity and heads with the retained review digest and observation revision. }
         "400": { description: Invalid query. }
         "404": { description: No retained workspace on this host. }
         "409": { description: The configured source or recorded provider identity could not be verified. }

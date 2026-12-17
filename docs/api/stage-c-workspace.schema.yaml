@@ -794,12 +794,15 @@ definitions:
   PublicationTarget:
     type: object
     additionalProperties: false
-    required: [generation, remoteId, targetRef, priorTarget]
+    required: [generation, remoteId, targetRef, priorTarget, workspaceHead, reviewDigest, observationRevision]
     properties:
       generation: *a1
       remoteId: *a3
       targetRef: { $ref: "#/definitions/GitRef" }
       priorTarget: *a7
+      workspaceHead: *a4
+      reviewDigest: &reviewObservationDigest { type: string, pattern: "^[a-f0-9]{64}$" }
+      observationRevision: *reviewObservationDigest
   WorkspacePullRequestQuery:
     type: object
     additionalProperties: false
@@ -813,7 +816,7 @@ definitions:
   WorkspacePullRequestStatus:
     type: object
     additionalProperties: false
-    required: [generation, remoteId, number, url, baseRef, state, prHead, workspaceHead]
+    required: [generation, remoteId, number, url, baseRef, state, prHead, workspaceHead, reviewDigest, observationRevision]
     properties:
       generation: *a1
       remoteId: *a3
@@ -823,6 +826,8 @@ definitions:
       state: { enum: [open, closed, merged] }
       prHead: *a4
       workspaceHead: *a4
+      reviewDigest: *reviewObservationDigest
+      observationRevision: *reviewObservationDigest
   SyncPayload:
     type: object
     additionalProperties: false

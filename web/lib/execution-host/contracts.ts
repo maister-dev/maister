@@ -59,6 +59,7 @@ import type {
   WorkspaceRestoreRequest,
   WorkspaceRetainedRequest,
   WorkspacePublicationTarget,
+  WorkspacePublicationObservation,
   WorkspaceReviewFingerprint,
   WorkspaceRevisionObservation,
   WorkspaceSourceRefPage,
@@ -413,7 +414,7 @@ export interface ExecutionHostTransport {
     handle: string,
     input: WorkspaceAttachmentCapture,
   ): Promise<WorkspaceAttachmentSeal>;
-  getWorkspacePublicationTarget?(handle: string, input: Omit<WorkspacePublicationTarget, "priorTarget">): Promise<WorkspacePublicationTarget>;
+  getWorkspacePublicationTarget?(handle: string, input: Omit<WorkspacePublicationTarget, "priorTarget">): Promise<WorkspacePublicationObservation>;
   getWorkspacePullRequest?(handle: string, input: WorkspacePullRequestQuery): Promise<WorkspacePullRequestStatus>;
   observeWorkspaceRevision?(repositoryId: string, ref: string): Promise<string>;
   resolveWorkspaceRevision?(repositoryId: string, ref: string, pinnedCommit?: string): Promise<WorkspaceRevisionObservation>;

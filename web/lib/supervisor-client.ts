@@ -16,6 +16,7 @@ import type {
   WorkspaceRestoreRequest,
   WorkspaceRetainedRequest,
   WorkspacePublicationTarget,
+  WorkspacePublicationObservation,
   WorkspaceReviewFingerprint,
   WorkspaceRevisionObservation,
   WorkspaceSourceRefPage,
@@ -2061,7 +2062,7 @@ export function sendRetainedWorkspaceCommand(input: WorkspaceRetainedRequest): P
 export async function getWorkspacePublicationTarget(
   handle: string,
   input: Omit<WorkspacePublicationTarget, "priorTarget">,
-): Promise<WorkspacePublicationTarget> {
+): Promise<WorkspacePublicationObservation> {
   const query = new URLSearchParams({ ...input, generation: String(input.generation) });
   const result = await request<unknown>({
     method: "GET",

@@ -109,6 +109,18 @@ function workloadReadPath(
       const [handle, generation] = request.arguments;
       return `/v1/workspaces/${encodeURIComponent(handle)}/status?generation=${generation}`;
     }
+    case "getWorkspacePullRequest": {
+      const [handle, { generation, remoteId, number, url, baseRef }] =
+        request.arguments;
+      const query = new URLSearchParams({
+        generation: String(generation),
+        remoteId,
+        number: String(number),
+        url,
+        baseRef,
+      });
+      return `/v1/workspaces/${encodeURIComponent(handle)}/pull-request?${query}`;
+    }
     case "getWorkspacePublicationTarget": {
       const [handle, { generation, remoteId, targetRef }] = request.arguments;
       const query = new URLSearchParams({ generation: String(generation), remoteId, targetRef });

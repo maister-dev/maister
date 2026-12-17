@@ -345,6 +345,12 @@ export type WorkspacePublicationTarget = Readonly<{
   targetRef: string;
   priorTarget: string | null;
 }>;
+export type WorkspacePublicationEvidence = Readonly<{
+  workspaceHead: string;
+  reviewDigest: string;
+  observationRevision: string;
+}>;
+export type WorkspacePublicationObservation = WorkspacePublicationTarget & WorkspacePublicationEvidence;
 export type WorkspacePullRequestQuery = Readonly<{
   generation: number;
   remoteId: string;
@@ -352,10 +358,9 @@ export type WorkspacePullRequestQuery = Readonly<{
   url: string;
   baseRef: string;
 }>;
-export type WorkspacePullRequestStatus = WorkspacePullRequestQuery & Readonly<{
+export type WorkspacePullRequestStatus = WorkspacePullRequestQuery & WorkspacePublicationEvidence & Readonly<{
   state: "open" | "closed" | "merged";
   prHead: string;
-  workspaceHead: string;
 }>;
 export type WorkspaceDisposition = "archive" | "clean_verified" | "empty_verified";
 export type WorkspacePreserveRequest = Readonly<{

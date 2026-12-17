@@ -973,6 +973,10 @@ definitions:
       path: {"$ref":"#/definitions/Path"}
       sourceWitness: {"$ref":"#/definitions/Digest"}
       side: {"enum":["base","worktree"]}
+  PublicationBranch:
+    type: string
+    pattern: '^refs/heads/[^\s~^:?*\[\\]+$'
+    maxLength: 256
   PublicationTarget:
     type: object
     additionalProperties: false
@@ -981,7 +985,7 @@ definitions:
       handle: {"$ref":"#/definitions/Id"}
       generation: {"$ref":"#/definitions/Positive"}
       remoteId: {"$ref":"#/definitions/Id"}
-      targetRef: {"$ref":"#/definitions/Ref"}
+      targetRef: {"$ref":"#/definitions/PublicationBranch"}
   PullRequest:
     type: object
     additionalProperties: false
@@ -991,8 +995,8 @@ definitions:
       generation: {"$ref":"#/definitions/Positive"}
       remoteId: {"$ref":"#/definitions/Id"}
       number: {"$ref":"#/definitions/Positive"}
-      url: {"type":"string","maxLength":4096,"pattern":"^https://[^@/\\s]+/[^\\s]+$"}
-      baseRef: {"$ref":"#/definitions/Ref"}
+      url: {"type":"string","maxLength":2048,"pattern":"^https://[^@/\\s]+/[^?#\\s]+/[1-9][0-9]*$"}
+      baseRef: {"$ref":"#/definitions/PublicationBranch"}
 
 x-examples:
   Inspection: {"hostId":"fixture","locator":"ssh://git@example.invalid/team/repo.git","idempotencyKey":"11111111-1111-4111-8111-111111111111"}
@@ -1055,4 +1059,4 @@ x-examples:
   ChangePreview: {"handle":"fixture","generation":1,"base":"main","mode":"changes"}
   FileMedia: {"handle":"fixture","generation":1,"base":"main","path":"image.png","sourceWitness":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","side":"base"}
   PublicationTarget: {"handle":"fixture","generation":1,"remoteId":"origin","targetRef":"refs/heads/main"}
-  PullRequest: {"handle":"fixture","generation":1,"remoteId":"origin","number":1,"url":"https://example.invalid/pr/1","baseRef":"main"}
+  PullRequest: {"handle":"fixture","generation":1,"remoteId":"origin","number":1,"url":"https://example.invalid/team/project/pull/1","baseRef":"refs/heads/main"}

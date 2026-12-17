@@ -867,7 +867,7 @@ export function executionHostControlTimeoutMs(
     return options?.multiWindowV2 ? MULTI_WINDOW_ATTEMPT_DEADLINE_MS : 20_000;
   if (operation === "getWorkspaceDiff" || operation === "getWorkspaceChangeSummary" ||
       operation === "getWorkspaceReviewFingerprint") return 10_000;
-  if (operation === "getWorkspacePublicationTarget") return 10_000;
+  if (operation === "getWorkspacePublicationTarget" || operation === "getWorkspacePullRequest") return 10_000;
   if (operation === "getWorkspaceLog" || operation === "getWorkspaceChangePreview" ||
       operation === "getWorkspaceFileMedia" || operation === "getWorkspaceRepositoryFiles") return 10_000;
   if (operation === "captureWorkspaceAttachment") return 15_000;

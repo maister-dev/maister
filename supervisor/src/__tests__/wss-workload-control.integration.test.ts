@@ -180,7 +180,7 @@ async function verifyPollFaultRecovery(
   }
 }
 
-it("IT-RPW-03 IT-EDGE-RPW-02 IT-RPC-03 IT-EDGE-RPC-02 recovers a discarded WSS acceptance on reconnect and emits one completion", async () => {
+it("IT-RPW-06 IT-EDGE-RPW-04 IT-RPW-03 IT-EDGE-RPW-02 IT-RPC-03 IT-EDGE-RPC-02 recovers a discarded WSS acceptance on reconnect and emits one completion", async () => {
   const root = await mkdtemp(join(tmpdir(), "eh-wss-"));
   const repository = join(root, "fixture-repository");
   await exec("git", ["init", "-b", "main", repository]);
@@ -257,6 +257,8 @@ it("IT-RPW-03 IT-EDGE-RPW-02 IT-RPC-03 IT-EDGE-RPC-02 recovers a discarded WSS a
       "deleteRuntimeObject",
       "getWorkspaceCommandReceipt",
       "getWorkspaceStatus",
+      "getWorkspacePublicationTarget",
+      "getWorkspacePullRequest",
       "getWorkspaceDiff",
       "getWorkspaceLog",
       "streamRuntimeEvents",
@@ -563,6 +565,43 @@ it("IT-RPW-03 IT-EDGE-RPW-02 IT-RPC-03 IT-EDGE-RPC-02 recovers a discarded WSS a
       result: { workspace: { handle: string; generation: number } };
     };
     const { handle, generation } = prepared.result.workspace;
+    const branch = {
+      generation,
+      remoteId: "fixture",
+      targetRef: "refs/heads/main",
+    };
+    for (const read of [invoke, poll]) {
+      const observed = await read({
+        operation: "getWorkspacePublicationTarget",
+        arguments: [handle, branch],
+      });
+      expect(observed).toMatchObject({
+        status: 200,
+        body: {
+          ...branch,
+          workspaceHead: commit,
+          priorTarget: commit,
+          reviewDigest: expect.stringMatching(/^[a-f0-9]{64}$/),
+          observationRevision: expect.stringMatching(/^[a-f0-9]{64}$/),
+        },
+      });
+      const foreign = {
+        generation,
+        remoteId: "fixture",
+        number: 35,
+        baseRef: branch.targetRef,
+        url: "https://github.com/other/repo/pull/35",
+      };
+      expect(
+        await read({
+          operation: "getWorkspacePullRequest",
+          arguments: [handle, foreign],
+        }),
+      ).toMatchObject({
+        status: 409,
+        body: { details: { reason: "source_ref_unapproved" } },
+      });
+    }
     const [preparation] = prepare.arguments;
     async function sealInput(
       content: string,

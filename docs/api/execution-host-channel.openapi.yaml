@@ -1703,6 +1703,7 @@ components:
                 - getWorkspaceCommandReceipt
                 - getWorkspaceStatus
                 - getWorkspacePublicationTarget
+                - getWorkspacePullRequest
                 - getWorkspaceDiff
                 - getWorkspaceChangeSummary
                 - getWorkspaceReviewFingerprint
@@ -1799,6 +1800,7 @@ components:
                 - getWorkspaceCommandReceipt
                 - getWorkspaceStatus
                 - getWorkspacePublicationTarget
+                - getWorkspacePullRequest
                 - getWorkspaceDiff
                 - getWorkspaceChangeSummary
                 - getWorkspaceReviewFingerprint

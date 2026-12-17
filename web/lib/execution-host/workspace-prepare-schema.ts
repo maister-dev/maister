@@ -90,20 +90,31 @@ export const WorkspacePublishedPullRequestSchema = z.strictObject({
   number: z.int().positive(),
   reused: z.boolean(),
 });
-export const WorkspacePublishPayloadSchema = z.object({
-  generation,
-  expected: z.object({
-    head: gitObject,
-    remoteId: opaqueId,
-    targetRef: z.string().refine(isWorkspaceSourceRef),
-    priorTarget: gitObject.nullable(),
-  }).strict(),
-  publication: z.enum(["push", "promote", "openPullRequest"]),
-  integration: z.enum(["merge", "rebase"]).optional(),
-  pullRequest: pullRequestPayload.optional(),
-}).strict();
-export const WorkspacePublicationTargetSchema = WorkspacePublishPayloadSchema.shape.expected
-  .omit({ head: true }).extend({ generation });
+export const WorkspacePublishPayloadSchema = z
+  .object({
+    generation,
+    expected: z
+      .object({
+        head: gitObject,
+        remoteId: opaqueId,
+        targetRef: z.string().refine(isWorkspaceSourceRef),
+        priorTarget: gitObject.nullable(),
+      })
+      .strict(),
+    publication: z.enum(["push", "promote", "openPullRequest"]),
+    integration: z.enum(["merge", "rebase"]).optional(),
+    pullRequest: pullRequestPayload.optional(),
+  })
+  .strict();
+const publicationEvidence = {
+  workspaceHead: gitObject,
+  reviewDigest: digest,
+  observationRevision: digest,
+};
+export const WorkspacePublicationTargetSchema =
+  WorkspacePublishPayloadSchema.shape.expected
+    .omit({ head: true })
+    .extend({ generation, ...publicationEvidence });
 export const WorkspacePullRequestStatusSchema = z.strictObject({
   generation,
   remoteId: opaqueId,
@@ -112,7 +123,7 @@ export const WorkspacePullRequestStatusSchema = z.strictObject({
   baseRef: z.string().refine(isWorkspaceSourceRef),
   state: z.enum(["open", "closed", "merged"]),
   prHead: gitObject,
-  workspaceHead: gitObject,
+  ...publicationEvidence,
 });
 const RetainedWorkspacePublishFields = WorkspacePublishPayloadSchema.extend({
   claimId: z.string().uuid(),

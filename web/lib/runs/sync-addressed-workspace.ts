@@ -246,22 +246,41 @@ export async function syncAddressedWorkspace(input: {
         "Sync requires a clean owned workspace",
         { details: { reason: "dirty_worktree" } },
       );
+    const observe = async (ref: string) => {
+      const source = await readAddressedWorkspacePublicationTarget(
+        db,
+        workspace,
+        {
+          remoteId: run.projectId,
+          targetRef: ref,
+        },
+      );
+      if (source.workspaceHead !== head) throw changedSource();
+      return source;
+    };
+    const targetObservation = await observe(targetRef);
+    const observeOther = async (ref: string) => {
+      if (ref === targetRef) return targetObservation;
+      const other = await observe(ref);
+      if (other.reviewDigest !== targetObservation.reviewDigest)
+        throw changedSource();
+      return other;
+    };
     if (flowAuthorization) {
       const publication = flowAuthorization.publication;
-      const { priorTarget: publishedHead } = await readAddressedWorkspacePublicationTarget(
-        db, workspace, { remoteId: run.projectId, targetRef: publication.headRef },
+      const { priorTarget: publishedHead } = await observeOther(
+        publication.headRef,
       );
-      if (publishedHead !== publication.sourceHead || head !== publication.sourceHead)
-        throw new MaisterError("CONFLICT", "The Flow publication changed before conflict resolution");
+      if (
+        publishedHead !== publication.sourceHead ||
+        head !== publication.sourceHead
+      )
+        throw new MaisterError(
+          "CONFLICT",
+          "The Flow publication changed before conflict resolution",
+        );
     }
-    const { priorTarget } = await readAddressedWorkspacePublicationTarget(
-      db,
-      workspace,
-      {
-        remoteId: run.projectId,
-        targetRef,
-      },
-    );
+    const { priorTarget } = targetObservation;
     if (!priorTarget)
       throw new MaisterError(
         "PRECONDITION",
@@ -285,11 +304,7 @@ export async function syncAddressedWorkspace(input: {
           "Sync publication requires a dedicated branch on the approved remote",
           { details: { reason: "source_ref_unapproved" } },
         );
-      const destinationTip = destinationRef === targetRef
-        ? priorTarget
-        : (await readAddressedWorkspacePublicationTarget(db, workspace, {
-            remoteId: run.projectId, targetRef: destinationRef,
-          })).priorTarget;
+      const destinationTip = (await observeOther(destinationRef)).priorTarget;
       publish = { targetRef: destinationRef, priorTarget: destinationTip };
     }
 

@@ -4,6 +4,7 @@ import type {
   WorkspaceDiffQuery,
   WorkspaceLogQuery,
   WorkspacePublicationTarget,
+  WorkspacePullRequestQuery,
 } from "./workspace-prepare";
 
 import { readRunnerProbe, type RunnerProbe } from "./project-runner-probe";
@@ -24,6 +25,7 @@ export const executionHostReadOperations = [
   "getWorkspaceCommandReceipt",
   "getWorkspaceStatus",
   "getWorkspacePublicationTarget",
+  "getWorkspacePullRequest",
   "getWorkspaceDiff",
   "getWorkspaceChangeSummary",
   "getWorkspaceReviewFingerprint",
@@ -72,6 +74,10 @@ export type ExecutionHostRead =
   | {
       operation: "getWorkspaceStatus";
       arguments: [handle: string, generation: number];
+    }
+  | {
+      operation: "getWorkspacePullRequest";
+      arguments: [handle: string, query: WorkspacePullRequestQuery];
     }
   | {
       operation: "getWorkspacePublicationTarget";
@@ -469,6 +475,21 @@ export function readCommand(value: unknown): ExecutionHostReadCommand {
     const handle = args[0];
     const frame = { ...context, kind: "command" as const };
     switch (operation) {
+      case "getWorkspacePullRequest": {
+        const query = exactRecord(args[1], ["generation", "remoteId", "number", "url", "baseRef"]);
+        if (!query || typeof query.generation !== "number" || !Number.isSafeInteger(query.generation) || query.generation < 1 ||
+            typeof query.remoteId !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/u.test(query.remoteId) ||
+            typeof query.number !== "number" || !Number.isSafeInteger(query.number) || query.number < 1 ||
+            typeof query.url !== "string" || query.url.length > 2048 ||
+            typeof query.baseRef !== "string" || !isWorkspaceSourceRef(query.baseRef))
+          throw new Error("Invalid workspace PR identity");
+        const { generation, remoteId, number, url, baseRef } = query;
+        const target = URL.parse(url);
+        if (!target || target.protocol !== "https:" || target.username || target.password ||
+            target.origin + target.pathname !== url || !target.pathname.endsWith("/" + number))
+          throw new Error("Invalid workspace PR URL");
+        return { ...frame, payload: { operation, arguments: [handle, { generation, remoteId, number, url, baseRef }] } };
+      }
       case "getWorkspacePublicationTarget": {
         const query = exactRecord(args[1], ["generation", "remoteId", "targetRef"]);
         if (!query || typeof query.generation !== "number" || !Number.isSafeInteger(query.generation) || query.generation < 1 ||

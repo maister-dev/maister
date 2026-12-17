@@ -23,7 +23,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { EXECUTION_HOST_KEY_HEADER } from "../../../runtime/execution-host-address";
 import { packageSkillTreeDigest } from "../../../runtime/package-skill-tree";
 import { WORKSPACE_CONTEXT_INPUT } from "../../../runtime/workspace-context-input";
-import { WORKSPACE_TEMPLATE_CONTEXT_NAME, workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
+import { WORKSPACE_TEMPLATE_CONTEXT_NAME, workspaceEvidenceDigest, type WorkspacePublicationObservation } from "../../../runtime/workspace-prepare";
 import type {
   PreparedWorkspace,
   WorkspacePrepareInput,
@@ -1953,7 +1953,7 @@ it("applies native read-only protection to an addressed workload", async () => {
   }
 }, 30_000);
 
-it.each(["push", "merge", "rebase", "remote rejection"] as const)("C-10 publishes one retained ref and reconciles its exact receipt after restart (%s)", async (scenario) => {
+it.each(["push", "merge", "rebase", "remote rejection"] as const)("IT-RPW-06 IT-EDGE-RPW-04 C-10 publishes one retained ref and reconciles its exact receipt after restart (%s)", async (scenario) => {
   const integration = scenario === "merge" || scenario === "rebase" ? scenario : undefined;
   const root = await mkdtemp(join(tmpdir(), "stage-c-retained-publish-"));
   roots.push(root);
@@ -1986,6 +1986,32 @@ it.each(["push", "merge", "rebase", "remote rejection"] as const)("C-10 publishe
     git(source, "push", "--", remote, "HEAD:refs/heads/main");
   }
   const priorTarget = git(source, "rev-parse", "HEAD");
+  const observe = (branch: string) =>
+    addressedRequest(host, `/v1/workspaces/${handle}/publication-target?generation=${generation}&remoteId=fixture&targetRef=refs/heads/${branch}`);
+  const target = await observe("main");
+  expect(target.status).toBe(200);
+  const initial = await target.json() as WorkspacePublicationObservation;
+  expect(initial).toMatchObject({
+    generation, remoteId: "fixture", targetRef: "refs/heads/main", priorTarget,
+    workspaceHead: head, reviewDigest: expect.stringMatching(/^[a-f0-9]{64}$/),
+    observationRevision: expect.stringMatching(/^[a-f0-9]{64}$/),
+  });
+  expect(await (await observe("main")).json()).toEqual(initial);
+  expect(await (await observe("absent")).json()).toMatchObject({ priorTarget: null });
+  const checkout = workspace.realPath;
+  await writeFile(join(checkout, "input.txt"), "stale review\n");
+  const changedReview = await (await observe("main")).json() as WorkspacePublicationObservation;
+  expect(changedReview.reviewDigest).not.toBe(initial.reviewDigest);
+  expect(changedReview.observationRevision).not.toBe(initial.observationRevision);
+  git(checkout, "restore", "input.txt");
+  git(checkout, "config", "--add", "remote.origin.url", remote);
+  expect((await observe("main")).status).toBe(409);
+  git(checkout, "config", "--replace-all", "remote.origin.url", remote);
+  git(checkout, "config", "remote.origin.url", "alias:target");
+  git(checkout, "config", "url." + remote + ".insteadOf", "alias:target");
+  expect((await observe("main")).status).toBe(409);
+  git(checkout, "config", "--unset", "url." + remote + ".insteadOf");
+  git(checkout, "config", "remote.origin.url", remote);
   const command = {
     workspaceProtocol: 1,
     command: { id: randomUUID(), kind: "workspace.publish", issuedAt: new Date().toISOString() },

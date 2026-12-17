@@ -305,13 +305,21 @@ test("IT-RPC-08 negotiates owner-scoped file inspection and attachment capture w
   ]) expect(() => readWssCommand(request)).toThrow();
 });
 
-test("IT-RPC-07 IT-RPC-12 accepts scoped reviews and exact publication targets on W and H", () => {
+test("IT-RPW-06 IT-EDGE-RPW-04 IT-RPC-07 IT-RPC-12 accepts scoped reviews and exact publication targets on W and H", () => {
   const publication = "getWorkspacePublicationTarget";
+  const pull = "getWorkspacePullRequest";
   const summary = "getWorkspaceChangeSummary";
   const fingerprint = "getWorkspaceReviewFingerprint";
   const id = randomUUID();
   const handle = "ws_" + randomUUID().replaceAll("-", "");
   const base = "f".repeat(40);
+  const pr = {
+    generation: 2,
+    remoteId: id,
+    number: 35,
+    url: "https://github.com/organization/project/pull/35",
+    baseRef: "refs/heads/main",
+  };
   const frame = (operation: string, query: object) => ({
     kind: "command", sessionId: id, generation: "1", correlationId: id,
     payload: { operation, arguments: [handle, query] },
@@ -321,9 +329,18 @@ test("IT-RPC-07 IT-RPC-12 accepts scoped reviews and exact publication targets o
   });
   for (const mode of ["wss", "httpsPoll"] as const) {
     const profile = mode === "wss" ? [] : [HTTPS_POLL_LEDGER_CAPABILITY];
-    const negotiated = effectiveExecutionHostOperations(mode, [...profile, summary, fingerprint, publication]);
-    expect(negotiated).toEqual(expect.arrayContaining([summary, fingerprint, publication]));
+    const negotiated = effectiveExecutionHostOperations(mode, [
+      ...profile,
+      summary,
+      fingerprint,
+      publication,
+      pull,
+    ]);
+    expect(negotiated).toEqual(
+      expect.arrayContaining([summary, fingerprint, publication, pull]),
+    );
     for (const command of [
+      frame(pull, pr),
       frame(publication, { generation: 2, remoteId: id, targetRef: "refs/heads/main" }),
       frame(summary, { generation: 2 }), frame(summary, { generation: 2, checkpointId: id }),
       frame(summary, { generation: 2, base, fingerprint: "review" }), frame(fingerprint, { generation: 2, base }),
@@ -341,6 +358,14 @@ test("IT-RPC-07 IT-RPC-12 accepts scoped reviews and exact publication targets o
     frame(summary, { generation: 2, fingerprint: "review" }),
     frame(summary, { generation: 2, base, head: base }),
     frame(summary, { generation: -1, base }),
+    frame(pull, {
+      ...pr,
+      url: "https://actor:secret@github.com/organization/project/pull/35",
+    }),
+    frame(pull, { ...pr, url: pr.url + "?key=token" }),
+    frame(pull, { ...pr, number: 36 }),
+    frame(pull, { ...pr, baseRef: "../invalid" }),
+    frame(pull, { ...pr, token: "unknown" }),
     frame(fingerprint, { generation: 1, base: "HEAD" }),
     frame(fingerprint, { generation: 1, base, path: "file" }),
   ]) expect(() => readWssCommand(command)).toThrow();

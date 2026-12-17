@@ -550,7 +550,14 @@ operationCases:
   stageCGetPublicationTarget:
     request: { generation: 1, remoteId: project-123, targetRef: refs/heads/review-task }
     invalidRequest: { generation: 1, remoteId: "https://example.invalid/foreign", targetRef: refs/heads/review-task }
-    response: { generation: 1, remoteId: project-123, targetRef: refs/heads/review-task, priorTarget: null }
+    response:
+      generation: 1
+      remoteId: project-123
+      targetRef: refs/heads/review-task
+      priorTarget: null
+      workspaceHead: 0123456789abcdef0123456789abcdef01234567
+      reviewDigest: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+      observationRevision: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
     refusal:
       status: 409
       body:
@@ -575,6 +582,8 @@ operationCases:
       state: open
       prHead: 0123456789abcdef0123456789abcdef01234567
       workspaceHead: 0123456789abcdef0123456789abcdef01234567
+      reviewDigest: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+      observationRevision: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
     refusal:
       status: 409
       body:

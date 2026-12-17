@@ -1,3 +1,4 @@
+import type { WorkspaceSources } from "./workspace-source";
 import type { FastifyInstance, FastifyReply } from "fastify";
 import type { Logger } from "pino";
 import type { HostState, CommandReceiptRow, SettledReceiptRow } from "./host-state";
@@ -423,7 +424,7 @@ export function registerWorkspacePreparation(args: {
   objects: RuntimeObjectRegistry;
   events: RuntimeEventPublisher;
   runtimeRoot: string;
-  sources: Pick<ReadonlyMap<string, string>, "get">;
+  sources: Pick<WorkspaceSources, "get" | "revision">;
   onWorkspaceReleased?: (runId: string) => Promise<void>;
   logger: Logger;
 }): void {
@@ -1044,26 +1045,99 @@ export function registerWorkspacePreparation(args: {
     if (owned.mode !== "ownWorktree" || owned.workspace.projectSlug !== remoteId || !source)
       return reply.status(409).send(refusal("PRECONDITION", "source_ref_unapproved", "The workspace has no approved publication source"));
 
-    return readOwnedPublicationTarget({ state, runtimeRoot, source, handle: handle.data, generation, remoteId, targetRef });
-  });
-  app.get<StatusRequest>("/v1/workspaces/:id/pull-request", async (req, reply) => {
-    const handle = workspaceHandle.safeParse(req.params.id);
-    const parsed = pullRequestQuery.safeParse(req.query);
-    if (!handle.success || !parsed.success)
-      return reply.status(400).send(refusal("PRECONDITION", "invalid_request", "PR read requires the recorded repository, number and base"));
-    const { generation, remoteId } = parsed.data;
-    const owned = loadPreparedWorkspace(state, handle.data, generation);
-    if (!owned) return reply.status(404).send(missingWorkspace);
-    const source = sources.get(remoteId);
-    if (!source || owned.mode !== "ownWorktree" || owned.workspace.projectSlug !== remoteId)
-      return reply.status(409).send(refusal("PRECONDITION", "source_ref_unapproved", "The workspace has no approved PR repository"));
+      const revision = sources.revision?.(remoteId);
+      const result = await readOwnedPublicationTarget({
+        state,
+        runtimeRoot,
+        source,
+        handle: handle.data,
+        generation,
+        remoteId,
+        targetRef,
+      });
+      if (
+        sources.get(remoteId) !== source ||
+        sources.revision?.(remoteId) !== revision
+      )
+        return reply
+          .status(409)
+          .send(
+            refusal(
+              "PRECONDITION",
+              "source_ref_unapproved",
+              "The publication binding changed",
+            ),
+          );
+      logger.debug(
+        { generation, remoteId, targetPresent: result.priorTarget !== null },
+        "workspace publication target verified",
+      );
+      return result;
+    },
+  );
+  app.get<StatusRequest>(
+    "/v1/workspaces/:id/pull-request",
+    async (req, reply) => {
+      const handle = workspaceHandle.safeParse(req.params.id);
+      const parsed = pullRequestQuery.safeParse(req.query);
+      if (!handle.success || !parsed.success)
+        return reply
+          .status(400)
+          .send(
+            refusal(
+              "PRECONDITION",
+              "invalid_request",
+              "PR read requires the recorded repository, number and base",
+            ),
+          );
+      const { generation, remoteId } = parsed.data;
+      const owned = loadPreparedWorkspace(state, handle.data, generation);
+      if (!owned) return reply.status(404).send(missingWorkspace);
+      const source = sources.get(remoteId);
+      if (
+        !source ||
+        owned.mode !== "ownWorktree" ||
+        owned.workspace.projectSlug !== remoteId
+      )
+        return reply
+          .status(409)
+          .send(
+            refusal(
+              "PRECONDITION",
+              "source_ref_unapproved",
+              "The workspace has no approved PR repository",
+            ),
+          );
 
-    return readOwnedWorkspacePullRequest(
-      { state, runtimeRoot, source, handle: handle.data, generation, remoteId },
-      parsed.data,
-      logger,
-    );
-  });
+      const revision = sources.revision?.(remoteId);
+      const result = await readOwnedWorkspacePullRequest(
+        {
+          state,
+          runtimeRoot,
+          source,
+          handle: handle.data,
+          generation,
+          remoteId,
+        },
+        parsed.data,
+        logger,
+      );
+      if (
+        sources.get(remoteId) !== source ||
+        sources.revision?.(remoteId) !== revision
+      )
+        return reply
+          .status(409)
+          .send(
+            refusal(
+              "PRECONDITION",
+              "source_ref_unapproved",
+              "The PR binding changed",
+            ),
+          );
+      return result;
+    },
+  );
   app.get<StatusRequest>("/v1/workspaces/:id/log", async (req, reply) => {
     const handle = workspaceHandle.safeParse(req.params.id);
     const parsed = logQuery.safeParse(req.query);

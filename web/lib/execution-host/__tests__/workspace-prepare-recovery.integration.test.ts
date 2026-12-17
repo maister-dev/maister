@@ -1664,6 +1664,8 @@ async function assertAddressedRequirement({
   });
   expect(gitPanel).toMatchObject({
     head: commit,
+    targetHead: commit,
+    remoteReachable: true,
     worktreePresent: true,
     workspaceStatus: { workingTree: "clean", headState: "detached" },
   });

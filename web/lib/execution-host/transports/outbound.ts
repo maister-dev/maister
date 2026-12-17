@@ -17,6 +17,7 @@ import {
   WorkspaceSourceRefPageSchema,
   WorkspaceStatusSchema,
   WorkspacePublicationTargetSchema,
+  WorkspacePullRequestStatusSchema,
 } from "../workspace-prepare-schema";
 
 import {
@@ -232,6 +233,11 @@ export function createOutboundExecutionHostTransport(
         );
 
       return WorkspaceCommandReceiptSchema.parse(result.body);
+    },
+    async getWorkspacePullRequest(handle, query) {
+      return WorkspacePullRequestStatusSchema.parse(await read({
+        operation: "getWorkspacePullRequest", arguments: [handle, query],
+      }));
     },
     async getWorkspacePublicationTarget(handle, query) {
       return WorkspacePublicationTargetSchema.parse(await read({

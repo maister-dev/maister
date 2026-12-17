@@ -523,7 +523,10 @@ export async function readAddressedWorkspacePullRequest(
       details: { reason: "workspace_protocol_unsupported" },
     });
 
-  return transport.getWorkspacePullRequest(handle, { ...input, generation });
+  const send = transport.getWorkspacePullRequest;
+  const query = { ...input, generation };
+  return (await readScopedWorkspace(db, workspace, { operation: "getWorkspacePullRequest", arguments: [handle, query] },
+    () => send(handle, query))).result;
 }
 
 /** The caller authorizes repository content access before requesting history. */
