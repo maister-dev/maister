@@ -10,6 +10,7 @@ import { drizzle } from "drizzle-orm/node-postgres";
 import { chooseSelectOption, expectSelectedOption } from "./_seed/select-field";
 import { countRows, withE2EDb } from "./_seed/db";
 import { loadFixtures } from "./_seed/fixtures";
+import { stopScratchFixture } from "./_seed/scratch";
 
 import { declareStageDHostRegistryWriter } from "@/lib/db/stage-d-writer-capability";
 
@@ -439,10 +440,6 @@ test("E2E-SID-17 verifies real-server requestId dedup, ready-host pinned and Aut
       submittedPayloads[0]?.requestId,
     );
   } finally {
-    if (createdRunId) {
-      await withE2EDb((pool) =>
-        pool.query("DELETE FROM runs WHERE id = $1", [createdRunId]),
-      );
-    }
+    if (createdRunId) await stopScratchFixture(request, origin, createdRunId);
   }
 });

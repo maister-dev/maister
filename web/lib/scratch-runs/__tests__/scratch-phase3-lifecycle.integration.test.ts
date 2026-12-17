@@ -21,6 +21,7 @@ import { and, asc, desc, eq, isNull, sql } from "drizzle-orm";
 import { NextRequest } from "next/server";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
+import { sourceLocatorDigest } from "@/lib/project-source";
 import { installLocalPullRequestProvider } from "../../../../supervisor/test/fixtures/local-pr-provider";
 import { workspaceEvidenceDigest } from "../../../../runtime/workspace-prepare";
 import { mintAssignment, releaseAssignmentForRun } from "@/lib/execution-host/assignments";
@@ -281,6 +282,7 @@ async function startHarness(
   const projectSlug = `p3-proj-${mode.toLowerCase()}-${randomUUID().slice(0, 6)}`;
   const runnerId = `p3-runner-${mode.toLowerCase()}-${randomUUID().slice(0, 6)}`;
   const isRemote = mode !== "L";
+  const pathless = mode === "W" || mode === "H";
   const inaccessibleWebRepoPath = join(
     root,
     "inaccessible-from-web",
@@ -313,7 +315,9 @@ async function startHarness(
     name: `P3 ${mode} Project`,
     slug: projectSlug,
     taskKey: `P3${mode}`,
-    repoPath: isRemote ? inaccessibleWebRepoPath : repoDir,
+    sourceKind: pathless ? "remote" : "local",
+    sourceLocatorDigest: pathless ? sourceLocatorDigest(locator) : null,
+    repoPath: pathless ? null : isRemote ? inaccessibleWebRepoPath : repoDir,
     repoUrl: isRemote ? locator : null,
     mainBranch: "main",
     defaultRunnerId: runnerId,
@@ -1558,10 +1562,15 @@ describe.each<TransportMode>(["L", "D", "W", "H"])(
     }, 180_000);
 
     it.runIf(mode === "W" || mode === "H")(
-      "IT-RPW-10 IT-EDGE-RPW-07 steers a busy Scratch turn with a file on its owning supervisor",
+      "IT-RPW-10 IT-EDGE-RPW-07 IT-RPW-12 steers a busy Scratch turn with a file on its pathless project owner",
       async () => {
         const { db, projectId, runnerId, userId, supervisorRuntimeRoot, hostId } =
           harness;
+        const [source] = await db
+          .select({ kind: schema.projects.sourceKind, path: schema.projects.repoPath })
+          .from(schema.projects)
+          .where(eq(schema.projects.id, projectId));
+        expect(source).toEqual({ kind: "remote", path: null });
         const wrapper = join(supervisorRuntimeRoot, "bin", "claude-agent-acp");
         const original = await readFile(wrapper, "utf8");
         const fixture = join(
@@ -1674,7 +1683,7 @@ describe.each<TransportMode>(["L", "D", "W", "H"])(
       120_000,
     );
 
-    it("Scenarios 1–5: launch-options, initial turn, empty launch + 1st & 2nd subsequent text turns, Web restart restore, and supervisor restart restore", async () => {
+    it("IT-RPW-12 Scenarios 1–5: launch-options, initial turn, empty launch + 1st & 2nd subsequent text turns, Web restart restore, and supervisor restart restore", async () => {
       const { db, projectId, userId, runnerId, featureBranch, privateBranch } =
         harness;
 

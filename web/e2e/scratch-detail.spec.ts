@@ -13,6 +13,7 @@ import { test, expect } from "@playwright/test";
 
 import { singleValue, withE2EDb } from "./_seed/db";
 import { loadFixtures } from "./_seed/fixtures";
+import { stopScratchFixture } from "./_seed/scratch";
 import {
   E2E_HOLD_TURN_MARKER,
   STUB_SESSIONS_DIR,
@@ -796,9 +797,18 @@ test("E2E-SID-12 T29 Pending startup stage, busy + Attachment parity, requestId 
         [pendingRunId, source],
       );
       await pool.query(
-        `INSERT INTO scratch_runs(run_id, project_id, name, initial_prompt, base_branch, base_commit, dialog_status, pre_create_stage, created_by_user_id)
-         SELECT $1, project_id, 'Pending Startup UX', initial_prompt, base_branch, base_commit, 'Starting', 'pending_inputs', created_by_user_id
-           FROM scratch_runs WHERE run_id = $2`,
+        // The scheduler blocks pending_inputs without a launch capture.
+        // Publish the two rows atomically and keep delivery outside the UI test window.
+        `WITH pending AS (
+           INSERT INTO scratch_runs(run_id, project_id, name, initial_prompt, base_branch, base_commit, dialog_status, pre_create_stage, created_by_user_id)
+           SELECT $1, project_id, 'Pending Startup UX', initial_prompt, base_branch, base_commit, 'Starting', 'pending_inputs', created_by_user_id
+             FROM scratch_runs WHERE run_id = $2
+           RETURNING run_id, created_by_user_id
+         )
+         INSERT INTO scratch_turn_input_captures(id, run_id, turn_scope_key, actor_user_id, manifest_digest, next_attempt_at, deadline_at)
+         SELECT gen_random_uuid()::text, run_id, 'launch', created_by_user_id, repeat('a', 64),
+                now() + interval '5 minutes', now() + interval '10 minutes'
+           FROM pending`,
         [pendingRunId, source],
       );
 
@@ -1051,10 +1061,6 @@ test("E2E-SID-17 enforces private scratch run 404 for another user and real-serv
     );
   } finally {
     await otherContext.close();
-    if (runId) {
-      await withE2EDb((pool) =>
-        pool.query("DELETE FROM runs WHERE id = $1", [runId]),
-      );
-    }
+    if (runId) await stopScratchFixture(request, origin, runId);
   }
 });

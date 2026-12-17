@@ -1119,7 +1119,7 @@ describe("Phase 5 — Follow-Up Turns, Queue/Steer, Resume/Recover & Settlement 
   // Structured Ask delivery, and sender grant recheck on dequeue
   // -------------------------------------------------------------------------
   describe("T26 — IT-SID-11(b): Outbound steer gating, queue ordering, Structured Ask priority & dequeue grant recheck", () => {
-    it("queues busy message cleanly on outbound host even when adapter advertises steeringSupported=true (zero steer commands)", async () => {
+    it("IT-EDGE-RPW-08 queues a busy message on an older outbound host even when the adapter advertises steeringSupported=true (zero steer commands)", async () => {
       const env = await seedHostOwnedActiveScratchRun({
         dialogStatus: "Running",
         steeringSupported: true,
