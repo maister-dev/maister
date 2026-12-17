@@ -6,7 +6,7 @@ import { z } from "zod";
 
 import { runUnavailableTo404 } from "../../../workbench-lifecycle/route-utils";
 
-import { httpStatusForAuthz, requireActiveSession } from "@/lib/authz";
+import { httpStatusForAuthz, requireActiveSession, requireActiveUserById } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
 import { protectRunKnowledgeStream } from "@/lib/brain/knowledge-run-disclosure";
 import { isMaisterError } from "@/lib/errors";
@@ -31,6 +31,7 @@ const log = pino({
 function errorResponse(
   error: unknown,
   ids: { runId: string; objectId: string },
+  authorizedSizeBytes: bigint | null = null,
 ): NextResponse {
   const unavailable = runUnavailableTo404(error);
 
@@ -45,12 +46,36 @@ function errorResponse(
     );
 
     if (reason === "runtime_object_not_found" || reason === "source_access_revoked") {
-      return NextResponse.json({ message: "not found" }, { status: 404 });
+      return (
+        runUnavailableTo404(unavailableScratchRun()) ??
+        NextResponse.json(
+          {
+            code: "PRECONDITION",
+            message: "Run is unavailable",
+            details: { reason: "run_unavailable" },
+          },
+          { status: 404, headers: { "Cache-Control": "private, no-store" } },
+        )
+      );
     }
     if (reason === "runtime_object_range_invalid") {
       return NextResponse.json(
-        { code: error.code, message: error.message },
-        { status: 416 },
+        {
+          code: error.code,
+          message: error.message,
+          details: { reason: "runtime_object_range_invalid" },
+        },
+        {
+          status: 416,
+          headers: {
+            "Cache-Control": "private, no-store",
+            ...(authorizedSizeBytes !== null
+              ? {
+                  "Content-Range": `bytes */${authorizedSizeBytes.toString()}`,
+                }
+              : {}),
+          },
+        },
       );
     }
     // Error taxonomy: missing bytes 404 (catalogue retained), tombstone 410,
@@ -100,6 +125,7 @@ export async function GET(
   { params }: RouteParams,
 ): Promise<Response> {
   const { runId, objectId } = await params;
+  let authorizedSizeBytes: bigint | null = null;
 
   try {
     const sessionUser = await requireActiveSession();
@@ -114,6 +140,12 @@ export async function GET(
       throw unavailableScratchRun();
     }
     await authorizeRuntimeObjectContentActor(loaded, sessionUser.id);
+    if (
+      loaded.object.sizeBytes !== null &&
+      loaded.object.sizeBytes !== undefined
+    ) {
+      authorizedSizeBytes = loaded.object.sizeBytes;
+    }
     const range = parseSingleByteRange(request.headers.get("range"), {
       syntax: "runtime object Range must use a single byte range",
       bounds: "runtime object Range is invalid",
@@ -122,7 +154,11 @@ export async function GET(
       expected: loaded,
       authorizeWindow: loaded.projectId
         ? () => db.transaction(authorizeProjectObjectRead(loaded, sessionUser.id))
-        : () => authorizeRuntimeObjectContentActor(loaded, sessionUser.id),
+        : async () => {
+            if (loaded.localPackageId && !loaded.companyId)
+              await requireActiveUserById(sessionUser.id);
+            await authorizeRuntimeObjectContentActor(loaded, sessionUser.id);
+          },
       db,
       runId,
       objectId,
@@ -150,6 +186,7 @@ export async function GET(
     if (content.contentRange)
       headers.set("content-range", content.contentRange);
 
+
     const body = await protectRunKnowledgeStream(
       db,
       { kind: "user", userId: sessionUser.id },
@@ -168,6 +205,6 @@ export async function GET(
       headers,
     });
   } catch (error) {
-    return errorResponse(error, { runId, objectId });
+    return errorResponse(error, { runId, objectId }, authorizedSizeBytes);
   }
 }

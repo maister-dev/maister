@@ -3,7 +3,7 @@ import "server-only";
 import type { Db } from "./db";
 import type { ExecutionHost } from "@/lib/db/schema";
 
-import { and, asc, eq, inArray, isNull } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
 import pino from "pino";
 
 import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
@@ -14,7 +14,7 @@ import {
 } from "./selected-endpoint";
 import { usesHostWorkspacePreparation } from "./workspace-preparation";
 
-import { executionHostProjectGrants, executionHosts, projects } from "@/lib/db/schema";
+import { executionHosts, projects } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import { assertTaskLaunchUserAuthority } from "@/lib/tasks/launch-authority";
 
@@ -193,6 +193,63 @@ export function bindTaskLaunchPlacementToken(
     : settingsToken;
 }
 
+/**
+ * Single authority check for whether an execution host is currently eligible
+ * to be pinned for an active (unarchived) project, covering both configured
+ * direct endpoints and active outbound enrollment grants at the project's
+ * current source revision.
+ */
+export async function isPinnedHostInProjectScope(
+  db: Db,
+  projectId: string,
+  hostId: string,
+): Promise<boolean> {
+  if ((await eligibleDirectHostIds(db, projectId)).includes(hostId)) {
+    const [activeProject] = await db
+      .select({ id: projects.id })
+      .from(projects)
+      .where(and(eq(projects.id, projectId), isNull(projects.archivedAt)))
+      .limit(1);
+
+    return activeProject !== undefined;
+  }
+
+  const { rows } = await db.execute<{ allowed: boolean }>(sql`
+    SELECT true AS allowed
+    FROM projects project
+    JOIN execution_host_project_grants scope ON scope.project_id = project.id
+    JOIN execution_host_enrollments enrollment ON enrollment.host_id = scope.host_id
+    JOIN execution_hosts host ON host.id = scope.host_id
+    LEFT JOIN users owner ON owner.id = enrollment.owner_user_id
+    LEFT JOIN execution_host_project_offers offer ON offer.host_id = scope.host_id
+      AND offer.project_id = scope.project_id AND offer.revision = scope.offer_revision
+    WHERE project.id = ${projectId}
+      AND project.archived_at IS NULL
+      AND scope.host_id = ${hostId}
+      AND scope.source_revision = project.execution_host_source_revision::text
+      AND scope.revoked_at IS NULL
+      AND host.kind = 'outbound'
+      AND host.retired_at IS NULL
+      AND enrollment.credential_revoked_at IS NULL
+      AND (enrollment.owner_user_id IS NULL OR (owner.account_status = 'active'
+        AND offer.revision IS NOT NULL AND offer.withdrawn_at IS NULL))
+    LIMIT 1
+  `);
+
+  return rows[0]?.allowed === true;
+}
+
+/** Reject any unknown, foreign, revoked, retired, wrong-kind or archived-project pin uniformly. */
+export async function assertPinnedHostInProjectScope(
+  db: Db,
+  projectId: string,
+  hostId: string,
+): Promise<void> {
+  if (!(await isPinnedHostInProjectScope(db, projectId, hostId))) {
+    throw ineligibleHost();
+  }
+}
+
 /** An accepted launch checks the original identity against current operator eligibility. */
 export async function assertAcceptedTaskLaunchHost(
   db: Db,
@@ -200,15 +257,7 @@ export async function assertAcceptedTaskLaunchHost(
   executionHostId: string | null,
 ): Promise<void> {
   if (executionHostId === null) return;
-  const [host] = await db.select({ kind: executionHosts.kind, retiredAt: executionHosts.retiredAt }).from(executionHosts)
-    .where(eq(executionHosts.id, executionHostId));
-  if (host?.kind === "outbound" && !host.retiredAt) {
-    const [grant] = await db.select({ hostId: executionHostProjectGrants.hostId }).from(executionHostProjectGrants)
-      .where(and(eq(executionHostProjectGrants.hostId, executionHostId),
-        eq(executionHostProjectGrants.projectId, projectId), isNull(executionHostProjectGrants.revokedAt)));
-    if (grant) return;
-  } else if ((await eligibleDirectHostIds(db, projectId)).includes(executionHostId)) return;
-  throw ineligibleHost();
+  await assertPinnedHostInProjectScope(db, projectId, executionHostId);
 }
 
 export function assertBoundTaskLaunchHost(

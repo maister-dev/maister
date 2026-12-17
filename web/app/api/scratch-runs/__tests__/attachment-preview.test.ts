@@ -107,8 +107,10 @@ vi.mock("@/lib/scratch-runs/authorization", () => ({
 }));
 
 vi.mock("@/lib/services/workspace-media", () => ({
-  authorizeRunMediaReader: () => (...args: unknown[]) =>
-    authorizeMediaRef.value(...args),
+  authorizeRunMediaReader: (runId: string, userId: string) => async (db: unknown) => {
+    await authorizeMediaRef.value(db);
+    await authorizeDisclosureRef.value(db, { kind: "user", userId }, runId);
+  },
 }));
 
 vi.mock("@/lib/brain/knowledge-run-disclosure", () => ({

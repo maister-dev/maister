@@ -194,7 +194,7 @@ describe("UT-SID-09 canonical Scratch input validation, limits, replay digests, 
     );
     const exactJsonReq = new Request("http://localhost:3000/api/scratch-runs", {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json", origin: "http://localhost:3000" },
       body: exactJsonBody,
     }) as NextRequest;
     const parsedExact = await parseScratchRequest(
@@ -206,7 +206,7 @@ describe("UT-SID-09 canonical Scratch input validation, limits, replay digests, 
 
     const overJsonReq = new Request("http://localhost:3000/api/scratch-runs", {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json", origin: "http://localhost:3000" },
       body: `${exactJsonBody} `,
     }) as NextRequest;
 
@@ -265,7 +265,7 @@ describe("UT-SID-09 canonical Scratch input validation, limits, replay digests, 
     // launchKey + requestId mutual exclusion -> 400 CONFIG
     const bothKeysReq = new Request("http://localhost:3000/api/scratch-runs", {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json", origin: "http://localhost:3000" },
       body: JSON.stringify(
         baseLaunchPayload({
           launchKey: randomUUID(),
@@ -601,7 +601,7 @@ describe("UT-SID-09 canonical Scratch input validation, limits, replay digests, 
       await parseScratchRequest(
         new Request("http://localhost:3000/api/scratch-runs", {
           method: "POST",
-          headers: { "content-type": "application/json" },
+          headers: { "content-type": "application/json", origin: "http://localhost:3000" },
           body: JSON.stringify({
             projectId: pathCanary,
             baseBranch: filenameCanary,

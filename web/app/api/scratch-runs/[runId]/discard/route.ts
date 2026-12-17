@@ -39,6 +39,7 @@ import {
   closeOpenScratchPermissions,
   closeTerminalScratchPermissions,
 } from "@/lib/scratch-runs/open-permissions";
+import { assertInteractiveLaunchOrigin } from "@/lib/tasks/launch-http";
 
 // FIXME(any): dual drizzle-orm peer-dep variants.
 const { localPackages, runs, scratchRuns, workspaces } =
@@ -110,13 +111,15 @@ async function deleteSupervisorSessionIfLive(
 }
 
 export async function POST(
-  _req: Request,
+  req: Request,
   { params }: RouteParams,
 ): Promise<NextResponse> {
   const { runId } = await params;
 
   try {
     const sessionUser = await requireActiveSession();
+
+    assertInteractiveLaunchOrigin(req);
 
     log.debug(
       {

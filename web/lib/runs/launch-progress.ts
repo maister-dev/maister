@@ -10,9 +10,7 @@ export type LaunchStage =
   | "materializing"
   | "spawning"
   | "session_ready"
-  | "workspace_preparing"
-  | "inputs_publishing"
-  | "ready_for_create";
+  | "workspace_preparing";
 
 export const LAUNCH_STAGES: readonly LaunchStage[] = [
   "precondition",
@@ -21,8 +19,6 @@ export const LAUNCH_STAGES: readonly LaunchStage[] = [
   "spawning",
   "session_ready",
   "workspace_preparing",
-  "inputs_publishing",
-  "ready_for_create",
 ];
 
 export type LaunchProgressEvent = {
@@ -143,11 +139,18 @@ const SCRATCH_SAFE_CODE_MESSAGES: Readonly<Record<string, string>> = {
 
 const SCRATCH_REASON_FROM_INTERNAL: Readonly<Record<string, ScratchLaunchErrorReason>> = {
   launch_workspace_changed: "unsafe_to_retry",
+  workspace_input_changed: "unsafe_to_retry",
+  project_git_source_unavailable: "unsafe_to_retry",
   launch_execution_host_capacity: "capacity_exhausted",
   host_capacity_full: "capacity_exhausted",
   host_overloaded: "capacity_exhausted",
+  host_pressured: "capacity_exhausted",
   launch_execution_host_unavailable: "host_unavailable",
   launch_execution_host_draining: "host_unavailable",
+  project_binding_required: "host_unavailable",
+  facade_web_unreachable: "host_unavailable",
+  evidence_stale_or_missing: "host_unavailable",
+  outbound_lease_inactive: "host_unavailable",
   host_unavailable: "host_unavailable",
   host_not_ready: "host_unavailable",
   host_retired: "host_unavailable",
@@ -155,7 +158,11 @@ const SCRATCH_REASON_FROM_INTERNAL: Readonly<Record<string, ScratchLaunchErrorRe
   placement_unavailable: "host_unavailable",
   no_eligible_host: "host_unavailable",
   workspace_protocol_unsupported: "workspace_protocol_unsupported",
+  multi_window_upload_unsupported: "workspace_protocol_unsupported",
+  workspace_file_ref_unsupported: "workspace_protocol_unsupported",
+  data_plane_unsupported: "workspace_protocol_unsupported",
   runner_unqualified: "runner_unqualified",
+  launch_runner_readiness_required: "runner_unqualified",
   structured_ask_runner_unqualified: "runner_unqualified",
   file_limit_exceeded: "file_limit_exceeded",
   invalid_file_reference: "invalid_file_reference",
@@ -218,7 +225,9 @@ export function sanitizeScratchLaunchError(input: {
     typeof input.details?.reason === "string" ? input.details.reason : undefined;
   let reason: ScratchLaunchErrorReason | undefined =
     readScratchLaunchErrorReason(rawReason) ??
-    (rawReason ? SCRATCH_REASON_FROM_INTERNAL[rawReason] : undefined);
+    (rawReason && Object.hasOwn(SCRATCH_REASON_FROM_INTERNAL, rawReason)
+      ? SCRATCH_REASON_FROM_INTERNAL[rawReason]
+      : undefined);
 
   if (!reason && input.isCapacityConflict) {
     reason = "capacity_exhausted";
@@ -226,9 +235,12 @@ export function sanitizeScratchLaunchError(input: {
     reason = "host_unavailable";
   }
 
-  const message = reason
-    ? SCRATCH_SAFE_MESSAGES[reason]
-    : (SCRATCH_SAFE_CODE_MESSAGES[code] ?? SCRATCH_SAFE_CODE_MESSAGES.INTERNAL);
+  const message =
+    reason && Object.hasOwn(SCRATCH_SAFE_MESSAGES, reason)
+      ? SCRATCH_SAFE_MESSAGES[reason]
+      : Object.hasOwn(SCRATCH_SAFE_CODE_MESSAGES, code)
+        ? SCRATCH_SAFE_CODE_MESSAGES[code]
+        : SCRATCH_SAFE_CODE_MESSAGES.INTERNAL;
   const retryable = reason
     ? RETRYABLE_SCRATCH_REASONS.has(reason)
     : code === "EXECUTOR_UNAVAILABLE";

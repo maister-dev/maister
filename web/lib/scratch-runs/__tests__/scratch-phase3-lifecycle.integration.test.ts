@@ -1705,7 +1705,7 @@ describe.each<TransportMode>(["L", "D", "W", "H"])(
             `http://localhost/api/scratch-runs/${run2Id}/recover`,
             {
               method: "POST",
-              headers: { "content-type": "application/json" },
+              headers: { origin: "http://localhost", "content-type": "application/json" },
               body: JSON.stringify({ prompt: fixturePrompt(supRestartReply) }),
             },
           ),

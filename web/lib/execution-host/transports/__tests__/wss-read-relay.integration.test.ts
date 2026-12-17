@@ -1697,6 +1697,7 @@ it("IT-SID-05(i): WSS multi-window upload returns early connector error immediat
     const pubKey = publicKey
       .export({ format: "der", type: "spki" })
       .toString("base64url");
+    const hostKey = `eh_${hostId.replace(/-/g, "").slice(0, 24)}`;
     const bootId = `boot-${hostId.slice(0, 8)}`;
     const storeId = `store-${hostId.slice(0, 8)}`;
     const effectiveOperations = [
@@ -1710,7 +1711,7 @@ it("IT-SID-05(i): WSS multi-window upload returns early connector error immediat
       await tx.insert(executionHosts).values({
         id: hostId,
         kind: "outbound",
-        hostKey: `eh_${hostId.replace(/-/g, "").slice(0, 24)}`,
+        hostKey,
         displayName: "WSS Final Reply Host",
         transport: { kind: "outbound" },
         capabilities: {},
@@ -1872,6 +1873,7 @@ it("IT-SID-05(i): WSS multi-window upload returns early connector error immediat
                 status: 200,
                 body: {
                   dataPlaneVersion: "execution-host-data-plane.v1",
+                  hostKey,
                   bootId,
                   storeId,
                   eventStream: true,

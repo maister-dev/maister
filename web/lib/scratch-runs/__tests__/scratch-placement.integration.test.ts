@@ -964,7 +964,7 @@ it.each(["succeeded", "refused", "private_sql_failure"] as const)(
       const response = await recoverRoute(
         new NextRequest(`http://localhost/api/scratch-runs/${runId}/recover`, {
           method: "POST",
-          headers: { "content-type": "application/json" },
+          headers: { origin: "http://localhost", "content-type": "application/json" },
           body: JSON.stringify({ prompt }),
         }),
         { params: Promise.resolve({ runId }) },
@@ -1309,7 +1309,7 @@ describe("scratch run placement (ADR-166 Q1–Q3)", () => {
     const response = await recoverRoute(
       new NextRequest(`http://localhost/api/scratch-runs/${runId}/recover`, {
         method: "POST",
-        headers: { "content-type": "application/json" },
+        headers: { origin: "http://localhost", "content-type": "application/json" },
         body: JSON.stringify({ prompt: "continue" }),
       }),
       { params: Promise.resolve({ runId }) },
@@ -1402,7 +1402,7 @@ describe("scratch run placement (ADR-166 Q1–Q3)", () => {
     return recoverRoute(
       new NextRequest(`http://localhost/api/scratch-runs/${runId}/recover`, {
         method: "POST",
-        headers: { "content-type": "application/json" },
+        headers: { origin: "http://localhost", "content-type": "application/json" },
         body: JSON.stringify({ prompt: "continue" }),
       }),
       { params: Promise.resolve({ runId }) },
@@ -1604,7 +1604,7 @@ describe("scratch run placement (ADR-166 Q1–Q3)", () => {
     const response = await recoverRoute(
       new NextRequest(`http://localhost/api/scratch-runs/${runId}/recover`, {
         method: "POST",
-        headers: { "content-type": "application/json" },
+        headers: { origin: "http://localhost", "content-type": "application/json" },
         body: JSON.stringify({ prompt: "continue after the crash" }),
       }),
       { params: Promise.resolve({ runId }) },

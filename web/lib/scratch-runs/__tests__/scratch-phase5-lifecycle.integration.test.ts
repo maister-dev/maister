@@ -2491,6 +2491,7 @@ describe("Phase 5 — Follow-Up Turns, Queue/Steer, Resume/Recover & Settlement 
       const res1 = await postScratchDiscard(
         new Request("http://localhost/api/scratch-runs/discard", {
           method: "POST",
+          headers: { origin: "http://localhost" },
         }),
         { params: Promise.resolve({ runId: pending.runId }) },
       );
@@ -2509,6 +2510,7 @@ describe("Phase 5 — Follow-Up Turns, Queue/Steer, Resume/Recover & Settlement 
       const res2 = await postScratchDiscard(
         new Request("http://localhost/api/scratch-runs/discard", {
           method: "POST",
+          headers: { origin: "http://localhost" },
         }),
         { params: Promise.resolve({ runId: pending.runId }) },
       );
@@ -2610,6 +2612,8 @@ describe("Phase 5 — Follow-Up Turns, Queue/Steer, Resume/Recover & Settlement 
         workspaceId: running.workspaceId,
         manifestDigest: provSha,
         state: "publishing",
+        leaseToken: randomUUID(),
+        leaseExpiresAt: new Date(Date.now() + 30_000),
         deadlineAt: new Date(Date.now() + 60_000),
       });
       await db.insert(schema.scratchTurnInputItems).values({

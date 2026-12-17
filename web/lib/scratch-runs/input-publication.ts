@@ -492,6 +492,7 @@ async function publishClaimedCapture(
           retentionClass: "run",
         },
         {
+          allowScratchUploadPrefix: true,
           assertCommit: async (tx) => {
             await lockScratchRunRows(tx, capture.runId);
             await assertScratchPublicationOwner(tx, captureId, leaseToken);

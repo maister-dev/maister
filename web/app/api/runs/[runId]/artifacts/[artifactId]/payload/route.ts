@@ -21,7 +21,10 @@ import {
 import { getDb } from "@/lib/db/client";
 import * as schemaModule from "@/lib/db/schema";
 import { isMaisterError } from "@/lib/errors";
-import { openRuntimeObjectContent } from "@/lib/execution-host/runtime-objects";
+import {
+  getRuntimeObjectForRun,
+  openRuntimeObjectContent,
+} from "@/lib/execution-host/runtime-objects";
 import {
   boundArtifactText,
   resolveArtifactContent,
@@ -114,7 +117,11 @@ function httpStatusForAuthz(code: string): number | null {
   return null;
 }
 
-function errorResponse(err: unknown, runId: string): NextResponse {
+function errorResponse(
+  err: unknown,
+  runId: string,
+  authorizedSizeBytes: bigint | null = null,
+): NextResponse {
   const unavailable = runUnavailableTo404(err);
 
   if (unavailable) return unavailable;
@@ -137,8 +144,22 @@ function errorResponse(err: unknown, runId: string): NextResponse {
 
     if (reason === "runtime_object_range_invalid") {
       return NextResponse.json(
-        { code: err.code, message: err.message },
-        { status: 416 },
+        {
+          code: err.code,
+          message: err.message,
+          details: { reason: "runtime_object_range_invalid" },
+        },
+        {
+          status: 416,
+          headers: {
+            "Cache-Control": "private, no-store",
+            ...(authorizedSizeBytes !== null
+              ? {
+                  "Content-Range": `bytes */${authorizedSizeBytes.toString()}`,
+                }
+              : {}),
+          },
+        },
       );
     }
     // Error taxonomy: missing host bytes 404, tombstone 410, failed
@@ -272,19 +293,38 @@ export async function GET(
     }
 
     if (locator.kind === "execution-object") {
-      const { object, content, recheck } = await openRuntimeObjectContent({
-        authorizeWindow: authorizeContent,
-        db: db as unknown as ExecutionHostDb,
-        runId,
-        objectId: locator.objectId,
-        signal: req.signal,
-        range: preview
-          ? { start: 0, end: ARTIFACT_PREVIEW_MAX_BYTES - 1 }
-          : parseSingleByteRange(req.headers.get("range"), {
-              syntax: "artifact payload Range must be one bounded byte range",
-              bounds: "artifact payload Range is invalid",
-            }),
-      });
+      let opened: Awaited<ReturnType<typeof openRuntimeObjectContent>>;
+
+      try {
+        opened = await openRuntimeObjectContent({
+          authorizeWindow: authorizeContent,
+          db: db as unknown as ExecutionHostDb,
+          runId,
+          objectId: locator.objectId,
+          signal: req.signal,
+          range: preview
+            ? { start: 0, end: ARTIFACT_PREVIEW_MAX_BYTES - 1 }
+            : parseSingleByteRange(req.headers.get("range"), {
+                syntax: "artifact payload Range must be one bounded byte range",
+                bounds: "artifact payload Range is invalid",
+              }),
+        });
+      } catch (err) {
+        if (
+          isMaisterError(err) &&
+          err.details?.reason === "runtime_object_range_invalid"
+        ) {
+          const loaded = await getRuntimeObjectForRun({
+            db: db as unknown as ExecutionHostDb,
+            runId,
+            objectId: locator.objectId,
+          }).catch(() => null);
+
+          return errorResponse(err, runId, loaded?.object.sizeBytes ?? null);
+        }
+        throw err;
+      }
+      const { object, content, recheck } = opened;
       const headers = new Headers({
         ...safeDownloadHeaders({
           fileName: locator.mediaName ?? object.logicalName,

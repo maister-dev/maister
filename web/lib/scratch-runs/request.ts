@@ -96,12 +96,10 @@ function assertPromptAndMessageRules(parsed: unknown, fileCount: number): void {
   }
 }
 
-async function readAndValidateUploadedFiles(
-  files: readonly File[],
-): Promise<ScratchUploadedFileInput[]> {
-  if (files.length > SCRATCH_MAX_UPLOAD_FILES) {
+function assertUploadFileCount(fileCount: number): void {
+  if (fileCount > SCRATCH_MAX_UPLOAD_FILES) {
     log.warn(
-      { reason: "file_limit_exceeded", fileCount: files.length },
+      { reason: "file_limit_exceeded", fileCount },
       "scratch multipart exceeds max file count",
     );
     throw new MaisterError(
@@ -110,6 +108,12 @@ async function readAndValidateUploadedFiles(
       { details: { reason: "file_limit_exceeded" } },
     );
   }
+}
+
+async function readAndValidateUploadedFiles(
+  files: readonly File[],
+): Promise<ScratchUploadedFileInput[]> {
+  assertUploadFileCount(files.length);
 
   const declaredTotal = files.reduce((sum, file) => sum + file.size, 0);
 
@@ -198,6 +202,16 @@ export async function parseScratchRequest<TSchema extends ZodTypeAny>(
   const type = parseMediaType(req.headers.get("content-type"));
 
   if (type === "application/json") {
+    try {
+      assertInteractiveLaunchOrigin(req);
+    } catch (err) {
+      log.warn(
+        { reason: "cross_site_json_refused" },
+        "scratch json origin check refused request",
+      );
+      throw err;
+    }
+
     const payload = await readBoundedJson(req, SCRATCH_MAX_JSON_BODY_BYTES, {
       contentType: "Unsupported content type: expected application/json",
       missing: "Malformed JSON body: empty body",
@@ -218,7 +232,9 @@ export async function parseScratchRequest<TSchema extends ZodTypeAny>(
   }
 
   if (type !== "multipart/form-data") {
-    throw new MaisterError("CONFIG", "Unsupported content type");
+    throw new MaisterError("CONFIG", "Unsupported content type", {
+      details: { reason: "validation_error" },
+    });
   }
 
   // Strictly enforce same-origin check before reading or parsing multipart data.
@@ -248,13 +264,16 @@ export async function parseScratchRequest<TSchema extends ZodTypeAny>(
     throw new MaisterError(
       "CONFIG",
       "Multipart request must contain only one payload field",
+      { details: { reason: "validation_error" } },
     );
   }
 
   const payloadEntry = payloadEntries[0] ?? null;
 
   if (typeof payloadEntry !== "string") {
-    throw new MaisterError("CONFIG", "Multipart payload field is required");
+    throw new MaisterError("CONFIG", "Multipart payload field is required", {
+      details: { reason: "validation_error" },
+    });
   }
 
   if (Buffer.byteLength(payloadEntry, "utf8") > SCRATCH_MAX_JSON_BODY_BYTES) {
@@ -272,7 +291,9 @@ export async function parseScratchRequest<TSchema extends ZodTypeAny>(
   try {
     payload = JSON.parse(payloadEntry);
   } catch {
-    throw new MaisterError("CONFIG", "Malformed multipart payload JSON");
+    throw new MaisterError("CONFIG", "Malformed multipart payload JSON", {
+      details: { reason: "validation_error" },
+    });
   }
 
   const rawFileEntries = formData.getAll("files");
@@ -284,6 +305,7 @@ export async function parseScratchRequest<TSchema extends ZodTypeAny>(
       throw new MaisterError(
         "CONFIG",
         "Multipart files entries must be binary files",
+        { details: { reason: "validation_error" } },
       );
     }
     fileEntries.push(entry);
@@ -292,6 +314,9 @@ export async function parseScratchRequest<TSchema extends ZodTypeAny>(
   const body = parsePayloadWithSchema<z.infer<TSchema>>(payload, schema);
 
   assertPromptAndMessageRules(body, fileEntries.length);
+  // Enforce the upload count ceiling before scanning `livePreviewCapture.${index}`
+  // so repeated `FormData.getAll` scans stay bounded at O(N).
+  assertUploadFileCount(fileEntries.length);
 
   const livePreviewReceipts = fileEntries.map((_, index) => {
     const parts = formData.getAll(`livePreviewCapture.${index}`);
@@ -302,7 +327,9 @@ export async function parseScratchRequest<TSchema extends ZodTypeAny>(
       typeof parts[0] !== "string" ||
       parts[0].length > 1070
     ) {
-      throw new MaisterError("CONFIG", "Invalid live preview part receipt");
+      throw new MaisterError("CONFIG", "Invalid live preview part receipt", {
+        details: { reason: "validation_error" },
+      });
     }
 
     return parts[0];

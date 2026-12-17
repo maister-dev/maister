@@ -509,6 +509,7 @@ describe("PATCH /api/scratch-runs/[runId]", () => {
     const res = await routeMod.PATCH(
       new Request(`http://localhost/${runId}`, {
         method: "PATCH",
+        headers: { origin: "http://localhost", "content-type": "application/json" },
         body: JSON.stringify(body),
       }),
       { params: Promise.resolve({ runId }) },

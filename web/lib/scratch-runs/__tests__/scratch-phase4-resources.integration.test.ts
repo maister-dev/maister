@@ -346,7 +346,7 @@ describe("Phase 4 — Durable Scratch Launch Resources (T22–T24)", () => {
     // 3. Same via HTTP route BEFORE SSE -> JSON 409 with sanitized reason
     const conflictReq = new Request("http://localhost:3000/api/scratch-runs", {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: { origin: "http://localhost:3000", "content-type": "application/json" },
       body: JSON.stringify(
         buildBody({
           requestId,
@@ -370,7 +370,7 @@ describe("Phase 4 — Durable Scratch Launch Resources (T22–T24)", () => {
     // 4. launchKey + requestId combined -> 400 CONFIG
     const bothReq = new Request("http://localhost:3000/api/scratch-runs", {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: { origin: "http://localhost:3000", "content-type": "application/json" },
       body: JSON.stringify(
         buildBody({
           launchKey: randomUUID(),

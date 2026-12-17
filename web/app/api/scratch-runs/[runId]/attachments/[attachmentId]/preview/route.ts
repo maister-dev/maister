@@ -15,10 +15,7 @@ import {
   requireActiveSession,
   requireActiveUserById,
 } from "@/lib/authz";
-import {
-  assertRunKnowledgeDisclosure,
-  protectRunKnowledgeStream,
-} from "@/lib/brain/knowledge-run-disclosure";
+import { protectRunKnowledgeStream } from "@/lib/brain/knowledge-run-disclosure";
 import { getDb } from "@/lib/db/client";
 import { runs, scratchAttachments } from "@/lib/db/schema";
 import { isMaisterError, MaisterError } from "@/lib/errors";
@@ -101,11 +98,6 @@ export async function GET(request: Request, { params }: Context) {
           authMode: "user",
         });
         await authorizeRunMediaReader(runId, user.id)(tx);
-        await assertRunKnowledgeDisclosure(
-          tx,
-          { kind: "user", userId: user.id },
-          runId,
-        );
       } else if (run.localPackageId) {
         const current = await requireActiveUserById(user.id);
 
@@ -250,7 +242,7 @@ export async function GET(request: Request, { params }: Context) {
           view,
           byteSize: content.contentLength,
         },
-        "[FIX:SID-12] guarded Scratch attachment download",
+        "guarded Scratch attachment download",
       );
 
       return new Response(body, { headers });

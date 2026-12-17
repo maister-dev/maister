@@ -56,7 +56,7 @@ describe("IT-CLIP-04 & IT-EDGE-CLIP-01 Scratch multipart message parsing, CSRF g
       "http://localhost:3000/api/scratch-runs/run/messages",
       {
         method: "POST",
-        headers: { "content-type": "application/json" },
+        headers: { "content-type": "application/json", origin: "http://localhost:3000" },
         body: JSON.stringify({ content: "", attachments: [] }),
       },
     ) as NextRequest;

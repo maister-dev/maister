@@ -5,6 +5,7 @@ import type { NextResponse } from "next/server";
 
 import { privateJson } from "@/lib/api/private-json";
 import { isMaisterError, type MaisterError } from "@/lib/errors";
+import { HOST_PRESSURED_REASON } from "@/lib/execution-host/host-pressure";
 import { SCRATCH_LAUNCH_ERROR_REASONS } from "@/lib/runs/launch-progress";
 import { isRunUnavailableError } from "@/lib/scratch-runs/visibility";
 import { SCRATCH_SHARE_CONFIRMATION_REQUIRED } from "@/lib/scratch-runs/visibility-contract";
@@ -49,6 +50,20 @@ const FORWARDED_DETAILS: Readonly<Record<string, readonly string[]>> = {
   unsafe_to_retry: [],
   scratch_branch_attachment_unavailable: [],
   validation_error: [],
+  answer_media_delivery_unavailable: [],
+  decoder_busy: [],
+  invalid_media: [],
+  sender_grant_revoked: [],
+  workspace_input_changed: [],
+  addressed_stop_pending: [],
+  multi_window_upload_unsupported: [],
+  data_plane_unsupported: [],
+  evidence_stale_or_missing: [],
+  outbound_lease_inactive: [],
+  [HOST_PRESSURED_REASON]: [],
+  host_ineligible: [],
+  invalid_placement: [],
+  launch_workspace_changed: [],
 };
 
 function httpStatusForError(err: MaisterError): number {
@@ -96,7 +111,10 @@ export function scratchRouteErrorResponse(
     const details = err.details as Record<string, unknown> | undefined;
     const rawReason = details?.reason;
     const reason = typeof rawReason === "string" ? rawReason : undefined;
-    const forwarded = reason ? FORWARDED_DETAILS[reason] : undefined;
+    const forwarded =
+      reason && Object.hasOwn(FORWARDED_DETAILS, reason)
+        ? FORWARDED_DETAILS[reason]
+        : undefined;
 
     if (status === 404 || status === 403 || status === 409) {
       ctx.log.warn(
@@ -107,7 +125,7 @@ export function scratchRouteErrorResponse(
           status,
           ...(reason ? { reason } : {}),
         },
-        "[FIX] scratch route refused",
+        "scratch route refused",
       );
     } else if (status >= 500) {
       ctx.log.error(
@@ -132,7 +150,12 @@ export function scratchRouteErrorResponse(
                 reason,
                 ...Object.fromEntries(
                   forwarded
-                    .filter((key) => typeof details?.[key] === "string")
+                    .filter(
+                      (key) =>
+                        details !== undefined &&
+                        Object.hasOwn(details, key) &&
+                        typeof details[key] === "string",
+                    )
                     .map((key) => [key, details?.[key]]),
                 ),
               },

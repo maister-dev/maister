@@ -118,7 +118,8 @@ const fakeDb: FakeDb = {
   execute: async () => ({ rows: state.enrolledChoices }),
 };
 
-vi.mock("@/lib/authz", () => ({
+vi.mock("@/lib/authz", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/authz")>()),
   requireActiveSession: mocks.requireActiveSession,
 }));
 vi.mock("@/lib/project-action-authority", async (importOriginal) => ({
@@ -364,7 +365,8 @@ describe("GET /api/scratch-runs/launch-options", () => {
 
     expect(res.status).toBe(409);
     expect(body.code).toBe("PRECONDITION");
-    expect(body.message).toContain(projectB.id);
+    expect(body.message).toBe("Project is not available");
+    expect(body.message).not.toContain(projectB.id);
     expect(mocks.listBranches).not.toHaveBeenCalled();
   });
 

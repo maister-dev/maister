@@ -21,7 +21,6 @@ import {
   assertRunKnowledgeDisclosure,
   isRunKnowledgeUnavailable,
 } from "@/lib/brain/knowledge-run-disclosure";
-import { SCRATCH_UPLOAD_PREFIX } from "@/lib/scratch-runs/attachments";
 import { assertLocalPackageAssistantActor } from "@/lib/scratch-runs/authorization";
 import { authorizeProjectScratchRun } from "@/lib/scratch-runs/visibility";
 import { authorizeRunMediaReader } from "@/lib/services/workspace-media";
@@ -69,30 +68,26 @@ async function assertNotProvisionalScratchObject(
   if (loaded.runKind !== "scratch") return;
 
   const db = getDb();
-  const [committed] = await db
-    .select({ id: scratchAttachments.id })
-    .from(scratchAttachments)
-    .where(
-      and(
-        eq(scratchAttachments.runId, loaded.object.runId),
-        or(
-          eq(scratchAttachments.runtimeObjectId, loaded.object.id),
-          and(
-            eq(scratchAttachments.kind, "uploaded_file"),
+
+  if (loaded.object.kind === "attachment") {
+    const [committed] = await db
+      .select({ id: scratchAttachments.id })
+      .from(scratchAttachments)
+      .where(
+        and(
+          eq(scratchAttachments.runId, loaded.object.runId),
+          eq(scratchAttachments.kind, "uploaded_file"),
+          or(
+            eq(scratchAttachments.runtimeObjectId, loaded.object.id),
             eq(scratchAttachments.value, loaded.object.id),
           ),
         ),
-      ),
-    )
-    .limit(1);
+      )
+      .limit(1);
 
-  if (committed) return;
+    if (!committed) throw runtimeObjectNotFound();
 
-  if (
-    loaded.object.logicalName.startsWith(SCRATCH_UPLOAD_PREFIX) ||
-    loaded.object.logicalName.startsWith("scratch-upload/")
-  ) {
-    throw runtimeObjectNotFound();
+    return;
   }
 
   const [provisionalItem] = await db
@@ -133,7 +128,6 @@ export async function authorizeRuntimeObjectActor(
   assertNativeObjectVisibility(loaded);
   if (loaded.object.logicalName === WORKSPACE_CAPTURE_OBJECT_NAME)
     return authorizeCapturedObject(loaded, userId);
-  await assertNotProvisionalScratchObject(loaded);
 
   if (loaded.companyId) {
     try {
@@ -143,12 +137,11 @@ export async function authorizeRuntimeObjectActor(
         error instanceof MaisterError &&
         error.details?.reason === "run_unavailable"
       ) {
-        throw new MaisterError("PRECONDITION", "runtime object was not found", {
-          details: { reason: "runtime_object_not_found" },
-        });
+        throw runtimeObjectNotFound();
       }
       throw error;
     }
+    await assertNotProvisionalScratchObject(loaded);
 
     return;
   }
@@ -168,13 +161,12 @@ export async function authorizeRuntimeObjectActor(
       { kind: "user", userId },
       loaded.object.runId,
     );
+    await assertNotProvisionalScratchObject(loaded);
 
     return;
   }
   if (!loaded.localPackageId) {
-    throw new MaisterError("PRECONDITION", "runtime object was not found", {
-      details: { reason: "runtime_object_not_found" },
-    });
+    throw runtimeObjectNotFound();
   }
 
   try {
@@ -190,10 +182,9 @@ export async function authorizeRuntimeObjectActor(
     if (!(error instanceof MaisterError) || error.code !== "UNAUTHORIZED") {
       throw error;
     }
-    throw new MaisterError("PRECONDITION", "runtime object was not found", {
-      details: { reason: "runtime_object_not_found" },
-    });
+    throw runtimeObjectNotFound();
   }
+  await assertNotProvisionalScratchObject(loaded);
 }
 
 /** Repository-derived bytes require a content grant in addition to metadata access. */
@@ -204,7 +195,6 @@ export async function authorizeRuntimeObjectContentActor(
   assertNativeObjectVisibility(loaded);
   if (loaded.object.logicalName === WORKSPACE_CAPTURE_OBJECT_NAME)
     return authorizeCapturedObject(loaded, userId);
-  await assertNotProvisionalScratchObject(loaded);
 
   if (loaded.projectId) {
     if (loaded.runKind === "scratch") {
@@ -222,6 +212,7 @@ export async function authorizeRuntimeObjectContentActor(
       { kind: "user", userId },
       loaded.object.runId,
     );
+    await assertNotProvisionalScratchObject(loaded);
 
     return;
   }

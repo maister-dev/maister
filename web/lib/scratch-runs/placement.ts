@@ -4,15 +4,23 @@ import type { Db } from "@/lib/execution-host/db";
 import type { TaskLaunchPlacementPolicy } from "@/lib/tasks/launch-schema";
 import type { projects } from "@/lib/db/schema";
 
-import { eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, isNotNull } from "drizzle-orm";
 
-import { executionHosts } from "@/lib/db/schema";
-import { isMaisterError } from "@/lib/errors";
+import {
+  executionHostEnrollments,
+  executionHostPressure,
+  executionHosts,
+} from "@/lib/db/schema";
+import { isMaisterError, MaisterError } from "@/lib/errors";
 import { evaluateHostCapability } from "@/lib/execution-host/capability-decision";
 import { readActiveDeliveryLease } from "@/lib/execution-host/enrollment/session-lease";
 import { getHostByKey } from "@/lib/execution-host/hosts";
-import { eligibleDirectHostIds } from "@/lib/execution-host/project-preference";
 import {
+  assertPinnedHostInProjectScope,
+  eligibleDirectHostIds,
+} from "@/lib/execution-host/project-preference";
+import {
+  configuredExecutionEndpointForHost,
   configuredSelectedExecutionEndpoint,
   selectedEndpointAllowsProject,
 } from "@/lib/execution-host/selected-endpoint";
@@ -59,6 +67,64 @@ export type ResolvedScratchPlacementPolicy = Readonly<{
   pinnedLocalHostId?: string;
 }>;
 
+const MAX_ENROLLED_CHOICE_PAGES = 50;
+
+function ineligibleHostError(): MaisterError {
+  return new MaisterError(
+    "PRECONDITION",
+    "The selected execution host is not eligible for this project",
+    { details: { reason: "host_ineligible" } },
+  );
+}
+
+function isDefaultDirectHost(
+  project: ScratchPlacementProject,
+  host: { id: string; hostKey: string; kind: string },
+): boolean {
+  if (host.kind !== "local_direct") return false;
+  if (project.defaultExecutionHostId !== null) {
+    return project.defaultExecutionHostId === host.id;
+  }
+  if (project.executionHostAutoPlacement) return false;
+  const selectedEndpoint = configuredSelectedExecutionEndpoint();
+
+  return (
+    selectedEndpoint !== null &&
+    selectedEndpoint.hostKey === host.hostKey &&
+    selectedEndpointAllowsProject(project.id, selectedEndpoint.hostKey)
+  );
+}
+
+async function listAllEnrolledLaunchChoices(
+  db: Db,
+  project: ScratchPlacementProject,
+  actorId: string,
+): Promise<Array<{ id: string; displayName: string }>> {
+  const hosts: Array<{ id: string; displayName: string }> = [];
+  const seenCursors = new Set<string>();
+  let cursor: string | undefined;
+
+  for (
+    let pageIndex = 0;
+    pageIndex < MAX_ENROLLED_CHOICE_PAGES;
+    pageIndex += 1
+  ) {
+    const url = cursor
+      ? `http://localhost/enrolled-hosts?cursor=${encodeURIComponent(cursor)}`
+      : undefined;
+    const page = await projectEnrolledLaunchChoices(db, project, actorId, url);
+
+    hosts.push(...page.hosts);
+    if (!page.nextCursor || seenCursors.has(page.nextCursor)) {
+      break;
+    }
+    seenCursors.add(page.nextCursor);
+    cursor = page.nextCursor;
+  }
+
+  return hosts;
+}
+
 /**
  * Single effective Scratch placement resolver shared by launch-options
  * discovery and launch admission.
@@ -67,7 +133,7 @@ export type ResolvedScratchPlacementPolicy = Readonly<{
  * - Implicit configured direct supervisor (`MAISTER_SELECTED_EXECUTION_HOST_KEY`)
  * - Project default direct supervisor
  * - Project default enrolled outbound supervisor
- * - Explicit pinned supervisor (direct, outbound, or non-host-prepared local)
+ * - Explicit pinned supervisor (direct or outbound, strictly verified in scope)
  * - Automatic placement (`anyEligible`)
  * - Local Web-managed worktree mode (`local_direct`)
  */
@@ -87,13 +153,22 @@ export async function resolveScratchEffectivePlacement(
       };
     }
 
+    await assertPinnedHostInProjectScope(
+      db,
+      project.id,
+      requestedPlacement.executionHostId,
+    );
+
     const [host] = await db
       .select()
       .from(executionHosts)
       .where(eq(executionHosts.id, requestedPlacement.executionHostId))
       .limit(1);
 
-    if (host && host.kind === "outbound") {
+    if (!host || host.retiredAt) {
+      throw ineligibleHostError();
+    }
+    if (host.kind === "outbound") {
       return {
         mode: "explicit_pinned_outbound",
         policy: requestedPlacement,
@@ -102,34 +177,23 @@ export async function resolveScratchEffectivePlacement(
         addressed: true,
       };
     }
-    if (host && usesHostWorkspacePreparation(host)) {
+    if (usesHostWorkspacePreparation(host)) {
+      const endpoint = configuredExecutionEndpointForHost(host.hostKey);
+      const useDirectDefaultPolicy =
+        isDefaultDirectHost(project, host) &&
+        endpoint?.maxConcurrentRuns === undefined;
+
       return {
         mode: "explicit_pinned_direct",
-        policy: requestedPlacement,
+        policy: useDirectDefaultPolicy ? null : requestedPlacement,
         inherited: false,
         targetHostId: host.id,
         addressed: true,
-      };
-    }
-    if (host) {
-      return {
-        mode: "local_direct",
-        policy: null,
-        inherited: false,
-        targetHostId: host.id,
-        addressed: false,
-        pinnedLocalHostId: host.id,
+        ...(useDirectDefaultPolicy ? { pinnedLocalHostId: host.id } : {}),
       };
     }
 
-    // Unknown or retired host ID: stay addressed so downstream source/admission checks fail closed.
-    return {
-      mode: "explicit_pinned_outbound",
-      policy: requestedPlacement,
-      inherited: false,
-      targetHostId: requestedPlacement.executionHostId,
-      addressed: true,
-    };
+    throw ineligibleHostError();
   }
 
   if (project.executionHostAutoPlacement) {
@@ -167,7 +231,7 @@ export async function resolveScratchEffectivePlacement(
         addressed: true,
       };
     }
-    if (host) {
+    if (host && !host.retiredAt) {
       return {
         mode: "local_direct",
         policy: null,
@@ -195,11 +259,24 @@ export async function resolveScratchEffectivePlacement(
   ) {
     const host = await getHostByKey(db, selectedEndpoint.hostKey);
 
+    if (host && !host.retiredAt && !usesHostWorkspacePreparation(host)) {
+      return {
+        mode: "local_direct",
+        policy: null,
+        inherited: true,
+        targetHostId: host.id,
+        addressed: false,
+      };
+    }
+
     return {
       mode: "implicit_configured_direct",
       policy: null,
       inherited: true,
-      targetHostId: host && usesHostWorkspacePreparation(host) ? host.id : null,
+      targetHostId:
+        host && !host.retiredAt && usesHostWorkspacePreparation(host)
+          ? host.id
+          : null,
       addressed: true,
     };
   }
@@ -308,9 +385,13 @@ export async function resolveScratchLaunchPlacementOptions(
   actorId: string,
   requestedPlacement?: TaskLaunchPlacementPolicy,
 ): Promise<ScratchPlacementOptions> {
-  const [resolved, enrolled, directIds] = await Promise.all([
-    resolveScratchEffectivePlacement(db, project, requestedPlacement),
-    projectEnrolledLaunchChoices(db, project, actorId),
+  const resolved = await resolveScratchEffectivePlacement(
+    db,
+    project,
+    requestedPlacement,
+  );
+  const [enrolledHosts, directIds] = await Promise.all([
+    listAllEnrolledLaunchChoices(db, project, actorId),
     eligibleDirectHostIds(db, project.id),
   ]);
 
@@ -337,19 +418,38 @@ export async function resolveScratchLaunchPlacementOptions(
   // verified source (possibly beyond the first picker page) can expose facts.
   const candidateIds = [
     ...new Set([
-      ...enrolled.hosts.map(({ id }) => id),
+      ...enrolledHosts.map(({ id }) => id),
       ...directIds,
       ...(branchHostId ? [branchHostId] : []),
     ]),
   ];
-  const hostRows =
+  const [hostRows, pressuredRows, drainingRows] =
     candidateIds.length > 0
-      ? await db
-          .select()
-          .from(executionHosts)
-          .where(inArray(executionHosts.id, candidateIds))
-      : [];
+      ? await Promise.all([
+          db
+            .select()
+            .from(executionHosts)
+            .where(inArray(executionHosts.id, candidateIds)),
+          db
+            .select({ hostId: executionHostPressure.executionHostId })
+            .from(executionHostPressure)
+            .where(
+              inArray(executionHostPressure.executionHostId, candidateIds),
+            ),
+          db
+            .select({ hostId: executionHostEnrollments.hostId })
+            .from(executionHostEnrollments)
+            .where(
+              and(
+                inArray(executionHostEnrollments.hostId, candidateIds),
+                isNotNull(executionHostEnrollments.drainRequestedAt),
+              ),
+            ),
+        ])
+      : [[], [], []];
   const hostById = new Map(hostRows.map((h) => [h.id, h]));
+  const pressuredHostIds = new Set(pressuredRows.map(({ hostId }) => hostId));
+  const drainingHostIds = new Set(drainingRows.map(({ hostId }) => hostId));
   const candidateHosts = candidateIds.flatMap((id) => {
     const host = hostById.get(id);
 
@@ -367,6 +467,19 @@ export async function resolveScratchLaunchPlacementOptions(
         const lease = outbound
           ? await readActiveDeliveryLease(db, host.id)
           : null;
+        const direct = outbound
+          ? null
+          : configuredExecutionEndpointForHost(host.hostKey);
+        const directReady =
+          !outbound &&
+          direct !== null &&
+          !direct.draining &&
+          host.readiness === "ready" &&
+          usesHostWorkspacePreparation(host) &&
+          (direct.maxConcurrentRuns !== undefined ||
+            isDefaultDirectHost(project, host));
+        const outboundReady =
+          outbound && Boolean(lease) && !drainingHostIds.has(host.id);
 
         return {
           id: host.id,
@@ -378,7 +491,9 @@ export async function resolveScratchLaunchPlacementOptions(
             : usesHostWorkspacePreparation(host)
               ? "addressed_direct"
               : "local_direct",
-          ready: outbound ? Boolean(lease) : host.readiness === "ready",
+          ready:
+            !pressuredHostIds.has(host.id) &&
+            (outbound ? outboundReady : directReady),
           supportsUploads: evaluateHostCapability(host, lease, {
             kind: "data_plane_media",
           }).allowed,

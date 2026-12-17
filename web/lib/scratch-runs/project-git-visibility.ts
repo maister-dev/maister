@@ -82,11 +82,16 @@ export function normalizeAddressedScratchSourceBranch(
   return branch;
 }
 
+type BranchAccess = Readonly<{
+  byExact: ReadonlyMap<string, boolean>;
+  deniedLower: ReadonlySet<string>;
+}>;
+
 async function readScratchBranchAccess({
   db,
   projectId,
   viewerUserId,
-}: ProjectBranchScope): Promise<ReadonlyMap<string, boolean>> {
+}: ProjectBranchScope): Promise<BranchAccess> {
   const rows = await db
     .select({
       runId: runs.id,
@@ -105,7 +110,8 @@ async function readScratchBranchAccess({
         or(eq(runs.runKind, "scratch"), isNotNull(workspaces.archivedBranch)),
       ),
     );
-  const access = new Map<string, boolean>();
+  const byExact = new Map<string, boolean>();
+  const deniedLower = new Set<string>();
   const inTx = is(db, NodePgTransaction);
 
   for (const row of rows) {
@@ -127,23 +133,67 @@ async function readScratchBranchAccess({
         : [row.archivedBranch];
 
     for (const branch of ownedBranches) {
-      if (branch !== null)
-        access.set(branch, (access.get(branch) ?? true) && visible);
+      if (branch !== null) {
+        const nextVisible = (byExact.get(branch) ?? true) && visible;
+
+        byExact.set(branch, nextVisible);
+        if (!nextVisible) deniedLower.add(branch.toLowerCase());
+      }
     }
   }
 
-  return access;
+  return { byExact, deniedLower };
 }
 
-function branchCanBeRead(
-  branch: string,
-  access: ReadonlyMap<string, boolean>,
-): boolean {
+function isManagedBranchName(branch: string): boolean {
+  const lower = branch.toLowerCase();
+
   return (
-    access.get(branch) ??
-    (!branch.startsWith(PRIVATE_SCRATCH_BRANCH_PREFIX) &&
-      !branch.startsWith(ARCHIVE_BRANCH_PREFIX))
+    lower.startsWith(PRIVATE_SCRATCH_BRANCH_PREFIX) ||
+    lower.startsWith(ARCHIVE_BRANCH_PREFIX)
   );
+}
+
+function stripBranchRefPrefix(ref: string): string {
+  const lower = ref.toLowerCase();
+
+  if (lower.startsWith("refs/heads/")) {
+    return ref.slice("refs/heads/".length);
+  }
+  if (lower.startsWith("refs/remotes/")) {
+    const afterRemotes = ref.slice("refs/remotes/".length);
+    const slash = afterRemotes.indexOf("/");
+
+    return slash === -1 ? "" : afterRemotes.slice(slash + 1);
+  }
+
+  return ref;
+}
+
+function branchNameAllowed(candidate: string, access: BranchAccess): boolean {
+  if (access.deniedLower.has(candidate.toLowerCase())) return false;
+  if (access.byExact.get(candidate) === true) return true;
+
+  return !isManagedBranchName(candidate);
+}
+
+function branchCanBeRead(branch: string, access: BranchAccess): boolean {
+  const normalized = stripBranchRefPrefix(branch);
+
+  if (normalized.length === 0) return false;
+  if (!branchNameAllowed(normalized, access)) return false;
+
+  // Short remote-tracking names (`<remote>/<branch>`) must not bypass private
+  // or managed branch filters when callers pass remote refs without `refs/remotes/`.
+  const slash = normalized.indexOf("/");
+
+  if (slash > 0) {
+    const withoutRemote = normalized.slice(slash + 1);
+
+    if (!branchNameAllowed(withoutRemote, access)) return false;
+  }
+
+  return true;
 }
 
 /** Shared source-branch filter for both local and addressed branch discovery. */
@@ -153,9 +203,7 @@ export async function filterVisibleProjectBranchNames(
   const access = await readScratchBranchAccess(scope);
 
   return scope.refs
-    .map((ref) =>
-      ref.startsWith("refs/heads/") ? ref.slice("refs/heads/".length) : ref,
-    )
+    .map(stripBranchRefPrefix)
     .filter((name) => branchCanBeRead(name, access));
 }
 
@@ -243,7 +291,7 @@ export async function resolveVisibleProjectBase(
 
   if (
     tagged &&
-    ![...currentAccess.values()].includes(false) &&
+    currentAccess.deniedLower.size === 0 &&
     branches.every((branch) => branchCanBeRead(branch, currentAccess))
   )
     return commit;

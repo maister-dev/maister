@@ -701,7 +701,7 @@ describe("scratch re-drive — the agent continuation worker's scratch arm (ADR-
     const response = await recoverRoute(
       new NextRequest(`http://localhost/api/scratch-runs/${runId}/recover`, {
         method: "POST",
-        headers: { "content-type": "application/json" },
+        headers: { origin: "http://localhost", "content-type": "application/json" },
         body: JSON.stringify({ prompt: "continue after the death" }),
       }),
       { params: Promise.resolve({ runId }) },

@@ -181,6 +181,7 @@ describe("GET /api/runs/[runId]/runtime-objects/[objectId]/content", () => {
     expect(await response.json()).toEqual({
       code: "PRECONDITION",
       message: "runtime object Range must use a single byte range",
+      details: { reason: "runtime_object_range_invalid" },
     });
     expect(openRuntimeObjectContent).not.toHaveBeenCalled();
   });

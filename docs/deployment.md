@@ -417,8 +417,8 @@ sudo nginx -t && sudo systemctl reload nginx
 ```
 
 The proxy disables buffering on `/api/runs/` — the run-event SSE stream stalls
-behind a buffering proxy. It also defines a scoped `location ^~ /api/scratch-runs`
-block with `client_max_body_size 101m;`, `proxy_request_buffering off;`,
+behind a buffering proxy. Only `/api/scratch-runs` and
+`/api/scratch-runs/{runId}/messages` accept multipart uploads with `client_max_body_size 101m;`, `proxy_request_buffering off;`,
 `proxy_buffering off;`, `proxy_cache off;`, and `proxy_read_timeout 3600s;` so
 Scratch multipart uploads (up to 100 MiB files + 1 MiB framing) and staged
 launch SSE streams work without raising limits on `/api/execution-host/v1/transfers/`

@@ -478,7 +478,7 @@ afterEach(async () => {
 function request(content = "Continue"): NextRequest {
   return new Request("http://x/api/scratch-runs/run/messages", {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", origin: "http://x" },
     body: JSON.stringify({ content, attachments: [] }),
   }) as NextRequest;
 }
@@ -545,7 +545,7 @@ describe("POST /api/scratch-runs/[runId]/messages", () => {
     const response = await POST(
       new Request("http://x/api/scratch-runs/run/messages", {
         method: "POST",
-        headers: { "content-type": "application/json" },
+        headers: { "content-type": "application/json", origin: "http://x" },
         body: JSON.stringify({
           content: "",
           attachments: [{ kind: "file_path", value: "README.md" }],

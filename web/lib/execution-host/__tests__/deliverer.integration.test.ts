@@ -839,14 +839,19 @@ describe("bound client over the real wire", () => {
     const client = await hosts.forRun(runId, { reason: "launch" });
     const objectId = randomUUID();
     const bytes = new TextEncoder().encode("host-owned object");
+    const reservedName = scratchUploadLogicalName({
+      scope: `message:${randomUUID()}`,
+      fileName: "result with spaces.txt",
+    });
+    await expect(publishRuntimeObject({
+      client, objectId, kind: "generated_artifact", logicalName: reservedName,
+      mimeType: "text/plain", retentionClass: "run", bytes,
+    })).rejects.toMatchObject({ details: { reason: "runtime_object_logical_name_reserved" } });
     const published = await publishRuntimeObject({
       client,
       objectId,
       kind: "generated_artifact",
-      logicalName: scratchUploadLogicalName({
-        scope: `message:${randomUUID()}`,
-        fileName: "result with spaces.txt",
-      }),
+      logicalName: "result-with-spaces.txt",
       mimeType: "text/plain",
       retentionClass: "run",
       bytes,

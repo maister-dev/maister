@@ -183,6 +183,7 @@ async function invokePost(runId: string) {
   const req = new NextRequest(
     new Request(`http://localhost/api/scratch-runs/${runId}/interrupt`, {
       method: "POST",
+      headers: { origin: "http://localhost" },
     }),
   );
 

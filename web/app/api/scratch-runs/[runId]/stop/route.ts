@@ -18,6 +18,7 @@ import {
   authorizeProjectScratchRun,
   unavailableScratchRun,
 } from "@/lib/scratch-runs/visibility";
+import { assertInteractiveLaunchOrigin } from "@/lib/tasks/launch-http";
 
 // FIXME(any): dual drizzle-orm peer-dep variants.
 const { runs } = schemaModule as unknown as Record<string, any>;
@@ -32,13 +33,15 @@ type RouteParams = { params: Promise<{ runId: string }> };
 type Db = { select: any };
 
 export async function POST(
-  _req: Request,
+  req: Request,
   { params }: RouteParams,
 ): Promise<NextResponse> {
   const { runId } = await params;
 
   try {
     const user = await requireActiveSession();
+
+    assertInteractiveLaunchOrigin(req);
 
     log.debug(
       { route: "POST /api/scratch-runs/[runId]/stop", runId, userId: user.id },

@@ -9,6 +9,11 @@ import { scratchRouteErrorResponse } from "@/app/api/scratch-runs/scratch-route-
 import { requireActiveSession } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
 import { MaisterError } from "@/lib/errors";
+import { readBoundedJson } from "@/lib/http/bounded-json";
+import {
+  authorizeProjectScratchRun,
+  unavailableScratchRun,
+} from "@/lib/scratch-runs/visibility";
 import { patchScratchVisibilitySchema } from "@/lib/scratch-runs/visibility-contract";
 import { updateScratchRunVisibility } from "@/lib/scratch-runs/visibility-service";
 import { assertInteractiveLaunchOrigin } from "@/lib/tasks/launch-http";
@@ -39,14 +44,20 @@ export async function PATCH(
       "scratch visibility request",
     );
 
-    let rawBody: unknown;
+    const db = getDb() as unknown as Db;
+    const auth = await authorizeProjectScratchRun(
+      db,
+      runId,
+      user.id,
+      "operateScratchRun",
+      { authMode: "session" },
+    );
 
-    try {
-      rawBody = await req.json();
-    } catch {
-      throw new MaisterError("CONFIG", "invalid JSON body");
+    if (!auth.projectId || auth.visibility === null) {
+      throw unavailableScratchRun();
     }
 
+    const rawBody = await readBoundedJson(req, 16_384);
     const parsed = patchScratchVisibilitySchema.safeParse(rawBody);
 
     if (!parsed.success) {
@@ -54,7 +65,7 @@ export async function PATCH(
     }
 
     const result = await updateScratchRunVisibility({
-      db: getDb() as unknown as Db,
+      db,
       runId,
       viewerUserId: user.id,
       visibility: parsed.data.visibility,

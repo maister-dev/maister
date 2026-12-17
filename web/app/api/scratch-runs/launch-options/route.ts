@@ -1,28 +1,32 @@
 import "server-only";
 
-import type { SqlTransaction } from "@/lib/db/sql-types";
+import type { NextRequest, NextResponse } from "next/server";
+import type { CapabilityCatalogRecord } from "@/lib/capabilities/types";
+import type { Db } from "@/lib/execution-host/db";
 
 import { randomUUID } from "node:crypto";
 
 import { and, eq, inArray, isNull } from "drizzle-orm";
-import { NextRequest, NextResponse } from "next/server";
 import pino from "pino";
 
-import {
-  resolveRunner,
-  type RunnerCatalogEntry,
-} from "@/lib/acp-runners/resolve";
+import type { RunnerCatalogEntry } from "@/lib/acp-runners/resolve";
+import { privateJson } from "@/lib/api/private-json";
+import { projectRolesForActions, requireActiveSession } from "@/lib/authz";
 import { loadScratchCapabilityCatalog } from "@/lib/capabilities/scratch-catalog";
-import { requireActiveSession } from "@/lib/authz";
 import { launchBranches } from "@/lib/execution-host/project-repository-view";
 import { getDb } from "@/lib/db/client";
-import * as schemaModule from "@/lib/db/schema";
+import {
+  platformRuntimeSettings,
+  projectMembers,
+  projects,
+} from "@/lib/db/schema";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import {
   loadAddressedRunnerCatalog,
   loadRunnerCatalog,
 } from "@/lib/acp-runners/catalog";
 import { readyInteractiveProjectRunnerIds } from "@/lib/execution-host/project-placement";
+
 import { deriveScratchBranchName } from "@/lib/scratch-runs/launch";
 import {
   resolveScratchLaunchPlacementOptions,
@@ -32,17 +36,17 @@ import {
   type TaskLaunchPlacementPolicy,
 } from "@/lib/tasks/launch-schema";
 
-const { platformRuntimeSettings, projectMembers, projects } =
-  schemaModule as unknown as Record<string, any>;
-
 const log = pino({
   name: "api-scratch-launch-options",
   level: process.env.LOG_LEVEL ?? "info",
 });
 
-type Db = SqlTransaction & {
-  select: any;
-};
+type ProjectRow = typeof projects.$inferSelect;
+
+const FORWARDED_LAUNCH_OPTION_REASONS = new Set([
+  "invalid_placement",
+  "host_ineligible",
+]);
 
 function httpStatusForCode(code: string): number {
   switch (code) {
@@ -66,33 +70,49 @@ function httpStatusForCode(code: string): number {
 
 function errorResponse(err: unknown): NextResponse {
   if (isMaisterError(err)) {
-    return NextResponse.json(
-      { code: err.code, message: err.message },
-      { status: httpStatusForCode(err.code) },
+    const reason =
+      typeof err.details?.reason === "string" &&
+      FORWARDED_LAUNCH_OPTION_REASONS.has(err.details.reason)
+        ? err.details.reason
+        : undefined;
+
+    return privateJson(
+      {
+        code: err.code,
+        message: err.message,
+        ...(reason ? { details: { reason } } : {}),
+      },
+      httpStatusForCode(err.code),
     );
   }
   const errorType = err instanceof Error ? err.name : typeof err;
 
   log.error({ errorType }, "GET /api/scratch-runs/launch-options error");
 
-  return NextResponse.json(
-    { code: "CRASH", message: "internal error" },
-    { status: 500 },
-  );
+  return privateJson({ code: "CRASH", message: "internal error" }, 500);
 }
 
-async function visibleProjects(db: Db, user: { id: string; role: string }) {
+async function visibleProjects(
+  db: Db,
+  user: { id: string; role: string },
+): Promise<ProjectRow[]> {
   if (user.role === "admin") {
     return db.select().from(projects).where(isNull(projects.archivedAt));
   }
 
+  const allowedRoles = projectRolesForActions(["launchRun"]);
   const membershipRows = await db
     .select({ projectId: projectMembers.projectId, role: projectMembers.role })
     .from(projectMembers)
-    .where(eq(projectMembers.userId, user.id));
-  const projectIds = membershipRows.map(
-    (row: { projectId: string }) => row.projectId,
-  );
+    .where(
+      and(
+        eq(projectMembers.userId, user.id),
+        inArray(projectMembers.role, allowedRoles),
+      ),
+    );
+  const projectIds = membershipRows
+    .filter((row) => allowedRoles.includes(row.role))
+    .map((row) => row.projectId);
 
   if (projectIds.length === 0) return [];
 
@@ -103,25 +123,24 @@ async function visibleProjects(db: Db, user: { id: string; role: string }) {
 }
 
 function selectedProject(
-  projectRows: readonly any[],
+  projectRows: readonly ProjectRow[],
   requestedProjectId: string | null,
-) {
-  if (projectRows.length === 0) return null;
-  if (!requestedProjectId) return projectRows[0];
+): ProjectRow | null {
+  if (requestedProjectId) {
+    const project = projectRows.find((row) => row.id === requestedProjectId);
 
-  const project = projectRows.find((row) => row.id === requestedProjectId);
+    if (!project) {
+      throw new MaisterError("PRECONDITION", "Project is not available");
+    }
 
-  if (!project) {
-    throw new MaisterError(
-      "PRECONDITION",
-      `project not visible: ${requestedProjectId}`,
-    );
+    return project;
   }
+  if (projectRows.length === 0) return null;
 
-  return project;
+  return projectRows[0];
 }
 
-function capabilityOption(record: any) {
+function capabilityOption(record: CapabilityCatalogRecord) {
   return {
     id: record.capabilityRefId,
     recordId: record.id,
@@ -141,8 +160,7 @@ function runnerLabel(row: RunnerCatalogEntry): string {
 export async function GET(req: NextRequest): Promise<NextResponse> {
   try {
     const user = await requireActiveSession();
-    const client = getDb();
-    const db = client as unknown as Db;
+    const db = getDb();
     const url = new URL(req.url);
     const requestedProjectId = url.searchParams.get("projectId");
     const placementKindParam = url.searchParams.get("placementKind");
@@ -174,7 +192,7 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
     const project = selectedProject(projectRows, requestedProjectId);
 
     if (!project) {
-      return NextResponse.json({
+      return privateJson({
         machine: {
           id: "local",
           label: "Local machine",
@@ -214,7 +232,7 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
     }
 
     const placementOptions = await resolveScratchLaunchPlacementOptions(
-      client as never,
+      db,
       project,
       user.id,
       requestedPlacement,
@@ -232,19 +250,20 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
       );
       throw new MaisterError(
         "PRECONDITION",
-        "The selected supervisor is unavailable for this project",
+        "The selected execution host is not eligible for this project",
+        { details: { reason: "host_ineligible" } },
       );
     }
 
     const loadRunners = async (): Promise<RunnerCatalogEntry[]> => {
       const catalog = placementOptions.usesAddressedCatalog
-        ? await loadAddressedRunnerCatalog(client)
-        : await loadRunnerCatalog(client);
+        ? await loadAddressedRunnerCatalog(db)
+        : await loadRunnerCatalog(db);
 
       if (!placementOptions.usesAddressedCatalog) return catalog;
       const enabled = catalog.filter((runner) => runner.enabled);
       const ready = await readyInteractiveProjectRunnerIds(
-        client,
+        db,
         project.id,
         placementOptions.runnerHostIds,
         enabled.map(({ id }) => id),
@@ -257,9 +276,10 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
       }));
     };
 
+
     const [branchRows, runnerCatalog, runtimeRows, { catalog: capabilities }] =
       await Promise.all([
-        launchBranches(client, {
+        launchBranches(db, {
           projectId: project.id,
           actorId: user.id,
           repoPath: project.repoPath,
@@ -291,20 +311,10 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
 
     const configuredDefault =
       project.defaultRunnerId ?? platformRuntime.defaultRunnerId;
-    const defaultRunnerId = runnerCatalog.some(
+    const defaultRunnerId = runnerCatalog.find(
       (runner) =>
         runner.id === configuredDefault && runner.enabled && runner.ready,
-    )
-      ? resolveRunner({
-          launchOverrideRunnerId: null,
-          step: { runnerId: null },
-          projectFlow: { defaultRunnerId: null },
-          platformFlow: { defaultRunnerId: null },
-          project: { defaultRunnerId: project.defaultRunnerId },
-          platform: { defaultRunnerId: platformRuntime.defaultRunnerId },
-          runners: runnerCatalog,
-        }).runnerId
-      : null;
+    )?.id ?? null;
 
     const pinnedHostId =
       placementOptions.effectivePolicy?.kind === "pinned"
@@ -316,7 +326,7 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
       ? placementOptions.choices.find((c) => c.id === pinnedHostId)
       : undefined;
 
-    return NextResponse.json({
+    return privateJson({
       machine: selectedHostChoice
         ? {
             id: selectedHostChoice.id,
@@ -348,7 +358,7 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
         defaultExecutionHostId: project.defaultExecutionHostId ?? null,
         choices: placementOptions.choices,
       },
-      projects: projectRows.map((row: any) => ({
+      projects: projectRows.map((row) => ({
         id: row.id,
         slug: row.slug,
         name: row.name,

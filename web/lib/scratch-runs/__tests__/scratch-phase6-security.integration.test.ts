@@ -343,7 +343,7 @@ describe("T30 — IT-EDGE-SID-10: Privacy canaries, provisional object concealme
       sha256: CANARY_SHA256,
       generation: 1,
       retentionClass: "run",
-    });
+    }, { allowScratchUploadPrefix: true });
     await client.uploadRuntimeObject({
       objectId: provisionalObjId,
       generation: 1,
@@ -399,6 +399,8 @@ describe("T30 — IT-EDGE-SID-10: Privacy canaries, provisional object concealme
         assignmentEpoch: 1,
         manifestDigest: "c".repeat(64),
         state: "publishing",
+        leaseToken: randomUUID(),
+        leaseExpiresAt: later,
         deadlineAt: later,
         createdAt: now,
         updatedAt: now,
@@ -702,7 +704,7 @@ describe("T30 — IT-EDGE-SID-10: Privacy canaries, provisional object concealme
         `http://localhost/api/scratch-runs/${priv.runId}/messages`,
         {
           method: "POST",
-          headers: { "content-type": "application/json" },
+          headers: { origin: "http://localhost", "content-type": "application/json" },
           body: JSON.stringify({ content: "admin probe" }),
         },
       ),

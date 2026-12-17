@@ -975,6 +975,7 @@ async function storeUploadedFiles(args: {
           sha256,
         }),
         kind: "attachment",
+        allowScratchUploadPrefix: true,
         logicalName: scratchUploadLogicalName({
           scope: args.scope,
           fileName,

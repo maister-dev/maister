@@ -4,7 +4,7 @@ import type { Db } from "./db";
 import type { ExecutionAssignment, ExecutionHost, taskLaunchRequests } from "@/lib/db/schema";
 import type { TaskLaunchPlacementPolicy } from "@/lib/tasks/launch-schema";
 
-import { and, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 
 import { evidenceMatchesActiveLease } from "./capability-evidence";
 import { evaluateOperationDemand, type PlacementDemand } from "./operation-demand";
@@ -12,7 +12,7 @@ import { PROJECT_DEFAULT_RUNNER_READINESS } from "../../../runtime/execution-hos
 import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
 import {
   executionAssignments, executionHostEnrollments, executionHostObservations, executionHostPressure,
-  executionHostProjectGrants, executionHosts, platformAcpRunners, projects, taskLaunchHostReservations,
+  executionHosts, platformAcpRunners, projects, taskLaunchHostReservations,
   taskLaunchIntents,
 } from "@/lib/db/schema";
 import { declareStageDPlacementWriter } from "@/lib/db/stage-d-writer-capability";
@@ -31,7 +31,11 @@ import {
   assessRunnerEvidence,
   assertRetainedProjectDemand,
 } from "./project-admission";
-import { assertProjectExecutionHost } from "./project-preference";
+import {
+  assertPinnedHostInProjectScope,
+  assertProjectExecutionHost,
+  isPinnedHostInProjectScope,
+} from "./project-preference";
 import { usesHostWorkspacePreparation } from "./workspace-preparation";
 
 type Intent = typeof taskLaunchIntents.$inferSelect;
@@ -376,8 +380,16 @@ async function candidateFor(db: Db, demand: PlacementDemand, hostId: string, fir
   return eligibleCandidate(db, demand, host, firstEffect);
 }
 
+function ineligibleHostError(): MaisterError {
+  return new MaisterError("PRECONDITION", "The selected execution host is not eligible for this project", {
+    details: { reason: "host_ineligible" },
+  });
+}
+
 async function eligibleCandidate(db: Db, demand: PlacementDemand, host: ExecutionHost | undefined, firstEffect?: Reservation): Promise<Selection> {
-  if (!host || host.retiredAt) return { reason: "launch_execution_host_unavailable" };
+  if (!host || host.retiredAt || !(await isPinnedHostInProjectScope(db, demand.projectId, host.id))) {
+    return { reason: demand.policyKind === "pinned" ? "host_ineligible" : "launch_execution_host_unavailable" };
+  }
   const hostId = host.id;
   const [pressure] = await db.select({ hostId: executionHostPressure.executionHostId })
     .from(executionHostPressure).where(eq(executionHostPressure.executionHostId, hostId));
@@ -446,10 +458,12 @@ export async function selectInteractiveProjectHost(
   const ids = await launchSourceHostIds(db, projectId, policy);
   const runnerIds = typeof runner === "string" ? [runner] : runner;
   const selection = await selectPlacement(db, { projectId, runnerIds, policyKind: policy.kind, ...workspace }, ids);
-  if (!selection.candidate)
+  if (!selection.candidate) {
+    if (selection.reason === "host_ineligible") throw ineligibleHostError();
     throw new MaisterError("EXECUTOR_UNAVAILABLE", "No eligible supervisor can start this project Run", {
       details: { reason: selection.reason },
     });
+  }
   return selection.candidate;
 }
 
@@ -474,10 +488,12 @@ export async function assertInteractiveProjectPlacement(
   const retained = await candidateFor(db, {
     projectId: project.id, runnerIds, policyKind: policy.kind, ...workspace,
   }, candidate.hostId);
-  if (!retained.candidate)
+  if (!retained.candidate) {
+    if (retained.reason === "host_ineligible") throw ineligibleHostError();
     throw new MaisterError("EXECUTOR_UNAVAILABLE", "The supervisor can no longer accept this project Run", {
       details: { reason: retained.reason },
     });
+  }
   if (retained.candidate.witness.kind !== candidate.witness.kind ||
     retained.candidate.witness.kind === "outbound" &&
     workspaceEvidenceDigest(retained.candidate.witness) !== workspaceEvidenceDigest(candidate.witness))
@@ -517,6 +533,7 @@ export async function assertDirectHostScratchAdmission(
 
   const hostQuery = db.select().from(executionHosts).where(eq(executionHosts.id, hostId));
   const [host] = options.lockRows ? await hostQuery.for("share") : await hostQuery;
+  if (host) assertProjectExecutionHost(current, host);
   if (!host || host.retiredAt || host.kind !== "local_direct") {
     throw new MaisterError("EXECUTOR_UNAVAILABLE", "The supervisor can no longer accept this project Run", {
       details: { reason: "launch_execution_host_unavailable" },
@@ -549,7 +566,6 @@ export async function assertDirectHostScratchAdmission(
       details: { reason: "launch_execution_host_draining" },
     });
   }
-  assertProjectExecutionHost(current, host);
 
   try {
     await readLaunchSourceHost(db, project.id, host.id);
@@ -609,17 +625,7 @@ export async function selectTaskLaunchHost(db: Db, intent: Intent, request: Requ
 }
 
 async function assertEnrolledPlacementGrant(db: Db, projectId: string, hostId: string): Promise<void> {
-  const [scoped] = await db.select({ kind: executionHosts.kind, grant: executionHostProjectGrants.hostId })
-    .from(executionHosts)
-    .leftJoin(executionHostProjectGrants, and(
-      eq(executionHostProjectGrants.hostId, hostId), eq(executionHostProjectGrants.projectId, projectId),
-      isNull(executionHostProjectGrants.revokedAt),
-    ))
-    .where(eq(executionHosts.id, hostId));
-  if (scoped?.kind === "outbound" && !scoped.grant)
-    throw new MaisterError("PRECONDITION", "The project's grant for this supervisor has been withdrawn", {
-      details: { reason: "host_ineligible" },
-    });
+  await assertPinnedHostInProjectScope(db, projectId, hostId);
 }
 
 async function placementTargets(db: Db, intent: Intent, request: Request): Promise<readonly string[]> {

@@ -7,17 +7,22 @@ import { schedulerJobErrorKey } from "@/lib/scheduler/job-error";
 // Client-safe (no server-only): error-body reader for fetch calls against
 // the web API. Translates known codes through the `apiErrors` message
 // namespace so the UI branches on `code`, never on message text.
-const API_ERROR_CODES = [
-  "CONFIG",
-  "PRECONDITION",
-  "CONFLICT",
-  "UNAUTHENTICATED",
-  "UNAUTHORIZED",
-  "PASSWORD_CHANGE_REQUIRED",
-  "EXECUTOR_UNAVAILABLE",
-  "CRASH",
-  "NOT_FOUND",
-] as const satisfies readonly (MaisterErrorCode | "NOT_FOUND")[];
+// Map wire error codes to `apiErrors` translation keys; `INTERNAL` shares the
+// `CRASH` message until/unless a distinct `apiErrors.INTERNAL` key is defined.
+const API_ERROR_CODES = {
+  CONFIG: "CONFIG",
+  PRECONDITION: "PRECONDITION",
+  CONFLICT: "CONFLICT",
+  UNAUTHENTICATED: "UNAUTHENTICATED",
+  UNAUTHORIZED: "UNAUTHORIZED",
+  PASSWORD_CHANGE_REQUIRED: "PASSWORD_CHANGE_REQUIRED",
+  EXECUTOR_UNAVAILABLE: "EXECUTOR_UNAVAILABLE",
+  CRASH: "CRASH",
+  INTERNAL: "CRASH",
+  NOT_FOUND: "NOT_FOUND",
+} as const satisfies Readonly<
+  Partial<Record<MaisterErrorCode | "NOT_FOUND" | "INTERNAL", string>>
+>;
 
 const SCRATCH_VISIBILITY_ERROR_CODES: Readonly<
   Partial<Record<string, MaisterErrorCode>>
@@ -128,8 +133,8 @@ export function apiErrorText(body: ApiErrorBody, t: Translate): string {
 
   if (reasonKey) return t(reasonKey);
 
-  if (code && (API_ERROR_CODES as readonly string[]).includes(code)) {
-    return t(code);
+  if (code && Object.hasOwn(API_ERROR_CODES, code)) {
+    return t(API_ERROR_CODES[code as keyof typeof API_ERROR_CODES]);
   }
 
   return t("requestFailed");

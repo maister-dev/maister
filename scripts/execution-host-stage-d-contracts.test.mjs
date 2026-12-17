@@ -444,15 +444,19 @@ test("Stage D v2 launch contract keeps source-pending fields distinct from froze
 test("IT-SID-12 & IT-EDGE-SID-10: nginx Scratch cutover, deploy separation, and mixed-version compatibility contracts", () => {
   const nginx = read("deploy/maister-web.nginx.conf");
 
-  // 1. Scoped /api/scratch-runs block allows 101m multipart uploads and disables SSE buffering
-  const scratchMatch = nginx.match(/location\s+\^~\s+\/api\/scratch-runs\s*\{([\s\S]*?)\}/);
-  assert.ok(scratchMatch, "deploy/maister-web.nginx.conf must define a scoped `location ^~ /api/scratch-runs` block");
-  const scratchBlock = scratchMatch[1];
-  assert.match(scratchBlock, /client_max_body_size\s+101m;/);
-  assert.match(scratchBlock, /proxy_buffering\s+off;/);
-  assert.match(scratchBlock, /proxy_cache\s+off;/);
-  assert.match(scratchBlock, /proxy_request_buffering\s+off;/);
-  assert.match(scratchBlock, /proxy_read_timeout\s+3600s;/);
+  // Only launch and message ingestion accept the multipart budget.
+  const uploadRoutes = [...nginx.matchAll(/location\s+([^{]+?)\s*\{([^}]*)\}/g)]
+    .filter(([, , body]) => /client_max_body_size\s+101m;/.test(body));
+  assert.deepEqual(uploadRoutes.map(([, path]) => path).sort(), [
+    "= /api/scratch-runs",
+    "~ ^/api/scratch-runs/[^/]+/messages$",
+  ]);
+  for (const [, , scratchBlock] of uploadRoutes) {
+    assert.match(scratchBlock, /proxy_buffering\s+off;/);
+    assert.match(scratchBlock, /proxy_cache\s+off;/);
+    assert.match(scratchBlock, /proxy_request_buffering\s+off;/);
+    assert.match(scratchBlock, /proxy_read_timeout\s+3600s;/);
+  }
 
   // Other routes MUST stay tightly bounded (transfers 8m, receive 4k, send 2m, root unbounded-101m absent)
   const transfersMatch = nginx.match(/location\s+\^~\s+\/api\/execution-host\/v1\/transfers\/\s*\{([\s\S]*?)\}/);

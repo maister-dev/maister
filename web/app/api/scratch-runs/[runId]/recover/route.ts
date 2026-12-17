@@ -20,6 +20,9 @@ import { requireActiveSession } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
 import * as schemaModule from "@/lib/db/schema";
 import { isMaisterError, MaisterError } from "@/lib/errors";
+import { readBoundedJson } from "@/lib/http/bounded-json";
+import { SCRATCH_MAX_JSON_BODY_BYTES } from "@/lib/scratch-runs/canonical-input";
+import { assertInteractiveLaunchOrigin } from "@/lib/tasks/launch-http";
 import {
   authorizeProjectScratchRun,
   unavailableScratchRun,
@@ -111,6 +114,8 @@ export async function POST(
     // unauthenticated caller learns neither the body schema nor the run.
     const user = await requireActiveSession();
 
+    assertInteractiveLaunchOrigin(req);
+
     log.debug(
       {
         route: "POST /api/scratch-runs/[runId]/recover",
@@ -119,16 +124,6 @@ export async function POST(
       },
       "scratch recover request",
     );
-
-    let body: RecoverBody;
-
-    try {
-      body = recoverBodySchema.parse(await req.json());
-    } catch {
-      throw new MaisterError("CONFIG", "Invalid recovery request body", {
-        details: { reason: "invalid_request_body" },
-      });
-    }
 
     const db = getDb() as unknown as Db;
     // Authorized on the one lookup that names the run's owner, before the
@@ -174,6 +169,16 @@ export async function POST(
     };
 
     await authorizeRecovery(db as unknown as ExecutionDb);
+
+    const rawBody = await readBoundedJson(req, SCRATCH_MAX_JSON_BODY_BYTES);
+    const parsedBody = recoverBodySchema.safeParse(rawBody);
+
+    if (!parsedBody.success) {
+      throw new MaisterError("CONFIG", "Invalid recovery request body", {
+        details: { reason: "invalid_request_body" },
+      });
+    }
+    const body: RecoverBody = parsedBody.data;
     const rows = await loadScratchRecoveryRows(db, runId);
     const { run, scratch, workspaceRemoved, acpSessionId, hostSessionId } =
       rows;

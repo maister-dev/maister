@@ -814,6 +814,7 @@ async function republishObjectToCurrentEpoch(args: {
         retentionClass: "run",
       },
       {
+        allowScratchUploadPrefix: true,
         assertCommit: assertOwner,
         onIntent: (tx) => recordObject(tx, 1, "reserved"),
       },

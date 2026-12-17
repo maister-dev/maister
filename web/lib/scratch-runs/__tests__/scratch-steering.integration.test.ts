@@ -546,7 +546,7 @@ describe("scratch message while the agent is busy — steering session (ADR-182)
       const [sourceWorkspace] = await db.select().from(schema.workspaces).where(eq(schema.workspaces.runId, runId));
       const checkpointRefs = () => git(sourceWorkspace.parentRepoPath!, "for-each-ref", "--format=%(refname)", "refs/maister/checkpoints/" + runId);
       expect((await checkpointRefs()).trim().split("\n")).toEqual(["refs/maister/checkpoints/" + runId + "/" + before[0].id]);
-      const discarded = await discard(new Request(`http://localhost/api/scratch-runs/${runId}/discard`, { method: "POST" }),
+      const discarded = await discard(new Request(`http://localhost/api/scratch-runs/${runId}/discard`, { method: "POST", headers: { origin: "http://localhost" } }),
         { params: Promise.resolve({ runId }) });
       expect(discarded.status, await discarded.clone().text()).toBe(200);
       expect(await discarded.json()).toMatchObject({ workspaceRemoved: true });

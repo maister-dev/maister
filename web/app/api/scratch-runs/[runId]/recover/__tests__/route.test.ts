@@ -586,7 +586,7 @@ async function invokePost(runId: string, body: unknown) {
   const req = new NextRequest(
     new Request(`http://localhost/api/scratch-runs/${runId}/recover`, {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json", origin: "http://localhost" },
       body: JSON.stringify(body),
     }),
   );
