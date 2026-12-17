@@ -7,7 +7,7 @@ import type { StartedPostgresTestDb } from "../test-support/pg-container";
 import type { prepareInstalledHost } from "./stage-d-installed-run";
 
 type NativeReceipt = {
-  run_id: string; assignment_id: string; epoch: number; received_at: string;
+  run_id: string; kind: string; assignment_id: string; epoch: number; received_at: string;
   terminal_stream_id: string; terminal_sequence: string;
 };
 
@@ -30,7 +30,7 @@ function openReceiptLedger(host: Awaited<ReturnType<typeof prepareInstalledHost>
 }
 
 function terminalReceiptQuery(native: DatabaseSync): StatementSync {
-  return native.prepare(`SELECT run_id,assignment_id,epoch,received_at,terminal_stream_id,terminal_sequence
+  return native.prepare(`SELECT run_id,kind,assignment_id,epoch,received_at,terminal_stream_id,terminal_sequence
     FROM command_receipts WHERE command_id=? AND phase='completed' AND terminal_sequence IS NOT NULL`);
 }
 
@@ -40,6 +40,7 @@ async function readTerminalReceipt(
 ): Promise<TerminalReceipt | null> {
   const receipt = receiptFor.get(command.commandId) as NativeReceipt | undefined;
   if (!receipt) return null;
+  assert.equal(receipt.kind, kind, "The installed workload receipt belongs to another command kind");
   assert.equal(receipt.run_id, command.runId);
   assert.equal(receipt.assignment_id, command.assignmentId);
   assert.equal(receipt.epoch, command.epoch);

@@ -969,14 +969,16 @@ jobs:
         env:
           MAISTER_BUILD_PROFILE: cold
           MAISTER_STAGE_D_BUILD: "1"
-      - name: Qualify Stage D and browser enrollment through the production TLS proxy
+      - name: Verify installed release evidence and remote project refusal cases
+        run: pnpm test:stage-d-evidence
+      - name: Qualify Stage D, browser enrollment and remote project transports through the production TLS proxy
         working-directory: web
         env:
           MAISTER_TEST_DOCKER_PROBE_TIMEOUT_MS: "30000"
           MAISTER_STAGE_D_CURRENT_RELEASE: /opt/maister-supervisor/current
         run: >-
           pnpm exec tsx --import ./scripts/_register-shim.mjs scripts/qualify-stage-d.ts
-          --fixture production-proxy --evidence-dir stage-d-production-proxy
+          --fixture production-proxy --evidence-dir stage-d-production-proxy --remote-project-probe
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:

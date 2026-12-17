@@ -516,6 +516,52 @@ node scripts/stage-d-qualification.mjs "$STAGE_D_PHYSICAL_EVIDENCE/evidence.json
   --topology physical --verification-key "$RELEASE_VERIFICATION_KEY" --operator-key "$OPERATOR_VERIFICATION_KEY"
 ```
 
+##### Remote project release evidence
+
+Run `web/scripts/qualify-stage-d.ts` with `--remote-project-probe` when producing
+the installed evidence. Its seeded control exercises independent registration,
+checkpoint restore and lost acknowledgements over WSS and HTTPS polling. Validate
+that probe with `--require-remote-project-probe`. An installed release verdict
+also requires the [unseeded journeys](../.ai-factory/plans/feature-remote-project-execution.md#journey-ledger).
+
+Keep a separate set of the following files beside each topology's Stage D
+envelope. Record only redacted identifiers, digests and measurements. Store
+original provider and repository observations in restricted evidence storage.
+
+- `remote-project.json` uses schema version 1. Bind the exact revision, attempt,
+  topology, Web build and independently verified production image digest to
+  `stageSha256` over the raw Stage D envelope. Record `seeded: false`, separate
+  primary, selected and denied host and store IDs per transport, the installed
+  build and archive digest, completed teardown and zero remaining effects and resources.
+- `remote-project-journeys.log` contains one JSON object per line for J01–J18
+  in each of `wss` and `httpsPoll`. Record the actual workload recipient, command,
+  intent, receipt, effect, result, positive controls for the negative measurements
+  and each journey's observed outcomes. Preserve Run, session, attempt, assignment,
+  epoch, generation and terminal event identities for execution.
+- `remote-project-receipts.log` contains one JSON object per observation with
+  the redacted `audit` and `result` records. Link the audit by `observationId`.
+  Hash the UTF-8 JSON serialization of each object using its recorded field order
+  and no whitespace for `effect.auditSha256` and `effect.resultSha256`. Bind
+  both raw log files to `transcriptSha256` and `receiptsSha256` in the record.
+  The [validator](../scripts/remote-project-qualification.mjs) defines the required
+  fields and comparisons for each journey.
+
+For installed validation append `--image-digest "$CANDIDATE_IMAGE_DIGEST"` and
+`--remote-project-record "$STAGE_D_EVIDENCE/remote-project.json"` to the production
+command above. An installed pass leaves physical and external evidence pending.
+For physical validation set `installedSha256` to the digest of the installed
+remote project record. Sign the physical record's exact bytes with the authorized
+operator key and save the signature as `remote-project.json.sig`. Append these
+arguments to the physical command above, retaining the hosted repository and
+run ID when the installed companion came from CI.
+
+```sh
+--image-digest "$CANDIDATE_IMAGE_DIGEST" \
+  --remote-project-record "$STAGE_D_PHYSICAL_EVIDENCE/remote-project.json" \
+  --installed-evidence "$STAGE_D_EVIDENCE/evidence.json" \
+  --installed-remote-project-record "$STAGE_D_EVIDENCE/remote-project.json"
+```
+
 For rollback, run Web with `MAISTER_UPGRADE_MAINTENANCE=1` to pause new enrollment
 and Run admission while retaining host reconciliation and authorized reads.
 The compatible build must recognize the applied journal and retain the current

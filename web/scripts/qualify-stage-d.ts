@@ -25,6 +25,7 @@ const { values } = parseArgs({
     "verification-key": { type: "string" }, "release-dir": { type: "string" }, "previous-release-dir": { type: "string" },
     "narrow-release-dir": { type: "string" }, "incompatible-release-dir": { type: "string" },
     "candidate-sha": { type: "string" }, attempt: { type: "string" },
+    "remote-project-probe": { type: "boolean" },
   },
 });
 const releaseInput = values["release-dir"] ?? process.env.MAISTER_STAGE_D_CURRENT_RELEASE;
@@ -180,15 +181,20 @@ if (failures.length) throw new AggregateError(failures, "Stage D functional qual
 await run("wss-controls", ["--control-samples", "50", "--control-mode", "wss"]);
 await run("https-controls", ["--control-samples", "50", "--control-mode", "httpsPoll"]);
 await verifyBrowserAuthorization();
+if (values["remote-project-probe"])
+  await run("remote-project-probe", ["--rpe-registration", "--rpe-rewind", "--lose-https-acceptance"]);
 
 const source = process.env.GITHUB_ACTIONS === "true" ? { kind: "hosted", repository, runId } : { kind: "local" };
 const archives = [...builds.values()].map(({ name, sha256, buildId }) => ({ name, sha256, buildId }));
 const evidence = { schemaVersion: 3, revision, attempt, topology: "productionProxy", cleanup: "passed",
-  webBuildId, candidateBuildId: candidate.buildId, source, archives, transcripts, scenarios };
+  webBuildId, candidateBuildId: candidate.buildId, source, archives, transcripts, scenarios,
+  installedBuilds: { current: candidate.buildId, previous: previous.buildId, narrow: narrow.buildId,
+    incompatible: incompatible.buildId } };
 const evidencePath = join(evidenceDir, "evidence.json");
 await writeFile(evidencePath, JSON.stringify(evidence, null, 2) + "\n", { flag: "wx", mode: 0o600 });
 const summary = await validateStageDQualification(evidencePath, revision, attempt, {
-  topology: "productionProxy", verificationKey, ...(source.kind === "hosted" ? { repository, runId } : {}),
+  topology: "productionProxy", verificationKey, requireRemoteProjectProbe: values["remote-project-probe"],
+  ...(source.kind === "hosted" ? { repository, runId } : {}),
 });
 await writeFile(join(evidenceDir, "production-proxy-summary.json"), JSON.stringify(summary, null, 2) + "\n", { flag: "wx", mode: 0o600 });
 console.log(JSON.stringify(summary));

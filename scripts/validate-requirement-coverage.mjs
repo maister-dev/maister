@@ -15,7 +15,8 @@
 // A row whose Status is `Implemented` must also cite primary tests that resolve
 // to real test titles in the suite. A `Planned` row names the test the owning
 // phase will write; resolving it before that phase lands would make the gate red
-// by construction during the specification phase.
+// by construction during the specification phase. Release qualification can
+// require every citation before promoting its final evidence-gated rows.
 //
 // Usage: node scripts/validate-requirement-coverage.mjs --group m51|librarian
 // Exit 2 on failure so a Stop hook can block.
@@ -40,6 +41,7 @@ export const COVERAGE_GROUPS = {
     ],
     prefixes: ["RPC", "RPS", "RPW"],
     matrixPath: "docs/system-analytics/remote-project-execution-traceability.md",
+    requireAllTitles: true,
     implementationPhases: /^T(?:0[5-9]|06b|1[0-9]|20b|[2-4][0-9]|5[0-3])$/,
     testRoots: ["runtime", "web", "supervisor", "mcp", "scripts"],
   },
@@ -361,6 +363,7 @@ export function evaluateCoverage({
   suiteIds,
   prefixes,
   implementationPhases,
+  requireAllTitles = false,
 }) {
   const failures = [];
   const idRe = testIdPattern(prefixes);
@@ -395,7 +398,7 @@ export function evaluateCoverage({
     if (!["Planned", "Implemented", "Implemented for Claude; Codex ineligible"].includes(row.status)) {
       failures.push(`${id}: unsupported status ${row.status}`);
     }
-    if (row.status === "Implemented") {
+    if (requireAllTitles || row.status === "Implemented") {
       for (const cited of row.primaryTest.match(idRe) ?? []) {
         if (!suiteIds.has(cited)) {
           failures.push(
@@ -635,6 +638,7 @@ export function checkGroupCoverage(group) {
       suiteIds,
       prefixes: group.prefixes,
       implementationPhases: group.implementationPhases,
+      requireAllTitles: group.requireAllTitles,
     }),
   );
   return { failures, ids, rows, tasks, suiteIds };

@@ -2951,7 +2951,7 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
       "lib/services/gate-chat.ts",
       "repository-worktree",
       "gate-chat L3 sense-and-restore of the run worktree — Stage C repository cut",
-      [["sendGateChatTurn", "node:child_process.execFile", "spawn", "git"]],
+      [["ensureLocalGateChatBaseline", "node:child_process.execFile", "spawn", "git"]],
     ),
     ...classified(
       "lib/services/hitl.ts",
@@ -3565,6 +3565,7 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
         ["observeEntryCheckpoint", "node:fs/promises.readFile", "read"],
         ["prepareInstalledRun", "node:fs/promises.mkdir", "write"],
         ["prepareInstalledRun", "node:fs/promises.writeFile", "write"],
+        ["readInstalledHostArtifact", "node:fs/promises.readFile", "read"],
         ["readInstalledHostArtifact", "node:child_process.execFile", "spawn", "process.execPath"],
         ["prepareInstalledHost", "node:fs/promises.mkdir", "write"],
         ["prepareInstalledHost", "node:child_process.execFile", "spawn", "git"],

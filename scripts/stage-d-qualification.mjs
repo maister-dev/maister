@@ -5,7 +5,23 @@ import { readFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 
+import { verifyRemoteProjectRecord } from "./remote-project-qualification.mjs";
 import { supervisorArchiveName, verifySupervisorArchive } from "../runtime/supervisor-release-verification.mjs";
+
+async function verifyInstalledCompanion(expected, revision, attempt) {
+  requireNonEmpty(expected.installedEvidence, "Supply installed Stage D evidence for physical qualification");
+  requireNonEmpty(expected.installedRecord, "Supply the installed remote project record");
+  const result = await validateStageDQualification(expected.installedEvidence, revision, attempt, {
+    topology: "productionProxy",
+    verificationKey: expected.verificationKey,
+    remoteProjectRecord: expected.installedRecord,
+    imageDigest: expected.imageDigest,
+    repository: expected.repository,
+    runId: expected.runId,
+  });
+  assert.equal(result.remoteProject?.installed, "passed");
+  return result.remoteProject;
+}
 
 const scenarios = {
   "D-A": ["wss", "httpsPoll"],
@@ -177,6 +193,63 @@ function proveReceipt(receipt, command) {
     /^(0|[1-9]\d*)$/u.test(receipt.terminalSequence),
     "A durable host acceptance time and terminal outbox sequence are required");
   requireNonEmpty(receipt.terminalEventId, "The retained receipt must identify the terminal event");
+}
+
+function verifyInstalledBuilds(stage, catalog) {
+  const { current, previous, narrow, incompatible } = stage.installedBuilds ?? {};
+  const ids = [current, previous, narrow, incompatible];
+  assert(ids.every((id) => catalog.has(id)) && new Set(ids).size === 4,
+    "The installed fixture needs four distinct signed releases");
+  assert.equal(current, stage.candidateBuildId, "The installed build is not the candidate");
+  assert.match(catalog.get(narrow).manifest.release, /-qualification\.without-checkpoint\./u);
+  assert.match(catalog.get(incompatible).manifest.release, /-qualification\.unsupported-wire\./u);
+}
+
+// The Stage D fixture seeds its control project. Its two new registrations and
+// checkpoint recoveries qualify the transports independently of J01–J18.
+function verifyRemoteProjectProbe(log, stage) {
+  assert(log, "Missing the installed remote project probe");
+  const entries = log.bytes.toString("utf8").split("\n")
+    .filter((line) => line.startsWith('{"evidence":"stage-d-production-web-two-replicas"'));
+  assert.equal(entries.length, 1, "Expected one completed remote project probe");
+  const probe = JSON.parse(entries[0]);
+  assert.equal(probe.webBuildId, stage.webBuildId);
+  assert.equal(probe.artifactBuild, stage.candidateBuildId);
+  assert.equal(probe.tls, true);
+  assert.equal(probe.controlledWorkloadSocket, false);
+  const projects = new Set();
+  const commands = new Set();
+  for (const [mode, registration, entry] of [
+    ["wss", probe.verifiedRegistration, probe.wssEntry],
+    ["httpsPoll", probe.verifiedPollRegistration, probe.polledEntry],
+  ]) {
+    assert.equal(registration?.mode, mode);
+    assert.equal(registration.binding, "applied");
+    assert.match(registration.commit, /^[a-f0-9]{40,64}$/u);
+    requireNonEmpty(registration.projectId, "Missing registered project");
+    projects.add(registration.projectId);
+    assert(probe.artifacts.some((host) => host.hostId === registration.hostId &&
+      host.buildId === stage.candidateBuildId && host.storeId), "Registration must use the installed candidate");
+    assert.equal(entry?.mode, mode);
+    assert.equal(entry.skillReads, 2);
+    assert.match(entry.tree, /^[a-f0-9]{40,64}$/u);
+    for (const run of [entry.checkpoint, entry.restore]) {
+      proveRun(run, probe.artifacts);
+      assert.equal(run.hostId, registration.hostId);
+      assert.equal(run.result.status, "Review");
+      assert.equal(run.runId, entry.checkpoint.runId);
+      assert.equal(run.assignmentId, entry.checkpoint.assignmentId);
+      assert.equal(run.epoch, entry.checkpoint.epoch);
+      commands.add(run.commandId);
+    }
+    const dropped = probe.lostGitReplies.filter((loss) => loss.mode === mode);
+    assert.equal(dropped.length, mode === "wss" ? 1 : 2);
+    requireNonEmpty(dropped[0].correlationId, "Missing lost acceptance correlation");
+    assert(dropped.every((loss) => loss.id === entry.checkpoint.commandId &&
+      loss.correlationId === dropped[0].correlationId), "Recovery changed the original checkpoint");
+  }
+  assert.equal(projects.size, 2, "Prove independent registrations on both transports");
+  assert.equal(commands.size, 4, "Each checkpoint and restore requires a different command");
 }
 
 function requireRun(runs, runId, hostId) {
@@ -351,7 +424,7 @@ async function validateScenarioQualification(file, expectedRevision, expectedAtt
   if (topology === "productionProxy") {
     assert(envelope.source?.kind === "local" || envelope.source?.kind === "hosted", "The production proxy source must be local or hosted");
   }
-  if (envelope.source?.kind === "hosted" || repository || runId) {
+  if (envelope.source?.kind === "hosted" || ((repository || runId) && !(topology === "physical" && expected.remoteProjectRecord))) {
     requireNonEmpty(repository, "Supply the independently verified hosted repository");
     requireNonEmpty(runId, "Supply the independently verified hosted run ID");
     assert(envelope.source?.kind === "hosted" && envelope.source.repository === repository &&
@@ -396,6 +469,7 @@ async function validateScenarioQualification(file, expectedRevision, expectedAtt
   assert(Array.isArray(envelope.scenarios), "Scenario-specific reports are required");
   assert.deepEqual(envelope.scenarios.map(({ id, mode }) => `${id}/${mode}`).sort(), pairs.sort(),
     "Scenario reports must match the complete matrix");
+  let physicalMachines;
   for (const reference of envelope.scenarios) {
     const bytes = await readFile(join(directory, reference.id, reference.mode, "report.json"));
     assert.equal(createHash("sha256").update(bytes).digest("hex"), reference.sha256, "Scenario checksum mismatch");
@@ -427,6 +501,7 @@ async function validateScenarioQualification(file, expectedRevision, expectedAtt
     contract.proveScenario(witness, artifacts, catalog);
     if (witness.id === "D-F") {
       const { machines } = witness.facts;
+      physicalMachines = machines;
       assert.equal(new Set(machines.map((machine) => machine.operatorReceipt)).size, 3,
         "Each physical machine requires its own recorded operator observation");
       for (const machine of machines) {
@@ -442,7 +517,22 @@ async function validateScenarioQualification(file, expectedRevision, expectedAtt
       }
     }
   }
-  return { topology, revision: expectedRevision, attempt: expectedAttempt, proxyControl: controls.control, source: envelope.source?.kind };
+  const summary = { topology, revision: expectedRevision, attempt: expectedAttempt, proxyControl: controls.control, source: envelope.source?.kind };
+  if (expected.requireRemoteProjectProbe || (expected.remoteProjectRecord && topology === "productionProxy")) {
+    assert(contract === releaseEvidence && topology === "productionProxy", "The installed probe requires current production evidence");
+    verifyInstalledBuilds(envelope, catalog);
+    verifyRemoteProjectProbe(sourceLog.get("remote-project-probe.log"), envelope);
+    summary.remoteProjectProbe = "passed";
+  }
+  if (!expected.remoteProjectRecord) return summary;
+  assert.equal(contract, releaseEvidence, "Archived evidence cannot qualify a remote project");
+  const installed = topology === "physical" ? await verifyInstalledCompanion(expected, expectedRevision, expectedAttempt) : undefined;
+  const remoteProject = await verifyRemoteProjectRecord(expected.remoteProjectRecord, envelope,
+    catalog.get(envelope.candidateBuildId), {
+      operatorKey, physicalMachines, installed, imageDigest: expected.imageDigest,
+      stageSha256: createHash("sha256").update(encoded).digest("hex"),
+    });
+  return { ...summary, remoteProject };
 }
 
 if (import.meta.main) {
@@ -453,11 +543,22 @@ if (import.meta.main) {
     const { positionals: [path, candidate, attempt], values } = parseArgs({ allowPositionals: true, options: {
       topology: { type: "string" }, "verification-key": { type: "string" }, "operator-key": { type: "string" },
       repository: { type: "string" }, "run-id": { type: "string" }, "archived-v1": { type: "boolean" },
-      "archived-v2": { type: "boolean" },
+      "archived-v2": { type: "boolean" }, "remote-project-record": { type: "string" },
+      "require-remote-project-probe": { type: "boolean" },
+      "image-digest": { type: "string" }, "installed-evidence": { type: "string" },
+      "installed-remote-project-record": { type: "string" },
     } });
     assert(path && candidate && attempt, "Usage: node scripts/stage-d-qualification.mjs EVIDENCE_JSON CANDIDATE_SHA ATTEMPT --topology MODE --verification-key PATH");
     assert(!(values["archived-v1"] && values["archived-v2"]), "Choose one historical evidence format");
-    const expected = { topology: values.topology, verificationKey: values["verification-key"], operatorKey: values["operator-key"],
+    const remoteProjectRecord = values["remote-project-record"];
+    if (remoteProjectRecord !== undefined) assert(remoteProjectRecord && !values["archived-v1"] && !values["archived-v2"],
+      "Supply a current remote project record");
+    if (values["image-digest"] || values["installed-evidence"] || values["installed-remote-project-record"])
+      assert(remoteProjectRecord, "Supply the remote project record for this release");
+    const expected = { remoteProjectRecord, requireRemoteProjectProbe: values["require-remote-project-probe"],
+      imageDigest: values["image-digest"],
+      installedEvidence: values["installed-evidence"], installedRecord: values["installed-remote-project-record"],
+      topology: values.topology, verificationKey: values["verification-key"], operatorKey: values["operator-key"],
       repository: values.repository, runId: values["run-id"] };
     if (values["archived-v1"]) report = await validateArchivedStageDQualification(resolve(path), candidate, attempt);
     else if (values["archived-v2"]) report = await validateArchivedStageDScenarioQualification(resolve(path), candidate, attempt, expected);

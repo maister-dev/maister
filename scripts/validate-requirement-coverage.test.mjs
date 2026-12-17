@@ -19,12 +19,16 @@ import {
 
 test("remote project coverage requires every ID and its own test even before promotion", () => {
   const group = COVERAGE_GROUPS["remote-project-execution"];
-  const { ids, rows, tasks, failures } = checkGroupCoverage(group);
+  const { ids, rows, tasks, failures, suiteIds } = checkGroupCoverage(group);
   assert.deepEqual(failures, []);
   assert.equal(ids.length, 60);
   assert.ok(["T05", "T06b", "T20b", "T53"].every((id) =>
     tasks.includes(id) && group.implementationPhases.test(id)));
   assert.equal(group.implementationPhases.test("T02b"), false);
+  const missing = new Set(suiteIds);
+  assert.ok(missing.delete("QL-RPW-12"));
+  assert.match(evaluateCoverage({ ...group, ids, rows, tasks, suiteIds: missing }).join("\n"),
+    /RPW-12: primary test QL-RPW-12 resolves to no test/u);
   const changed = new Map(rows);
   changed.delete("EDGE-RPS-08");
   changed.set("RPC-03", { ...rows.get("RPC-03"), primaryTest: "IT-RPC-03 IT-RPC-02" });

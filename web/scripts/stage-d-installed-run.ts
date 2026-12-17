@@ -71,6 +71,10 @@ export async function readInstalledHostArtifact(releaseDir: string) {
   const main = join(releaseDir, "supervisor/dist/main.js");
   const { stdout } = await exec(process.execPath, [main, "--release-info"]);
   const manifest: SupervisorRelease = JSON.parse(stdout);
+  const installed: SupervisorRelease = JSON.parse(
+    await readFile(join(releaseDir, "supervisor/release-manifest.json"), "utf8"),
+  );
+  assert.deepEqual(manifest, installed, "The executable did not report the installed release manifest");
   assert(manifest.release && manifest.buildId && /^[a-f0-9]{40}$/u.test(manifest.revision),
     "Expected an identified supervisor artifact");
   return { main, manifest };
