@@ -44,8 +44,10 @@ async function selectTimezone(
 ): Promise<void> {
   const input = scope.getByRole("combobox", { name: "Timezone" });
 
-  // Open from the focused input so blur cannot reset the selected timezone mid-transition.
-  await input.press("ArrowDown");
+  // Searching keeps the list open without scrolling the dialog with ArrowDown.
+  await input.click();
+  await expect(input).toBeFocused();
+  await input.fill(zone);
   await expect(input).toHaveAttribute("aria-expanded", "true");
   const option = page
     .getByRole("option", { name: new RegExp(`^${zone}\\b`) })

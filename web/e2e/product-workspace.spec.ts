@@ -861,7 +861,9 @@ test.describe.serial("Working Spaces browser & board-deferral checks", () => {
 
       // Engineering project board header Space chooser/chip.
       await page.goto(`/projects/${projAlpha.slug}`);
-      const boardHeader = page.getByTestId("project-board-header");
+      const boardHeader = page
+        .getByTestId("project-board-header")
+        .filter({ visible: true });
 
       await boardHeader.getByTestId("space-origin-chooser").click();
       await expect(
