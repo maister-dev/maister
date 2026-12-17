@@ -4189,7 +4189,6 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
           entry.record.sessionId,
         );
 
-        await turnWorkspaceViews.releaseTurnViews(entry.record.runId);
         logger.info(
           { sessionId: req.params.id, status: 204 },
           "http DELETE /sessions/:id",
