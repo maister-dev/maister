@@ -13,6 +13,11 @@ import { DatabaseSync } from "node:sqlite";
 import { eq, sql } from "drizzle-orm";
 import { expect, it, vi } from "vitest";
 
+import { projectRunnerSmokeDigest } from "@/lib/execution-host/project-readiness-predicate";
+import { projectRunnerRevision } from "@/lib/acp-runners/readiness";
+import { executionProfileDigest } from "@/lib/execution-host/project-run-readiness";
+import { PROJECT_RUNNER_CHECK_CAPABILITY } from "../../../../runtime/execution-host-runner-check";
+import { connectorCapabilities,workloadTokens } from "../../../../runtime/execution-host-profile";
 import { executionHostWssOperations } from "../../../../runtime/execution-host-control";
 import { MAX_OBJECT_RESPONSE_BYTES } from "../../../../runtime/object-integrity";
 import { workspaceEvidenceDigest, WORKSPACE_WORKLOAD_FILE } from "../../../../runtime/workspace-prepare";
@@ -22,7 +27,7 @@ import { issueProductPublicationNodeToken } from "@/lib/agents/tokens";
 import { verifyToken } from "@/lib/tokens/verify";
 import { reserveMediaPublication } from "@/lib/execution-host/media-publication-evidence";
 import { workspaceCaptureControl } from "@/lib/execution-host/workspace-capture-control";
-import { nodeAttempts, projectTokens, flowRevisions, runSessions, projects, executionCommands, executionRuntimeObjects, executionHosts, executionEventStreams, runs, tasks, taskLaunchIntents, workspaces } from "@/lib/db/schema";
+import { platformAcpRunners,executionHostProjectReadiness,nodeAttempts, projectTokens, flowRevisions, runSessions, projects, executionCommands, executionRuntimeObjects, executionHosts, executionEventStreams, runs, tasks, taskLaunchIntents, workspaces } from "@/lib/db/schema";
 import { getActiveAssignment, mintAssignment, releaseAssignmentForRun } from "@/lib/execution-host/assignments";
 import { assertExecutionHostReadOwner, validateExecutionHostReadResult } from "@/lib/execution-host/transports/read-authority";
 import { createExecutionHosts } from "@/lib/execution-host/client";
@@ -58,7 +63,7 @@ import { promoteNextPending, takeSchedulerLock, tryStartRun } from "@/lib/schedu
 import { interactiveTaskLaunchPrincipal } from "@/lib/tasks/admission-types";
 import { acceptInteractiveTaskLaunch, taskLaunchSettingsToken } from "@/lib/tasks/launch-intent";
 import { claimTaskLaunchIntent } from "@/lib/tasks/launch-dispatch-claim";
-import { dispatchBoundTaskLaunchIntent, holdQueuedTaskLaunchIntent } from "@/lib/tasks/launch-dispatch";
+import { prepareTaskLaunchIntent,dispatchBoundTaskLaunchIntent, holdQueuedTaskLaunchIntent } from "@/lib/tasks/launch-dispatch";
 import { acceptVersionedInteractiveTaskLaunch, taskLaunchV2Preview } from "@/lib/tasks/launch-v2";
 import { reconcilePendingTaskLaunchSources } from "@/lib/tasks/launch-v2-source";
 import { MaisterError } from "@/lib/errors";
@@ -441,6 +446,208 @@ it("IT-EDGE-RPC-01 RPS-04 only B resolves the approved source and both replicas 
   }
 }, 90_000);
 
+async function acknowledgeFixtureBinding(
+  db: Db,
+  second: Db,
+  lease: NonNullable<Awaited<ReturnType<typeof readActiveDeliveryLease>>>,
+  project: typeof projects.$inferSelect,
+  hostId: string,
+  userId: string,
+) {
+  const projectId = project.id;
+  const source = projectSource(project);
+  const authority = { projectId, actorId: userId };
+  const { etag } = await getProjectBindingSettings(db, authority);
+  const revision = await changeProjectBinding(db, authority, etag, {
+    kind: "approveBinding",
+    binding: { hostId, repositoryId: source.repositoryId, sourceRevision: source.sourceRevision },
+  });
+  const relay = {
+    operation: "applyProjectBinding" as const,
+    arguments: [projectId, revision] as [string, string],
+  };
+  const {
+    arguments: [update],
+  } = await bindingControl(second, hostId, relay);
+
+  expect(update.kind).toBe("install");
+  // The fixture verified B's preconfigured source before invoking us. Exercise the Web ACK fence here.
+  await acknowledgeBinding(second, lease, relay, {
+    status: 200,
+    body: {
+      projectId,
+      repositoryId: source.repositoryId,
+      revision,
+      action: update.kind,
+      digest: update.digest,
+      outcome: "applied",
+    },
+  });
+
+  return revision;
+}
+
+it("IT-RPS-10 IT-EDGE-RPS-08 retains the accepted remote commit across replica races and a branch advance", async () => {
+  const database = await startMainPostgresTestDb({ databaseName: "remote_admission" });
+  const db: Db = database.db;
+  const root = await mkdtemp(join(tmpdir(), "remote-task-"));
+  const previous = applicationLifecycle();
+  vi.stubEnv("AUTH_URL", "https://maister.example.test");
+  vi.stubEnv("DB_URL", database.databaseUrl);
+  try {
+    const fixture = await seedTaskLaunchFixture(
+      database,
+      root,
+      "true",
+      "https://example.test/remote/git.git",
+    );
+    const { projectId, userId, runnerId, flowId, repo } = fixture;
+    session.userId = userId;
+    await withEnrolledSupervisors(database, fixture, async ({ target, second }) => {
+      const { hostId } = target.scope;
+      const offer = await target.offer(db, "wss", [
+        ...new Set([
+          ...executionHostWssOperations,
+          ...workloadTokens,
+          connectorCapabilities.slots,
+          PROJECT_RUNNER_CHECK_CAPABILITY,
+        ]),
+      ]);
+      if (!("offerId" in offer.body)) throw new Error("Missing offer");
+      await target.activate(second, "wss", offer.body.offerId);
+      const lease = await readActiveDeliveryLease(db, hostId);
+      const [host] = await db.select().from(executionHosts).where(eq(executionHosts.id, hostId));
+      const [project] = await db.select().from(projects).where(eq(projects.id, projectId));
+      if (!lease || !host || !project) throw new Error("Missing enrolled B or project");
+      const revision = await acknowledgeFixtureBinding(
+        db,
+        second,
+        lease,
+        project,
+        hostId,
+        userId,
+      );
+
+      if (!lease.observationId) throw new Error("Missing B observation");
+      const [runner] = await db
+        .select()
+        .from(platformAcpRunners)
+        .where(eq(platformAcpRunners.id, runnerId));
+      const now = new Date();
+      await db.insert(executionHostProjectReadiness).values({
+        hostId,
+        projectId,
+        grantRevision: BigInt(revision),
+        runnerId,
+        runnerRevision: projectRunnerRevision(runner),
+        runnerSmokeProfileDigest: projectRunnerSmokeDigest(runner),
+        observationId: lease.observationId,
+        effectiveProfileDigest: executionProfileDigest(lease),
+        reason: null,
+        checkedAt: now,
+        expiresAt: new Date(now.getTime() + 180000),
+      });
+      const backend = pinnedExecutionHostTransport({
+        hostKey: target.hostKey,
+        url: target.host.url,
+      });
+      registerApplicationLifecycle({
+        quiesce() {},
+        async drain() {},
+        outboundExecutionHostTransport(id) {
+          expect(id).toBe(hostId);
+          return backend;
+        },
+      });
+      const [task] = await db
+        .insert(tasks)
+        .values({
+          id: randomUUID(),
+          number: 1,
+          projectId,
+          runnerId,
+          flowId,
+          title: "Review remote delivery",
+          prompt: "Deliver only this revision",
+        })
+        .returning();
+      const actor = await interactiveTaskLaunchPrincipal();
+      const placement = { kind: "pinned", executionHostId: hostId } as const;
+      const preview = await taskLaunchV2Preview(db, task.id, { flowId, placement });
+      const input = {
+        taskId: task.id,
+        flowId,
+        placement,
+        expectedTaskRevision: preview.taskRevision,
+        expectedSettingsToken: preview.settingsToken,
+      };
+      const key = randomUUID();
+      const commit = await git(repo, "rev-parse", "HEAD");
+      const receipt = await acceptVersionedInteractiveTaskLaunch(db, actor, input, key);
+      await Promise.all([db, second].map((pool) => reconcilePendingTaskLaunchSources(pool)));
+      const [accepted] = await db
+        .select()
+        .from(taskLaunchIntents)
+        .where(eq(taskLaunchIntents.id, receipt.requestId));
+      expect(accepted?.settingsSnapshot).toMatchObject({ baseCommit: commit });
+      await git(repo, "commit", "--allow-empty", "-m", "Advance after acceptance");
+      const retry = await acceptVersionedInteractiveTaskLaunch(second, actor, input, key);
+      expect(retry.requestId).toBe(receipt.requestId);
+      const results = await Promise.all(
+        [db, second].map((pool) => prepareTaskLaunchIntent(pool, receipt.requestId)),
+      );
+      const [owner] = await db
+        .select()
+        .from(taskLaunchIntents)
+        .where(eq(taskLaunchIntents.id, receipt.requestId));
+      expect(owner.preparationIdentity, JSON.stringify(results)).toMatchObject({
+        executionHostId: hostId,
+        parentRepoPath: null,
+        worktreePath: null,
+        baseCommit: commit,
+      });
+      const bound = await db.select().from(runs).where(eq(runs.taskId, task.id));
+      expect(bound, JSON.stringify(results)).toHaveLength(1);
+      const runId = bound[0].id;
+      const readOwner = () => db.select().from(workspaces).where(eq(workspaces.runId, runId));
+      expect(await readOwner()).toMatchObject([
+        {
+          ownershipKind: "host_owned",
+          executionHostId: hostId,
+          baseCommit: commit,
+          worktreePath: null,
+        },
+      ]);
+      await dispatchQueuedWorkspaceCommand(db, { runId, kinds: ["workspace.prepare"] });
+      const consumed = await consumeRuntimeEventStreamOnce({
+        db,
+        executionHostId: hostId,
+        delivery: lease,
+        transport: backend,
+        owner: "remote-admission",
+        maxEvents: 1,
+        signal: AbortSignal.timeout(10000),
+      });
+      expect(consumed.received).toBe(1);
+      await projectExecutionEvents({ db, projector: canonicalLifecycleProjector, runId });
+      const [workspace] = await readOwner();
+      expect(workspace.executionWorkspaceId).toBeTruthy();
+      expect(workspace.baseCommit).toBe(commit);
+      expect(
+        (await listCommandsForRun(second, runId)).filter(
+          (row) => row.kind === "workspace.prepare",
+        ),
+      ).toMatchObject([{ state: "succeeded", executionHostId: hostId }]);
+    });
+  } finally {
+    if (previous) registerApplicationLifecycle(previous);
+    await closeDb();
+    vi.unstubAllEnvs();
+    await database.stop();
+    await rm(root, { recursive: true, force: true });
+  }
+}, 120000);
+
 it("IT-RPC-03 IT-RPC-07 IT-RPC-08 IT-EDGE-RPC-05 recovers B's inputs and preflight with no selected endpoint and a narrow default", async () => {
   const database = await startMainPostgresTestDb({ databaseName: "rpe_owner_recovery" });
   const root = await mkdtemp(join(tmpdir(), "rpe-owner-"));
@@ -466,22 +673,7 @@ it("IT-RPC-03 IT-RPC-07 IT-RPC-08 IT-EDGE-RPC-05 recovers B's inputs and preflig
       const [project] = await db.update(projects).set({ repoUrl: "https://example.test/recovery/fixture.git" })
         .where(eq(projects.id, projectId)).returning();
       if (!lease || !host || !project) throw new Error("Missing enrolled B or project");
-      const source = projectSource(project);
-      const authority = { projectId, actorId: userId };
-      const { etag } = await getProjectBindingSettings(db, authority);
-      const revision = await changeProjectBinding(db, authority, etag, {
-        kind: "approveBinding", binding: { hostId, repositoryId: source.repositoryId, sourceRevision: source.sourceRevision },
-      });
-      const relay = { operation: "applyProjectBinding" as const, arguments: [projectId, revision] as [string, string] };
-      const { arguments: [update] } = await bindingControl(second, hostId, relay);
-
-      expect(update.kind).toBe("install");
-      // The fixture verified B's preconfigured source before invoking us. Exercise the Web ACK fence here.
-      await acknowledgeBinding(second, lease, relay, {
-        status: 200,
-        body: { projectId, repositoryId: source.repositoryId, revision,
-          action: update.kind, digest: update.digest, outcome: "applied" },
-      });
+      await acknowledgeFixtureBinding(db,second,lease,project,hostId,userId);
       // Isolate owner resolution from relay qualification. B executes every operation on its own store.
       const backend = pinnedExecutionHostTransport({ hostKey: target.hostKey, url: target.host.url });
       const materialize = backend.sendWorkspaceMaterialization;

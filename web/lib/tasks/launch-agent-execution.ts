@@ -31,6 +31,7 @@ import {
   assertTaskAgentSharedRootCurrent,
   agentTaskLaunchMetadataToken,
   resolveTaskLaunchAutomaticEvidenceCommit,
+  resolveTaskLaunchBase,
 } from "./launch-agent-resolution";
 import { pinnedTaskAgentDefinition } from "./launch-agent-definition";
 import {
@@ -300,6 +301,19 @@ export async function assertFrozenTaskAgentRepository(
   if (intent.preparationIdentity?.version === 4) {
     const hostId = intent.preparationIdentity.executionHostId;
     await assertTaskAgentSharedRootCurrent(db, settings, intent.runId);
+    if (project.sourceKind === "remote" && settings.workspace !== "none") {
+      if (!settings.baseCommit)
+        throw launchRefusal("launch_agent_snapshot_incomplete", "PRECONDITION");
+      const verified = await resolveTaskLaunchBase(
+        db,
+        project,
+        settings,
+        { baseCommit: settings.baseCommit },
+        hostId,
+      );
+      if (verified.baseCommit !== settings.baseCommit)
+        throw launchRefusal("launch_workspace_changed", "PRECONDITION");
+    }
     if (
       (intent.effectiveExecutionHostId !== null && hostId !== intent.effectiveExecutionHostId) ||
       (intent.basis.kind === "automatic" &&

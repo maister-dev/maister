@@ -109,6 +109,15 @@ async function authorize(
   const { projectId, actorId } = view;
   if (!(await lockProjectRepositoryReadGrant(db, projectId, actorId)))
     revoked();
+  return projectRepositoryHost(db, view, prior);
+}
+
+async function projectRepositoryHost(
+  db: Db,
+  view: Pick<View, "projectId" | "hostId">,
+  prior?: LaunchSourceHost,
+): Promise<LaunchSourceHost> {
+  const { projectId } = view;
   const [project] = await db
     .select({
       preferred: projects.defaultExecutionHostId,
@@ -270,11 +279,30 @@ export async function remoteRepositorySelection(
   view: View &
     Readonly<{ branch: string; commit?: string; visibility?: "shared" }>,
 ): Promise<RepositoryReader> {
+  const { revision } = await observeRemoteRepositoryRevision(db, view);
+  return { ...revision, actorId: view.actorId };
+}
+
+export async function observeRemoteRepositoryRevision(
+  db: Db,
+  view:
+    | (View & { branch: string; commit?: string; visibility?: "shared" })
+    | {
+        projectId: string;
+        actorId: null;
+        branch: string;
+        visibility: "shared";
+        commit?: never;
+      },
+) {
   const { projectId, actorId, branch, commit } = view;
   if (commit !== undefined && !GIT_OBJECT_ID.test(commit))
     throw new MaisterError("CONFIG", "Invalid repository revision");
   const check = async (tx: Db, prior?: LaunchSourceHost) => {
-    const source = await authorize(tx, view, prior);
+    const source =
+      view.actorId === null
+        ? await projectRepositoryHost(tx, view, prior)
+        : await authorize(tx, view, prior);
     if (!source.binding) unavailable();
     const name = await assertAddressedScratchBaseVisible({
       db: tx,
@@ -292,15 +320,14 @@ export async function remoteRepositorySelection(
     commit,
     await transportForSelectedHostId(db, hostId),
   );
-  if (
-    observed.repositoryId !== projectId ||
-    observed.ref !== ref ||
-    !GIT_OBJECT_ID.test(observed.commit) ||
-    observed.pinnedCommit !== commit
-  )
-    invalidRepositoryReply();
-  await db.transaction((tx) => check(tx, source));
-  return { actorId, projectId, hostId, ref, commit: commit ?? observed.commit };
+  const verify = async (tx: Db): Promise<void> => {
+    await check(tx, source);
+  };
+  await db.transaction(verify);
+  return {
+    revision: { projectId, hostId, ref, commit: commit ?? observed.commit },
+    verify,
+  };
 }
 
 export async function remoteDirectoryPage(

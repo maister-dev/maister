@@ -1093,7 +1093,7 @@ async function* executeFlowLaunch(
     await applyPackageVersionChoices({
       projectId: project.id,
       projectSlug: project.slug,
-      workspaceRoot: localRepoPath(),
+      workspaceRoot: project.repoPath,
       choices: input.packageVersions,
       db: _db as never,
       signal: opts.signal,
@@ -1739,16 +1739,18 @@ async function* executeFlowLaunch(
       );
     }
 
-    const worktreeRoot = worktreesRoot();
-    const worktreePath =
-      accepted?.claim.identity.worktreePath ??
-      scheduledReservation?.worktreePath ??
-      path.join(worktreeRoot, project.slug, runId);
+    const worktreePath = hostPreparesWorkspace
+      ? null
+      : (accepted?.claim.identity.worktreePath ??
+        scheduledReservation?.worktreePath ??
+        path.join(worktreesRoot(), project.slug, runId));
+    const localWorkspace = () =>
+      requireLocalProjectPath(worktreePath, "services/runs-worktree");
 
     if (
       scheduledReservation &&
       scheduledReservation.worktreePath !==
-        path.join(worktreeRoot, project.slug, scheduledReservation.runId)
+        path.join(worktreesRoot(), project.slug, scheduledReservation.runId)
     ) {
       throw new MaisterError(
         "PRECONDITION",
@@ -1947,7 +1949,7 @@ async function* executeFlowLaunch(
       await addWorktree({
         projectRepoPath: localRepoPath(),
         branch,
-        worktreePath,
+        worktreePath: localWorkspace(),
         startPoint: baseCommit,
         provenance: {
           version: 2,
@@ -2093,7 +2095,7 @@ async function* executeFlowLaunch(
               db: _db,
               delivery: resolvedCapabilitySet.delivery,
               runId,
-              worktreePath,
+              worktreePath: localWorkspace(),
               baseBranch: base,
             }),
           ),
@@ -2104,7 +2106,7 @@ async function* executeFlowLaunch(
             runId,
             projectId: project.id,
             delivery: resolvedCapabilitySet.delivery,
-            worktreePath,
+            worktreePath: localWorkspace(),
             baseBranch: base,
             db: _db,
           }),
@@ -2667,7 +2669,7 @@ async function* executeFlowLaunch(
       );
       await removeWorktree({
         projectRepoPath: localRepoPath(),
-        worktreePath,
+        worktreePath: localWorkspace(),
         force: true,
       }).catch((rmErr) =>
         log.error(
@@ -2690,7 +2692,7 @@ async function* executeFlowLaunch(
     await revertPackageVersionChoices(adoptReverts, {
       projectId: project.id,
       projectSlug: project.slug,
-      workspaceRoot: localRepoPath(),
+      workspaceRoot: project.repoPath,
       db: _db as never,
     });
     throw err;

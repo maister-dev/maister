@@ -58,7 +58,7 @@ export type HumanAssessmentDraft = Readonly<{
   expectedQualificationRevision: number | null;
   tasks: ReadonlyArray<Readonly<{ id: string; label: string }>>;
   runs: ReadonlyArray<Readonly<{ id: string; label: string }>>;
-  repository?: Readonly<{ token: string; ref: string }>;
+  repository?: Readonly<{ token: string; ref: string; branch?: string }>;
 }>;
 
 /** Preserve actual human judgments while generating machine-only identity and reason fields. */

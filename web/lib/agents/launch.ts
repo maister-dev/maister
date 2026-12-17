@@ -944,7 +944,7 @@ export async function resolveWorkspaceRefCommittish(
     projectId: string;
     workspaceRef: string;
     taskQualificationSnapshot?: TaskQualificationLaunchSnapshot | null;
-    repoPath: string;
+    repoPath: string | null;
     observeRevision?: (ref: string) => Promise<string>;
     trigger: {
       source: AgentTriggerSource;
@@ -1033,7 +1033,10 @@ export async function resolveWorkspaceRefCommittish(
     {
       db: _db as ExecutionDb,
       projectId: args.projectId,
-      repoPath: args.repoPath,
+      repoPath: requireLocalProjectPath(
+        args.repoPath,
+        "agents/resolve-workspace-ref",
+      ),
       viewerUserId: null,
     },
     ref,
@@ -2182,7 +2185,7 @@ async function launchAgentRunWithAdmission(
                 projectId: input.projectId,
                 workspaceRef: ctx.effective.parsed.workspaceRef,
                 taskQualificationSnapshot,
-                repoPath: localRepoPath(),
+                repoPath: ctx.project.repoPath,
                 observeRevision,
                 trigger: input.trigger,
               })

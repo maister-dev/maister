@@ -29,10 +29,18 @@ import {
   projectTransferPath,
 } from "../../../../runtime/project-transfer";
 import { redeemProjectWindow } from "@/lib/execution-host/project-transfers";
+import {
+  getHumanTaskAssessmentDraft,
+  recordHumanTaskAssessment,
+} from "@/lib/tasks/human-assessment";
+import { prepareTaskDeliveryAdmission } from "@/lib/tasks/qualification-admission";
+import { QUALIFICATION_DIMENSIONS } from "@/lib/tasks/qualification-types";
+import type { HumanAssessmentWrite } from "@/lib/tasks/human-assessment-schema";
 import { MaisterError } from "@/lib/errors";
 import { eq } from "drizzle-orm";
 import {
   projects,
+  tasks,
   projectTransferObjects,
   projectHostOperations,
 } from "@/lib/db/schema";
@@ -56,7 +64,7 @@ import { startMainPostgresTestDb } from "@/test-support/pg-container";
 import { withEnrolledSupervisors } from "@/test-support/enrolled-supervisor";
 import { seedTaskLaunchFixture } from "@/test-support/task-launch-admission";
 
-it("IT-RPS-06 IT-EDGE-RPS-06 IT-RPS-09 IT-EDGE-RPS-08 verifies the private source and each sequential window across replicas without creating a Run", async () => {
+it("IT-RPS-06 IT-EDGE-RPS-06 IT-RPS-09 IT-RPS-10 IT-EDGE-RPS-08 verifies the private source and each sequential window across replicas without creating a Run", async () => {
   const previous = applicationLifecycle();
   const database = await startMainPostgresTestDb({
     databaseName: "rpe_repository_read",
@@ -152,6 +160,7 @@ it("IT-RPS-06 IT-EDGE-RPS-06 IT-RPS-09 IT-EDGE-RPS-08 verifies the private sourc
           | "hash"
           | "length"
           | "whole" = "clean";
+        let tip = selection.commit;
         let windows = 0;
         let branchesOffline = true;
         let branchReads = 0;
@@ -189,7 +198,7 @@ it("IT-RPS-06 IT-EDGE-RPS-06 IT-RPS-09 IT-EDGE-RPS-08 verifies the private sourc
                 return {
                   repositoryId: id,
                   ref,
-                  commit: selection.commit,
+                  commit: tip,
                   ...(pin ? { pinnedCommit: pin } : {}),
                 };
               },
@@ -404,6 +413,65 @@ it("IT-RPS-06 IT-EDGE-RPS-06 IT-RPS-09 IT-EDGE-RPS-08 verifies the private sourc
         await expect(
           remoteFilePreview(db, pinned, "file", data.length - 1),
         ).resolves.toEqual({ kind: "too-large", size: data.length });
+        const scope = { taskId: randomUUID(), userId: actorId, projectId };
+        await db
+          .insert(tasks)
+          .values({
+            id: scope.taskId,
+            projectId,
+            number: 1,
+            title: "Review private repository",
+            prompt: "Review source before delivery",
+            launchIntent: "none",
+          });
+        const draft = await getHumanTaskAssessmentDraft(db, scope, {
+          repository: true,
+        });
+        expect(draft.repository).toMatchObject({
+          ref: selection.commit,
+          branch: "main",
+        });
+        const assessed: HumanAssessmentWrite = {
+          contextToken: draft.contextToken,
+          requestKey: randomUUID(),
+          repositoryToken: draft.repository!.token,
+          expectedInputRevision: draft.expectedInputRevision,
+          expectedQualificationRevision: draft.expectedQualificationRevision,
+          requestType: "feature",
+          decision: "ready",
+          checks: QUALIFICATION_DIMENSIONS.map((dimension) => ({
+            dimension,
+            state: dimension === "bug_evidence" ? "not_applicable" : "pass",
+            rationale: "Reviewed the pinned feature evidence.",
+            evidenceIndexes: [0],
+          })),
+          evidence: [{ kind: "file", path: "file" }],
+          nextActions: [],
+        };
+        tip = "c".repeat(40);
+        await expect(
+          recordHumanTaskAssessment(db, scope, assessed),
+        ).rejects.toMatchObject({ details: { reason: "qualification_stale" } });
+        tip = selection.commit;
+        const receipt = await recordHumanTaskAssessment(db, scope, assessed);
+        expect(receipt).toMatchObject({
+          decision: "ready",
+          publicationState: "accepted",
+        });
+        expect(
+          (await prepareTaskDeliveryAdmission(second, scope)).baseCommit,
+        ).toBe(selection.commit);
+        tip = "e".repeat(40);
+        expect(
+          (await recordHumanTaskAssessment(second, scope, assessed))
+            .qualificationId,
+        ).toBe(receipt.qualificationId);
+        await expect(
+          prepareTaskDeliveryAdmission(db, scope),
+        ).rejects.toMatchObject({
+          details: { reason: "qualification_evidence_stale" },
+        });
+        tip = selection.commit;
         const beforeOversize = windows;
         await expect(
           readProjectBlob(db, { ...file, maxBytes: 1 }),
@@ -438,7 +506,7 @@ it("IT-RPS-06 IT-EDGE-RPS-06 IT-RPS-09 IT-EDGE-RPS-08 verifies the private sourc
           .select()
           .from(projectTransferObjects)
           .where(eq(projectTransferObjects.projectId, projectId));
-        expect(catalog.filter((o) => o.sealedAt)).toHaveLength(9);
+        expect(catalog.filter((o) => o.sealedAt)).toHaveLength(10);
         expect(catalog.every((o) => o.operationId === null)).toBe(true);
       },
     );

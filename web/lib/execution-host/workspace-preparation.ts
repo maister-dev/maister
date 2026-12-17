@@ -28,6 +28,7 @@ import { and, eq, isNull, sql, type SQL } from "drizzle-orm";
 import pino from "pino";
 
 import { COMMAND_POLICY } from "./deliverer";
+import { GIT_OBJECT_ID as revisionPattern } from "../../../runtime/wait-head";
 import { defaultTransport, transportForExecutionHost } from "./default-transport";
 import { issueCommand } from "./ledger";
 import { configuredExecutionEndpointForHost, configuredSelectedExecutionEndpoint } from "./selected-endpoint";
@@ -132,7 +133,23 @@ export async function resolveAddressedWorkspaceRevision(
     });
   const ref = branch.startsWith("refs/heads/") ? branch : `refs/heads/${branch}`;
 
-  return source.resolveWorkspaceRevision(repositoryId, ref, pinnedCommit);
+  const observed = await source.resolveWorkspaceRevision(
+    repositoryId,
+    ref,
+    pinnedCommit,
+  );
+  if (
+    observed.repositoryId !== repositoryId ||
+    observed.ref !== ref ||
+    !revisionPattern.test(observed.commit) ||
+    observed.pinnedCommit !== pinnedCommit ||
+    (pinnedCommit !== undefined && !revisionPattern.test(pinnedCommit))
+  )
+    throw new MaisterError(
+      "ACP_PROTOCOL",
+      "The supervisor did not verify the requested Git revision",
+    );
+  return observed;
 }
 
 type WorkspaceCaptureSource = RetainedWorkspaceRead & Pick<

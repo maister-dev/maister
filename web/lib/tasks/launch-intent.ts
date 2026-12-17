@@ -53,6 +53,7 @@ import {
   resolveTaskLaunchAutomaticEvidenceCommit,
 } from "./launch-agent-resolution";
 import { taskExecutionChildAdmissionProof } from "./qualification-admission";
+import { assertAddressedScratchBaseVisible } from "@/lib/scratch-runs/project-git-visibility";
 import { captureTaskLaunchFlowAssets } from "./launch-flow-assets";
 import { composeTaskLaunchSettingsToken } from "./launch-resolution";
 import { resolvePreparedAgentTaskLaunchSettings } from "./launch-agent-resolution";
@@ -887,8 +888,29 @@ export async function applyPreparedTaskLaunch(
   if (prepared.verifiedSource &&
     prepared.verifiedSource.sourceRevision !== beforeConfiguration.project.executionHostSourceRevision.toString())
     throw launchRefusal("launch_workspace_changed", "PRECONDITION");
-  if (prepared.verifiedSource)
-    await assertLaunchSourceHostCurrent(tx, projectId, prepared.verifiedSource.sourceHost);
+  if (prepared.verifiedSource) {
+    await assertLaunchSourceHostCurrent(
+      tx,
+      projectId,
+      prepared.verifiedSource.sourceHost,
+    );
+    if (
+      resolved.workspace !== "none" &&
+      !resolved.agentSnapshot?.sharedRoot?.address
+    ) {
+      for (const baseBranch of new Set([
+        resolved.baseBranch,
+        resolved.targetBranch,
+      ])) {
+        await assertAddressedScratchBaseVisible({
+          db: tx,
+          projectId,
+          viewerUserId: null,
+          baseBranch,
+        });
+      }
+    }
+  }
   const currentResolution = await resolvePreparedSettingsForAuthority(
     tx,
     locked,
@@ -1413,7 +1435,10 @@ export async function promoteStoredTaskLaunch(
 /** Replays resolve before this guard so retained v1 operation receipts stay readable. */
 export async function assertLegacyTaskLaunchPlacement(
   db: Db,
-  project: Pick<typeof projects.$inferSelect, "executionHostAutoPlacement" | "defaultExecutionHostId">,
+  project: Pick<
+    typeof projects.$inferSelect,
+    "executionHostAutoPlacement" | "defaultExecutionHostId"
+  > & { sourceKind?: "local" | "remote" },
   requestedHostId?: string,
 ): Promise<void> {
   if (await requiresVersionedTaskLaunchPlacement(db, project, requestedHostId))
@@ -1422,9 +1447,13 @@ export async function assertLegacyTaskLaunchPlacement(
 
 export async function requiresVersionedTaskLaunchPlacement(
   db: Db,
-  project: Pick<typeof projects.$inferSelect, "executionHostAutoPlacement" | "defaultExecutionHostId">,
+  project: Pick<
+    typeof projects.$inferSelect,
+    "executionHostAutoPlacement" | "defaultExecutionHostId"
+  > & { sourceKind?: "local" | "remote" },
   requestedHostId?: string,
 ): Promise<boolean> {
+  if (project.sourceKind === "remote") return true;
   const hostId = requestedHostId ?? project.defaultExecutionHostId;
   if (!hostId) return project.executionHostAutoPlacement;
   const [host] = await db.select({ transport: executionHosts.transport }).from(executionHosts)

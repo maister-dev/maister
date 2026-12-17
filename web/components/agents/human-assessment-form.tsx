@@ -169,7 +169,7 @@ export function HumanAssessmentForm({
         setRepository(current);
       }
       const response = await fetch(
-        `/api/projects/${slug}/files?${new URLSearchParams({ ref: current.ref, path })}`,
+        `/api/projects/${slug}/files?${new URLSearchParams(current.branch ? { ref: current.branch, commit: current.ref, path } : { ref: current.ref, path })}`,
       );
 
       if (!response.ok) {

@@ -1,4 +1,4 @@
-import { requireLocalProjectPath } from "@/lib/project-source";
+import { qualificationSource } from "./qualification-source";
 import "server-only";
 
 import type { Db } from "@/lib/execution-host/db";
@@ -21,7 +21,6 @@ import {
   loadTaskQualificationInput,
   requireTaskRequalification,
 } from "@/lib/tasks/qualification";
-import { resolveBaseCommit } from "@/lib/worktree";
 import { MaisterError } from "@/lib/errors";
 import { retryDigest } from "@/lib/agents/retry-guards";
 import { AGENT_EXECUTION_STATUS } from "@/lib/agents/activity-status";
@@ -236,6 +235,7 @@ async function prepareDeliveryAdmissionWithReader(
   read: AdmissionReader,
 ): Promise<PreparedTaskDeliveryAdmission> {
   const snapshot = await read(db, args.projectId, args.taskId);
+  let proof: Awaited<ReturnType<typeof qualificationSource>> | undefined;
 
   if (snapshot.mode === "required") {
     const [project] = await db
@@ -256,12 +256,12 @@ async function prepareDeliveryAdmissionWithReader(
         args.targetBranch !== (task.targetBranch ?? snapshot.evidenceTarget))
     )
       throw qualificationRefusal("qualification_target_changed");
-    const currentSha = await resolveBaseCommit({
-      projectRepoPath: requireLocalProjectPath(project.repoPath, "tasks/qualification-admission"),
-      baseRef: snapshot.evidenceTarget!,
+    proof = await qualificationSource(db, {
+      projectId: args.projectId,
+      repoPath: project.repoPath,
+      branch: snapshot.evidenceTarget!,
     });
-
-    if (currentSha !== snapshot.evidenceSha) {
+    if (proof.commit !== snapshot.evidenceSha) {
       await db.transaction(async (tx) => {
         const [current] = await tx
           .select()
@@ -309,6 +309,7 @@ async function prepareDeliveryAdmissionWithReader(
         throw error;
       }
 
+      await proof?.verify?.(tx);
       if (retryDigest(current) !== retryDigest(snapshot))
         throw qualificationRefusal("qualification_stale", "CONFLICT");
       log.debug(

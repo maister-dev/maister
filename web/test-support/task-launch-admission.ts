@@ -7,6 +7,7 @@ import path from "node:path";
 
 import { eq } from "drizzle-orm";
 
+import { sourceLocatorDigest } from "@/lib/project-source";
 import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
 import { declareStageDPlacementWriter } from "@/lib/db/stage-d-writer-capability";
 import {
@@ -122,6 +123,7 @@ export async function seedTaskLaunchFixture(
   database: StartedPostgresTestDb,
   root: string,
   command = "true",
+  remoteOrigin?: string,
 ): Promise<TaskLaunchFixture> {
   const repo = await initRepo(path.join(root, "repo"));
   const flowInstallPath = path.join(root, "flow");
@@ -138,10 +140,16 @@ export async function seedTaskLaunchFixture(
     "INSERT INTO users(id,email,role,account_status,must_change_password) VALUES($1,$2,'admin','active',false)",
     [userId, `${userId}@test.local`],
   );
-  await database.pool.query(
-    "INSERT INTO projects(id,slug,name,repo_path,task_key,task_qualification_baseline) VALUES($1,$1,'Launch',$2,'LAUNCH','required')",
-    [projectId, repo],
-  );
+  if (remoteOrigin) {
+    await database.pool.query(
+      "INSERT INTO projects(id,slug,name,repo_path,source_kind,repo_url,source_locator_digest,task_key,task_qualification_baseline) VALUES($1,$1,'Launch',NULL,'remote',$2,$3,'LAUNCH','required')",
+      [projectId, remoteOrigin, sourceLocatorDigest(remoteOrigin)],
+    );
+  } else
+    await database.pool.query(
+      "INSERT INTO projects(id,slug,name,repo_path,task_key,task_qualification_baseline) VALUES($1,$1,'Launch',$2,'LAUNCH','required')",
+      [projectId, repo],
+    );
   await database.db
     .insert(platformAcpRunners)
     .values(
