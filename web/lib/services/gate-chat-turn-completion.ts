@@ -11,6 +11,10 @@ import pino from "pino";
 import * as schemaModule from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import {
+  releaseGateChatRollback,
+  rollbackHostGateChat,
+} from "@/lib/execution-host/gate-chat-workspace";
+import {
   applyWorkspacePolicy,
   captureWorkspaceTree,
 } from "@/lib/flows/graph/workspace-checkpoint";
@@ -186,7 +190,28 @@ export async function failGateChatTurn(args: {
   errorCode: string;
   terminalState?: "failed" | "aborted";
 }): Promise<void> {
+  const [turn] = await args.db
+    .select({
+      runId: gateChatTurns.runId,
+      state: gateChatTurns.state,
+      ownership: schemaModule.workspaces.ownershipKind,
+    })
+    .from(gateChatTurns)
+    .innerJoin(
+      schemaModule.workspaces,
+      eq(schemaModule.workspaces.runId, gateChatTurns.runId),
+    )
+    .where(eq(gateChatTurns.id, args.turnId));
+  if (turn?.state !== "pending") return;
+  const addressed = turn.ownership === "host_owned";
+  const owner = {
+    runId: turn.runId,
+    turnId: args.turnId,
+    hitlRequestId: args.hitlRequestId,
+  };
+  if (addressed) await rollbackHostGateChat(args.db, owner);
   await args.db.transaction(async (tx: Db) => {
-    await terminalizePendingGateChatTurn(tx, args);
+    const closed = await terminalizePendingGateChatTurn(tx, args);
+    if (closed && addressed) await releaseGateChatRollback(tx, owner);
   });
 }

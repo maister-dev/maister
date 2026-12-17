@@ -26,6 +26,10 @@ import {
   runSessionIncarnations,
   runSessions,
 } from "@/lib/db/schema";
+import {
+  releaseGateChatRollback,
+  rollbackHostGateChat,
+} from "@/lib/execution-host/gate-chat-workspace";
 import { applyPromptOwner } from "@/lib/execution-host/prompt-owner-application";
 import {
   createPromptOwnerRegistry,
@@ -227,6 +231,7 @@ export async function prepareGateChatPrompt(input: {
   const [workspace] = await db
     .select({
       worktreePath: workspaces.worktreePath,
+      ownershipKind: workspaces.ownershipKind,
       removedAt: workspaces.removedAt,
     })
     .from(workspaces)
@@ -238,14 +243,17 @@ export async function prepareGateChatPrompt(input: {
       "CHECKPOINT",
       `gate-chat owner cannot restore workspace for run ${ref.runId}`,
     );
-  const sensed = await senseAndRestore({
-    worktreePath: workspace.worktreePath,
-    baselineRef: checkpointRefName(
-      "chat-checkpoints",
-      ref.runId,
-      ref.hitlRequestId,
-    ),
-  });
+  const addressed = workspace.ownershipKind === "host_owned";
+  const sensed = addressed
+    ? await rollbackHostGateChat(db, ref)
+    : await senseAndRestore({
+        worktreePath: workspace.worktreePath,
+        baselineRef: checkpointRefName(
+          "chat-checkpoints",
+          ref.runId,
+          ref.hitlRequestId,
+        ),
+      });
 
   return {
     apply: async (tx) => {
@@ -281,6 +289,7 @@ export async function prepareGateChatPrompt(input: {
         turn.userMessageId !== ref.userMessageId
       )
         return "superseded";
+      if (addressed) await releaseGateChatRollback(tx, ref);
       if (failure !== null) {
         // Why the turn was cancelled is durable state, not stack knowledge: a
         // turn whose own lease has run out was cancelled BY the expiry, and any

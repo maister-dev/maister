@@ -21,6 +21,11 @@ import { usesStructuredKnowledgeContext } from "@/lib/run-results/contract";
 import * as schemaModule from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import {
+  prepareHostGateChat,
+  releaseGateChatRollback,
+  rollbackHostGateChat,
+} from "@/lib/execution-host/gate-chat-workspace";
+import {
   captureCheckpoint,
   checkpointRefName,
 } from "@/lib/flows/graph/workspace-checkpoint";
@@ -326,7 +331,7 @@ type ExpiredGateChatCandidate = {
 };
 
 type ClaimedGateChatRecovery = ExpiredGateChatCandidate & {
-  worktreePath: string;
+  worktreePath: string | null;
   baselineRef: string;
   recoveryLeaseExpiresAt: Date;
 };
@@ -388,6 +393,7 @@ async function claimExpiredGateChatRecovery(args: {
     const workspaceRows = await tx
       .select({
         worktreePath: workspaces.worktreePath,
+        ownershipKind: workspaces.ownershipKind,
         removedAt: workspaces.removedAt,
       })
       .from(workspaces)
@@ -395,7 +401,11 @@ async function claimExpiredGateChatRecovery(args: {
       .limit(1);
     const workspace = workspaceRows[0];
 
-    if (!workspace?.worktreePath || workspace.removedAt !== null) {
+    if (
+      !workspace ||
+      (!workspace.worktreePath && workspace.ownershipKind !== "host_owned") ||
+      workspace.removedAt !== null
+    ) {
       throw new MaisterError(
         "CHECKPOINT",
         `gate-chat recovery cannot restore workspace for run ${args.candidate.runId}`,
@@ -417,7 +427,10 @@ async function claimExpiredGateChatRecovery(args: {
 
     return {
       ...args.candidate,
-      worktreePath: workspace.worktreePath,
+      worktreePath:
+        workspace.ownershipKind === "host_owned"
+          ? null
+          : workspace.worktreePath,
       baselineRef: checkpointRefName(
         "chat-checkpoints",
         args.candidate.runId,
@@ -463,6 +476,8 @@ async function completeExpiredGateChatRecovery(args: {
       return false;
     }
 
+    if (args.recovery.worktreePath === null)
+      await releaseGateChatRollback(tx, { ...args.recovery, turnId: turn.id });
     await tx
       .update(gateChatTurns)
       .set({
@@ -674,10 +689,13 @@ export async function recoverExpiredGateChatTurns(args: {
             await hosts.forRun(claim.runId, { teardown: true })
           ).cancelPrompt(liveSession.sessionId)
         : null;
-      const sensed = await senseAndRestore({
-        worktreePath: claim.worktreePath,
-        baselineRef: claim.baselineRef,
-      });
+      const sensed =
+        claim.worktreePath === null
+          ? await rollbackHostGateChat(d, { ...claim, turnId: claim.id })
+          : await senseAndRestore({
+              worktreePath: claim.worktreePath,
+              baselineRef: claim.baselineRef,
+            });
       const terminalized = await completeExpiredGateChatRecovery({
         db: d,
         recovery: claim,
@@ -787,19 +805,57 @@ export interface SendGateChatTurnResult {
   resumed: boolean;
 }
 
-// M30 (ADR-078): one answer-only chat turn. Order of operations (X-2PC):
-//   1. server-state load + DD2 availability guard
-//   2. L3 baseline ensure (fail-closed BEFORE any persist)
-//   3. persist the user row (intent)
-//   4. live → prompt the live session; idle → chat-resume (markResumed claim
-//      Idle→NeedsInput BEFORE the respawn with session/resume — a lost claim
-//      is CONFLICT, a failed spawn rolls the claim back) then prompt
-//   5. L3 sense + restore
-//   6. persist the agent row (+ mutation_reverted) — the turn marker AFTER
-//      the side-effect
-// Chat NEVER resolves the HITL and NEVER drives →Running. Crash windows: a
-// crash after (3) leaves a question without an answer row (visible, re-ask);
-// after (4)/(5) the reply is lost but the workspace is restored — re-ask.
+// The local ref is created before writing the transcript. Host-owned workspaces
+// require a durable turn fence before retiring the live session and sealing the
+// baseline. Neither path admits a prompt until the baseline is verified.
+async function ensureLocalGateChatBaseline(
+  worktreePath: string | null,
+  args: { runId: string; hitlRequestId: string },
+): Promise<void> {
+  if (!worktreePath) {
+    throw new MaisterError(
+      "PRECONDITION",
+      "Gate chat requires a workspace with local checkpoint support",
+      { details: { reason: "workspace_protocol_unsupported" } },
+    );
+  }
+
+  // (2) L3 baseline — ONE per pause, anchored to the FIRST turn, reused on
+  // every later turn. Fail-closed: capture/verify failure refuses the turn.
+  const baselineRef = checkpointRefName(
+    "chat-checkpoints",
+    args.runId,
+    args.hitlRequestId,
+  );
+  const baselineExists = await execFileAsync(
+    "git",
+    ["-C", worktreePath, "rev-parse", "--verify", `${baselineRef}^{commit}`],
+    { timeout: GIT_TIMEOUT_MS },
+  ).then(
+    () => true,
+    () => false,
+  );
+
+  if (!baselineExists) {
+    try {
+      await captureCheckpoint({
+        worktreePath,
+        namespace: "chat-checkpoints",
+        runId: args.runId,
+        id: args.hitlRequestId,
+      });
+    } catch (err) {
+      throw new MaisterError(
+        "CHECKPOINT",
+        `gate-chat refused — the L3 neutrality baseline cannot be captured: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+        { cause: err instanceof Error ? err : undefined },
+      );
+    }
+  }
+}
+
 export async function sendGateChatTurn(args: {
   runId: string;
   hitlRequestId: string;
@@ -901,57 +957,13 @@ export async function sendGateChatTurn(args: {
       `workspace missing/removed for run ${args.runId}`,
     );
   }
-  if (!workspace.worktreePath) {
-    throw new MaisterError(
-      "PRECONDITION",
-      "Gate chat requires a workspace with local checkpoint support",
-      { details: { reason: "workspace_protocol_unsupported" } },
-    );
-  }
+  const hostOwned = workspace.ownershipKind === "host_owned";
+  if (hostOwned && !args.actorUserId)
+    throw new MaisterError("UNAUTHORIZED", "Gate chat requires a reviewer");
+  if (!hostOwned)
+    await ensureLocalGateChatBaseline(workspace.worktreePath, args);
 
-  // (2) L3 baseline — ONE per pause, anchored to the FIRST turn, reused on
-  // every later turn. Fail-closed: capture/verify failure refuses the turn.
-  const baselineRef = checkpointRefName(
-    "chat-checkpoints",
-    args.runId,
-    args.hitlRequestId,
-  );
-  const baselineExists = await execFileAsync(
-    "git",
-    [
-      "-C",
-      workspace.worktreePath,
-      "rev-parse",
-      "--verify",
-      `${baselineRef}^{commit}`,
-    ],
-    { timeout: GIT_TIMEOUT_MS },
-  ).then(
-    () => true,
-    () => false,
-  );
-
-  if (!baselineExists) {
-    try {
-      await captureCheckpoint({
-        worktreePath: workspace.worktreePath,
-        namespace: "chat-checkpoints",
-        runId: args.runId,
-        id: args.hitlRequestId,
-      });
-    } catch (err) {
-      throw new MaisterError(
-        "CHECKPOINT",
-        `gate-chat refused — the L3 neutrality baseline cannot be captured: ${
-          err instanceof Error ? err.message : String(err)
-        }`,
-        { cause: err instanceof Error ? err : undefined },
-      );
-    }
-  }
-
-  // (3) Admission is a short transaction. It locks the exact HITL row shared
-  // with response claim, reaps an expired abandoned prompt, then persists the
+  // Admission locks the exact HITL row shared with response claim, then persists the
   // user transcript row and its pending coordinator together. Nothing below
   // this point holds a database transaction across ACP.
   const userLabel = args.actorLabel ?? "user";
@@ -1107,6 +1119,23 @@ export async function sendGateChatTurn(args: {
     rethrowSeqConflict(err);
   }
 
+  if (hostOwned) {
+    try {
+      await prepareHostGateChat(d, {
+        runId: args.runId,
+        hitlRequestId: args.hitlRequestId,
+        turnId: admitted.turnId,
+      });
+    } catch (error) {
+      await failGateChatTurn({
+        db: d,
+        turnId: admitted.turnId,
+        hitlRequestId: args.hitlRequestId,
+        errorCode: "CHECKPOINT",
+      });
+      throw error;
+    }
+  }
   return driveGateChatTurn({
     runId: args.runId,
     hitlRequestId: args.hitlRequestId,

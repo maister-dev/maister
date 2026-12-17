@@ -653,7 +653,13 @@ export function registerWorkspacePreparation(args: {
         body: {
           ...outcome,
           sourceDigest: effect.sourceDigest,
-          ...(checkpoint?.checkpointCommit ? { checkpointCommit: checkpoint.checkpointCommit } : {}),
+          ...(checkpoint?.checkpointCommit
+            ? { checkpointCommit: checkpoint.checkpointCommit }
+            : {}),
+          ...("recovery" in request.payload &&
+          request.payload.recovery?.action === "gate_chat_baseline"
+            ? { gateChatPauseId: request.payload.recovery.claimId }
+            : {}),
           ...(reconciling ? { priorWorkspaceReceipt: row } : {}),
           workspacePhase: phase,
           outcomeSha256,
@@ -1619,6 +1625,7 @@ export function registerWorkspacePreparation(args: {
       const {
         workspacePhase,
         checkpointCommit: _checkpointCommit,
+        gateChatPauseId: _gateChatPauseId,
         workspaceTarget: _workspaceTarget,
         workspaceProcess: _workspaceProcess,
         workspaceProcessRetired: _workspaceProcessRetired,

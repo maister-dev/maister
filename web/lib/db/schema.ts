@@ -7263,6 +7263,8 @@ export const workspaces = pgTable(
     preparationAssignmentId: text("preparation_assignment_id"),
     gitRecoveryClaim: jsonb("git_recovery_claim").$type<{
       commandId: string;
+      turnId?: string;
+      reverted?: boolean;
       attemptId: string;
       recovery: RecoveryClaim;
     }>(),

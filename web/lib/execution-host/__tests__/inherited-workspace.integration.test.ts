@@ -2,6 +2,7 @@ import type { Db } from "../db";
 import type { PostgresTestDbTemplate, StartedPostgresTestDb } from "@/test-support/pg-container";
 import type { RealSupervisor } from "@/test-support/real-supervisor";
 
+import { fork } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
   mkdir,
@@ -13,7 +14,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 import { and, eq, sql, TransactionRollbackError } from "drizzle-orm";
@@ -36,6 +37,7 @@ import {
   executionAssignments,
   executionHosts,
   executionRuntimeObjects,
+  gateChatTurns,
   hitlRequests,
   nodeAttempts,
   platformAcpRunners,
@@ -69,6 +71,7 @@ import { startRealSupervisor } from "@/test-support/real-supervisor";
 
 import { mintPlacement } from "../placement";
 import { ensureLocalExecutionHost } from "../registrar";
+import { recoveryClaimSchema } from "../../../../runtime/workspace-recovery";
 import { workspaceEvidenceDigest } from "../../../../runtime/workspace-prepare";
 import { reserveMediaPublication } from "../media-publication-evidence";
 import { requireRetainedCapture, reserveRetainedCapture } from "../workspace-retained-capture";
@@ -153,7 +156,13 @@ afterEach(async () => {
     if (result.status === "rejected") throw result.reason;
 });
 
-async function reserveWorkspaceFixture(options?: { usePullRequestProvider?: true; fixture?: string; fixtureArgs?: string[]; upgradeRetainedSync?: true }) {
+async function reserveWorkspaceFixture(options?: {
+  usePullRequestProvider?: true;
+  fixture?: string;
+  fixtureArgs?: string[];
+  agent?: "codex";
+  upgradeRetainedSync?: true;
+}) {
   const validation = `printf 'validation continued%s' "{{ review_comments ?? '' }}"`;
   root = await mkdtemp(join(tmpdir(), "stage-c-inherited-workspace-"));
   const repository = await initRepo(join(root, "approved-source"));
@@ -219,6 +228,7 @@ async function reserveWorkspaceFixture(options?: { usePullRequestProvider?: true
     {
       repoPath: join(root, "web-has-no-repo"),
       workspace: false,
+      agent: options?.agent,
       flowRevision: true,
       run: { status: "Pending", createdByUserId: session.userId },
       ...(cutoff ? { insertRun: async (run) => {
@@ -589,6 +599,289 @@ function privateCheckoutPath(
     state.close();
   }
 }
+
+it("IT-RPW-08 IT-EDGE-RPW-05 Gate Chat restores the sealed pause after each host turn", async () => {
+  const {
+    db,
+    initial,
+    runId,
+    readWorkspace,
+    supervisor: owner,
+  } = await prepareWorkspaceFixture({
+    fixtureArgs: ["--gate-chat-edit"],
+    agent: "codex",
+  });
+  const workspace = await readWorkspace();
+  if (!workspace.executionWorkspaceId)
+    throw new Error("Missing owned checkout");
+  const checkout = privateCheckoutPath(owner, workspace.executionWorkspaceId);
+  await db
+    .update(runs)
+    .set({ status: "Running", currentStepId: "review" })
+    .where(eq(runs.id, runId));
+  const hosts = createExecutionHosts({ db });
+  const client = await hosts.forAssignment({ id: initial.id });
+  const issued = await client.createSession({
+    stepId: "work",
+    executor: { agent: "codex", model: "gpt-5.4" },
+  });
+  await db
+    .update(runSessions)
+    .set({
+      acpSessionId: issued.acpSessionId,
+      hostSessionId: issued.hostSessionId,
+    })
+    .where(eq(runSessions.runId, runId));
+  const hitlRequestId = randomUUID();
+  await db.update(runs).set({ status: "NeedsInput" }).where(eq(runs.id, runId));
+  const attemptId = randomUUID();
+  await db.insert(nodeAttempts).values({
+    id: attemptId,
+    runId,
+    nodeId: "review",
+    nodeType: "human",
+    attempt: 1,
+    status: "NeedsInput",
+    executionAssignmentId: initial.id,
+  });
+  await db.insert(hitlRequests).values({
+    id: hitlRequestId,
+    runId,
+    stepId: "review",
+    kind: "human",
+    prompt: "Review the change",
+    schema: { kind: "human" },
+  });
+  await writeFile(join(checkout, "README.md"), "approved baseline\n");
+  await writeFile(join(checkout, "prior.txt"), "prior untracked\n");
+  startCanonicalProjectionWorker();
+  const { recoverExpiredGateChatTurns, sendGateChatTurn } =
+    await import("@/lib/services/gate-chat");
+  const ask = (message: string) =>
+    sendGateChatTurn({
+      runId,
+      hitlRequestId,
+      message,
+      db,
+      executionHosts: hosts,
+      actorUserId: session.userId,
+    });
+  const assertRestored = async () => {
+    expect(await readFile(join(checkout, "README.md"), "utf8")).toBe(
+      "approved baseline\n",
+    );
+    expect(await readFile(join(checkout, "prior.txt"), "utf8")).toBe(
+      "prior untracked\n",
+    );
+    await expect(stat(join(checkout, "gate-chat.tmp"))).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+    expect((await readWorkspace()).gitRecoveryClaim).toBeNull();
+  };
+  const reply = await ask("Explain this change");
+  expect(reply.agentMessage).toMatchObject({
+    body: "Reviewer reply",
+    mutationReverted: true,
+  });
+  await assertRestored();
+  const baseline = (await listCommandsForRun(db, runId)).find(
+    (row) => row.kind === "workspace.checkpoint",
+  );
+  const [first] = await db
+    .select()
+    .from(gateChatTurns)
+    .where(eq(gateChatTurns.hitlRequestId, hitlRequestId));
+  const proof = recoveryClaimSchema.parse(baseline?.payload.recovery);
+  const rejectSwappedActions = async () => {
+    const fence = (await readWorkspace()).retainedFence + 1;
+    for (const kind of ["workspace.checkpoint", "workspace.restore"] as const) {
+      const id = randomUUID();
+      const recovery = recoveryClaimSchema.parse({
+        ...proof,
+        fence,
+        action:
+          kind === "workspace.restore"
+            ? "gate_chat_baseline"
+            : "gate_chat_rollback",
+      });
+      await expect(
+        db.transaction(async (tx) => {
+          // Keep all ownership fields valid while swapping only the command and action.
+          await tx
+            .update(gateChatTurns)
+            .set({
+              state: "pending",
+              agentMessageId: null,
+              completedAt: null,
+              leaseExpiresAt: new Date(Date.now() + 60_000),
+            })
+            .where(eq(gateChatTurns.id, first.id));
+          await tx
+            .update(workspaces)
+            .set({
+              retainedFence: fence,
+              gitRecoveryClaim: {
+                turnId: first.id,
+                attemptId,
+                commandId: id,
+                recovery,
+              },
+            })
+            .where(eq(workspaces.runId, runId));
+          await insertCommand(tx, {
+            id,
+            kind,
+            runId,
+            assignmentId: initial.id,
+            hostId: initial.executionHostId,
+            assignmentEpoch: initial.epoch,
+            targetSessionId: workspace.executionWorkspaceId,
+            maxAttempts: 3,
+            driverless: true,
+            payload: {
+              generation: workspace.workspaceGeneration,
+              recovery,
+              ...(kind === "workspace.restore"
+                ? { checkpointId: proof.checkpointId }
+                : {}),
+            },
+          });
+          tx.rollback();
+        }),
+      ).rejects.toMatchObject({
+        cause: {
+          code: "23514",
+          constraint: "workspace_git_recovery_owner_required",
+        },
+      });
+    }
+  };
+  await rejectSwappedActions();
+  await db.transaction(async (tx) => {
+    await tx
+      .update(runs)
+      .set({ status: "NeedsInputIdle" })
+      .where(eq(runs.id, runId));
+    await releaseAssignmentForRun(tx, runId, "checkpointed");
+  });
+  await rejectSwappedActions();
+  // Pause after the host prompt is durable but before Web can reserve rollback.
+  await db.execute(sql`CREATE FUNCTION pause_chat_restore() RETURNS trigger AS $$
+    BEGIN PERFORM pg_advisory_xact_lock(41041); RETURN NEW; END $$ LANGUAGE plpgsql`);
+  await db.execute(sql`CREATE TRIGGER pause_chat_restore BEFORE INSERT ON execution_commands
+    FOR EACH ROW WHEN (NEW.kind='workspace.restore') EXECUTE FUNCTION pause_chat_restore()`);
+  await db.transaction(async (tx) => {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(41041)`);
+    const child = fork(
+      resolve("test-support/gate-chat-process.ts"),
+      [runId, hitlRequestId, session.userId],
+      {
+        execArgv: [
+          "--import",
+          "tsx",
+          "--import",
+          resolve("scripts/_register-shim.mjs"),
+        ],
+        stdio: ["ignore", "pipe", "pipe", "ipc"],
+      },
+    );
+    let diagnostic = "";
+    const capture = (chunk: Buffer): void => {
+      diagnostic = (diagnostic + chunk.toString("utf8")).slice(-4096);
+    };
+    child.stderr?.on("data", capture);
+    child.stdout?.on("data", capture);
+    const exit = new Promise<NodeJS.Signals | null>((done, reject) => {
+      child.once("error", reject);
+      child.once("exit", (_code, signal) => done(signal));
+    });
+    try {
+      await Promise.race([
+        vi.waitFor(
+          async () => {
+            const waiting = await tx.execute(
+              sql`SELECT 1 FROM pg_locks WHERE locktype='advisory' AND objid=41041 AND NOT granted`,
+            );
+            expect(waiting.rowCount).toBe(1);
+          },
+          { interval: 200, timeout: 60_000 },
+        ),
+        exit.then(() => {
+          throw new Error(
+            "Gate Chat process exited before rollback: " + diagnostic,
+          );
+        }),
+      ]);
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) {
+        child.kill("SIGKILL");
+        expect(await exit).toBe("SIGKILL");
+      }
+    }
+  });
+  await db.execute(sql`DROP TRIGGER pause_chat_restore ON execution_commands`);
+  await db.execute(sql`UPDATE execution_commands SET application_claim_expires_at=now()-interval '1 second'
+    WHERE run_id=${runId} AND owner_kind='gate_chat' AND application_state='applying'`);
+  expect(await readFile(join(checkout, "README.md"), "utf8")).toBe(
+    "gate chat edit\n",
+  );
+  await expect(ask("Concurrent question")).rejects.toThrow(
+    /turn is still in progress/,
+  );
+  const expired = await db
+    .update(gateChatTurns)
+    .set({ leaseExpiresAt: new Date(0) })
+    .where(
+      and(
+        eq(gateChatTurns.hitlRequestId, hitlRequestId),
+        eq(gateChatTurns.state, "pending"),
+      ),
+    )
+    .returning();
+  expect(expired).toHaveLength(1);
+  expect(
+    await recoverExpiredGateChatTurns({
+      db,
+      executionHosts: hosts,
+      sessions: [],
+    }),
+  ).toBe(1);
+  expect(
+    await recoverExpiredGateChatTurns({
+      db,
+      executionHosts: hosts,
+      sessions: [],
+    }),
+  ).toBe(0);
+  await assertRestored();
+  const [turn] = await db
+    .select()
+    .from(gateChatTurns)
+    .where(eq(gateChatTurns.id, expired[0].id));
+  expect(turn.state).toBe("completed");
+  const [pause] = await db
+    .select()
+    .from(hitlRequests)
+    .where(eq(hitlRequests.id, hitlRequestId));
+  expect(pause).toMatchObject({
+    prompt: "Review the change",
+    response: null,
+    respondedAt: null,
+  });
+  const commands = await listCommandsForRun(db, runId);
+  const bases = commands.filter((row) => row.kind === "workspace.checkpoint");
+  const restores = commands.filter((row) => row.kind === "workspace.restore");
+  expect(bases).toHaveLength(1);
+  expect(restores).toHaveLength(2);
+  for (const restore of restores)
+    expect(restore).toMatchObject({
+      state: "succeeded",
+      payload: {
+        checkpointId: bases[0].id,
+        recovery: { action: "gate_chat_rollback", claimId: hitlRequestId },
+      },
+    });
+}, 150_000);
 
 it("IT-RPW-08 IT-EDGE-RPW-05 exports a clean budget park from its owner without committing dirty work", async () => {
   const {

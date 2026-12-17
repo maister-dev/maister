@@ -383,6 +383,18 @@ export async function applyWorkspaceEvidence(
       return;
     const recovery = claim.recovery;
     if (
+      (recovery.action === "gate_chat_baseline" ||
+        recovery.action === "gate_chat_rollback") &&
+      (receipt.operationId !==
+        (recovery.action === "gate_chat_baseline"
+          ? "stageCCheckpoint"
+          : "stageCRestore") ||
+        (receipt.phase === "completed" &&
+          (receipt.result.checkpointId !== recovery.checkpointId ||
+            receipt.result.tree !== recovery.expectedTree)))
+    )
+      throw inconsistent();
+    if (
       recovery.action === "dirty_resolution" &&
       receipt.phase !== "indeterminate"
     ) {

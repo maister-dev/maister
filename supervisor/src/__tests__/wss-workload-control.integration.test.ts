@@ -1688,6 +1688,120 @@ it("IT-RPW-08 IT-EDGE-RPW-05 IT-RPW-06 IT-RPW-07 IT-EDGE-RPW-04 reconciles one e
     expect(await poll(receipt(restoreId))).toMatchObject({ body: { phase: "completed" } });
     expect(await readFile(note, "utf8")).toBe("next attempt");
 
+    const pauseId = randomUUID();
+    const baselineId = randomUUID();
+    const index = join(checkout.realPath, "staged.txt");
+    await writeFile(index, "staged\n");
+    await exec("git", ["-C", checkout.realPath, "add", "--", "staged.txt"]);
+    await writeFile(index, "unstaged\n");
+    const current = await poll({
+      operation: "getWorkspaceChangeSummary",
+      arguments: [handle, { generation, fingerprint: "current" }],
+    });
+    const { tree } = (current.body as { restart: { tree: string } }).restart;
+    const chatClaim = {
+      variant: "workspace.git.recovery.v1",
+      actorId: randomUUID(),
+      claimId: pauseId,
+      runId: resumed.runId,
+      assignmentId: resumed.assignmentId,
+      assignmentEpoch: resumed.assignmentEpoch,
+      hostId: randomUUID(),
+      storeId: host.hostState.storeId,
+      checkpointId: baselineId,
+      expectedTree: tree,
+    };
+    const baseline = {
+      operation: "sendWorkspaceGitCommand",
+      arguments: [
+        handle,
+        {
+          workspaceProtocol: 1,
+          owner: resumed,
+          command: {
+            id: baselineId,
+            kind: "workspace.checkpoint",
+            issuedAt: new Date().toISOString(),
+          },
+          payload: {
+            generation,
+            recovery: { ...chatClaim, action: "gate_chat_baseline", fence: 4 },
+          },
+        },
+      ],
+    };
+    expect(await wss(baseline)).toMatchObject({ status: 202 });
+    await vi.waitFor(
+      async () => {
+        expect(await poll(receipt(baselineId))).toMatchObject({
+          body: { phase: "completed", result: { tree } },
+        });
+      },
+      { timeout: 5000 },
+    );
+    const stray = join(checkout.realPath, "stray.txt");
+    await writeFile(stray, "chat only");
+    await writeFile(note, "chat edit");
+    const rollback = (id: string, claimId: string, fence: number) => ({
+      operation: "sendWorkspaceGitCommand",
+      arguments: [
+        handle,
+        {
+          workspaceProtocol: 1,
+          owner: resumed,
+          command: {
+            id,
+            kind: "workspace.restore",
+            issuedAt: new Date().toISOString(),
+          },
+          payload: {
+            generation,
+            checkpointId: baselineId,
+            recovery: {
+              ...chatClaim,
+              claimId,
+              action: "gate_chat_rollback",
+              fence,
+            },
+          },
+        },
+      ],
+    });
+    const wrong = randomUUID();
+    expect(await poll(rollback(wrong, randomUUID(), 5))).toMatchObject({
+      status: 202,
+    });
+    await vi.waitFor(
+      async () => {
+        expect(await wss(receipt(wrong))).toMatchObject({
+          body: { phase: "rejected" },
+        });
+      },
+      { timeout: 5000 },
+    );
+    expect(await readFile(note, "utf8")).toBe("chat edit");
+    const rolledBack = randomUUID();
+    const effectRollback = rollback(rolledBack, pauseId, 6);
+    expect(await poll(effectRollback)).toMatchObject({ status: 202 });
+    await vi.waitFor(
+      async () => {
+        expect(await wss(receipt(rolledBack))).toMatchObject({
+          body: { phase: "completed", result: { tree } },
+        });
+      },
+      { timeout: 5000 },
+    );
+    expect(await readFile(note, "utf8")).toBe("next attempt");
+    expect(await readFile(index, "utf8")).toBe("unstaged\n");
+    expect(
+      (await exec("git", ["-C", checkout.realPath, "show", ":staged.txt"]))
+        .stdout,
+    ).toBe("staged\n");
+    await expect(readFile(stray)).rejects.toMatchObject({ code: "ENOENT" });
+    await writeFile(note, "following turn");
+    expect(await wss(effectRollback)).toMatchObject({ status: 202 });
+    expect(await readFile(note, "utf8")).toBe("following turn");
+
     expect(host.hostState.getWorkspaceExecutionState(handle)?.generation).toBe(
       generation,
     );

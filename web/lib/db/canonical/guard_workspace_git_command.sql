@@ -47,6 +47,34 @@ BEGIN
         AND NOT (NEW.payload ? 'policy')
         AND (
           (
+            r.status IN ('NeedsInput','NeedsInputIdle') AND a.state IN ('active','released')
+            AND EXISTS (
+              SELECT 1 FROM hitl_requests pause
+              JOIN gate_chat_turns chat ON chat.hitl_request_id=pause.id AND chat.run_id=pause.run_id
+              JOIN gate_chat_messages msg ON msg.id=chat.user_message_id AND msg.run_id=pause.run_id
+              JOIN node_attempts n ON n.run_id=pause.run_id AND n.node_id=pause.step_id
+              WHERE pause.id=NEW.payload->'recovery'->>'claimId' AND pause.run_id=r.id
+                AND pause.kind IN ('human','form') AND pause.responded_at IS NULL AND pause.response IS NULL
+                AND pause.superseded_at IS NULL AND pause.step_id=r.current_step_id
+                AND n.id=w.git_recovery_claim->>'attemptId' AND n.status='NeedsInput'
+                AND chat.id=w.git_recovery_claim->>'turnId' AND chat.state='pending'
+                AND msg.hitl_request_id=pause.id AND msg.author_user_id=NEW.payload->'recovery'->>'actorId'
+            )
+            AND (
+              (NEW.kind='workspace.checkpoint' AND NEW.payload->'recovery'->>'action'='gate_chat_baseline'
+               AND NEW.payload->'recovery'->>'checkpointId'=NEW.id)
+              OR (NEW.kind='workspace.restore' AND NEW.payload->'recovery'->>'action'='gate_chat_rollback'
+                AND NEW.payload->'recovery'->>'checkpointId'=NEW.payload->>'checkpointId'
+                AND EXISTS (
+                  SELECT 1 FROM execution_commands base
+                  WHERE base.id=NEW.payload->>'checkpointId'
+                    AND base.payload->'recovery'->>'action'='gate_chat_baseline'
+                    AND base.payload->'recovery'->>'claimId'=NEW.payload->'recovery'->>'claimId'
+                    AND base.payload->'recovery'->>'storeId'=NEW.payload->'recovery'->>'storeId'
+                    AND base.result->>'tree'=NEW.payload->'recovery'->>'expectedTree'
+                ))
+            )
+          ) OR (
             NEW.kind='workspace.restore'
             AND NEW.payload->'recovery'->>'checkpointId'=NEW.payload->>'checkpointId'
             AND NEW.payload->'recovery'->>'action'='restart'
@@ -89,6 +117,8 @@ BEGIN
       AND assignment.id = NEW.execution_assignment_id AND assignment.state = 'active' AND assignment.epoch = NEW.assignment_epoch
       AND assignment.execution_host_id = NEW.execution_host_id AND assignment.addressed_stop_requested_at IS NULL
       AND workspace.ownership_kind = 'host_owned' AND workspace.removed_at IS NULL
+      AND workspace.git_recovery_claim IS NULL
+      AND NOT EXISTS (SELECT 1 FROM gate_chat_turns chat WHERE chat.run_id=run.id AND chat.state='pending')
       AND workspace.execution_host_id = assignment.execution_host_id
       AND workspace.execution_workspace_id = assignment.execution_workspace_id AND workspace.execution_workspace_id = NEW.target_session_id
       AND to_jsonb(workspace.workspace_generation) = NEW.payload->'generation'
@@ -100,6 +130,8 @@ BEGIN
     SELECT 1 FROM execution_commands checkpoint WHERE checkpoint.id = NEW.payload->>'checkpointId'
       AND checkpoint.kind = 'workspace.checkpoint' AND checkpoint.state = 'succeeded'
       AND checkpoint.run_id = NEW.run_id AND checkpoint.execution_host_id = NEW.execution_host_id
+      AND (coalesce(checkpoint.payload->'recovery'->>'action','')='gate_chat_baseline')
+          = (coalesce(NEW.payload->'recovery'->>'action','')='gate_chat_rollback')
       AND checkpoint.assignment_epoch <= NEW.assignment_epoch
       AND checkpoint.target_session_id = NEW.target_session_id AND checkpoint.result->'generation' = NEW.payload->'generation'
   ) THEN

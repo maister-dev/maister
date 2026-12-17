@@ -142,7 +142,52 @@ export async function admitsRecovery(
     w.executionWorkspaceId !== command.targetSessionId
   )
     return false;
-  if (claim.action === "dirty_resolution") {
+  if (
+    claim.action === "gate_chat_baseline" ||
+    claim.action === "gate_chat_rollback"
+  ) {
+    if (
+      !recorded.turnId ||
+      (status !== "NeedsInput" && status !== "NeedsInputIdle") ||
+      (a.state !== "active" && a.state !== "released")
+    )
+      return false;
+    const current = await db.execute(sql`SELECT 1 FROM hitl_requests pause
+      JOIN gate_chat_turns chat ON chat.hitl_request_id=pause.id AND chat.run_id=pause.run_id
+      JOIN gate_chat_messages msg ON msg.id=chat.user_message_id AND msg.hitl_request_id=pause.id
+      JOIN node_attempts n ON n.run_id=pause.run_id AND n.node_id=pause.step_id
+      WHERE pause.id=${claim.claimId} AND pause.run_id=${claim.runId} AND pause.step_id=${step}
+        AND pause.kind IN ('human','form') AND pause.responded_at IS NULL AND pause.response IS NULL
+        AND pause.superseded_at IS NULL AND n.id=${recorded.attemptId} AND n.status='NeedsInput'
+        AND chat.id=${recorded.turnId} AND chat.state='pending' AND msg.author_user_id=${claim.actorId}`);
+    if (!current.rowCount) return false;
+    if (claim.action === "gate_chat_baseline") {
+      if (
+        command.kind !== "workspace.checkpoint" ||
+        claim.checkpointId !== command.id
+      )
+        return false;
+      await assertTaskLaunchUserAuthority(db, w.projectId, claim.actorId, [
+        "answerHitl",
+      ]);
+    } else {
+      if (
+        command.kind !== "workspace.restore" ||
+        command.payload.checkpointId !== claim.checkpointId
+      )
+        return false;
+      const baseline =
+        await db.execute(sql`SELECT 1 FROM execution_commands base
+        WHERE base.id=${claim.checkpointId} AND base.run_id=${command.runId}
+          AND base.kind='workspace.checkpoint' AND base.state='succeeded'
+          AND base.target_session_id=${command.targetSessionId} AND base.execution_host_id=${claim.hostId}
+          AND base.payload->'generation'=to_jsonb(${w.workspaceGeneration}::integer)
+          AND base.payload->'recovery'->>'action'='gate_chat_baseline'
+          AND base.payload->'recovery'->>'claimId'=${claim.claimId}
+          AND base.payload->'recovery'->>'storeId'=${storeId} AND base.result->>'tree'=${claim.expectedTree}`);
+      if (!baseline.rowCount) return false;
+    }
+  } else if (claim.action === "dirty_resolution") {
     if (
       claim.checkpointId !== command.id ||
       command.kind !== "workspace.checkpoint" ||
@@ -173,11 +218,11 @@ export async function admitsRecovery(
       await db.execute(sql`SELECT 1 FROM node_attempts n WHERE n.run_id=${command.runId} AND n.id=${recorded.attemptId}
     AND n.node_id=${step} AND n.checkpoint_ref=${WORKSPACE_GIT_CHECKPOINT_PREFIX + claim.checkpointId}
     AND (n.status='Failed' OR (n.status='Running' AND n.ended_at IS NULL))`);
-  if (!current.rowCount) return false;
-  await assertTaskLaunchUserAuthority(db, w.projectId, claim.actorId, [
-    "recoverRun",
-    "readRepoFiles",
-  ]);
+    if (!current.rowCount) return false;
+    await assertTaskLaunchUserAuthority(db, w.projectId, claim.actorId, [
+      "recoverRun",
+      "readRepoFiles",
+    ]);
   }
   // Resolving the launch principal loads the host client, which itself imports command authority.
   const { assertRecoveryPrincipal } =

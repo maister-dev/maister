@@ -74,6 +74,13 @@ writer capability for protected mutations. Ownership checks cover parent
 updates, and foreign-key cleanup clears paired generation or epoch values.
 A transfer ID belongs to at most one queued or running multi-window relay.
 
+The [workspace Git command guard](../../web/lib/db/canonical/guard_workspace_git_command.sql)
+binds recovery to the current assignment, host store, workspace generation and
+fence. Migration `0524_workspace_gate_chat_recovery` also binds a chat checkpoint
+and its rollback to the open review pause. A pending chat turn excludes ordinary
+driver writes. The turn retains its claim until the host verifies the restored
+tree and Web records the outcome. See [Gate Chat recovery](../system-analytics/remote-project-workloads.md).
+
 ```mermaid
 erDiagram
     EXECUTION_HOSTS ||--o{ EXECUTION_ASSIGNMENTS : "placed on (RESTRICT)"
