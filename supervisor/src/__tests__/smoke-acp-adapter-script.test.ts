@@ -538,6 +538,44 @@ describe("smoke ACP adapter CLI helpers", () => {
         expect((await check()).body).toMatchObject({ readiness: "runner_configuration_unavailable" });
         expect((await readFile(cache, "utf8"))).not.toContain(profileDigest);
       }
+      const interruptedId = randomUUID();
+      const pendingProbe = {
+        ...request,
+        operationId: interruptedId,
+        projection: { ...projection, objectId: interruptedId },
+      };
+      const interrupted = {
+        ...pendingProbe,
+        transport: "stdio" as const,
+        requestDigest: workspaceEvidenceDigest([
+          "project-operation.v1",
+          "mcp_probe",
+          pendingProbe,
+        ]),
+      };
+      expect(host.projectOperations.acceptMcpProbe(interrupted)).toBeNull();
+      await workload.close();
+      const restarted = Fastify();
+      try {
+        registerProjectOperations(
+          restarted,
+          host,
+          checks.approved,
+          runtimeRoot,
+        );
+        await restarted.ready();
+        expect(
+          host.projectOperations.acceptMcpProbe(interrupted),
+        ).toMatchObject({
+          phase: "rejected",
+          error: { reason: "mcp_probe_failed" },
+        });
+        expect(host.projectOperations.lookup(command.arguments[0])).toEqual(
+          probeReply.body,
+        );
+      } finally {
+        await restarted.close();
+      }
     } finally {
       await workload.close();
       host.close();

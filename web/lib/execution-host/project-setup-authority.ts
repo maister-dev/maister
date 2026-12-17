@@ -3,7 +3,7 @@ import "server-only";
 import type { Db } from "./db";
 import type { ProjectSetup } from "../../../runtime/execution-host-project-operation";
 import { createHash, randomUUID } from "node:crypto";
-import { and, asc, eq, isNull, ne, sql } from "drizzle-orm";
+import { and, asc, eq, isNull, sql } from "drizzle-orm";
 import pino from "pino";
 import {
   readProjectSetup,
@@ -12,9 +12,9 @@ import {
   setupOperationDigest,
 } from "../../../runtime/execution-host-project-operation";
 import {
-  workloadVariants,
-  connectorCapabilities,
-} from "../../../runtime/execution-host-profile";
+  dependencySetupOperations,
+  requiresDependencySetup,
+} from "./project-setup-demand";
 import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
 import { WORKSPACE_FLOW_ASSET_DIRECTORY } from "../../../runtime/workspace-input-policy";
 import { projectRunnerRevision } from "@/lib/acp-runners/readiness";
@@ -89,16 +89,9 @@ async function setupCandidate(
   const lease = await readActiveDeliveryLease(db, hostId);
   if (
     !lease ||
-    ![
-      "runProjectSetup",
-      workloadVariants.runProjectSetup.token,
-      connectorCapabilities.slots,
-      "getProjectOperationReceipt",
-      "settleProjectOperation",
-      "retireProjectOperation",
-      "transferProjectWindow",
-      workloadVariants.transferProjectWindow.token,
-    ].every((op) => lease.effectiveOperations.includes(op))
+    !dependencySetupOperations.every((op) =>
+      lease.effectiveOperations.includes(op),
+    )
   )
     unavailable();
   const runners = await db
@@ -186,14 +179,7 @@ export async function reserveDependencySetups(
     .select({ id: capabilityImports.id })
     .from(capabilityImports)
     .innerJoin(runs, eq(runs.projectId, capabilityImports.projectId))
-    .where(
-      and(
-        eq(runs.id, runId),
-        ne(capabilityImports.trustStatus, "untrusted"),
-        eq(capabilityImports.packageStatus, "Installed"),
-        ne(capabilityImports.setupStatus, "not_required"),
-      ),
-    )
+    .where(and(eq(runs.id, runId), requiresDependencySetup()))
     .orderBy(asc(capabilityImports.capabilityRefId));
   const keys: string[] = [];
   for (const { id } of members) {

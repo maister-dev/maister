@@ -76,7 +76,14 @@ export function registerProjectOperations(
   approved: ApprovedRunner,
   runtimeRoot: string,
 ): void {
-  app.addHook("onReady", async () => recoverRegistrationInspections(state));
+  app.addHook("onReady", async () => {
+    await recoverRegistrationInspections(state);
+    for (const operationId of state.projectOperations.rejectInterruptedMcpProbes())
+      app.log.warn(
+        { operationId, reason: "mcp_probe_failed" },
+        "interrupted MCP probe requires a new check",
+      );
+  });
   const onRequest = async (request: FastifyRequest, reply: FastifyReply) => {
     if (request.headers[EXECUTION_HOST_KEY_HEADER] !== state.hostKey)
       return reply.code(403).send({

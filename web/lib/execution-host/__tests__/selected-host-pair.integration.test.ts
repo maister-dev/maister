@@ -497,7 +497,7 @@ async function acknowledgeFixtureBinding(
   return revision;
 }
 
-it("IT-RPS-10 IT-RPW-04 IT-EDGE-RPW-03 IT-RPW-02 IT-EDGE-RPW-01 IT-EDGE-RPS-08 retains the accepted remote commit across replica races and a branch advance", async () => {
+it.each(["detached", "attached"])("IT-RPS-10 IT-RPW-04 IT-EDGE-RPW-03 IT-RPW-02 IT-EDGE-RPW-01 IT-EDGE-RPS-08 retains the accepted remote commit across replica races and a branch advance (%s)", async (attachment) => {
   const database = await startMainPostgresTestDb({ databaseName: "remote_admission" });
   const db: Db = database.db;
   const root = await mkdtemp(join(tmpdir(), "remote-task-"));
@@ -570,6 +570,45 @@ it("IT-RPS-10 IT-RPW-04 IT-EDGE-RPW-03 IT-RPW-02 IT-EDGE-RPW-01 IT-EDGE-RPS-08 r
         db,
       });
       const attached = await attachPackage({ db, projectId, projectSlug: project.slug, packageInstallId: pkg.id });
+      if (!attached) throw new Error("Setup package must attach to the project");
+      if (attachment === "attached") {
+        const [revision] = await db.select().from(flowRevisions).where(eq(flowRevisions.flowRefId, flowId));
+        const demand = { projectId, flowRevisionId: revision.id, runnerIds: [runnerId] };
+        const blocked = "host_transport_operations_unavailable";
+        const assess = async (input: Parameters<typeof evaluateOperationDemand>[3]) =>
+          (await evaluateOperationDemand(db, host, lease, input)).reason;
+        expect(await assess(demand)).toBeNull();
+        expect.soft(await assess({ projectId, runnerIds: [runnerId], agentId: randomUUID() })).toBe(blocked);
+        const consensusId = randomUUID();
+        await db.insert(flowRevisions).values({
+          id: consensusId, flowRefId: flowId, source: "local", versionLabel: "v2",
+          resolvedRevision: "d".repeat(40), manifestDigest: "d".repeat(64),
+          manifest: {
+            schemaVersion: 1, name: "Consensus launch",
+            runner_profiles: {
+              planner: { capability_agent: "claude", effort: "high" },
+              independent: { capability_agent: "codex", effort: "high" },
+            },
+            nodes: [{
+              id: "plan_consensus", type: "consensus", prompt: "Plan the task.",
+              participants: [{ id: "first", runner: "planner" }, { id: "second", runner: "independent" }],
+              synthesizer: { runner: "planner" }, workspace: { mode: "repo_read" },
+              material_axes: ["correctness"], rounds: { mode: "iterate", max: 2 },
+              on_no_consensus: "escalate",
+              output: { produces: [{ id: "plan", kind: "plan", current: true }, { id: "debate_log", kind: "human_note", current: true }] },
+              transitions: { success: "done" },
+            }],
+          },
+          schemaVersion: 1, installedPath: join(root, "consensus"), setupStatus: "not_required",
+          packageStatus: "Installed", execTrust: "trusted",
+        });
+        expect.soft(await assess({ ...demand, flowRevisionId: consensusId })).toBe(blocked);
+        for (const method of ["runProjectSetup", "transferProjectWindow", "getProjectOperationReceipt"]) {
+          const peer = { ...lease, effectiveOperations: lease.effectiveOperations.filter((op) => op !== method) };
+          expect.soft((await evaluateOperationDemand(db, host, peer, demand)).reason, method).toBe(blocked);
+        }
+        expect.soft((await evaluateOperationDemand(db, { ...host, kind: "local_direct" }, null, demand)).reason).toBe(blocked);
+      }
       if (!lease.observationId) throw new Error("Missing B observation");
       const [runner] = await db
         .select()
@@ -756,17 +795,19 @@ it("IT-RPS-10 IT-RPW-04 IT-EDGE-RPW-03 IT-RPW-02 IT-EDGE-RPW-01 IT-EDGE-RPS-08 r
       const settlement = await claimProjectOperation(second, operationId);
       if (!settlement) throw new Error("Expected settlement");
       // A completed host receipt can still be in transit when the project detaches the package.
-      const rollbackDetach = new Error("restore the concurrent setup branch");
-      await expect(second.transaction(async (tx) => {
-        expect(await detachPackage({ db: tx, projectId, attachmentId: attached.attachmentId }))
+      if (attachment === "detached") {
+        expect(await detachPackage({ db, projectId, attachmentId: attached.attachmentId }))
           .toEqual({ detached: true });
-        expect(await applyStoredResult(tx, settlement)).toBe(true);
-        const stale = await tx.execute(
-          sql`select workspace_dependency_setup_pending(${reservation.id}) as pending`,
-        );
-        expect(stale.rows[0].pending).toBe(true);
-        throw rollbackDetach;
-      })).rejects.toBe(rollbackDetach);
+        expect(await applyStoredResult(second, settlement)).toBe(true);
+        expect(await pending()).toBe(true);
+        await dispatchQueuedWorkspaceCommand(second, { runId, kinds: ["workspace.prepare"] });
+        const failed = (await listCommandsForRun(db, runId)).find((row) => row.kind === "workspace.prepare");
+        expect(failed).toMatchObject({ state: "failed", attempts: 0, lastError: { reason: "host_setup_unverified" } });
+        await expect(advanceAddressedWorkspaceAdmission(db, runId)).rejects.toMatchObject({
+          details: { reason: "workspace_preparation_refused" },
+        });
+        return;
+      }
       expect(await applyStoredResult(second, settlement)).toBe(true);
       expect(await pending()).toBe(false);
       await db.transaction(async (tx) => {

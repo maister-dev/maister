@@ -11,12 +11,26 @@ import { declaredWorkloadArtifacts } from "@/lib/flows/addressed-workload-input"
 import { WORKSPACE_ANSWER_FILES, workloadVariants } from "../../../runtime/execution-host-profile";
 import { PROTECTED_WORKSPACE_INPUTS } from "../../../runtime/execution-host-control";
 import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
+import {
+  dependencySetupOperations,
+  requiresDependencySetup,
+} from "./project-setup-demand";
 import { evaluateHostCapability } from "./capability-decision";
 import { flowFormConsumerKinds, placementUploadCapabilityRefusal } from "./project-readiness-predicate";
 
 import { compiledRunnerSlots } from "@/lib/acp-runners/runner-slots";
 import { normalizeNodeMcps } from "@/lib/config.schema";
-import { agentProjectLinks, capabilityRecords, flowRevisions, platformAcpRunners, projectMcpBindings, runs, runSessions } from "@/lib/db/schema";
+import {
+  agentProjectLinks,
+  capabilityImports,
+  capabilityRecords,
+  projects,
+  flowRevisions,
+  platformAcpRunners,
+  projectMcpBindings,
+  runs,
+  runSessions,
+} from "@/lib/db/schema";
 import { capabilityBearingSettings } from "@/lib/flows/enforcement";
 import { compileManifest } from "@/lib/flows/graph/compile";
 import { flowTraversalRequirements, hasMutationGate, workspaceCheckpointTargets } from "@/lib/flows/graph/traversal-requirements";
@@ -76,12 +90,35 @@ export async function compileOperationDemand(db: Reader, input: PlacementDemand)
   });
   const graph = manifest && compileManifest(manifest);
   const nodes = graph ? [...graph.nodes.values()] : [];
+  if (
+    input.agentId ||
+    nodes.some(({ nodeType }) =>
+      ["consensus", "publish", "wait"].includes(nodeType),
+    )
+  ) {
+    const [project] = await db
+      .select({ source: projects.sourceKind })
+      .from(projects)
+      .where(eq(projects.id, input.projectId));
+    if (!project || project.source === "remote") return null;
+  }
+  const [setup] = await db
+    .select({ id: capabilityImports.id })
+    .from(capabilityImports)
+    .where(
+      and(
+        eq(capabilityImports.projectId, input.projectId),
+        requiresDependencySetup(),
+      ),
+    )
+    .limit(1);
   const traversal = graph && flowTraversalRequirements(graph);
   const forms = flowFormConsumerKinds(nodes);
   const operations = new Set(ownerOperations);
   const requireAll = (names: readonly string[]) => {
     for (const name of names) operations.add(name);
   };
+  if (setup) requireAll(dependencySetupOperations);
   if (!graph || traversal?.ownedPrompts) requireAll(sessionOperations);
   if (traversal?.cliActions || manifest?.setup || manifest?.requirements?.length)
     requireAll(["sendWorkspaceWorkload", "cancelWorkspaceWorkload"]);
@@ -153,9 +190,19 @@ export async function evaluateOperationDemand(
   db: Reader, host: ExecutionHost, lease: ActiveDeliveryLease | null, demand: PlacementDemand,
 ) {
   const compiled = await compileOperationDemand(db, demand);
-  const missing = lease ? compiled?.operations.find((method) => !lease.effectiveOperations.includes(method)) : undefined;
-  const reason = !compiled || missing ? "host_transport_operations_unavailable"
-    : placementUploadCapabilityRefusal(host, lease, demand) ?? await formRefusal(db, host, lease, compiled);
+  const missing = lease
+    ? compiled?.operations.find(
+        (method) => !lease.effectiveOperations.includes(method),
+      )
+    : undefined;
+  const unsupportedDirectSetup =
+    host.kind === "local_direct" &&
+    compiled?.operations.includes("runProjectSetup");
+  const reason =
+    !compiled || missing || unsupportedDirectSetup
+      ? "host_transport_operations_unavailable"
+      : (placementUploadCapabilityRefusal(host, lease, demand) ??
+        (await formRefusal(db, host, lease, compiled)));
   const digest = compiled?.digest;
   log.debug({ hostId: host.id, digest, missing, reason }, "project operation demand evaluated");
   return { reason, digest, missing };

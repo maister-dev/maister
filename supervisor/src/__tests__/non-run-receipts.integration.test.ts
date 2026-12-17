@@ -1310,6 +1310,19 @@ it.each(["wss", "httpsPoll"] as const)(
         body: { phase: "completed" },
       });
       expect(await exchange(initialSetup)).toEqual(setupReply);
+      // Crash after persisting success, before clearing the physical writer.
+      const writer = join(
+        workload.hostState.stateDirReal!,
+        "dependency-setups",
+        original.physicalKey,
+        "running",
+      );
+      await writeFile(writer, JSON.stringify(original), {
+        flag: "wx",
+        mode: 0o600,
+      });
+      await workload.stop();
+      workload = await boot();
       expect(await exchange(await setup(script))).toMatchObject({
         status: 202,
         body: { phase: "completed" },

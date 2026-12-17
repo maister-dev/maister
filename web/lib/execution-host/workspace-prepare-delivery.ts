@@ -34,8 +34,16 @@ import {
   isAddressedRetainedWorkspaceCommand,
   readCommandAssignment,
 } from "./command-authority";
-import { casTransition, claimDelivering, markAccepted } from "./commands";
-import { holdOutboundCommandForReceipt, wasProvenUnsent } from "./outbound-command-continuity";
+import {
+  casTransition,
+  claimDelivering,
+  markAccepted,
+  markFailed,
+} from "./commands";
+import {
+  holdOutboundCommandForReceipt,
+  wasProvenUnsent,
+} from "./outbound-command-continuity";
 import { hostForAssignment } from "./resolver";
 import { assertWorkspaceRunAuthority } from "./workspace-input-authority";
 import { usesHostWorkspacePreparation } from "./workspace-preparation";
@@ -391,22 +399,23 @@ export async function recoverWorkspacePreparation(
         rows: [setup],
       } =
         await db.execute(sql`SELECT workspace_dependency_setup_pending(${command.targetSessionId}) AS pending,
-        EXISTS (SELECT FROM workspace_input_captures c CROSS JOIN LATERAL unnest(c.dependency_setup_keys) k
+          bool_or(proof.status='running') AS running,
+          bool_or(proof.status IS NULL OR proof.status NOT IN ('succeeded','running')) AS failed
+          FROM workspace_input_captures c CROSS JOIN LATERAL unnest(c.dependency_setup_keys) k
           LEFT JOIN project_dependency_setup_receipts proof ON proof.material_key=k
-          WHERE c.workspace_id=${command.targetSessionId} AND (proof.status IS NULL OR proof.status<>'succeeded' AND proof.status<>'running')) AS failed`);
-      if (setup?.failed)
-        throw new MaisterError(
-          "PRECONDITION",
-          "Dependency setup was not verified on this supervisor",
-          {
-            details: {
-              reason: "host_setup_unverified",
-              runId: command.runId,
-              hostId: host.id,
-            },
-          },
-        );
-      if (setup?.pending) return false;
+          WHERE c.workspace_id=${command.targetSessionId}`);
+      if (setup?.pending) {
+        if (setup.failed || !setup.running) {
+          // A terminal receipt can be stale after detach. Fence only the
+          // never-dispatched command and let normal admission observe failure.
+          await markFailed(db, command.id, 0, {
+            reason: "host_setup_unverified",
+            runId: command.runId,
+            hostId: host.id,
+          });
+        }
+        return false;
+      }
     }
     const reason = await db.transaction(async (tx) => {
       await takeSchedulerLock(tx);

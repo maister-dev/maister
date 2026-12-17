@@ -5,8 +5,16 @@ import type {
 import type { HostState } from "./host-state";
 
 import { createHash } from "node:crypto";
-import { lstat, mkdir, rename, writeFile, unlink } from "node:fs/promises";
+import {
+  lstat,
+  mkdir,
+  readFile,
+  rename,
+  writeFile,
+  unlink,
+} from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { readProjectSetup } from "../../runtime/execution-host-project-operation";
 import { exactRecord } from "../../runtime/execution-host-reads";
 import {
   isWorkspaceInputPath,
@@ -59,6 +67,39 @@ function readFiles(bytes: Buffer, scriptDigest: string) {
   return files;
 }
 
+/** Under the physical lock, only the exact finished writer can release this target. */
+async function reconcileSetupWriter(
+  state: HostState,
+  claim: ProjectSetup,
+  owner: string,
+): Promise<void> {
+  const info = await lstat(owner).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  });
+  if (!info) return;
+  if (!info.isFile() || info.size > 65536) invalid();
+  const metadata = await readFile(owner, "utf8");
+  if (metadata.startsWith("{")) {
+    const writer = readProjectSetup(JSON.parse(metadata));
+    if (
+      writer.physicalKey === claim.physicalKey &&
+      writer.storeId === claim.storeId &&
+      writer.hostId === claim.hostId
+    ) {
+      const receipt = state.projectOperations.lookup(writer);
+      if (
+        receipt &&
+        ["completed", "rejected", "retired"].includes(receipt.phase)
+      ) {
+        await unlink(owner);
+        return;
+      }
+    }
+  }
+  throw new SupervisorError("PRECONDITION", "Unresolved dependency setup");
+}
+
 export async function applyProjectSetup(
   state: HostState,
   claim: ProjectSetup,
@@ -82,15 +123,7 @@ export async function applyProjectSetup(
       const resource = await privateDirectory(base, claim.physicalKey);
       // A pending writer owns the whole physical target, including older generations.
       const owner = join(resource, "running");
-      try {
-        await lstat(owner);
-        throw new SupervisorError(
-          "PRECONDITION",
-          "Unresolved dependency setup",
-        );
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-      }
+      await reconcileSetupWriter(state, claim, owner);
       const generation = await privateDirectory(resource, claim.materialKey);
       const cwd = join(generation, "material");
       const marker = await completedFingerprint(generation);
@@ -108,7 +141,7 @@ export async function applyProjectSetup(
       // Exclusive creation survives process death. A missing verified receipt
       // never authorizes a second process, even for a changed generation.
       try {
-        await writeFile(owner, claim.operationId, {
+        await writeFile(owner, JSON.stringify(claim), {
           flag: "wx",
           mode: 0o600,
           flush: true,

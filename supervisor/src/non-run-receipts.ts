@@ -291,6 +291,28 @@ export function projectReceiptStore(ctx: ReceiptContext) {
       return { ...projectLookup(key), phase: "rejected", error };
     });
   }
+  function rejectInterruptedMcpProbes(): readonly string[] {
+    const failure: ProjectFailure = {
+      status: 409,
+      code: "PRECONDITION",
+      reason: "mcp_probe_failed",
+    };
+    return write(() =>
+      db
+        .prepare(
+          `UPDATE non_run_command_receipts SET phase='rejected',error_json=?,updated_at=?
+         WHERE purpose='mcp_probe' AND phase IN ('accepted','indeterminate')
+           AND host_key=? AND store_id=? RETURNING operation_id`,
+        )
+        .all(
+          JSON.stringify(failure),
+          now().toISOString(),
+          ctx.hostKey,
+          ctx.storeId,
+        )
+        .map((row) => String(row.operation_id)),
+    );
+  }
   function rejectInterruptedInspections(): readonly string[] {
     const failure: ProjectFailure = {
       status: 503,
@@ -739,6 +761,7 @@ export function projectReceiptStore(ctx: ReceiptContext) {
     acceptMcpProbe,
     requireSetup,
     rejectInterruptedInspections,
+    rejectInterruptedMcpProbes,
     completeInspection: (receipt: ProjectReceipt) => {
       if (receipt.phase !== "completed" || !receipt.preview) conflict();
       return settle(receipt);
