@@ -1436,7 +1436,7 @@ describe("Phase 5 — Follow-Up Turns, Queue/Steer, Resume/Recover & Settlement 
   // guards for completed/uncertain turns & changed workspace evidence
   // -------------------------------------------------------------------------
   describe("T27 — IT-SID-12: Idle resume & Recover epoch rebinding with capability rehydration", () => {
-    it.each(["failed", "succeeded"] as const)("rehydrates pinned host capability bundle and prior uploads after a checkpoint supersedes a %s prompt (C3)", async (state) => {
+    it.each(["failed", "succeeded", "accepted"] as const)("rehydrates pinned host capability bundle and prior uploads after a permission checkpoint (prompt state %s) (C3)", async (state) => {
       const env = await seedHostOwnedActiveScratchRun({
         dialogStatus: "NeedsInput",
         workspaceFileRefV1: true,
@@ -1591,7 +1591,7 @@ describe("Phase 5 — Follow-Up Turns, Queue/Steer, Resume/Recover & Settlement 
             storagePath: null,
           },
         ]);
-        // Interrupted epoch-1 prompt command ended cleanly as failed (parked), NOT succeeded or uncertain
+        // A checkpoint may precede the terminal prompt event.
         await tx.insert(schema.executionCommands).values({
           id: randomUUID(),
           runId: env.runId,
@@ -1600,8 +1600,9 @@ describe("Phase 5 — Follow-Up Turns, Queue/Steer, Resume/Recover & Settlement 
           assignmentEpoch: 1,
           kind: "session.prompt",
           state,
-          applicationState: "superseded",
-          completedAt: new Date(),
+          applicationState: state === "accepted" ? "pending" : "superseded",
+          acceptedAt: new Date(),
+          completedAt: state === "accepted" ? null : new Date(),
           transportState: "acknowledged",
           maxAttempts: 1,
           targetSessionId: env.hostSessionId,
@@ -1658,6 +1659,14 @@ describe("Phase 5 — Follow-Up Turns, Queue/Steer, Resume/Recover & Settlement 
         );
 
       expect(slotRow).toBeDefined();
+
+      if (state !== "failed") {
+        await expect(assertScratchTurnProvenUnsent(db, env.runId, interruptedMsgId))
+          .rejects.toMatchObject({ details: { reason: "unsafe_to_retry" } });
+        await expect(assertScratchTurnProvenUnsent(db, env.runId, interruptedMsgId, {
+          permissionResumeAssignmentId: env.assignmentId,
+        })).rejects.toMatchObject({ details: { reason: "unsafe_to_retry" } });
+      }
 
       // Drive idle resume -> rehydrates capability bundle + rebinds epoch-1 upload onto epoch 2
       await driveScratchIdleResume({

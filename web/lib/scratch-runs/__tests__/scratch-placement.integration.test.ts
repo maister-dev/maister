@@ -2160,15 +2160,19 @@ describe("Addressed Scratch preparation", () => {
       expect(heads).toEqual(
         Array(2).fill([first.hostId, second.hostId].sort()[0]),
       );
-      const results = await Promise.all(starts.map((staged) => staged.next()));
-      const runIds = results.map((result) => {
-        if (!result.done)
-          throw new Error(
-            "An addressed Scratch launch must return an allocated Run",
-          );
+      const finishStaged = async (
+        gen: ReturnType<typeof launchScratchRunStaged>,
+      ) => {
+        let step = await gen.next();
 
-        return result.value.runId;
-      });
+        while (!step.done) {
+          step = await gen.next();
+        }
+
+        return step.value;
+      };
+      const results = await Promise.all(starts.map((staged) => finishStaged(staged)));
+      const runIds = results.map((result) => result.runId);
       const debits = await db
         .select({ hostId: schema.executionAssignments.executionHostId })
         .from(schema.executionAssignments)
@@ -2214,16 +2218,13 @@ describe("Addressed Scratch preparation", () => {
           .where(eq(schema.executionHostProjectReadiness.hostId, stale.hostId));
       });
       const replacement = await seedReadyProjectSupervisor(db, scope);
-      const result = await staged.next();
-
-      if (!result.done)
-        throw new Error("Expected a revalidated Scratch placement");
+      const result = await finishStaged(staged);
       expect(heads.at(-1)).toBe(replacement.hostId);
       expect(
         await db
           .select({ hostId: schema.executionAssignments.executionHostId })
           .from(schema.executionAssignments)
-          .where(eq(schema.executionAssignments.runId, result.value.runId)),
+          .where(eq(schema.executionAssignments.runId, result.runId)),
       ).toEqual([{ hostId: replacement.hostId }]);
     } finally {
       transport.mockRestore();
@@ -2287,7 +2288,7 @@ describe("Addressed Scratch preparation", () => {
         .where(eq(schema.workspaces.runId, id));
 
       expect(step.value.status.runStatus).toBe("Pending");
-      expect(stages).toEqual(["precondition"]);
+      expect(stages).toEqual(["precondition", "workspace_preparing"]);
       // A host-owned reservation has no local Git worktree from which to retain a checkpoint.
       const requested = await db
         .select({ id: schema.runMessages.id })

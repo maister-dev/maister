@@ -2781,13 +2781,11 @@ async function openBoundedHostContent(
   const range = opts.range
     ? `bytes=${opts.range.start}-${opts.range.end ?? ""}`
     : undefined;
-  const timeoutMs =
-    ctx === "getRuntimeObjectContent" ? 30_000 : ADMIN_READ_TIMEOUT_MS;
   const { response, finish } = await runtimeObjectBinaryResponse({
     path,
     method: "GET",
     headers: { "accept-encoding": "identity", ...(range ? { range } : {}) },
-    timeoutMs,
+    timeoutMs: ADMIN_READ_TIMEOUT_MS,
     ctx,
     signal: opts.signal,
   });

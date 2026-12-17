@@ -38,6 +38,16 @@ import { assertProjectEffect, requireInvitationRedemption } from "../test-suppor
 import { observeInstalledCheckpoint, observeInstalledRun, type StageDRunProof } from "./stage-d-run-proof";
 import { TASK_LAUNCH_V2_MEDIA_TYPE, taskLaunchV2ReceiptSchema } from "@/lib/tasks/launch-v2-receipt";
 import { LOCALE_COOKIE } from "@/lib/i18n";
+import type { Db } from "@/lib/execution-host/db";
+import { createExecutionHosts } from "@/lib/execution-host/client";
+import { createOutboundExecutionHostTransport } from "@/lib/execution-host/transports/outbound";
+import { createExecutionHostWssGateway } from "@/lib/execution-host/transports/wss-gateway";
+import { openVerifiedMultiRangeStream } from "@/lib/execution-host/runtime-object-multi-range";
+import { applicationLifecycle, registerApplicationLifecycle } from "@/lib/server-lifecycle";
+import { declareStageDHostRegistryWriter } from "@/lib/db/stage-d-writer-capability";
+import { executionAssignments, executionHosts, executionRuntimeObjects, projects, runs } from "@/lib/db/schema";
+import { MAX_LOGICAL_OBJECT_BYTES } from "../../runtime/execution-host-object-transfer";
+import { eq } from "drizzle-orm";
 
 const exec = promisify(execFile);
 const hostname = "maister-stage-d.example.test";
@@ -67,7 +77,9 @@ const { values } = parseArgs({ options: {
   "lost-question-reply": { type: "string" },
   "incompatible-release-dir": { type: "string" },
   "browser-authorization-only": { type: "boolean" },
+  "multi-window-transfers": { type: "boolean" },
 } });
+const verifyMultiWindowTransfers = values["multi-window-transfers"] === true;
 const browserAuthorizationOnly = values["browser-authorization-only"] === true;
 const browserOutputLimit = 4 * 1024 * 1024;
 const browserDiagnostics: Buffer[] = [];
@@ -274,7 +286,10 @@ async function qualifyBetweenReplicas(): Promise<string> {
   const probeTasks = installed && samplesPerMode ? await seedControlQualificationTasks(database, root, installed.fixture, samplesPerMode) : [];
   const controlBulk = createQualificationBulkGate();
   const controlSamples: ControlSample[] = [];
-  const version = installed?.manifest.release ?? "stage-d-replica-fixture";
+  const supervisorPackageVersion = verifyMultiWindowTransfers && !installed
+    ? (JSON.parse(await readFile(join(process.cwd(), "../supervisor/package.json"), "utf8")) as { version: string }).version
+    : null;
+  const version = installed?.manifest.release ?? supervisorPackageVersion ?? "stage-d-replica-fixture";
   const cronToken = values["narrow-profile-release-dir"] ? randomBytes(32).toString("base64url") : undefined;
   const cert = join(root, "certificate.pem");
   const key = join(root, "key.pem");
@@ -1159,6 +1174,38 @@ async function qualifyBetweenReplicas(): Promise<string> {
     let workloadProcess: ChildProcess | undefined;
     if (artifact) {
       workloadProcess = await startArchivedWorkload(artifact);
+    } else if (verifyMultiWindowTransfers) {
+      const workloadRoot = join(root, "local-workload");
+      const runtimeRoot = join(workloadRoot, "runtime");
+      await mkdir(runtimeRoot, { recursive: true, mode: 0o700 });
+      const supervisorEntry = join(process.cwd(), "../supervisor/src/main.ts");
+      const child = launch(
+        [activateWorkload, socketPath, process.execPath, "--import", "tsx", supervisorEntry, "--workload-socket"],
+        {
+          ...process.env,
+          NODE_ENV: "production",
+          HOME: workloadRoot,
+          MAISTER_RUNTIME_ROOT: runtimeRoot,
+          MAISTER_EXECUTION_HOST_KEY: hostKey,
+          NODE_EXTRA_CA_CERTS: cert,
+          HTTPS_PROXY: proxyUrl,
+          NO_PROXY: "",
+        },
+        "python3",
+      );
+      children.push(child);
+      const ready = Promise.withResolvers<void>();
+      child.stdout.on("data", (chunk: Buffer) => {
+        if (chunk.toString().includes("supervisor-workload-listening")) ready.resolve();
+      });
+      child.once("exit", (code) => ready.reject(new Error(`Local supervisor workload exited (${code})`)));
+      const timer = setTimeout(() => ready.reject(new Error("Local supervisor workload did not become ready")), 15_000);
+      try {
+        await ready.promise;
+      } finally {
+        clearTimeout(timer);
+      }
+      workloadProcess = child;
     } else {
       const workload = httpServer((request, response) => {
         response.setHeader("content-type", "application/json");
@@ -1403,6 +1450,209 @@ async function qualifyBetweenReplicas(): Promise<string> {
   assert.equal(result.status(), 200);
   assert.equal((await result.json()).version, version);
   assert.ok(requested.otherReplica > 0 && requested.upgrade > 0);
+
+  type MultiWindowTransferEvidence = Readonly<{
+    mode: "wss" | "httpsPoll";
+    deliveryGeneration: string;
+    sizesBytes: number[];
+    uploadMs: number[];
+    readbackMs: number;
+    controlResponsiveMs: number;
+    verifiedSha256Match: boolean;
+    activeRelaysAfter: number;
+    verdict: "pass";
+  }>;
+  const multiWindowTransfers: MultiWindowTransferEvidence[] = [];
+
+  async function runCrossReplicaMultiWindowCheck(expectedMode: "wss" | "httpsPoll"): Promise<void> {
+    const active = await readLease();
+    assert(active && active.mode === expectedMode, `Expected active ${expectedMode} lease for multi-window check`);
+    const db = database.db as unknown as Db;
+
+    // Wait for live-lease capability refresh to populate multiWindowUploadV2 on execution_hosts.capabilities
+    await expect.poll(async () => {
+      const [h] = await db.select({ capabilities: executionHosts.capabilities })
+        .from(executionHosts)
+        .where(eq(executionHosts.id, active.host_id));
+      const caps = (h?.capabilities ?? {}) as Record<string, unknown>;
+      return caps.multiWindowUploadV2 === true && caps.workspaceFileRefV1 === true;
+    }, { timeout: 20_000 }).toBe(true);
+
+    const nonOwnerGateway = createExecutionHostWssGateway(
+      db,
+      () => new Client({ connectionString: database.databaseUrl }),
+    );
+    const priorLifecycle = applicationLifecycle();
+    registerApplicationLifecycle({
+      quiesce: () => {},
+      drain: async () => {},
+      outboundExecutionHostTransport: (hostId) =>
+        createOutboundExecutionHostTransport(hostId, nonOwnerGateway),
+      openExecutionHostObject: (hostId, objectId, options) =>
+        nonOwnerGateway.openObject(hostId, objectId, options),
+    });
+    try {
+      const hosts = createExecutionHosts({ db });
+      const transferProjectId = projectId ?? randomUUID();
+      const transferRunId = randomUUID();
+      const transferAssignmentId = randomUUID();
+      const now = new Date();
+
+      await db.transaction(async (tx) => {
+        await declareStageDHostRegistryWriter(tx as never);
+        if (!projectId) {
+          await tx.insert(projects).values({
+            id: transferProjectId,
+            slug: `stage-d-mw-${transferProjectId.slice(0, 8)}`,
+            name: "Stage D Multi-Window Project",
+            repoPath: join(root, `mw-repo-${expectedMode}`),
+            mainBranch: "main",
+            taskKey: expectedMode === "wss" ? "MWW" : "MWH",
+          }).onConflictDoNothing();
+        }
+        await tx.insert(runs).values({
+          id: transferRunId,
+          projectId: transferProjectId,
+          runKind: "scratch",
+          status: "Running",
+          flowVersion: "scratch",
+        });
+        await tx.insert(executionAssignments).values({
+          id: transferAssignmentId,
+          runId: transferRunId,
+          executionHostId: active.host_id,
+          epoch: 1,
+          state: "active",
+          placementReason: "launch",
+          createdAt: now,
+        });
+        await tx.update(runs).set({ executionAssignmentId: transferAssignmentId }).where(eq(runs.id, transferRunId));
+      });
+
+      const client = await hosts.forRun(transferRunId, { assignmentId: transferAssignmentId });
+      const sizes = [9 * 1024 * 1024, MAX_LOGICAL_OBJECT_BYTES]; // 9 MiB (>8 MiB) & 25 MiB exact cap
+      const uploadMs: number[] = [];
+      let largestObjectId = "";
+      let largestSha = "";
+      let controlResponsiveMs = 0;
+
+      for (const sizeBytes of sizes) {
+        const bytes = Buffer.alloc(sizeBytes);
+        // Deterministic synthetic pattern without sensitive content
+        for (let off = 0; off < sizeBytes; off += 4096) {
+          bytes.writeUInt32BE((off ^ sizeBytes) >>> 0, off);
+        }
+        const sha256 = createHash("sha256").update(bytes).digest("hex");
+        const objectId = randomUUID();
+        const tStart = performance.now();
+
+        await client.reserveRuntimeObject({
+          objectId,
+          kind: "attachment",
+          logicalName: `mw-${expectedMode}-${sizeBytes}.bin`,
+          mimeType: "application/octet-stream",
+          sizeBytes,
+          sha256,
+          generation: 1,
+          retentionClass: "run",
+        });
+
+        const uploadPromise = client.uploadRuntimeObject({
+          objectId,
+          generation: 1,
+          sha256,
+          sizeBytes,
+          bytes,
+        });
+
+        const ctrlStart = performance.now();
+        const [sealed] = await Promise.all([
+          uploadPromise,
+          sizeBytes === MAX_LOGICAL_OBJECT_BYTES
+            ? diagnostics(active.host_id).then((diagResp) => {
+                controlResponsiveMs = Math.round(performance.now() - ctrlStart);
+                assert.equal(diagResp.status(), 200, "Control diagnostics must remain responsive during 25 MiB multi-window upload");
+                largestObjectId = objectId;
+                largestSha = sha256;
+              })
+            : undefined,
+        ]);
+        uploadMs.push(Math.round(performance.now() - tStart));
+        assert.equal(sealed.sizeBytes, sizeBytes);
+        assert.equal(sealed.sha256, sha256);
+      }
+
+      // Wait for durable runtime.object.available projection into execution_runtime_objects
+      await expect.poll(async () => {
+        const [row] = await db
+          .select({
+            state: executionRuntimeObjects.state,
+            sizeBytes: executionRuntimeObjects.sizeBytes,
+            sha256: executionRuntimeObjects.sha256,
+          })
+          .from(executionRuntimeObjects)
+          .where(eq(executionRuntimeObjects.id, largestObjectId));
+        return row?.state === "available"
+          && Number(row.sizeBytes) === MAX_LOGICAL_OBJECT_BYTES
+          && row.sha256 === largestSha;
+      }, { timeout: 20_000 }).toBe(true);
+
+      // Verified streamed multi-window full readback of the 25 MiB object from the non-owner replica
+      const readStart = performance.now();
+      const verified = await openVerifiedMultiRangeStream({
+        runId: transferRunId,
+        totalSize: MAX_LOGICAL_OBJECT_BYTES,
+        generation: 1,
+        sha256: largestSha,
+        openWindow: (range) =>
+          nonOwnerGateway.openObject(active.host_id, largestObjectId, { range }),
+      });
+      const reader = verified.body.getReader();
+      const readHasher = createHash("sha256");
+      let totalRead = 0;
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        totalRead += value.byteLength;
+        readHasher.update(value);
+      }
+      const readbackMs = Math.round(performance.now() - readStart);
+      assert.equal(totalRead, MAX_LOGICAL_OBJECT_BYTES);
+      assert.equal(readHasher.digest("hex"), largestSha);
+
+      const { rows: [remainingRelays] } = await database.pool.query<{ count: string }>(
+        `SELECT count(*)::text AS count
+         FROM execution_host_read_relays
+         WHERE host_id=$1
+           AND (
+             (state IN ('queued','running') AND request->>'operation' IN ('uploadRuntimeObject','openRuntimeObjectContent'))
+             OR (request->>'operation' = 'uploadRuntimeObject' AND transfer_bytes IS NOT NULL)
+           )`,
+        [active.host_id],
+      );
+      const activeRelaysAfter = Number(remainingRelays?.count ?? "0");
+      assert.equal(activeRelaysAfter, 0, "Multi-window transfer must release all active transfer relays and clear staged bytes upon completion");
+
+      multiWindowTransfers.push({
+        mode: expectedMode,
+        deliveryGeneration: active.generation,
+        sizesBytes: sizes,
+        uploadMs,
+        readbackMs,
+        controlResponsiveMs,
+        verifiedSha256Match: true,
+        activeRelaysAfter,
+        verdict: "pass",
+      });
+    } finally {
+      if (priorLifecycle) registerApplicationLifecycle(priorLifecycle);
+      await nonOwnerGateway.shutdown();
+    }
+  }
+
+  if (verifyMultiWindowTransfers && !startsOverHttps) {
+    await runCrossReplicaMultiWindowCheck("wss");
+  }
   let runnerAccessRestored: boolean | undefined;
   if (installed && values["runner-access-transition"]) await refuseInstalledRunnerAccess(installed);
   if (projectId) await approveInstalledHost(page, projectId, lease.host_id, origin);
@@ -1683,6 +1933,9 @@ async function qualifyBetweenReplicas(): Promise<string> {
   assert.equal((await polled.json()).version, version);
   const polledLease = await readLease();
   assert(polledLease);
+  if (verifyMultiWindowTransfers) {
+    await runCrossReplicaMultiWindowCheck("httpsPoll");
+  }
   assert(firstUpgradeRefusalAt !== undefined);
   const fallbackAvailabilityMs = performance.now() - firstUpgradeRefusalAt;
   const halfOpenRecovery = halfOpenSince === undefined ? undefined : {
@@ -2251,6 +2504,7 @@ async function qualifyBetweenReplicas(): Promise<string> {
     ...(upgradedHost ? { upgradedHost } : {}),
     ...(directCoexistence ? { directCoexistence } : {}),
     ...(directConversion ? { directConversion } : {}),
+    ...(multiWindowTransfers.length ? { multiWindowTransfers } : {}),
     ...(runDiff ? { runDiffSha256: createHash("sha256").update(runDiff).digest("hex") } : {}),
   });
 }

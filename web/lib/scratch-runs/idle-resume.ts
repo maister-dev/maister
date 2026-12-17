@@ -347,10 +347,13 @@ export async function driveScratchIdleResume(args: {
     })
     .then(async (turn) => {
       if (!turn.message) return turn;
+      const permissionResumeAssignmentId =
+        observed.status === "NeedsInputIdle" ? args.assignmentId : undefined;
       await assertScratchTurnProvenUnsent(
         db as ExecutionDb,
         runId,
         turn.message.id,
+        { permissionResumeAssignmentId },
       );
       const hasUploads = turn.attachments.some(
         (att) => att.kind === "uploaded_file",
@@ -365,6 +368,7 @@ export async function driveScratchIdleResume(args: {
           messageId: turn.message.id,
           client,
           executionHosts: hosts,
+          permissionResumeAssignmentId,
         });
         const orderedRebound = promptAttachmentOrder(rebound.attachments);
 

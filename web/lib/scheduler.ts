@@ -1531,7 +1531,14 @@ export async function promoteNextPending(
             // guard both updates atomically under the scheduler lock.
             const flipped: Array<{ projectId: string | null }> = await tx
               .update(runs)
-              .set({ status: "Running", startedAt: now, resumeStartedAt: now })
+              .set({
+                status: "Running",
+                startedAt: now,
+                resumeStartedAt: now,
+                // ADR-176 D4: every resumeStartedAt stamp in scheduler.ts must
+                // reset the per-intent crash-recover budget in the same write.
+                ...CRASH_RECOVER_BUDGET_RESET,
+              })
               .where(
                 and(
                   eq(runs.id, runId),

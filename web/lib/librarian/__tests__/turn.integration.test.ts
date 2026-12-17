@@ -1663,7 +1663,13 @@ describe("IT-ASK-02 private questions survive a suspended turn", () => {
       vi.stubEnv("MAISTER_R3_LIBRARIAN_FILE_QUESTIONS", "1");
       await db.execute(sql`UPDATE execution_hosts SET capabilities = capabilities || jsonb_build_object(
         'structuredAskMediaVersion', 2,
-        'structuredAskFileRunners', jsonb_build_array('claude:claude-sonnet-4-6'),
+        'structuredAskFileRunners', COALESCE(
+          (SELECT jsonb_build_array(r.adapter || ':' || r.model)
+           FROM platform_runtime_settings s
+           JOIN platform_acp_runners r ON r.id = s.librarian_runner_id
+           WHERE s.id = 'singleton'),
+          jsonb_build_array('claude:claude-sonnet-4-6')
+        ),
         'capabilityEvidence', jsonb_build_object(
           'evidenceVersion', 1,
           'sourceMode', 'direct',

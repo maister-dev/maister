@@ -1434,11 +1434,14 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
           entry.record.activePromptCommandId = envelope.command.id;
         }
         emitCommandEvent(entry, event, true);
-        if (
-          transition.phase !== "accepted" &&
-          entry.record.activePromptCommandId === envelope.command.id
-        ) {
-          delete entry.record.activePromptCommandId;
+        if (transition.phase !== "accepted") {
+          if (entry.record.activePromptCommandId === envelope.command.id) {
+            delete entry.record.activePromptCommandId;
+          }
+          void turnWorkspaceViews.releaseTurnViews(
+            entry.record.runId,
+            envelope.command.id,
+          );
         }
       },
       run: async () => {
@@ -1488,7 +1491,7 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
       );
       throw new SupervisorError(
         "PRECONDITION",
-        "Prompt resource reference failed confinement validation",
+        "Prompt resource reference escapes the run sandbox",
         { details: { reason: "invalid_file_reference" } },
       );
     }
@@ -2068,10 +2071,6 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
         );
       entry.record.cancelRequested = false;
       if (chatHitlId) entry.emitter.off(SESSION_EVENT_CHANNEL, chatListener);
-      await turnWorkspaceViews.releaseTurnViews(
-        entry.record.runId,
-        parsed.envelope.command.id,
-      );
     }
     try {
       throwIfFenced(entry, parsed.envelope);

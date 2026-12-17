@@ -698,13 +698,13 @@ jobs:
         env:
           # The runtime smoke consumes the build once, so there is no cache to reuse.
           MAISTER_BUILD_PROFILE: cold
-      - name: Verify cross-replica routing, rolling recovery and HTTPS fallback
+      - name: Verify cross-replica routing, multi-window 25 MiB transfers, rolling recovery and HTTPS fallback
         working-directory: web
         env:
           MAISTER_TEST_DOCKER_PROBE_TIMEOUT_MS: "30000"
         run: |
           set -o pipefail
-          pnpm exec tsx --import ./scripts/_register-shim.mjs scripts/smoke-stage-d-web-replicas.ts | tee stage-d-replicas.log
+          pnpm exec tsx --import ./scripts/_register-shim.mjs scripts/smoke-stage-d-web-replicas.ts --multi-window-transfers | tee stage-d-replicas.log
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:

@@ -648,7 +648,7 @@ export async function receiveMultiWindowUpload(
           response.status === (sizeBytes === 0 ? 200 : 206) &&
           response.headers.get("etag") === expectedHeaders.etag &&
           parsedLength !== null &&
-          ![null, "identity"].includes(response.headers.get("content-encoding")) &&
+          [null, "identity"].includes(response.headers.get("content-encoding")) &&
           verifyWindowDownloadHeaders(
             {
               contentLength: parsedLength,

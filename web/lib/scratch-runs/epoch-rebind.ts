@@ -60,6 +60,8 @@ export type RebindScratchTurnUploadsArgs = Readonly<{
   executionHosts?: ExecutionHosts;
   transportForHost?: RuntimeObjectTransportResolver;
   signal?: AbortSignal;
+  /** Only permission resume may carry forward an interrupted, acknowledged prompt. */
+  permissionResumeAssignmentId?: string;
   /** Deterministic test barrier invoked after upload, before atomic attachment rebind commit. */
   onBeforeRebindCommit?: (targetObjectId: string) => Promise<void>;
 }>;
@@ -249,7 +251,7 @@ async function assertWorkspaceEvidenceUnchanged(
 
 // A host may acknowledge the prompt just as the permission cap checkpoints
 // its session. Only that parked incarnation can resume its unapplied turn.
-async function hasCheckpointedPermission(db: Db, runId: string, commandId: string): Promise<boolean> {
+async function hasCheckpointedPermission(db: Db, runId: string, commandId: string, successorId: string): Promise<boolean> {
   const [held] = await db.select({ id: hitlRequests.id })
     .from(executionCommands)
     .innerJoin(executionAssignments, eq(executionAssignments.id, executionCommands.executionAssignmentId))
@@ -265,11 +267,16 @@ async function hasCheckpointedPermission(db: Db, runId: string, commandId: strin
     .where(and(
       eq(executionCommands.id, commandId), eq(runs.id, runId),
       eq(executionCommands.ownerKind, "scratch_message"),
-      eq(executionCommands.applicationState, "superseded"),
+      eq(executionCommands.kind, "session.prompt"),
+      sql`((${executionCommands.state} = 'accepted'
+            AND ${executionCommands.applicationState} IN ('pending','superseded')
+            AND ${executionCommands.acceptedAt} IS NOT NULL)
+        OR (${executionCommands.state} = 'succeeded'
+            AND ${executionCommands.applicationState} = 'superseded'))`,
       eq(executionCommands.transportState, "acknowledged"),
       eq(executionAssignments.state, "released"), eq(executionAssignments.releasedReason, "checkpointed"),
       eq(runSessionIncarnations.state, "checkpointed"), eq(scratchRuns.dialogStatus, "NeedsInput"),
-      eq(runs.status, "Running"), sql`${runs.checkpointAt} IS NOT NULL`,
+      eq(runs.status, "Running"), eq(runs.executionAssignmentId, successorId), sql`${runs.checkpointAt} IS NOT NULL`,
       eq(hitlRequests.kind, "permission"),
       sql`${hitlRequests.schema}->>'supervisorSessionId' = ${executionCommands.targetSessionId}
         AND ${hitlRequests.response} IS NOT NULL AND ${hitlRequests.respondedAt} IS NULL
@@ -289,6 +296,7 @@ export async function assertScratchTurnProvenUnsent(
   db: Db,
   runId: string,
   messageId: string,
+  opts: Readonly<{ permissionResumeAssignmentId?: string }> = {},
 ): Promise<void> {
   const [msgRow] = await db
     .select({
@@ -412,14 +420,19 @@ export async function assertScratchTurnProvenUnsent(
     if (!targeted) continue;
 
     if (
+      opts.permissionResumeAssignmentId &&
+      cmd.kind === "session.prompt" &&
+      (cmd.state === "accepted" || cmd.state === "succeeded") &&
+      cmd.transportState === "acknowledged" &&
+      msgRow?.role === "user" &&
+      (msgRow.delivery === null || msgRow.delivery === "prompted") &&
+      await hasCheckpointedPermission(db, runId, cmd.id, opts.permissionResumeAssignmentId)
+    ) continue;
+
+    if (
       (cmd.kind === "session.prompt" || cmd.kind === "session.steer") &&
       cmd.state === "succeeded"
     ) {
-      if (
-        cmd.kind === "session.prompt" && msgRow?.role === "user" &&
-        (msgRow.delivery === null || msgRow.delivery === "prompted") &&
-        await hasCheckpointedPermission(db, runId, cmd.id)
-      ) continue;
       throw new MaisterError(
         "CONFLICT",
         "Scratch turn already completed; refusing epoch rebind",
@@ -478,6 +491,7 @@ function toStoredAttachment(
 
 async function republishObjectToCurrentEpoch(args: {
   db: Db;
+  permissionResumeAssignmentId?: string;
   runId: string;
   messageId: string;
   workspaceId: string | null;
@@ -635,7 +649,9 @@ async function republishObjectToCurrentEpoch(args: {
       throw new MaisterError("CONFLICT", "The Scratch rebind owner changed", {
         details: { reason: "pending_recovery" },
       });
-    await assertScratchTurnProvenUnsent(tx, runId, args.messageId);
+    await assertScratchTurnProvenUnsent(tx, runId, args.messageId, {
+      permissionResumeAssignmentId: args.permissionResumeAssignmentId,
+    });
     assertSameSource(pinned, await getRuntimeObjectForRun({ db: tx, runId, objectId: sourceObject.id }));
   };
 
@@ -843,7 +859,9 @@ export async function rebindScratchTurnUploadsForEpoch(
   }
 
   // Enforce workspace evidence & proven-unsent invariants BEFORE reading/copying any bytes.
-  await assertScratchTurnProvenUnsent(db, runId, messageId);
+  await assertScratchTurnProvenUnsent(db, runId, messageId, {
+    permissionResumeAssignmentId: args.permissionResumeAssignmentId,
+  });
   const { workspaceId, actorUserId } = await assertWorkspaceEvidenceUnchanged(db, args);
 
   const reboundObjectIds: string[] = [];
@@ -880,6 +898,7 @@ export async function rebindScratchTurnUploadsForEpoch(
       db,
       runId,
       messageId,
+      permissionResumeAssignmentId: args.permissionResumeAssignmentId,
       workspaceId,
       expectedWorkspaceInputDigest: args.expectedWorkspaceInputDigest,
       actorUserId,

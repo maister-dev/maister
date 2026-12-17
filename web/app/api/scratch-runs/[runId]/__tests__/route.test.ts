@@ -69,6 +69,10 @@ const dbOperations = {
 
         return Object.assign(Promise.resolve(rows), {
           limit: (count: number) => Promise.resolve(rows.slice(0, count)),
+          orderBy: () =>
+            Object.assign(Promise.resolve(rows), {
+              limit: (count: number) => Promise.resolve(rows.slice(0, count)),
+            }),
         });
       },
     }),

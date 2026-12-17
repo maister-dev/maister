@@ -6577,7 +6577,9 @@ components:
         - runtime_object_range_invalid
         - runtime_object_integrity_mismatch
         - runtime_object_too_large
+        - runtime_object_upload_interrupted
         - runtime_object_delete_failed
+        - invalid_file_reference
         - command_invariant_conflict
         - command_digest_mismatch
         - command_in_progress

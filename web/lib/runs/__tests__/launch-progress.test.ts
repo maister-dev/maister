@@ -17,6 +17,9 @@ describe("scratch launch-progress frame helpers", () => {
       "materializing",
       "spawning",
       "session_ready",
+      "workspace_preparing",
+      "inputs_publishing",
+      "ready_for_create",
     ]);
   });
 
