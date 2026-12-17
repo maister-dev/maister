@@ -1,10 +1,11 @@
+import { managedRemoteDigest } from "../../runtime/managed-remote";
 import {
   readDiscovery,
   type Discovery,
 } from "../../runtime/execution-host-registration";
 import type { DatabaseSync } from "node:sqlite";
 import type {
-  ProjectFetch,
+  ProjectMutation,
   ProjectLookup,
   ProjectObject,
   ProjectReceipt,
@@ -18,9 +19,10 @@ import { join } from "node:path";
 
 import {
   projectRemoteTargetDigest,
+  isAcquisition,
   projectReceiptDigest,
   projectLookup,
-  readProjectFetch,
+  readProjectMutation,
   readProjectReceipt,
 } from "../../runtime/execution-host-project-operation";
 import { SupervisorError } from "./types";
@@ -102,7 +104,10 @@ function receiptOf(row: StoredReceipt, key: ProjectLookup): ProjectReceipt {
   });
 }
 
-function checkoutForClaim(ctx: ReceiptContext, claim: ProjectFetch): Checkout {
+function checkoutForClaim(
+  ctx: ReceiptContext,
+  claim: ProjectMutation,
+): Checkout {
   const binding = ctx.db
     .prepare(
       `SELECT locator FROM host_project_bindings WHERE repository_id=? AND project_id=?
@@ -118,7 +123,9 @@ function checkoutForClaim(ctx: ReceiptContext, claim: ProjectFetch): Checkout {
   if (
     typeof binding?.locator !== "string" ||
     claim.targetDigest !==
-      projectRemoteTargetDigest(binding.locator, claim.branch)
+      (isAcquisition(claim)
+        ? projectRemoteTargetDigest(binding.locator, claim.branch)
+        : managedRemoteDigest(binding.locator, claim.branch, claim))
   ) {
     throw new SupervisorError(
       "PRECONDITION",
@@ -144,7 +151,7 @@ function checkoutForClaim(ctx: ReceiptContext, claim: ProjectFetch): Checkout {
 
 function reserveCheckout(
   ctx: ReceiptContext,
-  claim: ProjectFetch,
+  claim: ProjectMutation,
   checkout: Checkout,
   stamp: string,
 ): void {
@@ -267,8 +274,8 @@ export function projectReceiptStore(ctx: ReceiptContext) {
       return null;
     });
   }
-  function acceptFetch(input: ProjectFetch): Acceptance {
-    const claim = readProjectFetch(input);
+  function acceptFetch(input: ProjectMutation): Acceptance {
+    const claim = readProjectMutation(input);
     return write(() => {
       const receipt = lookup(claim);
       if (receipt) return { kind: "replay", receipt };
@@ -283,6 +290,15 @@ export function projectReceiptStore(ctx: ReceiptContext) {
             "Project operation expired before acceptance",
           );
         checkout = checkoutForClaim(ctx, claim);
+        if (
+          !isAcquisition(claim) &&
+          !db
+            .prepare(
+              "SELECT 1 FROM managed_project_checkouts WHERE project_id=? AND checkout_generation=? AND removed_at IS NULL",
+            )
+            .get(claim.projectId, claim.checkoutGeneration)
+        )
+          conflict();
         reserveCheckout(ctx, claim, checkout, stamp);
       } catch (error) {
         if (!(error instanceof SupervisorError)) throw error;
@@ -332,7 +348,7 @@ export function projectReceiptStore(ctx: ReceiptContext) {
       return { kind: "execute", checkout };
     });
   }
-  function requireWriter(claim: ProjectFetch): Checkout {
+  function requireWriter(claim: ProjectMutation): Checkout {
     const active = lookup(claim);
     if (
       (active?.phase !== "accepted" && active?.phase !== "indeterminate") ||
@@ -350,7 +366,7 @@ export function projectReceiptStore(ctx: ReceiptContext) {
         )
     )
       conflict();
-    return checkoutForClaim(ctx, readProjectFetch(claim));
+    return checkoutForClaim(ctx, readProjectMutation(claim));
   }
   function settle(value: ProjectReceipt): ProjectReceipt {
     const receipt = readProjectReceipt(value);

@@ -1,4 +1,10 @@
 import "server-only";
+import { managedRemoteDigest } from "../../../runtime/managed-remote";
+import {
+  checkedManagedResult,
+  requireRemoteReview,
+  type RemoteDecision,
+} from "./managed-remotes";
 import {
   applyInspection,
   failInspection,
@@ -23,13 +29,13 @@ import { randomUUID } from "node:crypto";
 
 import { and, eq, isNull, lte, sql } from "drizzle-orm";
 import pino from "pino";
-import { z } from "zod";
 
 import {
   isProjectRelay,
   projectOperationDigest,
   projectRemoteTargetDigest,
-  readProjectFetch,
+  readProjectMutation,
+  isAcquisition,
   readProjectReceipt,
   projectReceiptDigest,
   projectLookup,
@@ -58,7 +64,15 @@ const log = pino({ name: "project-operations" });
 type Operation = typeof ops.$inferSelect;
 type Owner = Readonly<{ actorId: string; projectId: string }>;
 type FetchRequest = Owner &
-  Readonly<{ hostId: string; decisionId: string; expectedHead: string }>;
+  Readonly<{
+    hostId: string;
+    decisionId: string;
+    expectedHead: string;
+    review?: Pick<
+      RemoteDecision,
+      "branch" | "sourceRevision" | "grantRevision" | "checkoutGeneration"
+    >;
+  }>;
 const ttl = 120_000;
 const deliveryMs = 75_000;
 
@@ -71,12 +85,34 @@ function lookup(row: Operation): ProjectLookup {
   };
 }
 
-export async function queueProjectFetch(
+export function queueProjectFetch(
   db: Db,
   input: FetchRequest,
 ): Promise<string> {
+  return queueRemoteOperation(db, input);
+}
+
+export function queueManagedRemote(
+  db: Db,
+  input: RemoteDecision,
+): Promise<string> {
+  return queueRemoteOperation(db, input);
+}
+
+async function queueRemoteOperation(
+  db: Db,
+  input: FetchRequest | RemoteDecision,
+): Promise<string> {
   return db.transaction(async (tx) => {
-    const { actorId, projectId, hostId, expectedHead, decisionId } = input;
+    const { actorId, projectId, hostId, decisionId } = input;
+    const change =
+      "change" in input
+        ? input.change
+        : ({
+            action: "fetch",
+            remoteId: "origin",
+            expectedHead: input.expectedHead,
+          } as const);
     await assertTaskLaunchUserAuthority(tx, projectId, actorId, [
       "editSettings",
     ]);
@@ -97,11 +133,21 @@ export async function queueProjectFetch(
         ),
       );
     if (prior) {
-      const saved = readProjectFetch(prior.requestPayload);
+      const saved = readProjectMutation(prior.requestPayload);
       if (
         prior.actorUserId !== actorId ||
         saved.hostId !== hostId ||
-        saved.expectedHead !== expectedHead ||
+        saved.expectedHead !== change.expectedHead ||
+        ("change" in input
+          ? isAcquisition(saved) ||
+            saved.checkoutGeneration !== input.checkoutGeneration ||
+            saved.grantRevision !== input.grantRevision ||
+            saved.branch !== input.branch ||
+            saved.sourceRevision !== input.sourceRevision ||
+            !project.repoUrl ||
+            saved.targetDigest !==
+              managedRemoteDigest(project.repoUrl, input.branch, input.change)
+          : !isAcquisition(saved)) ||
         saved.sourceRevision !== project.executionHostSourceRevision.toString()
       )
         conflict();
@@ -126,6 +172,29 @@ export async function queueProjectFetch(
         "Project operations unavailable on the selected host",
         { details: { reason: "project_binding_required" } },
       );
+    if ("review" in input && input.review) {
+      const review = input.review;
+      if (
+        project.sourceKind !== "remote" ||
+        review.checkoutGeneration !== project.managedCheckoutGeneration ||
+        review.grantRevision !== binding.revision ||
+        review.sourceRevision !== binding.sourceRevision ||
+        review.branch !== binding.ref
+      )
+        conflict();
+    }
+    if ("change" in input) {
+      if (
+        project.sourceKind !== "remote" ||
+        input.checkoutGeneration !== project.managedCheckoutGeneration ||
+        !input.checkoutGeneration ||
+        input.grantRevision !== binding.revision ||
+        input.sourceRevision !== binding.sourceRevision ||
+        input.branch !== binding.ref
+      )
+        conflict();
+      await requireRemoteReview(tx, input);
+    }
     const [previous] = await tx
       .select()
       .from(ops)
@@ -160,7 +229,7 @@ export async function queueProjectFetch(
       storeId: lease.storeId,
       projectId,
       decisionId,
-      expectedHead,
+      ...change,
       authorityDigest: authorityDigest(
         input,
         binding.revision,
@@ -172,14 +241,15 @@ export async function queueProjectFetch(
       deadline: deadlineAt.toISOString(),
       grantRevision: binding.revision,
       sourceRevision: binding.sourceRevision,
-      action: "fetch",
-      remoteId: "origin",
       branch: binding.ref,
-      targetDigest: projectRemoteTargetDigest(binding.locator, binding.ref),
+      targetDigest:
+        "change" in input
+          ? managedRemoteDigest(binding.locator, binding.ref, input.change)
+          : projectRemoteTargetDigest(binding.locator, binding.ref),
       checkoutGeneration,
       fence: Number(previous?.requestPayload.fence ?? 0) + 1,
     } as const;
-    const request = readProjectFetch({
+    const request = readProjectMutation({
       ...payload,
       requestDigest: projectOperationDigest(payload),
     });
@@ -430,15 +500,7 @@ async function applyProjectResult(
     failure = await applyInspection(tx, row, receipt.preview, bytes);
   } else {
     const claim = await activeFetch(tx, row);
-    z.strictObject({
-      operationId: z.literal(row.id),
-      projectId: z.literal(claim.projectId),
-      checkoutGeneration: z.literal(claim.checkoutGeneration),
-      branch: z.literal(claim.branch),
-      fence: z.literal(claim.fence),
-      observed: z.literal(claim.expectedHead),
-      head: z.string().regex(/^[0-9a-f]{40}([0-9a-f]{24})?$/u),
-    }).parse(JSON.parse(bytes.toString("utf8")));
+    await checkedManagedResult(tx, claim, bytes);
   }
   await tx
     .update(ops)

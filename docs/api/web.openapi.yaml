@@ -4686,6 +4686,61 @@ paths:
           application/json:
             schema:
               $ref: "#/components/schemas/ConfigPersistencePushBody"
+  /api/projects/{slug}/remotes/managed:
+    parameters:
+      - { name: slug, in: path, required: true, schema: { type: string, minLength: 1, maxLength: 128 } }
+    get:
+      operationId: readManagedProjectRemote
+      summary: Observe the approved source or retrieve a sealed checkout inspection
+      description: Supply exactly one hostId or operationId. Visibility requires the editor, project, selected store and current applied grant. A remote has a name, host and locator digest.
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - { name: hostId, in: query, schema: { type: string } }
+        - { name: operationId, in: query, schema: { type: string, format: uuid } }
+      responses:
+        "200": { description: Private source selection or verified operation result }
+        "403": { description: Project settings access is required }
+        "409": { description: Source or checkout authority changed }
+    post:
+      operationId: submitManagedProjectRemote
+      summary: Acquire or inspect a checkout or confirm a reviewed Git operation
+      security: [{ sessionCookie: [] }]
+      description: Same-origin session required. Confirm the observed source for acquisition. Use an inspection ID, its snapshot and an action-specific target for subsequent mutations. Origin cannot be removed or edited in place.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [hostId, decisionId, grantRevision, sourceRevision, branch, checkoutGeneration, change]
+              properties:
+                hostId: { type: string }
+                decisionId: { type: string, format: uuid }
+                reviewId: { type: string, format: uuid }
+                grantRevision: { type: string }
+                sourceRevision: { type: string }
+                branch: { type: string }
+                checkoutGeneration: { type: integer, minimum: 0 }
+                change:
+                  type: object
+                  additionalProperties: false
+                  required: [action, expectedHead]
+                  properties:
+                    action: { type: string, enum: [acquire, inspect, add, replace, remove, fetch, upstream, pull, push] }
+                    remoteId: { type: string }
+                    snapshot: { type: string, pattern: '^[a-f0-9]{64}$' }
+                    locator: { type: string }
+                    upstream: { type: string }
+                    expectedHead: { type: string, nullable: true }
+      responses:
+        "202":
+          description: Accepted operation identity and progress
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ProjectHostOperationStatus" }
+        "403": { description: Project settings access is required }
+        "409": { description: Stale decision or conflicting writer }
   /api/projects/{slug}/remotes:
     get:
       tags: [git]

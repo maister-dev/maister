@@ -21,6 +21,7 @@ import { expect, it, vi } from "vitest";
 
 import {
   projectOperationDigest,
+  readProjectMutation,
   projectLookup,
   readProjectReceipt,
   type ProjectControl,
@@ -35,6 +36,10 @@ import {
   type RepositoryRead,
   type RepositoryBlob,
 } from "../../../runtime/repository-read";
+import {
+  managedRemoteDigest,
+  type RemoteChange,
+} from "../../../runtime/managed-remote";
 import { discoveryDigest } from "../../../runtime/execution-host-registration";
 import { objectDigest } from "../../../runtime/object-integrity";
 import { deliveryRequestPaths } from "../../../runtime/execution-host-http-proof";
@@ -887,6 +892,144 @@ it.each(["wss", "httpsPoll"] as const)(
           })
         ).status,
       ).toBeGreaterThanOrEqual(400);
+      let writerFence = 1;
+      const manage = async (change: RemoteChange) => {
+        const payload = {
+          ...input,
+          operationId: randomUUID(),
+          decisionId: randomUUID(),
+          fence: ++writerFence,
+          action: change.action,
+          remoteId: change.remoteId,
+          expectedHead: change.expectedHead,
+          ...("locator" in change ? { locator: change.locator } : {}),
+          ...("upstream" in change ? { upstream: change.upstream } : {}),
+          ...("snapshot" in change ? { snapshot: change.snapshot } : {}),
+          targetDigest: managedRemoteDigest(locator, binding.ref, change),
+        };
+        const request = readProjectMutation({
+          ...payload,
+          requestDigest: projectOperationDigest(payload),
+        });
+        const envelope = {
+          operation: "manageProjectRemotes",
+          arguments: [request],
+        } satisfies ProjectControl;
+        const result = await exchange(envelope);
+        expect(await exchange(envelope)).toEqual(result);
+        expect(result.status).toBe(202);
+        const receipt = readProjectReceipt(result.body);
+        if (receipt.phase !== "completed") return receipt;
+        return JSON.parse((await download(receipt.result)).toString("utf8"));
+      };
+      const preview = await manage({
+        action: "inspect",
+        remoteId: "origin",
+        expectedHead,
+      });
+      expect(preview).toMatchObject({
+        head: expectedHead,
+        remotes: [{ name: "origin" }],
+      });
+      expect(JSON.stringify(preview)).not.toContain(locator);
+      const mirror = origin + "/mirror.git";
+      const added = await manage({
+        action: "add",
+        remoteId: "mirror",
+        expectedHead: null,
+        snapshot: preview.snapshot,
+        locator: mirror,
+      });
+      expect(added.remotes.map(({ name }: { name: string }) => name)).toEqual([
+        "mirror",
+        "origin",
+      ]);
+      expect(
+        await manage({
+          action: "remove",
+          remoteId: "mirror",
+          expectedHead,
+          snapshot: preview.snapshot,
+        }),
+      ).toMatchObject({ phase: "rejected" });
+      const replaced = await manage({
+        action: "replace",
+        remoteId: "mirror",
+        expectedHead,
+        snapshot: added.snapshot,
+        locator,
+      });
+      expect(git("-C", path, "remote", "get-url", "mirror")).toBe(locator);
+      const removed = await manage({
+        action: "remove",
+        remoteId: "mirror",
+        expectedHead,
+        snapshot: replaced.snapshot,
+      });
+      expect(git("-C", path, "remote")).toBe("origin");
+      git("-C", path, "branch", "-m", "elsewhere");
+      expect(
+        await manage({
+          action: "add",
+          remoteId: "mirror",
+          expectedHead: null,
+          snapshot: removed.snapshot,
+          locator: mirror,
+        }),
+      ).toMatchObject({ phase: "rejected" });
+      git("-C", path, "branch", "-m", "main");
+      const observed = git("-C", repo, "rev-parse", "HEAD");
+      const refreshed = await manage({
+        action: "fetch",
+        remoteId: "origin",
+        expectedHead: observed,
+        snapshot: removed.snapshot,
+      });
+      expect(refreshed.head).toBe(expectedHead);
+      const tracking = await manage({
+        action: "upstream",
+        remoteId: "origin",
+        upstream: binding.ref,
+        expectedHead: observed,
+        snapshot: refreshed.snapshot,
+      });
+      expect(tracking.upstream).toBe("refs/remotes/origin/main");
+      const pulled = await manage({
+        action: "pull",
+        remoteId: "origin",
+        expectedHead: observed,
+        snapshot: tracking.snapshot,
+      });
+      expect(pulled.head).toBe(observed);
+      expect(git("-C", path, "rev-parse", "HEAD")).toBe(observed);
+      git("-C", repo, "config", "http.receivepack", "true");
+      git("-C", repo, "config", "receive.denyCurrentBranch", "updateInstead");
+      git(
+        "-C",
+        path,
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=test@example.test",
+        "commit",
+        "--allow-empty",
+        "-qm",
+        "outbound",
+      );
+      const local = git("-C", path, "rev-parse", "HEAD");
+      const beforePush = await manage({
+        action: "inspect",
+        remoteId: "origin",
+        expectedHead: local,
+      });
+      const pushed = await manage({
+        action: "push",
+        remoteId: "origin",
+        expectedHead: observed,
+        snapshot: beforePush.snapshot,
+      });
+      expect(pushed.observed).toBe(local);
+      expect(git("-C", repo, "rev-parse", "HEAD")).toBe(local);
       const finalFetches = fetches,
         finalPosts = posts;
       git(
@@ -896,7 +1039,11 @@ it.each(["wss", "httpsPoll"] as const)(
         "url.file:///unapproved/.insteadOf",
         locator,
       );
-      const next = { ...claim, operationId: randomUUID(), fence: 2 };
+      const next = {
+        ...claim,
+        operationId: randomUUID(),
+        fence: ++writerFence,
+      };
       const changed = await acquireManagedCheckout(workload.hostState, {
         ...next,
         requestDigest: projectOperationDigest(next),

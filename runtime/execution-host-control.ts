@@ -2,7 +2,7 @@ import { readDiscovery, readDiscoveryPreview } from "./execution-host-registrati
 import { readTransferWindow } from "./project-transfer";
 import type { ProjectControl, ProjectOperationRelay } from "./execution-host-project-operation";
 import { isRepositoryMethod } from "./repository-read";
-import { readProjectFetch, readProjectLookup, readProjectRetirement, readProjectReceipt, projectOperationNames } from "./execution-host-project-operation";
+import { readProjectMutation, readProjectLookup, readProjectRetirement, readProjectReceipt, projectOperationNames } from "./execution-host-project-operation";
 import type { WorkspaceAttachmentCapture } from "./workspace-change-preview";
 import type {
   ExecutionHostRead,
@@ -892,7 +892,7 @@ export function readWssCommand(value: unknown): ExecutionHostControlCommand {
       return { ...context, kind: "command", payload: { operation: projectMethod, arguments: [readDiscovery(value)] } };
     const request: ProjectControl =
       projectMethod === "manageProjectRemotes"
-        ? { operation: projectMethod, arguments: [readProjectFetch(value)] }
+        ? { operation: projectMethod, arguments: [readProjectMutation(value)] }
         : projectMethod === "getProjectOperationReceipt"
           ? { operation: projectMethod, arguments: [readProjectLookup(value)] }
           : { operation: projectMethod, arguments: [readProjectRetirement(value)] };

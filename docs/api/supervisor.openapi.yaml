@@ -874,7 +874,8 @@ paths:
     post:
       tags: [execution-host]
       operationId: manageProjectRemotes
-      summary: Acquire the approved origin under the requested checkout generation and writer fence. The current worker implements the fetch action.
+      summary: Inspect or update a managed checkout under the approved binding and writer fence
+      description: Acquisition pins the approved branch. Inspection returns redacted remote identities and a checkout snapshot through a sealed object. Additional remote changes, fetch, upstream, fast-forward pull and lease-checked push bind that snapshot. Origin replacement uses a new source authorization.
       x-remote-project-request: remote-project-execution.schema.yaml#/definitions/Remote
       x-remote-project-response: remote-project-execution.schema.yaml#/definitions/Receipt
       parameters:

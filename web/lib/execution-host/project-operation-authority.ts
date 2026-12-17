@@ -1,12 +1,15 @@
 import "server-only";
-import type { ProjectFetch } from "../../../runtime/execution-host-project-operation";
+import { managedRemoteDigest } from "../../../runtime/managed-remote";
+import { assertAddressedScratchBaseVisible } from "@/lib/scratch-runs/project-git-visibility";
+import type { ProjectMutation } from "../../../runtime/execution-host-project-operation";
 import type { Db } from "./db";
 import type { ActiveDeliveryLease } from "./enrollment/session-lease";
 import { and, eq, isNull } from "drizzle-orm";
 
 import {
   projectRemoteTargetDigest,
-  readProjectFetch,
+  readProjectMutation,
+  isAcquisition,
 } from "../../../runtime/execution-host-project-operation";
 import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
 import {
@@ -53,7 +56,7 @@ export function authorityDigest(
 export async function activeFetch(
   db: Db,
   row: Operation,
-): Promise<ProjectFetch> {
+): Promise<ProjectMutation> {
   const {
     projectId,
     actorUserId: actorId,
@@ -61,8 +64,18 @@ export async function activeFetch(
     hostStoreId: storeId,
   } = row;
   if (!projectId || !actorId || row.purpose !== "remote_mutation") conflict();
-  const request = readProjectFetch(row.requestPayload);
+  const request = readProjectMutation(row.requestPayload);
   await assertTaskLaunchUserAuthority(db, projectId, actorId, ["editSettings"]);
+  const scope = { db, projectId, viewerUserId: null };
+  await assertAddressedScratchBaseVisible({
+    ...scope,
+    baseBranch: request.branch,
+  });
+  if ("upstream" in request)
+    await assertAddressedScratchBaseVisible({
+      ...scope,
+      baseBranch: request.upstream,
+    });
   const [grant] = await db
     .select({ generation: grants.bindingAckGeneration })
     .from(grants)
@@ -103,7 +116,9 @@ export async function activeFetch(
     request.decisionId !== row.scopedKey ||
     request.branch !== binding.ref ||
     request.targetDigest !==
-      projectRemoteTargetDigest(binding.locator, binding.ref) ||
+      (isAcquisition(request)
+        ? projectRemoteTargetDigest(binding.locator, binding.ref)
+        : managedRemoteDigest(binding.locator, binding.ref, request)) ||
     request.authorityDigest !==
       authorityDigest(
         { actorId, projectId },

@@ -1,5 +1,5 @@
 import type {
-  ProjectFetch,
+  ProjectMutation,
   ProjectReceipt,
   ProjectObject,
 } from "../../runtime/execution-host-project-operation";
@@ -16,6 +16,8 @@ import { canonicalCommandJson } from "../../runtime/command-json";
 import { privateDirectory, realDirectory } from "./prepare-owned-workspace";
 import { executeWorkspaceGit } from "./workspace-source";
 import { withSqliteFileLock } from "./sqlite-file-lock";
+import { isAcquisition } from "../../runtime/execution-host-project-operation";
+import { runRemoteChange } from "./managed-remote";
 import { SupervisorError } from "./types";
 
 const log = pino({ name: "managed-project-checkout" });
@@ -114,7 +116,7 @@ export async function verifyEffectiveSource(
 /** An interrupted writer can resume only under its original physical claim. */
 export async function acquireManagedCheckout(
   state: HostState,
-  claim: ProjectFetch,
+  claim: ProjectMutation,
 ): Promise<ProjectReceipt> {
   const receipts = state.projectOperations;
   const admission = receipts.acceptFetch(claim);
@@ -154,7 +156,16 @@ export async function acquireManagedCheckout(
         )
           return current;
         receipts.requireWriter(claim);
-        await prepareDirectory(root, path, claim.branch);
+        if (isAcquisition(claim))
+          await prepareDirectory(root, path, claim.branch);
+        else if (
+          !(await realDirectory(path)) ||
+          !(await realDirectory(join(path, ".git")))
+        )
+          throw new SupervisorError(
+            "CONFLICT",
+            "Managed checkout is unavailable",
+          );
         if (!(await verifyEffectiveSource(path, locator))) {
           log.warn(
             { ...fields, reason: "source_locator_unapproved" },
@@ -179,6 +190,27 @@ export async function acquireManagedCheckout(
             Math.min(remaining, 30_000),
           );
         };
+        if (!isAcquisition(claim)) {
+          const result = await runRemoteChange(git, locator, claim);
+          receipts.requireWriter(claim);
+          const object = await stageProjectResult(
+            state,
+            Buffer.from(
+              canonicalCommandJson({
+                ...result,
+                operationId: claim.operationId,
+                projectId: claim.projectId,
+                checkoutGeneration: claim.checkoutGeneration,
+                fence: claim.fence,
+              }),
+            ),
+          );
+          log.info(
+            { ...fields, action: claim.action, verified: true },
+            "managed remote readback",
+          );
+          return receipts.complete(claim, object);
+        }
         const branch = claim.branch.slice("refs/heads/".length);
         const tracking = "refs/remotes/origin/" + branch;
         const remotes = await git(["remote"]);
@@ -269,6 +301,19 @@ export async function acquireManagedCheckout(
       Math.max(0, Date.parse(claim.deadline) - Date.now()),
     );
   } catch (error) {
+    const current = receipts.lookup(claim);
+    if (
+      current &&
+      current.phase !== "accepted" &&
+      current.phase !== "indeterminate"
+    )
+      return current;
+    if (error instanceof SupervisorError && error.code === "CONFLICT")
+      return receipts.reject(claim, {
+        status: 409,
+        code: "CONFLICT",
+        reason: "non_run_operation_conflict",
+      });
     log.warn(
       {
         ...fields,

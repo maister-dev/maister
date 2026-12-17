@@ -112,12 +112,18 @@ test("remote project design keeps one closed profile separate from live Stage D 
   assert.equal(check("Intent", { ...intent, state: "failed" }), false);
   assert.ok(check("Intent", { ...intent, state: "failed", errorCode: "CONFIG", errorReason: "source_manifest_invalid" }));
   assert.equal(check("Intent", { ...intent, state: "failed", errorCode: "CONFIG", errorReason: "private value" }), false);
-  const { branch, ...remote } = examples.Remote;
-  assert.ok(check("Remote", { ...remote, action: "add", expectedHead: null, locator: examples.Inspection.locator }));
-  assert.equal(check("Remote", { ...remote, action: "replace" }), false);
+  const { branch, ...baseRemote } = examples.Remote;
+  const remote = { ...baseRemote, remoteId: "mirror", snapshot: "a".repeat(64) };
+  const add = { ...remote, branch, action: "add", expectedHead: null, locator: examples.Inspection.locator };
+  assert.ok(check("Remote", add));
+  for (const invalid of [{ expectedHead: examples.Remote.expectedHead }, { snapshot: undefined }, { remoteId: "origin" }, { branch: undefined }])
+    assert.equal(check("Remote", { ...add, ...invalid }), false);
+  assert.equal(check("Remote", { ...remote, branch, action: "replace" }), false);
   assert.equal(check("Remote", { ...remote, action: "push" }), false);
-  assert.equal(check("Remote", { ...remote, action: "remove", branch }), false);
+  assert.equal(check("Remote", { ...remote, remoteId: "origin", action: "remove", branch }), false);
   assert.ok(check("Remote", { ...remote, action: "upstream", branch, upstream: "refs/heads/main" }));
+  assert.ok(check("Remote", { ...remote, action: "push", branch, expectedHead: null }));
+  assert.ok(check("Remote", { ...examples.Remote, action: "inspect" }));
   for (const field of ["physicalKey", "packageId", "memberId"]) {
     assert.equal(check("Setup", { ...examples.Setup, [field]: undefined }), false);
   }

@@ -7,6 +7,9 @@ import {
   reconcileProjectOperation,
   recoverProjectOperations,
 } from "@/lib/execution-host/project-operation-recovery";
+import { sourceLocatorDigest } from "@/lib/project-source";
+import { workspaceEvidenceDigest } from "../../../../runtime/workspace-prepare";
+import { readManagedRemote } from "@/lib/execution-host/managed-remotes";
 import { objectDigest } from "../../../../runtime/object-integrity";
 import {
   projectTransferAuthorization,
@@ -46,6 +49,7 @@ import {
 } from "@/lib/execution-host/project-binding-delivery";
 import {
   queueProjectFetch,
+  queueManagedRemote,
   claimProjectOperation,
   renewProjectClaim,
   projectWorkloadControl,
@@ -64,7 +68,8 @@ it("IT-RPS-07 IT-EDGE-RPS-07 rehydrates one authorized operation on B and reconc
   vi.stubEnv("AUTH_URL", "https://maister.example.test");
   try {
     const fixture = await seedTaskLaunchFixture(database, root);
-    const { projectId, userId: actorId } = fixture;
+    const { userId: actorId } = fixture;
+    const projectId = randomUUID();
     const db = database.db;
     await withEnrolledSupervisors(
       database,
@@ -84,10 +89,21 @@ it("IT-RPS-07 IT-EDGE-RPS-07 rehydrates one authorized operation on B and reconc
           offer.body.offerId,
         );
         const lease = await readActiveDeliveryLease(db, hostId);
+        const repoUrl = "https://example.test/verified.git";
         const [project] = await db
-          .update(projects)
-          .set({ repoUrl: "https://example.test/verified.git" })
-          .where(eq(projects.id, projectId))
+          .insert(projects)
+          .values({
+            id: projectId,
+            slug: "verified",
+            taskKey: "VER",
+            name: "Verified",
+            sourceKind: "remote",
+            repoPath: null,
+            repoUrl,
+            sourceLocatorDigest: sourceLocatorDigest(repoUrl),
+            mainBranch: "main",
+            taskQualificationBaseline: "required",
+          })
           .returning();
         if (!lease || !project) throw new Error("Missing lease or project");
         const authority = { projectId, actorId };
@@ -293,8 +309,8 @@ it("IT-RPS-07 IT-EDGE-RPS-07 rehydrates one authorized operation on B and reconc
               headers: {
                 authorization: projectTransferAuthorization(offer, key),
                 "content-type": "application/octet-stream",
-                "content-length": String(data.length),
-                "content-digest": objectDigest(sha256),
+                "content-length": String(bytes.length),
+                "content-digest": objectDigest(offer.sha256),
               },
               body: new Uint8Array(bytes),
             },
@@ -395,6 +411,112 @@ it("IT-RPS-07 IT-EDGE-RPS-07 rehydrates one authorized operation on B and reconc
             .from(projectTransferWindows)
             .where(eq(projectTransferWindows.ticketId, window.ticketId)),
         ).toHaveLength(0);
+        if (!source.branch) throw new Error("Missing source branch");
+        const inspection = {
+          ...request,
+          decisionId: randomUUID(),
+          checkoutGeneration: 1,
+          sourceRevision: source.sourceRevision,
+          grantRevision: revision,
+          branch: source.branch,
+          change: {
+            action: "inspect" as const,
+            remoteId: "origin",
+            expectedHead: request.expectedHead,
+          },
+        };
+        await expect(
+          queueManagedRemote(second, { ...inspection, checkoutGeneration: 2 }),
+        ).rejects.toMatchObject({ code: "CONFLICT" });
+        const inspectId = await queueManagedRemote(db, inspection);
+        const deliveryClaim = await claimProjectOperation(second, inspectId);
+        if (!deliveryClaim) throw new Error("Missing inspection");
+        const outgoing = await projectWorkloadControl(db, lease, deliveryClaim);
+        if (outgoing.operation !== "manageProjectRemotes")
+          throw new Error("Missing manage command");
+        const [inspect] = outgoing.arguments;
+        expect(inspect.action).toBe("inspect");
+        const state = {
+          head: request.expectedHead,
+          branch: source.branch,
+          upstream: null,
+          clean: true,
+          indexDigest: "1".repeat(64),
+          remotes: [
+            {
+              name: "origin",
+              host: "example.test",
+              locatorDigest: sourceLocatorDigest(repoUrl),
+            },
+          ],
+        };
+        const snapshot = workspaceEvidenceDigest([
+          "managed-checkout.v1",
+          state,
+        ]);
+        const data2 = Buffer.from(
+          JSON.stringify({
+            ...state,
+            operationId: inspectId,
+            action: "inspect",
+            projectId,
+            checkoutGeneration: 1,
+            fence: inspect.fence,
+            observed: request.expectedHead,
+            snapshot,
+          }),
+        );
+        const descriptor = {
+          objectId: randomUUID(),
+          byteLength: data2.length,
+          sha256: createHash("sha256").update(data2).digest("hex"),
+        };
+        await recordProjectReply(db, deliveryClaim, {
+          status: 202,
+          body: {
+            ...projectLookup(inspect),
+            phase: "completed",
+            result: descriptor,
+          },
+        });
+        const transferClaim = await claimProjectOperation(second, inspectId);
+        if (!transferClaim) throw new Error("Missing inspection result");
+        const control = await projectWorkloadControl(
+          second,
+          lease,
+          transferClaim,
+        );
+        if (control.operation !== "transferProjectWindow")
+          throw new Error("Missing snapshot ticket");
+        const [w] = control.arguments;
+        await redeemProjectWindow(second, redemption(data2, w), w.ticketId);
+        await recordProjectReply(db, transferClaim, {
+          status: 204,
+          body: null,
+        });
+        expect(
+          await readManagedRemote(second, authority, inspectId),
+        ).toMatchObject({ snapshot, ...state });
+        await expect(
+          readManagedRemote(
+            db,
+            { ...authority, actorId: randomUUID() },
+            inspectId,
+          ),
+        ).rejects.toThrow();
+        await expect(
+          queueManagedRemote(db, {
+            ...inspection,
+            decisionId: randomUUID(),
+            reviewId: inspectId,
+            change: {
+              action: "pull",
+              remoteId: "origin",
+              snapshot: "2".repeat(64),
+              expectedHead: request.expectedHead,
+            },
+          }),
+        ).rejects.toMatchObject({ code: "CONFLICT" });
         const withheld = await queueProjectFetch(db, {
           ...request,
           decisionId: randomUUID(),

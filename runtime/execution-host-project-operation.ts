@@ -1,3 +1,4 @@
+import { remoteChange, type RemoteChange } from "./managed-remote";
 import {
   discoveryReceipt,
   readDiscoveryPreview,
@@ -41,6 +42,9 @@ export type ProjectFetch = ProjectLookup &
     targetDigest: string;
     decisionId: string;
   }>;
+export type ProjectMutation =
+  | ProjectFetch
+  | (Omit<ProjectFetch, "action" | "remoteId" | "expectedHead"> & RemoteChange);
 export type ProjectFailure =
   | { status: 422; code: "CONFIG"; reason: "source_manifest_invalid" }
   | { status: 413; code: "PRECONDITION"; reason: "source_limit_exceeded" }
@@ -74,7 +78,7 @@ export function projectRemoteTargetDigest(
 }
 
 export function projectOperationDigest(
-  input: Omit<ProjectFetch, "requestDigest"> & { requestDigest?: string },
+  input: Omit<ProjectMutation, "requestDigest"> & { requestDigest?: string },
 ): string {
   const { requestDigest: _, ...payload } = input;
   return workspaceEvidenceDigest([
@@ -134,8 +138,24 @@ export function readProjectRetirement(value: unknown): ProjectRetirement {
   return { ...lookupFromFields(r), appliedDigest: r.appliedDigest };
 }
 export function readProjectFetch(value: unknown): ProjectFetch {
+  const claim = readProjectMutation(value);
+  if (!isAcquisition(claim)) throw new Error("Invalid project acquisition");
+  return claim;
+}
+export function isAcquisition(claim: ProjectMutation): claim is ProjectFetch {
+  return claim.action === "fetch" && !("snapshot" in claim);
+}
+export function readProjectMutation(value: unknown): ProjectMutation {
+  if (!value || typeof value !== "object" || !("action" in value))
+    throw new Error("Missing remote action");
+  const acquisition = value.action === "fetch" && !("snapshot" in value);
+  const extras = acquisition || value.action === "inspect" ? [] : ["snapshot"];
+  if (value.action === "add" || value.action === "replace")
+    extras.push("locator");
+  if (value.action === "upstream") extras.push("upstream");
   const r = exactRecord(value, [
     ...lookupFields,
+    ...extras,
     "authorityDigest",
     "deadline",
     "projectId",
@@ -161,21 +181,16 @@ export function readProjectFetch(value: unknown): ProjectFetch {
     !isRuntimeEventWatermark(r.sourceRevision) ||
     !positive(r.checkoutGeneration) ||
     !positive(r.fence) ||
-    r.action !== "fetch" ||
-    r.remoteId !== "origin" ||
     typeof r.branch !== "string" ||
     r.branch.length > 512 ||
     !isWorkspaceSourceRef(r.branch) ||
-    !matches(r.expectedHead, GIT_OBJECT_ID) ||
     typeof r.deadline !== "string" ||
     !Number.isFinite(Date.parse(r.deadline)) ||
     new Date(r.deadline).toISOString() !== r.deadline
   )
     throw new Error("Invalid project acquisition claim");
-  const claim: ProjectFetch = {
+  const scope = {
     ...lookupFromFields(r),
-    action: r.action,
-    remoteId: r.remoteId,
     branch: r.branch,
     authorityDigest: r.authorityDigest,
     deadline: r.deadline,
@@ -184,10 +199,20 @@ export function readProjectFetch(value: unknown): ProjectFetch {
     sourceRevision: r.sourceRevision,
     checkoutGeneration: r.checkoutGeneration,
     fence: r.fence,
-    expectedHead: r.expectedHead,
     decisionId: r.decisionId,
     targetDigest: r.targetDigest,
   };
+  let claim: ProjectMutation;
+  if (acquisition) {
+    if (r.remoteId !== "origin" || !matches(r.expectedHead, GIT_OBJECT_ID))
+      throw new Error("Invalid acquisition target");
+    claim = {
+      ...scope,
+      action: "fetch",
+      remoteId: "origin",
+      expectedHead: r.expectedHead,
+    };
+  } else claim = { ...scope, ...remoteChange(r) };
   if (projectOperationDigest(claim) !== claim.requestDigest)
     throw new Error("Project request digest mismatch");
   return claim;
@@ -313,7 +338,7 @@ export const projectOperationNames = [
 export type ProjectControl =
   | { operation: "inspectRegistrationSource"; arguments: [Discovery] }
   | { operation: "transferProjectWindow"; arguments: [TransferWindow] }
-  | { operation: "manageProjectRemotes"; arguments: [ProjectFetch] }
+  | { operation: "manageProjectRemotes"; arguments: [ProjectMutation] }
   | { operation: "getProjectOperationReceipt"; arguments: [ProjectLookup] }
   | { operation: "retireProjectOperation"; arguments: [ProjectRetirement] };
 export type ProjectOperationRelay = Readonly<{

@@ -1,0 +1,224 @@
+import type {
+  ProjectMutation,
+  ProjectFetch,
+} from "../../runtime/execution-host-project-operation";
+
+import { createHash } from "node:crypto";
+import { approvedGitLocator } from "../../runtime/execution-host-project-binding";
+import { validRemoteName } from "../../runtime/managed-remote";
+import { workspaceEvidenceDigest } from "../../runtime/workspace-prepare";
+import { GIT_OBJECT_ID } from "../../runtime/wait-head";
+import { SupervisorError } from "./types";
+
+type Git = (args: string[]) => Promise<string>;
+type ManagedChange = Exclude<ProjectMutation, ProjectFetch>;
+
+function stale(): never {
+  throw new SupervisorError("CONFLICT", "The reviewed Git state has changed");
+}
+async function remoteAddress(git: Git, name: string) {
+  if (!validRemoteName(name)) stale();
+  const raw = await git([
+    "config",
+    "--local",
+    "--get-all",
+    "remote." + name + ".url",
+  ]);
+  if (
+    approvedGitLocator(raw) !== raw ||
+    (await git(["remote", "get-url", "--all", name])) !== raw ||
+    (await git(["remote", "get-url", "--push", "--all", name])) !== raw
+  )
+    stale();
+  return raw;
+}
+
+async function observe(
+  git: Git,
+  locator: string,
+  ref: string,
+): Promise<string | null> {
+  const info = await git(["ls-remote", "--refs", "--", locator, ref]);
+  if (!info) return null;
+  const [head, name, ...extra] = info.split("\t");
+  if (name !== ref || extra.length || !GIT_OBJECT_ID.test(head)) stale();
+  return head;
+}
+export async function checkoutSnapshot(
+  git: Git,
+  origin: string,
+  branch: string,
+) {
+  if ((await git(["symbolic-ref", "HEAD"])) !== branch) stale();
+  const head = await git(["rev-parse", "--verify", "HEAD^{commit}"]);
+  if (!GIT_OBJECT_ID.test(head)) stale();
+  const upstream =
+    (await git(["for-each-ref", "--format=%(upstream)", branch])) || null;
+  const clean = !(await git([
+    "status",
+    "--porcelain=v1",
+    "--untracked-files=all",
+    "--ignore-submodules=none",
+  ]));
+  const indexDigest = workspaceEvidenceDigest([
+    "managed-index.v1",
+    await git(["ls-files", "--stage", "-z"]),
+  ]);
+  const names = (await git(["remote"])).split("\n").sort();
+  if (!names.includes("origin") || names.length > 32) stale();
+  const remotes = [];
+  for (const name of names) {
+    const address = await remoteAddress(git, name);
+    if (name === "origin" && origin !== address) stale();
+    const locatorDigest = createHash("sha256").update(address).digest("hex");
+    const host =
+      URL.parse(address)?.hostname ??
+      address.slice(address.indexOf("@") + 1, address.indexOf(":"));
+    remotes.push({ name, host, locatorDigest });
+  }
+  const data = { head, branch, upstream, clean, indexDigest, remotes };
+  return {
+    ...data,
+    snapshot: workspaceEvidenceDigest(["managed-checkout.v1", data]),
+  };
+}
+async function refresh(
+  git: Git,
+  locator: string,
+  name: string,
+  ref: string,
+  expectedHead: string,
+) {
+  const tracking =
+    "refs/remotes/" + name + "/" + ref.slice("refs/heads/".length);
+  await git([
+    "fetch",
+    "--no-tags",
+    "--no-recurse-submodules",
+    "--no-write-fetch-head",
+    "--",
+    locator,
+    ref + ":" + tracking,
+  ]);
+  if (
+    (await git(["rev-parse", "--verify", tracking + "^{commit}"])) !==
+    expectedHead
+  )
+    stale();
+  return tracking;
+}
+
+export async function runRemoteChange(
+  git: Git,
+  origin: string,
+  claim: ManagedChange,
+) {
+  const { remoteId, expectedHead, branch } = claim;
+  const before = await checkoutSnapshot(git, origin, branch);
+  const found = before.remotes.find((remote) => remote.name === remoteId);
+  const changed = async (observed: string | null) => ({
+    ...(await checkoutSnapshot(git, origin, branch)),
+    observed,
+    action: claim.action,
+  });
+  if (claim.action === "inspect") {
+    if (!found || expectedHead !== before.head) stale();
+    const observed = await observe(
+      git,
+      await remoteAddress(git, remoteId),
+      branch,
+    );
+    return changed(observed);
+  }
+  if (claim.snapshot !== before.snapshot) stale();
+  switch (claim.action) {
+    case "add":
+    case "replace": {
+      if (
+        (claim.action !== "add" && expectedHead !== before.head) ||
+        !!found !== (claim.action === "replace") ||
+        remoteId === "origin" ||
+        (!found && before.remotes.length === 32)
+      )
+        stale();
+      if (
+        (await git(["ls-remote", "--get-url", "--", claim.locator])) !==
+        claim.locator
+      )
+        stale();
+      await git([
+        "remote",
+        claim.action === "add" ? "add" : "set-url",
+        remoteId,
+        claim.locator,
+      ]);
+      if ((await remoteAddress(git, remoteId)) !== claim.locator) stale();
+      return changed(before.head);
+    }
+    case "remove":
+      if (
+        !found ||
+        remoteId === "origin" ||
+        expectedHead !== before.head ||
+        before.upstream?.startsWith("refs/remotes/" + remoteId + "/")
+      )
+        stale();
+      await git(["remote", "remove", remoteId]);
+      if ((await git(["remote"])).split("\n").includes(remoteId)) stale();
+      return changed(before.head);
+  }
+  if (!found) stale();
+  const locator = await remoteAddress(git, remoteId);
+  const target = claim.action === "upstream" ? claim.upstream : branch;
+  const observed = await observe(git, locator, target);
+  if (claim.action === "push" && observed === before.head)
+    return changed(observed);
+  if (observed !== expectedHead) stale();
+  if (claim.action === "push") {
+    if (!before.clean) stale();
+    if (observed) {
+      await refresh(git, locator, remoteId, target, observed);
+      if ((await git(["merge-base", observed, before.head])) !== observed)
+        stale();
+    }
+    // A lease closes the race after the fast-forward check, including observed absence.
+    await git([
+      "push",
+      "--no-follow-tags",
+      "--recurse-submodules=no",
+      "--force-with-lease=" + target + ":" + (observed ?? ""),
+      "--",
+      locator,
+      before.head + ":" + target,
+    ]);
+    const published = await observe(git, locator, target);
+    if (published !== before.head)
+      throw new SupervisorError(
+        "PRECONDITION",
+        "Remote publication is unconfirmed",
+      );
+    return changed(published);
+  }
+  if (!observed) stale();
+  const tracking = await refresh(git, locator, remoteId, target, observed);
+  if (claim.action === "upstream") {
+    await git([
+      "branch",
+      "--set-upstream-to=" + tracking,
+      branch.slice("refs/heads/".length),
+    ]);
+    const result = await changed(observed);
+    if (result.upstream !== tracking) stale();
+    return result;
+  }
+  if (claim.action === "pull") {
+    if (
+      !before.clean ||
+      (await git(["merge-base", before.head, observed])) !== before.head
+    )
+      stale();
+    await git(["merge", "--ff-only", "--no-edit", observed]);
+    if ((await git(["rev-parse", "HEAD"])) !== observed) stale();
+  }
+  return changed(observed);
+}

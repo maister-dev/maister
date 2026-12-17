@@ -16,7 +16,7 @@ import type { HostState } from "./host-state";
 
 import { EXECUTION_HOST_KEY_HEADER } from "../../runtime/execution-host-address";
 import {
-  readProjectFetch,
+  readProjectMutation,
   readProjectLookup,
   readProjectRetirement,
 } from "../../runtime/execution-host-project-operation";
@@ -178,7 +178,7 @@ export function registerProjectOperations(
     async (request, reply) => {
       let claim;
       try {
-        claim = readProjectFetch(request.body);
+        claim = readProjectMutation(request.body);
       } catch {
         return reply.code(400).send(invalid);
       }
