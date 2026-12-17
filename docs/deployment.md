@@ -428,7 +428,7 @@ JSON routes, `/api/execution-host/v1/transfers/` (bounded at `8m`),
 or `location /`. (Caddy: `reverse_proxy 127.0.0.1:3000` with `flush_interval -1`
 for `/api/runs/`, `/api/scratch-runs`, and `/api/scratch-runs/*/messages`.)
 
-This lineage reserves `0508` for execution command requests and `0509` for Scratch composite ownership. Preserve the original migration journal and compare the applied SQL hashes before upgrading. Databases that used the separate Scratch branch's consolidated `0506` or `0507` at `451031d81` (same timestamps, different SQL), or its independent `0508` or `0509`, require a reviewed lineage migration. Do not upgrade those databases directly using this journal.
+This lineage reserves `0508` for execution command requests and `0509` for Scratch composite ownership. Preserve the original migration journal and compare the applied SQL hashes before upgrading. Databases that used the separate Scratch branch's consolidated `0506` or `0507` at `451031d81` (same timestamps, different SQL), or its independent `0508` or `0509`, require a reviewed lineage migration. Do not upgrade those databases directly using this journal. For a disposable development database with an earlier version of any migration from `0506` through `0509`, recreate the database and apply the full current migration chain. To preserve local data, back it up and migrate a copy using a reviewed mapping before switching over. Never mark rewritten SQL as applied by editing the journal.
 
 For [ADR-245](decisions/adr-245.md), take a coordinated pre-upgrade backup of
 PostgreSQL, supervisor SQLite/WAL, connector identity, and runtime/workspace

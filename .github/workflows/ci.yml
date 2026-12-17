@@ -172,7 +172,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter maister-web exec playwright install --with-deps chromium
       - if: matrix.suite == 'ProjectUI'
-        run: pnpm --filter maister-web test:e2e --project=authed e2e/project-registration.spec.ts e2e/project-onboarding.spec.ts e2e/admin-execution-host.spec.ts e2e/task-launch-gating.spec.ts e2e/project-automations.spec.ts e2e/package-management.spec.ts e2e/mcps.spec.ts
+        run: pnpm --filter maister-web test:e2e --project=authed e2e/project-registration.spec.ts e2e/project-onboarding.spec.ts e2e/admin-execution-host.spec.ts e2e/task-launch-gating.spec.ts e2e/project-automations.spec.ts e2e/package-management.spec.ts e2e/mcps.spec.ts e2e/scratch-launch.spec.ts e2e/scratch-detail.spec.ts
       - if: matrix.suite == 'ReviewUI'
         run: pnpm --filter maister-web test:e2e --project=authed e2e/execution-host-contract.spec.ts e2e/gate-chat.spec.ts e2e/review-diff-scopes.spec.ts e2e/m11b-takeover.spec.ts e2e/flow-waits.spec.ts e2e/workbench-git.spec.ts e2e/consensus-resolution.spec.ts e2e/platform-agents-launch.spec.ts
 
@@ -971,6 +971,15 @@ jobs:
           MAISTER_STAGE_D_BUILD: "1"
       - name: Verify installed release evidence and remote project refusal cases
         run: pnpm test:stage-d-evidence
+      - name: Verify installed Scratch input delivery over WSS and HTTPS polling
+        working-directory: web
+        env:
+          MAISTER_TEST_DOCKER_PROBE_TIMEOUT_MS: "30000"
+        run: |
+          set -euo pipefail
+          mkdir -p stage-d-production-proxy
+          pnpm exec tsx --import ./scripts/_register-shim.mjs scripts/smoke-stage-d-web-replicas.ts --release-dir /opt/maister-supervisor/current --scratch-inputs \
+            | grep '^{"evidence":"installed-scratch-inputs",' > stage-d-production-proxy/scratch-inputs.json
       - name: Qualify Stage D, browser enrollment and remote project transports through the production TLS proxy
         working-directory: web
         env:

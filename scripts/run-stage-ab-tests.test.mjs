@@ -7,19 +7,30 @@ import { fileURLToPath } from "node:url";
 import { isolationCaseTitles, laneConcurrency, lanePackages, laneSuites, vitestArgs, validateLaneReport, requiredIsolationCases, webShardFiles, webRemainderFiles, parseLaneInvocation } from "./run-stage-ab-tests.mjs";
 import { buildMaxWorkers, testMaxWorkers } from "./validation-resources.mjs";
 
-test("project registration and review keep their integration and authenticated browser lanes", () => {
+test("project registration, Scratch and review keep their integration and authenticated browser lanes", () => {
   assert.ok(laneSuites.web.includes("lib/execution-host/__tests__/remote-registration.integration.test.ts"));
   const workflow = YAML.parse(readFileSync(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8"));
   const job = workflow.jobs["remote-project-browser-acceptance"];
   assert.deepEqual(job.strategy.matrix.suite, ["ProjectUI", "ReviewUI"]);
   for (const [suite, expected] of Object.entries({
-    ProjectUI: ["project-registration","project-onboarding","admin-execution-host","task-launch-gating","project-automations","package-management","mcps"],
+    ProjectUI: ["project-registration","project-onboarding","admin-execution-host","task-launch-gating","project-automations","package-management","mcps","scratch-launch","scratch-detail"],
     ReviewUI: ["execution-host-contract","gate-chat","review-diff-scopes","m11b-takeover","flow-waits","workbench-git","consensus-resolution","platform-agents-launch"]
   })) {
     const steps = job.steps.filter(step => step.if === `matrix.suite == '${suite}'`);
     assert.equal(steps.length, 1);
     assert.equal(steps[0].run, "pnpm --filter maister-web test:e2e --project=authed " + expected.map(name => `e2e/${name}.spec.ts`).join(" "));
   }
+});
+
+test("Stage D runs Scratch inputs separately against the installed candidate after the Web build", () => {
+  const workflow = YAML.parse(readFileSync(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8"));
+  const { steps } = workflow.jobs["execution-stage-d-artifacts"];
+  const build = steps.findIndex(step => step.run === "pnpm --filter maister-web build" && step.env?.MAISTER_STAGE_D_BUILD === "1");
+  const scratch = steps.findIndex(step => step.run?.includes("--scratch-inputs"));
+  assert.ok(build >= 0 && scratch > build, "the installed Scratch smoke needs the production Web build");
+  assert.equal(steps[scratch]["working-directory"], "web");
+  assert.equal(steps[scratch]["continue-on-error"], undefined);
+  assert.match(steps[scratch].run, /smoke-stage-d-web-replicas\.ts --release-dir \/opt\/maister-supervisor\/current --scratch-inputs\b/u);
 });
 
 test("a host worker ceiling is opt-in and rejects ambiguous limits", () => {
