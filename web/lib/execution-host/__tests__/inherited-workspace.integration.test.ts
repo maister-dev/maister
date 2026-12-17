@@ -1,5 +1,5 @@
 import type { Db } from "../db";
-import type { StartedPostgresTestDb } from "@/test-support/pg-container";
+import type { PostgresTestDbTemplate, StartedPostgresTestDb } from "@/test-support/pg-container";
 import type { RealSupervisor } from "@/test-support/real-supervisor";
 
 import { randomUUID } from "node:crypto";
@@ -18,7 +18,7 @@ import { DatabaseSync } from "node:sqlite";
 
 import { and, eq, sql, TransactionRollbackError } from "drizzle-orm";
 import { NextRequest } from "next/server";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 
 import {
   WORKSPACE_GIT_CHECKPOINT_PREFIX,
@@ -62,7 +62,7 @@ import {
 } from "@/test-support/librarian-seed";
 import {
   declareCurrentTestDatabaseWriter,
-  startMainPostgresTestDb,
+  startMainPostgresTestDbTemplate,
   startMainPostgresTestDbUpTo,
 } from "@/test-support/pg-container";
 import { startRealSupervisor } from "@/test-support/real-supervisor";
@@ -106,6 +106,7 @@ import { reserveWorkspaceWorkload } from "../workspace-workloads";
 import { reserveHistoricalHostWorkspace } from "@/test-support/historical-host-workspace";
 
 let root: string | undefined;
+let template: PostgresTestDbTemplate;
 let database: StartedPostgresTestDb | undefined;
 let supervisor: RealSupervisor | undefined;
 const session = vi.hoisted(() => ({ userId: "" }));
@@ -127,6 +128,16 @@ vi.mock("@/lib/flows/runner", async (importOriginal) => {
       return run;
     },
   };
+});
+
+beforeAll(async () => {
+  template = await startMainPostgresTestDbTemplate({
+    databaseName: "eh_inherited_workspace",
+  });
+}, 120_000);
+
+afterAll(async () => {
+  await template?.stop();
 });
 
 afterEach(async () => {
@@ -157,7 +168,7 @@ async function reserveWorkspaceFixture(options?: { usePullRequestProvider?: true
   const cutoff = options?.upgradeRetainedSync ? "0398_stage-c-addressed-drop" : null;
   const testDb = cutoff
     ? await startMainPostgresTestDbUpTo(databaseOptions, cutoff)
-    : await startMainPostgresTestDb(databaseOptions);
+    : await template.createDatabase();
   database = testDb;
   if (cutoff) await declareCurrentTestDatabaseWriter(testDb);
   const db = database.db as unknown as Db;
