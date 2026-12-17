@@ -79,6 +79,7 @@ import {
 import { holdProjection } from "@/test-support/projection-hold";
 import { seedNodePromptOwner } from "@/test-support/prompt-owner-fixture";
 import { SessionCreatePending } from "@/lib/execution-host/owned-session-create";
+import { hasPendingStopBlockingCommands } from "@/lib/execution-host/workspace-stop";
 import {
   findProcessIdentity,
   invocationFromEnvironment,
@@ -379,6 +380,54 @@ describe("execution-command recovery (real supervisor)", () => {
     } finally {
       await closeTestPool(pool);
     }
+  });
+
+  it("settles a queued owned create from its completed receipt before Stop", async () => {
+    const runId = await seedFlowGraphRun("lost-create-reply");
+    const assignment = await mint(runId);
+    const nodeAttemptId = randomUUID();
+
+    await db.insert(fullSchema.nodeAttempts).values({
+      id: nodeAttemptId, runId, nodeId: "s1", nodeType: "ai_coding", attempt: 1,
+      status: "Running", executionAssignmentId: assignment.id, actionPromptOrdinal: 0,
+    });
+    const base = defaultTransport();
+    const client = await createExecutionHosts({
+      db,
+      transport: {
+        ...base,
+        createSession: async (envelope, options) => {
+          await base.createSession(envelope, options);
+          throw new MaisterError("EXECUTOR_UNAVAILABLE", "lost create reply", {
+            details: { transport: UNKNOWN_OUTCOME_DETAIL },
+          });
+        },
+      },
+    }).forAssignment(assignment);
+
+    await client.ensureWorkspace();
+    await expect(client.createOwnedSession(
+      { variant: "node", nodeAttemptId, promptOrdinal: 0 },
+      async () => ({ ...CREATE_PAYLOAD, nodeAttemptId }),
+    )).rejects.toBeInstanceOf(SessionCreatePending);
+    const [create] = (await listCommandsForRun(db, runId)).filter((row) => row.kind === "session.create");
+
+    expect(create).toMatchObject({ state: "queued", attempts: 1 });
+    expect(hasPendingStopBlockingCommands([create])).toBe(true);
+    const receipt = await base.getCommandReceipt(create.id);
+
+    if (receipt?.phase !== "completed") throw new Error("Supervisor did not finish the create");
+    await recoverExecutionCommands({ db, graceMs: 0 });
+    const settled = await getCommand(db, create.id);
+
+    if (!settled) throw new Error("Lost the original session create command");
+    expect(settled).toMatchObject({
+      state: "succeeded", attempts: 1, result: receipt.body,
+      transportState: "acknowledged", nextAttemptAt: null,
+    });
+    expect(hasPendingStopBlockingCommands([settled])).toBe(false);
+    expect((await runSessionRow(runId))?.hostSessionId).toBe(receipt.body.sessionId);
+    expect((await hosts.local().listSessions()).filter((session) => session.runId === runId)).toHaveLength(1);
   });
 
   it("V1 (W2): a create whose ack write died is folded from the receipt — no second session; the fold stamps the attempt's driver generation", async () => {

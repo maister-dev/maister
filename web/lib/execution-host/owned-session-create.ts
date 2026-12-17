@@ -15,8 +15,7 @@ import type { Logger } from "pino";
 
 import { randomUUID } from "node:crypto";
 
-import { and, eq, isNull, sql } from "drizzle-orm";
-import { z } from "zod";
+import { and, eq, isNull } from "drizzle-orm";
 
 import { hasSessionCreateQuiescence } from "../../../runtime/session-create-quiescence";
 
@@ -35,12 +34,11 @@ import {
   isFencedError,
   isUnknownOutcome,
 } from "./deliverer";
-import { applyCreateAck } from "./create-ack";
+import { applyCreateAck, OwnedCreateResultSchema, settleOwnedCreateReceipt } from "./create-ack";
 import { hostPressuredError, isHostPressureRefusal } from "./host-pressure";
 import { buildEnvelope, issueCommand } from "./ledger";
 import { lockConsensusDraftCommandAdmission } from "./consensus-command-admission";
 import {
-  casTransition,
   markFailed,
   requeueDelivering,
   type CommandTransportState,
@@ -136,13 +134,6 @@ export class SessionCreatePending extends MaisterError {
     Object.setPrototypeOf(this, new.target.prototype);
   }
 }
-
-const ResultSchema = z.object({
-  sessionId: z.string().min(1),
-  acpSessionId: z.string().min(1),
-  pid: z.number().int(),
-  steeringSupported: z.boolean().optional(),
-});
 
 function storedFailure(command: ExecutionCommand): MaisterError {
   const code = command.lastError?.code;
@@ -637,7 +628,7 @@ async function createOwnedSessionFromIntent(
     });
 
     if (current.state === "succeeded") {
-      const result = ResultSchema.safeParse(current.result);
+      const result = OwnedCreateResultSchema.safeParse(current.result);
 
       if (!result.success) throw createIntentError("create_result_shape");
       await db.transaction(async (tx) => {
@@ -688,32 +679,15 @@ async function createOwnedSessionFromIntent(
           await persistCreateRejection(original);
           continue;
         }
-        const result = ResultSchema.safeParse(receipt.body);
-
-        if (receipt.httpStatus !== 201 || !result.success)
-          throw createIntentError("create_receipt_result");
-        const bindingDisposition = await db.transaction(async (tx) => {
+        const { bindingDisposition, result } = await db.transaction(async (tx) => {
           await assertOwner(tx);
-          const settled = await casTransition(
-            tx,
-            current.id,
-            ["queued", "delivering"],
-            current.attempts,
-            {
-              state: "succeeded",
-              result: result.data,
-              completedAt: new Date(),
-              deliveringSince: null,
-              nextAttemptAt: null,
-              transportState: sql`CASE WHEN ${executionCommands.transportState} IN ('unknown', 'reconciliation_required')
-                THEN 'acknowledged' ELSE ${executionCommands.transportState} END`,
-            },
-            { logger },
-          );
+          const completed = await settleOwnedCreateReceipt(tx, current, receipt, {
+            logger, now: new Date(),
+          });
 
-          if (!settled.changed) throw new SessionCreatePending(current.id);
+          if (!completed) throw new SessionCreatePending(current.id);
 
-          return apply(tx, result.data);
+          return { bindingDisposition: await apply(tx, completed), result: completed };
         });
 
         logger.info(
@@ -735,7 +709,7 @@ async function createOwnedSessionFromIntent(
             current.executionAssignmentId,
           );
 
-        return resultValue(result.data);
+        return resultValue(result);
       }
     }
     if (current.state === "delivering") {

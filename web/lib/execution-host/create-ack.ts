@@ -1,11 +1,16 @@
+import type { CommandReceipt } from "./contracts";
+import type { ExecutionCommand } from "@/lib/db/schema";
 import type { Db } from "./db";
 import type { SessionBindingDisposition } from "./session-binding";
 
 import { randomUUID } from "node:crypto";
 
 import { and, eq, isNotNull, isNull, sql } from "drizzle-orm";
-import pino from "pino";
+import pino, { type Logger } from "pino";
+import { z } from "zod";
 
+import { casTransition } from "./commands";
+import { OPEN_COMMAND_STATES } from "./types";
 import { currentCreateCommand, createIntentError } from "./create-intent";
 import {
   lockCurrentSessionAssignment,
@@ -25,6 +30,47 @@ const log = pino({
   name: "create-ack",
   level: process.env.LOG_LEVEL ?? "info",
 });
+
+export const OwnedCreateResultSchema = z.object({
+  sessionId: z.string().min(1),
+  acpSessionId: z.string().min(1),
+  pid: z.number().int(),
+  steeringSupported: z.boolean().optional(),
+});
+
+/** A lost response queues the exact same create for retry. Only a completed
+ * receipt for an attempted command can settle that queue without another send.
+ * The caller must bind the session in this transaction only if the CAS wins.
+ */
+export async function settleOwnedCreateReceipt(
+  tx: Db,
+  command: ExecutionCommand,
+  receipt: CommandReceipt,
+  options: { logger: Logger; now: Date },
+): Promise<z.infer<typeof OwnedCreateResultSchema> | null> {
+  const result = OwnedCreateResultSchema.safeParse(receipt.body);
+
+  if (
+    !command.createIntent || command.kind !== "session.create" || command.attempts < 1 ||
+    receipt.phase !== "completed" || receipt.httpStatus !== 201 || !result.success
+  )
+    throw createIntentError("create_receipt_result");
+
+  const settled = await casTransition(
+    tx, command.id, OPEN_COMMAND_STATES, command.attempts,
+    {
+      state: "succeeded",
+      result: result.data,
+      completedAt: options.now,
+      deliveringSince: null,
+      nextAttemptAt: null,
+      transportState: "acknowledged",
+    },
+    options,
+  );
+
+  return settled.changed ? result.data : null;
+}
 
 /** Apply the create receipt in its ledger transaction. Stale outcomes remain
  * historical command evidence and cannot replace a successor binding/attempt.

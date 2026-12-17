@@ -22,7 +22,7 @@ import {
   type OpenCommandsCursor,
   type TransitionResult,
 } from "./commands";
-import { applyCreateAck } from "./create-ack";
+import { applyCreateAck, settleOwnedCreateReceipt } from "./create-ack";
 import { deliverCommand, startAsyncPrompt } from "./deliverer";
 import {
   COMMAND_REQUEST_SCHEMA,
@@ -394,7 +394,7 @@ async function foldReceipt(
   logger: Logger,
 ): Promise<"folded" | "turnLost" | "skippedInFlight"> {
   if (receipt.phase === "completed") {
-    await db.transaction(async (tx) => {
+    const folded = await db.transaction(async (tx) => {
       const txDb = tx as unknown as Db;
 
       if (row.kind === "session.create" || row.kind === "session.steer")
@@ -403,12 +403,17 @@ async function foldReceipt(
           .from(runs)
           .where(eq(runs.id, row.runId))
           .for("update");
-      const succeeded = await markSucceeded(txDb, row.id, null, receipt.body, {
-        logger,
-        now,
-      });
+      if (row.createIntent) {
+        const completed = await settleOwnedCreateReceipt(txDb, row, receipt, { logger, now });
 
-      if (row.kind === "session.steer" && succeeded.changed)
+        if (!completed) return false;
+      } else {
+        const succeeded = await markSucceeded(txDb, row.id, null, receipt.body, { logger, now });
+
+        if (!succeeded.changed) return false;
+      }
+
+      if (row.kind === "session.steer")
         await settleSteerCommand(
           txDb,
           row,
@@ -479,7 +484,11 @@ async function foldReceipt(
         }
       }
       await applyRuntimeObjectReceipt(txDb, row, receipt.body, now);
+
+      return true;
     });
+
+    if (!folded) return "skippedInFlight";
     runEventWakeBus.wake(row.runId);
     logger.info(
       {
