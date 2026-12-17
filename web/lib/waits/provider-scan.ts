@@ -3,7 +3,7 @@ import "server-only";
 import type { Db } from "@/lib/execution-host/db";
 import type { Provider } from "@/lib/repo-source";
 import type { PrStateReadResult } from "@/lib/runs/pr-adapter";
-import type { ProviderSource } from "@/lib/waits/ci-provider";
+import { providerSourceForPublication } from "../../../runtime/ci-provider";
 
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import pino from "pino";
@@ -12,7 +12,14 @@ import { isProviderThrottleResponse } from "../../../runtime/pull-request-state"
 import { GIT_OBJECT_ID } from "../../../runtime/wait-head";
 import { normalizePublicationOrigin } from "../../../runtime/workspace-publication";
 
-import { runs, runPublications, runWaits } from "@/lib/db/schema";
+import { observeBoundPublication } from "@/lib/execution-host/project-checks";
+import {
+  runs,
+  runPublications,
+  runWaits,
+  executionHosts,
+  workspaces,
+} from "@/lib/db/schema";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { getPrState } from "@/lib/runs/pr-adapter";
 import { evaluateCiObservation } from "@/lib/waits/ci-evidence";
@@ -29,42 +36,7 @@ const log = pino({
   level: process.env.LOG_LEVEL ?? "info",
 });
 
-export function providerSourceForPublication(
-  provider: Provider,
-  publication: { repoIdentity: string; sourceHead: string; headRef: string },
-): ProviderSource | null {
-  if (provider !== "github" && provider !== "gitlab" && provider !== "gitea")
-    return null;
-  const parts = /^([A-Za-z0-9.-]+(?::[0-9]{1,5})?)\/([A-Za-z0-9_.\/-]+)$/.exec(
-    publication.repoIdentity,
-  );
-
-  if (!parts) return null;
-  const [, host, repository] = parts;
-  const token =
-    provider === "github"
-      ? host === "github.com"
-        ? process.env.GH_TOKEN
-        : process.env.GH_ENTERPRISE_TOKEN
-      : provider === "gitlab"
-        ? process.env.GITLAB_TOKEN
-        : process.env.GITEA_TOKEN;
-  const apiBase =
-    provider === "github"
-      ? host === "github.com"
-        ? "https://api.github.com"
-        : `https://${host}/api/v3`
-      : `https://${host}/api/${provider === "gitlab" ? "v4" : "v1"}`;
-
-  return {
-    provider,
-    apiBase,
-    token,
-    repository,
-    headSha: publication.sourceHead,
-    ref: publication.headRef,
-  };
-}
+export { providerSourceForPublication };
 
 function publicationPrOutcome(
   observed: Extract<PrStateReadResult, { kind: "state" }>,
@@ -115,10 +87,17 @@ export async function scanWaitPublications(input: {
     return result;
   };
   const candidates = await db
-    .select({ wait: runWaits, publication: runPublications })
+    .select({
+      wait: runWaits,
+      publication: runPublications,
+      hostId: executionHosts.id,
+      hostKind: executionHosts.kind,
+    })
     .from(runWaits)
     .innerJoin(runPublications, eq(runPublications.id, runWaits.publicationId))
     .innerJoin(runs, eq(runs.id, runWaits.runId))
+    .innerJoin(workspaces, eq(workspaces.id, runPublications.workspaceId))
+    .leftJoin(executionHosts, eq(executionHosts.id, workspaces.executionHostId))
     .where(
       and(
         eq(runWaits.projectId, input.projectId),
@@ -134,7 +113,7 @@ export async function scanWaitPublications(input: {
     )
     .limit(limit);
 
-  for (const { wait, publication } of candidates) {
+  for (const { wait, publication, hostId, hostKind } of candidates) {
     if (rateLimited || Date.now() >= input.deadline) break;
     waitCandidates++;
     const pages = new AbortController();
@@ -168,8 +147,84 @@ export async function scanWaitPublications(input: {
         ...parameters,
       });
 
+      const source = providerSourceForPublication(provider, publication);
+      if (
+        hostKind === "outbound" &&
+        hostId &&
+        !source?.token &&
+        (condition.kind === "ci" || condition.kind === "pr")
+      ) {
+        const delivery =
+          condition.kind === "ci" &&
+          condition.transport === "push" &&
+          wait.state === "open"
+            ? await readTrustedWaitDelivery(db, wait)
+            : null;
+        const remote = await observeBoundPublication(
+          db,
+          hostId,
+          wait.id,
+          publication.id,
+          input.deadline,
+        );
+        if (remote.rateLimited) {
+          rateLimited = true;
+          continue;
+        }
+        const { facts, eventId, generation } = remote;
+        const { headSha, pr } = facts;
+        const proof = { eventId, publicationGeneration: generation };
+        if (condition.kind === "ci") {
+          const issuer =
+            condition.transport === "push"
+              ? condition.provider_issuer
+              : condition.issuer;
+          await recordPublicationObservation(db, {
+            ...scope,
+            kind: "ref",
+            headSha,
+            fact: {
+              ...proof,
+              ...(delivery ? { deliveryId: delivery.sourceId } : {}),
+            },
+          });
+          if (
+            remote.query === "ci" &&
+            issuer &&
+            headSha === publication.sourceHead
+          )
+            await recordPublicationObservation(db, {
+              ...scope,
+              kind: "ci",
+              headSha,
+              fact: {
+                ...proof,
+                issuer,
+                requiredChecks: condition.checks,
+                checks: facts.nonPassingChecks,
+                outcome: facts.outcome,
+              },
+            });
+        } else if (pr && publication.prNumber) {
+          await recordPublicationObservation(db, {
+            ...scope,
+            kind: "pr",
+            headSha,
+            fact: {
+              ...proof,
+              outcome: publicationPrOutcome(pr, publication),
+              prNumber: publication.prNumber,
+              baseRef: pr.baseRef,
+              mergedAt: pr.mergedAt,
+              mergeCommitSha: pr.mergeCommitSha,
+            },
+          });
+        } else continue;
+        verifiedAt = new Date();
+        continue;
+      }
+
       if (condition.kind === "ci") {
-        const source = providerSourceForPublication(provider, publication);
 
         if (!source) continue;
         const observeHead = async (): Promise<string> => {

@@ -91,11 +91,20 @@ test("remote project design keeps one closed profile separate from live Stage D 
   assert.equal(check("Locator", "https://host/" + "a".repeat(4084)), false);
   for (const [schema, key, length] of [
     ["Blob", "path", 1024], ["Browse", "cursor", 512], ["Page", "cursor", 512], ["Diff", "path", 1024],
-    ["Preview", "ref", 512], ["Push", "ref", 512], ["Publish", "base", 512], ["Checks", "ref", 512],
+    ["Preview", "ref", 512], ["Push", "ref", 512], ["Publish", "base", 512],
     ["Range", "etag", 512],
   ]) {
     assert.ok(check(schema, { ...examples[schema], [key]: "a".repeat(length) }), schema);
     assert.equal(check(schema, { ...examples[schema], [key]: "a".repeat(length + 1) }), false, schema);
+  }
+  for (const schema of ["Checks", "Observation"]) {
+    for (const key of ["ref", "baseRef"]) {
+      const branch = "refs/heads/" + "a".repeat(255);
+      assert.ok(check(schema, { ...examples[schema], [key]: branch }), schema);
+      for (const invalid of ["main", branch + "b", "refs/tags/main", "refs/heads/-invalid"]) {
+        assert.equal(check(schema, { ...examples[schema], [key]: invalid }), false, schema);
+      }
+    }
   }
   const defaults = { ...examples.Register, manifestDecision: "defaults" };
   assert.equal(check("Register", defaults), false);

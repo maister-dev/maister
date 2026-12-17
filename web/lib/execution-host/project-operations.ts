@@ -56,6 +56,8 @@ import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
 import { projectHostOperations as ops, projects } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import { assertTaskLaunchUserAuthority } from "@/lib/tasks/launch-authority";
+import { projectChecksControl } from "./project-checks";
+import { readProjectObservation } from "../../../runtime/project-checks";
 import { databaseNow } from "./enrollment/invitations";
 import { readActiveDeliveryLease } from "./enrollment/session-lease";
 import { requireAppliedProjectBinding } from "./project-binding-authority";
@@ -494,6 +496,11 @@ export async function projectWorkloadControl(
   correlationId?: string,
 ): Promise<ProjectControl> {
   if (!isProjectRelay(relay)) conflict();
+  if (relay.operation === "observeProjectChecks")
+    return {
+      operation: relay.operation,
+      arguments: [await projectChecksControl(db, lease, relay)],
+    };
   const [row] = await db
     .select()
     .from(ops)
@@ -811,6 +818,18 @@ export function checkedProjectRelayReply(
           result.status === 404 ? "source_not_visible" : "effect_unconfirmed",
       },
     };
+  }
+  if (request.operation === "observeProjectChecks") {
+    const observation = readProjectObservation(result.body);
+    if (
+      result.status !== 200 ||
+      observation.hostId !== lease.hostId ||
+      observation.storeId !== lease.storeId ||
+      observation.operationId !== request.arguments[0] ||
+      observation.waitId !== request.arguments[1]
+    )
+      conflict();
+    return { status: 200, body: observation };
   }
   if (request.operation === "inspectRegistrationSource") {
     if (result.status !== 200) conflict();

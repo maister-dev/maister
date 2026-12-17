@@ -221,8 +221,26 @@ export async function readOwnedWorkspacePullRequest(
   if (read.kind === "skip" || !read.headSha || !GIT_OBJECT_ID.test(read.headSha) || !read.baseRef)
     throw new SupervisorError("EXECUTOR_UNAVAILABLE", "The provider could not confirm PR state and head");
   if (read.baseRef !== baseRef)
-    throw publicationRefused("target_ref_changed", "The recorded PR has a different base branch");
-  const observed = { ...query, state: read.state, prHead: read.headSha };
+    throw publicationRefused(
+      "target_ref_changed",
+      "The recorded PR has a different base branch",
+    );
+  if (
+    read.state === "merged" &&
+    (!read.mergeCommitSha || !GIT_OBJECT_ID.test(read.mergeCommitSha))
+  )
+    throw publicationRefused(
+      "publication_refused",
+      "The provider could not verify the merged commit",
+    );
+  const observed = {
+    ...query,
+    state: read.state,
+    prHead: read.headSha,
+    hasConflicts: read.hasConflicts,
+    mergedAt: read.mergedAt,
+    mergeCommitSha: read.mergeCommitSha,
+  };
   const evidence = await confirmPublicationSource(target, before, observed);
   logger.debug({ generation: input.generation, provider: detectProvider(source), number }, "workspace PR identity verified");
   return { ...observed, ...evidence };

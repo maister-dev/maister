@@ -303,6 +303,9 @@ export interface ExecutionHostTransport {
   runProjectSetup?(
     request: ProjectOperationRelay & { operation: "runProjectSetup" },
   ): Promise<ExecutionHostReadResult>;
+  observeProjectChecks?(
+    request: ProjectOperationRelay & { operation: "observeProjectChecks" },
+  ): Promise<ExecutionHostReadResult>;
   probeProjectMcp?(
     request: ProjectOperationRelay & { operation: "probeProjectMcp" },
   ): Promise<ExecutionHostReadResult>;

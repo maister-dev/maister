@@ -1,3 +1,4 @@
+import { readProjectChecks, readProjectObservation } from "./project-checks";
 import { readDiscovery, readDiscoveryPreview } from "./execution-host-registration";
 import { readTransferWindow } from "./project-transfer";
 import {
@@ -880,7 +881,11 @@ export function executionHostControlTimeoutMs(
 ): number {
   if (isRepositoryMethod(operation) || operation === "resolveProjectModels")
     return 60_000;
-  if (operation === "transferProjectWindow") return 30_000;
+  if (
+    operation === "transferProjectWindow" ||
+    operation === "observeProjectChecks"
+  )
+    return 30_000;
   if (
     operation === "manageProjectRemotes" ||
     operation === "disposeProjectCheckout" ||
@@ -1012,6 +1017,15 @@ export function readWssCommand(value: unknown): ExecutionHostControlCommand {
     }
     if (projectMethod === "inspectRegistrationSource")
       return { ...context, kind: "command", payload: { operation: projectMethod, arguments: [readDiscovery(value)] } };
+    if (projectMethod === "observeProjectChecks")
+      return {
+        ...context,
+        kind: "command",
+        payload: {
+          operation: projectMethod,
+          arguments: [readProjectChecks(value)],
+        },
+      };
     if (projectMethod === "probeProjectMcp")
       return {
         ...context,
@@ -1561,6 +1575,9 @@ export function readWssReply(value: unknown): ExecutionHostControlReply {
   if (operation === "inspectRegistrationSource" && result.status < 300) {
     if (result.status !== 200) throw new Error("Invalid inspection reply");
     readDiscoveryPreview(result.body);
+  } else if (operation === "observeProjectChecks" && result.status < 300) {
+    if (result.status !== 200) throw new Error("Invalid provider check status");
+    readProjectObservation(result.body);
   } else if (operation === "transferProjectWindow" && result.status < 300) {
     if (result.status !== 204 || result.body !== null)
       throw new Error("Unexpected transfer acknowledgement");

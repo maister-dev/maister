@@ -825,6 +825,9 @@ definitions:
       baseRef: { $ref: "#/definitions/GitRef" }
       state: { enum: [open, closed, merged] }
       prHead: *a4
+      hasConflicts: { type: [boolean, "null"] }
+      mergedAt: { type: [string, "null"], maxLength: 64 }
+      mergeCommitSha: { anyOf: [*a4, { type: "null" }] }
       workspaceHead: *a4
       reviewDigest: *reviewObservationDigest
       observationRevision: *reviewObservationDigest

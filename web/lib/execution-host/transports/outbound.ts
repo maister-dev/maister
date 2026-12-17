@@ -133,6 +133,8 @@ export function createOutboundExecutionHostTransport(
     manageProjectRemotes: (request) => gateway.projectOperation(hostId, request),
     disposeProjectCheckout: (request) => gateway.projectOperation(hostId, request),
     runProjectSetup: (request) => gateway.projectOperation(hostId, request),
+    observeProjectChecks: (request) =>
+      gateway.projectOperation(hostId, request),
     probeProjectMcp: (request) => gateway.projectOperation(hostId, request),
     persistProjectConfig: (request) => gateway.projectOperation(hostId, request),
     pushProjectConfig: (request) => gateway.projectOperation(hostId, request),

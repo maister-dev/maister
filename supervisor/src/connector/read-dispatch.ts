@@ -412,6 +412,14 @@ function workloadRequest(request: Exclude<JsonControl, { operation: "transferPro
         path: "/v1/projects/" + encodeURIComponent(request.arguments[0].projectId) + "/checkout-disposal",
         body: JSON.stringify(request.arguments[0]),
       };
+    case "observeProjectChecks":
+      return {
+        path:
+          "/v1/projects/" +
+          encodeURIComponent(request.arguments[0].projectId) +
+          "/checks",
+        body: JSON.stringify(request.arguments[0]),
+      };
     case "probeProjectMcp":
       return {
         path: "/_workload/mcp-probe",

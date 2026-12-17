@@ -1,13 +1,15 @@
-import { requireLocalProjectPath } from "@/lib/project-source";
 import "server-only";
 
 import type { Provider } from "@/lib/repo-source";
 import type { PrStateReadResult } from "@/lib/runs/pr-adapter";
 import type { Db as WaitScanDb } from "@/lib/execution-host/db";
 
-import { sql, type SQL } from "drizzle-orm";
+import { eq, sql, type SQL } from "drizzle-orm";
 import pino from "pino";
 
+import { workspaces } from "@/lib/db/schema";
+import { configuredPrCredential } from "../../../../runtime/pull-request";
+import { readAddressedWorkspacePullRequest } from "@/lib/execution-host/workspace-preparation";
 import { getDb } from "@/lib/db/client";
 import { MaisterError } from "@/lib/errors";
 import { detectProvider, readRemoteOrigin } from "@/lib/repo-source";
@@ -82,10 +84,14 @@ type GetPrStateFn = typeof defaultGetPrState;
 type ProjectRow = {
   id: string;
   repo_url: string | null;
-  repo_path: string;
+  repo_path: string | null;
+  bound: boolean;
 };
 
 type CandidateRow = {
+  publication_id: string | null;
+  host_kind: string | null;
+  target_branch: string | null;
   id: string;
   pr_number: number;
   pr_url: string | null;
@@ -136,7 +142,8 @@ export async function runPrStateScanJob(input: {
   const project = await loadProject(db, projectId);
 
   const remoteUrl =
-    project.repo_url ?? (await readRemoteOrigin(project.repo_path));
+    project.repo_url ??
+    (project.repo_path ? await readRemoteOrigin(project.repo_path) : null);
 
   // A missing remote is a project-scoped scanner failure (Failed → consumes the
   // bounded retry budget), NOT a harmless skip — the tick catch is wired to
@@ -305,9 +312,13 @@ async function loadProject(
   db: PrStateScanDb,
   projectId: string,
 ): Promise<ProjectRow> {
-  const project = rowsOf<Omit<ProjectRow, "repo_path"> & { repo_path: string | null }>(
+  const project = rowsOf<ProjectRow>(
     await db.execute(sql`
-      SELECT id, repo_url, repo_path
+      SELECT id, repo_url, repo_path, EXISTS (
+        SELECT 1 FROM execution_host_project_grants g
+        WHERE g.project_id = projects.id AND g.revoked_at IS NULL
+          AND g.binding_ack_action = 'install' AND g.source_revision = projects.execution_host_source_revision::text
+      ) AS bound
       FROM projects
       WHERE id = ${projectId}
       LIMIT 1
@@ -321,7 +332,15 @@ async function loadProject(
     );
   }
 
-  return { ...project, repo_path: requireLocalProjectPath(project.repo_path, "scheduler/handlers/pr-state-scan") };
+  if (!project.repo_path && !project.bound)
+    throw new MaisterError(
+      "PRECONDITION",
+      "PR scans require an approved project source",
+      {
+        details: { reason: "project_binding_required" },
+      },
+    );
+  return project;
 }
 
 async function loadCandidates(
@@ -334,6 +353,10 @@ async function loadCandidates(
     await db.execute(sql`
       SELECT
         w.id AS id,
+        (SELECT p.id FROM run_publications p WHERE p.workspace_id=w.id AND p.phase='observed'
+          ORDER BY p.generation DESC LIMIT 1) AS publication_id,
+        w.target_branch AS target_branch,
+        h.kind AS host_kind,
         w.pr_number AS pr_number,
         w.pr_url AS pr_url,
         r.id AS run_id,
@@ -342,6 +365,7 @@ async function loadCandidates(
         r.parent_run_id AS parent_run_id
       FROM workspaces w
       INNER JOIN runs r ON r.id = w.run_id
+      LEFT JOIN execution_hosts h ON h.id = w.execution_host_id
       WHERE w.project_id = ${projectId}
         AND w.pr_url IS NOT NULL
         AND (w.pr_state IS NULL OR w.pr_state = 'open')
@@ -353,6 +377,45 @@ async function loadCandidates(
   );
 }
 
+async function readOwnerPullRequest(
+  db: WaitScanDb,
+  projectId: string,
+  candidate: CandidateRow,
+): Promise<PrStateReadResult> {
+  const [workspace] = await db
+    .select()
+    .from(workspaces)
+    .where(eq(workspaces.id, candidate.id));
+  if (
+    !candidate.pr_url ||
+    !candidate.target_branch ||
+    !workspace ||
+    workspace.prUrl !== candidate.pr_url ||
+    workspace.prNumber !== candidate.pr_number ||
+    workspace.targetBranch !== candidate.target_branch ||
+    workspace.projectId !== projectId ||
+    workspace.runId !== candidate.run_id
+  )
+    return { kind: "skip", transient: true, reason: "pr_binding_changed" };
+  const result = await readAddressedWorkspacePullRequest(db, workspace, {
+    remoteId: projectId,
+    number: candidate.pr_number,
+    url: candidate.pr_url,
+    baseRef: "refs/heads/" + candidate.target_branch,
+  });
+  if (result.state === "merged" && !result.mergeCommitSha)
+    return { kind: "skip", transient: true, reason: "pr_merge_unconfirmed" };
+  return {
+    kind: "state",
+    state: result.state,
+    headSha: result.prHead,
+    baseRef: result.baseRef,
+    mergedAt: result.mergedAt ?? null,
+    mergeCommitSha: result.mergeCommitSha ?? null,
+    hasConflicts: result.hasConflicts ?? null,
+  };
+}
+
 async function processCandidate(args: {
   db: PrStateScanDb;
   getPrState: GetPrStateFn;
@@ -362,11 +425,18 @@ async function processCandidate(args: {
   candidate: CandidateRow;
 }): Promise<CandidateOutcome> {
   const { db, getPrState, provider, remoteUrl, projectId, candidate } = args;
-  const result = await getPrState({
-    provider,
-    remoteUrl,
-    prNumber: candidate.pr_number,
-  });
+  const result =
+    candidate.host_kind === "outbound" && !configuredPrCredential(provider)
+      ? await readOwnerPullRequest(
+          db as unknown as WaitScanDb,
+          projectId,
+          candidate,
+        )
+      : await getPrState({
+          provider,
+          remoteUrl,
+          prNumber: candidate.pr_number,
+        });
 
   if (result.kind === "skip") {
     // A FAILED READ NEVER WRITES `pr_state`. Providers answer permission-denied
@@ -465,11 +535,15 @@ function currentPrObservation(candidate: CandidateRow, state: PrState): SQL {
   return sql`workspaces.id = ${candidate.id}
     AND workspaces.pr_number = ${candidate.pr_number}
     AND workspaces.pr_url IS NOT DISTINCT FROM ${candidate.pr_url}
-    AND COALESCE((SELECT p.source_head IS NOT DISTINCT FROM ${state.headSha ?? null}
+    AND workspaces.target_branch IS NOT DISTINCT FROM ${candidate.target_branch}
+    AND COALESCE((SELECT p.id IS NOT DISTINCT FROM ${candidate.publication_id}
+        AND p.pr_number IS NOT DISTINCT FROM workspaces.pr_number
+        AND p.pr_url IS NOT DISTINCT FROM workspaces.pr_url
+        AND p.source_head IS NOT DISTINCT FROM ${state.headSha ?? null}
         AND p.base_ref IS NOT DISTINCT FROM ${state.baseRef ?? null}
       FROM run_publications p
-      WHERE p.workspace_id = workspaces.id AND p.phase = 'observed' AND p.pr_number = workspaces.pr_number AND p.pr_url = workspaces.pr_url
-      ORDER BY p.generation DESC LIMIT 1), true)`;
+      WHERE p.workspace_id = workspaces.id AND p.phase = 'observed'
+      ORDER BY p.generation DESC LIMIT 1), ${candidate.publication_id}::text IS NULL)`;
 }
 
 async function conflictsEdge(args: {

@@ -89,12 +89,7 @@ export async function compileOperationDemand(db: Reader, input: PlacementDemand)
   });
   const graph = manifest && compileManifest(manifest);
   const nodes = graph ? [...graph.nodes.values()] : [];
-  if (
-    input.agentId ||
-    nodes.some(({ nodeType }) =>
-      ["consensus", "publish", "wait"].includes(nodeType),
-    )
-  ) {
+  if (input.agentId || nodes.some(({ nodeType }) => nodeType === "consensus")) {
     const [project] = await db
       .select({ source: projects.sourceKind })
       .from(projects)
@@ -121,7 +116,20 @@ export async function compileOperationDemand(db: Reader, input: PlacementDemand)
   if (nodes.some((node) => node.nodeType === "publish"))
     requireAll(["workspacePublication", "workspace.publication.v1"]);
   if (nodes.some((node) => node.nodeType === "wait"))
-    requireAll(["sendWorkspaceWorkload", "cancelWorkspaceWorkload", "observeWaitWorkspaceHead", "workspace.wait-head.v1"]);
+    requireAll([
+      "sendWorkspaceWorkload",
+      "cancelWorkspaceWorkload",
+      "observeWaitWorkspaceHead",
+      "workspace.wait-head.v1",
+    ]);
+  if (
+    nodes.some(
+      ({ source: { node } }) =>
+        node.type === "wait" &&
+        (node.on.kind === "ci" || node.on.kind === "pr"),
+    )
+  )
+    operations.add("observeProjectChecks");
   const settings = nodes.map((node) => capabilityBearingSettings(node.nodeType, node.settings));
   const requiredMcps = [...new Set([...(manifest?.mcps ?? []),
     ...settings.flatMap((entry) => normalizeNodeMcps(entry?.mcps).required)])].sort();
@@ -185,11 +193,17 @@ export async function evaluateOperationDemand(
         (method) => !lease.effectiveOperations.includes(method),
       )
     : undefined;
+  // Only qualified remote demand sets may launch before the independent publication review.
+  const pendingReview = compiled?.operations.includes("observeWaitWorkspaceHead") ||
+    compiled?.operations.includes("workspacePublication")
+    ? (await db.select({ kind: projects.sourceKind }).from(projects)
+      .where(eq(projects.id, demand.projectId)))[0]?.kind === "remote"
+    : false;
   const unsupportedDirectSetup =
     host.kind === "local_direct" &&
     compiled?.operations.includes("runProjectSetup");
   const reason =
-    !compiled || missing || unsupportedDirectSetup
+    !compiled || missing || unsupportedDirectSetup || pendingReview
       ? "host_transport_operations_unavailable"
       : (placementUploadCapabilityRefusal(host, lease, demand) ??
         (await formRefusal(db, host, lease, compiled)));

@@ -11,6 +11,11 @@ import { eq, sql } from "drizzle-orm";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 
 import {
+  flowRevisions,
+  nodeAttempts,
+  platformAcpRunners,
+  runPublications,
+  runWaits,
   executionCommands,
   executionHostEnrollments,
   executionHostProjectGrants,
@@ -20,6 +25,11 @@ import {
   workspaces,
 } from "@/lib/db/schema";
 import { declareStageDHostRegistryWriter } from "@/lib/db/stage-d-writer-capability";
+import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
+import { readActiveDeliveryLease } from "@/lib/execution-host/enrollment/session-lease";
+import { compileOperationDemand } from "@/lib/execution-host/operation-demand";
+import { projectChecksControl } from "@/lib/execution-host/project-checks";
+import { seedReadyProjectSupervisor } from "@/test-support/retained-outbound-host";
 import { mintAssignment } from "@/lib/execution-host/assignments";
 import { reserveHostWorkspace } from "@/lib/execution-host/workspace-preparation";
 import { getProjectDirectory } from "@/lib/queries/project-directory";
@@ -88,6 +98,220 @@ function remoteProject() {
     repoPath: null,
   } satisfies typeof projects.$inferInsert;
 }
+
+it("IT-RPW-07 IT-EDGE-RPW-04 reconstructs checks from the bound wait and refuses superseded generations", async () => {
+  const { db } = database;
+  const adminId = randomUUID();
+  const runnerId = "checks-" + randomUUID();
+  const project = remoteProject();
+  const projectId = project.id;
+  const repoIdentity = "github.com/org/repo";
+  const repoUrl = "https://" + repoIdentity + ".git";
+  await db
+    .insert(projects)
+    .values({ ...project, repoUrl, sourceLocatorDigest: digest(repoUrl) });
+  await db
+    .insert(users)
+    .values({ id: adminId, email: adminId + "@maister.local", role: "admin" });
+  await db
+    .insert(platformAcpRunners)
+    .values(testPlatformRunnerRow(runnerId, "codex"));
+  const { hostId } = await seedReadyProjectSupervisor(db, {
+    projectId,
+    adminId,
+    runnerId,
+    slots: 1,
+  });
+  const lease = await readActiveDeliveryLease(db, hostId);
+  if (!lease) throw new Error("Expected checks lease");
+  const runId = await seedRun(db, {
+    projectId,
+    runKind: "flow",
+    status: "Review",
+  });
+  const { id: assignmentId } = await db.transaction((tx) =>
+    mintAssignment(tx, { runId, hostId, reason: "launch" }),
+  );
+  const workspaceId = randomUUID();
+  const nodeAttemptId = randomUUID();
+  const publicationId = digest("publication" + runId);
+  const waitId = digest("wait" + runId);
+  const sourceHead = "a".repeat(40);
+  const now = new Date();
+  const deadline = new Date(Date.now() + 120_000);
+  const flowRevision = "manual";
+  await db
+    .insert(workspaces)
+    .values({
+      id: workspaceId,
+      projectId,
+      runId,
+      branch: "review",
+      publishedRemote: "origin",
+      publishedBranch: "review",
+      publishedAt: now,
+      baseCommit: sourceHead,
+      ownershipKind: "host_owned",
+      executionHostId: hostId,
+      preparationAssignmentId: assignmentId,
+      executionWorkspaceId: "ws_" + randomUUID().replaceAll("-", ""),
+      workspaceGeneration: 1,
+      workspaceInputDigest: digest(runId),
+    });
+  await db
+    .insert(nodeAttempts)
+    .values({
+      id: nodeAttemptId,
+      runId,
+      nodeId: "checks",
+      nodeType: "wait",
+      status: "Succeeded",
+    });
+  const publication = {
+    id: publicationId,
+    projectId,
+    runId,
+    workspaceId,
+    nodeAttemptId,
+    assignmentId,
+    flowRevision,
+    operationKey: "publish",
+    phase: "observed",
+    prMode: "none",
+    remoteName: "origin",
+    repoIdentity,
+    headRef: "refs/heads/review",
+    baseRef: "refs/heads/main",
+    sourceHead,
+    observedHead: sourceHead,
+    observedAt: now,
+  } as const;
+  await db.insert(runPublications).values(publication);
+  await db.insert(runWaits).values({
+    id: waitId,
+    projectId,
+    runId,
+    flowRevision,
+    ownerKind: "flow",
+    occurrenceKey: "fixture:ci",
+    nodeAttemptId,
+    conditionKind: "ci",
+    condition: {
+      schemaVersion: 1,
+      kind: "ci",
+      outcomes: ["success"],
+      parameters: {
+        publication: "publish",
+        transport: "pull",
+        issuer: "github-actions",
+        checks: ["build"],
+      },
+    },
+    publicationId,
+    bindingHeadSha: sourceHead,
+    state: "open",
+    version: 1,
+    openedAt: now,
+    nextDueAt: deadline,
+    deadlineAt: deadline,
+    absoluteCapAt: deadline,
+  });
+  const observe = (until: number) =>
+    projectChecksControl(db, lease, {
+      operation: "observeProjectChecks",
+      arguments: [randomUUID(), waitId, new Date(until).toISOString()],
+    });
+  await expect(observe(Date.now() - 1)).rejects.toMatchObject({
+    code: "PRECONDITION",
+  });
+  await expect(observe(Date.now() + 20_000)).resolves.toMatchObject({
+    waitId,
+    repoIdentity,
+    publicationId,
+    publicationGeneration: 1,
+    issuer: "github-actions",
+    checks: ["build"],
+    query: "ci",
+    commit: sourceHead,
+  });
+  const nextAttempt = randomUUID();
+  await db
+    .insert(nodeAttempts)
+    .values({
+      id: nextAttempt,
+      runId,
+      nodeId: "republish",
+      nodeType: "publish",
+      status: "Succeeded",
+    });
+  await db
+    .insert(runPublications)
+    .values({
+      ...publication,
+      id: digest("next" + runId),
+      nodeAttemptId: nextAttempt,
+      operationKey: "republish",
+      generation: 2,
+    });
+  await expect(observe(Date.now() + 20_000)).rejects.toMatchObject({
+    code: "PRECONDITION",
+  });
+  const flowRevisionId = randomUUID();
+  await db.insert(flowRevisions).values({
+    id: flowRevisionId,
+    flowRefId: "publication",
+    source: "github.com/org/flow",
+    versionLabel: "v1.0.0",
+    resolvedRevision: randomUUID(),
+    manifestDigest: digest(runId),
+    schemaVersion: 1,
+    installedPath: "/fixture/flow",
+    setupStatus: "not_required",
+    packageStatus: "Installed",
+    execTrust: "trusted",
+    manifest: {
+      schemaVersion: 1,
+      name: "Publish on B",
+      compat: { engine_min: "3.14.0" },
+      nodes: [
+        { type: "publish", id: "publish", transitions: { success: "ci" } },
+        {
+          type: "wait",
+          id: "ci",
+          timeout: 120,
+          on: {
+            kind: "ci",
+            publication: "publish",
+            transport: "pull",
+            checks: ["build"],
+            issuer: "github-actions",
+          },
+          transitions: {
+            success: "done",
+            failure: "done",
+            cancelled: "done",
+            timeout: "done",
+            stale: "done",
+          },
+        },
+      ],
+    },
+  });
+  const demand = await compileOperationDemand(db, {
+    projectId,
+    flowRevisionId,
+    runnerIds: [runnerId],
+  });
+  expect(demand?.operations).toEqual(
+    expect.arrayContaining([
+      "workspacePublication",
+      "workspace.publication.v1",
+      "observeWaitWorkspaceHead",
+      "workspace.wait-head.v1",
+      "observeProjectChecks",
+    ]),
+  );
+});
 
 it("IT-RPS-03 mixed project scans and dashboards never substitute a Web directory", async () => {
   const { db } = database;

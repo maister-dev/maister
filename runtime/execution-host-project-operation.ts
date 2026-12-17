@@ -1,3 +1,4 @@
+import type { ProjectChecks } from "./project-checks";
 import type { RunnerProbeScope } from "./project-runner-probe";
 import { remoteChange, type RemoteChange } from "./managed-remote";
 import {
@@ -803,6 +804,7 @@ export const projectOperationNames = [
   "transferProjectWindow",
   "manageProjectRemotes",
   "disposeProjectCheckout",
+  "observeProjectChecks",
   "probeProjectMcp",
   "runProjectSetup",
   "persistProjectConfig",
@@ -815,6 +817,7 @@ export const projectOperationNames = [
 export type ProjectControl =
   | { operation: "inspectRegistrationSource"; arguments: [Discovery] }
   | { operation: "transferProjectWindow"; arguments: [TransferWindow] }
+  | { operation: "observeProjectChecks"; arguments: [ProjectChecks] }
   | { operation: "probeProjectMcp"; arguments: [ProjectMcpProbe] }
   | { operation: "runProjectSetup"; arguments: [ProjectSetup] }
   | { operation: "persistProjectConfig"; arguments: [ProjectConfigCommit] }
@@ -848,6 +851,14 @@ export function isProjectRelay(value: unknown): value is ProjectOperationRelay {
   return (
     matches(operationId, uuid) &&
     matches(requestDigest, digest) &&
-    matches(proof, row.operation === "retireProjectOperation" ? digest : uuid)
+    (row.operation === "observeProjectChecks"
+      ? typeof proof === "string" &&
+        proof.length === 24 &&
+        Number.isFinite(Date.parse(proof)) &&
+        new Date(proof).toISOString() === proof
+      : matches(
+          proof,
+          row.operation === "retireProjectOperation" ? digest : uuid,
+        ))
   );
 }

@@ -115,6 +115,14 @@
       "deadlineMs": 60000,
       "outcome": "reconcileReceipt"
     },
+    "observeProjectChecks": {
+      "profile": "control",
+      "direction": "webToHost",
+      "authority": "approvedSource",
+      "owner": "observed run_publications and generation-bound run_waits",
+      "deadlineMs": 30000,
+      "outcome": "read"
+    },
     "probeProjectMcp": {
       "profile": "control",
       "direction": "webToHost",

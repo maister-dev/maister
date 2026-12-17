@@ -7,7 +7,7 @@ import { randomUUID } from "node:crypto";
 
 import { eq, sql } from "drizzle-orm";
 
-import { runs, workspaceInputCaptures } from "@/lib/db/schema";
+import { runs } from "@/lib/db/schema";
 import { COMMAND_POLICY } from "@/lib/execution-host/deliverer";
 import { issueCommand } from "@/lib/execution-host/ledger";
 import { encodeWorkspaceInputCapture } from "@/lib/execution-host/workspace-input-capture";
@@ -45,11 +45,10 @@ export async function reserveHistoricalHostWorkspace(
     VALUES (${workspaceId}, ${assignment.runId}, ${projectId}, ${branch}, ${baseBranch}, ${baseCommit},
             'host_owned', ${host.id}, ${assignment.id}, 1, ${payload.inputDigest})
   `);
-  await tx.insert(workspaceInputCaptures).values({
-    workspaceId,
-    originUserId: run.userId,
-    ...capture,
-  });
+  await tx.execute(sql`
+    INSERT INTO workspace_input_captures (workspace_id, origin_user_id, files, content_digest)
+    VALUES (${workspaceId}, ${run.userId}, ${JSON.stringify(capture.files)}::jsonb, ${capture.contentDigest})
+  `);
   await issueCommand(tx, {
     assignment,
     host,

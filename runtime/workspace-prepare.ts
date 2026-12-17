@@ -358,11 +358,17 @@ export type WorkspacePullRequestQuery = Readonly<{
   url: string;
   baseRef: string;
 }>;
-export type WorkspacePullRequestStatus = WorkspacePullRequestQuery & WorkspacePublicationEvidence & Readonly<{
-  state: "open" | "closed" | "merged";
-  prHead: string;
-}>;
-export type WorkspaceDisposition = "archive" | "clean_verified" | "empty_verified";
+export type WorkspacePullRequestStatus = WorkspacePullRequestQuery &
+  WorkspacePublicationEvidence &
+  Readonly<{
+    state: "open" | "closed" | "merged";
+    prHead: string;
+    hasConflicts?: boolean | null;
+    mergedAt?: string | null;
+    mergeCommitSha?: string | null;
+  }>;
+export type WorkspaceDisposition =
+  "archive" | "clean_verified" | "empty_verified";
 export type WorkspacePreserveRequest = Readonly<{
   workspaceProtocol: 1;
   command: Readonly<{ id: string; kind: "workspace.preserve"; issuedAt: string }>;

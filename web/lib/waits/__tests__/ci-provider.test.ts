@@ -1,5 +1,11 @@
 import { expect, it } from "vitest";
 
+import {
+  createProjectChecks,
+  projectObservation,
+  readProjectChecks,
+  verifyProjectObservation,
+} from "../../../../runtime/project-checks";
 import { readProviderCi } from "../ci-provider";
 import { evaluateCiObservation } from "../ci-evidence";
 import { waitConditionSchema } from "../manifest";
@@ -11,6 +17,63 @@ const target = {
   issuer: "github-actions",
   checks: ["build"],
 };
+
+it("IT-RPW-07 IT-EDGE-RPW-04 rejects stale or reassigned provider observations for the same wait", () => {
+  const input = createProjectChecks({
+    operationId: "11111111-1111-4111-8111-111111111111",
+    hostId: "host",
+    storeId: "store",
+    authorityDigest: "a".repeat(64),
+    deadline: new Date(Date.now() + 10_000).toISOString(),
+    projectId: "project",
+    grantRevision: "1",
+    sourceRevision: "0",
+    commit: sha,
+    ref: target.ref,
+    publicationGeneration: 2,
+    repoIdentity: "github.com/org/repo",
+    publicationId: "b".repeat(64),
+    waitId: "c".repeat(64),
+    baseRef: "refs/heads/main",
+    prNumber: null,
+    query: "ci",
+    issuer: target.issuer,
+    checks: target.checks,
+  });
+  const observation = projectObservation(input, {
+    headSha: sha,
+    outcome: "success",
+    nonPassingChecks: [],
+    pr: null,
+  });
+  expect(verifyProjectObservation(input, observation).outcome).toBe("success");
+  const { checksDigest: _checks, requestDigest: _request, ...original } = input;
+  const repeat = createProjectChecks({
+    ...original,
+    operationId: "22222222-2222-4222-8222-222222222222",
+  });
+  expect(projectObservation(repeat, observation.facts).eventId).toBe(
+    observation.eventId,
+  );
+  expect(() => verifyProjectObservation(repeat, observation)).toThrow();
+  for (const delta of [
+    { issuer: "other" },
+    { ref: "refs/heads/unrelated" },
+    { publicationGeneration: 1 },
+    { commit: "2".repeat(40) },
+    { eventId: "d".repeat(64) },
+    { checksDigest: "e".repeat(64) },
+    { repoIdentity: "github.com/other/repo" },
+    { requestDigest: "0".repeat(64) },
+  ])
+    expect(() =>
+      verifyProjectObservation(input, { ...observation, ...delta }),
+    ).toThrow();
+  expect(() => readProjectChecks({ ...input, checks: ["other"] })).toThrow();
+  expect(() =>
+    readProjectChecks({ ...input, credential: "from-web" }),
+  ).toThrow();
+});
 
 it("B02 reads GitHub check and status pages and retains the current pending check", async () => {
   const paths: string[] = [];

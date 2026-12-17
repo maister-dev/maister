@@ -107,6 +107,7 @@ components:
                 - manageProjectRemotes
                 - disposeProjectCheckout
                 - probeProjectMcp
+                - observeProjectChecks
                 - runProjectSetup
                 - persistProjectConfig
                 - pushProjectConfig
@@ -206,6 +207,7 @@ components:
                 - manageProjectRemotes
                 - disposeProjectCheckout
                 - probeProjectMcp
+                - observeProjectChecks
                 - runProjectSetup
                 - persistProjectConfig
                 - pushProjectConfig

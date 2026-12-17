@@ -13,6 +13,10 @@ import { promisify } from "node:util";
 import { expect, it, vi } from "vitest";
 import { WebSocket, WebSocketServer } from "ws";
 
+import {
+  createProjectChecks,
+  verifyProjectObservation,
+} from "../../../runtime/project-checks";
 import { registrationSource } from "../../../scripts/test-git-source";
 import { deliveryRequestPaths } from "../../../runtime/execution-host-http-proof";
 import { runHttpsControlChannel } from "../connector/poll-channel";
@@ -1183,6 +1187,7 @@ it("IT-RPW-06 IT-RPW-07 IT-EDGE-RPW-04 reconciles one enrolled Git push and the 
     if (!address || typeof address === "string")
       throw new Error("Expected a loopback channel");
     const effectiveOperations = [
+      "observeProjectChecks",
       "applyProjectBinding",
       "sendWorkspacePreparation",
       "getWorkspaceCommandReceipt",
@@ -1345,6 +1350,91 @@ it("IT-RPW-06 IT-RPW-07 IT-EDGE-RPW-04 reconciles one enrolled Git push and the 
     expect(
       await poll(observe({ ...wait, workspaceGeneration: generation + 1 })),
     ).toMatchObject({ status: 409 });
+    const checksBinding = {
+      ...binding,
+      projectId: "checks",
+      repositoryId: "checks",
+      locator: "https://github.com/org/repo.git",
+    };
+    expect(
+      await wss({
+        operation: "applyProjectBinding",
+        arguments: [checksBinding],
+      }),
+    ).toMatchObject({ status: 200 });
+    const nativeFetch = globalThis.fetch;
+    const token = randomUUID();
+    vi.stubEnv("GH_TOKEN", token);
+    let revision = source.head;
+    const provider: typeof fetch = async (request, options) => {
+      const url = new URL(request instanceof Request ? request.url : request);
+      if (url.hostname === "127.0.0.1") return nativeFetch(request, options);
+      expect(url.origin).toBe("https://api.github.com");
+      expect(new Headers(options?.headers).get("authorization")).toBe(
+        "Bearer " + token,
+      );
+      if (url.pathname.endsWith("/statuses")) return Response.json([]);
+      if (url.pathname.includes("/branches/"))
+        return Response.json({ commit: { sha: revision } });
+      expect(url.pathname).toBe(
+        "/repos/org/repo/commits/" + source.head + "/check-runs",
+      );
+      return Response.json({
+        check_runs: [
+          {
+            id: 123,
+            name: "build",
+            head_sha: source.head,
+            status: "completed",
+            conclusion: "success",
+            app: { slug: "github-actions" },
+          },
+        ],
+      });
+    };
+    vi.stubGlobal("fetch", provider);
+    const checks = createProjectChecks({
+      operationId: randomUUID(),
+      hostId: "machine-b",
+      storeId: host.hostState.storeId,
+      authorityDigest: checksBinding.digest,
+      deadline: new Date(Date.now() + 20_000).toISOString(),
+      projectId: "checks",
+      grantRevision: "1",
+      sourceRevision: "0",
+      commit: source.head,
+      ref: target.headRef,
+      publicationGeneration: 2,
+      repoIdentity: "github.com/org/repo",
+      publicationId: "b".repeat(64),
+      waitId: "c".repeat(64),
+      baseRef: "refs/heads/main",
+      prNumber: null,
+      query: "ci",
+      issuer: "github-actions",
+      checks: ["build"],
+    });
+    const checkCommand = {
+      operation: "observeProjectChecks",
+      arguments: [checks],
+    };
+    for (const read of [wss, poll]) {
+      revision = source.head;
+      const reply = await read(checkCommand);
+      expect(reply).toMatchObject({ status: 200 });
+      expect(JSON.stringify([checkCommand, reply])).not.toContain(token);
+      expect(verifyProjectObservation(checks, reply.body).outcome).toBe(
+        "success",
+      );
+      revision = "f".repeat(40);
+      expect(
+        verifyProjectObservation(checks, (await read(checkCommand)).body),
+      ).toMatchObject({
+        headSha: revision,
+        outcome: "pending",
+      });
+    }
+    vi.unstubAllGlobals();
     expect(
       await wss({
         operation: "applyProjectBinding",
@@ -1362,6 +1452,7 @@ it("IT-RPW-06 IT-RPW-07 IT-EDGE-RPW-04 reconciles one enrolled Git push and the 
     ).toMatchObject({ status: 409 });
     expect(writes.receivePacks).toBe(1);
   } finally {
+    vi.unstubAllGlobals();
     vi.unstubAllEnvs();
     socket?.terminate();
     peer?.terminate();

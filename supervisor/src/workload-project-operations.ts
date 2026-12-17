@@ -1,4 +1,6 @@
 import type { ApprovedRunner } from "./runner-smoke-engine";
+import { readProjectChecks } from "../../runtime/project-checks";
+import { observeProjectChecks, ProviderRateLimited } from "./project-checks";
 import {
   readRunnerProbe,
   providerEnvironmentNames,
@@ -265,6 +267,45 @@ export function registerProjectOperations(
         return reply.code(409).send(conflict);
       } catch (error) {
         return refuse(reply, error);
+      }
+    },
+  );
+  app.post<{ Params: { id: string } }>(
+    "/v1/projects/:id/checks",
+    { onRequest, bodyLimit: 32768 },
+    async (request, reply) => {
+      let input;
+      try {
+        input = readProjectChecks(request.body);
+      } catch {
+        return reply.code(400).send(invalid);
+      }
+      if (input.projectId !== request.params.id)
+        return reply.code(409).send(conflict);
+      try {
+        const result = await observeProjectChecks(state, input, request.log);
+        request.log.info(
+          {
+            operationId: input.operationId,
+            generation: input.publicationGeneration,
+            issuer: input.issuer,
+            outcome: result.facts.outcome,
+          },
+          "observed bound project checks",
+        );
+        return reply.code(200).send(result);
+      } catch (error) {
+        if (error instanceof ProviderRateLimited)
+          return reply.code(429).send({ reason: "provider_throttled" });
+        if (error instanceof SupervisorError) return refuse(reply, error);
+        request.log.warn(
+          {
+            operationId: input.operationId,
+            errorType: error instanceof Error ? error.name : typeof error,
+          },
+          "provider observation unavailable",
+        );
+        return reply.code(503).send({ reason: "provider_unavailable" });
       }
     },
   );

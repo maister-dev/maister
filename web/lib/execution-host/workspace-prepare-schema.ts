@@ -123,6 +123,9 @@ export const WorkspacePullRequestStatusSchema = z.strictObject({
   baseRef: z.string().refine(isWorkspaceSourceRef),
   state: z.enum(["open", "closed", "merged"]),
   prHead: gitObject,
+  hasConflicts: z.boolean().nullable().optional(),
+  mergedAt: z.string().max(64).nullable().optional(),
+  mergeCommitSha: gitObject.nullable().optional(),
   ...publicationEvidence,
 });
 const RetainedWorkspacePublishFields = WorkspacePublishPayloadSchema.extend({
