@@ -2212,6 +2212,28 @@ async function handlePermissionResponse(
         };
 
         if (hostReason === "session_checkpointed") {
+          // The input refusal can arrive before both the exit and prompt terminal.
+          // Record only the incarnation addressed by this delivery, under the Run lock.
+          if (runRow.runKind === "scratch") {
+            await tx
+              .update(runSessionIncarnations)
+              .set({ state: "checkpointed", terminalReason: { reason: "checkpoint" } })
+              .where(and(
+                eq(runSessionIncarnations.runId, runId),
+                eq(runSessionIncarnations.hostSessionId, schema.supervisorSessionId),
+                inArray(runSessionIncarnations.state, ["created", "active"]),
+                sql`EXISTS (
+                  SELECT 1 FROM execution_commands c
+                  JOIN runs r ON r.id = c.run_id AND r.execution_assignment_id = c.execution_assignment_id
+                  WHERE c.id = ${prepared.commandId} AND c.kind = 'session.input'
+                    AND c.run_id = ${runId} AND r.status = 'NeedsInput'
+                    AND c.execution_assignment_id = ${runSessionIncarnations.executionAssignmentId}
+                    AND c.assignment_epoch = ${runSessionIncarnations.assignmentEpoch}
+                    AND c.execution_host_id = ${runSessionIncarnations.executionHostId}
+                    AND c.target_session_id = ${runSessionIncarnations.hostSessionId}
+                )`,
+              ));
+          }
           await withdrawRefusedDelivery();
 
           return { transition: "checkpointed-resume" } as const;
