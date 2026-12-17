@@ -13,7 +13,7 @@ import type { Duplex } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import { parseArgs, promisify } from "node:util";
 import { chromium, expect, type Browser, type Page, type Response as BrowserResponse } from "@playwright/test";
-import { Client } from "pg";
+import { Client, type Pool } from "pg";
 import { WebSocket, WebSocketServer } from "ws";
 
 import { verifyPosixBrowserPeer } from "../../deploy/supervisor-browser-parent.mjs";
@@ -299,6 +299,24 @@ async function startWeb(port: number, env: NodeJS.ProcessEnv, cwd?: string): Pro
 }
 
 const root = await mkdtemp(join(tmpdir(), "stage-d-"));
+// A new delivery lease can be visible before the host acknowledges its project bindings.
+async function waitForAppliedProjectGrant(
+  db: Pool | Client,
+  hostId: string,
+  projectId: string,
+  generation: string,
+): Promise<void> {
+  await expect.poll(async () => (await db.query(
+    `SELECT g.binding_ack_generation::text AS generation
+       FROM execution_host_project_grants g
+       JOIN execution_host_delivery d ON d.host_id=g.host_id AND d.generation=g.binding_ack_generation
+      WHERE g.host_id=$1 AND g.project_id=$2 AND g.revoked_at IS NULL
+        AND g.binding_ack_action='install' AND g.applied_at IS NOT NULL
+        AND d.closed_at IS NULL AND d.expires_at > statement_timestamp()`,
+    [hostId, projectId],
+  )).rows, { timeout: 15_000 }).toEqual([{ generation }]);
+}
+
 const database = await startMainAndBrainPostgresTestDb({ databaseName: "stage_d_replicas" });
 let previousDatabase: typeof database | undefined;
 const servers: Server[] = [];
@@ -1999,11 +2017,7 @@ async function qualifyBetweenReplicas(): Promise<string> {
     assert.equal(after.store_id, before.store_id);
     observeArtifact(after, { ...artifact, ...replacement });
     await expect(upgradedRow).toContainText(replacement.manifest.buildId);
-    await expect.poll(async () => (await database.pool.query(
-      `SELECT host_id FROM execution_host_project_grants
-       WHERE host_id=$1 AND project_id=$2 AND binding_ack_generation=$3
-         AND binding_ack_action='install' AND revoked_at IS NULL`, [after.host_id, projectId, after.generation],
-    )).rowCount, { timeout: 15_000 }).toBe(1);
+    await waitForAppliedProjectGrant(database.pool, after.host_id, projectId, after.generation);
     assert.equal(await verifyInstalledRunDiff(page, releasedSlotRunId), oldDiff);
     if (gatedRequest) {
       assert.equal(await readCheckpointSupport(), true, "The same supervisor must negotiate the upgraded profile");
@@ -2101,7 +2115,11 @@ async function qualifyBetweenReplicas(): Promise<string> {
   if (samplesPerMode) assert(fallbackAvailabilityMs <= 20_000, "HTTPS delivery must become available within 20 seconds of Upgrade refusal");
   const polledGeneration = polledLease.generation;
   await expect(row.getByText(/Active: HTTPS long polling/u)).toBeVisible({ timeout: 15_000 });
-  if (runId) assert.equal(await verifyInstalledRunDiff(page, runId), runDiff);
+  if (runId) {
+    assert(projectId);
+    await waitForAppliedProjectGrant(database.pool, polledLease.host_id, projectId, polledGeneration);
+    assert.equal(await verifyInstalledRunDiff(page, runId), runDiff);
+  }
   if (directCoexistence) {
     const retained = await verifyInstalledRunDiff(page, directCoexistence.runId);
     assert.equal(createHash("sha256").update(retained).digest("hex"), directCoexistence.diffSha256);
@@ -2579,13 +2597,10 @@ async function qualifyBetweenReplicas(): Promise<string> {
     denyUpgrade = false;
     startConnector(connectorArgs, connectorEnvironment);
     await expect.poll(() => readHostLease(converted.hostKey), { timeout: 15_000 }).toMatchObject({
-      host_id: retainedHostId, store_id: witness.storeId, mode: "wss",
+      host_id: retainedHostId, store_id: witness.storeId, mode: "wss", generation: "1",
     });
     await approveInstalledHost(page, directProject.id, retainedHostId, origin);
-    await expect.poll(async () => (await database.pool.query(
-      "SELECT 1 FROM execution_host_project_grants WHERE host_id=$1 AND project_id=$2 AND binding_ack_action='install'",
-      [retainedHostId, directProject!.id],
-    )).rowCount).toBe(1);
+    await waitForAppliedProjectGrant(database.pool, retainedHostId, directProject.id, "1");
     const retained = await verifyInstalledRunDiff(page, retainedRunId);
     assert.equal(createHash("sha256").update(retained).digest("hex"), diffSha256);
     await Promise.all(children.map(stop));
@@ -2640,6 +2655,7 @@ async function qualifyBetweenReplicas(): Promise<string> {
         host_id: retainedHostId, store_id: witness.storeId, generation: "2",
         stream_id: witness.streamId, frontier_preserved: true,
       });
+      await waitForAppliedProjectGrant(maintenanceDb, retainedHostId, directProject.id, "2");
     } finally {
       await maintenanceDb.end();
     }
