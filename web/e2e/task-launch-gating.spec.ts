@@ -21,7 +21,7 @@ import { readStubSessionRecords } from "./_seed/session-records";
 
 import { qualificationFixture } from "@/test-support/task-qualification";
 import { git } from "@/test-support/git-fixture";
-import { submitInstalledRun } from "@/scripts/stage-d-installed-run";
+import { submitInstalledRun } from "@/test-support/submit-installed-run";
 
 type Task = Readonly<{ taskId: string; number: number; title: string }>;
 let fixture: ManualTaskLaunchFixture;

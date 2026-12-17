@@ -8,14 +8,12 @@ import { getSessionUser, requireGlobalRole } from "@/lib/authz";
 import { notFound } from "next/navigation";
 import { getDb } from "@/lib/db/client";
 import { isMaisterError } from "@/lib/errors";
-import { remoteRegistrationEnabled } from "@/lib/remote-registration";
 import {
   readRegistration,
   registrationHosts,
 } from "@/lib/project-registration-intent";
 
 async function remoteForm(intentId: string | undefined) {
-  if (!remoteRegistrationEnabled()) return undefined;
   const actor = await requireGlobalRole("admin");
   const db = getDb();
   try {

@@ -57,10 +57,6 @@ const confirmation = z.discriminatedUnion("manifestDecision", [
   }),
 ]);
 type Confirmation = z.infer<typeof confirmation>;
-export function remoteRegistrationEnabled(): boolean {
-  return process.env.MAISTER_QUALIFY_REMOTE_REGISTRATION === "1";
-}
-
 function invalid(): never {
   throw new MaisterError("PRECONDITION", "Invalid project confirmation", {
     details: { reason: "invalid_project_request" },
@@ -136,12 +132,6 @@ export async function registerRemoteProject(
   actor: string,
   input: unknown,
 ) {
-  if (!remoteRegistrationEnabled())
-    throw new MaisterError(
-      "EXECUTOR_UNAVAILABLE",
-      "Remote project creation disabled",
-      { details: { reason: "source_unavailable" } },
-    );
   const parsed = confirmation.safeParse(input);
   if (!parsed.success) invalid();
   const body = parsed.data;

@@ -394,7 +394,6 @@ async function qualifyBetweenReplicas(): Promise<string> {
     MAISTER_WORKTREES_ROOT: join(root, "web-worktrees"), MAISTER_REPOS_ROOT: join(root, "web-repos"),
     MAISTER_LOCAL_PACKAGES_ROOT: join(root, "web-local-packages"),
     MAISTER_EVALUATION_EVIDENCE_ROOT: join(root, "web-evaluation-evidence"),
-    ...(registration ? { MAISTER_QUALIFY_REMOTE_REGISTRATION: "1" } : {}),
     MAISTER_SUPERVISOR_URL: directOrigin,
     // Compatibility drives recovery through the authenticated scheduler route.
     ...(cronToken ? { MAISTER_CRON_TOKEN: cronToken, MAISTER_SCHEDULER_TIMER_ENABLED: "false" } : {}),

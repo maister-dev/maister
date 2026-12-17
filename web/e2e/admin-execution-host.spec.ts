@@ -558,6 +558,10 @@ test("a live-demoted admin session loses access before diagnostic reads", async 
 
   try {
     const streamPath = "**/api/admin/execution-hosts/stream";
+    // Let the failed stream's authorization probe finish before changing the role.
+    const initialProbe = page.waitForResponse((response) =>
+      new URL(response.url()).pathname === "/api/admin/execution-hosts" && response.status() === 200,
+    );
     await page.route(streamPath, (route) => route.abort("failed"));
     const allowed = await page.goto("/admin/execution-host");
 
@@ -567,18 +571,20 @@ test("a live-demoted admin session loses access before diagnostic reads", async 
     ).toBeVisible();
     await expect(page.getByText("Live updates are disconnected. The last observed host information is shown.")).toBeVisible();
     await expect(page.getByRole("heading", { name: "Hosts" })).toBeVisible();
+    await initialProbe;
 
     await withE2EDb(async (pool) => {
       await pool.query("UPDATE users SET role = 'member' WHERE id = $1", [
         user.id,
       ]);
     });
-    const denied = page.waitForResponse((response) => new URL(response.url()).pathname ===
-      "/api/admin/execution-hosts/stream" && response.status() === 403, { timeout: 15_000 });
+    // EventSource can close before Playwright emits a response on rejected streams.
+    const reconnect = page.waitForRequest(streamPath);
     await page.unroute(streamPath);
     await page.getByRole("button", { name: "Reconnect inventory" }).click();
-    await denied;
+    const request = await reconnect;
     await expect(page.getByRole("heading", { name: "Hosts" })).toHaveCount(0);
+    expect((await page.request.get(request.url(), { timeout: 5_000 })).status()).toBe(403);
     expect((await page.request.get("/api/admin/execution-hosts?limit=1")).status()).toBe(403);
   } finally {
     await page.context().close();

@@ -253,9 +253,6 @@ it("IT-RPS-05 IT-EDGE-RPS-05 confirms the current head once, hands off to the ow
           manifestDecision: "defaults",
           name: "Remote",
         };
-        vi.stubEnv("MAISTER_QUALIFY_REMOTE_REGISTRATION", undefined);
-        expect((await send(stale)).status).toBe(503);
-        vi.stubEnv("MAISTER_QUALIFY_REMOTE_REGISTRATION", "1");
         for (const patch of [
           { repoPath: root },
           { token: "never" },

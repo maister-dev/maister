@@ -112,7 +112,6 @@ export default defineConfig({
     env: {
       PORT: String(PORT),
       DB_URL: databaseUrl,
-      MAISTER_QUALIFY_REMOTE_REGISTRATION: "1",
       AUTH_SECRET,
       MAISTER_RUNTIME_ROOT: path.resolve("e2e/.runtime"),
       MAISTER_WORKTREES_ROOT: worktreesRoot,

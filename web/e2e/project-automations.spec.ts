@@ -44,14 +44,10 @@ async function selectTimezone(
 ): Promise<void> {
   const input = scope.getByRole("combobox", { name: "Timezone" });
 
-  // UTC is pinned. Open the list explicitly so focus transitions cannot clear a search.
-  await scope.getByRole("button", { name: "Show suggestions Timezone" }).click();
+  // Open from the focused input so blur cannot reset the selected timezone mid-transition.
+  await input.press("ArrowDown");
   await expect(input).toHaveAttribute("aria-expanded", "true");
-  const menu = page.locator(
-    '[data-slot="combo-box-popover"]:not([data-entering]):not([data-exiting])',
-  );
-  await expect(menu).toBeVisible();
-  const option = menu
+  const option = page
     .getByRole("option", { name: new RegExp(`^${zone}\\b`) })
     .and(page.locator(`[data-key=${JSON.stringify(zone)}]`));
   await option.click();
