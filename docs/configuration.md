@@ -2017,15 +2017,21 @@ Set the value in the web process environment or `web/.env.local` for host develo
 ### Structured Ask file delivery
 
 Set `MAISTER_STRUCTURED_ASK_FILE_RUNNERS` on a supervisor workload to a
-comma-separated list of 1–20 unique qualified `adapter:model` pairs. Each pair
+comma-separated list of 1–20 unique qualified `adapter:model` pairs. On
+installed Linux and macOS hosts, place it in `/etc/maister-supervisor/workload.env`
+(never on the connector); on macOS, restarting the workload service re-renders
+the launchd plist from `workload.env` and rejects disallowed XML 1.0 control
+characters. Each pair
 needs a live receipt from the pinned adapter release and model reading a value
 that occurs only in the accepted file. Restart the supervisor after changing
 the list and check `/capabilities` for the exact pairs; malformed values degrade
 fail-closed with a structured WARN log without breaking `/capabilities` (never
 HTTP 500), and all supported installed/container service templates forward the
 variable strictly to the workload process. The manager binds AI file-question
-creation (`ai_file_question`) to the registered host's fresh direct or active
-outbound lease evidence and the Run’s actual runner snapshot, while host-only
+creation (`ai_file_question`) to the registered host's fresh direct evidence
+(`DIRECT_CAPABILITY_EVIDENCE_MAX_AGE_MS = 120_000` ms with non-null `lastBootId`)
+or active outbound lease evidence (with non-null `observationId`) and the Run’s
+actual runner snapshot, while host-only
 data-plane media (`run_attachment:publish`, CLI/check-only Flow v2
 `MAISTER_ANSWER_<alias>` bindings, and Scratch plain uploads) evaluates
 separately under `data_plane_media` without requiring

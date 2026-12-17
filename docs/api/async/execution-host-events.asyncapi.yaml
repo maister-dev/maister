@@ -611,6 +611,9 @@ components:
         - runtime_object_missing
         - runtime_object_range_invalid
         - runtime_object_integrity_mismatch
+        - runtime_object_too_large
+        - runtime_object_upload_interrupted
+        - invalid_file_reference
         - session_checkpointed
       description: |
         (Implemented — ADR-166) Machine-readable refusal discriminator carried in

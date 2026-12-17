@@ -691,7 +691,7 @@
       "direct": "createLocalDirectTransport.uploadRuntimeObject",
       "authority": "assignment",
       "owner": "runtime_objects and command_receipts",
-      "deadlineMs": 30000,
+      "deadlineMs": 120000,
       "outcome": "reconcileReceipt"
     },
     "dispatchStandRestart": {

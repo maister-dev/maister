@@ -40,6 +40,7 @@ export function ScratchLaunchPopover({
   const t = useTranslations("scratch");
   const router = useRouter();
   const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
   const titleId = useId();
 
   // Global Cmd/Ctrl+K opens the primary (portfolio) launcher. K is reliably
@@ -141,6 +142,7 @@ export function ScratchLaunchPopover({
           isOpen
           backdropClassName="z-[1000] bg-paper-warm/80 px-3 pt-[72px] backdrop-blur-[1px] sm:pt-[72px]"
           bodyClassName="p-3"
+          busy={busy}
           closeLabel={t("close")}
           dialogClassName="w-full max-w-[900px] overflow-hidden rounded-[20px] bg-paper-warm"
           headerClassName="bg-[color-mix(in_oklab,var(--paper)_82%,var(--ivory)_18%)] px-4 py-3"
@@ -148,17 +150,20 @@ export function ScratchLaunchPopover({
           subtitle={hint}
           title={title}
           titleId={titleId}
-          onClose={() => setOpen(false)}
+          onClose={() => {
+            if (!busy) setOpen(false);
+          }}
         >
           <ScratchLauncher
             embedded
             initialProjectId={projectId ?? null}
+            onBusyChange={setBusy}
             onLaunched={(response) => {
+              setBusy(false);
               setOpen(false);
               router.push(
                 response.dialogUrl ?? `/scratch-runs/${response.runId}`,
               );
-              router.refresh();
             }}
           />
         </ModalSurface>

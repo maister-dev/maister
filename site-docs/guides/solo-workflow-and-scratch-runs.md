@@ -9,7 +9,8 @@ You do not need a team or a custom workflow package to use MAIster. A solo engin
 
 - MAIster running locally or on your server (see [Quickstart](/quickstart)).
 - At least one **Ready** ACP runner enabled under **Settings → ACP runners** (for example Claude Code, Codex, Gemini CLI, OpenCode, MiMo, or Antigravity CLI `agy`).
-- At least one registered project repository.
+- At least one registered project repository where your account has **member** or higher role (viewers cannot launch Scratch Runs).
+- For a project-less **local-package Studio assistant** session: an active account (no pending password change), ownership by the launching user, and the package's active edit lock.
 
 ## Start a Scratch Run (familiar chat mode)
 
@@ -24,13 +25,13 @@ A **Scratch Run** opens a conversational coding-agent session outside the task b
    - **Plan first** — asks the agent to propose a plan before editing files.
    - **Manual approval** — pauses for permission prompts on sensitive actions.
 4. Check the **Capabilities** pill to review which skills and MCP servers enter this session.
-5. Attach files (up to 10 files, 25 MiB each, 100 MiB total), paste screenshots, add workspace-relative file paths, issue links, or notes, describe what you want, and start the session. While a remote execution host prepares the workspace and publishes attachments, the Run view shows the current preparation stage instead of a misleading busy state; closing the launcher after acceptance preserves the Run, and retrying an unchanged launch or follow-up message after a drop avoids duplicate submissions.
+5. Attach files (up to 10 files, 25 MiB each, 100 MiB total), paste screenshots, add workspace-relative file paths (`file_path`), issue links, or notes, describe what you want, and start the session. You may start with an empty prompt when no files are uploaded (the dialog opens waiting for your first message), whereas **attaching uploaded files at launch requires a non-empty initial prompt**. While a remote execution host prepares the workspace and publishes attachments, the Run view shows the current preparation stage (or a blocked banner if setup fails) instead of a misleading busy state; closing the launcher or losing the connection after acceptance preserves the Run (keeping **Open run** and **Stop** available while the dialog stays open), and retrying an unchanged launch or follow-up message after a drop avoids duplicate submissions.
 
 ## Steer, inspect, and ship
 
 Inside an active Scratch Run:
 
-- **Continue the dialogue** — send follow-up prompts, uploaded files, pasted screenshots, or structured metadata attachments (`+ Attachment`) even while the agent is busy (see [Message a running agent](/guides/message-a-running-agent)). On remote execution hosts, workspace-relative file references are resolved securely on the owning host, and stopping a Run during `Pending` preparation settles it cleanly as **Abandoned**.
+- **Continue the dialogue** — send follow-up prompts, uploaded files, pasted screenshots, or structured metadata attachments (`+ Attachment`) even while the agent is busy (see [Message a running agent](/guides/message-a-running-agent)). A follow-up message with empty text requires at least one uploaded file (including a pasted PNG/JPEG screenshot) or a workspace-relative `file_path` reference; issue links and notes alone are insufficient. Inline previews show verified PNG/JPEG images up to **8 MiB**; larger images up to 25 MiB show a download link for the original file instead. Local-package Studio assistant sessions require your active edit lock for follow-ups and uploads and cannot accept a second message while a turn is already running. On remote execution hosts, workspace-relative file references are resolved securely on the owning host, and stopping a Run during `Pending` preparation settles it cleanly as **Abandoned** (**Stop** is temporarily disabled while the initial session-creation handoff is in flight).
 - **Inspect changes** — switch between the transcript, **Files**, **Diff**, **Evidence**, and **Timeline** tabs without leaving the browser.
 - **Deliver code** — commit, sync with the base branch, publish a branch, or open a pull request directly from the Run's [Git panel](/guides/run-git).
 - **Keep clean boundaries** — if you abandon an experiment, MAIster cleans up the isolated worktree without touching your main checkout.

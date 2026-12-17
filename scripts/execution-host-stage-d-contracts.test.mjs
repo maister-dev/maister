@@ -451,12 +451,61 @@ test("IT-SID-12 & IT-EDGE-SID-10: nginx Scratch cutover, deploy separation, and 
     "= /api/scratch-runs",
     "~ ^/api/scratch-runs/[^/]+/messages$",
   ]);
-  for (const [, , scratchBlock] of uploadRoutes) {
-    assert.match(scratchBlock, /proxy_buffering\s+off;/);
-    assert.match(scratchBlock, /proxy_cache\s+off;/);
-    assert.match(scratchBlock, /proxy_request_buffering\s+off;/);
-    assert.match(scratchBlock, /proxy_read_timeout\s+3600s;/);
+
+  // 1. Anchored /api/scratch-runs and /api/scratch-runs/<id>/messages blocks allow 101m multipart uploads
+  //    and disable buffering without widening limits across other /api/scratch-runs/* JSON routes.
+  const assertAnchoredScratchBlock = (source, label, pattern, routeName) => {
+    const match = source.match(pattern);
+    assert.ok(match, `${label} must define an anchored \`${routeName}\` block`);
+    const block = match[1];
+    assert.match(block, /proxy_pass\s+http:\/\/127\.0\.0\.1:3000;/);
+    assert.match(block, /proxy_http_version\s+1\.1;/);
+    assert.match(block, /proxy_set_header\s+Host\s+\$host;/);
+    assert.match(block, /proxy_set_header\s+X-Real-IP\s+\$remote_addr;/);
+    assert.match(block, /proxy_set_header\s+X-Forwarded-For\s+\$proxy_add_x_forwarded_for;/);
+    assert.match(block, /proxy_set_header\s+X-Forwarded-Proto\s+\$scheme;/);
+    assert.match(block, /proxy_set_header\s+Connection\s+"";/);
+    assert.match(block, /proxy_request_buffering\s+off;/);
+    assert.match(block, /proxy_buffering\s+off;/);
+    assert.match(block, /proxy_cache\s+off;/);
+    assert.match(block, /proxy_read_timeout\s+3600s;/);
+    assert.match(block, /client_max_body_size\s+101m;/);
+  };
+
+  for (const nginxFile of [
+    "deploy/maister-web.nginx.conf",
+    "site-docs/operations/execution-hosts.md",
+    "site-docs/ru/operations/execution-hosts.md",
+  ]) {
+    const text = read(nginxFile);
+    assert.doesNotMatch(
+      text,
+      /location\s+\^~\s+\/api\/scratch-runs\b/,
+      `${nginxFile} must not use the broad unanchored ^~ /api/scratch-runs prefix`,
+    );
+    assertAnchoredScratchBlock(
+      text,
+      nginxFile,
+      /location\s+=\s+\/api\/scratch-runs\s*\{([\s\S]*?)\}/,
+      "location = /api/scratch-runs",
+    );
+    assertAnchoredScratchBlock(
+      text,
+      nginxFile,
+      /location\s+~\s+\^\/api\/scratch-runs\/\[\^\/\]\+\/messages\$\s*\{([\s\S]*?)\}/,
+      "location ~ ^/api/scratch-runs/[^/]+/messages$",
+    );
   }
+
+  const deploymentDoc = read("docs/deployment.md");
+  assert.doesNotMatch(deploymentDoc, /location\s+\^~\s+\/api\/scratch-runs\b/);
+  assert.ok(deploymentDoc.includes("location = /api/scratch-runs"));
+  assert.ok(deploymentDoc.includes("location ~ ^/api/scratch-runs/[^/]+/messages$"));
+  assert.ok(deploymentDoc.includes("client_max_body_size 101m;"));
+  assert.ok(deploymentDoc.includes("proxy_request_buffering off;"));
+  assert.ok(deploymentDoc.includes("proxy_buffering off;"));
+  assert.ok(deploymentDoc.includes("proxy_cache off;"));
+  assert.ok(deploymentDoc.includes("proxy_read_timeout 3600s;"));
 
   // Other routes MUST stay tightly bounded (transfers 8m, receive 4k, send 2m, root unbounded-101m absent)
   const transfersMatch = nginx.match(/location\s+\^~\s+\/api\/execution-host\/v1\/transfers\/\s*\{([\s\S]*?)\}/);
@@ -502,4 +551,106 @@ test("IT-SID-12 & IT-EDGE-SID-10: nginx Scratch cutover, deploy separation, and 
   assert.ok(Object.hasOwn(channelSchemas, "HostTransferOffer"));
   assert.ok(Object.hasOwn(channelSchemas, "HostWindowOffer"));
   assert.ok(Object.hasOwn(channelSchemas, "HostWindowAck"));
+
+  // Ajv validation of legacy v1 payloads and coupled profile-2 / channel / workspace_file_ref shapes
+  const ajv = addFormats(new Ajv({ strict: false }));
+  const validateCaps = ajv.compile(capSchema);
+  const legacyCaps = {
+    dataPlaneVersion: "execution-host-data-plane.v1",
+    eventStream: true,
+    asyncPrompt: true,
+    runtimeObjects: true,
+    limits: { maxEventBytes: 1048576, maxObjectBytes: 26214400, maxReplayBatch: 500 },
+  };
+  assert.equal(validateCaps(legacyCaps), true, JSON.stringify(validateCaps.errors));
+  assert.equal(
+    validateCaps({
+      ...legacyCaps,
+      hostKey: "eh_0123456789abcdef",
+      bootId: "boot-1",
+      storeId: "store-1",
+      multiWindowUploadV2: true,
+      workspaceFileRefV1: true,
+    }),
+    true,
+    JSON.stringify(validateCaps.errors),
+  );
+  assert.equal(validateCaps({ ...legacyCaps, multiWindowUploadV2: true }), false);
+  assert.equal(validateCaps({ ...legacyCaps, hostKey: "eh_0123456789abcdef", bootId: "boot-1" }), false);
+  assert.equal(validateCaps({ ...legacyCaps, unexpectedField: true }), false);
+
+  const channelComponents = { components: { schemas: channelSchemas } };
+  const validateToHost = ajv.compile({ $ref: "#/components/schemas/ToHostFrame", ...channelComponents });
+  const validateToWeb = ajv.compile({ $ref: "#/components/schemas/ToWebFrame", ...channelComponents });
+  const uuid = "11111111-2222-4333-8444-555555555555";
+  const sha = "a".repeat(64);
+  const legacyTransferOffer = {
+    sessionId: uuid,
+    generation: "1",
+    correlationId: uuid,
+    kind: "transfer",
+    payload: {
+      transferId: uuid,
+      operation: "uploadRuntimeObject",
+      direction: "toHost",
+      length: 1024,
+      offset: "0",
+      sha256: sha,
+      expiresAt: "2026-12-17T12:00:00Z",
+    },
+  };
+  const windowOffer = {
+    sessionId: uuid,
+    generation: "1",
+    correlationId: uuid,
+    kind: "window_offer",
+    payload: {
+      attemptId: uuid,
+      transferId: uuid,
+      operation: "uploadRuntimeObject",
+      direction: "toHost",
+      windowIndex: 0,
+      offset: "0",
+      length: 1024,
+      windowSha256: sha,
+      totalLength: 1024,
+      objectSha256: sha,
+      expiresAt: "2026-12-17T12:00:00Z",
+      nonce: "0123456789abcdef",
+    },
+  };
+  const windowAck = {
+    sessionId: uuid,
+    generation: "1",
+    correlationId: uuid,
+    kind: "window_ack",
+    payload: {
+      attemptId: uuid,
+      transferId: uuid,
+      windowIndex: 0,
+      offset: "0",
+      length: 1024,
+      windowSha256: sha,
+      status: "accepted",
+    },
+  };
+  assert.equal(validateToHost(legacyTransferOffer), true, JSON.stringify(validateToHost.errors));
+  assert.equal(validateToHost(windowOffer), true, JSON.stringify(validateToHost.errors));
+  assert.equal(validateToHost(windowAck), false);
+  assert.equal(validateToWeb(windowAck), true, JSON.stringify(validateToWeb.errors));
+  assert.equal(validateToWeb(windowOffer), false);
+
+  const validatePromptBlock = ajv.compile(
+    supervisorApi.components.schemas.SendPromptRequest.properties.contentBlocks.items,
+  );
+  assert.equal(
+    validatePromptBlock({ type: "workspace_file_ref", relativePath: "src/index.ts", ordinal: 0 }),
+    true,
+    JSON.stringify(validatePromptBlock.errors),
+  );
+  assert.equal(validatePromptBlock({ type: "workspace_file_ref", relativePath: "src/index.ts" }), false);
+  assert.equal(
+    validatePromptBlock({ type: "workspace_file_ref", relativePath: "src/index.ts", ordinal: 0, extra: 1 }),
+    false,
+  );
 });

@@ -1702,11 +1702,18 @@ function LaunchPopoverContent({
         },
         ...(!automaticDefault && (enrolledChoices.length || options?.placementV2)
           ? [{ id: "anyEligible", label: t("executionHostAutomatic") }] : []),
-        ...(options?.executionHostOptions?.hosts ?? []).map(({ id, displayName }) => ({
-          id,
-          label: displayName,
-        })),
-        ...enrolledChoices.map(({ id, displayName }) => ({ id, label: displayName })),
+        ...Array.from(
+          [
+            ...(options?.executionHostOptions?.hosts ?? []),
+            ...enrolledChoices,
+          ]
+            .reduce((map, { id, displayName }) => {
+              if (!map.has(id)) map.set(id, { id, label: displayName });
+
+              return map;
+            }, new Map<string, SelectOption<string>>())
+            .values(),
+        ),
       ]
     : [];
   const strategyOptions: Array<SelectOption<DeliveryPolicyStrategy>> = [

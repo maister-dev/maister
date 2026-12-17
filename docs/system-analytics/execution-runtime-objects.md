@@ -269,7 +269,11 @@ declared size and hash under the object lock. Other references, media holds
 and open object commands still prevent deletion. A missed cleanup is picked
 up by the same sweep, including pending attachments indexed by
 [`0520_scratch_provisional_tombstones`](../db/execution-hosts-domain.md).
-An ACK-only seal survives deletion. A reservation that never sealed keeps
+An ACK-only seal survives deletion, and `abandonedScratchAttachment()` bypasses
+`evaluateRuntimeObjectHold` during retention sweeps while keeping
+`deleteRuntimeObject` reference and media-hold checks under `FOR UPDATE` (and
+settling lost-reserve `runtime_object_missing` deletes cleanly when no active
+reserve/upload command remains). A reservation that never sealed keeps
 null seal fields as it moves through `deleting` to `deleted`.
 
 ## Crash-gap recovery (Implemented — S3.5)
@@ -340,15 +344,27 @@ from source read through verified acknowledgement, within a fixed 120-second
 attempt. Only advancing acknowledgements for the matching ticket and attempt
 refresh the command's progress timestamp.
 
-Whole-object reads (>8 MiB) and open-ended or
+Whole-object reads (>8 MiB, up to 25 MiB) and open-ended or
 multi-window `Range` requests assemble sequential verified ≤8 MiB windows
-pinned to `(generation, ETag, Repr-Digest)` without full-object double buffering
-or S3 amplification; invalid ranges unify on `runtime_object_range_invalid`
-(HTTP `416` across direct and outbound gateways); passive previews (`view=preview`)
-reject `byteSize > 8 MiB` from metadata before fetching bytes.
-`evaluateRuntimeObjectHold` additionally protects `scratch_turn_input_items`
-references, and `assertRuntimeObjectsReferenceable` sorts deduplicated IDs
-(`ORDER BY id`) before `FOR UPDATE` to prevent lock-order deadlocks. See
+pinned to `(generation, ETag, Repr-Digest)` into a private anonymous spool
+(bounded per Web process to 4 concurrent slots and 128 MiB total spool bytes,
+raising `EXECUTOR_UNAVAILABLE` `runtime_object_read_pressure` /
+`runtime_object_spool_failed` mapped to HTTP `503`) without full-object double
+buffering or S3 amplification; invalid ranges unify on
+`details: { reason: "runtime_object_range_invalid" }` (HTTP `416` with
+`Cache-Control: private, no-store` and `Content-Range: bytes */<sizeBytes>`
+after authorization across direct and outbound gateways on both
+`getRunRuntimeObjectContent` and `getRunArtifactPayload`); passive previews
+(`view=preview`) reject `byteSize > 8 MiB` with `413 PRECONDITION`
+(`preview_too_large`) from metadata before fetching bytes. Provisional unlinked
+Scratch attachment concealment checks run **after** actor authorization using
+`object.kind === "attachment"`, and Web restricts the `scratch-upload-`
+`logicalName` prefix to `runs.runKind === "scratch"` with
+`allowScratchUploadPrefix: true` (`dialogue-attachments.ts` uses
+`dialogue-attachment-<id>.<ext>`). `evaluateRuntimeObjectHold` additionally
+protects `scratch_turn_input_items` references, and
+`assertRuntimeObjectsReferenceable` sorts deduplicated IDs (`ORDER BY id`)
+before `FOR UPDATE` to prevent lock-order deadlocks. See
 [Scratch input delivery](scratch-input-delivery.md) and
 [ADR-245](../decisions/adr-245.md).
 

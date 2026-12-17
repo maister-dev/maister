@@ -52,4 +52,7 @@ The [review repairs and regression evidence](../../.ai-factory/patches/2026-12-0
 cover the native publication, answer, storage and live-preview boundaries.
 The [follow-up repairs](../../.ai-factory/patches/2026-12-04-11.09.md) cover
 successor assignments, concurrent delivery, legacy comparisons and the
-capture handoff to the Scratch draft.
+capture handoff to the Scratch draft. For authoritative `data_plane_media` vs
+`ai_file_question` capability separation, multi-window uploads up to 25 MiB,
+and Scratch input delivery, see [Scratch input delivery](scratch-input-delivery.md)
+and [ADR-245](../decisions/adr-245.md).

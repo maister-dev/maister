@@ -417,27 +417,38 @@ sudo nginx -t && sudo systemctl reload nginx
 ```
 
 The proxy disables buffering on `/api/runs/` — the run-event SSE stream stalls
-behind a buffering proxy. Only `/api/scratch-runs` and
-`/api/scratch-runs/{runId}/messages` accept multipart uploads with `client_max_body_size 101m;`, `proxy_request_buffering off;`,
+behind a buffering proxy. It also defines two anchored Scratch upload blocks —
+`location = /api/scratch-runs` and `location ~ ^/api/scratch-runs/[^/]+/messages$` —
+each with `client_max_body_size 101m;`, `proxy_request_buffering off;`,
 `proxy_buffering off;`, `proxy_cache off;`, and `proxy_read_timeout 3600s;` so
 Scratch multipart uploads (up to 100 MiB files + 1 MiB framing) and staged
-launch SSE streams work without raising limits on `/api/execution-host/v1/transfers/`
-(which stays bounded at `8m`) or other routes. (Caddy: `reverse_proxy 127.0.0.1:3000`
-with `flush_interval -1` for `/api/runs/` and `/api/scratch-runs`.)
+launch SSE streams work without raising body limits on other `/api/scratch-runs/*`
+JSON routes, `/api/execution-host/v1/transfers/` (bounded at `8m`),
+`/api/execution-host/v1/send` (`2m`), `/api/execution-host/v1/receive` (`4k`),
+or `location /`. (Caddy: `reverse_proxy 127.0.0.1:3000` with `flush_interval -1`
+for `/api/runs/`, `/api/scratch-runs`, and `/api/scratch-runs/*/messages`.)
 
 This lineage reserves `0508` for execution command requests and `0509` for Scratch composite ownership. Preserve the original migration journal and compare the applied SQL hashes before upgrading. Databases that used the separate Scratch branch's consolidated `0506` or `0507` at `451031d81` (same timestamps, different SQL), or its independent `0508` or `0509`, require a reviewed lineage migration. Do not upgrade those databases directly using this journal.
 
-For [ADR-245](decisions/adr-245.md), drain older Web writers before applying
-migrations `0506` through `0523`. Upgrade all Web replicas and verify that
-writers declare `maister.scratch_input_delivery_writer=v1` before accepting
-new work, then upgrade workload and connector pairs together. Direct Web
-requests use `x-maister-capability-profile: 2`. Enrolled peers negotiate
-`capabilities.profile.v2` for WSS and HTTPS. Verify the observed flags for
-each live assignment. Older peers keep the single-window limit of 8 MiB and
-cannot handle workspace file references. Supervisor SQLite v29 is a one-way
-upgrade. Adopt a fresh workspace before sending file paths on an older
-handle that lacks a recorded root identity. Text and object inputs remain
-usable on that handle.
+For [ADR-245](decisions/adr-245.md), take a coordinated pre-upgrade backup of
+PostgreSQL, supervisor SQLite/WAL, connector identity, and runtime/workspace
+storage, then drain and stop older Web writers before applying migrations `0506`
+through `0523` (`0523` enforces `maister.scratch_input_delivery_writer = 'v1'` via
+`guard_scratch_input_delivery_writer()` triggers on new-contract rows/columns).
+Upgrade all Web replicas before accepting new work, then upgrade workload and
+connector pairs together. Direct Web requests use
+`x-maister-capability-profile: 2`. For project Git recovery the direct request also sends `x-maister-workspace-git-recovery: 1`. Enrolled peers must negotiate `workspace.git.recovery.v1` independently for those actions. For Scratch, enrolled peers negotiate
+`capabilities.profile.v2` and `delivery.object-upload.multi-window.v2` for WSS
+and HTTPS. Verify the observed flags (and coupled `hostKey`, `bootId`,
+`storeId`) for each live assignment. Older peers keep the single-window limit of
+8 MiB and cannot handle workspace file references. Supervisor SQLite v29 is a
+one-way upgrade (older binaries refuse v29; retain your pre-upgrade backup).
+Adopt a fresh workspace before sending file paths on an older handle that lacks
+a recorded root identity. Text and object inputs remain usable on that handle.
+On installed Linux and macOS hosts, configure optional
+`MAISTER_STRUCTURED_ASK_FILE_RUNNERS` (1–20 unique `adapter:model` entries) in
+`/etc/maister-supervisor/workload.env` (never on the connector); on macOS,
+restarting the workload service refreshes the launchd plist from `workload.env`.
 
 ### Outbound supervisor TLS
 

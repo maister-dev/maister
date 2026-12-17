@@ -35,8 +35,15 @@ import {
   canSendWhileBusy,
   hasScratchFileReference,
   pendingStartupStage,
+  requestUuid,
   stableScratchFilesFingerprint,
 } from "@/lib/scratch-runs/dialog";
+
+const SCRATCH_STRIP_LIMITS = {
+  maxFiles: SCRATCH_FILE_LIMITS.maxFiles,
+  maxFileMiB: SCRATCH_FILE_LIMITS.maxFileBytes / (1024 * 1024),
+  maxTotalMiB: SCRATCH_FILE_LIMITS.maxTotalBytes / (1024 * 1024),
+} as const;
 
 const inputBase =
   "min-w-0 max-w-full w-full rounded-lg border border-line bg-paper px-3.5 py-3 font-mono text-[13px] leading-[1.35] text-ink outline-none transition focus:border-amber focus:shadow-[0_0_0_3px_var(--amber-soft)] placeholder:text-mute";
@@ -158,6 +165,7 @@ export function ScratchComposer({
     attachmentsEnabled &&
     disabledReason === null &&
     !recovering &&
+    !sendPending &&
     (canSend(status) || sendsWhileBusy);
 
   const filePaste = useImagePaste({
@@ -281,11 +289,18 @@ export function ScratchComposer({
   }
 
   async function submit(): Promise<void> {
-    const trimmed = content.trim();
+    if (sendPending) return;
+    const currentDraft = draftRef.current;
+    const trimmed = currentDraft.content.trim();
+    const hasPayload = recovering
+      ? !!trimmed
+      : !!trimmed ||
+        currentDraft.files.length > 0 ||
+        hasScratchFileReference(currentDraft.attachments);
 
-    if (!canSubmitMessage) return;
+    if (!hasPayload || !(canUseComposer || sendsWhileBusy)) return;
 
-    if (canRecover(status, runStatus)) {
+    if (recovering) {
       if (!trimmed) return;
       const draft = clearDraft();
 
@@ -297,19 +312,22 @@ export function ScratchComposer({
     // Attachment normalization (trim, label-coalesce, drop empties) lives once
     // in the conversation's sendMessage; the composer passes its raw draft.
     const draft = clearDraft();
-    const fingerprint = JSON.stringify({
-      content: trimmed,
-      attachments: draft.attachments.map((item) => ({
+    const normalizedAttachments = draft.attachments
+      .map((item) => ({
         kind: item.kind,
         label: item.label.trim(),
         value: item.value.trim(),
-      })),
+      }))
+      .filter((item) => item.value.length > 0);
+    const fingerprint = JSON.stringify({
+      content: trimmed,
+      attachments: normalizedAttachments,
       files: stableScratchFilesFingerprint(draft.files),
     });
     const requestId =
       retryRequestRef.current?.fingerprint === fingerprint
         ? retryRequestRef.current.requestId
-        : crypto.randomUUID();
+        : requestUuid();
 
     retryRequestRef.current = { fingerprint, requestId };
     const sent = await onSend({
@@ -576,7 +594,7 @@ export function ScratchComposer({
           disabled={!canAttachFiles}
           errorReason={filePaste.errorReason}
           files={composerFiles}
-          limits={{ maxFiles: 10, maxFileMiB: 25, maxTotalMiB: 100 }}
+          limits={SCRATCH_STRIP_LIMITS}
           previews={filePaste.previews}
           onDismissError={filePaste.clearError}
           onRemove={filePaste.removeFile}

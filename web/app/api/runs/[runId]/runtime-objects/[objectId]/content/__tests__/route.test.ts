@@ -8,6 +8,8 @@ import {
   openRuntimeObjectContent,
 } from "@/lib/execution-host/runtime-objects";
 
+import { GET } from "../route";
+
 const RUN_ID = "run-runtime-object";
 const OBJECT_ID = "d0b23d15-a3de-49e8-a73f-5e9e96c847cb";
 
@@ -56,7 +58,6 @@ function loadedObject() {
 }
 
 async function invoke(headers?: HeadersInit): Promise<Response> {
-  const { GET } = await import("../route");
   const req = new NextRequest(
     new Request(
       `http://localhost/api/runs/${RUN_ID}/runtime-objects/${OBJECT_ID}/content`,

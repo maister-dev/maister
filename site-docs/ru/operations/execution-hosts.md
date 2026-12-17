@@ -288,9 +288,43 @@ Antigravity CLI (`agy`) пока не поддерживает изоляцию 
 
 ### Передача файлов и возможности Structured Ask
 
-Подключённые супервизоры передают объекты исполнения и вложения Черновых запусков размером до 25 МиБ последовательными окнами не более 8 МиБ по WSS и по HTTPS long polling, не блокируя управляющие сообщения, heartbeat и отмену. Если перед веб-службой MAIster работает nginx, используйте выделенный блок `location ^~ /api/scratch-runs` из `deploy/maister-web.nginx.conf` (`client_max_body_size 101m` и `proxy_buffering off`), сохраняя лимит `8m` на `/api/execution-host/v1/transfers/`.
+Подключённые супервизоры передают объекты исполнения и вложения Черновых запусков размером до 25 МиБ последовательными окнами не более 8 МиБ по WSS и по HTTPS long polling, не блокируя управляющие сообщения, heartbeat и отмену. Если перед веб-службой MAIster работает nginx, используйте два точных (закреплённых) блока из `deploy/maister-web.nginx.conf` — `location = /api/scratch-runs` и `location ~ ^/api/scratch-runs/[^/]+/messages$` — вместо широкого префиксного совпадения, чтобы лимит `101m` применялся только к этим двум маршрутам загрузки и потока запуска, остальные маршруты `/api/scratch-runs/*` сохраняли стандартные ограничения тела запроса, а `/api/execution-host/v1/transfers/` оставался на `8m`:
 
-Чтобы разрешить конкретные пары `adapter:model` для ответов с файлами в AI Structured Ask, задайте `MAISTER_STRUCTURED_ASK_FILE_RUNNERS` в службе **выполнения** (workload), а не в коннекторе. Обычные загрузки в Черновых запусках, публикация артефактов и привязки ответов форм для CLI/check работают на совместимых хостах без настройки `MAISTER_STRUCTURED_ASK_FILE_RUNNERS`. Необновлённые хосты продолжают работать в однооконном режиме до 8 МиБ и безопасно отклоняют несовместимые запросы свыше 8 МиБ или с удалёнными ссылками на файлы без нарушения активных запусков.
+```nginx
+location = /api/scratch-runs {
+    proxy_pass http://127.0.0.1:3000;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header Connection "";
+    proxy_request_buffering off;
+    proxy_buffering off;
+    proxy_cache off;
+    proxy_read_timeout 3600s;
+    client_max_body_size 101m;
+}
+
+location ~ ^/api/scratch-runs/[^/]+/messages$ {
+    proxy_pass http://127.0.0.1:3000;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header Connection "";
+    proxy_request_buffering off;
+    proxy_buffering off;
+    proxy_cache off;
+    proxy_read_timeout 3600s;
+    client_max_body_size 101m;
+}
+```
+
+Чтобы разрешить конкретные пары `adapter:model` для ответов с файлами в AI Structured Ask, задайте `MAISTER_STRUCTURED_ASK_FILE_RUNNERS` в виде списка из **1–20 уникальных** записей `adapter:model` через запятую в службе **выполнения** (workload), а не в коннекторе. На установленных хостах Linux и macOS размещайте эту переменную в `/etc/maister-supervisor/workload.env`; в macOS перезапуск службы выполнения обновляет launchd plist из `workload.env`. Обычные загрузки в Черновых запусках, публикация артефактов и привязки ответов форм для CLI/check работают на совместимых хостах без настройки `MAISTER_STRUCTURED_ASK_FILE_RUNNERS`. Некорректное значение отклоняется безопасно (fail-closed) с предупреждением в журнале и не нарушает проверку возможностей.
+
+**Порядок обновления и предупреждение о резервном копировании:** Перед обновлением сделайте совместную резервную копию PostgreSQL, каталога состояния SQLite/WAL каждого супервизора, идентификатора коннектора и хранилища рабочих копий и объектов исполнения. Сначала завершите активную работу (drain) и остановите прежние экземпляры Web, затем примените миграции PostgreSQL `0506`–`0523`, обновите и запустите все реплики Web до приёма новой работы, а после этого обновите пары служб выполнения (workload) и коннектора вместе. Обновление SQLite супервизора до **v29 является необратимым** — более старые бинарные файлы супервизора не откроют хранилище v29, поэтому сохраните резервную копию до обновления. У прежних дескрипторов рабочих копий, созданных до v29, нет сохранённого идентификатора корневого каталога: они по-прежнему обслуживают текст и загруженные объекты исполнения, но перед отправкой ссылок `file_path` завершите работу, освободите рабочую копию и выполните новое принятие (adoption) рабочей копии. Необновлённые хосты продолжают работать в однооконном режиме до 8 МиБ и безопасно отклоняют несовместимые запросы свыше 8 МиБ или с удалёнными ссылками на файлы без нарушения активных запусков.
 
 ## Подготовка выбранных серверов MCP
 

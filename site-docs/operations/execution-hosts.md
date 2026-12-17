@@ -277,9 +277,43 @@ binary and credentials present on that host.
 
 ### File transfers and Structured Ask capabilities
 
-Enrolled supervisors transfer runtime objects and Scratch attachments up to 25 MiB over sequential ≤8 MiB windows on both WSS and HTTPS long polling, keeping control frames, heartbeats, and cancellation responsive during large uploads. If you place nginx in front of MAIster Web, use the scoped `location ^~ /api/scratch-runs` block in `deploy/maister-web.nginx.conf` (`client_max_body_size 101m` and `proxy_buffering off`) while keeping `/api/execution-host/v1/transfers/` at `8m`.
+Enrolled supervisors transfer runtime objects and Scratch attachments up to 25 MiB over sequential ≤8 MiB windows on both WSS and HTTPS long polling, keeping control frames, heartbeats, and cancellation responsive during large uploads. If you place nginx in front of MAIster Web, replace any broad prefix match with the two anchored blocks from `deploy/maister-web.nginx.conf` (`location = /api/scratch-runs` and `location ~ ^/api/scratch-runs/[^/]+/messages$`) so only the two multipart upload/launch-stream routes allow `101m` while other `/api/scratch-runs/*` endpoints keep default body limits and `/api/execution-host/v1/transfers/` stays at `8m`:
 
-To qualify specific `adapter:model` pairs for AI Structured Ask file replies, set `MAISTER_STRUCTURED_ASK_FILE_RUNNERS` on the **workload** service (never on the connector). Plain Scratch uploads, artifact publication, and CLI/check form bindings work on capable hosts without setting `MAISTER_STRUCTURED_ASK_FILE_RUNNERS`. Downlevel hosts stay on single-window ≤8 MiB transfers and refuse incompatible >8 MiB or remote file-reference requests cleanly without disrupting existing Runs.
+```nginx
+location = /api/scratch-runs {
+    proxy_pass http://127.0.0.1:3000;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header Connection "";
+    proxy_request_buffering off;
+    proxy_buffering off;
+    proxy_cache off;
+    proxy_read_timeout 3600s;
+    client_max_body_size 101m;
+}
+
+location ~ ^/api/scratch-runs/[^/]+/messages$ {
+    proxy_pass http://127.0.0.1:3000;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header Connection "";
+    proxy_request_buffering off;
+    proxy_buffering off;
+    proxy_cache off;
+    proxy_read_timeout 3600s;
+    client_max_body_size 101m;
+}
+```
+
+To qualify specific `adapter:model` pairs for AI Structured Ask file replies, set `MAISTER_STRUCTURED_ASK_FILE_RUNNERS` to a comma-separated list of **1–20 unique** `adapter:model` entries on the **workload** service (never on the connector). On installed Linux and macOS hosts, store it in `/etc/maister-supervisor/workload.env`; on macOS, restarting the workload service (`maister-supervisor service stop` then start) refreshes the launchd plist from `workload.env`. Plain Scratch uploads, artifact publication, and CLI/check form bindings work on capable hosts without setting `MAISTER_STRUCTURED_ASK_FILE_RUNNERS`. Malformed values are ignored fail-closed with a warning and do not break capability discovery.
+
+**Upgrade order and backup warning:** Before upgrading to this release, take a coordinated backup of PostgreSQL, each supervisor's SQLite/WAL state directory, connector identity, and runtime/workspace storage. Drain and stop older Web writers before applying PostgreSQL migrations `0506`–`0523`, then upgrade and start all Web replicas before accepting new work, and upgrade workload and connector pairs together. Supervisor SQLite **v29 is a one-way upgrade** — older supervisor binaries refuse a v29 store, so keep your pre-upgrade backup. Existing legacy workspace handles created before v29 lack a recorded root identity: they continue to serve text and runtime-object uploads, but you must finish active work, release the workspace, and adopt a fresh workspace before sending `file_path` references on them. Downlevel hosts stay on single-window ≤8 MiB transfers and refuse incompatible >8 MiB or remote file-reference requests cleanly without disrupting existing Runs.
 
 ## Prepare the selected MCP servers
 

@@ -221,7 +221,7 @@ describe("UIA-13 web/components/chrome/scratch-launch-popover.tsx", () => {
     expect(dialogOpen()).toBe(false);
   });
 
-  it("a launch from the embedded launcher closes the dialog, navigates to the run and refreshes", () => {
+  it("the embedded launcher owns refresh while the popover closes and navigates once", () => {
     const host = mount(
       createElement(ScratchLaunchPopover, {
         label: "New scratch",
@@ -245,7 +245,7 @@ describe("UIA-13 web/components/chrome/scratch-launch-popover.tsx", () => {
 
     expect(dialogOpen()).toBe(false);
     expect(router.push).toHaveBeenCalledWith("/scratch-runs/run-42");
-    // The Desk/Rail must re-read server data to show the new workspace.
-    expect(router.refresh).toHaveBeenCalledTimes(1);
+    expect(router.push).toHaveBeenCalledTimes(1);
+    expect(router.refresh).not.toHaveBeenCalled();
   });
 });

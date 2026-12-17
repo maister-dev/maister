@@ -61,7 +61,10 @@ channels:
       description: |
         Emitted on `POST /api/scratch-runs` (`text/event-stream`, no SSE `id:`)
         once request validation and pre-stream authorization pass.
-        Only failures before the stream opens return HTTP JSON errors.
+        Only failures before the stream opens return HTTP JSON errors. On the
+        addressed branch `precondition` emits after `reserveAddressedScratch()`
+        commits so addressed commit rejections return HTTP JSON status codes;
+        on the local branch it emits before `addWorktree`.
         Later failures use an error frame even when the Run has not committed.
         On an identical `requestId` or `launchKey` replay hit, emits a single
         terminal `scratch.launch_result` frame with the authorized existing Run.
@@ -282,6 +285,7 @@ components:
     ScratchLaunchError:
       name: scratch.launch_error
       title: Sanitized post-open Scratch launch error frame
+      summary: AsyncAPI message name is `scratch.launch_error`; the serialized JSON SSE frame sets `type` to `"error"`.
       contentType: application/json
       payload:
         $ref: "#/components/schemas/ScratchLaunchErrorEvent"
@@ -537,7 +541,7 @@ components:
           format: uuid
         dialogUrl:
           type: string
-          pattern: '^/scratch-runs/[0-9a-f-]{36}$'
+          pattern: '^/scratch-runs/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
         adapter:
           type: string
           enum: [claude, codex, gemini, opencode, mimo, agy]
@@ -573,6 +577,11 @@ components:
           description: Authorized ScratchRunResponse DTO (no raw host paths or secret fields).
     ScratchLaunchErrorEvent:
       x-implementation-status: Implemented
+      description: |
+        Wire payload for the `scratch.launch_error` AsyncAPI message. Note that
+        while the message `name` is `scratch.launch_error`, the serialized SSE
+        `data:` JSON object carries `type: "error"` (per
+        `formatScratchLaunchErrorFrame`).
       type: object
       additionalProperties: false
       required: [type, code, message, retryable]

@@ -1235,7 +1235,9 @@ remove from a sibling repo that never registered it.
   [ADR-140 PR lifecycle tracking](../decisions.md#adr-140-pr-lifecycle-tracking)
   (Implemented),
   [ADR-141 Branch sync with AI conflict resolver and reopen](../decisions.md#adr-141-branch-sync-with-ai-conflict-resolver-and-reopen)
-  (Implemented).
+  (Implemented),
+  [ADR-245 Authoritative file capabilities, multi-window runtime objects, and durable Scratch input delivery](../decisions.md#adr-245-authoritative-file-capabilities-multi-window-runtime-objects-and-durable-scratch-input-delivery)
+  (Implemented; see [`scratch-input-delivery.md`](scratch-input-delivery.md) for SQLite v29 root identity, native `workspace_file_ref` confinement, and `Pending` Scratch stop quiescence).
 - ERD: [`../db/runs-domain.md`](../db/runs-domain.md) (workspaces table — base/
   target/promotion claim columns from ADR-058, lifecycle operation claim columns
   from the workbench lifecycle and ADR-148, and the Implemented ADR-140

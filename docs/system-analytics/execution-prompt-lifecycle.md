@@ -2057,7 +2057,7 @@ design and is caught by B5-retry). The per-guard table is in the D4 plan,
 
 ## Linked artifacts
 
-- [ADR-167](../decisions/adr-167.md) fixes command/receipt reuse and retention eligibility.
+- [ADR-167](../decisions/adr-167.md) fixes command/receipt reuse and retention eligibility; [ADR-245](../decisions/adr-245.md) and [scratch input delivery](scratch-input-delivery.md) govern `type: "workspace_file_ref"` prompt blocks, `allowCheckpointedAcceptedPrompt` checkpoint-interruption evidence for `NeedsInputIdle` prompts and `scratch-ask` answers, and session/workspace-scoped turn-view release.
 - [Sessions](sessions.md), [runs](runs.md), [HITL](hitl.md), and [scratch runs](scratch-runs.md) own callers and their state transitions.
 - [Supervisor OpenAPI](../api/supervisor.openapi.yaml) and [host event AsyncAPI](../api/async/execution-host-events.asyncapi.yaml) define admission, receipt, and terminal contracts.
 - `IT-*` and `CT-*` labels are specification scenario IDs; the [stabilization owner matrix](../../.ai-factory/plans/stage-ab-stabilization.md#d2-prompt-owner-and-recovery-windows) records which durable per-owner cases are executed.

@@ -386,11 +386,14 @@ export default async function ScratchRunDetailLayout({
               runId={detail.runId}
               runStatus={detail.status}
             />
-            <ScratchInspectorActions
-              lifecycleActions={detail.lifecycleActions}
-              promoteTargetBranch={promoteTargetBranch}
-              runId={detail.runId}
-            />
+            {canAct ? (
+              <ScratchInspectorActions
+                lifecycleActions={detail.lifecycleActions}
+                promoteTargetBranch={promoteTargetBranch}
+                runId={detail.runId}
+                stopLabel={tScratch("stopRun")}
+              />
+            ) : null}
           </div>
         }
         labels={shellLabels}

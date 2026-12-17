@@ -57,12 +57,17 @@ Migration `0161_runtime_object_retention` adds the singleton
 retention sweep advances past protected objects and records why each was kept.
 See the [fair retention contract](../system-analytics/execution-runtime-objects.md#fair-retention-implemented--s36).
 
-Migration `0520_scratch_provisional_tombstones` indexes pending attachments in
-the same keyset order. An abandoned or blocked Scratch capture can surrender a
+Migration `0520_scratch_provisional_tombstones` indexes pending attachments in the same
+keyset order (`execution_runtime_objects_pending_attachments_idx`) and extends
+`execution_runtime_objects_metadata_state_check` for unsealed provisional
+tombstones. Migration `0509` adds composite ownership. Migration `0523` applies the remaining parent immutability, null-FK and writer guards. An abandoned or blocked Scratch capture can surrender a
 run-scoped reservation once its exact assignment, epoch, object, generation and
 declared size/hash match and no command or reference still holds it. Deleting
 and deleted rows preserve the original declaration and any ACK seal. An
 unsealed reservation retains null size, hash and seal time throughout cleanup.
+For multi-window relay constraints (`execution_host_read_relays_mw_transfer_uq`
+and `execution_host_read_relays_transfer_ck` from `0506_stage_d_multi_window_relay`),
+see the [multi-window relay and Scratch persistence table](../database-schema.md#multi-window-relay-and-scratch-input-delivery-persistence-implemented--adr-245).
 
 Migration `0523_scratch_input_writer_guards` requires the Scratch delivery
 writer capability for protected mutations. Ownership checks cover parent

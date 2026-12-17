@@ -8961,15 +8961,19 @@ paths:
       tags: [scratch-runs]
       summary: Implemented — list scratch-run launch choices (also the M18 board branch source)
       description: |
-        Requires an active session (`requireActiveSession` — session-authed and
-        project-read-scoped; an unauthenticated request returns `401`). Returns
-        only projects, platform ACP runners, base branches, and capabilities
-        visible to the caller. The shared branch catalog omits private Scratch
-        refs and unrecognized managed refs. Secret provider fields are never returned.
-        Optional `projectId` filters the response after membership is verified
-        — a project outside the caller's visible set returns `409`
-        (`PRECONDITION`). Response values are hints for the launcher;
-        `POST /api/scratch-runs` revalidates every identifier from server state.
+        Requires an active session (`requireActiveSession`; an unauthenticated
+        request returns `401`) and project `launchRun` permission (`member` or
+        above, matching `GET /api/runs/launch-options`; global admins see all
+        non-archived projects). Returns only launchable projects, platform ACP
+        runners, base branches, and capabilities visible to the caller, with
+        `Cache-Control: private, no-store`. The shared branch catalog omits
+        private Scratch refs and unrecognized managed refs. Secret provider
+        fields are never returned. Optional `projectId` is checked before
+        returning (even when the caller has no launchable projects) — a project
+        outside the caller's `launchRun`-authorized set returns `409`
+        (`PRECONDITION`) without echoing the raw `projectId`. Response values
+        are hints for the launcher; `POST /api/scratch-runs` revalidates every
+        identifier from server state.
 
         Task launch uses `GET /api/runs/launch-options` as of ADR-085. Scratch
         launch-options remain the scratch-workspace source and still expose the
@@ -9004,7 +9008,7 @@ paths:
                   - $ref: "#/components/schemas/BranchOptions"
                   - $ref: "#/components/schemas/ScratchLaunchOptionsResponse"
         "400":
-          description: Invalid placement selector or conflicting query parameters (CONFIG).
+          description: 'Invalid placement selector or conflicting query parameters (`CONFIG`, `details.reason: "invalid_placement"`).'
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
@@ -9014,9 +9018,17 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "409":
           description: |
-            Filtered project unavailable or selected machine unknown, revoked
-            or outside the caller's project scope (`PRECONDITION`). No candidate
-            details are returned.
+            Filtered project unavailable (without echoing raw `projectId`) or
+            selected machine unknown, revoked, or outside the caller's project
+            scope (`PRECONDITION`, `details.reason: "host_ineligible"`). No
+            candidate details are returned.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
+        "503":
+          description: |
+            Selected execution host unavailable/pressured or platform default
+            ACP runner not configured (`EXECUTOR_UNAVAILABLE`).
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
@@ -9063,16 +9075,27 @@ paths:
         launching another session or issuing a prompt before the handoff commits.
 
         Accepts JSON for text/metadata-only launches and multipart form data
-        for binary uploads. Multipart requests carry a JSON `payload` field
-        matching `PostScratchRunBody` plus `files` parts. Web commits the input
-        manifest and temporary bytes with the Run. Publication replaces staged
-        bytes with Run-scoped attachment objects before the first prompt.
+        for binary uploads. Cookie-backed requests (both JSON and multipart)
+        require a same-origin `Origin` or `Sec-Fetch-Site` header (`403
+        UNAUTHORIZED`, `details.reason: "launch_interactive_origin_required"`).
+        Optional `placement` (`TaskLaunchPlacementV2`) selects inherited policy
+        (omit), Auto (`{ kind: "anyEligible" }`), or an explicit pinned host
+        (`{ kind: "pinned", executionHostId }`). Optional `requestId` UUID
+        deduplicates ordinary retries strictly separately from `launchKey`
+        (never conferring `product_scratch` capability). Multipart requests
+        carry a JSON `payload` field matching `PostScratchRunBody` plus `files`
+        parts. Web commits the input manifest and temporary bytes with the Run.
+        Publication replaces staged bytes with Run-scoped attachment objects
+        before the first prompt.
 
         The launch POST opens its own `text/event-stream` after initial checks.
         Progress frames have `type: scratch.launch_progress`, a stage and an
-        optional adapter. Local progress starts with `precondition`,
-        `worktree_created` and `materializing`. On commit, `spawning` (local)
-        or `workspace_preparing` (addressed) supplies both `runId` and
+        optional adapter. On the local branch `precondition` is emitted before
+        `addWorktree`, followed by `worktree_created` and `materializing`. On
+        the addressed branch `precondition` is emitted after
+        `reserveAddressedScratch()` commits, so addressed commit rejections
+        return HTTP JSON status codes. On commit, `spawning` (local) or
+        `workspace_preparing` (addressed) supplies both `runId` and
         `dialogUrl`. Only an acknowledged local session emits `session_ready`.
         An addressed launch can return `Pending` with dialog status `Starting`.
         A replay can return only the terminal `scratch.launch_result` frame.
@@ -9114,7 +9137,7 @@ paths:
                   SSE frames, one per `data: <json>\n\n` line (no `id:` —
                   not durable). See the operation description for the frame union.
         "400":
-          description: Malformed JSON, multipart payload, or schema (`CONFIG`).
+          description: 'Malformed JSON, multipart payload, or schema (`CONFIG`, e.g. `details.reason: "validation_error"` when combining `launchKey` and `requestId`, sending lone UTF-16 surrogates, or attaching `files` with an empty `prompt`, or `"invalid_placement"` for invalid placement selectors).'
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
@@ -9128,9 +9151,21 @@ paths:
             (`CONFLICT` / `PRECONDITION`). Includes invisible project,
             invalid branch, `{ visibility: "private", linkedTaskId }`
             (`PRECONDITION { reason: "linked_task_requires_project_visibility" }`),
-            mismatched `visibility` on `launchKey` replay (`CONFLICT`),
-            initial `uploadedFiles` on an addressed remote supervisor
-            (`PRECONDITION { reason: "workspace_protocol_unsupported" }`),
+            mismatched payload or `visibility` on replay
+            (`CONFLICT`, `request_id_conflict` / `launch_key_conflict`),
+            unknown/foreign/revoked/retired/out-of-scope pinned host
+            (`PRECONDITION`, uniform `host_ineligible`),
+            host lacking required preparation, data-plane, multi-window upload,
+            or workspace file-reference capability
+            (`PRECONDITION`, `workspace_protocol_unsupported`,
+            `data_plane_unsupported`, `multi_window_upload_unsupported`,
+            `workspace_file_ref_unsupported`), stale/missing capability evidence
+            or inactive outbound lease (`evidence_stale_or_missing`,
+            `outbound_lease_inactive`), host pressure (`host_pressured`),
+            `addressed_stop_pending`, `runner_unqualified` /
+            `launch_runner_readiness_required`, `workspace_input_changed` /
+            `launch_workspace_changed`, `sender_grant_revoked`,
+            `invalid_file_reference`, `invalid_media`, `file_limit_exceeded`,
             invalid filename/path, too many files, oversized file, and
             oversized total multipart payload.
           content:
@@ -9422,9 +9457,13 @@ paths:
         message content and attachment refs only. It MUST NOT include session
         ids, project slug, worktree path, step id, or message sequence.
         Accepts JSON or multipart with JSON `payload` and optional `files`.
-        Empty content requires a file part or a `file_path` attachment.
-        Notes and issue URLs alone are insufficient. Authorized retries return
-        their accepted outcome even if the original host is no longer online.
+        Cookie-backed requests (both JSON and multipart) require a same-origin
+        `Origin` or `Sec-Fetch-Site` header (`403 UNAUTHORIZED`,
+        `launch_interactive_origin_required`). Optional `requestId` UUID
+        deduplicates retries per actor and Run. Empty content requires a file
+        part or a `file_path` attachment. Notes and issue URLs alone are
+        insufficient. Authorized retries return their accepted outcome even if
+        the original host is no longer online.
       operationId: postScratchRunMessage
       parameters:
         - name: runId
@@ -9455,7 +9494,7 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/ScratchMessageResponse" }
         "400":
-          description: Malformed JSON, multipart payload, or schema (`CONFIG`).
+          description: 'Malformed JSON, multipart payload, or schema (`CONFIG`, `details.reason: "validation_error"`, e.g. empty content without a file or `file_path`, or lone UTF-16 surrogates).'
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
@@ -9469,10 +9508,17 @@ paths:
           description: |
             Scratch run not found, not scratch, `Starting`, `NeedsInput` or
             terminal dialog, a busy local-package assistant run, no live host
-            session, invalid upload filename/path, too many files, oversized
-            file, or oversized total multipart payload (`PRECONDITION` /
-            `CONFLICT`). A message to a project scratch dialog whose turn is
-            running is never refused — it is steered or queued (ADR-182).
+            session, `request_id_conflict`, `addressed_stop_pending`,
+            `context_exhausted`, `sender_grant_revoked`,
+            `data_plane_unsupported`, `multi_window_upload_unsupported`,
+            `workspace_file_ref_unsupported`, `evidence_stale_or_missing`,
+            `outbound_lease_inactive`, `host_pressured`,
+            `workspace_input_changed`, `invalid_file_reference`,
+            `invalid_media`, `file_limit_exceeded`, invalid upload
+            filename/path, too many files, oversized file, or oversized total
+            multipart payload (`PRECONDITION` / `CONFLICT`). A message to a
+            project scratch dialog whose turn is running is never refused — it
+            is steered or queued (ADR-182).
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
@@ -10884,7 +10930,14 @@ paths:
                     code: PRECONDITION
                     message: Artifact payload is gone (file deleted).
         "416":
-          description: The execution-object Range header is malformed or unsatisfiable.
+          description: 'The execution-object Range header is malformed or unsatisfiable (`PRECONDITION`, `details: { reason: "runtime_object_range_invalid" }`). `Content-Range` is included only after authorization when the object size is known.'
+          headers:
+            Cache-Control:
+              schema: { type: string, enum: ["private, no-store"] }
+            Content-Range:
+              required: false
+              description: Present after authorization as `bytes */<sizeBytes>` when size is known.
+              schema: { type: string, pattern: "^bytes \\*/[0-9]+$" }
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
@@ -10952,18 +11005,27 @@ paths:
         Source access is checked again before each emitted chunk/batch; revocation
         terminates the stream and cancels upstream reads without retaining DB locks.
         Project runs require `readRepoFiles`; projectless assistant runs require
-        the authenticated creator. Company Runs require current explicit `assignments:read`
+        the authenticated active creator (rechecked during streaming). Company Runs require current explicit `assignments:read`
         and exact retained assignment-input/source access, rechecked before emitted chunks.
         Missing/unauthorized company Runs or incomplete captures return concealed 404;
-        unavailable inherited sources return 409. The host is selected from the catalogue, never
-        a URL or request-body value. A full response is bounded to 8 MiB; larger
-        objects require one valid inclusive byte range. Response headers include
+        unavailable inherited sources return 409. Provisional (unlinked) Scratch
+        attachment objects are checked after actor authorization and return
+        concealed `404` (`run_unavailable`). The host is selected from the catalogue, never
+        a URL or request-body value. (Implemented — ADR-245) Full-object and
+        single-range reads (including open-ended `Range: bytes=0-`) are streamed
+        up to 25 MiB (`26,214,400` bytes). Reads up to 8 MiB fetch a single
+        window; larger full or multi-window range reads assemble sequential
+        verified <=8 MiB windows pinned to the same `(generation, ETag,
+        Repr-Digest)` into a private anonymous whole-object spool (bounded per
+        Web process to **4** concurrent spool slots and **128 MiB** total spool
+        bytes, eagerly unlinked on POSIX). Response headers include
         `Content-Digest`, `Repr-Digest` and a strong generation/hash `ETag`.
         (Implemented — AB-15) Before success, the manager checks representation
         identity and exact range/size against its catalogue, then hashes actual
-        response bytes into an anonymous private spool (8 MiB per response,
-        two active ordinary delivery spools). The verification slot is released
-        when the size and digest checks finish. Content-Digest covers the selected response bytes;
+        response bytes into the anonymous private spool (8 MiB per ordinary
+        single-window response, two active ordinary delivery spools). The verification slot is released
+        when the size and digest checks finish, and the whole-object spool is
+        released on EOF, cancellation/abort, or failure. Content-Digest covers the selected response bytes;
         Repr-Digest covers the full representation. Encoded bodies, malformed or
         duplicate digests, and full-body range fallback are refused. Both content
         routes propagate cancellation and release temporary descriptors on EOF,
@@ -10991,8 +11053,8 @@ paths:
           required: false
           schema: { type: string, pattern: "^bytes=[0-9]+-[0-9]*$" }
       responses:
-        "200": { description: Full bytes for a bounded object. }
-        "206": { description: Requested bounded byte range. }
+        "200": { description: "Full verified streamed bytes for an object up to 25 MiB." }
+        "206": { description: "Requested verified streamed byte range (up to 25 MiB, including open-ended ranges)." }
         "409":
           $ref: "#/components/responses/Precondition"
         "401": { $ref: "#/components/responses/Unauthenticated" }
@@ -11007,12 +11069,28 @@ paths:
             description: Runtime-object representation or actual response bytes fail integrity verification (`runtime_object_integrity_mismatch`). Missing host bytes are 404 (`runtime_object_missing`) with the catalogue retained.,
           }
         "416":
-          description: 'Range is malformed or unsatisfiable (`PRECONDITION { reason: "runtime_object_range_invalid" }` across both direct and outbound execution-host gateways; no full-body fallback).'
+          description: 'Range is malformed or unsatisfiable (`PRECONDITION`, `details: { reason: "runtime_object_range_invalid" }` across both direct and outbound execution-host gateways; no full-body fallback). `Content-Range` is included only after authorization when the object size is known.'
+          headers:
+            Cache-Control:
+              schema: { type: string, enum: ["private, no-store"] }
+            Content-Range:
+              required: false
+              description: Present after authorization as `bytes */<sizeBytes>` when size is known.
+              schema: { type: string, pattern: "^bytes \\*/[0-9]+$" }
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
         "503":
-          { description: The selected execution host transport is unavailable. }
+          description: |
+            The selected execution host transport is unavailable or the
+            whole-object read spool is busy/failed (internally mapped from
+            `EXECUTOR_UNAVAILABLE`, including `runtime_object_read_pressure`
+            when the 4-slot / 128 MiB spool budget is exhausted and
+            `runtime_object_spool_failed`; the response body returns
+            `{ code: "EXECUTOR_UNAVAILABLE", message }`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
 
   /api/runs/{runId}/promote:
     post:
@@ -33770,6 +33848,14 @@ paths:
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
+        "413":
+          description: 'Attachment exceeds the 8 MiB (`8,388,608` bytes) passive inline preview limit; checked from metadata before fetching bytes from the execution host (use `view=original`; `PRECONDITION`, `details: { reason: "preview_too_large" }`, `Cache-Control: private, no-store`).'
+          headers:
+            Cache-Control:
+              schema: { type: string, enum: ["private, no-store"] }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
         "415":
           description: 'Attachment is not a previewable passive image (use `view=original`).'
           content:
@@ -46870,16 +46956,6 @@ components:
           type: string
           nullable: true
           description: Rootless artifact reference for uploaded files. Absolute storage paths are never returned.
-        ordinal:
-          type: integer
-          minimum: 0
-          nullable: true
-          description: "(Implemented — ADR-245) Zero-based turn attachment ordinal; null for pre-0507 historical rows."
-        runtimeObjectId:
-          type: string
-          format: uuid
-          nullable: true
-          description: "(Implemented — ADR-245) Run-scoped attachment runtime object ID for uploaded files."
         createdAt: { type: string, format: date-time }
     PostScratchRunBody:
       type: object
@@ -46994,30 +47070,6 @@ components:
           type: array
           maxItems: 20
           items: { $ref: "#/components/schemas/ScratchAttachmentInput" }
-    PromptContentBlock:
-      description: |
-        (Designed — capability composer, FR-D4/D5) One ACP prompt content block,
-        mirroring the ACP content-block union the supervisor forwards verbatim:
-        a `text` block, or a file reference as `resource_link` (URI only) or
-        `resource` (embedded contents).
-      type: object
-      required: [type]
-      additionalProperties: true
-      properties:
-        type: { type: string, enum: [text, resource_link, resource] }
-        text: { type: string, description: "Present for a text block." }
-        uri:
-          type: string
-          description: >-
-            Present for `resource_link`/`resource`; a worktree-confined path/URI
-            (server validates confinement, reusing the artifacts payload
-            confinement pattern).
-        name:
-          {
-            type: string,
-            description: Optional display name for a resource link.,
-          }
-        mimeType: { type: string }
     AvailableCommand:
       description: |
         (Designed — capability composer, FR-A2) One entry of the live ACP

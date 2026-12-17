@@ -17,6 +17,7 @@ export interface ScratchInspectorActionsProps {
   runId: string;
   lifecycleActions: WorkbenchLifecycleActionId[];
   promoteTargetBranch: string;
+  stopLabel?: string;
 }
 
 // The scratch run's interactive action group inside the shared inspector
@@ -29,6 +30,7 @@ export function ScratchInspectorActions({
   runId,
   lifecycleActions,
   promoteTargetBranch,
+  stopLabel,
 }: ScratchInspectorActionsProps): ReactElement {
   const t = useTranslations("scratch");
   const tGit = useTranslations("workbenchGit.errors");
@@ -88,6 +90,7 @@ export function ScratchInspectorActions({
           className="rounded-[6px] border border-line bg-paper p-2"
           runId={runId}
           runKind="scratch"
+          stopLabel={stopLabel ?? t("stopRun")}
           variant="detail"
         />
       ) : null}

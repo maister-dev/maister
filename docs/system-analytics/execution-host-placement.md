@@ -92,3 +92,4 @@ An omitted placement inherits at submission. A legacy host ID explicitly pins. S
 - [Workspaces](workspaces.md)
 - [Existing placement policy](../../web/lib/execution-host/project-preference.ts)
 - [Stage D traceability](execution-host-stage-d-traceability.md)
+- [Scratch input delivery](scratch-input-delivery.md) and [ADR-245](../decisions/adr-245.md) (shared `isPinnedHostInProjectScope` / `host_ineligible` guard before health probes, `launchRun` on `GET /api/scratch-runs/launch-options`, and host-scoped Scratch discovery parity)

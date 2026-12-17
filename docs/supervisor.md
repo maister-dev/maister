@@ -1808,20 +1808,39 @@ never enter the protocol or the log. Procedure and phases:
 operator runbook: [`deployment.md`](deployment.md#14-stage-b-execution-data-cut-over-upgrade-from-stage-a).
 
 **Multi-window uploads, capability freshness, and `workspace_file_ref` (Implemented — ADR-245).**
-`GET /capabilities` optionally includes `hostKey`, `bootId`, `storeId`,
-`multiWindowUploadV2`, and `workspaceFileRefV1` alongside the validated
-`structuredAskMediaVersion` / `structuredAskFileRunners` tuple (malformed
-`MAISTER_STRUCTURED_ASK_FILE_RUNNERS` degrades fail-closed with a WARN log and
-never returns HTTP 500; workload service templates forward the variable strictly
-to the workload process). Negotiated `multiWindowUploadV2` streams outbound
-uploads up to 25 MiB across sequential ≤8 MiB `HostWindowOffer`/`HostWindowAck`
-windows into one local workload `PUT /runtime-objects/{id}/content`, preserving
-`phase = "accepted"` receipts on mid-stream socket truncation for restart-from-zero
-while committing terminal `rejected` on complete-length digest mismatch.
-Negotiated `workspace_file_ref` prompt blocks resolve workspace-relative
-`file_path` references on the owning supervisor using race-safe `O_NOFOLLOW`
-confinement into a pinned turn-bound private read-only view, blocking the entire
-turn with zero ACP invocations if any item fails verification. See
+`GET /capabilities` sets `Vary: x-maister-capability-profile, x-maister-execution-host-key`
+and, when capability profile 2 is requested (`x-maister-capability-profile: 2`
+or negotiated `capabilities.profile.v2`), includes `hostKey`, `bootId`,
+`storeId`, `multiWindowUploadV2`, and `workspaceFileRefV1` alongside the
+validated `structuredAskMediaVersion` / `structuredAskFileRunners` tuple
+(parsed by the shared hand-written TypeScript parser in
+`runtime/structured-ask-capability.ts`; `hostKey`, `bootId`, and `storeId` are
+coupled and required together whenever any profile-2 identity field or flag is
+present). Malformed `MAISTER_STRUCTURED_ASK_FILE_RUNNERS` (outside 1–20
+unique `adapter:model` entries) degrades fail-closed with a WARN log and never
+returns HTTP 500; installed workload service templates read it strictly in the
+workload process (`/etc/maister-supervisor/workload.env` on Linux and macOS,
+where starting the workload refreshes the macOS launchd plist; never in the
+connector). Negotiated `delivery.object-upload.multi-window.v2` streams
+outbound uploads up to 25 MiB across sequential ≤8 MiB
+`HostWindowOffer`/`HostWindowAck` windows (`eob2` on WSS, `eot2` on HTTPS) into
+one local workload `PUT /runtime-objects/{id}/content`, returning retryable
+`503 EXECUTOR_UNAVAILABLE` (`runtime_object_upload_interrupted`) and preserving
+`phase = "accepted"` receipts on mid-stream socket truncation for
+restart-from-zero while committing terminal `rejected` on complete-length
+digest mismatch. `DELETE /runtime-objects/{id}` validates the envelope before
+checking object absence so `runtime_object_missing` records a rejected receipt
+for lost-reserve recovery. Negotiated `type: "workspace_file_ref"` prompt blocks
+(`{ type, relativePath, ordinal, name?, mimeType?, description? }`,
+`additionalProperties: false`) resolve workspace-relative `file_path`
+references on the owning supervisor using the native confinement helper
+(`deploy/maister-confined-read.c` with `openat2`/`openat` on Linux/macOS and
+the `read-confined` subcommand in `deploy/windows/` on Windows) into a
+spool-budgeted, pinned turn-bound private read-only view stored in
+`TurnWorkspaceViewStore` under `stateDirReal ?? runtimeRoot` (released per
+session/workspace scope rather than wiping sibling sessions), blocking the
+entire turn with `409 PRECONDITION` (`invalid_file_reference`) and zero ACP
+invocations if any item fails verification. See
 [`system-analytics/scratch-input-delivery.md`](system-analytics/scratch-input-delivery.md).
 
 ## Limitations on POC

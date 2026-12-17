@@ -14,26 +14,7 @@ import { CheckboxField } from "@/components/ui/checkbox-field";
 import { ModalSurface } from "@/components/ui/modal";
 import { TextareaField } from "@/components/ui/text-field";
 import { apiErrorText, readApiErrorBody } from "@/lib/api-error";
-import { attachmentSummary } from "@/lib/scratch-runs/dialog";
-
-function requestUuid(): string {
-  // getRandomValues is available on self-hosted HTTP origins as well as HTTPS.
-  const bytes = crypto.getRandomValues(new Uint8Array(16));
-
-  bytes[6] = (bytes[6] & 0x0f) | 0x40;
-  bytes[8] = (bytes[8] & 0x3f) | 0x80;
-  const hex = Array.from(bytes, (byte) =>
-    byte.toString(16).padStart(2, "0"),
-  ).join("");
-
-  return [
-    hex.slice(0, 8),
-    hex.slice(8, 12),
-    hex.slice(12, 16),
-    hex.slice(16, 20),
-    hex.slice(20),
-  ].join("-");
-}
+import { attachmentSummary, requestUuid } from "@/lib/scratch-runs/dialog";
 
 export function ScratchBranchDialog({
   message,

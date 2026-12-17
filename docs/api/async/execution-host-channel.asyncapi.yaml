@@ -12,7 +12,8 @@ servers:
 defaultContentType: application/json
 channels:
   /api/execution-host/v1/channel:
-    description: Web perspective. Upgrade with maister.execution-host.v1 and the Authorization bearer
+    description: >
+      Web perspective. Upgrade with maister.execution-host.v1 and the Authorization bearer
       eho1.<offerId>. Negotiate and activate separately before command delivery. Submit event pages and
       acknowledgement confirmations as command replies. WebSocket ping/pong handles liveness. The subordinate
       data socket is ticket scoped. A host that receives an openRuntimeObjectContent or
@@ -25,13 +26,28 @@ channels:
       corresponding read reply on the control channel carries the status, Range and integrity
       headers. A single-window upload starts at offset zero and returns sealed metadata under
       the original command ID. An empty object uses the same authenticated socket with zero byte
-      frames. The connector forwards capability profile 2 to its workload only
-      when capabilities.profile.v2 is in the agreed operations. Earlier peers
-      receive the legacy response without identity or transfer extensions.
-      When multiWindowUploadV2 is negotiated (Implemented — ADR-245), uploads up to 25 MiB
-      stream sequentially across at most four <=8 MiB HostWindowOffer frames paired with non-fatal
-      HostWindowAck frames under a fixed 120s attempt / 20s window / 15s ticket / 20s final-reply
-      budget.
+      frames. The connector forwards capability profile 2
+      (x-maister-capability-profile: 2) to its workload only when
+      capabilities.profile.v2 is in the agreed operations; profile 2 gates
+      hostKey, bootId, storeId, multiWindowUploadV2, and workspaceFileRefV1
+      (hostKey, bootId, and storeId are coupled and required together whenever
+      any profile-2 identity field or flag is present). Earlier peers receive
+      the legacy response without identity or transfer extensions. When
+      delivery.object-upload.multi-window.v2 is negotiated (Implemented —
+      ADR-245), uploads up to 25 MiB stream sequentially across at most four
+      <=8 MiB HostWindowOffer frames paired with non-fatal HostWindowAck frames
+      (reason tokens matching ^[a-z0-9_]{1,128}$) under a fixed 120s attempt /
+      20s window / 15s single-use ticket (capped by remaining window and attempt
+      time) / 20s final-reply budget. Multi-window WSS data sockets authenticate
+      with Authorization Bearer eob2.<transferId>.<86-char-base64url-sig>
+      (canonical 86-character unpadded base64url Ed25519 signature over the
+      maister.execution-host.data.v2 JSON array tuple); HTTPS polling downloads
+      GET /api/execution-host/v1/transfers/{id} with Bearer
+      eot2.<86-char-base64url-sig> over maister.execution-host.https-window.v2,
+      verifying RFC 9530 Content-Digest (windowSha256) against window bytes and
+      Repr-Digest / ETag ("<generation>-<objectSha256>") against the full
+      object. For sizeBytes === 0, HTTP Range and Content-Range headers are
+      omitted (HTTP 200; JSON null is placed in the signed eot2 range slot).
     publish:
       operationId: stageDWebReceives
       message:

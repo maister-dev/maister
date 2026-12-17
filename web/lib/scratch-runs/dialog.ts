@@ -18,6 +18,28 @@ import {
 // scratch conversation, composer, and permission-panel components (M35 T3.2).
 // No server-only imports — this module is consumed by client components.
 
+export function requestUuid(): string {
+  if (typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  // getRandomValues is available on self-hosted HTTP origins as well as HTTPS.
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = Array.from(bytes, (byte) =>
+    byte.toString(16).padStart(2, "0"),
+  ).join("");
+
+  return [
+    hex.slice(0, 8),
+    hex.slice(8, 12),
+    hex.slice(12, 16),
+    hex.slice(16, 20),
+    hex.slice(20),
+  ].join("-");
+}
+
 export type ScratchDialogStatus =
   | "Starting"
   | "WaitingForUser"
@@ -33,7 +55,8 @@ export type ScratchPreCreateStage =
   | "pending_inputs"
   | "ready_for_create"
   | "claimed_for_create"
-  | "create_issued";
+  | "create_issued"
+  | "blocked";
 
 export type ScratchStartupStage =
   | "preparing_workspace"
@@ -183,8 +206,11 @@ export type ApiError = {
   };
 };
 
-const SCRATCH_ERROR_REASON_KEYS: Readonly<Record<string, string>> = {
+export const SCRATCH_ERROR_REASON_KEYS: Readonly<Record<string, string>> = {
   workspace_protocol_unsupported: "errors.workspace_protocol_unsupported",
+  multi_window_upload_unsupported: "errors.multi_window_upload_unsupported",
+  workspace_file_ref_unsupported: "errors.workspace_protocol_unsupported",
+  data_plane_unsupported: "errors.data_plane_unsupported",
   runner_unqualified: "errors.runner_unqualified",
   launch_runner_readiness_required: "errors.runner_unqualified",
   file_limit_exceeded: "errors.file_limit_exceeded",
@@ -196,17 +222,24 @@ const SCRATCH_ERROR_REASON_KEYS: Readonly<Record<string, string>> = {
   invalid_file_reference: "errors.invalid_file_reference",
   transfer_interrupted: "errors.transfer_interrupted",
   pending_recovery: "errors.pending_recovery",
+  addressed_stop_pending: "errors.addressed_stop_pending",
   unsafe_to_retry: "errors.unsafe_to_retry",
   workspace_input_changed: "errors.workspace_input_changed",
+  launch_workspace_changed: "errors.launch_workspace_changed",
   request_id_conflict: "errors.request_id_conflict",
   launch_key_conflict: "errors.launch_key_conflict",
   capacity_exhausted: "errors.capacity_exhausted",
   launch_execution_host_capacity: "errors.capacity_exhausted",
+  host_pressured: "errors.host_pressured",
   host_unavailable: "errors.host_unavailable",
   launch_execution_host_unavailable: "errors.host_unavailable",
   launch_execution_host_draining: "errors.host_unavailable",
   project_binding_required: "errors.host_unavailable",
   facade_web_unreachable: "errors.host_unavailable",
+  evidence_stale_or_missing: "errors.evidence_stale_or_missing",
+  outbound_lease_inactive: "errors.outbound_lease_inactive",
+  host_ineligible: "errors.host_ineligible",
+  invalid_placement: "errors.invalid_placement",
   launch_interactive_origin_required:
     "errors.launch_interactive_origin_required",
   context_exhausted: "errors.context_exhausted",
@@ -248,7 +281,7 @@ export function pendingStartupStage(args: {
     return null;
   }
 
-  if (args.errorCode) {
+  if (args.preCreateStage === "blocked" || Boolean(args.errorCode)) {
     return "blocked";
   }
 
@@ -289,12 +322,9 @@ export function hasScratchFileReference(attachments: unknown): boolean {
 export function stableScratchFilesFingerprint(files: readonly File[]): string {
   if (files.length === 0) return "";
 
-  return files
-    .map(
-      (file, index) =>
-        `${index}:${file.name}:${file.size}:${file.type}:${file.lastModified}`,
-    )
-    .join("|");
+  return JSON.stringify(
+    files.map((file) => [file.name, file.size, file.type, file.lastModified]),
+  );
 }
 
 // ADR-175 2026-09-26: a Recover refused because the run is not `Crashed` names
@@ -379,6 +409,7 @@ export function lifecycleActionsForScratchDetail(
     runKind: "scratch",
     runStatus: detail.run.status,
     scratchDialogStatus: detail.scratch.dialogStatus,
+    scratchPreCreateStage: detail.scratch.preCreateStage ?? null,
     hasWorkspace: detail.workspace !== null,
     workspaceRemoved: detail.workspace?.removedAt !== null,
     workspaceArchived: false,

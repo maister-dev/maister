@@ -48,6 +48,7 @@ import {
   canCompose,
   canSendWhileBusy,
   errorText,
+  pendingStartupStage,
   recoverErrorText,
   hitlErrorText,
   queuedMessageUnsendable,
@@ -73,6 +74,9 @@ import {
 } from "@/lib/hitl-response-contract";
 
 const DETAIL_REFRESH_COALESCE_MS = 250;
+// Matches runtime/object-integrity.ts MAX_OBJECT_RESPONSE_BYTES without pulling
+// Buffer-using helpers into the client bundle.
+const MAX_INLINE_IMAGE_PREVIEW_BYTES = 8 * 1024 * 1024;
 
 const shell =
   "rounded-lg border border-line-soft bg-[color-mix(in_oklab,var(--ivory)_35%,var(--paper))]";
@@ -464,7 +468,9 @@ function ScratchConversationView({
           attachment.kind === "uploaded_file" &&
           !attachment.livePreviewCapture &&
           (attachment.mimeType === "image/png" ||
-            attachment.mimeType === "image/jpeg")
+            attachment.mimeType === "image/jpeg") &&
+          (attachment.byteSize === null ||
+            attachment.byteSize <= MAX_INLINE_IMAGE_PREVIEW_BYTES)
         ) {
           imageAttachments.push({
             id: attachment.id,
@@ -593,7 +599,7 @@ function ScratchConversationView({
               ),
             );
           } else {
-            setError(t("errorGeneric"));
+            setError(apiErrorText(errBody, tApiErrors));
           }
 
           return false;
@@ -646,8 +652,13 @@ function ScratchConversationView({
         });
 
         if (!response.ok) {
+          const errBody = await readApiErrorBody(response);
+          const recoverKey = recoverErrorText(errBody);
+
           setError(
-            t(recoverErrorText(await response.json().catch(() => null))),
+            recoverKey !== "errorGeneric"
+              ? t(recoverKey)
+              : apiErrorText(errBody, tApiErrors),
           );
 
           return false;
@@ -666,7 +677,14 @@ function ScratchConversationView({
         setPendingAction(null);
       }
     },
-    [navigate, onMessageSettled, resolvedRecoverEndpoint, router, t],
+    [
+      navigate,
+      onMessageSettled,
+      resolvedRecoverEndpoint,
+      router,
+      t,
+      tApiErrors,
+    ],
   );
 
   const interrupt = useCallback(async (): Promise<boolean> => {
@@ -683,7 +701,14 @@ function ScratchConversationView({
       });
 
       if (!response.ok) {
-        setError(t(errorText(await response.json().catch(() => null))));
+        const errBody = await readApiErrorBody(response);
+        const interruptKey = errorText(errBody);
+
+        setError(
+          interruptKey !== "errorGeneric"
+            ? t(interruptKey)
+            : apiErrorText(errBody, tApiErrors),
+        );
 
         return false;
       }
@@ -696,7 +721,7 @@ function ScratchConversationView({
 
       return false;
     }
-  }, [messageBodyExtras, resolvedInterruptEndpoint, t]);
+  }, [messageBodyExtras, resolvedInterruptEndpoint, t, tApiErrors]);
 
   const pendingHitl = detail?.pendingHitl;
 
@@ -852,6 +877,28 @@ function ScratchConversationView({
     );
   }
 
+  const startupStage = pendingStartupStage({
+    runStatus: detail.run.status,
+    dialogStatus: status,
+    preCreateStage: detail.scratch.preCreateStage ?? null,
+    errorCode: detail.scratch.errorCode,
+  });
+  const startupBlocked = startupStage === "blocked";
+  const blockedReasonKey = detail.scratch.errorCode
+    ? errorText({ reason: detail.scratch.errorCode })
+    : "errorGeneric";
+  const blockedDetail =
+    blockedReasonKey !== "errorGeneric"
+      ? t(blockedReasonKey)
+      : detail.scratch.errorCode
+        ? apiErrorText(
+            {
+              code: detail.scratch.errorCode,
+              reason: detail.scratch.errorMetadata?.reason,
+            },
+            tApiErrors,
+          )
+        : null;
   const showStreamLiveness =
     (detail.run.status === undefined || isLiveRunStatus(detail.run.status)) &&
     liveness !== undefined &&
@@ -1035,7 +1082,9 @@ function ScratchConversationView({
               </Button>
             );
           }}
-          running={status === "Running" || status === "Starting"}
+          running={
+            status === "Running" || (status === "Starting" && !startupBlocked)
+          }
           structuredAskActor={structuredAskActor}
           userLabel={detail.run.createdByDisplayName}
         />
@@ -1129,6 +1178,19 @@ function ScratchConversationView({
         </div>
       ) : null}
 
+      {status === "Starting" && startupBlocked ? (
+        <div
+          className="mx-4 mt-3 min-w-0 rounded-lg border border-amber-line bg-amber-soft px-3 py-2 text-[12px] leading-[1.5] text-ink"
+          data-testid="scratch-startup-blocked"
+          role="alert"
+        >
+          <p>{t("startupBlockedNotice")}</p>
+          {blockedDetail ? (
+            <p className="mt-1 text-mute">{blockedDetail}</p>
+          ) : null}
+        </div>
+      ) : null}
+
       {status === "WaitingForUser" &&
       detail?.scratch.errorMetadata?.cause === "host_pressure" ? (
         <p
@@ -1210,7 +1272,7 @@ function ScratchConversationView({
         // the local-package assistant (its own endpoint) keeps the idle gate.
         sendWhileBusy={messageEndpoint === undefined}
         showLivePreview={messageEndpoint === undefined}
-        startupBlocked={Boolean(detail?.scratch.errorCode)}
+        startupBlocked={startupBlocked}
         status={status}
         onInterrupt={interrupt}
         onRecover={recover}

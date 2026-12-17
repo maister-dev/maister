@@ -1165,13 +1165,18 @@ paths:
       tags: [execution-host]
       summary: Read additive Stage B execution-host capabilities (Implemented — ADR-167)
       description: |
-        Read-only, host-derived capability document. Optional identity fields
-        (`hostKey`, `bootId`, `storeId`, Implemented — ADR-245) correlate the
-        snapshot with `/health` to eliminate restart races. A 404 is the only
-        bounded legacy signal. Malformed `MAISTER_STRUCTURED_ASK_FILE_RUNNERS`
-        degrades fail-closed (omitting AI file-runner qualification with WARN
-        logging, never HTTP 500). Malformed or partial documents fail closed
-        and cannot select canonical runs. No request-body identifier is accepted.
+        Read-only, host-derived capability document validated by the shared
+        hand-written TypeScript parser in `runtime/structured-ask-capability.ts`.
+        Optional identity fields (`hostKey`, `bootId`, `storeId`, Implemented —
+        ADR-245) correlate the snapshot with `/health` to eliminate restart
+        races; all three must appear together whenever any profile-2 identity
+        field or flag (`multiWindowUploadV2`, `workspaceFileRefV1`) is present.
+        Responses vary on `x-maister-capability-profile` and
+        `x-maister-execution-host-key`. A 404 is the only bounded legacy signal.
+        Malformed `MAISTER_STRUCTURED_ASK_FILE_RUNNERS` degrades fail-closed
+        (omitting AI file-runner qualification with WARN logging, never HTTP
+        500). Malformed or partial documents fail closed and cannot select
+        canonical runs. No request-body identifier is accepted.
       operationId: getExecutionHostCapabilities
       parameters:
         - name: x-maister-capability-profile
@@ -1194,6 +1199,13 @@ paths:
       responses:
         "200":
           description: Versioned features and fixed negotiated limits.
+          headers:
+            Vary:
+              required: true
+              description: Always `x-maister-capability-profile, x-maister-execution-host-key`.
+              schema:
+                type: string
+                enum: ["x-maister-capability-profile, x-maister-execution-host-key"]
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ExecutionHostCapabilities" }
@@ -1589,8 +1601,22 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/RuntimeObjectMetadata" }
-        "413": { description: Upload exceeds the reserved or negotiated fixed size limit. }
+        "413": { description: Upload exceeds the reserved or negotiated fixed size limit (`runtime_object_too_large`). }
         "409": { description: "Fence, integrity or idempotency conflict; or (ADR-183) the `new_work` admission refused `event_outbox_backpressure` under outbox pressure (unacknowledged rows at soft, retained rows at hard, or physical state headroom short), named by `details.outboxLimit`." }
+        "503":
+          description: |
+            Retryable upload or storage failure (`EXECUTOR_UNAVAILABLE`),
+            including `details.reason: "runtime_object_upload_interrupted"` when
+            the request stream is aborted or truncated before its declared byte
+            length (the partial spool is unlinked while the command receipt
+            stays in `phase = "accepted"` so restart-from-zero under the
+            original `X-Maister-Command-Id` succeeds; the enrolled connector
+            similarly synthesizes status `502` `EXECUTOR_UNAVAILABLE`
+            `runtime_object_upload_interrupted` when a local workload upload
+            reply is unavailable).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SupervisorErrorBody" }
     get:
       tags: [execution-host]
       summary: Read a single byte range of an opaque runtime object (Implemented — ADR-167)
@@ -2815,7 +2841,9 @@ paths:
             (`dangerous_permissions_incompatible`), or when addressed
             `packageSkillView` / `addressedPackageSkills` targets an adapter
             without relocated skill discovery such as `agy`
-            (`unsupported_adapter_skill_discovery`, ADR-239). Under outbox
+            (`unsupported_adapter_skill_discovery`, ADR-239), or when any entry
+            in `validateWorkspaceFiles` fails host confinement or verification
+            (`invalid_file_reference`, ADR-245). Under outbox
             pressure (ADR-183) the `producer` admission is refused
             `PRECONDITION` `event_outbox_backpressure` (unacknowledged rows at
             soft, retained rows at hard, physical state headroom short, or the
@@ -2994,8 +3022,11 @@ paths:
               schema: { $ref: "#/components/schemas/SupervisorErrorBody" }
         "409":
           description: |
-            Invalid envelope, fenced/stale assignment, unavailable session, or
-            restart-lost accepted turn. Under outbox pressure (ADR-183) this
+            Invalid envelope, fenced/stale assignment, unavailable session,
+            restart-lost accepted turn, or a `workspace_file_ref` / local file
+            link failing host confinement or verification (`PRECONDITION`,
+            `details.reason: "invalid_file_reference"`, ADR-245 — blocks the
+            entire turn with zero ACP invocations). Under outbox pressure (ADR-183) this
             `new_work` admission is refused `PRECONDITION`
             `event_outbox_backpressure` (unacknowledged rows at soft, retained
             rows at hard, or physical state headroom short — named by
@@ -3566,7 +3597,9 @@ paths:
             A steer refusal (`CONFLICT`: `steer_unsupported`,
             `steer_no_active_turn`, `steer_timeout` — definitive, never
             retried); a session that is not live, a body validation failure or
-            a missing envelope (`PRECONDITION`); a fence refusal
+            a missing envelope (`PRECONDITION`), a `workspace_file_ref` failing
+            host confinement or verification (`PRECONDITION`,
+            `details.reason: "invalid_file_reference"`, ADR-245); a fence refusal
             (`host_mismatch`, `run_mismatch`, `assignment_mismatch`); or a
             stale epoch (`FENCED`). A steer is a `resolve` admission (ADR-183):
             admitted under soft outbox pressure, refused `PRECONDITION`
@@ -6274,18 +6307,52 @@ components:
             Host-owned workspaces reject caller-supplied file URIs.
             A single invalid file prevents delivery of the entire turn.
           items:
-            type: object
-            required: [type]
-            additionalProperties: true
-            properties:
-              type: { type: string, enum: [text, resource_link, resource, runtime_object, workspace_file_ref] }
-              text: { type: string }
-              uri: { type: string }
-              name: { type: string }
-              mimeType: { type: string }
-              objectId: { type: string, format: uuid }
-              relativePath: { type: string, maxLength: 1024, description: "(Implemented — ADR-245) Workspace-relative file path for negotiated workspace_file_ref blocks; resolved and confined strictly on the owning supervisor." }
-              ordinal: { type: integer, minimum: 0, maximum: 29, description: "(Implemented — ADR-245) Turn attachment ordinal for workspace_file_ref blocks." }
+            oneOf:
+              - type: object
+                required: [type, text]
+                additionalProperties: true
+                properties:
+                  type: { type: string, enum: [text] }
+                  text: { type: string }
+              - type: object
+                required: [type, uri, name]
+                additionalProperties: true
+                properties:
+                  type: { type: string, enum: [resource_link] }
+                  uri: { type: string, minLength: 1 }
+                  name: { type: string, minLength: 1 }
+                  mimeType: { type: string }
+              - type: object
+                required: [type, resource]
+                additionalProperties: true
+                properties:
+                  type: { type: string, enum: [resource] }
+                  resource:
+                    type: object
+                    required: [uri]
+                    additionalProperties: true
+                    properties:
+                      uri: { type: string, minLength: 1 }
+              - type: object
+                required: [type, objectId, name]
+                additionalProperties: false
+                properties:
+                  type: { type: string, enum: [runtime_object] }
+                  objectId: { type: string, format: uuid }
+                  name: { type: string, minLength: 1, maxLength: 255 }
+                  mimeType: { type: string, minLength: 1, maxLength: 255 }
+                  description: { type: string, maxLength: 4000 }
+              - type: object
+                required: [type, relativePath, ordinal]
+                additionalProperties: false
+                description: "(Implemented — ADR-245) Negotiated workspace-relative file reference resolved and confined strictly on the owning supervisor into a turn-bound private read-only view; never forwarded verbatim to ACP."
+                properties:
+                  type: { type: string, enum: [workspace_file_ref] }
+                  relativePath: { type: string, minLength: 1, maxLength: 1024 }
+                  ordinal: { type: integer, minimum: 0, maximum: 29 }
+                  name: { type: string, minLength: 1, maxLength: 255 }
+                  mimeType: { type: string, minLength: 1, maxLength: 255 }
+                  description: { type: string, maxLength: 4000 }
     SendPromptStopReason:
       type: string
       enum: [end_turn, max_tokens, max_turn_requests, refusal, cancelled]
@@ -6575,11 +6642,26 @@ components:
       type: object
       additionalProperties: false
       required: [dataPlaneVersion, eventStream, asyncPrompt, runtimeObjects, limits]
+      description: |
+        Additive Stage B execution-host capability payload. The profile-2 fields
+        (`hostKey`, `bootId`, `storeId`, `multiWindowUploadV2`,
+        `workspaceFileRefV1`) remain optional at top level for legacy v1 peers,
+        but `hostKey`, `bootId`, and `storeId` are coupled and MUST all be
+        present together whenever any of those five fields appears.
+      anyOf:
+        - not:
+            anyOf:
+              - required: [hostKey]
+              - required: [bootId]
+              - required: [storeId]
+              - required: [multiWindowUploadV2]
+              - required: [workspaceFileRefV1]
+        - required: [hostKey, bootId, storeId]
       properties:
         dataPlaneVersion: { type: string, enum: ["execution-host-data-plane.v1"] }
-        hostKey: { type: string, minLength: 1, maxLength: 128, description: "(Implemented — ADR-245) Optional host key correlation for direct capability freshness." }
-        bootId: { type: string, minLength: 1, maxLength: 128, description: "(Implemented — ADR-245) Optional boot ID correlation for direct capability freshness." }
-        storeId: { type: string, minLength: 1, maxLength: 128, description: "(Implemented — ADR-245) Optional SQLite store ID correlation." }
+        hostKey: { type: string, pattern: "^[A-Za-z0-9_-]{8,64}$", description: "(Implemented — ADR-245) Optional host key correlation for direct capability freshness; required together with bootId and storeId when any profile-2 field is present." }
+        bootId: { type: string, pattern: "^[A-Za-z0-9_-]{1,128}$", description: "(Implemented — ADR-245) Optional boot ID correlation for direct capability freshness; required together with hostKey and storeId when any profile-2 field is present." }
+        storeId: { type: string, pattern: "^[A-Za-z0-9_-]{1,128}$", description: "(Implemented — ADR-245) Optional SQLite store ID correlation; required together with hostKey and bootId when any profile-2 field is present." }
         multiWindowUploadV2: { type: boolean, description: "(Implemented — ADR-245) Advertises support for bounded multi-window outbound runtime-object uploads up to 25 MiB." }
         workspaceFileRefV1: { type: boolean, description: "(Implemented — ADR-245) Advertises support for negotiated host-confined workspace_file_ref prompt blocks." }
         workspaceProtocol:
@@ -7508,18 +7590,52 @@ components:
             Pinned file views stay readable until the parent prompt settles,
             including after a successful injection acknowledgment.
           items:
-            type: object
-            required: [type]
-            additionalProperties: true
-            properties:
-              type: { type: string, enum: [text, resource_link, resource, runtime_object, workspace_file_ref] }
-              text: { type: string }
-              uri: { type: string }
-              name: { type: string }
-              mimeType: { type: string }
-              objectId: { type: string, format: uuid }
-              relativePath: { type: string, maxLength: 1024, description: "(Implemented — ADR-245) Workspace-relative file path for negotiated workspace_file_ref blocks; resolved and confined strictly on the owning supervisor." }
-              ordinal: { type: integer, minimum: 0, maximum: 29, description: "(Implemented — ADR-245) Turn attachment ordinal for workspace_file_ref blocks." }
+            oneOf:
+              - type: object
+                required: [type, text]
+                additionalProperties: true
+                properties:
+                  type: { type: string, enum: [text] }
+                  text: { type: string }
+              - type: object
+                required: [type, uri, name]
+                additionalProperties: true
+                properties:
+                  type: { type: string, enum: [resource_link] }
+                  uri: { type: string, minLength: 1 }
+                  name: { type: string, minLength: 1 }
+                  mimeType: { type: string }
+              - type: object
+                required: [type, resource]
+                additionalProperties: true
+                properties:
+                  type: { type: string, enum: [resource] }
+                  resource:
+                    type: object
+                    required: [uri]
+                    additionalProperties: true
+                    properties:
+                      uri: { type: string, minLength: 1 }
+              - type: object
+                required: [type, objectId, name]
+                additionalProperties: false
+                properties:
+                  type: { type: string, enum: [runtime_object] }
+                  objectId: { type: string, format: uuid }
+                  name: { type: string, minLength: 1, maxLength: 255 }
+                  mimeType: { type: string, minLength: 1, maxLength: 255 }
+                  description: { type: string, maxLength: 4000 }
+              - type: object
+                required: [type, relativePath, ordinal]
+                additionalProperties: false
+                description: "(Implemented — ADR-245) Negotiated workspace-relative file reference resolved and confined strictly on the owning supervisor into a turn-bound private read-only view; never forwarded verbatim to ACP."
+                properties:
+                  type: { type: string, enum: [workspace_file_ref] }
+                  relativePath: { type: string, minLength: 1, maxLength: 1024 }
+                  ordinal: { type: integer, minimum: 0, maximum: 29 }
+                  name: { type: string, minLength: 1, maxLength: 255 }
+                  mimeType: { type: string, minLength: 1, maxLength: 255 }
+                  description: { type: string, maxLength: 4000 }
         parentCommandId:
           type: string
           format: uuid
