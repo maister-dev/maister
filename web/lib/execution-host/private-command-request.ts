@@ -14,7 +14,10 @@ import {
   isMcpPreparationRequest,
 } from "../../../runtime/mcp-distribution";
 import { HOST_CONTROL_MAX_BYTES } from "../../../runtime/execution-host-reads";
-import { GIT_OBJECT_ID } from "../../../runtime/wait-head";
+import {
+  isOutboundPublication,
+  type WorkspacePublicationRequest,
+} from "../../../runtime/workspace-publication";
 
 import { PromptPayloadSchema } from "./command-request";
 import { redactPayload } from "./redact";
@@ -44,37 +47,10 @@ export function acceptsPrivateRequest(
   return variants[kind].every((operation) => operations.includes(operation));
 }
 
-const headRef = z
-  .string()
-  .regex(/^refs\/heads\/[A-Za-z0-9_][A-Za-z0-9._/-]{0,250}$/u);
-const origin = { remote: z.literal("origin"), headRef };
-const expected = {
-  ...origin,
-  expectedHead: z.string().regex(GIT_OBJECT_ID),
-  repoIdentity: z
-    .string()
-    .min(1)
-    .max(512)
-    .regex(/^[a-z0-9.-]+(?::[0-9]+)?\/[a-zA-Z0-9_.\/-]+$/u),
-};
 const schemas = {
-  "workspace.publication": z.discriminatedUnion("action", [
-    z.strictObject({ ...origin, action: z.literal("inspect") }),
-    z.strictObject({ ...origin, action: z.literal("evidence") }),
-    z.strictObject({
-      ...expected,
-      action: z.literal("push"),
-      expectedRemoteHead: z.string().regex(GIT_OBJECT_ID).nullable(),
-    }),
-    z.strictObject({
-      ...expected,
-      action: z.literal("open_pr"),
-      baseRef: headRef,
-      title: z.string().min(1).max(512),
-      body: z.string().max(65_536),
-      draft: z.boolean(),
-    }),
-  ]),
+  "workspace.publication": z.custom<WorkspacePublicationRequest>(
+    isOutboundPublication,
+  ),
   "session.steer": z.strictObject({
     parentCommandId: z.guid(),
     contentBlocks: PromptPayloadSchema.shape.contentBlocks

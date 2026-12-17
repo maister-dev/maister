@@ -527,6 +527,16 @@ function workloadRequest(request: Exclude<JsonControl, { operation: "transferPro
         path: "/runtime-events/ack",
         body: JSON.stringify(request.arguments[0]),
       };
+    case "workspacePublication":
+    case "observeWaitWorkspaceHead": {
+      const [handle, envelope] = request.arguments;
+      const action =
+        request.operation === "workspacePublication" ? "publication" : "head";
+      return {
+        path: `/workspaces/${encodeURIComponent(handle)}/${action}`,
+        body: JSON.stringify(envelope),
+      };
+    }
     case "prepareMcp":
       return {
         path: "/mcp/prepare",

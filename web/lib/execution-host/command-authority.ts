@@ -13,6 +13,7 @@ import {
   STRUCTURED_ASK_UPLOAD_OBJECT_NAME,
 } from "../../../runtime/object-integrity";
 
+import { authorizedFlowPublication } from "@/lib/workbench-git/flow-publication-grant";
 import { wasProvenUnsent } from "./outbound-command-continuity";
 import {
   RetainedWorkspacePreserveSchema,
@@ -26,6 +27,7 @@ import {
   executionAssignments,
   executionRuntimeObjects,
   nodeAttempts,
+  projects,
   runPublications,
   runs,
   runWaits,
@@ -149,6 +151,32 @@ type AuthorityInput = {
   payload: unknown;
 };
 
+/** Legacy adopted handles start at physical generation 1. Addressed handles carry the preparation witness. */
+export async function waitWorkspaceGeneration(
+  db: Pick<Db, "select">,
+  assignment: ExecutionAssignment,
+): Promise<number | null> {
+  const [workspace] = await db
+    .select({
+      mode: workspaces.ownershipKind,
+      host: workspaces.executionHostId,
+      handle: workspaces.executionWorkspaceId,
+      generation: workspaces.workspaceGeneration,
+      removedAt: workspaces.removedAt,
+    })
+    .from(workspaces)
+    .where(eq(workspaces.runId, assignment.runId));
+  if (!workspace || workspace.removedAt || !assignment.executionWorkspaceId)
+    return null;
+  if (workspace.mode !== "host_owned") return 1;
+  if (
+    workspace.host !== assignment.executionHostId ||
+    workspace.handle !== assignment.executionWorkspaceId
+  )
+    return null;
+  return workspace.generation;
+}
+
 async function admitsWaitHeadObservation(
   db: Db,
   input: AuthorityInput,
@@ -159,7 +187,8 @@ async function admitsWaitHeadObservation(
   if (
     !payload ||
     typeof payload.waitId !== "string" ||
-    payload.workspaceGeneration !== assignment.epoch ||
+    payload.workspaceGeneration !==
+      (await waitWorkspaceGeneration(db, assignment)) ||
     !assignment.executionWorkspaceId ||
     assignment.executionWorkspaceId !== input.targetSessionId
   )
@@ -241,8 +270,22 @@ async function admitsWorkspacePublication(
   if (input.assignment.state !== "active")
     return false;
   const [owner] = await db
-    .select({ attemptId: nodeAttempts.id })
+    .select({
+      attemptId: nodeAttempts.id,
+      flowPublicationGrant: runs.flowPublicationGrant,
+      flowRevisionId: runs.flowRevisionId,
+      archivedAt: projects.archivedAt,
+      repoUrl: projects.repoUrl,
+      mainBranch: projects.mainBranch,
+      publicBranchTemplate: projects.publicBranchTemplate,
+      targetBranch: workspaces.targetBranch,
+    })
     .from(runs)
+    .innerJoin(projects, eq(projects.id, runs.projectId))
+    .innerJoin(
+      workspaces,
+      and(eq(workspaces.runId, runs.id), isNull(workspaces.removedAt)),
+    )
     .innerJoin(
       nodeAttempts,
       and(
@@ -261,8 +304,12 @@ async function admitsWorkspacePublication(
       ),
     );
 
-  if (!owner || command.action === "inspect") return owner !== undefined;
+  if (!owner) return false;
+  const grant = authorizedFlowPublication(owner, owner, owner.targetBranch);
+  if (!grant) return false;
+  if (command.action === "inspect") return true;
   if (command.action !== "push" && command.action !== "open_pr") return false;
+  if (command.repoIdentity !== grant.repoIdentity) return false;
 
   const [claim] = await db
     .select({ id: runPublications.id })
@@ -273,6 +320,7 @@ async function admitsWorkspacePublication(
         eq(runPublications.nodeAttemptId, owner.attemptId),
         eq(runPublications.assignmentId, input.assignment.id),
         eq(runPublications.phase, "claimed"),
+        eq(runPublications.baseRef, `refs/heads/${grant.targetBranch}`),
         eq(runPublications.sourceHead, command.expectedHead),
         eq(runPublications.headRef, command.headRef),
         eq(runPublications.remoteName, command.remote),

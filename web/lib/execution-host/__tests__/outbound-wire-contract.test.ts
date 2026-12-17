@@ -100,6 +100,72 @@ test("EDGE-HCH-05 codec and published schema agree on commands, replies and sepa
       integrity: "sha512-" + "A".repeat(86) + "==",
     },
   };
+  for (const [operation, kind, token, payload] of [
+    [
+      "workspacePublication",
+      "workspace.publication",
+      "workspace.publication.v1",
+      {
+        action: "open_pr",
+        remote: "origin",
+        headRef: "refs/heads/flow",
+        expectedHead: sha256,
+        repoIdentity: "github.com/approved/project",
+        baseRef: "refs/heads/main",
+        title: "Review",
+        body: "",
+        draft: true,
+      },
+    ],
+    [
+      "observeWaitWorkspaceHead",
+      "workspace.observe_head",
+      "workspace.wait-head.v1",
+      {
+        waitId: sha256,
+        workspaceGeneration: 1,
+        register: true,
+      },
+    ],
+  ] as const) {
+    const frame = (body: unknown) =>
+      readWssCommand({
+        ...context,
+        kind: "command",
+        payload: {
+          operation,
+          arguments: [
+            "ws_" + "a".repeat(32),
+            {
+              command: { ...prepare.command, kind },
+              fence: prepare.fence,
+              payload: body,
+            },
+          ],
+        },
+      });
+    const valid = frame(payload);
+    expect(toHost(valid)).toBe(true);
+    expect(ledgerCommandId(valid.payload)).toBe(id);
+    for (const mode of ["wss", "httpsPoll"] as const) {
+      const base = [operation, HTTPS_POLL_LEDGER_CAPABILITY];
+      expect(
+        permitsExecutionHostControl(
+          effectiveExecutionHostOperations(mode, base),
+          valid.payload,
+        ),
+      ).toBe(false);
+      expect(
+        permitsExecutionHostControl(
+          effectiveExecutionHostOperations(mode, [...base, token]),
+          valid.payload,
+        ),
+      ).toBe(true);
+    }
+    expect(() => frame({ ...payload, credential: "private" })).toThrow();
+    expect(() => frame({ ...payload, remote: "other" })).toThrow();
+  }
+
   const frameForPreparation = (...args: unknown[]) =>
     readWssCommand({
       ...context,

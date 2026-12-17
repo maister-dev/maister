@@ -2,21 +2,35 @@ import assert from "node:assert/strict";
 
 import { expect, type Page } from "@playwright/test";
 
-import { taskLaunchV2ReceiptSchema, type TaskLaunchV2Receipt } from "@/lib/tasks/launch-v2-receipt";
+import {
+  taskLaunchV2ReceiptSchema,
+  type TaskLaunchV2Receipt,
+} from "@/lib/tasks/launch-v2-receipt";
 
 export async function submitInstalledRun(
-  page: Page, projectId: string, title: string, pinnedHostLabel?: string,
+  page: Page,
+  projectId: string,
+  title: string,
+  pinnedHostLabel?: string,
 ): Promise<TaskLaunchV2Receipt> {
   await page.goto(`/projects/${projectId}`, { waitUntil: "domcontentloaded" });
   const launchOptionsStatuses: string[] = [];
-  const onLaunchOptionsResponse = (result: { request(): { method(): string }; url(): string; status(): number }): void => {
+  const onLaunchOptionsResponse = (result: {
+    request(): { method(): string };
+    url(): string;
+    status(): number;
+  }): void => {
     if (new URL(result.url()).pathname === "/api/runs/launch-options")
-      launchOptionsStatuses.push(`${result.request().method()} ${result.status()}`);
+      launchOptionsStatuses.push(
+        `${result.request().method()} ${result.status()}`,
+      );
   };
   page.on("response", onLaunchOptionsResponse);
   try {
-    const launchButton = page.getByRole("region", { name: "Task board", exact: true })
-      .getByText(title, { exact: true }).locator("xpath=ancestor::article")
+    const launchButton = page
+      .getByRole("region", { name: "Task board", exact: true })
+      .getByText(title, { exact: true })
+      .locator("xpath=ancestor::article")
       .getByRole("button", { name: "Launch", exact: true });
     const dialog = page.getByTestId("task-launch-dialog");
     // The board enables Launch after hydration. Keyboard activation stays on
@@ -28,9 +42,14 @@ export async function submitInstalledRun(
       const selector = dialog.getByRole("button", { name: /\bSupervisor$/u });
       await expect(selector).toBeVisible({ timeout: 15_000 });
       await selector.click();
-      await page.getByRole("option", { name: pinnedHostLabel, exact: true }).click();
+      await page
+        .getByRole("option", { name: pinnedHostLabel, exact: true })
+        .click();
     }
-    const submitButton = dialog.getByRole("button", { name: "Launch", exact: true });
+    const submitButton = dialog.getByRole("button", {
+      name: "Launch",
+      exact: true,
+    });
     try {
       await expect(submitButton).toBeEnabled({ timeout: 45_000 });
     } catch (error) {
@@ -40,8 +59,12 @@ export async function submitInstalledRun(
         { cause: error },
       );
     }
-    const response = page.waitForResponse((result) => result.request().method() === "POST" &&
-      new URL(result.url()).pathname === "/api/task-launch-intents", { timeout: 45_000 });
+    const response = page.waitForResponse(
+      (result) =>
+        result.request().method() === "POST" &&
+        new URL(result.url()).pathname === "/api/task-launch-intents",
+      { timeout: 45_000 },
+    );
     void response.catch(() => undefined);
     await submitButton.click();
     const submitted = await response;

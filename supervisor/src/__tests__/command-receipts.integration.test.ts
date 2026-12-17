@@ -238,7 +238,7 @@ it("B01 publishes the exact observed HEAD under a remote ref lease to a local Gi
   }
 });
 
-it("W07 retains the exact read-only wait witness across a supervisor restart", async () => {
+it("IT-RPW-07 IT-EDGE-RPW-04 W07 retains the exact read-only wait witness across a supervisor restart", async () => {
   const root = await tempRoot();
   const repoPath = join(root, "source");
   const workspacePath = join(root, "checkout");
@@ -329,6 +329,22 @@ it("W07 retains the exact read-only wait witness across a supervisor restart", a
     ).status,
   ).toBe(409);
   expect(host.hostState.getFence(runId)?.epoch).toBe(1);
+  const resumed = { ...fenceFor(host, runId, 2), assignmentId: randomUUID() };
+  const next = {
+    waitId: "c".repeat(64),
+    workspaceGeneration: 1,
+    register: true,
+  };
+  expect(
+    (await observe(resumed, { ...next, workspaceGeneration: 2 })).status,
+  ).toBe(409);
+  expect((await observe(resumed, payload)).status).toBe(409);
+  expect(host.hostState.getFence(runId)?.epoch).toBe(1);
+  expect(await observe(resumed, next)).toMatchObject({
+    status: 200,
+    body: { headSha: git(["-C", workspacePath, "rev-parse", "HEAD"]) },
+  });
+  expect((await observe(fence, payload)).status).toBe(409);
 });
 
 it("IT-CBO-02 fences and retains exactly one stand dispatch on the existing command receipt path", async () => {

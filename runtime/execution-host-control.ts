@@ -48,7 +48,15 @@ import type { ProjectRunnerCheckControl, ProjectRunnerCheckRelay } from "./execu
 import type { ExecutionHostMode } from "./execution-host-hello";
 import type { ProjectBindingUpdate } from "./execution-host-project-binding";
 
-import { GIT_OBJECT_ID } from "./wait-head";
+import {
+  GIT_OBJECT_ID,
+  isWaitHeadRequest,
+  type WaitHeadObservationRequest,
+} from "./wait-head";
+import {
+  isOutboundPublication,
+  type WorkspacePublicationRequest,
+} from "./workspace-publication";
 import { isPublicChangePath } from "./workspace-change-preview";
 import { connectorCapabilities, intersectOperations, WORKSPACE_ANSWER_FILES, workloadTokens, workloadVariants } from "./execution-host-profile";
 import { PROJECT_RUNNER_CHECK_TIMEOUT_MS, readProjectRunnerCheckWorkloadInput } from "./execution-host-runner-check";
@@ -83,6 +91,8 @@ type FencedCommandKind =
   | "runtime_object.reserve"
   | "runtime_object.upload"
   | "session.cancel"
+  | "workspace.publication"
+  | "workspace.observe_head"
   | "mcp.prepare"
   | "session.create"
   | "session.delete"
@@ -584,6 +594,8 @@ function readWorkspaceCancellation(
 export const executionHostLedgerOperations = [
   "cancelPrompt",
   "checkpointSession",
+  "workspacePublication",
+  "observeWaitWorkspaceHead",
   "prepareMcp",
   "createSession",
   "deleteSession",
@@ -631,6 +643,26 @@ export type ExecutionHostControl =
   | ExecutionHostBindingControl
   | CancelPromptControl
   | CheckpointSessionControl
+  | Readonly<{
+      operation: "workspacePublication";
+      arguments: [
+        string,
+        FencedCommandEnvelope<
+          "workspace.publication",
+          WorkspacePublicationRequest
+        >,
+      ];
+    }>
+  | Readonly<{
+      operation: "observeWaitWorkspaceHead";
+      arguments: [
+        string,
+        FencedCommandEnvelope<
+          "workspace.observe_head",
+          WaitHeadObservationRequest
+        >,
+      ];
+    }>
   | Readonly<{
       operation: "prepareMcp";
       arguments: [FencedCommandEnvelope<"mcp.prepare", McpPreparationRequest>];
@@ -807,6 +839,11 @@ export function permitsExecutionHostControl(
     return effective.includes(
       workloadVariants.sendRetainedWorkspaceCommand.token,
     );
+  if (
+    request.operation === "workspacePublication" ||
+    request.operation === "observeWaitWorkspaceHead"
+  )
+    return effective.includes(workloadVariants[request.operation].token);
   if (request.operation === "prepareMcp")
     return effective.includes(workloadVariants.prepareMcp.token);
   if (request.operation === "sendWorkspaceGitCommand")
@@ -856,7 +893,12 @@ export function executionHostControlTimeoutMs(
     return 60_000;
   if (operation === "checkProjectRunner")
     return PROJECT_RUNNER_CHECK_TIMEOUT_MS;
-  if (operation === "createSession" || operation === "prepareMcp")
+  if (
+    operation === "createSession" ||
+    operation === "prepareMcp" ||
+    operation === "workspacePublication" ||
+    operation === "observeWaitWorkspaceHead"
+  )
     return 30_000;
   if (operation === "deleteSession" || operation === "checkpointSession")
     return 30_000;
@@ -1288,6 +1330,43 @@ export function readWssCommand(value: unknown): ExecutionHostControlCommand {
       },
     };
   }
+  if (
+    payload?.operation === "workspacePublication" ||
+    payload?.operation === "observeWaitWorkspaceHead"
+  ) {
+    const args = payload.arguments;
+    if (
+      !Array.isArray(args) ||
+      args.length !== 2 ||
+      typeof args[0] !== "string" ||
+      !/^ws_[0-9a-f]{32}$/u.test(args[0])
+    )
+      throw new Error("Invalid execution workspace command target");
+    if (payload.operation === "workspacePublication") {
+      const envelope = parseFencedCommand(args[1], "workspace.publication");
+      if (!isOutboundPublication(envelope.payload))
+        throw new Error("Invalid enrolled workspace publication");
+      return {
+        ...context,
+        kind: "command",
+        payload: {
+          operation: payload.operation,
+          arguments: [args[0], { ...envelope, payload: envelope.payload }],
+        },
+      };
+    }
+    const envelope = parseFencedCommand(args[1], "workspace.observe_head");
+    if (!isWaitHeadRequest(envelope.payload))
+      throw new Error("Invalid workspace wait observation");
+    return {
+      ...context,
+      kind: "command",
+      payload: {
+        operation: payload.operation,
+        arguments: [args[0], { ...envelope, payload: envelope.payload }],
+      },
+    };
+  }
   if (payload?.operation === "prepareMcp") {
     const args = payload.arguments;
     if (!Array.isArray(args) || args.length !== 1)
@@ -1418,6 +1497,8 @@ export function ledgerCommandId(request: ExecutionHostControl): string | undefin
     case "sendWorkspaceMaterialization":
     case "sendWorkspaceWorkload":
     case "sendWorkspaceGitCommand":
+    case "workspacePublication":
+    case "observeWaitWorkspaceHead":
       return request.arguments[1].command.id;
     default:
       return undefined;

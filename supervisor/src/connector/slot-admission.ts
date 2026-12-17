@@ -50,6 +50,13 @@ function startingAssignment(command: ExecutionHostControl): string | undefined {
     command.operation === "prepareMcp"
   )
     return command.arguments[0].fence.assignmentId;
+  if (
+    (command.operation === "observeWaitWorkspaceHead" &&
+      command.arguments[1].payload.register) ||
+    (command.operation === "workspacePublication" &&
+      command.arguments[1].payload.action !== "evidence")
+  )
+    return command.arguments[1].fence.assignmentId;
   if (command.operation === "sendWorkspacePreparation")
     return command.arguments[0].owner.assignmentId;
   if (command.operation === "sendWorkspaceWorkload")

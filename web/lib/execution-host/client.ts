@@ -64,6 +64,7 @@ import pino, { type Logger } from "pino";
 import { canonicalCommandJson } from "../../../runtime/command-json";
 import { hasSessionCreateQuiescence } from "../../../runtime/session-create-quiescence";
 import { GIT_OBJECT_ID } from "../../../runtime/wait-head";
+import { waitWorkspaceGeneration } from "./command-authority";
 
 import { assertAddressedWorkspaceSessionAuthority } from "./workspace-input-authority";
 import {
@@ -641,11 +642,12 @@ export function createExecutionHosts(
     });
 
     async function observeWaitHead(
-      payload: WaitHeadObservationRequest,
+      request: Omit<WaitHeadObservationRequest, "workspaceGeneration">,
     ): Promise<WaitHeadObservation> {
       const workspaceId = current.executionWorkspaceId;
 
-      if (!workspaceId)
+      const workspaceGeneration = await waitWorkspaceGeneration(db, current);
+      if (!workspaceId || !workspaceGeneration)
         throw new MaisterError(
           "EXECUTOR_UNAVAILABLE",
           "Wait has no adopted execution workspace",
@@ -653,7 +655,7 @@ export function createExecutionHosts(
 
       const result = await immediate(
         "workspace.observe_head",
-        payload,
+        { ...request, workspaceGeneration },
         (env) =>
           transport.observeWaitWorkspaceHead(
             workspaceId,
@@ -762,12 +764,11 @@ export function createExecutionHosts(
 
         return observeWaitHead({
           waitId,
-          workspaceGeneration: current.epoch,
           register: true,
         });
       },
       observeWaitWorkspaceHead(waitId) {
-        return observeWaitHead({ waitId, workspaceGeneration: current.epoch });
+        return observeWaitHead({ waitId });
       },
       async workspacePublication(request) {
         const workspaceId =

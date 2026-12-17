@@ -14,6 +14,7 @@ import { promisify } from "node:util";
 
 import { GIT_OBJECT_ID } from "../../runtime/wait-head";
 
+import { observePreparedGitHead } from "./workspace-status";
 import { SupervisorError } from "./types";
 
 const exec = promisify(execFile);
@@ -47,6 +48,28 @@ export function requireWaitWorkspaceFence(
     throw refused(fence.runId);
 }
 
+/** A new park can be the first command of the resumed assignment. A read can never advance the fence. */
+export function admitWaitWorkspaceCommand(
+  state: HostState,
+  handle: WorkspaceRow,
+  fence: CommandFence,
+  request: WaitHeadObservationRequest,
+): void {
+  if (!request.register || state.getWorkspaceWait(request.waitId)) {
+    requireWaitWorkspaceFence(state, handle, fence);
+    return;
+  }
+  if (
+    fence.hostKey !== state.hostKey ||
+    fence.runId !== handle.runId ||
+    handle.releasedAt !== null ||
+    handle.kind !== "git_worktree" ||
+    state.getWorkspaceExecutionState(handle.id)?.generation !==
+      request.workspaceGeneration
+  )
+    throw refused(fence.runId);
+}
+
 export async function observeWaitWorkspaceHead(
   state: HostState,
   handle: WorkspaceRow,
@@ -55,6 +78,7 @@ export async function observeWaitWorkspaceHead(
 ): Promise<WaitHeadObservation> {
   requireWaitWorkspaceFence(state, handle, fence);
 
+  const physical = state.getWorkspaceExecutionState(handle.id);
   const witness = state.getWorkspaceWait(request.waitId);
   const matches = (row: WorkspaceWaitWitness) =>
     row.workspaceId === handle.id &&
@@ -63,7 +87,7 @@ export async function observeWaitWorkspaceHead(
     row.generation === request.workspaceGeneration;
 
   if (
-    request.workspaceGeneration !== fence.assignmentEpoch ||
+    request.workspaceGeneration !== physical?.generation ||
     (witness && !matches(witness)) ||
     (!witness && !request.register)
   )
@@ -73,25 +97,29 @@ export async function observeWaitWorkspaceHead(
   let headSha: string;
 
   try {
-    const result = await exec(
-      "git",
-      [
-        "--no-pager",
-        "--no-optional-locks",
-        "-C",
-        handle.realPath,
-        "rev-parse",
-        "--verify",
-        "HEAD^{commit}",
-      ],
-      {
-        encoding: "utf8",
-        timeout: 4000,
-        maxBuffer: 1024,
-      },
-    );
+    if (physical.preparationMode === "ownWorktree") {
+      headSha = (await observePreparedGitHead(handle)).commit;
+    } else {
+      const result = await exec(
+        "git",
+        [
+          "--no-pager",
+          "--no-optional-locks",
+          "-C",
+          handle.realPath,
+          "rev-parse",
+          "--verify",
+          "HEAD^{commit}",
+        ],
+        {
+          encoding: "utf8",
+          timeout: 4000,
+          maxBuffer: 1024,
+        },
+      );
 
-    headSha = result.stdout.trim();
+      headSha = result.stdout.trim();
+    }
   } catch (error: unknown) {
     throw new SupervisorError(
       "EXECUTOR_UNAVAILABLE",
@@ -106,7 +134,12 @@ export async function observeWaitWorkspaceHead(
 
   const retainedHandle = state.getWorkspace(handle.id);
 
-  if (!retainedHandle) throw refused(fence.runId);
+  if (
+    !retainedHandle ||
+    state.getWorkspaceExecutionState(handle.id)?.generation !==
+      request.workspaceGeneration
+  )
+    throw refused(fence.runId);
   requireWaitWorkspaceFence(state, retainedHandle, fence);
 
   if (!request.register) return { headSha };

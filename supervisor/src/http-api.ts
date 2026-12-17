@@ -128,9 +128,16 @@ import { resolveModelCatalog } from "./model-catalog/resolve";
 import { ModelCatalogDraftSchema } from "./model-catalog/types";
 import { checkpointSession } from "./checkpoint-teardown";
 import {
+  admitWaitWorkspaceCommand,
   observeWaitWorkspaceHead,
   requireWaitWorkspaceFence,
 } from "./workspace-wait-head";
+import {
+  isOutboundPublication,
+  normalizePublicationOrigin,
+  PUBLICATION_REPO_IDENTITY,
+} from "../../runtime/workspace-publication";
+import { ownedWorkspaceSourceGit } from "./workspace-publish";
 import { executeWorkspacePublication } from "./workspace-publication";
 import {
   settleRetiredSessionCreate,
@@ -3137,19 +3144,65 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
       };
 
       assertCurrentFence();
+      if (opts.workspaceSources && !isOutboundPublication(parsed.payload))
+        throw new SupervisorError(
+          "PRECONDITION",
+          "Enrolled publication requires a credential-free approved destination",
+        );
       await runCommand({
         reply,
         parsed,
         kind: "workspace.publication",
         expectedRunId: handle.runId,
         execute: async () => {
+          const source = opts.workspaceSources?.get(handle.projectSlug);
+          const revision = opts.workspaceSources?.revision?.(
+            handle.projectSlug,
+          );
+          const generation = hostState.getWorkspaceExecutionState(
+            handle.id,
+          )?.generation;
+          const verify = async (): Promise<void> => {
+            if (
+              !source ||
+              !generation ||
+              !revision ||
+              !PUBLICATION_REPO_IDENTITY.test(
+                normalizePublicationOrigin(source) ?? "",
+              )
+            )
+              throw new SupervisorError(
+                "PRECONDITION",
+                "Publication has no approved project binding",
+              );
+            await ownedWorkspaceSourceGit({
+              state: hostState,
+              runtimeRoot,
+              source,
+              handle: handle.id,
+              generation,
+              remoteId: handle.projectSlug,
+              targetRef: parsed.payload.headRef,
+            });
+            assertCurrentFence();
+            if (
+              workspaceSources.get(handle.projectSlug) !== source ||
+              workspaceSources.revision?.(handle.projectSlug) !== revision
+            )
+              throw new SupervisorError(
+                "FENCED",
+                "Publication project binding changed",
+              );
+          };
+          if (opts.workspaceSources) await verify();
           const body = await executeWorkspacePublication(
-            handle,
+            source ? { ...handle, approved: { source, verify } } : handle,
             parsed.payload,
             assertCurrentFence,
             logger,
           );
 
+          if (opts.workspaceSources) await verify();
           assertCurrentFence();
 
           return { status: 200, body };
@@ -3175,8 +3228,12 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
       throw new SupervisorError("PRECONDITION", "unknown execution workspace", {
         details: { reason: "unknown_workspace" },
       });
-    // Refuse before the shared command path can advance the high-water.
-    requireWaitWorkspaceFence(hostState, handle, parsed.envelope.fence);
+    admitWaitWorkspaceCommand(
+      hostState,
+      handle,
+      parsed.envelope.fence,
+      parsed.payload,
+    );
 
     await runCommand({
       reply,

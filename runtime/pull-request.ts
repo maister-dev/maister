@@ -5,6 +5,8 @@ import { branchNameViolation } from "./git-branch";
 import { MaisterError } from "./maister-error";
 import { redactUrl, type Provider } from "./repository-url";
 
+import { matchesPublicationPullRequest } from "./workspace-publication";
+
 const execFileAsync = promisify(execFile);
 
 // The per-provider-call ceiling. Exported because `pr_state_scan` reserves it as
@@ -45,6 +47,8 @@ export type CreateOrUpdatePrArgs = {
   // ADR-181 D11: open the PR as a draft. Applied on CREATE only.
   draft?: boolean;
   providerRepository?: string;
+  /** Enrolled publication requires an unambiguous, exact provider witness. */
+  expectedHead?: string;
   signal?: AbortSignal;
   beforeWrite?: () => Promise<void>;
 };
@@ -272,7 +276,9 @@ export class GhCliAdapter extends CliPrAdapter {
           "--state",
           "open",
           "--json",
-          "url,number,baseRefName",
+          args.expectedHead
+            ? "url,number,baseRefName,headRefName,headRefOid,isDraft,isCrossRepository"
+            : "url,number,baseRefName",
         ],
         args.repoPath,
         args.signal,
@@ -283,7 +289,9 @@ export class GhCliAdapter extends CliPrAdapter {
       throw this.failed("pr list", err);
     }
 
-    const existing = parsePrList(listOut, args.targetBranch);
+    const existing = args.expectedHead
+      ? exactCliPullRequest(listOut, args, "github")
+      : parsePrList(listOut, args.targetBranch);
 
     if (existing) return existing;
     await args.beforeWrite?.();
@@ -358,7 +366,9 @@ export class GlabCliAdapter extends CliPrAdapter {
       throw this.failed("mr list", err);
     }
 
-    const existing = parsePrList(listOut, args.targetBranch);
+    const existing = args.expectedHead
+      ? exactCliPullRequest(listOut, args, "gitlab")
+      : parsePrList(listOut, args.targetBranch);
 
     if (existing) return existing;
     await args.beforeWrite?.();
@@ -526,6 +536,7 @@ export class GiteaApiAdapter implements PrAdapter {
     // re-open the duplicate-POST gap pagination closes, so we throw instead of
     // creating blind — Promote stays retryable, no duplicate.
     const limit = 50;
+    let confirmed: PrResult | null = null;
 
     for (let page = 1; page <= PR_LOOKUP_MAX_PAGES; page++) {
       const url = `${collection}?state=open&limit=${limit}&page=${page}`;
@@ -536,16 +547,41 @@ export class GiteaApiAdapter implements PrAdapter {
       );
       const list = (await res.json()) as unknown;
 
-      if (!Array.isArray(list)) return null;
+      if (!Array.isArray(list)) {
+        if (args.expectedHead) throw ambiguousPullRequest();
+        return null;
+      }
 
       for (const item of list) {
         const pr = item as {
           html_url?: string;
           number?: number;
-          head?: { ref?: string };
+          title?: string;
+          head?: { ref?: string; sha?: string; repo?: { full_name?: string } };
           base?: { ref?: string };
         };
 
+        if (args.expectedHead) {
+          if (!pr?.head?.ref || !pr.base?.ref) throw ambiguousPullRequest();
+          if (
+            pr.head.ref !== args.sourceBranch ||
+            pr.base.ref !== args.targetBranch
+          )
+            continue;
+          const repository =
+            args.providerRepository && URL.parse(args.providerRepository);
+          if (
+            confirmed ||
+            !repository ||
+            pr.head.repo?.full_name !== repository.pathname.slice(1) ||
+            pr.head.sha !== args.expectedHead ||
+            typeof pr.title !== "string" ||
+            /^WIP: /iu.test(pr.title) !== Boolean(args.draft)
+          )
+            throw ambiguousPullRequest();
+          confirmed = exactReceipt(args, pr.html_url, pr.number);
+          continue;
+        }
         if (
           pr.head?.ref === args.sourceBranch &&
           pr.base?.ref === args.targetBranch &&
@@ -556,7 +592,7 @@ export class GiteaApiAdapter implements PrAdapter {
         }
       }
 
-      if (list.length < limit) return null;
+      if (list.length < limit) return confirmed;
     }
 
     throw new MaisterError(
@@ -648,6 +684,68 @@ export class GiteaApiAdapter implements PrAdapter {
 }
 
 // ---- shared parsing -------------------------------------------------------
+
+function ambiguousPullRequest(): MaisterError {
+  return new MaisterError(
+    "PRECONDITION",
+    "Provider did not confirm a unique PR for the authorized repository, revision, base and mode",
+  );
+}
+
+function exactReceipt(
+  args: CreateOrUpdatePrArgs,
+  url: unknown,
+  number: unknown,
+): PrResult {
+  const identity = args.providerRepository?.replace(/^https:\/\//u, "");
+  if (
+    !identity ||
+    typeof url !== "string" ||
+    typeof number !== "number" ||
+    !matchesPublicationPullRequest(identity, url, number)
+  )
+    throw ambiguousPullRequest();
+  return { url, number, reused: true };
+}
+
+function exactCliPullRequest(
+  stdout: string,
+  args: CreateOrUpdatePrArgs,
+  provider: "github" | "gitlab",
+): PrResult | null {
+  let list: unknown;
+  try {
+    list = JSON.parse(stdout);
+  } catch {
+    throw ambiguousPullRequest();
+  }
+  if (!Array.isArray(list) || list.length > 1) throw ambiguousPullRequest();
+  if (list.length === 0) return null;
+  const entry: unknown = list[0];
+  if (!entry || typeof entry !== "object") throw ambiguousPullRequest();
+  const item = entry as Record<string, unknown>;
+  if (provider === "github") {
+    if (
+      item.headRefOid !== args.expectedHead ||
+      item.headRefName !== args.sourceBranch ||
+      item.baseRefName !== args.targetBranch ||
+      item.isCrossRepository !== false ||
+      item.isDraft !== Boolean(args.draft)
+    )
+      throw ambiguousPullRequest();
+    return exactReceipt(args, item.url, item.number);
+  }
+  if (
+    item.sha !== args.expectedHead ||
+    item.source_branch !== args.sourceBranch ||
+    item.target_branch !== args.targetBranch ||
+    !Number.isSafeInteger(item.source_project_id) ||
+    item.source_project_id !== item.target_project_id ||
+    item.draft !== Boolean(args.draft)
+  )
+    throw ambiguousPullRequest();
+  return exactReceipt(args, item.web_url, item.iid);
+}
 
 type PrListEntry = {
   url?: string;

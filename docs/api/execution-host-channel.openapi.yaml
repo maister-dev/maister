@@ -1738,6 +1738,8 @@ components:
                 - cancelPrompt
                 - checkpointSession
                 - prepareMcp
+                - workspacePublication
+                - observeWaitWorkspaceHead
                 - createSession
                 - deleteSession
                 - deliverInput
@@ -1835,6 +1837,8 @@ components:
                 - cancelPrompt
                 - checkpointSession
                 - prepareMcp
+                - workspacePublication
+                - observeWaitWorkspaceHead
                 - createSession
                 - deleteSession
                 - deliverInput

@@ -1,6 +1,8 @@
 {
   "version": 1,
   "workloadVariants": {
+    "workspacePublication": { "token": "workspace.publication.v1", "required": true },
+    "observeWaitWorkspaceHead": { "token": "workspace.wait-head.v1", "required": true },
     "prepareMcp": { "token": "mcp.prepare.v1", "required": true },
     "listRepositoryTree": { "token": "project.remote-source.v1", "required": true },
     "readRepositoryBlob": { "token": "project.remote-source.v1", "required": true },

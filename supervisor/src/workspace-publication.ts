@@ -11,20 +11,36 @@ import { promisify } from "node:util";
 
 import { branchNameViolation } from "../../runtime/git-branch";
 import { isMaisterError } from "../../runtime/maister-error";
-import { selectPrAdapter } from "../../runtime/pull-request";
+import {
+  configuredPrCredential,
+  selectPrAdapter,
+} from "../../runtime/pull-request";
 import { detectProvider } from "../../runtime/repository-url";
 import { GIT_OBJECT_ID } from "../../runtime/wait-head";
-import { normalizePublicationOrigin } from "../../runtime/workspace-publication";
+import {
+  matchesPublicationPullRequest,
+  normalizePublicationOrigin,
+} from "../../runtime/workspace-publication";
 
 import { SupervisorError } from "./types";
+import { executeWorkspaceGit } from "./workspace-source";
+
+type PublicationWorkspace = WorkspaceRow & {
+  approved?: Readonly<{ source: string; verify: () => Promise<void> }>;
+};
 
 const exec = promisify(execFile);
 
 async function git(
-  handle: WorkspaceRow,
+  handle: PublicationWorkspace,
   args: readonly string[],
 ): Promise<string> {
   try {
+    if (handle.approved)
+      return await executeWorkspaceGit(
+        ["--no-replace-objects", "-C", handle.realPath, ...args],
+        8_000,
+      );
     const { stdout } = await exec(
       "git",
       ["--no-pager", "--no-optional-locks", "-C", handle.realPath, ...args],
@@ -49,10 +65,18 @@ async function git(
 }
 
 async function readRemoteHead(
-  handle: WorkspaceRow,
+  handle: PublicationWorkspace,
   remote: string,
   headRef: string,
 ): Promise<string | null> {
+  if (handle.approved) {
+    await handle.approved.verify();
+    if (handle.approved.source !== remote)
+      throw new SupervisorError(
+        "PRECONDITION",
+        "Publication source no longer matches its binding",
+      );
+  }
   const advertised = await git(handle, [
     "ls-remote",
     "--refs",
@@ -75,7 +99,7 @@ async function readRemoteHead(
 }
 
 async function readPublicationTarget(
-  handle: WorkspaceRow,
+  handle: PublicationWorkspace,
   remote: string,
   headRef: string,
 ): Promise<{
@@ -87,6 +111,7 @@ async function readPublicationTarget(
       "PRECONDITION",
       "Publication requires an adopted Git worktree",
     );
+  await handle.approved?.verify();
   await git(handle, ["check-ref-format", headRef]);
 
   const [headSha, dirty, origin] = await Promise.all([
@@ -122,7 +147,7 @@ async function readPublicationTarget(
 }
 
 async function observeWorkspacePublication(
-  handle: WorkspaceRow,
+  handle: PublicationWorkspace,
   remote: string,
   headRef: string,
 ): Promise<WorkspacePublicationSnapshot> {
@@ -177,10 +202,11 @@ function parseEvidenceFiles(output: string): WorkspaceEvidenceFile[] {
 }
 
 async function observeWorkspaceEvidence(
-  handle: WorkspaceRow,
+  handle: PublicationWorkspace,
   remote: string,
   baseRef: string,
 ): Promise<WorkspacePublicationSnapshot> {
+  await handle.approved?.verify();
   await git(handle, ["check-ref-format", baseRef]);
   const [headSha, baseSha, initialStatus, origin] = await Promise.all([
     git(handle, ["rev-parse", "--verify", "HEAD^{commit}"]),
@@ -194,6 +220,7 @@ async function observeWorkspaceEvidence(
 
   if (
     !repoIdentity ||
+    (handle.approved && origin !== handle.approved.source) ||
     !GIT_OBJECT_ID.test(headSha) ||
     !GIT_OBJECT_ID.test(baseSha)
   )
@@ -233,7 +260,7 @@ async function observeWorkspaceEvidence(
   };
 }
 async function pushWorkspacePublication(
-  handle: WorkspaceRow,
+  handle: PublicationWorkspace,
   request: Extract<WorkspacePublicationRequest, { action: "push" }>,
   assertCurrentFence: () => void,
 ): Promise<WorkspacePublicationSnapshot> {
@@ -265,6 +292,16 @@ async function pushWorkspacePublication(
       before.headSha,
     ]);
 
+  await handle.approved?.verify();
+  if (
+    handle.approved &&
+    (await git(handle, ["rev-parse", "--verify", "HEAD^{commit}"])) !==
+      request.expectedHead
+  )
+    throw new SupervisorError(
+      "PRECONDITION",
+      "Publication HEAD changed before push",
+    );
   assertCurrentFence();
   // The lease names the exact observed prior ref and the pinned source commit.
   await git(handle, [
@@ -287,7 +324,7 @@ async function pushWorkspacePublication(
 }
 
 export async function openWorkspacePullRequest(
-  handle: WorkspaceRow,
+  handle: PublicationWorkspace,
   request: Extract<WorkspacePublicationRequest, { action: "open_pr" }>,
   assertCurrentFence: () => void,
   logger: Logger,
@@ -342,11 +379,14 @@ export async function openWorkspacePullRequest(
     const adapter = selectPrAdapter(provider, {
       remoteUrl: url,
       logger,
-      credential: request.credential,
+      credential: handle.approved
+        ? configuredPrCredential(provider)
+        : request.credential,
     });
 
     await adapter.preflight(signal);
-    const pullRequest = await adapter.createOrUpdatePr({
+    const intent = {
+      ...(handle.approved ? { expectedHead: request.expectedHead } : {}),
       repoPath: handle.realPath,
       remote: request.remote,
       sourceBranch,
@@ -363,7 +403,41 @@ export async function openWorkspacePullRequest(
         await assertApprovedTarget?.();
         await observeExactSource();
       },
-    });
+    };
+    const pullRequest = await adapter.createOrUpdatePr(intent);
+    if (handle.approved) {
+      if (
+        !matchesPublicationPullRequest(
+          request.repoIdentity,
+          pullRequest.url,
+          pullRequest.number,
+        )
+      )
+        throw new SupervisorError(
+          "PRECONDITION",
+          "The provider returned a different PR repository",
+        );
+      if (!pullRequest.reused) {
+        const confirmed = await adapter.createOrUpdatePr({
+          ...intent,
+          beforeWrite: async () => {
+            throw new SupervisorError(
+              "EXECUTOR_UNAVAILABLE",
+              "Created PR is not observable",
+            );
+          },
+        });
+        if (
+          !confirmed.reused ||
+          confirmed.number !== pullRequest.number ||
+          confirmed.url !== pullRequest.url
+        )
+          throw new SupervisorError(
+            "PRECONDITION",
+            "The created PR could not be confirmed",
+          );
+      }
+    }
 
     await observeExactSource();
     logger.info(
@@ -387,7 +461,7 @@ export async function openWorkspacePullRequest(
 }
 
 export async function executeWorkspacePublication(
-  handle: WorkspaceRow,
+  handle: PublicationWorkspace,
   command: WorkspacePublicationRequest,
   assertCurrentFence: () => void,
   logger: Logger,

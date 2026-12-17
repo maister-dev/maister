@@ -42,6 +42,11 @@ import {
   pendingBindings,
 } from "../project-binding-delivery";
 import { workspaceCaptureControl } from "../workspace-capture-control";
+import { GIT_OBJECT_ID } from "../../../../runtime/wait-head";
+import {
+  matchesPublicationPullRequest,
+  PUBLICATION_REPO_IDENTITY,
+} from "../../../../runtime/workspace-publication";
 import { workspaceEvidenceDigest } from "../../../../runtime/workspace-prepare";
 import { createOutboundCapabilityRefresher } from "../capability-refresh";
 import {
@@ -786,6 +791,103 @@ export function createExecutionHostWssGateway(
       "deleteSession",
       "invalid_session_delete_reply",
     );
+  }
+
+  async function observeWaitWorkspaceHead(hostId: string, commandId: string) {
+    const { result, control } = await sendLedgerCommand(hostId, {
+      operation: "observeWaitWorkspaceHead",
+      arguments: [commandId],
+    });
+    const receipt = z
+      .strictObject({ headSha: z.string().regex(GIT_OBJECT_ID) })
+      .safeParse(result.body);
+    if (
+      control?.operation !== "observeWaitWorkspaceHead" ||
+      result.status !== 200 ||
+      !receipt.success
+    )
+      throw unknownCommandOutcome(
+        "observeWaitWorkspaceHead",
+        "invalid_wait_head_receipt",
+      );
+    return receipt.data;
+  }
+
+  async function workspacePublication(hostId: string, commandId: string) {
+    const { result, control } = await sendLedgerCommand(hostId, {
+      operation: "workspacePublication",
+      arguments: [commandId],
+    });
+    if (control?.operation !== "workspacePublication" || result.status !== 200)
+      throw unknownCommandOutcome(
+        "workspacePublication",
+        "invalid_publication_receipt",
+      );
+    const input = control.arguments[1].payload;
+    const sha = z.string().regex(GIT_OBJECT_ID);
+    const path = z
+      .string()
+      .min(1)
+      .max(4096)
+      .regex(/^(?!\/)(?!.*(?:^|\/)\.\.(?:\/|$))[^\0]+$/u);
+    const receipt = z
+      .strictObject({
+        headSha: sha,
+        remoteHeadSha: sha.nullable(),
+        repoIdentity: z.string().max(512).regex(PUBLICATION_REPO_IDENTITY),
+        pullRequest: z
+          .strictObject({
+            number: z.int().positive(),
+            url: z.string().max(2048),
+            reused: z.boolean(),
+          })
+          .optional(),
+        evidence: z
+          .strictObject({
+            baseSha: sha,
+            clean: z.boolean(),
+            files: z
+              .array(
+                z.strictObject({
+                  path,
+                  oldPath: path.optional(),
+                  status: z.enum(["M", "R"]),
+                  binary: z.boolean(),
+                  additions: z.int().nonnegative(),
+                  deletions: z.int().nonnegative(),
+                }),
+              )
+              .max(4096),
+          })
+          .optional(),
+      })
+      .safeParse(result.body);
+    if (!receipt.success)
+      throw unknownCommandOutcome(
+        "workspacePublication",
+        "invalid_publication_receipt",
+      );
+    const observed = receipt.data;
+    const pr = observed.pullRequest;
+    if (
+      (input.action === "open_pr") !== !!pr ||
+      (input.action === "evidence") !== !!observed.evidence ||
+      ("expectedHead" in input &&
+        (observed.headSha !== input.expectedHead ||
+          observed.remoteHeadSha !== input.expectedHead ||
+          observed.repoIdentity !== input.repoIdentity)) ||
+      (pr &&
+        !matchesPublicationPullRequest(
+          observed.repoIdentity,
+          pr.url,
+          pr.number,
+        ))
+    )
+      throw unknownCommandOutcome(
+        "workspacePublication",
+        "mismatched_publication_receipt",
+      );
+    return observed;
   }
 
   async function prepareMcp(hostId: string, commandId: string) {
@@ -2122,6 +2224,8 @@ export function createExecutionHostWssGateway(
     cancelPrompt,
     deleteSession,
     prepareMcp,
+    workspacePublication,
+    observeWaitWorkspaceHead,
     checkpointSession,
     retireCommand,
     reserveRuntimeObject,

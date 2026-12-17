@@ -40,6 +40,8 @@ type OutboundGateway = Pick<
   | "createSession"
   | "startPrompt"
   | "cancelPrompt"
+  | "observeWaitWorkspaceHead"
+  | "workspacePublication"
   | "prepareMcp"
   | "checkpointSession"
   | "deliverInput"
@@ -409,8 +411,10 @@ export function createOutboundExecutionHostTransport(
     verifyStandOperation: unsupported("verifyStandOperation"),
     readStandLogs: unsupported("readStandLogs"),
     releaseWorkspace: unsupported("releaseWorkspace"),
-    observeWaitWorkspaceHead: unsupported("observeWaitWorkspaceHead"),
-    workspacePublication: unsupported("workspacePublication"),
+    observeWaitWorkspaceHead: (_handle, envelope) =>
+      gateway.observeWaitWorkspaceHead(hostId, envelope.command.id),
+    workspacePublication: (_handle, envelope) =>
+      gateway.workspacePublication(hostId, envelope.command.id),
     steer: unsupported("steer"),
   };
 }

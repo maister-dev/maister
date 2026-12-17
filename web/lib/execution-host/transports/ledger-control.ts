@@ -8,6 +8,9 @@ import {
   approvedDistribution,
   requirePreparedDistributions,
 } from "../mcp-distribution-authority";
+import { isWaitHeadRequest } from "../../../../runtime/wait-head";
+import { isOutboundPublication } from "../../../../runtime/workspace-publication";
+import { requireWorkspaceReadOwner } from "../workspace-read-authority";
 import { isMcpPreparationRequest } from "../../../../runtime/mcp-distribution";
 import { and, eq, gt, inArray } from "drizzle-orm";
 import pino from "pino";
@@ -66,6 +69,8 @@ function unavailable(reason: string, message: string): MaisterError {
 
 const ledgerCommandKinds = {
   cancelPrompt: "session.cancel",
+  workspacePublication: "workspace.publication",
+  observeWaitWorkspaceHead: "workspace.observe_head",
   prepareMcp: "mcp.prepare",
   checkpointSession: "session.checkpoint",
   createSession: "session.create",
@@ -159,6 +164,46 @@ export async function readLedgerCommand(
       "execution_host_command_not_owned",
       "The command has no admissible assignment on this host",
     );
+  }
+  if (
+    request.operation === "workspacePublication" ||
+    request.operation === "observeWaitWorkspaceHead"
+  ) {
+    if (!target)
+      throw unavailable(
+        "execution_host_command_not_owned",
+        "Missing physical workspace handle",
+      );
+    const [workspace] = await db
+      .select({ generation: workspaces.workspaceGeneration })
+      .from(workspaces)
+      .where(
+        and(
+          eq(workspaces.runId, owner.command.runId),
+          eq(workspaces.executionHostId, hostId),
+          eq(workspaces.executionWorkspaceId, target),
+        ),
+      );
+    if (!workspace?.generation)
+      throw unavailable(
+        "execution_host_command_not_owned",
+        "The physical workspace is missing",
+      );
+    const retained = await requireWorkspaceReadOwner(db, hostId, {
+      operation: "getWorkspaceStatus",
+      arguments: [target, workspace.generation],
+    });
+    if (
+      retained.projectId !== owner.projectId ||
+      retained.runId !== owner.command.runId ||
+      (request.operation === "observeWaitWorkspaceHead" &&
+        (!isWaitHeadRequest(payload) ||
+          payload.workspaceGeneration !== workspace.generation))
+    )
+      throw unavailable(
+        "execution_host_command_not_owned",
+        "The project or workspace generation changed",
+      );
   }
   if (request.operation === "prepareMcp") {
     if (!owner.projectId)
@@ -297,7 +342,8 @@ export async function readLedgerCommand(
       );
   }
 
-  return { owner: { ...owner, command: { ...owner.command, payload } }, target };
+  const command: typeof owner.command = { ...owner.command, payload };
+  return { owner: { ...owner, command }, target };
 }
 
 export function renderLedgerControl(
@@ -317,6 +363,39 @@ export function renderLedgerControl(
     issuedAt: command.createdAt.toISOString(),
   };
 
+  if (request.operation === "workspacePublication") {
+    if (!target || !isOutboundPublication(command.payload))
+      throw unavailable(
+        "private_request_invalid",
+        "Invalid publication intent",
+      );
+    return {
+      operation: request.operation,
+      arguments: [
+        target,
+        {
+          command: { ...identity, kind: "workspace.publication" },
+          fence,
+          payload: command.payload,
+        },
+      ],
+    };
+  }
+  if (request.operation === "observeWaitWorkspaceHead") {
+    if (!target || !isWaitHeadRequest(command.payload))
+      throw unavailable("private_request_invalid", "Invalid wait observation");
+    return {
+      operation: request.operation,
+      arguments: [
+        target,
+        {
+          command: { ...identity, kind: "workspace.observe_head" },
+          fence,
+          payload: command.payload,
+        },
+      ],
+    };
+  }
   if (request.operation === "prepareMcp") {
     if (target !== null || !isMcpPreparationRequest(command.payload))
       throw unavailable(

@@ -13,6 +13,7 @@ import { promisify } from "node:util";
 import { expect, it, vi } from "vitest";
 import { WebSocket, WebSocketServer } from "ws";
 
+import { registrationSource } from "../../../scripts/test-git-source";
 import { deliveryRequestPaths } from "../../../runtime/execution-host-http-proof";
 import { runHttpsControlChannel } from "../connector/poll-channel";
 import { readWssReply } from "../../../runtime/execution-host-control";
@@ -1118,6 +1119,260 @@ it("IT-RPW-06 IT-EDGE-RPW-04 IT-RPW-03 IT-EDGE-RPW-02 IT-RPC-03 IT-EDGE-RPC-02 r
     await cleanupRuntimeRoot(root);
   }
 }, 20_000);
+
+it("IT-RPW-06 IT-RPW-07 IT-EDGE-RPW-04 reconciles one enrolled Git push and the retained wait over WSS and HTTPS", async () => {
+  const root = await mkdtemp(join(tmpdir(), "eh-publish-"));
+  const repo = join(root, "seed");
+  const key = join(root, "loopback.key");
+  const cert = join(root, "loopback.crt");
+  await exec("git", ["init", "-q", "-b", "main", repo]);
+  await exec("git", [
+    "-C",
+    repo,
+    "-c",
+    "user.name=Fixture",
+    "-c",
+    "user.email=fixture@example.test",
+    "commit",
+    "--allow-empty",
+    "-qm",
+    "base",
+  ]);
+  await exec("openssl", [
+    "req",
+    "-x509",
+    "-newkey",
+    "rsa:2048",
+    "-nodes",
+    "-days",
+    "1",
+    "-keyout",
+    key,
+    "-out",
+    cert,
+    "-subj",
+    "/CN=127.0.0.1",
+    "-addext",
+    "subjectAltName=IP:127.0.0.1",
+  ]);
+  const writes = { receivePacks: 0 };
+  const source = await registrationSource(
+    root,
+    repo,
+    root,
+    cert,
+    key,
+    "wss",
+    writes,
+  );
+  vi.stubEnv("HOME", root);
+  const host = await bootHost({ runtimeRoot: root, enrolledWorkload: true });
+  const hostKey = host.hostState.hostKey;
+  const ipc = createServer((socket) =>
+    host.app.server.emit("connection", socket),
+  );
+  const channel = new WebSocketServer({ port: 0, host: "127.0.0.1" });
+  let socket: WebSocket | undefined;
+  let peer: WebSocket | undefined;
+  try {
+    const path = join(root, "workload.sock");
+    ipc.listen(path);
+    await once(ipc, "listening");
+    vi.stubEnv("MAISTER_WORKLOAD_SOCKET", path);
+    const address = channel.address();
+    if (!address || typeof address === "string")
+      throw new Error("Expected a loopback channel");
+    const effectiveOperations = [
+      "applyProjectBinding",
+      "sendWorkspacePreparation",
+      "getWorkspaceCommandReceipt",
+      "workspacePublication",
+      "workspace.publication.v1",
+      "observeWaitWorkspaceHead",
+      "workspace.wait-head.v1",
+      "getCommandReceipt",
+    ];
+    const lease = {
+      sessionId: randomUUID(),
+      generation: "1",
+      effectiveOperations,
+    };
+    const manager = once(channel, "connection");
+    socket = new WebSocket("ws://127.0.0.1:" + address.port);
+    bindWorkloadControl(socket, Promise.resolve(lease), hostKey);
+    [peer] = (await manager) as [WebSocket];
+    const wss = async (payload: unknown) => {
+      if (!peer) throw new Error("Missing connector");
+      const reply = once(peer, "message", {
+        signal: AbortSignal.timeout(5_000),
+      });
+      peer.send(
+        JSON.stringify({
+          kind: "command",
+          sessionId: lease.sessionId,
+          generation: "1",
+          correlationId: randomUUID(),
+          payload,
+        }),
+      );
+      const [message] = await reply;
+      return readWssReply(decodeControlJson(message)).payload.result;
+    };
+    const poll = (payload: unknown) =>
+      pollWorkloadOnce(root, hostKey, effectiveOperations, payload);
+    const scope = {
+      projectId: "project",
+      repositoryId: "project",
+      revision: "1",
+      digest: "a".repeat(64),
+    };
+    const binding = {
+      kind: "install",
+      ...scope,
+      sourceRevision: "0",
+      locator: source.locator,
+      ref: "refs/heads/main",
+    };
+    expect(
+      await wss({ operation: "applyProjectBinding", arguments: [binding] }),
+    ).toMatchObject({ status: 200 });
+    const owner = {
+      kind: "assignment",
+      hostKey,
+      runId: randomUUID(),
+      assignmentId: randomUUID(),
+      assignmentEpoch: 1,
+    };
+    const command = {
+      id: randomUUID(),
+      kind: "workspace.prepare",
+      issuedAt: new Date().toISOString(),
+    };
+    expect(
+      await wss({
+        operation: "sendWorkspacePreparation",
+        arguments: [
+          {
+            workspaceProtocol: 1,
+            command,
+            owner,
+            payload: {
+              mode: "ownWorktree",
+              repositoryId: "project",
+              commit: source.head,
+              inputDigest: "e".repeat(64),
+            },
+          },
+        ],
+      }),
+    ).toMatchObject({ status: 202 });
+    const read = () =>
+      wss({ operation: "getWorkspaceCommandReceipt", arguments: [command.id] });
+    await vi.waitFor(
+      async () =>
+        expect(await read()).toMatchObject({ body: { phase: "completed" } }),
+      { timeout: 5000 },
+    );
+    const { handle, generation } = (
+      (await read()).body as {
+        result: { workspace: { handle: string; generation: number } };
+      }
+    ).result.workspace;
+    const target = { remote: "origin", headRef: "refs/heads/reviewed" };
+    const inspect = {
+      operation: "workspacePublication",
+      arguments: [
+        handle,
+        envelope("workspace.publication", owner, {
+          action: "inspect",
+          ...target,
+        }),
+      ],
+    };
+    const repoIdentity = source.locator.slice("https://".length, -4);
+    expect(await wss(inspect)).toMatchObject({
+      status: 200,
+      body: { headSha: source.head, remoteHeadSha: null, repoIdentity },
+    });
+    const push = envelope("workspace.publication", owner, {
+      action: "push",
+      ...target,
+      expectedRemoteHead: null,
+      expectedHead: source.head,
+      repoIdentity,
+    });
+    const effect = {
+      operation: "workspacePublication",
+      arguments: [handle, push],
+    };
+    await wss(effect);
+    expect(
+      await poll({
+        operation: "getCommandReceipt",
+        arguments: [push.command.id],
+      }),
+    ).toMatchObject({
+      status: 200,
+      body: { phase: "completed", commandId: push.command.id },
+    });
+    expect(await poll(effect)).toMatchObject({
+      status: 200,
+      body: { remoteHeadSha: source.head },
+    });
+    expect(
+      await wss({
+        ...effect,
+        arguments: [
+          handle,
+          envelope("workspace.publication", owner, push.payload),
+        ],
+      }),
+    ).toMatchObject({ status: 200, body: { remoteHeadSha: source.head } });
+    expect(writes.receivePacks).toBe(1);
+    const wait = { waitId: "c".repeat(64), workspaceGeneration: generation };
+    const observe = (payload: Record<string, unknown>) => ({
+      operation: "observeWaitWorkspaceHead",
+      arguments: [handle, envelope("workspace.observe_head", owner, payload)],
+    });
+    expect(await poll(observe({ ...wait, register: true }))).toMatchObject({
+      status: 200,
+      body: { headSha: source.head },
+    });
+    expect(await wss(observe(wait))).toMatchObject({
+      status: 200,
+      body: { headSha: source.head },
+    });
+    expect(
+      await poll(observe({ ...wait, workspaceGeneration: generation + 1 })),
+    ).toMatchObject({ status: 409 });
+    expect(
+      await wss({
+        operation: "applyProjectBinding",
+        arguments: [{ ...scope, kind: "remove", revision: "2" }],
+      }),
+    ).toMatchObject({ status: 200 });
+    expect(
+      await poll({
+        ...effect,
+        arguments: [
+          handle,
+          envelope("workspace.publication", owner, push.payload),
+        ],
+      }),
+    ).toMatchObject({ status: 409 });
+    expect(writes.receivePacks).toBe(1);
+  } finally {
+    vi.unstubAllEnvs();
+    socket?.terminate();
+    peer?.terminate();
+    await new Promise<void>((resolve) => channel.close(() => resolve()));
+    await new Promise<void>((resolve) => ipc.close(() => resolve()));
+    await host.stop();
+    source.server.closeAllConnections();
+    await new Promise<void>((resolve) => source.server.close(() => resolve()));
+    await cleanupRuntimeRoot(root);
+  }
+}, 25_000);
 
 it("IT-SID-05(a): WSS multi-window uploads stream 0B, 8MiB+1, and 25MiB into one workload PUT and survive mid-transfer window failure without closing control WSS", async () => {
   const root = await mkdtemp(join(tmpdir(), "eh-wss-mw-"));
