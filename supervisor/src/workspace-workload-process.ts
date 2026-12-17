@@ -1,7 +1,9 @@
-import { nativeEnvironment } from "./workspace-adapter-environment";
 import { spawn } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
 
+import pino from "pino";
+
+import { nativeEnvironment } from "./workspace-adapter-environment";
 import { signalWindowsJob } from "./windows-process-job";
 import { inspectProcessGroup } from "./workload-process-group";
 
@@ -22,6 +24,7 @@ type WorkloadProcessResult = Readonly<{
   retired: boolean;
 }>;
 
+const log = pino({ name: "workspace-workload-process" });
 const OUTPUT_LIMIT = 4 * 1024 * 1024;
 const GROUP_RETIREMENT_GRACE_MS = 1_000;
 const HOST_ENVIRONMENT =
@@ -98,8 +101,16 @@ export async function executeWorkspaceWorkloadProcess(
         else if (child.exitCode === null && child.signalCode === null) child.kill(signal);
       } else process.kill(-child.pid, signal);
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ESRCH")
-        signalFailure = error;
+      const code = (error as NodeJS.ErrnoException).code;
+
+      if (code === "ESRCH") return;
+      log.warn(
+        { processGroup: child.pid, signal, code },
+        "workload-group-signal-failed",
+      );
+      // Darwin may return EPERM on the exit-time kill of a dying group.
+      // Only the independent post-close observation below can prove retirement.
+      if (process.platform !== "darwin" || code !== "EPERM") signalFailure = error;
     }
   };
   const collect = (target: Buffer[], chunk: Buffer): void => {
