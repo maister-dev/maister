@@ -1216,6 +1216,7 @@ definitions:
             source_ref_unapproved,
             workspace_rejected,
             addressed_stop_before_workspace_delivery,
+            restart_checkpoint_ignored_files,
             tool_not_declared,
             command_digest_mismatch,
             retained_disposition_required,

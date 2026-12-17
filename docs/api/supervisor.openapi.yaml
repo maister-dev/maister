@@ -6860,6 +6860,8 @@ components:
         - retained_disposition_required
         - tool_not_declared
         - workspace_protocol_unsupported
+        - addressed_stop_before_workspace_delivery
+        - restart_checkpoint_ignored_files
         - workspace_in_use
         - invalid_librarian_workspace
         - legacy_field

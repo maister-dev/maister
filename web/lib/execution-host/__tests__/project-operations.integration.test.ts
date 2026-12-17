@@ -7,7 +7,7 @@ import {
   reconcileProjectOperation,
   recoverProjectOperations,
 } from "@/lib/execution-host/project-operation-recovery";
-import { sourceLocatorDigest } from "@/lib/project-source";
+import { requireLocalProjectPath, sourceLocatorDigest } from "@/lib/project-source";
 import { workspaceEvidenceDigest } from "../../../../runtime/workspace-prepare";
 import type { ProjectReceipt } from "../../../../runtime/execution-host-project-operation";
 import { projectConfigPushIntents } from "@/lib/db/schema";
@@ -48,7 +48,7 @@ import { projectLookup } from "../../../../runtime/execution-host-project-operat
 import { eq, sql } from "drizzle-orm";
 import { expect, it, vi } from "vitest";
 
-import { executionHostWssOperations } from "../../../../runtime/execution-host-control";
+import { executionHostWssOperations, permitsExecutionHostControl } from "../../../../runtime/execution-host-control";
 import {
   connectorCapabilities,
   workloadTokens,
@@ -86,7 +86,7 @@ import { withEnrolledSupervisors } from "@/test-support/enrolled-supervisor";
 import { seedTaskLaunchFixture } from "@/test-support/task-launch-admission";
 
 it.each(["replace", "revoke", "config"] as const)(
-  "IT-RPS-07 IT-RPS-08 IT-EDGE-RPS-07 reconciles the original writer and checks source authority on %s",
+  "IT-RPS-07 IT-RPS-08 IT-EDGE-RPS-07 IT-RPS-12 IT-EDGE-RPS-01 reconciles the original writer and checks source authority on %s",
   checkManagedAuthority,
   180_000,
 );
@@ -694,7 +694,26 @@ async function checkManagedAuthority(
         if (!active) throw new Error("Missing claim");
         expect(JSON.stringify(active)).not.toContain(project.repoUrl);
         expect(await renewProjectClaim(second, active)).toBe(true);
+        const oldWriter = new Client({ connectionString: database.databaseUrl });
+        await oldWriter.connect();
+        try {
+          const { rows: [legacy] } = await oldWriter.query<{ repo_path: string | null }>(
+            "SELECT repo_path FROM projects WHERE id=$1", [projectId],
+          );
+          expect(() => requireLocalProjectPath(legacy.repo_path, "upgrade")).toThrow(
+            expect.objectContaining({ code: "PRECONDITION", details: { reason: "project_binding_required" } }),
+          );
+          await expect(oldWriter.query(
+            "UPDATE project_host_operations SET state='cancelled' WHERE id=$1", [id],
+          )).rejects.toMatchObject({ constraint: "remote_project_ops_writer_required" });
+        } finally {
+          await oldWriter.end();
+        }
         const payload = await projectWorkloadControl(second, lease, active);
+        const previous = lease.effectiveOperations.filter((token) => token !== "project.managed-git.v1");
+        expect(permitsExecutionHostControl(previous, payload)).toBe(false);
+        expect(permitsExecutionHostControl(lease.effectiveOperations, payload)).toBe(true);
+        expect(await projectWorkloadControl(db, lease, active)).toEqual(payload);
         expect(payload).toMatchObject({
           operation: "manageProjectRemotes",
           arguments: [

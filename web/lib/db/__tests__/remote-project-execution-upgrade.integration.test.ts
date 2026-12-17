@@ -7,6 +7,7 @@ import { drizzle } from "drizzle-orm/node-postgres";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
 import { expect, it } from "vitest";
 
+import { assertPredecessorCannotBoot } from "@/test-support/predecessor-boot";
 import { createMigrationRootThrough } from "@/lib/db/m43-cutover-migration-root";
 import { nextRetainedWorkspaceFence } from "@/lib/execution-host/workspace-retained-operation";
 import { mintAssignment } from "@/lib/execution-host/assignments";
@@ -373,7 +374,7 @@ it("IT-RPC-11 IT-EDGE-RPC-07 upgrades Pending agents and fences Git writes under
   }
 }, 180_000);
 
-it("IT-RPS-01 IT-RPS-11 preserves local projects, path uniqueness and retry fingerprints through 0512", async () => {
+it("IT-RPS-01 IT-RPS-11 IT-RPS-12 rejects a 0512 reader after upgrade and preserves local paths and retry fingerprints", async () => {
   const database = await startBarePostgresTestDb({ databaseName: "project_source_upgrade" });
   const { db, pool } = database;
   const migrationsFolder = resolve("lib/db/migrations");
@@ -392,6 +393,7 @@ it("IT-RPS-01 IT-RPS-11 preserves local projects, path uniqueness and retry fing
     const before = await read();
     expect(before.repositorySha256).toMatch(/^[a-f0-9]{64}$/);
     await migrate(db, { migrationsFolder });
+    await assertPredecessorCannotBoot(database.databaseUrl, predecessor);
     expect(await read()).toEqual(before);
     const upgraded = await pool.query("SELECT source_kind,repo_path,source_locator_digest,managed_checkout_generation FROM projects WHERE id=$1", [projectId]);
     expect(upgraded.rows).toEqual([{ source_kind: "local", repo_path: parent.repo_path, source_locator_digest: null, managed_checkout_generation: 0 }]);
