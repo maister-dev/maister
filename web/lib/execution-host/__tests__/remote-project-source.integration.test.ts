@@ -106,6 +106,68 @@ function remoteProject() {
   } satisfies typeof projects.$inferInsert;
 }
 
+it("IT-RPW-09 admits both draft kinds on a one-slot remote host while the parent still owns the slot", async () => {
+  const { db } = database;
+  const project = remoteProject();
+  const adminId = randomUUID(),
+    runnerId = "draft-" + randomUUID();
+  await db.insert(projects).values(project);
+  await db
+    .insert(users)
+    .values({ id: adminId, email: adminId + "@maister.local", role: "admin" });
+  await db
+    .insert(platformAcpRunners)
+    .values(testPlatformRunnerRow(runnerId, "codex"));
+  const { hostId } = await seedReadyProjectSupervisor(db, {
+    projectId: project.id,
+    adminId,
+    runnerId,
+    slots: 1,
+    tokens: workloadTokens,
+  });
+  const [host] = await db
+    .select()
+    .from(executionHosts)
+    .where(eq(executionHosts.id, hostId));
+  const parent = await seedRun(db, {
+    projectId: project.id,
+    runKind: "flow",
+    status: "Running",
+  });
+  await db.transaction((tx) =>
+    mintAssignment(tx, { runId: parent, hostId, reason: "launch" }),
+  );
+  const { assertChildPlacement } = await import("../project-placement");
+  const placement = {
+    projectId: project.id,
+    runnerIds: [runnerId],
+    consensusParentId: parent,
+    readOnlyCheckout: true,
+  };
+  const lease = await readActiveDeliveryLease(db, hostId);
+  if (!lease) throw new Error("Expected a live participant lease");
+  await assertChildPlacement(db, host, placement);
+  const { PROTECTED_WORKSPACE_INPUTS } =
+    await import("../../../../runtime/execution-host-control");
+  expect(
+    await evaluateOperationDemand(
+      db,
+      host,
+      {
+        ...lease,
+        effectiveOperations: lease.effectiveOperations.filter(
+          (op) => op !== PROTECTED_WORKSPACE_INPUTS,
+        ),
+      },
+      placement,
+    ),
+  ).toMatchObject({ missing: PROTECTED_WORKSPACE_INPUTS });
+  await assertChildPlacement(db, host, {
+    ...placement,
+    agentId: "consensus-fixture:writer",
+  });
+});
+
 it("IT-RPW-07 IT-EDGE-RPW-04 reconstructs checks from the bound wait and refuses superseded generations", async () => {
   const { db } = database;
   const adminId = randomUUID();

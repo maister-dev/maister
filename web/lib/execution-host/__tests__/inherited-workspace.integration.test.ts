@@ -600,6 +600,150 @@ function privateCheckoutPath(
   }
 }
 
+it("IT-RPW-09 IT-EDGE-RPW-06 prepares consensus drafts on the parent host and rejoins the same round", async () => {
+  const { db, runId, projectId, initial, base, host, readWorkspace } =
+    await prepareWorkspaceFixture({ agent: "codex" });
+  const [parent] = await db
+    .update(runs)
+    .set({ taskId: null, status: "Running", currentStepId: "decide" })
+    .where(eq(runs.id, runId))
+    .returning();
+  const [runner] = await db
+    .select()
+    .from(runSessions)
+    .where(eq(runSessions.runId, runId));
+  if (!runner.runnerId)
+    throw new Error("The fixture needs a selectable runner");
+  const { installConsensusWriter } =
+    await import("@/test-support/consensus-draft");
+  if (!database || !root) throw new Error("Missing consensus fixture");
+  await installConsensusWriter(database, root, {
+    projectId,
+    runnerId: runner.runnerId,
+  });
+  await db
+    .insert(platformRuntimeSettings)
+    .values({ id: "singleton", defaultRunnerId: runner.runnerId })
+    .onConflictDoUpdate({
+      target: platformRuntimeSettings.id,
+      set: { defaultRunnerId: runner.runnerId },
+    });
+  const nodeAttemptId = randomUUID();
+  await db.insert(nodeAttempts).values({
+    id: nodeAttemptId,
+    runId,
+    nodeId: "decide",
+    nodeType: "consensus",
+    attempt: 1,
+    status: "Running",
+    executionAssignmentId: initial.id,
+  });
+  const { launchConsensusDraftRuns } =
+    await import("@/lib/flows/graph/consensus/drafts");
+  const input = {
+    db,
+    rootDb: db,
+    projectId,
+    taskId: null,
+    flowRevisionId: parent.flowRevisionId,
+    runDefaultRunnerId: runner.runnerId,
+    runnerProfiles: undefined,
+    parentRunId: runId,
+    rootRunId: runId,
+    nodeId: "decide",
+    nodeAttemptId,
+    round: 1,
+    prompts: [{ participantId: "qa", prompt: "Check the proposed change." }],
+    participants: [{ id: "qa", runner: runner.runnerId }],
+    workspaceMode: "repo_read" as const,
+  };
+  const participants = [
+    ...input.participants,
+    { id: "writer", agent: "consensus-fixture:writer" },
+  ];
+  const round = {
+    ...input,
+    participants,
+    prompts: [
+      ...input.prompts,
+      { participantId: "writer", prompt: "Review independently." },
+    ],
+  };
+  const children = await launchConsensusDraftRuns(round);
+  expect(children.map((child) => child.participantKind)).toEqual([
+    "runner",
+    "agent",
+  ]);
+  expect(await launchConsensusDraftRuns(round)).toEqual(children);
+  const { markWaitingOnChildren } =
+    await import("@/lib/runs/state-transitions");
+  expect(await markWaitingOnChildren(runId, { db })).toMatchObject({
+    ok: true,
+  });
+  expect((await getLatestAssignment(db, runId))?.state).toBe("released");
+  for (const draft of children) {
+    const commands = await listCommandsForRun(db, draft.runId);
+    expect(commands.map((c) => c.kind)).toEqual(["workspace.prepare"]);
+    expect(commands[0]).toMatchObject({
+      executionHostId: host.id,
+      payload: {
+        mode: "readOnlyCheckout",
+        repositoryId: projectId,
+        commit: base,
+      },
+    });
+    expect(draft.status).toBe("Pending");
+
+    await vi.waitFor(
+      async () => {
+        await advanceAddressedWorkspaceAdmission(db, draft.runId);
+        await projectCanonicalRuntimeObjects({ db, runId: draft.runId });
+        await projectExecutionEvents({
+          db,
+          runId: draft.runId,
+          projector: canonicalLifecycleProjector,
+        });
+        const [owned] = await db
+          .select()
+          .from(workspaces)
+          .where(eq(workspaces.runId, draft.runId));
+        expect(owned).toMatchObject({
+          ownershipKind: "host_owned",
+          worktreePath: null,
+          baseCommit: base,
+          workspaceMaterializationGeneration: 1,
+        });
+        expect(owned.executionWorkspaceId).not.toBe(
+          (await readWorkspace()).executionWorkspaceId,
+        );
+      },
+      { timeout: 20_000 },
+    );
+  }
+  await expect(
+    launchConsensusDraftRuns({
+      ...input,
+      prompts: [{ participantId: "qa", prompt: "Changed input" }],
+    }),
+  ).rejects.toMatchObject({ code: "CONFLICT" });
+  const { assertWorkspaceRunAuthority } =
+    await import("../workspace-input-authority");
+  await db.update(runs).set({ status: "Abandoned" }).where(eq(runs.id, runId));
+  for (const draft of children) {
+    await expect(
+      assertWorkspaceRunAuthority(db, draft.runId),
+    ).rejects.toMatchObject({
+      code: "CONFLICT",
+      details: { reason: "consensus_child_scope_changed" },
+    });
+    expect(
+      (await listCommandsForRun(db, draft.runId)).filter(
+        (command) => command.kind === "workspace.prepare",
+      ),
+    ).toHaveLength(1);
+  }
+}, 90_000);
+
 it("IT-RPW-08 IT-EDGE-RPW-05 Gate Chat restores the sealed pause after each host turn", async () => {
   const {
     db,

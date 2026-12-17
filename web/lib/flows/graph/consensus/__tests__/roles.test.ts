@@ -9,6 +9,7 @@ const loadProjectPlatformRunnerDefaults = vi.hoisted(() => vi.fn());
 
 vi.mock("@/lib/agents/launch", () => ({ resolveAgentLaunchRuntime }));
 vi.mock("@/lib/acp-runners/catalog", () => ({
+  loadParentRunnerCatalog: loadRunnerCatalog,
   loadRunnerCatalog,
   loadFlowRunnerBindings,
   loadProjectPlatformRunnerDefaults,
@@ -243,6 +244,7 @@ describe("consensus role resolution", () => {
   });
 
   it("resolves agent roles through the standard agent launch runtime", async () => {
+    loadRunnerCatalog.mockResolvedValue([envRunner]);
     resolveAgentLaunchRuntime.mockResolvedValue({
       agent: { id: "agent-architect" },
       parsed: {},
@@ -272,13 +274,16 @@ describe("consensus role resolution", () => {
       roleLabel: "consensus verifier participant",
     });
 
-    expect(resolveAgentLaunchRuntime).toHaveBeenCalledWith({
-      agentId: "agent-architect",
-      projectId: "project-1",
-      taskId: "task-1",
-      trigger: { source: "flow" },
-      db: {},
-    });
+    expect(resolveAgentLaunchRuntime).toHaveBeenCalledWith(
+      {
+        agentId: "agent-architect",
+        projectId: "project-1",
+        taskId: "task-1",
+        trigger: { source: "flow" },
+        db: {},
+      },
+      [envRunner],
+    );
     expect(runtime).toEqual(
       expect.objectContaining({
         roleKind: "agent",

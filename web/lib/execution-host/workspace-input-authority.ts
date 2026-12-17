@@ -25,6 +25,7 @@ import {
   workspaces,
 } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
+import { assertDraftPreparation } from "./consensus-command-admission";
 import { assertTaskLaunchUserAuthority } from "@/lib/tasks/launch-authority";
 import { assertTaskLaunchDispatchAuthority } from "@/lib/tasks/launch-dispatch-authority";
 
@@ -71,6 +72,7 @@ async function assertWorkspacePrincipal(
       originalUserId: workspaceInputCaptures.originUserId,
       agentId: runs.agentId,
       runKind: runs.runKind,
+      isDraft: sql<boolean>`${runs.triggerPayload}->>'kind'='consensus_draft'`,
       flowId: runs.flowId,
       flowRevisionId: runs.flowRevisionId,
       flowSetupRevisionId: workspaceInputCaptures.flowSetupRevisionId,
@@ -141,6 +143,8 @@ async function assertWorkspacePrincipal(
         details: { reason: "launch_authority_revoked" },
       },
     );
+  if (run.isDraft && run.runKind === "agent")
+    await assertDraftPreparation(db, runId);
   if (run.hostKind === "outbound")
     await requireAppliedProjectBinding(db, run.hostId, run.projectId);
   if (run.flowSetupRevisionId) {

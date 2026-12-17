@@ -8,7 +8,7 @@ import type { Db } from "@/lib/flows/graph/runner-core";
 
 import { randomUUID } from "node:crypto";
 
-import { and, eq, sql } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import pino from "pino";
 
 import { resolveConsensusRunnerForParent } from "./roles";
@@ -22,6 +22,16 @@ import {
 } from "@/lib/agents/launch";
 import * as schemaModule from "@/lib/db/schema";
 import { type DelegationSnapshot } from "@/lib/db/schema";
+import {
+  readDraftSource,
+  lockDraftSource,
+  reserveRunnerDraft,
+} from "@/lib/execution-host/consensus-draft-workspace";
+import {
+  admitDelegatedChild,
+  lockDelegationParent,
+} from "@/lib/orchestrator/admission";
+import { draftRoundIdentity } from "@/lib/execution-host/consensus-command-admission";
 import { MaisterError } from "@/lib/errors";
 import { usesStructuredKnowledgeContext } from "@/lib/run-results/contract";
 import { assertRunKindInvariant } from "@/lib/runs/run-kind-invariants";
@@ -139,15 +149,15 @@ async function existingDraftRun(
       id: runs.id,
       status: runs.status,
       triggerPayload: runs.triggerPayload,
+      agentId: runs.agentId,
     })
     .from(runs)
     .where(
-      and(
-        eq(runs.parentRunId, input.parentRunId),
-        sql`${runs.triggerPayload}->>'kind' = 'consensus_draft'`,
-        sql`${runs.triggerPayload}->>'nodeAttemptId' = ${input.nodeAttemptId}`,
-        sql`${runs.triggerPayload}->>'participantId' = ${participantId}`,
-        sql`${runs.triggerPayload}->>'round' = ${String(input.round)}`,
+      draftRoundIdentity(
+        input.parentRunId,
+        input.nodeAttemptId,
+        input.round,
+        participantId,
       ),
     );
   const row = rows[0];
@@ -159,7 +169,15 @@ async function existingDraftRun(
     (item) => item.participantId === participantId,
   )?.prompt;
 
-  if (payload.prompt !== expectedPrompt)
+  const current = input.participants.find(
+    (participant) => participant.id === participantId,
+  );
+  if (
+    !current ||
+    participantKind(current) !== payload.participantKind ||
+    (current.agent ?? null) !== row.agentId ||
+    payload.prompt !== expectedPrompt
+  )
     throw new MaisterError(
       "CONFLICT",
       "Consensus draft request changed on replay",
@@ -179,12 +197,13 @@ async function existingDraftRun(
 // mode, rather than re-negotiating against a potentially changed host record.
 async function executionDataPlaneModeForParent(
   input: ConsensusDraftLaunchInput,
-): Promise<"canonical_events_v1"> {
+): Promise<{ mode: "canonical_events_v1"; addressed: boolean }> {
   const rows = await input.db
     .select({
       executionDataPlaneMode: runs.executionDataPlaneMode,
       resultContract: runs.resultContract,
       knowledgeAccess: runs.knowledgeAccess,
+      addressed: sql<boolean>`EXISTS(SELECT 1 FROM workspaces w WHERE w.run_id=${input.parentRunId} AND w.ownership_kind='host_owned')`,
     })
     .from(runs)
     .where(eq(runs.id, input.parentRunId));
@@ -198,7 +217,7 @@ async function executionDataPlaneModeForParent(
     );
 
   if (mode === "canonical_events_v1") {
-    return mode;
+    return { mode, addressed: rows[0].addressed === true };
   }
 
   throw new MaisterError(
@@ -213,6 +232,14 @@ async function defaultCreateRunnerDraftRun(
   payload: ConsensusDraftPayload,
   runtime: ConsensusDraftRuntimeDeps = { startAgentSession, tryStartRun },
 ): Promise<ConsensusDraftLaunchResult> {
+  const { mode: executionDataPlaneMode, addressed } =
+    await executionDataPlaneModeForParent(input);
+  const source = addressed ? await readDraftSource(input.db, input) : null;
+  if (addressed && !source)
+    throw new MaisterError(
+      "PRECONDITION",
+      "Consensus draft source is no longer available",
+    );
   const resolved = await resolveConsensusRunnerForParent({
     db: input.db,
     parentRunId: input.parentRunId,
@@ -226,11 +253,12 @@ async function defaultCreateRunnerDraftRun(
   });
   const snapshot = resolved.runnerSnapshot;
   const runId = randomUUID();
-  const executionDataPlaneMode = await executionDataPlaneModeForParent(input);
   const allocated = await input.db.transaction(async (tx: ExecutionDb) => {
-    await tx.execute(
-      sql`SELECT id FROM runs WHERE id=${input.parentRunId} FOR UPDATE`,
-    );
+    if (source) await lockDelegationParent(tx, input.parentRunId);
+    else
+      await tx.execute(
+        sql`SELECT id FROM runs WHERE id=${input.parentRunId} FOR UPDATE`,
+      );
     await tx.execute(
       sql`SELECT id FROM node_attempts WHERE id=${input.nodeAttemptId} FOR UPDATE`,
     );
@@ -240,6 +268,10 @@ async function defaultCreateRunnerDraftRun(
     );
 
     if (existing) return { existing };
+    if (source) {
+      await admitDelegatedChild(tx, { parentRunId: input.parentRunId });
+      await lockDraftSource(tx, input, source, snapshot);
+    }
     const admission =
       input.taskId === null
         ? null
@@ -271,6 +303,7 @@ async function defaultCreateRunnerDraftRun(
       id: runId,
       runKind: "agent",
       executionDataPlaneMode,
+      ...(source ? { createdByUserId: source.createdByUserId } : {}),
       ...(admission ? { taskAdmissionSnapshot: admission.snapshot } : {}),
       agentId: null,
       triggerSource: "flow",
@@ -311,12 +344,23 @@ async function defaultCreateRunnerDraftRun(
       ...defaultRunSessionValues(runId, resolved),
     });
 
+    if (source)
+      await reserveRunnerDraft(
+        tx,
+        source,
+        runId,
+        input.projectId,
+        snapshot,
+        payload,
+      );
     return { created: true as const };
   });
 
   if (allocated.existing) return allocated.existing;
 
-  const startResult = await runtime.tryStartRun(runId, { db: input.db });
+  const startResult = source
+    ? { started: false }
+    : await runtime.tryStartRun(runId, { db: input.db });
 
   log.info(
     {
@@ -329,6 +373,7 @@ async function defaultCreateRunnerDraftRun(
       runnerId: snapshot.id,
       workspaceMode: payload.workspaceMode,
       started: startResult.started,
+      executionHostId: source?.host.id,
     },
     "consensus runner draft row launched",
   );
@@ -449,9 +494,7 @@ export async function launchConsensusDraftRuns(
       };
       const launched = deps.launchAgent
         ? await deps.launchAgent(target)
-        : admission
-          ? await launchConsensusDraftAgentRun(target, admission, input.rootDb)
-          : await launchAgentRun(target);
+        : await launchConsensusDraftAgentRun(target, admission, input.rootDb);
 
       if ("deduped" in launched) {
         const winner = await existingDraftRun(input, participant.id);

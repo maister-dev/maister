@@ -45,7 +45,8 @@ export function assertProjectEffect(expectedHost: string, expectedRevision: stri
   assert.equal(effect.effects, 1, "Expected one workspace effect");
 }
 
-async function insertOutboundFixture(tx: Db, ownerSlots: number) {
+async function insertOutboundFixture(tx: Db, ownerSlots: number, tokens: readonly string[] = []) {
+  const capabilities = [...executionHostWssOperations, PROJECT_RUNNER_CHECK_CAPABILITY, ...tokens];
   const hostId = randomUUID();
   const hostKey = `eh_${hostId.replaceAll("-", "")}`;
   const bootId = randomUUID();
@@ -58,11 +59,11 @@ async function insertOutboundFixture(tx: Db, ownerSlots: number) {
   await tx.insert(executionHostCredentials).values({ hostId, id: randomUUID(), generation: 1n,
     publicKey: "fixture-key", keyFingerprint: hostId.replaceAll("-", "").repeat(2), state: "active" });
   await tx.insert(executionHostObservations).values({ hostId, observationId, observedAt: now,
-    bootId, ownerSlots, descriptor: { source: "enrolled", negotiatedWireVersion: 1, capabilities: [...executionHostWssOperations, PROJECT_RUNNER_CHECK_CAPABILITY] } });
+    bootId, ownerSlots, descriptor: { source: "enrolled", negotiatedWireVersion: 1, capabilities } });
   await tx.insert(executionHostDelivery).values({ hostId, generation: 1n, credentialGeneration: 1n,
     sessionId: randomUUID(), bootId, gatewayId: `https-poll:${hostId}`, mode: "httpsPoll",
     attemptId: randomUUID(), attemptDigest: "a".repeat(64), successorPublicKey: "fixture-key",
-    lastContactAt: now, expiresAt: new Date(now.getTime() + 180_000), effectiveOperations: [...executionHostWssOperations, PROJECT_RUNNER_CHECK_CAPABILITY] });
+    lastContactAt: now, expiresAt: new Date(now.getTime() + 180_000), effectiveOperations: capabilities });
   return { hostId, hostKey, bootId, now, observationId };
 }
 
@@ -77,10 +78,10 @@ export async function seedRetainedOutboundOwner(db: Db, runId: string) {
 
 /** Seed the post-probe state. Transport qualification is covered by the TLS fixture. */
 export async function seedReadyProjectSupervisor(db: Db, input: Readonly<{
-  projectId: string; adminId: string; runnerId: string; slots: number;
+  projectId: string; adminId: string; runnerId: string; slots: number; tokens?: readonly string[];
 }>) {
   return db.transaction(async (tx) => {
-    const host = await insertOutboundFixture(tx, input.slots);
+    const host = await insertOutboundFixture(tx, input.slots, input.tokens);
     const [project] = await tx.select().from(projects).where(eq(projects.id, input.projectId));
     const [runner] = await tx.select().from(platformAcpRunners).where(eq(platformAcpRunners.id, input.runnerId));
     const lease = await readActiveDeliveryLease(tx, host.hostId);

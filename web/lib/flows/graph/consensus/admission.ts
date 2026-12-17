@@ -6,6 +6,7 @@ import type { Run } from "@/lib/db/schema";
 import { and, desc, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 
+import { loadParentRunnerCatalog } from "@/lib/acp-runners/catalog";
 import { resolveConsensusRunnerForParent } from "./roles";
 import { resolveConsensusHumanRequest } from "./human-decision";
 
@@ -369,16 +370,19 @@ async function participantRunner(
   if (kind === "agent") {
     if (!agentId || participant.agent !== agentId)
       throw refusal("consensus_participant_changed");
-    const runtime = await resolveAgentLaunchRuntime({
-      agentId,
-      projectId: facts.parent.projectId!,
-      taskId: facts.parent.taskId,
-      workspace: "repo_read",
-      parentRunId: facts.parent.id,
-      rootRunId: facts.parent.rootRunId ?? facts.parent.id,
-      trigger: { source: "flow" },
-      db,
-    });
+    const runtime = await resolveAgentLaunchRuntime(
+      {
+        agentId,
+        projectId: facts.parent.projectId!,
+        taskId: facts.parent.taskId,
+        workspace: "repo_read",
+        parentRunId: facts.parent.id,
+        rootRunId: facts.parent.rootRunId ?? facts.parent.id,
+        trigger: { source: "flow" },
+        db,
+      },
+      await loadParentRunnerCatalog(db, facts.parent.id),
+    );
 
     if (
       runtime.effective.parsed.kind !== "code_delivery" ||

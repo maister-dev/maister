@@ -2201,7 +2201,12 @@ it("IT-RPC-04 IT-SID-04: placement filters Flow v2 AI vs CLI/check form consumer
     // 4. Competing refresh downgrade before locked admission MUST refuse admission!
     const qualLease = await readActiveDeliveryLease(db, hostQualId);
     expect(qualLease).toBeDefined();
-    await applyOutboundCapabilityRefresh(db, qualLease!, {
+    const [qualifiedHost] = await db
+      .select({ hostKey: fullSchema.executionHosts.hostKey })
+      .from(fullSchema.executionHosts)
+      .where(eq(fullSchema.executionHosts.id, hostQualId));
+    const downgrade = await applyOutboundCapabilityRefresh(db, qualLease!, {
+      hostKey: qualifiedHost.hostKey,
       dataPlaneVersion: EXECUTION_HOST_DATA_PLANE_VERSION,
       bootId: qualLease!.bootId,
       storeId: qualLease!.storeId,
@@ -2210,6 +2215,7 @@ it("IT-RPC-04 IT-SID-04: placement filters Flow v2 AI vs CLI/check form consumer
       runtimeObjects: true,
       limits: EXECUTION_HOST_CAPABILITY_LIMITS,
     });
+    expect(downgrade.applied).toBe(true);
     await expect(
       db.transaction(async (tx) => {
         await takeSchedulerLock(tx);

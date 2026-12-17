@@ -45,6 +45,7 @@ export type PlacementDemand = Readonly<{
   intentId?: string;
   flowRevisionId?: string;
   agentId?: string;
+  consensusParentId?: string;
   readOnlyCheckout?: boolean;
   policyKind?: "anyEligible" | "pinned";
   maxUploadBytes?: number;
@@ -90,7 +91,12 @@ export async function compileOperationDemand(db: Reader, input: PlacementDemand)
   });
   const graph = manifest && compileManifest(manifest);
   const nodes = graph ? [...graph.nodes.values()] : [];
-  if (input.agentId || nodes.some(({ nodeType }) => nodeType === "consensus")) {
+  const draft =
+    input.consensusParentId && input.readOnlyCheckout && !input.flowRevisionId;
+  if (
+    (input.agentId && !draft) ||
+    nodes.some(({ nodeType }) => nodeType === "consensus")
+  ) {
     const [project] = await db
       .select({ source: projects.sourceKind })
       .from(projects)
@@ -208,17 +214,29 @@ export async function evaluateOperationDemand(
 }
 
 /** Retained work uses the immutable Run sessions, independent of the current project defaults. */
-export async function retainedOperationDemand(db: Reader, runId: string): Promise<PlacementDemand | null> {
-  const [run] = await db.select({
-    projectId: runs.projectId, flowRevisionId: runs.flowRevisionId, agentId: runs.agentId,
-    workspace: runs.agentWorkspace,
-  }).from(runs).where(eq(runs.id, runId));
+export async function retainedOperationDemand(
+  db: Reader,
+  runId: string,
+): Promise<PlacementDemand | null> {
+  const [run] = await db
+    .select({
+      projectId: runs.projectId,
+      flowRevisionId: runs.flowRevisionId,
+      agentId: runs.agentId,
+      workspace: runs.agentWorkspace,
+      consensusParentId: sql<
+        string | null
+      >`CASE WHEN ${runs.triggerPayload}->>'kind' = 'consensus_draft' THEN ${runs.parentRunId} END`,
+    })
+    .from(runs)
+    .where(eq(runs.id, runId));
   if (!run?.projectId) return null;
   const sessions = await db.select({ name: runSessions.sessionName, runner: runSessions.runnerId, snapshot: runSessions.runnerSnapshot })
     .from(runSessions).where(eq(runSessions.runId, runId)).orderBy(runSessions.sessionName);
   const entries = sessions.flatMap(({ name, runner }) => runner ? [[name, runner] as const] : []);
   return {
     projectId: run.projectId, flowRevisionId: run.flowRevisionId ?? undefined,
+    consensusParentId: run.consensusParentId ?? undefined,
     agentId: run.agentId ?? undefined, readOnlyCheckout: run.workspace === "repo_read",
     runnerConfigs: Object.fromEntries(sessions.flatMap(({ runner, snapshot }) =>
       runner && snapshot ? [[runner, workspaceEvidenceDigest(snapshot)]] : [])),

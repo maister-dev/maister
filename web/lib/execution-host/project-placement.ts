@@ -326,6 +326,49 @@ async function directRunnersAreReady(
   );
 }
 
+/** Children queue behind the parent on its original host. Capacity is charged
+ * at dispatch, after the parent can park and release its own slot. */
+export async function assertChildPlacement(
+  db: Db,
+  host: ExecutionHost,
+  demand: PlacementDemand,
+): Promise<void> {
+  if (host.retiredAt) throw ineligibleHostError();
+  if (host.kind === "outbound") {
+    const evidence = await enrolledPlacementEvidence(db, host, demand);
+    if (evidence.reason !== undefined)
+      throw new MaisterError(
+        "EXECUTOR_UNAVAILABLE",
+        "The parent supervisor cannot prepare this participant",
+        { details: { reason: evidence.reason } },
+      );
+    return;
+  }
+  if (
+    host.kind !== "local_direct" ||
+    host.readiness !== "ready" ||
+    !configuredExecutionEndpointForHost(host.hostKey)
+  )
+    throw ineligibleHostError();
+  const decision = await evaluateOperationDemand(db, host, null, demand);
+  if (
+    decision.reason ||
+    !(await directRunnersAreReady(db, host, demand.runnerIds, {
+      requireEvidence: false,
+      lockRows: true,
+    }))
+  )
+    throw new MaisterError(
+      "EXECUTOR_UNAVAILABLE",
+      "The parent supervisor cannot run the selected participant",
+      {
+        details: {
+          reason: decision.reason ?? "launch_runner_readiness_required",
+        },
+      },
+    );
+}
+
 function taskDemand(intent: Intent, policyKind?: PlacementDemand["policyKind"]): PlacementDemand {
   const sessionRunners = Object.fromEntries(
     intent.settingsSnapshot.sessions.map(({ sessionName, runnerId }) => [

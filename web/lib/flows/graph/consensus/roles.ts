@@ -1,6 +1,7 @@
 import "server-only";
 
 import type {
+  RunnerCatalogEntry,
   ResolvedRunnerSlot,
   RunnerResolution,
   RunnerSnapshot,
@@ -13,6 +14,7 @@ import type { TaskLaunchSettingsV2Snapshot } from "@/lib/tasks/launch-types";
 import { and, eq } from "drizzle-orm";
 
 import {
+  loadParentRunnerCatalog,
   loadFlowRunnerBindings,
   loadProjectPlatformRunnerDefaults,
   loadRunnerCatalog,
@@ -80,9 +82,10 @@ export async function resolveConsensusRunnerSlot(args: {
   runDefaultRunnerId: string | null;
   runnerProfiles: Record<string, FlowRunnerConfig> | undefined;
   roleLabel: string;
+  catalog?: RunnerCatalogEntry[];
 }): Promise<ResolvedRunnerSlot> {
   const [runners, bindings, defaults] = await Promise.all([
-    loadRunnerCatalog(args.db),
+    args.catalog ?? loadRunnerCatalog(args.db),
     args.flowRevisionId
       ? loadFlowRunnerBindings(args.db, args.projectId, args.flowRevisionId)
       : Promise.resolve([]),
@@ -185,7 +188,8 @@ export async function resolveConsensusRunnerForParent(
 ): Promise<ResolvedRunnerSlot> {
   const settings = await parentConsensusSettings(args);
 
-  if (!settings) return resolveConsensusRunnerSlot(args);
+  const catalog = await loadParentRunnerCatalog(args.db, args.parentRunId);
+  if (!settings) return resolveConsensusRunnerSlot({ ...args, catalog });
   const slots = settings.sessions.filter(
     (candidate) => candidate.sessionName === args.slotKey,
   );
@@ -197,7 +201,6 @@ export async function resolveConsensusRunnerForParent(
     slot.runnerId !== slot.runnerSnapshot.id
   )
     throw launchRefusal("launch_runner_snapshot_incomplete", "PRECONDITION");
-  const catalog = await loadRunnerCatalog(args.db);
   const runner = catalog.find((candidate) => candidate.id === slot.runnerId);
 
   if (!runner?.enabled)
@@ -261,13 +264,16 @@ export async function resolveConsensusRoleRuntime(args: {
   roleLabel: string;
 }): Promise<ConsensusRoleRuntime> {
   if (args.role.agent) {
-    const runtime = await resolveAgentLaunchRuntime({
-      agentId: args.role.agent,
-      projectId: args.projectId,
-      taskId: args.taskId,
-      trigger: { source: "flow" },
-      db: args.db,
-    });
+    const runtime = await resolveAgentLaunchRuntime(
+      {
+        agentId: args.role.agent,
+        projectId: args.projectId,
+        taskId: args.taskId,
+        trigger: { source: "flow" },
+        db: args.db,
+      },
+      await loadParentRunnerCatalog(args.db, args.parentRunId),
+    );
 
     return {
       ...roleRuntimeFromResolution(

@@ -381,7 +381,11 @@ import {
   resolveProjectEventChainDepth,
 } from "@/lib/agents/chain-depth";
 import { maxAgentChainDepth } from "@/lib/instance-config";
-import { admitDelegatedChild } from "@/lib/orchestrator/admission";
+import { draftRoundIdentity } from "@/lib/execution-host/consensus-command-admission";
+import {
+  admitDelegatedChild,
+  lockDelegationParent,
+} from "@/lib/orchestrator/admission";
 import { loadActiveRunSession } from "@/lib/runs/active-run-session";
 import {
   permissionsFromSnapshot,
@@ -430,6 +434,10 @@ import {
   reserveHostWorkspace,
   usesHostWorkspacePreparation,
 } from "@/lib/execution-host/workspace-preparation";
+import {
+  lockDraftSource,
+  readDraftSource,
+} from "@/lib/execution-host/consensus-draft-workspace";
 import { assertBoundTaskLaunchHost } from "@/lib/execution-host/project-preference";
 import { hostForSelection, resolveRunPlacementHost } from "@/lib/execution-host/resolver";
 import { reserveRunHostCapacity } from "@/lib/execution-host/host-capacity";
@@ -903,6 +911,7 @@ export function resolveAgentContextExecutionPolicy(
 
 export async function resolveAgentLaunchRuntime(
   input: LaunchAgentRunInput,
+  catalog?: readonly RunnerCatalogEntry[],
 ): Promise<AgentLaunchRuntime> {
   const _db = input.db ?? getDb();
   const ctx = await loadAgentContext(_db, input);
@@ -912,6 +921,7 @@ export async function resolveAgentLaunchRuntime(
     ctx,
     input.launchOverrideRunnerId,
     workspace,
+    catalog,
   );
 
   return { ...ctx, resolution };
@@ -1482,11 +1492,14 @@ export async function launchAcceptedTaskAgentRun(
 /** A consensus node lends one immutable participant turn, never authority for a new root task launch. */
 export async function launchConsensusDraftAgentRun(
   input: LaunchAgentRunInput,
-  admission: ConsensusDraftAdmission,
+  admission: ConsensusDraftAdmission | null,
   childDispatchDb: Db,
 ): Promise<AllocatedAgentRunResult> {
-  assertPreparedConsensusDraftAdmission(admission);
+  if (admission) assertPreparedConsensusDraftAdmission(admission);
   if (
+    (input.taskId != null) !== (admission !== null) ||
+    !input.parentRunId ||
+    !input.rootRunId ||
     input.trigger.source !== "flow" ||
     input.workspace !== "repo_read" ||
     input.persistent ||
@@ -1502,19 +1515,20 @@ export async function launchConsensusDraftAgentRun(
     );
   const db = input.db ?? getDb();
 
-  await assertConsensusDraftAdmission(db, admission.snapshot, {
-    projectId: input.projectId,
-    taskId: input.taskId ?? null,
-    parentRunId: input.parentRunId ?? null,
-    rootRunId: input.rootRunId ?? null,
-    agentId: input.agentId,
-    triggerPayload: input.trigger.payload ?? null,
-  });
+  if (admission)
+    await assertConsensusDraftAdmission(db, admission.snapshot, {
+      projectId: input.projectId,
+      taskId: input.taskId ?? null,
+      parentRunId: input.parentRunId ?? null,
+      rootRunId: input.rootRunId ?? null,
+      agentId: input.agentId,
+      triggerPayload: input.trigger.payload ?? null,
+    });
 
   return launchAgentRunWithAdmission({
     ...input,
     db,
-    consensusAdmission: admission,
+    consensusAdmission: admission ?? undefined,
     consensusDispatchDb: childDispatchDb,
   });
 }
@@ -1735,7 +1749,7 @@ async function launchAgentRunWithAdmission(
   // routing — an agent that declares a same-package flow drives that flow
   // (run_kind='flow', persona on every ai_coding node), not a standalone session.
   if (ctx.effective.parsed.flow) {
-    if (input.consensusAdmission)
+    if (input.consensusDispatchDb)
       throw new MaisterError(
         "PRECONDITION",
         "Consensus drafts require a standalone agent participant",
@@ -1746,6 +1760,28 @@ async function launchAgentRunWithAdmission(
   }
 
   const hostDb = _db as unknown as ExecutionDb;
+  const participant = input.consensusDispatchDb
+    ? consensusDraftPayload({ triggerPayload: input.trigger.payload })
+    : null;
+  if (input.consensusDispatchDb && participant?.participantKind !== "agent")
+    throw new MaisterError(
+      "PRECONDITION",
+      "Consensus agent participant identity is required",
+    );
+  const draftIdentity =
+    participant && input.parentRunId && input.rootRunId
+      ? {
+          projectId: input.projectId,
+          parentRunId: input.parentRunId,
+          rootRunId: input.rootRunId,
+          taskId: input.taskId ?? null,
+          nodeId: participant.nodeId,
+          nodeAttemptId: participant.nodeAttemptId,
+        }
+      : null;
+  const draftSource = draftIdentity
+    ? await readDraftSource(hostDb, draftIdentity)
+    : null;
   const isShared = input.workspaceMode === "shared" && input.rootRunId != null;
   const sharedRoot =
     isShared && input.rootRunId
@@ -1753,14 +1789,25 @@ async function launchAgentRunWithAdmission(
       : null;
   // Only standalone manual launches opt into automatic placement. A pinned outbound
   // host, including an inherited workspace owner, always needs admission evidence.
-  const allowAutoPlacement = input.trigger.source === "manual" && !input.taskId &&
-    !input.parentRunId && input.workspaceMode !== "shared" && !input.retryClaim && !input.consensusAdmission;
-  const placementPolicy = !acceptedExecution && ctx.effective.parsed.kind === "code_delivery"
-    ? await interactiveProjectPlacementPolicy(hostDb, {
-      ...ctx.project,
-      defaultExecutionHostId: sharedRoot?.executionHostId ?? ctx.project.defaultExecutionHostId,
-      executionHostAutoPlacement: allowAutoPlacement && ctx.project.executionHostAutoPlacement,
-    }) : null;
+  const allowAutoPlacement =
+    input.trigger.source === "manual" &&
+    !input.taskId &&
+    !input.parentRunId &&
+    input.workspaceMode !== "shared" &&
+    !input.retryClaim &&
+    !input.consensusAdmission;
+  const placementPolicy =
+    !draftSource &&
+    !acceptedExecution &&
+    ctx.effective.parsed.kind === "code_delivery"
+      ? await interactiveProjectPlacementPolicy(hostDb, {
+          ...ctx.project,
+          defaultExecutionHostId:
+            sharedRoot?.executionHostId ?? ctx.project.defaultExecutionHostId,
+          executionHostAutoPlacement:
+            allowAutoPlacement && ctx.project.executionHostAutoPlacement,
+        })
+      : null;
   const currentResolution =
     acceptedExecution?.runtime.resolution ??
     (await resolveRunnerForAgent(
@@ -1768,7 +1815,9 @@ async function launchAgentRunWithAdmission(
       ctx,
       input.launchOverrideRunnerId,
       input.workspace ?? ctx.effective.parsed.workspace,
-      placementPolicy ? await loadAddressedRunnerCatalog(hostDb) : undefined,
+      placementPolicy || draftSource?.host.kind === "outbound"
+        ? await loadAddressedRunnerCatalog(hostDb)
+        : undefined,
     ));
 
   const resolution: RunnerResolution = retryIntent
@@ -1950,6 +1999,7 @@ async function launchAgentRunWithAdmission(
   const interactivePlacement = placementPolicy
     ? await prepareInteractiveProjectPlacement(hostDb, ctx.project, runnerIds, placementPolicy, workspaceDemand) : null;
   const selectedHostId =
+    draftSource?.host.id ??
     sharedRoot?.executionHostId ??
     (acceptedExecution
       ? effectiveTaskLaunchHostId(acceptedExecution.intent)
@@ -1972,10 +2022,19 @@ async function launchAgentRunWithAdmission(
         details: { reason: "host_ineligible" },
       },
     );
-  if (selectedHost?.kind === "outbound" && !acceptedExecution && interactivePlacement?.hostId !== selectedHost.id)
-    throw new MaisterError("EXECUTOR_UNAVAILABLE", "The selected host needs a project placement", {
-      details: { reason: "project_binding_required" },
-    });
+  if (
+    selectedHost?.kind === "outbound" &&
+    !acceptedExecution &&
+    draftSource?.host.id !== selectedHost.id &&
+    interactivePlacement?.hostId !== selectedHost.id
+  )
+    throw new MaisterError(
+      "EXECUTOR_UNAVAILABLE",
+      "The selected host needs a project placement",
+      {
+        details: { reason: "project_binding_required" },
+      },
+    );
   const hostPreparesWorkspace =
     selectedHost !== null && usesHostWorkspacePreparation(selectedHost);
 
@@ -2162,6 +2221,7 @@ async function launchAgentRunWithAdmission(
 
     if (hostPreparesWorkspace) {
       resolvedBranchBase =
+        draftSource?.branch ??
         acceptedExecution?.settings.baseBranch ??
         replacement?.worktree?.baseBranch ??
         ctx.link.branchBase ??
@@ -2176,6 +2236,7 @@ async function launchAgentRunWithAdmission(
           );
 
         baseCommit =
+          draftSource?.commit ??
           acceptedExecution?.settings.baseCommit ??
           replacement?.worktree?.baseCommit ??
           replacement?.readOnly?.commit ??
@@ -2533,6 +2594,7 @@ async function launchAgentRunWithAdmission(
         : {}),
       taskQualificationSnapshot,
       projectId: input.projectId,
+      ...(draftSource ? { createdByUserId: draftSource.createdByUserId } : {}),
       ...(specialistAssignment
         ? { createdByUserId: specialistAssignment.userId }
         : {}),
@@ -2680,6 +2742,21 @@ async function launchAgentRunWithAdmission(
         // — because all of them arrive through this single insert. No-op for a
         // top-level run (no parentRunId).
         if (input.parentRunId) {
+          if (participant) {
+            await lockDelegationParent(tx, input.parentRunId);
+            const [existing] = await tx
+              .select({ id: runs.id })
+              .from(runs)
+              .where(
+                draftRoundIdentity(
+                  input.parentRunId,
+                  participant.nodeAttemptId,
+                  participant.round,
+                  participant.participantId,
+                ),
+              );
+            if (existing) return false;
+          }
           await admitDelegatedChild(tx, {
             parentRunId: input.parentRunId,
             ...(work && {
@@ -2691,6 +2768,15 @@ async function launchAgentRunWithAdmission(
               : {}),
           });
         }
+
+        if (draftSource && draftIdentity)
+          await lockDraftSource(
+            tx,
+            draftIdentity,
+            draftSource,
+            resolution.runnerSnapshot,
+            input.agentId,
+          );
 
         // Claim-first: the INSERT itself is the at-least-once dedup claim. The
         // persistent addressable_key uniqueness is enforced by the pre-insert
@@ -3990,20 +4076,25 @@ async function startConsensusRunnerDraftSession(args: {
   assignmentId: string | null;
 }): Promise<void> {
   const runId = args.run.id as string;
-  const cwd = requireLocalProjectPath(args.project.repoPath, "agents/launch");
+  const addressed = await readAddressedSharedRoot(args.db, runId);
 
   try {
-    await materializeAgentReadOnlySettings(
-      cwd,
-      args.snapshot.adapter,
-      runId,
-    ).catch((err: unknown) => {
-      log.warn(
-        { runId, err: err instanceof Error ? err.message : String(err) },
-        "L2 materialization failed — L1 carries consensus runner draft read-only contract",
+    if (!addressed) {
+      const cwd = requireLocalProjectPath(
+        args.project.repoPath,
+        "agents/launch",
       );
-    });
-
+      await materializeAgentReadOnlySettings(
+        cwd,
+        args.snapshot.adapter,
+        runId,
+      ).catch((err: unknown) => {
+        log.warn(
+          { runId, err: err instanceof Error ? err.message : String(err) },
+          "L2 materialization failed — L1 carries consensus runner draft read-only contract",
+        );
+      });
+    }
     const execution = await bindAgentExecution(
       args.hosts,
       runId,

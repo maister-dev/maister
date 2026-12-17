@@ -66,6 +66,30 @@ export async function loadAddressedRunnerCatalog(db: Db): Promise<RunnerCatalogE
   return (await loadRunnerCatalog(db)).filter(({ enabled }) => enabled).map((runner) => ({ ...runner, ready: true }));
 }
 
+/** The parent's supervisor supplies readiness proof for outbound roles. */
+export async function loadParentRunnerCatalog(
+  db: Db,
+  parentRunId: string,
+): Promise<RunnerCatalogEntry[]> {
+  const { workspaces, executionHosts } = schemaModule;
+  const [owner] = await db
+    .select({ kind: executionHosts.kind })
+    .from(workspaces)
+    .innerJoin(
+      executionHosts,
+      eq(executionHosts.id, workspaces.executionHostId),
+    )
+    .where(
+      and(
+        eq(workspaces.runId, parentRunId),
+        eq(workspaces.ownershipKind, "host_owned"),
+      ),
+    );
+  return owner?.kind === "outbound"
+    ? loadAddressedRunnerCatalog(db)
+    : loadRunnerCatalog(db);
+}
+
 // M42 (ADR-114): the per-slot bindings for a (project, flow revision). Keyed by
 // `slot_key`; `Mapped` rows carry a concrete host runner, `Pending` rows are
 // awaiting a connect-time binding.
