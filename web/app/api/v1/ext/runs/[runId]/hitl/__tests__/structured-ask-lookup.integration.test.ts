@@ -523,9 +523,16 @@ it("R1-03 applies each catalog grant to live scoped results in one project", asy
       status: "NeedsInput",
       runKind: "flow",
     });
+    const allocator = await seedRun(database.db, {
+      projectId,
+      runKind: "agent",
+      agentWorkspace: "worktree",
+      workspaceMode: "shared",
+      rootRunId: runId,
+    });
     const workspaceId = await seedWorkspace(database.db, {
       projectId,
-      runId,
+      runId: allocator,
       worktreePath,
       parentRepoPath: repoPath,
       branch,
@@ -534,13 +541,6 @@ it("R1-03 applies each catalog grant to live scoped results in one project", asy
       .update(workspaces)
       .set({ baseCommit })
       .where(eq(workspaces.id, workspaceId));
-    const allocator = await seedRun(database.db, {
-      projectId,
-      runKind: "agent",
-      agentWorkspace: "worktree",
-      workspaceMode: "shared",
-      rootRunId: runId,
-    });
     const receiver = await seedRun(database.db, {
       projectId,
       runKind: "agent",
@@ -550,10 +550,6 @@ it("R1-03 applies each catalog grant to live scoped results in one project", asy
       status: "NeedsInput",
     });
 
-    await db
-      .update(workspaces)
-      .set({ runId: allocator })
-      .where(eq(workspaces.id, workspaceId));
     const runnerId = randomUUID();
     await db
       .insert(platformAcpRunners)

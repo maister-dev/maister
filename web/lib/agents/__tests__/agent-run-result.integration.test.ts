@@ -868,9 +868,12 @@ describe("agent public result — the happy path", () => {
 
   it("a delegated child's run.review carries the result status alongside its cause", async () => {
     const parentRunId = await seedAgentRun({ contract: null });
-    const runId = await seedAgentRun({ contract: CONTRACT, parentRunId });
+    const runId = await seedAgentRun({
+      contract: CONTRACT,
+      parentRunId,
+      workspace: "worktree",
+    });
 
-    // A workspaces row is what makes a clean agent exit land in Review.
     await pool.query(
       `INSERT INTO "workspaces" ("id", "run_id", "project_id", "branch", "worktree_path", "parent_repo_path")
        VALUES ($1, $2, $3, 'feature/x', $4, '/repos/x')`,
