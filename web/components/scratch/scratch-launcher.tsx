@@ -91,7 +91,8 @@ type LaunchOptions = {
   };
   projects: ProjectOption[];
   selectedProjectId: string | null;
-  defaultBaseBranch?: string;
+  defaultBaseBranch?: string | null;
+  branchesUnavailable?: boolean;
   defaultScratchBranch?: string;
   defaultRunnerId?: string | null;
   branches: string[];
@@ -358,6 +359,8 @@ export function ScratchLauncher({
   embedded = false,
 }: ScratchLauncherProps = {}): ReactElement {
   const t = useTranslations("scratch");
+  const common = useTranslations("common");
+  const [branchAttempt, retryBranches] = useState(0);
   const tApiErrors = useTranslations("apiErrors");
   const workspace = useTranslations("productWorkspace");
   const router = useRouter();
@@ -456,7 +459,9 @@ export function ScratchLauncher({
         setOptions(payload);
         setProjectId(nextProjectId);
         setBaseBranch((current) =>
-          sameProject && current && payload.branches.includes(current)
+          sameProject &&
+          current &&
+          (payload.branchesUnavailable || payload.branches.includes(current))
             ? current
             : (payload.defaultBaseBranch ?? payload.branches[0] ?? ""),
         );
@@ -498,7 +503,7 @@ export function ScratchLauncher({
       });
 
     return () => controller.abort();
-  }, [projectId, placementSelection]);
+  }, [projectId, placementSelection, branchAttempt]);
 
   const selectedProject = useMemo(
     () => options?.projects.find((project) => project.id === projectId) ?? null,
@@ -552,6 +557,9 @@ export function ScratchLauncher({
   const canSubmit =
     !!projectId &&
     !!baseBranch &&
+    !!options?.branches.includes(baseBranch) &&
+    !options.branchesUnavailable &&
+    !loading &&
     !!runnerId &&
     Boolean(selectedRunner?.enabled && selectedRunner.ready) &&
     (files.length === 0 || prompt.trim().length > 0) &&
@@ -1186,9 +1194,24 @@ export function ScratchLauncher({
                 label: branch,
               }))}
               size="sm"
-              value={baseBranch}
+              value={options?.branches.includes(baseBranch) ? baseBranch : ""}
               onChange={setBaseBranch}
             />
+            {options?.branchesUnavailable ? (
+              <span role="status">
+                {t("branchesUnavailable")}{" "}
+                <button
+                  type="button"
+                  className="underline"
+                  onClick={() => {
+                    setLoading(true);
+                    retryBranches((value) => value + 1);
+                  }}
+                >
+                  {common("retry")}
+                </button>
+              </span>
+            ) : null}
           </div>
           <span className={contextPill} title={t("capabilities")}>
             <CapabilityIcon />

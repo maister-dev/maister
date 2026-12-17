@@ -1925,6 +1925,7 @@
     }
   },
   "scratch": {
+    "branchesUnavailable": "Repository branches are unavailable. Your settings are preserved.",
     "branch": {
       "action": "Continue from here",
       "description": "Sending opens a new run with the files and conversation from just before this message.",
@@ -2486,6 +2487,7 @@
     "git": {
       "remotesTitle": "Git remotes",
       "unavailable": "Git remotes are unavailable. Check the repository connection and permissions.",
+      "remoteCommit": "Verified source · {branch} at {commit}",
       "savedOrigin": "Last verified origin · {url}",
       "retry": "Retry",
       "remotesDesc": "Manage the repository's git remotes — URLs are credential-redacted.",
@@ -3143,6 +3145,8 @@
     "managePackages": "Manage packages"
   },
   "launch": {
+    "waitForSource": "Branches are unavailable. You can queue this launch with the saved settings. The run will wait for repository verification.",
+    "branchesUnavailable": "Repository branches are unavailable. Your settings are preserved.",
     "advanced": "Advanced launch options",
     "title": "Run again",
     "titleFirst": "Launch",

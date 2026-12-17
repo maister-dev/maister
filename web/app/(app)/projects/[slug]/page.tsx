@@ -93,7 +93,7 @@ import { getPlatformStatus } from "@/lib/execution-host";
 import { listTokenAudit, TOKEN_AUDIT_PAGE_SIZE } from "@/lib/tokens/audit-list";
 import { listTokens } from "@/lib/tokens/list";
 import { getProjectSpaceOriginContext } from "@/lib/spaces/overview";
-import { listVisibleProjectBranches } from "@/lib/scratch-runs/project-git-visibility";
+import { browseProjectBranches } from "@/lib/execution-host/project-repository-view";
 
 const brainTabLog = pino({
   name: "app:project-brain",
@@ -310,6 +310,7 @@ export default async function ProjectBoardPage({
     forbidden: tWorkbench("files.forbidden"),
     treeLabel: tWorkbench("files.treeLabel"),
     selectPrompt: tWorkbench("files.selectPrompt"),
+    retry: tCommon("retry"),
     branchLabel: tWorkbench("files.branchLabel"),
     fetchOrigin: tWorkbench("files.fetchOrigin"),
     fetching: tWorkbench("files.fetching"),
@@ -362,27 +363,16 @@ export default async function ProjectBoardPage({
           projectServers: await listProjectMcps(project.id),
         }
       : { bindings: [], platformCandidates: [], projectServers: [] };
-  // Branch picker for the repo tab; a broken repo_path falls back to the
-  // default branch rather than crashing the page. currentRef is constrained to
-  // a real branch (or the default), and always present in branchOptions so the
-  // <select> has a matching value.
-  const repoBranches =
-    tab === "repo" && project.repoPath !== null
-      ? await listVisibleProjectBranches({
-          db: getDb(),
+  const branchOptions =
+    tab === "repo" && canReadRepoFiles
+      ? await browseProjectBranches(getDb(), {
           projectId: project.id,
+          actorId: user.id,
           repoPath: project.repoPath,
-          viewerUserId: user.id,
-        }).catch(() => [project.mainBranch])
+        })
       : [];
-  const requestedRef = one(rawRef);
-  const currentRef =
-    requestedRef && repoBranches.includes(requestedRef)
-      ? requestedRef
-      : project.mainBranch;
-  const branchOptions = repoBranches.includes(currentRef)
-    ? repoBranches
-    : [currentRef, ...repoBranches];
+  const requestedRef = one(rawRef) ?? project.mainBranch;
+  const currentRef = branchOptions.includes(requestedRef) ? requestedRef : "";
   const brainPanelData =
     tab === "brain"
       ? await (async () => {
@@ -870,10 +860,10 @@ export default async function ProjectBoardPage({
           slug={slug}
         />
       ) : null}
-      {tab === "repo" && project.repoPath !== null ? (
+      {tab === "repo" ? (
         <RepoFilesPanel
           branches={branchOptions}
-          canFetch={isAdmin}
+          canFetch={isAdmin && project.repoPath !== null}
           canReadRepoFiles={canReadRepoFiles}
           currentRef={currentRef}
           file={file}

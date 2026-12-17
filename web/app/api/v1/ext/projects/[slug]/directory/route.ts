@@ -57,7 +57,7 @@ export async function GET(
           : true;
       const directory = await getProjectDirectory(
         ctx.projectId,
-        { includePurpose },
+        { includePurpose, actorId: ctx.actor.ownerUserId },
         db,
       );
 

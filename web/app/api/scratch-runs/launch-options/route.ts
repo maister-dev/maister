@@ -1,4 +1,3 @@
-import { requireLocalProjectPath } from "@/lib/project-source";
 import "server-only";
 
 import type { SqlTransaction } from "@/lib/db/sql-types";
@@ -15,18 +14,15 @@ import {
 } from "@/lib/acp-runners/resolve";
 import { loadScratchCapabilityCatalog } from "@/lib/capabilities/scratch-catalog";
 import { requireActiveSession } from "@/lib/authz";
+import { launchBranches } from "@/lib/execution-host/project-repository-view";
 import { getDb } from "@/lib/db/client";
 import * as schemaModule from "@/lib/db/schema";
 import { isMaisterError, MaisterError } from "@/lib/errors";
-import { transportForSelectedHostId } from "@/lib/execution-host/default-transport";
-import { listAddressedWorkspaceRefs } from "@/lib/execution-host/workspace-preparation";
 import { loadAddressedRunnerCatalog } from "@/lib/acp-runners/catalog";
 import { deriveScratchBranchName } from "@/lib/scratch-runs/launch";
 import {
-  filterAddressedScratchBranches,
   resolveScratchLaunchPlacementOptions,
 } from "@/lib/scratch-runs/placement";
-import { listVisibleProjectBranches } from "@/lib/scratch-runs/project-git-visibility";
 import {
   taskLaunchPlacementSchema,
   type TaskLaunchPlacementPolicy,
@@ -252,65 +248,15 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
       requestedPlacement,
     );
 
-    const loadBranches = async (): Promise<string[]> => {
-      if (placementOptions.branchHostId) {
-        try {
-          const transport = await transportForSelectedHostId(
-            client as never,
-            placementOptions.branchHostId,
-          );
-          const MAX_REF_PAGES = 50;
-          const refs: string[] = [];
-          const seenCursors = new Set<string>();
-          let cursor: string | undefined;
-          for (let pageIndex = 0; pageIndex < MAX_REF_PAGES; pageIndex += 1) {
-            const page = await listAddressedWorkspaceRefs(
-              project.id,
-              cursor,
-              transport,
-            );
-            refs.push(...page.refs);
-            if (!page.nextCursor || seenCursors.has(page.nextCursor)) {
-              break;
-            }
-            seenCursors.add(page.nextCursor);
-            cursor = page.nextCursor;
-          }
-          return await filterAddressedScratchBranches(
-            client as never,
-            project.id,
-            [...new Set(refs)],
-            null,
-          );
-        } catch (error) {
-          if (
-            !isMaisterError(error) ||
-            ![
-              "EXECUTOR_UNAVAILABLE",
-              "UNAUTHORIZED",
-              "NOT_FOUND",
-              "ACP_PROTOCOL",
-            ].includes(error.code)
-          ) {
-            throw error;
-          }
-          return [project.mainBranch];
-        }
-      }
-      if (placementOptions.usesAddressedCatalog) {
-        return [project.mainBranch];
-      }
-      return listVisibleProjectBranches({
-        db: client,
-        projectId: project.id,
-        repoPath: requireLocalProjectPath(project.repoPath, "scratch-runs/launch-options/route"),
-        viewerUserId: null,
-      });
-    };
-
     const [branchRows, runnerCatalog, runtimeRows, { catalog: capabilities }] =
       await Promise.all([
-        loadBranches(),
+        launchBranches(client, {
+          projectId: project.id,
+          actorId: user.id,
+          repoPath: project.repoPath,
+          hostId: placementOptions.branchHostId ?? undefined,
+          addressed: placementOptions.usesAddressedCatalog,
+        }),
         placementOptions.usesAddressedCatalog
           ? loadAddressedRunnerCatalog(client as never)
           : db
@@ -395,10 +341,12 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
         defaultRunnerId: row.defaultRunnerId ?? null,
       })),
       selectedProjectId: project.id,
-      defaultBaseBranch: project.mainBranch,
+      defaultBaseBranch: branchRows.branches.includes(project.mainBranch)
+        ? project.mainBranch
+        : null,
       defaultScratchBranch,
       defaultRunnerId,
-      branches: branchRows,
+      ...branchRows,
       runners: runnerCatalog.map((row: RunnerCatalogEntry) => ({
         id: row.id,
         displayLabel: runnerLabel(row),

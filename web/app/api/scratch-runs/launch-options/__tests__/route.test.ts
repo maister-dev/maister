@@ -1,5 +1,6 @@
 import type { NextRequest } from "next/server";
 
+import { MaisterError } from "@/lib/errors";
 import { getTableName } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -13,6 +14,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 type FakeDb = {
+  transaction: <T>(work: (db: FakeDb) => Promise<T>) => Promise<T>;
   select: (fields?: unknown) => {
     from: (table: unknown) => {
       where: (predicate: unknown) => {
@@ -91,6 +93,7 @@ function chainableRows(getRows: () => Promise<Record<string, unknown>[]>) {
 }
 
 const fakeDb: FakeDb = {
+  transaction: (work) => work(fakeDb),
   select: () => ({
     from: (table: unknown) => {
       const nextRows = async () => {
@@ -117,6 +120,10 @@ const fakeDb: FakeDb = {
 
 vi.mock("@/lib/authz", () => ({
   requireActiveSession: mocks.requireActiveSession,
+}));
+vi.mock("@/lib/project-action-authority", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/project-action-authority")>()),
+  lockProjectRepositoryReadGrant: async () => true,
 }));
 vi.mock("@/lib/db/client", () => ({ getDb: () => fakeDb }));
 vi.mock("@/lib/scratch-runs/project-git-visibility", () => ({
@@ -275,7 +282,6 @@ function request(projectId?: string): NextRequest {
 
 describe("GET /api/scratch-runs/launch-options", () => {
   it("rejects an unauthenticated request with 401 and never reaches listBranches (M18 §3.1)", async () => {
-    const { MaisterError } = await import("@/lib/errors");
 
     mocks.requireActiveSession.mockRejectedValueOnce(
       new MaisterError("UNAUTHENTICATED", "no active session"),
@@ -363,7 +369,6 @@ describe("GET /api/scratch-runs/launch-options", () => {
   });
 
   it("surfaces branch listing failures without leaking another repo path", async () => {
-    const { MaisterError } = await import("@/lib/errors");
 
     mocks.listBranches.mockRejectedValue(
       new MaisterError("CONFLICT", "git branch list failed"),
@@ -468,7 +473,10 @@ describe("GET /api/scratch-runs/launch-options", () => {
         refs: [
           "refs/heads/main",
           "refs/heads/maister/private-scratch/secret",
-          ...Array.from({ length: 100 }, (_, i) => `refs/heads/feature/page1-${i}`),
+          ...Array.from(
+            { length: 98 },
+            (_, i) => `refs/heads/feature/page1-${i}`,
+          ),
         ],
         nextCursor: "cursor-page-2",
       })
@@ -495,9 +503,20 @@ describe("GET /api/scratch-runs/launch-options", () => {
     expect(mocks.listBranches).not.toHaveBeenCalled();
     expect(mocks.listAddressedWorkspaceRefs).toHaveBeenCalledTimes(2);
     expect(body.branches).toContain("main");
-    expect(body.branches).toContain("feature/page1-99");
+    expect(body.branches).toContain("feature/page1-97");
     expect(body.branches).toContain("feature/page2-final");
     expect(body.branches).not.toContain("maister/private-scratch/secret");
+    mocks.listAddressedWorkspaceRefs.mockRejectedValueOnce(
+      new MaisterError("EXECUTOR_UNAVAILABLE", "offline"),
+    );
+    const unavailable = await GET(request(projectA.id));
+    expect(unavailable.status).toBe(200);
+    expect(await unavailable.json()).toMatchObject({
+      branches: [],
+      branchesUnavailable: true,
+      defaultBaseBranch: null,
+    });
+    expect(mocks.listBranches).not.toHaveBeenCalled();
     // Shared capability evaluator: runtimeObjects=true -> supportsUploads=true,
     // workspaceFileRefV1=false -> supportsWorkspaceFileRef=false (never derived solely from ready).
     expect(body.placementOptions.candidates).toEqual([

@@ -197,6 +197,7 @@ type LaunchOptions = {
   selectedRunnerId: string | null;
   selectedRunnerWarning?: RunnerResolutionWarning | null;
   branches: string[];
+  branchesUnavailable?: boolean;
   defaultBaseBranch: string | null;
   defaultTargetBranch: string | null;
   deliveryPolicyDefault: DeliveryPolicy;
@@ -389,7 +390,7 @@ function branchFallback(options: LaunchOptions): string {
     options.defaultBaseBranch ??
     options.defaultTargetBranch ??
     options.branches[0] ??
-    "main"
+    ""
   );
 }
 
@@ -1159,7 +1160,7 @@ function LaunchPopoverContent({
         strategy: policyStrategy,
         push: policyPush,
         trigger: policyTrigger,
-        targetBranch: targetBranch || baseBranch || "main",
+        targetBranch: targetBranch || baseBranch,
       }),
     [baseBranch, policyPush, policyStrategy, policyTrigger, targetBranch],
   );
@@ -1801,6 +1802,13 @@ function LaunchPopoverContent({
   const allowFlowPublication =
     publicationSelection !== null &&
     publicationSelection === authorizedPublication;
+  const waitForSource = Boolean(
+    options?.placementV2 &&
+    options.branchesUnavailable &&
+    baseBranch &&
+    baseBranch === options.defaultBaseBranch &&
+    targetBranch === options.defaultTargetBranch,
+  );
   const createDisabled =
     busy ||
     pending ||
@@ -1815,10 +1823,12 @@ function LaunchPopoverContent({
     savingBinding !== null ||
     !flowId ||
     !baseBranch ||
+    (!waitForSource && !options?.branches.includes(baseBranch)) ||
     hasPackageSetup ||
     budgetInvalid;
   const scheduleDisabled =
     createDisabled ||
+    waitForSource ||
     schedulePreview === null ||
     isOneTimeScheduleInPast(schedulePreview) ||
     flowRunnerDraft !== null ||
@@ -2036,9 +2046,17 @@ function LaunchPopoverContent({
             {previewPending && !optionsError ? (
               <p role="status">{t("loading")}</p>
             ) : null}
-            {optionsError ? (
+            {optionsError || options.branchesUnavailable ? (
               <div>
-                <p role="alert">{t("optionsError")}</p>
+                <p role="alert">
+                  {t(
+                    optionsError
+                      ? "optionsError"
+                      : waitForSource
+                        ? "waitForSource"
+                        : "branchesUnavailable",
+                  )}
+                </p>
                 <Button
                   isDisabled={busy || pending || savingBinding !== null}
                   size="sm"
@@ -2419,7 +2437,10 @@ function LaunchPopoverContent({
                   <LaunchSelect
                     label={tRun("baseBranch")}
                     options={branchOptions}
-                    value={baseBranch}
+                    disabled={options.branchesUnavailable}
+                    value={
+                      options.branches.includes(baseBranch) ? baseBranch : ""
+                    }
                     onChange={setBaseBranch}
                   />
                 </div>
@@ -2436,7 +2457,12 @@ function LaunchPopoverContent({
                     <LaunchSelect
                       label={tRun("targetBranch")}
                       options={branchOptions}
-                      value={targetBranch}
+                      disabled={options.branchesUnavailable}
+                      value={
+                        options.branches.includes(targetBranch)
+                          ? targetBranch
+                          : ""
+                      }
                       onChange={setTargetBranch}
                     />
                   </div>

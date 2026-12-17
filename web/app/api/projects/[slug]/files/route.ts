@@ -7,6 +7,11 @@ import pino from "pino";
 import { requireActiveSession, requireProjectAction } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
 import { isMaisterError, MaisterError } from "@/lib/errors";
+import {
+  remoteDirectoryPage,
+  remoteRepositorySelection,
+  repositoryUnavailable,
+} from "@/lib/execution-host/project-repository-view";
 import { getProjectBySlug } from "@/lib/queries/project";
 import { resolveVisibleProjectBase } from "@/lib/scratch-runs/project-git-visibility";
 import { listTree, repoRelPathSchema } from "@/lib/worktree";
@@ -84,13 +89,41 @@ export async function GET(
       throw new MaisterError("CONFIG", "invalid path");
     }
 
+    if (project.repoPath === null) {
+      const db = getDb();
+      try {
+        const pin = await remoteRepositorySelection(db, {
+          projectId: project.id,
+          actorId: user.id,
+          branch: ref,
+          commit: url.searchParams.get("commit") ?? undefined,
+        });
+        return NextResponse.json(await remoteDirectoryPage(db, pin, path));
+      } catch (error) {
+        if (
+          !repositoryUnavailable(error) ||
+          (isMaisterError(error) && error.code === "UNAUTHORIZED")
+        )
+          throw error;
+        return NextResponse.json(
+          { code: "EXECUTOR_UNAVAILABLE", message: "Repository unavailable" },
+          { status: 503 },
+        );
+      }
+    }
     const tree = await listTree({
-      repo: requireLocalProjectPath(project.repoPath, "projects/[slug]/files/route"),
+      repo: requireLocalProjectPath(
+        project.repoPath,
+        "projects/[slug]/files/route",
+      ),
       ref: await resolveVisibleProjectBase(
         {
           db: getDb(),
           projectId: project.id,
-          repoPath: requireLocalProjectPath(project.repoPath, "projects/[slug]/files/route"),
+          repoPath: requireLocalProjectPath(
+            project.repoPath,
+            "projects/[slug]/files/route",
+          ),
           viewerUserId: user.id,
         },
         ref,

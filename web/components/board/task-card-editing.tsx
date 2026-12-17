@@ -81,6 +81,7 @@ type LaunchOptions = {
   deliveryPolicyDefault: DeliveryPolicy;
   executionPolicyDefault: ExecutionPolicy;
   branches: string[];
+  branchesUnavailable?: boolean;
 };
 
 type TaskEditErrorBody = {
@@ -864,6 +865,18 @@ export function TaskCardEditModal({
               </span>
             ) : null}
           </div>
+          {options?.branchesUnavailable ? (
+            <p role="status">
+              {tLaunch("branchesUnavailable")}{" "}
+              <button
+                type="button"
+                className="underline"
+                onClick={() => setOptions(null)}
+              >
+                {tLaunch("retryPreview")}
+              </button>
+            </p>
+          ) : null}
           {optionsError ? (
             <p
               className="m-0 rounded-md border border-[color-mix(in_oklab,var(--attention)_45%,var(--line))] bg-[color-mix(in_oklab,var(--attention)_14%,var(--paper))] px-2 py-1.5 text-[11px] font-medium text-attention"

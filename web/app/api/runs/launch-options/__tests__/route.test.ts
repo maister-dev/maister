@@ -79,6 +79,10 @@ vi.mock("@/lib/acp-runners/declared-flow-runner", () => ({
     unavailable: false,
   }),
 }));
+vi.mock("@/lib/project-action-authority", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/project-action-authority")>()),
+  lockProjectRepositoryReadGrant: async () => true,
+}));
 vi.mock("@/lib/db/client", () => ({ getDb: () => fakeDb }));
 vi.mock("@/lib/runs/launchability", async (importOriginal) => {
   const actual =

@@ -25,6 +25,10 @@ import { AutoPromotionSettingsControl } from "@/components/board/panels/auto-pro
 import { AutonomousCompletionSettings } from "@/components/board/panels/autonomous-completion-settings";
 import { isMaisterError } from "@/lib/errors";
 import { redactUrl } from "@/lib/repo-source";
+import {
+  remoteRepositorySelection,
+  repositoryUnavailable,
+} from "@/lib/execution-host/project-repository-view";
 import { getDb } from "@/lib/db/client";
 import { listProjectRemotes, reconcileOriginRepoUrl } from "@/lib/git-remotes";
 import { resolveEdgeDrain } from "@/lib/tasks/queue-settings";
@@ -56,6 +60,7 @@ export async function SettingsPanel({
     runners,
   } = data;
 
+  let remoteCommit: string | null = null;
   let remotesUnavailable = project.repoPath === null;
   let gitRemotes: RemoteItem[] = [];
   let brainAutonomyDefaults: BrainAutonomyPolicy = {};
@@ -86,6 +91,18 @@ export async function SettingsPanel({
           throw error;
         remotesUnavailable = true;
         gitRemotes = [];
+      }
+    } else {
+      try {
+        const selection = await remoteRepositorySelection(getDb(), {
+          projectId: project.id,
+          actorId: actorUserId,
+          branch: project.mainBranch,
+          visibility: "shared",
+        });
+        remoteCommit = selection.commit;
+      } catch (error) {
+        if (!repositoryUnavailable(error)) throw error;
       }
     }
 
@@ -205,6 +222,7 @@ export async function SettingsPanel({
           exportRevision={project.configExportRevision.toString()}
           mainBranch={project.mainBranch}
           projectSlug={project.slug}
+          remoteCommit={remoteCommit}
           remotes={gitRemotes}
           remotesUnavailable={remotesUnavailable}
           savedOrigin={

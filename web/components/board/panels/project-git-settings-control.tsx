@@ -30,6 +30,7 @@ export interface ProjectGitSettingsControlProps {
   mainBranch: string;
   remotes: RemoteItem[];
   remotesUnavailable?: boolean;
+  remoteCommit?: string | null;
   savedOrigin?: string | null;
   exportRevision: string;
   actorUserId?: string;
@@ -296,7 +297,19 @@ export function ProjectGitSettingsControl(
 
         {props.remotesUnavailable ? (
           <div role="status" className="space-y-2 text-sm text-ink-2">
-            <p>{t("git.unavailable")}</p>
+            {props.remoteCommit ? (
+              <p
+                className="break-all font-mono"
+                data-testid="remote-project-revision"
+              >
+                {t("git.remoteCommit", {
+                  branch: props.mainBranch,
+                  commit: props.remoteCommit,
+                })}
+              </p>
+            ) : (
+              <p>{t("git.unavailable")}</p>
+            )}
             {props.savedOrigin ? (
               <p className="break-all font-mono">
                 {t("git.savedOrigin", { url: props.savedOrigin })}

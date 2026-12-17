@@ -906,8 +906,13 @@ export const getRunDetail = cache(async function getRunDetail(
   const row = withProjectRunKind(rows[0]);
 
   const branch = row.branch ?? row.agentId ?? row.projectMainBranch;
-  const worktreePath = row.worktreePath ?? row.projectRepoPath;
-  const parentRepoPath = row.parentRepoPath ?? row.projectRepoPath;
+  const addressedWorkspace = row.workspaceOwnership === "host_owned";
+  const worktreePath = addressedWorkspace
+    ? null
+    : (row.worktreePath ?? row.projectRepoPath);
+  const parentRepoPath = addressedWorkspace
+    ? null
+    : (row.parentRepoPath ?? row.projectRepoPath);
 
   // Recoverability classifies the RECOVER TARGET node: the retained
   // resume_target_step_id (set at crash time), falling back to current_step_id
@@ -1200,7 +1205,6 @@ export const getRunDetail = cache(async function getRunDetail(
     );
   }
 
-  const addressedWorkspace = row.workspaceOwnership === "host_owned";
   const gitFacts = await loadWorkbenchGitFacts({
     db: client,
     run: {

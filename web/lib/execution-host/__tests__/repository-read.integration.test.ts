@@ -8,6 +8,14 @@ import {
   readProjectBlob,
   readProjectPage,
 } from "@/lib/execution-host/repository-read";
+import {
+  browseProjectBranches,
+  launchBranches,
+  visibleRemoteBranches,
+  remoteRepositorySelection,
+  remoteDirectoryPage,
+  remoteFilePreview,
+} from "@/lib/execution-host/project-repository-view";
 import { projectWorkloadControl } from "@/lib/execution-host/project-operations";
 import {
   registerApplicationLifecycle,
@@ -48,7 +56,7 @@ import { startMainPostgresTestDb } from "@/test-support/pg-container";
 import { withEnrolledSupervisors } from "@/test-support/enrolled-supervisor";
 import { seedTaskLaunchFixture } from "@/test-support/task-launch-admission";
 
-it("IT-RPS-06 IT-EDGE-RPS-06 verifies the private source and each sequential window across replicas without creating a Run", async () => {
+it("IT-RPS-06 IT-EDGE-RPS-06 IT-RPS-09 IT-EDGE-RPS-08 verifies the private source and each sequential window across replicas without creating a Run", async () => {
   const previous = applicationLifecycle();
   const database = await startMainPostgresTestDb({
     databaseName: "rpe_repository_read",
@@ -145,6 +153,10 @@ it("IT-RPS-06 IT-EDGE-RPS-06 verifies the private source and each sequential win
           | "length"
           | "whole" = "clean";
         let windows = 0;
+        let branchesOffline = true;
+        let branchReads = 0;
+        const cursors: (string | undefined)[] = [];
+
         const issued = new Map<string, Buffer>();
         registerApplicationLifecycle({
           quiesce() {},
@@ -156,6 +168,31 @@ it("IT-RPS-06 IT-EDGE-RPS-06 verifies the private source and each sequential win
                 hostKey: target.hostKey,
                 url: target.host.url,
               }),
+              async listWorkspaceSourceRefs(id, cursor) {
+                expect(id).toBe(projectId);
+                branchReads++;
+                if (branchesOffline)
+                  throw new MaisterError("EXECUTOR_UNAVAILABLE", "unavailable");
+                cursors.push(cursor);
+                return {
+                  refs: cursor
+                    ? ["refs/heads/topic"]
+                    : [
+                        "refs/heads/main",
+                        "refs/heads/maister/private-scratch/other",
+                      ],
+                  defaultRef: "refs/heads/main",
+                  nextCursor: cursor ? null : "continued",
+                };
+              },
+              async resolveWorkspaceRevision(id, ref, pin) {
+                return {
+                  repositoryId: id,
+                  ref,
+                  commit: selection.commit,
+                  ...(pin ? { pinnedCommit: pin } : {}),
+                };
+              },
               async readRepositoryBlob(request) {
                 if (request.operation !== "readRepositoryBlob")
                   throw new Error("Invalid method");
@@ -317,6 +354,56 @@ it("IT-RPS-06 IT-EDGE-RPS-06 verifies the private source and each sequential win
             view: "tags",
           }),
         ).toMatchObject({ entries: [{ name: "release" }] });
+        const browsing = { projectId, actorId, viewerUserId: actorId };
+        await expect(
+          visibleRemoteBranches(db, { ...browsing, actorId: randomUUID() }),
+        ).rejects.toMatchObject({ code: "UNAUTHORIZED" });
+        expect(branchReads).toBe(0);
+        await expect(visibleRemoteBranches(db, browsing)).rejects.toMatchObject(
+          { code: "EXECUTOR_UNAVAILABLE" },
+        );
+        await expect(
+          browseProjectBranches(db, { ...authority, repoPath: null }),
+        ).resolves.toEqual([]);
+        await expect(
+          launchBranches(db, {
+            ...authority,
+            repoPath: null,
+            addressed: true,
+            hostId,
+          }),
+        ).resolves.toMatchObject({ branches: [], branchesUnavailable: true });
+        branchesOffline = false;
+        const listed = await visibleRemoteBranches(db, browsing);
+        expect(listed.branches).toEqual(["main", "topic"]);
+        expect(cursors).toEqual([undefined, "continued"]);
+        const pinned = await remoteRepositorySelection(db, {
+          ...authority,
+          branch: "topic",
+          hostId: listed.hostId,
+        });
+        expect(pinned).toMatchObject({
+          ...authority,
+          hostId,
+          ref: "refs/heads/topic",
+          commit: selection.commit,
+        });
+        expect(await remoteDirectoryPage(db, pinned, "")).toEqual({
+          path: "",
+          entries: [{ name: "file", type: "file" }],
+        });
+        expect(
+          await remoteFilePreview(db, pinned, "file", data.length),
+        ).toEqual({ kind: "text", content: data.toString("utf8") });
+        await expect(
+          remoteRepositorySelection(db, {
+            ...authority,
+            branch: "maister/private-scratch/other",
+          }),
+        ).rejects.toThrow();
+        await expect(
+          remoteFilePreview(db, pinned, "file", data.length - 1),
+        ).resolves.toEqual({ kind: "too-large", size: data.length });
         const beforeOversize = windows;
         await expect(
           readProjectBlob(db, { ...file, maxBytes: 1 }),
@@ -351,7 +438,7 @@ it("IT-RPS-06 IT-EDGE-RPS-06 verifies the private source and each sequential win
           .select()
           .from(projectTransferObjects)
           .where(eq(projectTransferObjects.projectId, projectId));
-        expect(catalog.filter((o) => o.sealedAt)).toHaveLength(7);
+        expect(catalog.filter((o) => o.sealedAt)).toHaveLength(9);
         expect(catalog.every((o) => o.operationId === null)).toBe(true);
       },
     );

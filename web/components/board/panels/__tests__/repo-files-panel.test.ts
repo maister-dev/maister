@@ -74,7 +74,8 @@ vi.mock("@/lib/worktree", async () => {
   };
 });
 
-vi.mock("@/lib/instance-config", () => ({
+vi.mock("@/lib/instance-config", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/instance-config")>()),
   workbenchMaxFileBytes: vi.fn(() => 524288),
 }));
 

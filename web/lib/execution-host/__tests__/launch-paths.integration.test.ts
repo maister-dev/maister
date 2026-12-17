@@ -841,6 +841,10 @@ describe("flow launch + graph driver (ADR-166 T4.1)", () => {
         workspaceInputDigest: expect.stringMatching(/^[a-f0-9]{64}$/),
         workspaceGeneration: 1,
       });
+      expect(await getRunDetail(result.runId)).toMatchObject({
+        worktreePath: null,
+        parentRepoPath: null,
+      });
       expect(commands).toEqual([
         expect.objectContaining({
           kind: "workspace.prepare",

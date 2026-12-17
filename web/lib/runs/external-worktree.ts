@@ -159,7 +159,9 @@ export async function readRunRepositoryFiles(
   const paths =
     workspace.ownershipKind === "host_owned"
       ? await readAddressedWorkspaceRepositoryFiles(db, workspace, base)
-      : await listRegularRepositoryFiles(workspace.parentRepoPath ?? "", base);
+      : workspace.parentRepoPath
+        ? await listRegularRepositoryFiles(workspace.parentRepoPath, base)
+        : evidenceUnavailable("resource_unavailable");
   const current = await selectWorkspace(db, run, workspace.id);
 
   if (workspaceWitness(current.workspace) !== workspaceWitness(workspace))

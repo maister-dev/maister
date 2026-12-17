@@ -13,6 +13,7 @@ export interface FileTreeLabels {
   empty: string;
   loadError: string;
   treeLabel?: string;
+  retry?: string;
 }
 
 function DirIcon(): ReactElement {
@@ -157,16 +158,19 @@ export interface FileTreeProps {
   filesApiBase: string;
   labels: FileTreeLabels;
   gitRef?: string;
+  gitCommit?: string;
 }
 
 async function fetchEntries(
   filesApiBase: string,
   dir: string,
   gitRef?: string,
+  gitCommit?: string,
 ): Promise<FileTreeEntry[] | null> {
   const query = new URLSearchParams({ path: dir });
 
   if (gitRef) query.set("ref", gitRef);
+  if (gitCommit) query.set("commit", gitCommit);
 
   const res = await fetch(`${filesApiBase}?${query.toString()}`);
 
@@ -181,6 +185,7 @@ export default function FileTree({
   filesApiBase,
   labels,
   gitRef,
+  gitCommit,
 }: FileTreeProps): ReactElement {
   const router = useRouter();
   const pathname = usePathname();
@@ -192,6 +197,7 @@ export default function FileTree({
   const [childrenByDir, setChildrenByDir] = useState<
     Record<string, FileTreeEntry[] | undefined>
   >({});
+  const [attempt, retry] = useState(0);
   const [rootError, setRootError] = useState(false);
   const inFlightDirs = useRef<Set<string>>(new Set());
 
@@ -199,13 +205,21 @@ export default function FileTree({
     let cancelled = false;
 
     async function loadRoot(): Promise<void> {
-      const entries = await fetchEntries(filesApiBase, "", gitRef);
+      const entries = await fetchEntries(
+        filesApiBase,
+        "",
+        gitRef,
+        gitCommit,
+      ).catch(() => null);
 
       if (cancelled) return;
       // A null result is a fetch/auth/precondition failure — surface it as an
       // error, never as an empty repo (which would mask a 403/404/network fault).
       if (entries === null) setRootError(true);
-      else setRootEntries(entries);
+      else {
+        setRootEntries(entries);
+        setRootError(false);
+      }
     }
 
     void loadRoot();
@@ -213,7 +227,7 @@ export default function FileTree({
     return () => {
       cancelled = true;
     };
-  }, [filesApiBase, gitRef]);
+  }, [filesApiBase, gitRef, gitCommit, attempt]);
 
   const onActivateEntry = useCallback(
     (entry: FileTreeEntry, fullPath: string) => {
@@ -241,11 +255,17 @@ export default function FileTree({
         !inFlightDirs.current.has(fullPath)
       ) {
         inFlightDirs.current.add(fullPath);
-        void fetchEntries(filesApiBase, fullPath, gitRef)
+        void fetchEntries(filesApiBase, fullPath, gitRef, gitCommit)
+          .catch(() => null)
           .then((entries) => {
+            if (entries === null) {
+              setRootError(true);
+              setExpandedDirs((prev) => ({ ...prev, [fullPath]: false }));
+              return;
+            }
             setChildrenByDir((prev) => ({
               ...prev,
-              [fullPath]: entries ?? [],
+              [fullPath]: entries,
             }));
           })
           .finally(() => {
@@ -256,6 +276,7 @@ export default function FileTree({
     [
       filesApiBase,
       gitRef,
+      gitCommit,
       expandedDirs,
       childrenByDir,
       router,
@@ -278,6 +299,15 @@ export default function FileTree({
           role="alert"
         >
           {labels.loadError}
+          {labels.retry && (
+            <button
+              type="button"
+              className="ml-2 underline"
+              onClick={() => retry((n) => n + 1)}
+            >
+              {labels.retry}
+            </button>
+          )}
         </p>
       ) : isEmpty ? (
         <p

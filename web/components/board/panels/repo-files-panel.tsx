@@ -13,7 +13,12 @@ import FileTree from "@/components/workbench/file-tree";
 import { requireProjectAction } from "@/lib/authz";
 import { workbenchMaxFileBytes } from "@/lib/instance-config";
 import { getDb } from "@/lib/db/client";
-import { isMaisterError } from "@/lib/errors";
+import { RepositoryRetry } from "./repository-retry";
+import {
+  remoteFilePreview,
+  remoteRepositorySelection,
+  repositoryUnavailable,
+} from "@/lib/execution-host/project-repository-view";
 import { resolveVisibleProjectBase } from "@/lib/scratch-runs/project-git-visibility";
 import { readBlob, repoRelPathSchema } from "@/lib/worktree";
 
@@ -35,7 +40,7 @@ export interface RepoFilesLabels extends FileTreeLabels, CodeViewLabels {
 export interface RepoFilesPanelProps {
   slug: string;
   projectId: string;
-  repoPath: string;
+  repoPath: string | null;
   mainBranch: string;
   currentRef: string;
   branches: string[];
@@ -78,22 +83,36 @@ export async function RepoFilesPanel({
   }
 
   const { user } = await requireProjectAction(projectId, "readRepoFiles");
-  const revision = await resolveVisibleProjectBase(
-    {
-      db: getDb(),
-      projectId,
-      repoPath,
-      viewerUserId: user.id,
-    },
-    currentRef,
-  ).catch((error: unknown) => {
-    if (
-      isMaisterError(error) &&
-      error.details?.reason === "project_git_source_unavailable"
-    )
-      return null;
-    throw error;
-  });
+  const db = getDb();
+  const unavailable = (error: unknown): null => {
+    if (!repositoryUnavailable(error)) throw error;
+    log.warn(
+      { projectId, view: "repo", available: false },
+      "repository view unavailable",
+    );
+    return null;
+  };
+  const remote =
+    repoPath === null && currentRef
+      ? await remoteRepositorySelection(db, {
+          actorId: user.id,
+          projectId,
+          branch: currentRef,
+        }).catch(unavailable)
+      : null;
+  const revision =
+    repoPath !== null && currentRef
+      ? await resolveVisibleProjectBase(
+          { db, projectId, repoPath, viewerUserId: user.id },
+          currentRef,
+        ).catch(unavailable)
+      : remote?.commit;
+  const loadError = (
+    <div className={STATE_CLASS} role="alert">
+      {labels.loadError}
+      {labels.retry && <RepositoryRetry label={labels.retry} />}
+    </div>
+  );
 
   let pane: ReactElement;
 
@@ -103,7 +122,9 @@ export async function RepoFilesPanel({
         {labels.selectPrompt}
       </div>
     );
-  } else if (!revision || !repoRelPathSchema.safeParse(file).success) {
+  } else if (!revision) {
+    pane = loadError;
+  } else if (!repoRelPathSchema.safeParse(file).success) {
     log.warn({ slug, projectId, revision }, "repository file unavailable");
     pane = (
       <div className={STATE_CLASS} data-testid="file-not-found" role="alert">
@@ -111,14 +132,21 @@ export async function RepoFilesPanel({
       </div>
     );
   } else {
-    const blob = await readBlob({
-      repo: repoPath,
-      ref: revision,
-      path: file,
-      maxBytes: workbenchMaxFileBytes(),
-    });
-
-    pane = await CodeView({ blob, labels, path: file });
+    const maxBytes = workbenchMaxFileBytes();
+    const blob =
+      repoPath !== null
+        ? await readBlob({
+            repo: repoPath,
+            ref: revision,
+            path: file,
+            maxBytes,
+          })
+        : remote
+          ? await remoteFilePreview(db, remote, file, maxBytes).catch(
+              unavailable,
+            )
+          : null;
+    pane = blob ? await CodeView({ blob, labels, path: file }) : loadError;
   }
 
   return (
@@ -159,13 +187,12 @@ export async function RepoFilesPanel({
             <FileTree
               key={revision}
               filesApiBase={`/api/projects/${slug}/files`}
-              gitRef={revision}
+              gitRef={remote ? currentRef : revision}
+              gitCommit={remote?.commit}
               labels={labels}
             />
-          ) : (
-            <div className={STATE_CLASS} role="alert">
-              {labels.loadError}
-            </div>
+          ) : file && !revision ? null : (
+            loadError
           )}
         </div>
         <div className="min-h-[560px] [&_.markdown-rich-view]:!h-full [&_.markdown-rich-view]:!max-h-full [&_[data-testid=code-view]]:!h-full [&_[data-testid=code-view]]:!max-h-full">

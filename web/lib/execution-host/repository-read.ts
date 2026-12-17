@@ -77,7 +77,7 @@ async function dispatch(db: Db, request: RepositoryRead, maxBytes?: number) {
       throw new MaisterError(
         "PRECONDITION",
         "Repository content exceeds the caller's limit",
-        { details: { reason: "source_limit_exceeded" } },
+        { details: { reason: "source_limit_exceeded", size: range.byteLength } },
       );
     if (
       lost &&

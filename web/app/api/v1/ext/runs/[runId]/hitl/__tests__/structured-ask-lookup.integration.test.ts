@@ -776,6 +776,18 @@ it("R1-03 applies each catalog grant to live scoped results in one project", asy
           expect.objectContaining({ id: ".env.example" }),
         );
     }
+
+    await db
+      .update(projectMembers)
+      .set({ role: "viewer" })
+      .where(eq(projectMembers.userId, userId));
+    for (const catalog of ["branches", "repo_files"] as const) {
+      const denied = await read(full.secret, catalog);
+      expect(denied.status, catalog).toBe(403);
+      expect(await denied.text()).not.toContain(
+        catalogIds[catalog],
+      );
+    }
   } finally {
     await rm(root, { recursive: true, force: true });
   }
