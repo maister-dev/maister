@@ -102,7 +102,11 @@ test("remote project design keeps one closed profile separate from live Stage D 
   assert.ok(check("Register", { ...defaults, name: "Fixture" }));
   const { preview, ...intent } = examples.Intent;
   assert.equal(check("Intent", { ...intent, state: "committed" }), false);
-  assert.ok(check("Intent", { ...intent, state: "committed", committedProjectId: "project" }));
+  const committed = { ...intent, state: "committed", committedProjectId: "project", projectSlug: "project", binding: "pending" };
+  assert.ok(check("Intent", committed));
+  assert.equal(check("Intent", { ...committed, manifestName: "private" }), false);
+  assert.equal(check("Intent", { ...committed, binding: "revoked" }), false);
+  assert.equal(check("Intent", { ...intent, state: "committed", committedProjectId: "project" }), false);
   assert.equal(check("Intent", { ...intent, state: "pending_consent", consentRequired: false }), false);
   assert.equal(check("Intent", { ...examples.Intent, committedProjectId: "project" }), false);
   assert.equal(check("Intent", { ...intent, state: "failed" }), false);

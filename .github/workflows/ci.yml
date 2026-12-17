@@ -148,6 +148,34 @@ jobs:
           # Keep container/exec output namespaces disabled; diagnose the unchanged probe deadline.
           DEBUG: testcontainers
 
+  remote-project-browser-acceptance:
+    name: Remote project and review browser acceptance
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [ProjectUI, ReviewUI]
+    env:
+      MAISTER_BUILD_PROFILE: cold
+      TURBO_TASKS_AVAILABLE_PARALLELISM: "2"
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: 24.22.3
+      - uses: pnpm/action-setup@v6.1.1
+        with:
+          version: 11.3.0
+          cache: true
+          cache_dependency_path: pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter maister-web exec playwright install --with-deps chromium
+      - if: matrix.suite == 'ProjectUI'
+        run: pnpm --filter maister-web test:e2e --project=authed e2e/project-registration.spec.ts e2e/project-onboarding.spec.ts e2e/admin-execution-host.spec.ts e2e/task-launch-gating.spec.ts e2e/project-automations.spec.ts e2e/package-management.spec.ts e2e/mcps.spec.ts
+      - if: matrix.suite == 'ReviewUI'
+        run: pnpm --filter maister-web test:e2e --project=authed e2e/execution-host-contract.spec.ts e2e/gate-chat.spec.ts e2e/review-diff-scopes.spec.ts e2e/m11b-takeover.spec.ts e2e/flow-waits.spec.ts e2e/workbench-git.spec.ts e2e/consensus-resolution.spec.ts e2e/platform-agents-launch.spec.ts
+
   company-brain-specialist-acceptance:
     name: Company Brain and specialist browser acceptance
     runs-on: ubuntu-latest

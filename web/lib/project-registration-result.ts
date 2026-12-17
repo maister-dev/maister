@@ -45,15 +45,20 @@ function manifestSnapshot(preview: DiscoveryPreview, bytes: Buffer) {
   if (!bytes.length || !Buffer.from(bytes.toString("utf8")).equals(bytes))
     return undefined;
   const raw = bytes.toString("utf8");
-  const snapshot = { object: preview.manifest, raw };
-  if (Buffer.byteLength(JSON.stringify(snapshot)) > 1_048_480) return undefined;
   try {
-    parseProjectConfig(raw, "maister.yaml");
+    const config = parseProjectConfig(raw, "maister.yaml");
+    const snapshot = {
+      object: preview.manifest,
+      raw,
+      name: config.project.name,
+    };
+    if (Buffer.byteLength(JSON.stringify(snapshot)) > 1_048_480)
+      return undefined;
+    return snapshot;
   } catch (error) {
     if (!isMaisterError(error) || error.code !== "CONFIG") throw error;
     return undefined;
   }
-  return snapshot;
 }
 
 export async function applyInspection(

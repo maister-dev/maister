@@ -45,9 +45,11 @@ const codes = new Map<string, number>([
   ["source_limit_exceeded", 413],
   ["source_locator_unapproved", 422],
   ["source_manifest_invalid", 422],
+  ["non_run_operation_conflict", 409],
+  ["project_operation_busy", 429],
   ["source_unavailable", 503],
 ]);
-export function registrationError(error: unknown): Response {
+export function registrationError(error: unknown): ReturnType<typeof privateJson> {
   if (isMaisterError(error)) {
     const reason =
       error.code === "UNAUTHENTICATED"

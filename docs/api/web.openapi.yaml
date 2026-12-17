@@ -4057,7 +4057,7 @@ paths:
     post:
       tags: [projects]
       operationId: retryProjectRegistration
-      summary: Request a fresh preview of a failed inspection
+      summary: Replace a failed or reviewed preview and renew personal owner consent
       description: Private same-origin session. Only the initiating administrator can access this decision. Responses use private, no-store caching.
       requestBody:
         required: true
@@ -4079,9 +4079,11 @@ paths:
   /api/projects:
     post:
       tags: [projects]
-      summary: Register a project from a git URL or local directory
+      summary: Register a project from a local checkout or a reviewed remote source
       description: |
-        Admin-only (`requireGlobalRole("admin")`). Resolves the project
+        Admin-only (`requireGlobalRole("admin")`). Remote mode requires same-origin confirmation of a reviewed intent. It is enabled only for isolated qualification until Gate 5. An exact replay returns the same project and current binding state. A changed request conflicts. The remote path never accepts a local directory or a token. See [the registration contract](remote-project-execution.schema.yaml#/definitions/Register).
+
+        The local path resolves the project
         source via `resolveProjectSource` (ADR-025) across **three onboarding
         modes** (Implemented,
         [ADR-093](../decisions.md#adr-093-project-onboarding--optional-maisteryaml-host-ambient-git-auth-onboarding-modes-advisory-clone-reasons)):
@@ -4105,7 +4107,14 @@ paths:
         required: true
         content:
           application/json:
-            schema: { $ref: "#/components/schemas/PostProjectBody" }
+            schema:
+              oneOf:
+                - { $ref: "#/components/schemas/PostProjectBody" }
+                - type: object
+                  required: [mode]
+                  properties:
+                    mode: { type: string, enum: [remote] }
+                  x-json-schema: 'remote-project-execution.schema.yaml#/definitions/Register'
             examples:
               clone-from-url:
                 summary: Clone a repo from a git URL
@@ -4135,11 +4144,24 @@ paths:
       responses:
         "201":
           description: |
-            Project registered. Slug, ID, and the resolved `gitStatus` are
-            returned.
+            Local registration returns the slug, ID and Git status. Remote registration returns the ID and binding state.
           content:
             application/json:
-              schema: { $ref: "#/components/schemas/PostProjectResponse" }
+              schema:
+                oneOf:
+                  - { $ref: "#/components/schemas/PostProjectResponse" }
+                  - type: object
+                    required: [projectId, binding]
+                    properties:
+                      projectId: { type: string }
+                      binding: { type: string, enum: [pending, applied] }
+                    x-json-schema: 'remote-project-execution.schema.yaml#/definitions/Registration'
+        "400":
+          description: Invalid remote confirmation or slug assertion.
+        "404":
+          description: The intent is unavailable to this administrator.
+        "429":
+          description: A host confirmation is still in progress. Retry the same decision.
         "401":
           description: No valid session (`UNAUTHENTICATED`).
           content:
@@ -43339,8 +43361,7 @@ components:
         validation runs server-side before any filesystem access.
 
         **(Implemented)** when the resolved repo has no `maister.yaml`, manual
-        registration atomically generates a minimal v2 manifest and then follows
-        the normal registration path. `mode` selects the onboarding mode; `name`
+        registration validates the defaults in memory and leaves the manifest path empty. `mode` selects the onboarding mode; `name`
         is the explicit project name used in the generated manifest; `token` is a
         one-off HTTPS clone credential. All
         are `body-controlled` creation attributes, each independently validated

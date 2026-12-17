@@ -4,23 +4,18 @@ import { randomUUID } from "node:crypto";
 import { stat } from "node:fs/promises";
 import path from "node:path";
 
-import { eq, or, sql } from "drizzle-orm";
+import { eq, or } from "drizzle-orm";
 import { NextRequest, NextResponse } from "next/server";
 import pino from "pino";
 import { z } from "zod";
 
 import { requireGlobalRole } from "@/lib/authz";
 import { loadProjectConfig, parseProjectConfig } from "@/lib/config";
-import { syncProjectFlowRolesFromConfig } from "@/lib/assignments/service";
-import { upsertCapabilitiesFromConfig } from "@/lib/capabilities/catalog";
 import { serializeProjectConfig } from "@/lib/packages/yaml-writeback";
-import { loadPlatformMcpCapabilitiesFromDb } from "@/lib/mcp/projection";
 import { getDb } from "@/lib/db/client";
-import { platformAcpRunners, projectMembers, projects } from "@/lib/db/schema";
+import { projects } from "@/lib/db/schema";
 import { isMaisterError, MaisterError } from "@/lib/errors";
-import { projectSlugSchema } from "@/lib/flow-paths";
 import { registrationDependencies } from "@/lib/project-dependencies/registration";
-import { enqueueProjectDependencies } from "@/lib/project-dependencies/store";
 import {
   cleanRegistrationDirectory,
   createRegistrationDirectory,
@@ -33,8 +28,21 @@ import {
   resolveProjectSource,
   type ResolvedSource,
 } from "@/lib/repo-source";
-import { DEFAULT_PUBLIC_BRANCH_TEMPLATE } from "@/lib/workbench-git/public-branch-name";
 import { getDefaultBranch } from "@/lib/worktree";
+
+import {
+  deriveSlug,
+  isUniqueViolation,
+  lockRegistrationDecision,
+  requireRegistrationRunner,
+  writeRegistration,
+} from "@/lib/project-registration";
+import { registerRemoteProject } from "@/lib/remote-registration";
+import { privateJson } from "@/lib/api/private-json";
+import {
+  assertRegistrationOrigin,
+  registrationError,
+} from "./registrations/responses";
 
 const log = pino({
   name: "api-projects",
@@ -67,24 +75,6 @@ const postBodySchema = z
   })
   .refine((b) => Boolean(b.repoUrl || b.target), "provide repoUrl or target");
 
-function deriveSlug(name: string): string {
-  const slug = name
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "");
-  const parsed = projectSlugSchema.safeParse(slug);
-
-  if (!parsed.success) {
-    throw new MaisterError(
-      "CONFIG",
-      `cannot derive a valid kebab-case slug from project.name "${name}"`,
-    );
-  }
-
-  return parsed.data;
-}
-
 function errorResponse(err: unknown): NextResponse {
   if (isMaisterError(err)) {
     // ADR-093: surface the advisory clone { reason, detail } (when present) so
@@ -109,24 +99,6 @@ function errorResponse(err: unknown): NextResponse {
   return NextResponse.json(
     { code: "CRASH", message: "internal error" },
     { status: 500 },
-  );
-}
-
-// Postgres unique_violation (23505) — a concurrent registration of the same
-// slug/repo_path that slipped past the read-time collision check (TOCTOU).
-// The unique constraint is the real guard; translate it to a clean 409.
-function isUniqueViolation(err: unknown): boolean {
-  const e = err as {
-    code?: string;
-    cause?: { code?: string };
-    message?: string;
-  };
-
-  if (e?.code === "23505" || e?.cause?.code === "23505") return true;
-
-  return (
-    typeof e?.message === "string" &&
-    /duplicate key value|unique constraint/i.test(e.message)
   );
 }
 
@@ -181,7 +153,24 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     let body: z.infer<typeof postBodySchema>;
 
     try {
-      body = postBodySchema.parse(await req.json());
+      const raw: unknown = await req.json();
+      if (
+        raw &&
+        typeof raw === "object" &&
+        "mode" in raw &&
+        raw.mode === "remote"
+      ) {
+        try {
+          assertRegistrationOrigin(req);
+          return privateJson(
+            await registerRemoteProject(getDb(), admin.id, raw),
+            201,
+          );
+        } catch (error) {
+          return registrationError(error);
+        }
+      }
+      body = postBodySchema.parse(raw);
     } catch (err) {
       throw new MaisterError(
         "CONFIG",
@@ -214,15 +203,6 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
 function isUnknownCommit(err: unknown): boolean {
   return (
     isMaisterError(err) && err.details?.reason === "registration_commit_unknown"
-  );
-}
-
-async function lockRegistrationDecision(
-  tx: Pick<ReturnType<typeof getDb>, "execute">,
-  projectId: string,
-): Promise<void> {
-  await tx.execute(
-    sql`SELECT pg_advisory_xact_lock(hashtextextended(${projectId}, 0))`,
   );
 }
 
@@ -261,7 +241,6 @@ async function register(
     { manifestPresent, dir: resolved.dir },
     "project registration configuration resolved",
   );
-  const flowRoles = config.flow_roles ?? [];
 
   const slug = deriveSlug(config.project.name);
   const repoPath = resolved.dir;
@@ -315,30 +294,7 @@ async function register(
   const projectId = randomUUID();
   const defaultRunnerId = config.project.default_runner ?? null;
 
-  if (defaultRunnerId) {
-    const runnerRows = await db
-      .select({
-        id: platformAcpRunners.id,
-        enabled: platformAcpRunners.enabled,
-        readinessStatus: platformAcpRunners.readinessStatus,
-      })
-      .from(platformAcpRunners)
-      .where(eq(platformAcpRunners.id, defaultRunnerId));
-    const runner = runnerRows[0];
-
-    if (!runner) {
-      throw new MaisterError(
-        "CONFIG",
-        `project.default_runner "${defaultRunnerId}" is not configured as a platform runner`,
-      );
-    }
-    if (runner.enabled === false || runner.readinessStatus !== "Ready") {
-      throw new MaisterError(
-        "CONFIG",
-        `project.default_runner "${defaultRunnerId}" is not a ready platform runner`,
-      );
-    }
-  }
+  await requireRegistrationRunner(db, defaultRunnerId);
 
   // Phase (c): project + runner binding + owner membership in
   // ONE transaction (atomic — a crash mid-way leaves no owner-less project).
@@ -355,55 +311,20 @@ async function register(
 
     await db.transaction(async (tx) => {
       await lockRegistrationDecision(tx, projectId);
-      await tx.insert(projects).values({
-        id: projectId,
+      await writeRegistration(tx, {
+        projectId,
+        adminId,
         slug,
-        name: config.project.name,
-        taskQualificationBaseline: "required",
-        taskQualificationOverride: config.project.task_qualification ?? null,
-        sourceKind: resolved.sourceKind,
-        repoPath,
-        repoUrl: resolved.repoUrl,
-        provider: resolved.provider,
-        mainBranch: config.project.main_branch,
-        branchPrefix: config.project.branch_prefix,
-        // ADR-181 D6: same SET/CLEAR symmetry — an absent key is the default,
-        // written explicitly so the row never depends on the column DEFAULT.
-        publicBranchTemplate:
-          config.project.public_branch_template ??
-          DEFAULT_PUBLIC_BRANCH_TEMPLATE,
-        maisterYamlPath: manifestPresent ? maisterYamlPath : null,
-        // M18 (§3.4) SET/CLEAR symmetry: a present promotion.mode materializes
-        // to projects.promotion_mode; an absent one resets to NULL (default)
-        // in the same write — the launch resolver folds the local_merge default.
-        promotionMode: config.project.promotion?.mode ?? null,
-        defaultRunnerId,
         taskKey,
-      });
-
-      await syncProjectFlowRolesFromConfig({
-        projectId,
-        roles: flowRoles,
-        db: tx,
-      });
-
-      await tx.insert(projectMembers).values({
-        id: randomUUID(),
-        projectId,
-        userId: adminId,
-        role: "owner",
-      });
-
-      await upsertCapabilitiesFromConfig({
-        projectId,
-        config: config.capabilities,
-        platformMcps: await loadPlatformMcpCapabilitiesFromDb(tx),
-        db: tx,
-      });
-      await enqueueProjectDependencies(tx, {
-        projectId,
-        actorUserId: adminId,
+        config,
         declarations,
+        source: {
+          sourceKind: resolved.sourceKind,
+          repoPath,
+          repoUrl: resolved.repoUrl,
+          provider: resolved.provider,
+          maisterYamlPath: manifestPresent ? maisterYamlPath : null,
+        },
       });
       readyToCommit = true;
     });

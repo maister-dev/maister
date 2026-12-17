@@ -231,7 +231,7 @@ describe("POST /api/projects — maister.yaml bootstrap (integration)", () => {
     });
   }
 
-  it("RPE RPS-05 T22 cannot register a B-only source through a remote intent", async () => {
+  it("RPE RPS-05 T22 refuses confirmation without a same-origin request before touching local Git", async () => {
     const before = vi.mocked(resolveProjectSource).mock.calls.length;
     const response = await POST(
       req({
@@ -246,8 +246,8 @@ describe("POST /api/projects — maister.yaml bootstrap (integration)", () => {
       }),
     );
 
-    expect(response.status).toBe(422);
-    expect(await response.json()).toMatchObject({ code: "CONFIG" });
+    expect(response.status).toBe(403);
+    expect(await response.json()).toMatchObject({ code: "UNAUTHORIZED" });
     expect(resolveProjectSource).toHaveBeenCalledTimes(before);
     expect(await projectRows("remote-only")).toEqual([]);
   });

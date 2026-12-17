@@ -287,14 +287,17 @@ definitions:
       hostId: {"$ref":"#/definitions/Id"}
       locatorDigest: {"$ref":"#/definitions/Digest"}
       consentRequired: {"$ref":"#/definitions/Flag"}
+      manifestName: {"type":"string","minLength":1}
       committedProjectId: {"$ref":"#/definitions/Id"}
+      projectSlug: {"type":"string","maxLength":64,"pattern":"^[a-z0-9]+(?:-[a-z0-9]+)*$"}
+      binding: {"enum":["pending","applied"]}
       errorCode: {"$ref":"#/definitions/Id"}
       errorReason: {"$ref":"#/definitions/Id"}
     if: {"properties":{"state":{"const":"reviewed"}}}
     then: {"required":["preview"]}
-    else: {"not":{"required":["preview"]}}
+    else: {"properties":{"preview":false,"manifestName":false}}
     allOf:
-      - {"if":{"properties":{"state":{"const":"committed"}}},"then":{"required":["committedProjectId"]},"else":{"properties":{"committedProjectId":false}}}
+      - {"if":{"properties":{"state":{"const":"committed"}}},"then":{"required":["committedProjectId","projectSlug","binding"]},"else":{"properties":{"committedProjectId":false,"binding":false,"projectSlug":false}}}
       - {"if":{"properties":{"state":{"const":"failed"}}},"then":{"required":["errorCode","errorReason"]},"else":{"properties":{"errorCode":false,"errorReason":false}}}
       - {"if":{"properties":{"state":{"const":"pending_consent"}}},"then":{"properties":{"consentRequired":{"const":true}}}}
       - {"if":{"properties":{"state":{"const":"failed"}}},"then":{"oneOf":[{"properties":{"errorCode":{"const":"PRECONDITION"},"errorReason":{"const":"invalid_project_request"}}},{"properties":{"errorCode":{"const":"UNAUTHENTICATED"},"errorReason":{"const":"session_required"}}},{"properties":{"errorCode":{"const":"UNAUTHORIZED"},"errorReason":{"const":"registration_consent_required"}}},{"properties":{"errorCode":{"const":"UNAUTHORIZED"},"errorReason":{"const":"source_access_revoked"}}},{"properties":{"errorCode":{"const":"PRECONDITION"},"errorReason":{"const":"source_not_visible"}}},{"properties":{"errorCode":{"const":"CONFLICT"},"errorReason":{"const":"registration_intent_expired"}}},{"properties":{"errorCode":{"const":"CONFLICT"},"errorReason":{"const":"registration_preview_stale"}}},{"properties":{"errorCode":{"const":"CONFLICT"},"errorReason":{"const":"idempotency_payload_mismatch"}}},{"properties":{"errorCode":{"const":"CONFLICT"},"errorReason":{"const":"non_run_operation_conflict"}}},{"properties":{"errorCode":{"const":"PRECONDITION"},"errorReason":{"const":"project_binding_required"}}},{"properties":{"errorCode":{"const":"PRECONDITION"},"errorReason":{"const":"host_setup_unverified"}}},{"properties":{"errorCode":{"const":"PRECONDITION"},"errorReason":{"const":"source_limit_exceeded"}}},{"properties":{"errorCode":{"const":"CONFIG"},"errorReason":{"const":"source_locator_unapproved"}}},{"properties":{"errorCode":{"const":"CONFIG"},"errorReason":{"const":"source_manifest_invalid"}}},{"properties":{"errorCode":{"const":"PRECONDITION"},"errorReason":{"const":"workspace_git_command_unsupported"}}},{"properties":{"errorCode":{"const":"EXECUTOR_UNAVAILABLE"},"errorReason":{"const":"project_operation_busy"}}},{"properties":{"errorCode":{"const":"EXECUTOR_UNAVAILABLE"},"errorReason":{"const":"source_unavailable"}}},{"properties":{"errorCode":{"const":"EXECUTOR_UNAVAILABLE"},"errorReason":{"const":"effect_unconfirmed"}}}]}}

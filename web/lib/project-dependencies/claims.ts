@@ -44,6 +44,8 @@ export async function claimDependency(
       SELECT a.id FROM project_dependency_attempts a
       JOIN project_dependency_declarations d ON d.id=a.declaration_id AND d.generation=a.generation
       JOIN projects p ON p.id=d.project_id AND p.archived_at IS NULL
+        -- Remote setup requires a matching grant ACK and a host-scoped executor.
+        AND p.source_kind='local'
       WHERE ${attemptId ? sql`a.id=${attemptId}` : sql`true`} AND ((a.status='pending' AND a.due_at<=clock_timestamp())
          OR (a.status='running' AND a.lease_expires_at<=clock_timestamp()))
         AND NOT EXISTS (SELECT 1 FROM project_dependency_attempts busy WHERE busy.declaration_id=d.id AND busy.id<>a.id AND busy.status='running')

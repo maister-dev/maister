@@ -147,7 +147,7 @@ test("adds a Git remote, cancels removal, and removes it after confirmation", as
   await dialog.getByRole("button", { name: "Add remote" }).click();
   expect((await added).status()).toBe(201);
 
-  const remote = page.getByText("https://github.com/e2e/added.git");
+  const remote = page.getByRole("cell", { name: "https://github.com/e2e/added.git", exact: true });
 
   await expect(remote).toBeVisible();
   await page.getByRole("button", { name: "Manage" }).click();

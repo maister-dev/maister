@@ -18,15 +18,20 @@ import {
   projectRegistrationTombstones as tombstones,
   projectHostOperations as ops,
   executionHostEnrollments as machines,
+  executionHosts,
   users,
 } from "./db/schema";
+import { registrationBinding } from "./registration-binding";
 import { sourceLocatorDigest } from "./project-source";
 import { MaisterError } from "./errors";
 import {
   lockInvitationPrincipals,
   databaseNow,
 } from "./execution-host/enrollment/invitations";
-import { readActiveDeliveryLease } from "./execution-host/enrollment/session-lease";
+import {
+  readActiveDeliveryLease,
+  hasActiveDeliveryLease,
+} from "./execution-host/enrollment/session-lease";
 
 export type RegistrationIntent = typeof intents.$inferSelect;
 type Operation = typeof ops.$inferSelect;
@@ -48,6 +53,35 @@ export const retryInput = z.strictObject({
 });
 type Inspection = z.infer<typeof inspectionInput>;
 type Consent = z.infer<typeof consentInput>;
+const inspectionCapabilities = [
+  "inspectRegistrationSource",
+  "project.remote-source.v1",
+  "capacity.local-claims.v1",
+  "getProjectOperationReceipt",
+  "transferProjectWindow",
+  "retireProjectOperation",
+];
+export async function registrationHosts(db: Db, actor: string) {
+  return db.transaction(async (tx) => {
+    await lockInvitationPrincipals(tx, actor, null);
+    return tx
+      .select({
+        id: executionHosts.id,
+        label: executionHosts.displayName,
+        personal: sql<boolean>`${machines.ownerUserId} IS NOT NULL`,
+        available: sql<boolean>`${hasActiveDeliveryLease(tx, executionHosts.id, inspectionCapabilities)}`,
+      })
+      .from(executionHosts)
+      .innerJoin(machines, eq(machines.hostId, executionHosts.id))
+      .where(
+        and(
+          isNull(executionHosts.retiredAt),
+          isNull(machines.credentialRevokedAt),
+        ),
+      )
+      .orderBy(executionHosts.displayName, executionHosts.id);
+  });
+}
 const terminal = (i: RegistrationIntent) =>
   i.state === "committed" || i.state === "cancelled" || i.state === "expired";
 function invisible(): never {
@@ -137,7 +171,7 @@ export function registrationPreview(i: RegistrationIntent) {
     object,
   );
 }
-function status(i: RegistrationIntent) {
+async function status(db: Db, i: RegistrationIntent) {
   return {
     intentId: i.id,
     state: i.state,
@@ -147,9 +181,19 @@ function status(i: RegistrationIntent) {
     consentEpoch: Number(i.consentEpoch),
     locatorDigest: i.locatorDigest,
     consentRequired: i.consentRequired,
-    ...(i.state === "reviewed" ? { preview: registrationPreview(i) } : {}),
+    ...(i.state === "reviewed"
+      ? {
+          preview: registrationPreview(i),
+          ...(typeof i.manifestSnapshot?.name === "string"
+            ? { manifestName: i.manifestSnapshot.name }
+            : {}),
+        }
+      : {}),
     ...(i.state === "committed"
-      ? { committedProjectId: i.committedProjectId }
+      ? {
+          committedProjectId: i.committedProjectId,
+          ...(await registrationBinding(db, i)),
+        }
       : {}),
     ...(i.state === "failed"
       ? { errorReason: i.errorReason, errorCode: i.errorCode }
@@ -201,10 +245,13 @@ function authority(i: RegistrationIntent, step: Discovery["step"]) {
     i.expiresAt.toISOString(),
   ]);
 }
+export function confirmationKey(i: RegistrationIntent, digest: string): string {
+  return "confirm:" + i.previewRevision + ":" + digest;
+}
 export async function queueInspection(
   db: Db,
   i: RegistrationIntent,
-  step: Discovery["step"],
+  step: "preview" | { confirmationDigest: string },
 ) {
   const now = await databaseNow(db);
   if (
@@ -220,21 +267,19 @@ export async function queueInspection(
   if (
     !lease ||
     lease.storeId !== i.expectedStoreId ||
-    ![
-      "inspectRegistrationSource",
-      "project.remote-source.v1",
-      "capacity.local-claims.v1",
-      "getProjectOperationReceipt",
-      "transferProjectWindow",
-      "retireProjectOperation",
-    ].every((token) => lease.effectiveOperations.includes(token))
+    !inspectionCapabilities.every((token) =>
+      lease.effectiveOperations.includes(token),
+    )
   )
     throw new MaisterError(
       "EXECUTOR_UNAVAILABLE",
       "Registration inspection is unavailable",
       { details: { reason: "source_unavailable" } },
     );
-  const scopedKey = step + ":" + i.previewRevision;
+  const scopedKey =
+    step === "preview"
+      ? "preview:" + i.previewRevision
+      : confirmationKey(i, step.confirmationDigest);
   const [previous] = await db
     .select({ id: ops.id })
     .from(ops)
@@ -257,33 +302,31 @@ export async function queueInspection(
     operationId: randomUUID(),
     hostId: i.executionHostId,
     storeId: i.expectedStoreId,
-    authorityDigest: authority(i, step),
+    authorityDigest: authority(i, step === "preview" ? step : "confirm"),
     deadline: deadlineAt.toISOString(),
     locator: i.locator,
-    step,
+    step: step === "preview" ? step : ("confirm" as const),
   };
   const request = readDiscovery({
     ...data,
     requestDigest: discoveryDigest(data),
   });
-  await db
-    .insert(ops)
-    .values({
-      id: data.operationId,
-      registrationIntentId: i.id,
-      scopedKey,
-      purpose: "registration_inspect",
-      actorUserId: i.actorUserId,
-      executionHostId: i.executionHostId,
-      hostStoreId: i.expectedStoreId,
-      consentEpoch: i.consentEpoch,
-      requestDigest: request.requestDigest,
-      requestPayload: request,
-      state: "queued",
-      maxAttempts: 3,
-      nextAttemptAt: now,
-      deadlineAt,
-    });
+  await db.insert(ops).values({
+    id: data.operationId,
+    registrationIntentId: i.id,
+    scopedKey,
+    purpose: "registration_inspect",
+    actorUserId: i.actorUserId,
+    executionHostId: i.executionHostId,
+    hostStoreId: i.expectedStoreId,
+    consentEpoch: i.consentEpoch,
+    requestDigest: request.requestDigest,
+    requestPayload: request,
+    state: "queued",
+    maxAttempts: 3,
+    nextAttemptAt: now,
+    deadlineAt,
+  });
   return data.operationId;
 }
 
@@ -307,7 +350,9 @@ export async function activeInspection(
     request.intentId !== i.id ||
     request.operationId !== row.id ||
     request.requestDigest !== row.requestDigest ||
-    row.scopedKey !== request.step + ":" + i.previewRevision ||
+    (request.step === "preview"
+      ? row.scopedKey !== "preview:" + i.previewRevision
+      : row.scopedKey !== confirmationKey(i, row.scopedKey.slice(-64))) ||
     request.deadline !== row.deadlineAt.toISOString() ||
     row.executionHostId !== i.executionHostId ||
     row.hostStoreId !== i.expectedStoreId ||
@@ -366,7 +411,7 @@ export async function beginRegistration(
       if (row.canonicalDigest !== canonicalDigest)
         staleRegistration("idempotency_payload_mismatch");
       await authorizeRegistration(tx, row, actor);
-      return status(row);
+      return status(tx, row);
     }
     const [expired] = await tx
       .select()
@@ -405,19 +450,20 @@ export async function beginRegistration(
       { intentId: i.id, hostId: i.executionHostId, state: i.state },
       "registration reserved",
     );
-    return status(i);
+    return status(tx, i);
   });
 }
 export async function readRegistration(db: Db, actor: string, id: string) {
   return db.transaction(async (tx) => {
     const i = await lockRegistrationIntent(tx, id);
     await authorizeRegistration(tx, i, actor);
-    return status(i);
+    return status(tx, i);
   });
 }
 async function ownerIntent(db: Db, ownerId: string, id: string) {
   const i = await lockRegistrationIntent(db, id);
-  if (i.consentOwnerUserId !== ownerId) invisible();
+  if (i.consentOwnerUserId !== ownerId || (terminal(i) && !i.consentRevokedAt))
+    invisible();
   await currentOwner(db, i);
   const [active] = await db
     .select({ id: users.id })
@@ -477,8 +523,9 @@ export async function cancelRegistration(db: Db, actor: string, id: string) {
     const i = await lockRegistrationIntent(tx, id);
     if (i.actorUserId !== actor) invisible();
     await lockInvitationPrincipals(tx, actor, null);
-    if (terminal(i)) return status(i);
+    if (terminal(i)) return status(tx, i);
     return status(
+      tx,
       await update(tx, i, {
         state: "cancelled",
         manifestSnapshot: null,
@@ -497,7 +544,10 @@ export async function retryRegistration(
   return db.transaction(async (tx) => {
     const i = await lockRegistrationIntent(tx, id);
     await authorizeRegistration(tx, i, actor);
-    if (i.state !== "failed" || i.previewRevision !== revision)
+    if (
+      (i.state !== "failed" && i.state !== "reviewed") ||
+      i.previewRevision !== revision
+    )
       staleRegistration();
     const next = await update(tx, i, {
       state: i.consentRequired ? "pending_consent" : "inspecting",
@@ -518,6 +568,6 @@ export async function retryRegistration(
       errorReason: null,
     });
     if (!next.consentRequired) await queueInspection(tx, next, "preview");
-    return status(next);
+    return status(tx, next);
   });
 }

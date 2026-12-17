@@ -1,10 +1,26 @@
 import assert from "node:assert/strict";
 import { globSync, readFileSync } from "node:fs";
 import { test } from "node:test";
+import YAML from "yaml";
 import { fileURLToPath } from "node:url";
 
 import { isolationCaseTitles, laneConcurrency, lanePackages, laneSuites, vitestArgs, validateLaneReport, requiredIsolationCases, webShardFiles, webRemainderFiles, parseLaneInvocation } from "./run-stage-ab-tests.mjs";
 import { buildMaxWorkers, testMaxWorkers } from "./validation-resources.mjs";
+
+test("project registration and review keep their integration and authenticated browser lanes", () => {
+  assert.ok(laneSuites.web.includes("lib/execution-host/__tests__/remote-registration.integration.test.ts"));
+  const workflow = YAML.parse(readFileSync(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8"));
+  const job = workflow.jobs["remote-project-browser-acceptance"];
+  assert.deepEqual(job.strategy.matrix.suite, ["ProjectUI", "ReviewUI"]);
+  for (const [suite, expected] of Object.entries({
+    ProjectUI: ["project-registration","project-onboarding","admin-execution-host","task-launch-gating","project-automations","package-management","mcps"],
+    ReviewUI: ["execution-host-contract","gate-chat","review-diff-scopes","m11b-takeover","flow-waits","workbench-git","consensus-resolution","platform-agents-launch"]
+  })) {
+    const steps = job.steps.filter(step => step.if === `matrix.suite == '${suite}'`);
+    assert.equal(steps.length, 1);
+    assert.equal(steps[0].run, "pnpm --filter maister-web test:e2e --project=authed " + expected.map(name => `e2e/${name}.spec.ts`).join(" "));
+  }
+});
 
 test("a host worker ceiling is opt-in and rejects ambiguous limits", () => {
   assert.equal(testMaxWorkers({}), undefined);

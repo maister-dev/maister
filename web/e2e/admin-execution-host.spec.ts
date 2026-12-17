@@ -481,6 +481,54 @@ test("a personal host owner offers and withdraws offline project access through 
   }
 });
 
+test("a personal owner can refuse inspection, while only the creator sees registration status after reload", async ({ page, browser }) => {
+  const hostId = randomUUID();
+  const label = "Registration host " + hostId;
+  const owner = loadFixtures().users.member;
+  const locator = "git@example.test:team/private.git";
+  await withStageDHostFixtureTransaction(async (client) => {
+    await client.query(`INSERT INTO execution_hosts (id,host_key,display_name,kind,transport)
+      VALUES ($1,$2,$3,'outbound','{"kind":"outbound"}')`, [hostId, `eh_${hostId}`, label]);
+    await client.query(`INSERT INTO execution_host_enrollments (host_id,instance_id,store_id,owner_user_id)
+      VALUES ($1,'fixture-instance',$2,$3)`, [hostId, randomUUID(), owner.id]);
+  });
+  const ownerPage = await loginAs(browser, owner);
+  try {
+    await page.goto("/projects/new");
+    await page.getByRole("radio", { name: "Remote host" }).click();
+    await page.getByRole("button", { name: /Execution host\*$/u }).click();
+    await page.getByRole("option", { name: new RegExp(label) }).click();
+    await page.getByRole("textbox", { name: "Git address on the host" }).fill(locator);
+    await expect(page.locator("input[name=token],input[name=target]")).toHaveCount(0);
+    const request = page.waitForRequest(req => req.url().endsWith("/api/projects/registrations") && req.method() === "POST");
+    await page.getByRole("button", { name: "Inspect repository" }).press("Enter");
+    expect((await request).postDataJSON()).toEqual({ hostId, locator, idempotencyKey: expect.any(String) });
+    await expect(page).toHaveURL(/\/projects\/new\?registration=/);
+    const id = new URL(page.url()).searchParams.get("registration");
+    const path = "/projects/new/consent/" + id;
+    await expect(page.getByRole("link", { name: path })).toHaveAttribute("href", path);
+    expect((await page.request.get(`/api/projects/registrations/${id}/consent`)).status()).toBe(404);
+    await ownerPage.goto(path);
+    await expect(ownerPage.getByText(locator, { exact: true })).toBeVisible();
+    await expect(ownerPage.getByRole("button", { name: "Allow inspection" })).toBeVisible();
+    await ownerPage.getByRole("button", { name: "Revoke permission" }).click();
+    await expect(ownerPage.getByText("Permission revoked")).toBeVisible();
+    await page.getByRole("button", { name: "Refresh status" }).click();
+    await expect(page.getByText("Registration cancelled.")).toBeVisible();
+    await page.context().addCookies([{ name: "NEXT_LOCALE", value: "ru", url: page.url() }]);
+    await page.reload();
+    await expect(page.getByText("Регистрация отменена.")).toBeVisible();
+  } finally {
+    await ownerPage.context().close();
+    await withStageDHostFixtureTransaction(async (client) => {
+      await client.query("SELECT set_config('maister.remote_project_ops_writer','v1',true)");
+      await client.query("DELETE FROM project_registration_intents WHERE execution_host_id=$1", [hostId]);
+      await client.query("DELETE FROM execution_host_enrollments WHERE host_id=$1", [hostId]);
+      await client.query("DELETE FROM execution_hosts WHERE id=$1", [hostId]);
+    });
+  }
+});
+
 test("a live-demoted admin session loses access before diagnostic reads", async ({
   browser,
 }) => {
