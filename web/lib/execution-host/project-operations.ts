@@ -56,7 +56,7 @@ import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
 import { projectHostOperations as ops, projects } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import { assertTaskLaunchUserAuthority } from "@/lib/tasks/launch-authority";
-import { projectChecksControl } from "./project-checks";
+import { projectChecksControl, providerObservationId } from "./project-checks";
 import { readProjectObservation } from "../../../runtime/project-checks";
 import { databaseNow } from "./enrollment/invitations";
 import { readActiveDeliveryLease } from "./enrollment/session-lease";
@@ -826,7 +826,7 @@ export function checkedProjectRelayReply(
       observation.hostId !== lease.hostId ||
       observation.storeId !== lease.storeId ||
       observation.operationId !== request.arguments[0] ||
-      observation.waitId !== request.arguments[1]
+      observation.waitId !== providerObservationId(request.arguments[1])
     )
       conflict();
     return { status: 200, body: observation };

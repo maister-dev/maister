@@ -4,12 +4,11 @@ import type { Provider } from "@/lib/repo-source";
 import type { PrStateReadResult } from "@/lib/runs/pr-adapter";
 import type { Db as WaitScanDb } from "@/lib/execution-host/db";
 
-import { eq, sql, type SQL } from "drizzle-orm";
+import { sql, type SQL } from "drizzle-orm";
 import pino from "pino";
 
-import { workspaces } from "@/lib/db/schema";
 import { configuredPrCredential } from "../../../../runtime/pull-request";
-import { readAddressedWorkspacePullRequest } from "@/lib/execution-host/workspace-preparation";
+import { observeTrackedPr } from "@/lib/execution-host/project-checks";
 import { getDb } from "@/lib/db/client";
 import { MaisterError } from "@/lib/errors";
 import { detectProvider, readRemoteOrigin } from "@/lib/repo-source";
@@ -91,6 +90,9 @@ type ProjectRow = {
 type CandidateRow = {
   publication_id: string | null;
   host_kind: string | null;
+  host_id: string | null;
+  promotion_attempt_id: string | null;
+  promoted_head_sha: string | null;
   target_branch: string | null;
   id: string;
   pr_number: number;
@@ -357,6 +359,9 @@ async function loadCandidates(
           ORDER BY p.generation DESC LIMIT 1) AS publication_id,
         w.target_branch AS target_branch,
         h.kind AS host_kind,
+        w.execution_host_id AS host_id,
+        w.promotion_attempt_id,
+        r.promoted_head_sha,
         w.pr_number AS pr_number,
         w.pr_url AS pr_url,
         r.id AS run_id,
@@ -377,45 +382,6 @@ async function loadCandidates(
   );
 }
 
-async function readOwnerPullRequest(
-  db: WaitScanDb,
-  projectId: string,
-  candidate: CandidateRow,
-): Promise<PrStateReadResult> {
-  const [workspace] = await db
-    .select()
-    .from(workspaces)
-    .where(eq(workspaces.id, candidate.id));
-  if (
-    !candidate.pr_url ||
-    !candidate.target_branch ||
-    !workspace ||
-    workspace.prUrl !== candidate.pr_url ||
-    workspace.prNumber !== candidate.pr_number ||
-    workspace.targetBranch !== candidate.target_branch ||
-    workspace.projectId !== projectId ||
-    workspace.runId !== candidate.run_id
-  )
-    return { kind: "skip", transient: true, reason: "pr_binding_changed" };
-  const result = await readAddressedWorkspacePullRequest(db, workspace, {
-    remoteId: projectId,
-    number: candidate.pr_number,
-    url: candidate.pr_url,
-    baseRef: "refs/heads/" + candidate.target_branch,
-  });
-  if (result.state === "merged" && !result.mergeCommitSha)
-    return { kind: "skip", transient: true, reason: "pr_merge_unconfirmed" };
-  return {
-    kind: "state",
-    state: result.state,
-    headSha: result.prHead,
-    baseRef: result.baseRef,
-    mergedAt: result.mergedAt ?? null,
-    mergeCommitSha: result.mergeCommitSha ?? null,
-    hasConflicts: result.hasConflicts ?? null,
-  };
-}
-
 async function processCandidate(args: {
   db: PrStateScanDb;
   getPrState: GetPrStateFn;
@@ -426,11 +392,13 @@ async function processCandidate(args: {
 }): Promise<CandidateOutcome> {
   const { db, getPrState, provider, remoteUrl, projectId, candidate } = args;
   const result =
-    candidate.host_kind === "outbound" && !configuredPrCredential(provider)
-      ? await readOwnerPullRequest(
+    candidate.host_kind === "outbound" &&
+    candidate.host_id &&
+    !configuredPrCredential(provider)
+      ? await observeTrackedPr(
           db as unknown as WaitScanDb,
-          projectId,
-          candidate,
+          candidate.host_id,
+          candidate.id,
         )
       : await getPrState({
           provider,
@@ -532,18 +500,29 @@ async function applyStateEdges(args: {
 }
 
 function currentPrObservation(candidate: CandidateRow, state: PrState): SQL {
+  const promoted = sql`workspaces.promotion_state='done'
+    AND workspaces.promoted_at IS NOT NULL
+    AND ${candidate.promoted_head_sha}::text = ${state.headSha ?? null}
+    AND 'refs/heads/' || workspaces.target_branch = ${state.baseRef ?? null}
+    AND EXISTS (SELECT 1 FROM runs r WHERE r.id=workspaces.run_id AND r.promoted_head_sha=${candidate.promoted_head_sha})`;
   return sql`workspaces.id = ${candidate.id}
+    AND workspaces.run_id=${candidate.run_id}
+    AND workspaces.execution_host_id IS NOT DISTINCT FROM ${candidate.host_id}
+    AND workspaces.promotion_attempt_id IS NOT DISTINCT FROM ${candidate.promotion_attempt_id}
     AND workspaces.pr_number = ${candidate.pr_number}
     AND workspaces.pr_url IS NOT DISTINCT FROM ${candidate.pr_url}
     AND workspaces.target_branch IS NOT DISTINCT FROM ${candidate.target_branch}
     AND COALESCE((SELECT p.id IS NOT DISTINCT FROM ${candidate.publication_id}
-        AND p.pr_number IS NOT DISTINCT FROM workspaces.pr_number
-        AND p.pr_url IS NOT DISTINCT FROM workspaces.pr_url
-        AND p.source_head IS NOT DISTINCT FROM ${state.headSha ?? null}
-        AND p.base_ref IS NOT DISTINCT FROM ${state.baseRef ?? null}
+        AND ((p.pr_number = workspaces.pr_number
+        AND p.pr_url = workspaces.pr_url
+        AND p.source_head = ${state.headSha ?? null}
+        AND p.base_ref = ${state.baseRef ?? null})
+        OR (p.pr_mode='none' AND p.pr_number IS NULL AND p.pr_url IS NULL
+          AND p.observed_at <= workspaces.promoted_at AND ${promoted})) IS TRUE
       FROM run_publications p
       WHERE p.workspace_id = workspaces.id AND p.phase = 'observed'
-      ORDER BY p.generation DESC LIMIT 1), ${candidate.publication_id}::text IS NULL)`;
+      ORDER BY p.generation DESC LIMIT 1), ${candidate.publication_id}::text IS NULL AND
+        (${candidate.host_kind !== "outbound"} OR ${promoted}))`;
 }
 
 async function conflictsEdge(args: {

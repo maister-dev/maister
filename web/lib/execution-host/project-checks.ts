@@ -4,7 +4,7 @@ import type { ActiveDeliveryLease } from "./enrollment/session-lease";
 import type { ProjectOperationRelay } from "../../../runtime/execution-host-project-operation";
 
 import { randomUUID } from "node:crypto";
-import { and, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 
 import {
   createProjectChecks,
@@ -40,6 +40,137 @@ function refused(): never {
   );
 }
 
+export function providerObservationId(selector: string): string {
+  return selector.startsWith("pr:")
+    ? workspaceEvidenceDigest(["tracked-pr", selector])
+    : selector;
+}
+
+/** Provider state belongs to the project. The recorded PR can outlive its worktree. */
+async function trackedPrControl(
+  db: Db,
+  lease: ActiveDeliveryLease,
+  request: ProjectOperationRelay,
+) {
+  const [operationId, selector, deadline] = request.arguments;
+  const [owner] = await db
+    .select({
+      w: workspaces,
+      head: runs.promotedHeadSha,
+      revision: projects.executionHostSourceRevision,
+    })
+    .from(workspaces)
+    .innerJoin(
+      runs,
+      and(
+        eq(runs.id, workspaces.runId),
+        eq(runs.projectId, workspaces.projectId),
+      ),
+    )
+    .innerJoin(projects, eq(projects.id, workspaces.projectId))
+    .where(
+      and(
+        eq(workspaces.id, selector.slice(3)),
+        eq(workspaces.ownershipKind, "host_owned"),
+        eq(workspaces.executionHostId, lease.hostId),
+        sql`COALESCE(${workspaces.prState},'open')='open' AND ${runs.runKind}<>'scratch'`,
+        isNull(projects.archivedAt),
+      ),
+    );
+  if (!owner) refused();
+  const { w, head } = owner;
+  if (
+    !w.prNumber ||
+    !w.prUrl ||
+    !w.targetBranch ||
+    !w.publishedBranch ||
+    w.publishedRemote !== "origin"
+  )
+    refused();
+  const [publication] = await db
+    .select()
+    .from(runPublications)
+    .where(
+      and(
+        eq(runPublications.workspaceId, w.id),
+        eq(runPublications.phase, "observed"),
+      ),
+    )
+    .orderBy(desc(runPublications.generation))
+    .limit(1);
+  const binding = await requireAppliedProjectBinding(
+    db,
+    lease.hostId,
+    w.projectId,
+  );
+  const repoIdentity = normalizePublicationOrigin(binding.locator);
+  const baseRef = "refs/heads/" + w.targetBranch;
+  const ref = "refs/heads/" + w.publishedBranch;
+  if (
+    !repoIdentity ||
+    binding.sourceRevision !== owner.revision.toString() ||
+    !matchesPublicationPullRequest(repoIdentity, w.prUrl, w.prNumber) ||
+    (publication && publication.repoIdentity !== repoIdentity)
+  )
+    refused();
+  const flow =
+    publication?.prNumber === w.prNumber && publication.prUrl === w.prUrl;
+  if (
+    flow
+      ? publication.headRef !== ref || publication.baseRef !== baseRef
+      : !head ||
+        !w.promotedAt ||
+        w.promotionState !== "done" ||
+        (publication &&
+          (publication.prMode !== "none" ||
+            !publication.observedAt ||
+            w.promotedAt < publication.observedAt))
+  )
+    refused();
+  const commit = flow ? publication.sourceHead : head;
+  const claimedAt = flow ? publication.createdAt : w.promotedAt;
+  if (!commit || !claimedAt) refused();
+  const publicationId = flow
+    ? publication.id
+    : workspaceEvidenceDigest([
+        w.id,
+        w.promotionAttemptId,
+        claimedAt.toISOString(),
+        w.prUrl,
+        commit,
+        publication?.id ?? null,
+      ]);
+  return createProjectChecks({
+    operationId,
+    deadline,
+    waitId: providerObservationId(selector),
+    hostId: lease.hostId,
+    storeId: lease.storeId,
+    authorityDigest: workspaceEvidenceDigest([
+      binding.digest,
+      lease.generation.toString(),
+      lease.sessionId,
+      w.id,
+      w.runId,
+      publicationId,
+    ]),
+    projectId: w.projectId,
+    grantRevision: binding.revision,
+    sourceRevision: binding.sourceRevision,
+    publicationId,
+    claimedAt: claimedAt.toISOString(),
+    publicationGeneration: publication?.generation ?? 1,
+    repoIdentity,
+    commit,
+    ref,
+    baseRef,
+    prNumber: w.prNumber,
+    query: "pr",
+    issuer: "provider",
+    checks: [],
+  });
+}
+
 /** Resolve the wait on the delivering replica. A relay never supplies the repository or required checks. */
 export async function projectChecksControl(
   db: Db,
@@ -55,6 +186,7 @@ export async function projectChecksControl(
     remaining > 30_000
   )
     refused();
+  if (waitId.startsWith("pr:")) return trackedPrControl(db, lease, request);
   const [owner] = await db
     .select({
       publication: runPublications,
@@ -147,6 +279,7 @@ export async function projectChecksControl(
     grantRevision: binding.revision,
     sourceRevision: binding.sourceRevision,
     publicationId: p.id,
+    claimedAt: p.createdAt.toISOString(),
     publicationGeneration: p.generation,
     repoIdentity: p.repoIdentity,
     commit: p.sourceHead,
@@ -159,11 +292,45 @@ export async function projectChecksControl(
   });
 }
 
-export async function observeBoundPublication(
+export function observeBoundPublication(
   db: Db,
   hostId: string,
   waitId: string,
   publicationId: string,
+  deadline: number,
+) {
+  return observeProvider(db, hostId, waitId, publicationId, deadline);
+}
+
+export async function observeTrackedPr(
+  db: Db,
+  hostId: string,
+  workspaceId: string,
+) {
+  const observation = await observeProvider(
+    db,
+    hostId,
+    "pr:" + workspaceId,
+    null,
+    Date.now() + 25_000,
+  );
+  if (observation.rateLimited)
+    return {
+      kind: "skip",
+      transient: true,
+      reason: "provider_rate_limited",
+      rateLimited: true,
+    } as const;
+  if (!observation.facts.pr || observation.facts.headSha !== observation.commit)
+    refused();
+  return observation.facts.pr;
+}
+
+async function observeProvider(
+  db: Db,
+  hostId: string,
+  waitId: string,
+  publicationId: string | null,
   deadline: number,
 ) {
   const request: ProjectOperationRelay & { operation: "observeProjectChecks" } =
@@ -179,7 +346,8 @@ export async function observeBoundPublication(
     const lease = await readActiveDeliveryLease(db, hostId);
     if (!lease) refused();
     const scope = await projectChecksControl(db, lease, request);
-    if (scope.publicationId !== publicationId) refused();
+    if (publicationId !== null && scope.publicationId !== publicationId)
+      refused();
     return scope;
   };
   const before = await current();
@@ -200,5 +368,6 @@ export async function observeBoundPublication(
     query: receipt.query,
     eventId: receipt.eventId,
     generation: before.publicationGeneration,
+    commit: before.commit,
   } as const;
 }

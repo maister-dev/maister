@@ -59,13 +59,25 @@ export function admitWaitWorkspaceCommand(
     requireWaitWorkspaceFence(state, handle, fence);
     return;
   }
+  requireActiveWorkspace(state, handle, fence);
+  if (
+    state.getWorkspaceExecutionState(handle.id)?.generation !==
+    request.workspaceGeneration
+  )
+    throw refused(fence.runId);
+}
+
+/** runCommand installs the next epoch after validating the physical workspace owner. */
+export function requireActiveWorkspace(
+  state: HostState,
+  handle: WorkspaceRow,
+  fence: CommandFence,
+): void {
   if (
     fence.hostKey !== state.hostKey ||
     fence.runId !== handle.runId ||
     handle.releasedAt !== null ||
-    handle.kind !== "git_worktree" ||
-    state.getWorkspaceExecutionState(handle.id)?.generation !==
-      request.workspaceGeneration
+    handle.kind !== "git_worktree"
   )
     throw refused(fence.runId);
 }

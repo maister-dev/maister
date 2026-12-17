@@ -90,6 +90,7 @@ export async function observeProjectChecks(
     return projectObservation(input, {
       headSha: pr.headSha,
       outcome: "pending",
+      attempts: [],
       nonPassingChecks: [],
       pr,
     });
@@ -145,6 +146,7 @@ export async function observeProjectChecks(
           {
             headSha: head,
             ref: input.ref,
+            claimedAt: Date.parse(input.claimedAt),
             issuer: input.issuer,
             checks: input.checks,
           },
@@ -157,6 +159,7 @@ export async function observeProjectChecks(
   return projectObservation(input, {
     headSha,
     outcome: current?.outcome ?? "pending",
+    attempts: current?.attempts ?? [],
     nonPassingChecks: [...(current?.nonPassingChecks ?? [])],
     pr: null,
   });

@@ -18,6 +18,7 @@ import {
   verifyProjectObservation,
 } from "../../../runtime/project-checks";
 import { registrationSource } from "../../../scripts/test-git-source";
+import * as prAdapters from "../../../runtime/pull-request";
 import { deliveryRequestPaths } from "../../../runtime/execution-host-http-proof";
 import { runHttpsControlChannel } from "../connector/poll-channel";
 import { readWssReply } from "../../../runtime/execution-host-control";
@@ -1337,6 +1338,57 @@ it("IT-RPW-06 IT-RPW-07 IT-EDGE-RPW-04 reconciles one enrolled Git push and the 
       }),
     ).toMatchObject({ status: 200, body: { remoteHeadSha: source.head } });
     expect(writes.receivePacks).toBe(1);
+    let created = 0;
+    const pr = {
+      url: "https://" + repoIdentity + "/pull/19",
+      number: 19,
+      reused: true,
+    };
+    const adapter = vi.spyOn(prAdapters, "selectPrAdapter").mockReturnValue({
+      preflight: async () => undefined,
+      createOrUpdatePr: async (input) => {
+        expect(input).toMatchObject({
+          expectedHead: source.head,
+          sourceBranch: "reviewed",
+          targetBranch: "main",
+          draft: true,
+        });
+        if (created) return pr;
+        if (!input.beforeWrite) throw new Error("Expected publication fence");
+        await input.beforeWrite();
+        created++;
+        throw new Error("lost provider create response");
+      },
+    });
+    try {
+      const open = envelope("workspace.publication", owner, {
+        action: "open_pr",
+        ...target,
+        repoIdentity,
+        expectedHead: source.head,
+        baseRef: "refs/heads/main",
+        title: "Review",
+        body: "Ready",
+        draft: true,
+      });
+      const operation = {
+        operation: "workspacePublication",
+        arguments: [handle, open],
+      };
+      const reply = await wss(operation);
+      expect(reply).toMatchObject({ status: 200, body: { pullRequest: pr } });
+      expect(await poll(operation)).toEqual(reply);
+      expect(
+        await poll({
+          operation: "getCommandReceipt",
+          arguments: [open.command.id],
+        }),
+      ).toMatchObject({ body: { phase: "completed" } });
+      expect(created).toBe(1);
+      expect(adapter).toHaveBeenCalledOnce();
+    } finally {
+      adapter.mockRestore();
+    }
     const wait = { waitId: "c".repeat(64), workspaceGeneration: generation };
     const observe = (payload: Record<string, unknown>) => ({
       operation: "observeWaitWorkspaceHead",
@@ -1369,6 +1421,7 @@ it("IT-RPW-06 IT-RPW-07 IT-EDGE-RPW-04 reconciles one enrolled Git push and the 
     const token = randomUUID();
     vi.stubEnv("GH_TOKEN", token);
     let revision = source.head;
+    let startedAt = "2026-01-01T00:00:00.000Z";
     const provider: typeof fetch = async (request, options) => {
       const url = new URL(request instanceof Request ? request.url : request);
       if (url.hostname === "127.0.0.1") return nativeFetch(request, options);
@@ -1386,6 +1439,7 @@ it("IT-RPW-06 IT-RPW-07 IT-EDGE-RPW-04 reconciles one enrolled Git push and the 
         check_runs: [
           {
             id: 123,
+            started_at: startedAt,
             name: "build",
             head_sha: source.head,
             status: "completed",
@@ -1407,6 +1461,7 @@ it("IT-RPW-06 IT-RPW-07 IT-EDGE-RPW-04 reconciles one enrolled Git push and the 
       sourceRevision: "0",
       commit: source.head,
       ref: target.headRef,
+      claimedAt: "2026-01-02T00:00:00.000Z",
       publicationGeneration: 2,
       repoIdentity: "github.com/org/repo",
       publicationId: "b".repeat(64),
@@ -1423,6 +1478,12 @@ it("IT-RPW-06 IT-RPW-07 IT-EDGE-RPW-04 reconciles one enrolled Git push and the 
     };
     for (const read of [wss, poll]) {
       revision = source.head;
+      startedAt = "2026-01-01T00:00:00.000Z";
+      expect(
+        verifyProjectObservation(checks, (await read(checkCommand)).body)
+          .outcome,
+      ).toBe("pending");
+      startedAt = "2026-01-03T00:00:00.000Z";
       const reply = await read(checkCommand);
       expect(reply).toMatchObject({ status: 200 });
       expect(JSON.stringify([checkCommand, reply])).not.toContain(token);
@@ -1514,6 +1575,29 @@ it("IT-RPW-06 IT-RPW-07 IT-EDGE-RPW-04 reconciles one enrolled Git push and the 
       body: { phase: "completed" },
     });
     expect(writes.receivePacks).toBe(2);
+    const resumed = {
+      ...owner,
+      assignmentId: randomUUID(),
+      assignmentEpoch: 2,
+    };
+    const inspectAs = (assignment: typeof owner) => ({
+      ...inspect,
+      arguments: [
+        handle,
+        envelope("workspace.publication", assignment, {
+          action: "inspect",
+          ...target,
+        }),
+      ],
+    });
+    expect(await wss(inspectAs(resumed))).toMatchObject({
+      status: 200,
+      body: { headSha: source.head },
+    });
+    expect(await poll(inspectAs(owner))).toMatchObject({ status: 409 });
+    expect(host.hostState.getWorkspaceExecutionState(handle)?.generation).toBe(
+      generation,
+    );
     expect(
       await wss({
         operation: "applyProjectBinding",
@@ -1525,7 +1609,7 @@ it("IT-RPW-06 IT-RPW-07 IT-EDGE-RPW-04 reconciles one enrolled Git push and the 
         ...effect,
         arguments: [
           handle,
-          envelope("workspace.publication", owner, push.payload),
+          envelope("workspace.publication", resumed, push.payload),
         ],
       }),
     ).toMatchObject({ status: 409 });

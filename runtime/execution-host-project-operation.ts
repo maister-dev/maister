@@ -850,7 +850,9 @@ export function isProjectRelay(value: unknown): value is ProjectOperationRelay {
   const [operationId, requestDigest, proof] = row.arguments;
   return (
     matches(operationId, uuid) &&
-    matches(requestDigest, digest) &&
+    (matches(requestDigest, digest) ||
+      (row.operation === "observeProjectChecks" &&
+        matches(requestDigest, /^pr:[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/u))) &&
     (row.operation === "observeProjectChecks"
       ? typeof proof === "string" &&
         proof.length === 24 &&

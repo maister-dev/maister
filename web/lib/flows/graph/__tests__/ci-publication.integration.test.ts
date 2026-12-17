@@ -468,6 +468,7 @@ it.each([
                 name: "build",
                 head_sha: head,
                 status: newestCheckPending ? "queued" : "completed",
+                started_at: new Date().toISOString(),
                 conclusion: newestCheckPending ? null : "success",
                 app: { slug: "github-actions" },
               },
@@ -1344,35 +1345,52 @@ it.each(["pull", "push"] as const)(
       ).toEqual([{ state: "open" }]);
     }
     const seen: string[] = [];
-
-    await scanWaitPublications({
-      db: database.db as unknown as import("@/lib/execution-host/db").Db,
-      projectId,
-      provider: "github",
-      remoteUrl: `https://${repoIdentity}.git`,
-      deadline: Date.now() + 20_000,
-      fetchPage: async (request) => {
-        const url = new URL(String(request));
+    const scan = async (startedAt: string) =>
+      scanWaitPublications({
+        db: database.db as unknown as import("@/lib/execution-host/db").Db,
+        projectId,
+        provider: "github",
+        remoteUrl: `https://${repoIdentity}.git`,
+        deadline: Date.now() + 20_000,
+        fetchPage: async (request) => {
+          const url = new URL(String(request));
 
         seen.push(url.pathname);
         if (url.pathname.includes("/branches/"))
           return Response.json({ commit: { sha: head } });
         if (url.pathname.endsWith("/statuses")) return Response.json([]);
 
-        return Response.json({
-          check_runs: [
-            {
-              id: 1,
-              name: "build",
-              head_sha: head,
-              status: "completed",
-              conclusion: "success",
-              app: { slug: "github-actions" },
-            },
-          ],
-        });
-      },
-    });
+          return Response.json({
+            check_runs: [
+              {
+                id: 1,
+                name: "build",
+                head_sha: head,
+                status: "completed",
+                conclusion: "success",
+                started_at: startedAt,
+                app: { slug: "github-actions" },
+              },
+            ],
+          });
+        },
+      });
+    if (transport === "pull") {
+      await scan("2020-01-01T00:00:00.000Z");
+      await dispatchDomainEvents({
+        db: database.db,
+        consumers: [buildWaitResolver(() => database.db)],
+      });
+      expect(
+        (
+          await database.pool.query("SELECT state FROM run_waits WHERE id=$1", [
+            wait.id,
+          ])
+        ).rows,
+      ).toEqual([{ state: "open" }]);
+      seen.length = 0;
+    }
+    await scan(new Date().toISOString());
     const { failures } = await dispatchDomainEvents({
       db: database.db,
       consumers: [buildWaitResolver(() => database.db)],

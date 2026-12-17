@@ -385,6 +385,7 @@ export async function openWorkspacePullRequest(
     });
 
     await adapter.preflight(signal);
+    let writeStarted = false;
     const intent = {
       ...(handle.approved ? { expectedHead: request.expectedHead } : {}),
       repoPath: handle.realPath,
@@ -402,9 +403,35 @@ export async function openWorkspacePullRequest(
       beforeWrite: async () => {
         await assertApprovedTarget?.();
         await observeExactSource();
+        writeStarted = true;
       },
     };
-    const pullRequest = await adapter.createOrUpdatePr(intent);
+    const confirm = async () => {
+      await assertApprovedTarget?.();
+      await observeExactSource();
+      const found = await adapter.createOrUpdatePr({
+        ...intent,
+        beforeWrite: async () => {
+          throw new SupervisorError(
+            "EXECUTOR_UNAVAILABLE",
+            "Created PR is not observable",
+          );
+        },
+      });
+      if (!found.reused)
+        throw new SupervisorError("PRECONDITION", "Expected an existing PR");
+      return found;
+    };
+    const pullRequest = await adapter
+      .createOrUpdatePr(intent)
+      .catch((error: unknown) => {
+        if (!handle.approved || !writeStarted) throw error;
+        logger.warn(
+          { runId: handle.runId },
+          "Publication PR write outcome unknown, confirming exact source and target",
+        );
+        return confirm();
+      });
     if (handle.approved) {
       if (
         !matchesPublicationPullRequest(
@@ -418,17 +445,8 @@ export async function openWorkspacePullRequest(
           "The provider returned a different PR repository",
         );
       if (!pullRequest.reused) {
-        const confirmed = await adapter.createOrUpdatePr({
-          ...intent,
-          beforeWrite: async () => {
-            throw new SupervisorError(
-              "EXECUTOR_UNAVAILABLE",
-              "Created PR is not observable",
-            );
-          },
-        });
+        const confirmed = await confirm();
         if (
-          !confirmed.reused ||
           confirmed.number !== pullRequest.number ||
           confirmed.url !== pullRequest.url
         )

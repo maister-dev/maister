@@ -201,6 +201,7 @@ export async function scanWaitPublications(input: {
                 ...proof,
                 issuer,
                 requiredChecks: condition.checks,
+                attempts: facts.attempts,
                 checks: facts.nonPassingChecks,
                 outcome: facts.outcome,
               },
@@ -284,6 +285,7 @@ export async function scanWaitPublications(input: {
                 {
                   headSha: publication.sourceHead,
                   ref: publication.headRef,
+                  claimedAt: publication.createdAt.getTime(),
                   issuer: providerIssuer,
                   checks: condition.checks,
                 },
@@ -306,6 +308,7 @@ export async function scanWaitPublications(input: {
             headSha,
             fact: {
               outcome: ci?.outcome ?? "pending",
+              attempts: ci?.attempts ?? [],
               checks: [...(ci?.nonPassingChecks ?? [])],
               requiredChecks: condition.checks,
               issuer: providerIssuer,

@@ -30,6 +30,7 @@ it("IT-RPW-07 IT-EDGE-RPW-04 rejects stale or reassigned provider observations f
     sourceRevision: "0",
     commit: sha,
     ref: target.ref,
+    claimedAt: "2026-01-02T00:00:00.000Z",
     publicationGeneration: 2,
     repoIdentity: "github.com/org/repo",
     publicationId: "b".repeat(64),
@@ -43,6 +44,9 @@ it("IT-RPW-07 IT-EDGE-RPW-04 rejects stale or reassigned provider observations f
   const observation = projectObservation(input, {
     headSha: sha,
     outcome: "success",
+    attempts: [
+      { name: "build", id: "1", issuedAt: "2026-01-03T00:00:00.000Z" },
+    ],
     nonPassingChecks: [],
     pr: null,
   });
@@ -56,10 +60,27 @@ it("IT-RPW-07 IT-EDGE-RPW-04 rejects stale or reassigned provider observations f
     observation.eventId,
   );
   expect(() => verifyProjectObservation(repeat, observation)).toThrow();
+  const [attempt] = observation.facts.attempts;
+  expect(
+    projectObservation(input, {
+      ...observation.facts,
+      attempts: [{ ...attempt, id: "2" }],
+    }).eventId,
+  ).not.toBe(observation.eventId);
+  for (const attempts of [
+    [],
+    [{ ...attempt, issuedAt: "2026-01-01T00:00:00.000Z" }],
+    [attempt, attempt],
+    [{ ...attempt, name: "other" }],
+  ])
+    expect(() =>
+      projectObservation(input, { ...observation.facts, attempts }),
+    ).toThrow();
   for (const delta of [
     { issuer: "other" },
     { ref: "refs/heads/unrelated" },
     { publicationGeneration: 1 },
+    { claimedAt: "2026-01-01T00:00:00.000Z" },
     { commit: "2".repeat(40) },
     { eventId: "d".repeat(64) },
     { checksDigest: "e".repeat(64) },

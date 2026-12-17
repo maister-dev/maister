@@ -129,6 +129,7 @@ import { ModelCatalogDraftSchema } from "./model-catalog/types";
 import { checkpointSession } from "./checkpoint-teardown";
 import {
   admitWaitWorkspaceCommand,
+  requireActiveWorkspace,
   observeWaitWorkspaceHead,
   requireWaitWorkspaceFence,
 } from "./workspace-wait-head";
@@ -3143,7 +3144,8 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
         requireWaitWorkspaceFence(hostState, current, parsed.envelope.fence);
       };
 
-      assertCurrentFence();
+      if (parsed.payload.action === "evidence") assertCurrentFence();
+      else requireActiveWorkspace(hostState, handle, parsed.envelope.fence);
       if (opts.workspaceSources && !isOutboundPublication(parsed.payload))
         throw new SupervisorError(
           "PRECONDITION",

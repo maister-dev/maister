@@ -41,6 +41,8 @@ const githubCheckPage = z.object({
         id: providerId,
         name: label,
         head_sha: z.string(),
+        started_at: z.string().nullish(),
+        check_suite: z.object({ head_branch: z.string().nullish() }).nullish(),
         status: label,
         conclusion: z.string().nullable(),
         app: z.object({ slug: label }).nullable().optional(),
@@ -52,6 +54,7 @@ const githubStatusPage = z
   .array(
     z.object({
       id: providerId,
+      created_at: z.string().nullish(),
       context: label,
       state: label,
       creator: z.object({ login: label }).nullable().optional(),
@@ -62,6 +65,7 @@ const gitlabPipelinePage = z
   .array(
     z.object({
       id: providerId,
+      created_at: z.string().nullish(),
       name: label.nullish(),
       status: label,
       source: label,
@@ -74,6 +78,7 @@ const giteaStatusPage = z
   .array(
     z.object({
       id: providerId,
+      created_at: z.string().nullish(),
       context: label,
       status: label,
       creator: z.object({ login: label }).nullable().optional(),
@@ -261,6 +266,7 @@ export async function readProviderCi(
                   ...scope,
                   name: row.name,
                   issuer: row.source,
+                  issuedAt: row.created_at ?? undefined,
                   attempt: BigInt(row.id),
                   state: normalizedState(row.status),
                 },
@@ -288,6 +294,7 @@ export async function readProviderCi(
                   ...scope,
                   name: row.context,
                   issuer: row.creator.login,
+                  issuedAt: row.created_at ?? undefined,
                   attempt: BigInt(row.id),
                   state: normalizedState(row.status),
                 },
@@ -305,12 +312,16 @@ export async function readProviderCi(
       githubCheckPage,
       (page) =>
         page.check_runs.flatMap((row) =>
-          row.app && row.head_sha === source.headSha
+          row.app &&
+          row.head_sha === source.headSha &&
+          (!row.check_suite?.head_branch ||
+            row.check_suite.head_branch === refName)
             ? [
                 {
                   ...scope,
                   name: row.name,
                   issuer: row.app.slug,
+                  issuedAt: row.started_at ?? undefined,
                   attempt: BigInt(row.id),
                   state:
                     row.status === "completed"
@@ -334,6 +345,7 @@ export async function readProviderCi(
                   ...scope,
                   name: row.context,
                   issuer: row.creator.login,
+                  issuedAt: row.created_at ?? undefined,
                   attempt: BigInt(row.id),
                   state: normalizedState(row.state),
                 },

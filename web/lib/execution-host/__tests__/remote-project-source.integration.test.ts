@@ -16,6 +16,7 @@ import {
   platformAcpRunners,
   runPublications,
   runWaits,
+  runs,
   executionCommands,
   executionHostEnrollments,
   executionHostProjectGrants,
@@ -28,6 +29,8 @@ import { declareStageDHostRegistryWriter } from "@/lib/db/stage-d-writer-capabil
 import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
 import { readActiveDeliveryLease } from "@/lib/execution-host/enrollment/session-lease";
 import { compileOperationDemand } from "@/lib/execution-host/operation-demand";
+import * as transports from "@/lib/execution-host/default-transport";
+import { projectObservation } from "../../../../runtime/project-checks";
 import { projectChecksControl } from "@/lib/execution-host/project-checks";
 import { seedReadyProjectSupervisor } from "@/test-support/retained-outbound-host";
 import { mintAssignment } from "@/lib/execution-host/assignments";
@@ -311,6 +314,137 @@ it("IT-RPW-07 IT-EDGE-RPW-04 reconstructs checks from the bound wait and refuses
       "observeProjectChecks",
     ]),
   );
+  const prUrl = "https://github.com/org/repo/pull/8";
+  await db
+    .update(runs)
+    .set({ status: "Done", promotedHeadSha: sourceHead })
+    .where(eq(runs.id, runId));
+  await db
+    .update(workspaces)
+    .set({
+      promotionAttemptId: randomUUID(),
+      promotionState: "done",
+      promotedAt: new Date(),
+      targetBranch: "main",
+      prUrl,
+      prNumber: 8,
+      prState: "open",
+    })
+    .where(eq(workspaces.id, workspaceId));
+  const pr = {
+    kind: "state",
+    state: "open",
+    headSha: sourceHead,
+    baseRef: "refs/heads/main",
+    mergedAt: null,
+    mergeCommitSha: null,
+    hasConflicts: true,
+  } as const;
+  const budget = { workspaceCandidates: 1, waitCandidates: 0 };
+  try {
+    vi.stubEnv("GH_TOKEN", "web-provider");
+    const scan = (headSha: string) =>
+      runPrStateScanJob({
+        projectId,
+        budget,
+        getPrState: async () => ({ ...pr, headSha }),
+      });
+    expect((await scan("d".repeat(40))).updated).toBe(0);
+    expect.soft((await scan(sourceHead)).updated).toBe(1);
+    await db
+      .update(workspaces)
+      .set({ prState: "closed" })
+      .where(eq(workspaces.id, workspaceId));
+    const archivedRun = await seedRun(db, {
+      projectId,
+      runKind: "agent",
+      status: "Done",
+    });
+    await db
+      .update(runs)
+      .set({ promotedHeadSha: sourceHead })
+      .where(eq(runs.id, archivedRun));
+    const archivedAssignment = await db.transaction((tx) =>
+      mintAssignment(tx, { runId: archivedRun, hostId, reason: "launch" }),
+    );
+    const archivedId = randomUUID();
+    await db.insert(workspaces).values({
+      id: archivedId,
+      projectId,
+      runId: archivedRun,
+      branch: "removed",
+      targetBranch: "main",
+      ownershipKind: "host_owned",
+      executionHostId: hostId,
+      preparationAssignmentId: archivedAssignment.id,
+      executionWorkspaceId: "ws_" + randomUUID().replaceAll("-", ""),
+      workspaceGeneration: 1,
+      workspaceInputDigest: digest(archivedRun),
+      baseCommit: sourceHead,
+      publishedRemote: "origin",
+      publishedBranch: "removed",
+      publishedAt: now,
+      promotionAttemptId: randomUUID(),
+      promotionState: "done",
+      promotedAt: now,
+      prNumber: 9,
+      prUrl: "https://github.com/org/repo/pull/9",
+      prState: "open",
+      prHasConflicts: true,
+      removedAt: new Date(),
+      removalKind: "retention_gc",
+      preservationOutcome: "not_needed",
+    });
+    vi.stubEnv("GH_TOKEN", undefined);
+    const transport = vi
+      .spyOn(transports, "transportForSelectedHostId")
+      .mockResolvedValue({
+        ...transports.defaultTransport(),
+        observeProjectChecks: async (request) => {
+          const control = await projectChecksControl(db, lease, request);
+          expect(control).toMatchObject({
+            query: "pr",
+            prNumber: 9,
+            commit: sourceHead,
+            publicationGeneration: 1,
+            repoIdentity,
+          });
+          return {
+            status: 200,
+            body: projectObservation(control, {
+              outcome: "pending",
+              attempts: [],
+              nonPassingChecks: [],
+              headSha: sourceHead,
+              pr: {
+                ...pr,
+                state: "merged",
+                hasConflicts: null,
+                mergedAt: new Date().toISOString(),
+                mergeCommitSha: "b".repeat(40),
+              },
+            }),
+          };
+        },
+      });
+    try {
+      const result = await runPrStateScanJob({ projectId, budget });
+      expect(result).toMatchObject({ updated: 1, failed: 0 });
+      expect(transport).toHaveBeenCalledOnce();
+      const [updated] = await db
+        .select()
+        .from(workspaces)
+        .where(eq(workspaces.id, archivedId));
+      expect(updated).toMatchObject({
+        prState: "merged",
+        prHasConflicts: false,
+      });
+    } finally {
+      transport.mockRestore();
+    }
+  } finally {
+    vi.unstubAllEnvs();
+  }
 });
 
 it("IT-RPS-03 mixed project scans and dashboards never substitute a Web directory", async () => {

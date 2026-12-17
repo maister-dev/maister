@@ -4,11 +4,13 @@ export type CiCheck = {
   ref: string;
   issuer: string;
   attempt: bigint;
+  issuedAt?: string;
   state: "success" | "failure" | "cancelled" | "pending" | "invalid";
 };
 
 type CiTarget = Pick<CiCheck, "headSha" | "ref" | "issuer"> & {
   checks: readonly string[];
+  claimedAt?: number;
 };
 
 type CiObservation = Readonly<{
@@ -19,6 +21,7 @@ type CiObservation = Readonly<{
 type CiResolution = {
   outcome: "success" | "failure" | "cancelled";
   nonPassingChecks: readonly string[];
+  attempts?: { name: string; id: string; issuedAt: string }[];
 };
 
 /** Every required check must have a current success before a publication can pass. */
@@ -42,23 +45,48 @@ export function evaluateCiObservation(
     const prior = current.get(check.name);
 
     if (!prior || prior.attempt < check.attempt) current.set(check.name, check);
-    else if (prior.attempt === check.attempt && prior.state !== check.state)
+    else if (
+      prior.attempt === check.attempt &&
+      (prior.state !== check.state || prior.issuedAt !== check.issuedAt)
+    )
       current.set(check.name, { ...check, state: "invalid" });
   }
 
+  // Choose the latest attempt first. An undated rerun must mask an earlier success.
+  const attempts: NonNullable<CiResolution["attempts"]> = [];
+  if (target.claimedAt !== undefined) {
+    for (const [name, check] of current) {
+      const issued =
+        check.issuedAt && /(?:Z|[+-]\d{2}:\d{2})$/u.test(check.issuedAt)
+          ? Date.parse(check.issuedAt)
+          : NaN;
+      if (!(issued >= target.claimedAt && issued <= Date.now())) {
+        current.delete(name);
+        continue;
+      }
+      attempts.push({
+        name,
+        id: check.attempt.toString(),
+        issuedAt: new Date(issued).toISOString(),
+      });
+    }
+    attempts.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  }
+  const proof = target.claimedAt === undefined ? {} : { attempts };
   const failed = target.checks.filter(
     (name) => current.get(name)?.state === "failure",
   );
 
-  if (failed.length) return { outcome: "failure", nonPassingChecks: failed };
+  if (failed.length)
+    return { ...proof, outcome: "failure", nonPassingChecks: failed };
   const cancelled = target.checks.filter(
     (name) => current.get(name)?.state === "cancelled",
   );
 
   if (cancelled.length)
-    return { outcome: "cancelled", nonPassingChecks: cancelled };
+    return { ...proof, outcome: "cancelled", nonPassingChecks: cancelled };
   if (target.checks.every((name) => current.get(name)?.state === "success"))
-    return { outcome: "success", nonPassingChecks: [] };
+    return { ...proof, outcome: "success", nonPassingChecks: [] };
 
   return null;
 }

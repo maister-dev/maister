@@ -30,6 +30,7 @@ const keys = {
   sourceRevision: z.string().regex(/^(0|[1-9]\d{0,18})$/u),
   publicationId: digest,
   waitId: digest,
+  claimedAt: z.iso.datetime(),
   publicationGeneration: z.int().positive(),
   repoIdentity: z.string().max(512).regex(PUBLICATION_REPO_IDENTITY),
   commit: sha,
@@ -87,6 +88,15 @@ export function readProjectChecks(input: unknown): ProjectChecks {
 const facts = z.strictObject({
   headSha: sha,
   outcome: z.enum(["pending", "success", "failure", "cancelled"]),
+  attempts: z
+    .array(
+      z.strictObject({
+        name: label,
+        id: z.string().regex(/^[1-9]\d{0,18}$/u),
+        issuedAt: z.iso.datetime(),
+      }),
+    )
+    .max(32),
   nonPassingChecks: z.array(label).max(32),
   pr: z
     .strictObject({
@@ -133,6 +143,7 @@ export function projectObservation(
 ): ProjectObservation {
   const { deadline: _deadline, checks, ...scope } = request;
   const body = facts.parse(value);
+  const attested = new Set(body.attempts.map(({ name }) => name));
   if (
     (request.query === "pr") !== !!body.pr ||
     (body.pr &&
@@ -141,8 +152,20 @@ export function projectObservation(
         (body.pr.state === "merged" && !body.pr.mergeCommitSha))) ||
     (body.outcome !== "pending" &&
       (request.query !== "ci" || body.headSha !== request.commit)) ||
-    (body.outcome === "success" && body.nonPassingChecks.length) ||
-    body.nonPassingChecks.some((name) => !checks.includes(name))
+    (body.outcome === "pending" &&
+      (attested.size || body.nonPassingChecks.length)) ||
+    (body.outcome === "success" &&
+      (body.nonPassingChecks.length || checks.length !== attested.size)) ||
+    ((body.outcome === "failure" || body.outcome === "cancelled") &&
+      !body.nonPassingChecks.length) ||
+    attested.size !== body.attempts.length ||
+    body.attempts.some(
+      ({ name, issuedAt }) =>
+        !checks.includes(name) ||
+        Date.parse(issuedAt) < Date.parse(request.claimedAt) ||
+        Date.parse(issuedAt) > Date.parse(request.deadline),
+    ) ||
+    body.nonPassingChecks.some((name) => !attested.has(name))
   )
     throw new Error("Mismatched publication facts");
   const proof = {
