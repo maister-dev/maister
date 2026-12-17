@@ -210,6 +210,9 @@ class CompatibilityAgent {
       }));
       const { tools } = await client.listTools();
       if (tools.length !== 1 || tools[0].name !== "ask_human") throw new Error("Unexpected Flow question toolset");
+      const forbidden = await client.callTool({ name: "hitl_list", arguments: {} });
+      if (!forbidden.isError || !forbidden.content.some(item => item.type === "text" && item.text === "Tool hitl_list not found"))
+        throw new Error("The Flow-node facade did not refuse a tool outside this session's scope");
       const result = await client.callTool({ name: "ask_human", arguments: {
         requestKey: "stage-d-qualified-answer",
         question: "What marker should the enrolled supervisor append?",

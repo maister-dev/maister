@@ -33,10 +33,28 @@ import {
   startQueuedInstalledRun, submitInstalledRun, taskTitle, verifyInstalledRun, verifyInstalledRunDiff, waitForOccupiedSlot, waitingPinnedTitle,
   type InstalledRunFixture,
 } from "./stage-d-installed-run";
-import { createQualificationBulkGate, measureInstalledControl, type ControlSample } from "./stage-d-control-qualification";
-import { assertProjectEffect, requireInvitationRedemption } from "../test-support/retained-outbound-host";
-import { observeInstalledCheckpoint, observeInstalledRun, type StageDRunProof } from "./stage-d-run-proof";
-import { TASK_LAUNCH_V2_MEDIA_TYPE, taskLaunchV2ReceiptSchema } from "@/lib/tasks/launch-v2-receipt";
+import {
+  registrationSource,
+  verifyRegistration,
+} from "./stage-d-project-registration";
+import {
+  createQualificationBulkGate,
+  measureInstalledControl,
+  type ControlSample,
+} from "./stage-d-control-qualification";
+import {
+  assertProjectEffect,
+  requireInvitationRedemption,
+} from "../test-support/retained-outbound-host";
+import {
+  observeInstalledCheckpoint,
+  observeInstalledRun,
+  type StageDRunProof,
+} from "./stage-d-run-proof";
+import {
+  TASK_LAUNCH_V2_MEDIA_TYPE,
+  taskLaunchV2ReceiptSchema,
+} from "@/lib/tasks/launch-v2-receipt";
 import { LOCALE_COOKIE } from "@/lib/i18n";
 import type { Db } from "@/lib/execution-host/db";
 import { createExecutionHosts } from "@/lib/execution-host/client";
@@ -57,6 +75,7 @@ const bootId = randomUUID();
 const storeId = randomUUID();
 const { values } = parseArgs({ options: {
   "rpe-rewind": { type: "boolean" },
+  "rpe-registration": { type: "boolean" },
   "release-dir": { type: "string" }, "third-host": { type: "boolean" }, "previous-release-dir": { type: "string" },
   "previous-web-directory": { type: "string" },
   "lose-https-acceptance": { type: "boolean" },
@@ -294,11 +313,40 @@ async function qualifyBetweenReplicas(): Promise<string> {
   const cert = join(root, "certificate.pem");
   const key = join(root, "key.pem");
   await exec("openssl", [
-    "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
-    "-subj", `/CN=${hostname}`, "-addext", `subjectAltName=DNS:${hostname}`,
-    "-keyout", key, "-out", cert,
+    "req",
+    "-x509",
+    "-newkey",
+    "rsa:2048",
+    "-nodes",
+    "-days",
+    "1",
+    "-subj",
+    `/CN=${hostname}`,
+    "-addext",
+    `subjectAltName=DNS:${hostname},IP:127.0.0.1`,
+    "-keyout",
+    key,
+    "-out",
+    cert,
   ]);
-  const [firstPort, secondPort, unusedDirectPort] = await Promise.all([freePort(), freePort(), freePort()]);
+  const registration =
+    values["rpe-registration"] && installed && installed.env.HOME
+      ? await registrationSource(
+          root,
+          installed.fixture.repo,
+          installed.env.HOME,
+          cert,
+          key,
+        )
+      : null;
+  if (values["rpe-registration"])
+    assert(registration, "Project registration needs an installed release");
+  if (registration) servers.push(registration.server);
+  const [firstPort, secondPort, unusedDirectPort] = await Promise.all([
+    freePort(),
+    freePort(),
+    freePort(),
+  ]);
   const directOrigin = `http://127.0.0.1:${unusedDirectPort}`;
   const directTaskTitle = "Run on the retained direct supervisor";
   let directProject: { id: string; hostKey: string; buildId: string; artifact: InstalledHost; process: ChildProcess } | undefined;
@@ -341,6 +389,7 @@ async function qualifyBetweenReplicas(): Promise<string> {
     MAISTER_WORKTREES_ROOT: join(root, "web-worktrees"), MAISTER_REPOS_ROOT: join(root, "web-repos"),
     MAISTER_LOCAL_PACKAGES_ROOT: join(root, "web-local-packages"),
     MAISTER_EVALUATION_EVIDENCE_ROOT: join(root, "web-evaluation-evidence"),
+    ...(registration ? { MAISTER_QUALIFY_REMOTE_REGISTRATION: "1" } : {}),
     MAISTER_SUPERVISOR_URL: directOrigin,
     // Compatibility drives recovery through the authenticated scheduler route.
     ...(cronToken ? { MAISTER_CRON_TOKEN: cronToken, MAISTER_SCHEDULER_TIMER_ENABLED: "false" } : {}),
@@ -1900,10 +1949,40 @@ async function qualifyBetweenReplicas(): Promise<string> {
       beforeBuild: artifact.manifest.buildId, afterBuild: replacement.manifest.buildId };
   }
 
-  const wssEntry = values["rpe-rewind"] && installed
-    ? await observeEntryCheckpoint(page, database, installed, lease.host_id, "wss") : undefined;
-  const wssGates = wssEntry && installed ? await observeMutationGates(page, database, installed, lease.host_id, "wss") : undefined;
-  if (wssEntry) assert.deepEqual(lostGitReplies.map(({ id }) => id), [wssEntry.checkpoint.commandId]);
+  const verifiedRegistration = registration
+    ? await verifyRegistration(
+        page,
+        database,
+        lease.host_id,
+        origin,
+        registration,
+      )
+    : null;
+  const wssEntry =
+    values["rpe-rewind"] && installed
+      ? await observeEntryCheckpoint(
+          page,
+          database,
+          installed,
+          lease.host_id,
+          "wss",
+        )
+      : undefined;
+  const wssGates =
+    wssEntry && installed
+      ? await observeMutationGates(
+          page,
+          database,
+          installed,
+          lease.host_id,
+          "wss",
+        )
+      : undefined;
+  if (wssEntry)
+    assert.deepEqual(
+      lostGitReplies.map(({ id }) => id),
+      [wssEntry.checkpoint.commandId],
+    );
   upgradePort = secondPort;
   await stop(first);
   await expect.poll(async () => (await readLease())?.generation, { timeout: 25_000 })
@@ -2241,6 +2320,23 @@ async function qualifyBetweenReplicas(): Promise<string> {
     )).rows;
     await expect.poll(readAnswered, { timeout: 10_000 }).toEqual([{ delivered: true }]);
     const answered = await readAnswered();
+    const originalGrant = await database.pool.query(
+      `SELECT t.revoked_at IS NOT NULL AS revoked,t.scopes ? 'hitl:request' AS scoped
+       FROM hitl_requests h JOIN project_tokens t ON t.id=h.schema->>'tokenId'
+       WHERE h.run_id=$1 AND h.kind='agent_question'`,
+      [questionRunId],
+    );
+    assert.deepEqual(originalGrant.rows, [{ revoked: true, scoped: true }]);
+    console.log(
+      JSON.stringify({
+        event: "IT-RPW-05",
+        hostId,
+        runId: questionRunId,
+        allowed: "ask_human",
+        denied: "hitl_list",
+        revoked: true,
+      }),
+    );
     if (recovery && questionRecovery) {
       const recovered = await observeInstalledRun(database, installed, questionRunId, "workspace.prepare");
       assert.equal(recovery.commandId, recovered.commandId);
@@ -2487,10 +2583,19 @@ async function qualifyBetweenReplicas(): Promise<string> {
     hostId: lease.host_id, previousGeneration: lease.generation, recoveredGeneration: successor?.generation,
     polledGeneration, capacityGeneration,
     ...(projectEffects.length ? { projectEffects } : {}),
-    tls: true, crossReplicaDiagnostics: true, proxyRejectedUpgrade: true,
-    controlledWorkloadSocket: installed === null, artifactBuild: installed?.manifest.buildId, runId, polledRunId,
-    qualification: qualificationObservations, artifacts: artifactObservations,
-    ...(busyOwners.length ? { occupiedPeers: busyOwners, releasedSlotRunId } : {}),
+    ...(verifiedRegistration ? { verifiedRegistration } : {}),
+    tls: true,
+    crossReplicaDiagnostics: true,
+    proxyRejectedUpgrade: true,
+    controlledWorkloadSocket: installed === null,
+    artifactBuild: installed?.manifest.buildId,
+    runId,
+    polledRunId,
+    qualification: qualificationObservations,
+    artifacts: artifactObservations,
+    ...(busyOwners.length
+      ? { occupiedPeers: busyOwners, releasedSlotRunId }
+      : {}),
     ...(httpsEnrollment ? { httpsEnrollment } : {}),
     ...(partitionedRun ? { partitionedRun, retainedCommandId: acceptedBeforePartition[0].id, partitionRecoveryMode } : {}),
     ...(retainedCancellation ? { retainedCancellation } : {}),

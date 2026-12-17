@@ -102,7 +102,7 @@ async function sealInput(
   return { objectId, sha256 };
 }
 
-it("IT-EDGE-RPC-02 C-07/C-08 materializes sealed inputs and executes bounded addressed workloads", async () => {
+it("IT-RPW-05 IT-EDGE-RPW-03 IT-EDGE-RPC-02 C-07/C-08 materializes sealed inputs and executes bounded addressed workloads", async () => {
   const verifyNativeWrites =
     process.platform === "darwin" ||
     process.env.MAISTER_TEST_ADDRESSED_READ_ONLY === "1";

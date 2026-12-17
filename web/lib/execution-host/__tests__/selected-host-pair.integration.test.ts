@@ -22,7 +22,7 @@ import { redeemProjectWindow } from "@/lib/execution-host/project-transfers";
 import { projectTransferAuthorization,projectTransferPath } from "../../../../runtime/project-transfer";
 import { projectLookup } from "../../../../runtime/execution-host-project-operation";
 import { claimProjectOperation, projectWorkloadControl, recordProjectReply, applyStoredResult } from "@/lib/execution-host/project-operations";
-import { attachPackage, installPackageRevision } from "@/lib/packages/attach";
+import { attachPackage, detachPackage, installPackageRevision } from "@/lib/packages/attach";
 import { projectRunnerSmokeDigest } from "@/lib/execution-host/project-readiness-predicate";
 import { projectRunnerRevision } from "@/lib/acp-runners/readiness";
 import { executionProfileDigest } from "@/lib/execution-host/project-run-readiness";
@@ -569,7 +569,7 @@ it("IT-RPS-10 IT-RPW-04 IT-EDGE-RPW-03 IT-RPW-02 IT-EDGE-RPW-01 IT-EDGE-RPS-08 r
         trustStatus: "trusted_by_policy",
         db,
       });
-      await attachPackage({ db, projectId, projectSlug: project.slug, packageInstallId: pkg.id });
+      const attached = await attachPackage({ db, projectId, projectSlug: project.slug, packageInstallId: pkg.id });
       if (!lease.observationId) throw new Error("Missing B observation");
       const [runner] = await db
         .select()
@@ -755,6 +755,18 @@ it("IT-RPS-10 IT-RPW-04 IT-EDGE-RPW-03 IT-RPW-02 IT-EDGE-RPW-01 IT-EDGE-RPS-08 r
       });
       const settlement = await claimProjectOperation(second, operationId);
       if (!settlement) throw new Error("Expected settlement");
+      // A completed host receipt can still be in transit when the project detaches the package.
+      const rollbackDetach = new Error("restore the concurrent setup branch");
+      await expect(second.transaction(async (tx) => {
+        expect(await detachPackage({ db: tx, projectId, attachmentId: attached.attachmentId }))
+          .toEqual({ detached: true });
+        expect(await applyStoredResult(tx, settlement)).toBe(true);
+        const stale = await tx.execute(
+          sql`select workspace_dependency_setup_pending(${reservation.id}) as pending`,
+        );
+        expect(stale.rows[0].pending).toBe(true);
+        throw rollbackDetach;
+      })).rejects.toBe(rollbackDetach);
       expect(await applyStoredResult(second, settlement)).toBe(true);
       expect(await pending()).toBe(false);
       await db.transaction(async (tx) => {
