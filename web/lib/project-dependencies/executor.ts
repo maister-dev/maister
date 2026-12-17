@@ -1,4 +1,3 @@
-import { requireLocalProjectPath } from "@/lib/project-source";
 import "server-only";
 
 import type { Db } from "@/lib/execution-host/db";
@@ -326,7 +325,7 @@ async function executePackage(job: Execution): Promise<void> {
         db: tx,
         projectId: project.id,
         projectSlug: project.slug,
-        workspaceRoot: requireLocalProjectPath(project.repoPath, "project-dependencies/executor"),
+        workspaceRoot: project.repoPath,
         roleRefs,
         preparedMembers: members,
         linkOperationId: claim.id,
@@ -432,7 +431,7 @@ export async function executeDependency(job: Execution): Promise<void> {
           tx,
           claim.id,
           project.id,
-          requireLocalProjectPath(project.repoPath, "project-dependencies/executor"),
+          project.repoPath,
           refs,
         );
         await recordCommittedApplication(tx, claim);
@@ -452,7 +451,7 @@ export async function executeDependency(job: Execution): Promise<void> {
       roleRefs: pin.roleRefs?.length ? pin.roleRefs : undefined,
       projectId: project.id,
       projectSlug: project.slug,
-      workspaceRoot: requireLocalProjectPath(project.repoPath, "project-dependencies/executor"),
+      workspaceRoot: project.repoPath,
       flowId: declaration.logicalId,
       signal,
     };
@@ -500,7 +499,7 @@ export async function executeDependency(job: Execution): Promise<void> {
           tx,
           claim.id,
           project.id,
-          requireLocalProjectPath(project.repoPath, "project-dependencies/executor"),
+          project.repoPath,
           [declaration.logicalId],
         );
         await recordCommittedApplication(tx, claim);

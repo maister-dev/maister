@@ -1,4 +1,3 @@
-import { requireLocalProjectPath } from "@/lib/project-source";
 import "server-only";
 
 import type { Db } from "@/lib/execution-host/db";
@@ -35,7 +34,7 @@ type InstalledPackage = {
 export async function lockDependencyProject(
   tx: Db,
   projectId: string,
-): Promise<string> {
+): Promise<string | null> {
   const [project] = await tx
     .select({ archivedAt: projects.archivedAt, repoPath: projects.repoPath })
     .from(projects)
@@ -48,7 +47,7 @@ export async function lockDependencyProject(
       "The project is missing or archived.",
     );
 
-  return requireLocalProjectPath(project.repoPath, "project-dependencies/package-writes");
+  return project.repoPath;
 }
 
 export async function assertPackageMemberOwnership(

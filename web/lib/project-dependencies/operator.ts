@@ -43,7 +43,7 @@ import {
 type ProjectTarget = {
   projectId: string;
   projectSlug: string;
-  workspaceRoot: string;
+  workspaceRoot: string | null;
   db: Db;
 };
 

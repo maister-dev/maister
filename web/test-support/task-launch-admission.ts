@@ -7,7 +7,6 @@ import path from "node:path";
 
 import { eq } from "drizzle-orm";
 
-import { sourceLocatorDigest } from "@/lib/project-source";
 import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
 import { declareStageDPlacementWriter } from "@/lib/db/stage-d-writer-capability";
 import {
@@ -142,8 +141,8 @@ export async function seedTaskLaunchFixture(
   );
   if (remoteOrigin) {
     await database.pool.query(
-      "INSERT INTO projects(id,slug,name,repo_path,source_kind,repo_url,source_locator_digest,task_key,task_qualification_baseline) VALUES($1,$1,'Launch',NULL,'remote',$2,$3,'LAUNCH','required')",
-      [projectId, remoteOrigin, sourceLocatorDigest(remoteOrigin)],
+      "INSERT INTO projects(id,slug,name,repo_path,source_kind,repo_url,source_locator_digest,task_key,task_qualification_baseline) VALUES($1,$1,'Launch',NULL,'remote',$2,encode(sha256(convert_to($2,'UTF8')),'hex'),'LAUNCH','required')",
+      [projectId, remoteOrigin],
     );
   } else
     await database.pool.query(

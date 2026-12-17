@@ -1,4 +1,3 @@
-import { requireLocalProjectPath } from "@/lib/project-source";
 import "server-only";
 
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
@@ -525,10 +524,7 @@ export async function applyPackageVersionChoices(opts: {
           projectSlug: opts.projectSlug,
           attachmentId: step.attachmentId,
           packageInstallId: targetInstallId,
-          workspaceRoot: requireLocalProjectPath(
-            opts.workspaceRoot,
-            "packages/version-adoption",
-          ),
+          workspaceRoot: opts.workspaceRoot,
           db,
           signal: opts.signal,
           onCommitted: (receipt) => reverts.push(receipt),
@@ -596,10 +592,7 @@ export async function revertPackageVersionChoices(
           projectSlug: opts.projectSlug,
           attachmentId: revert.attachmentId,
           packageInstallId: revert.priorInstallId,
-          workspaceRoot: requireLocalProjectPath(
-            opts.workspaceRoot,
-            "packages/version-adoption",
-          ),
+          workspaceRoot: opts.workspaceRoot,
           db,
         },
         revert.applied,

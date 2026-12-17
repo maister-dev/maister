@@ -11181,13 +11181,36 @@ export const projectFlowLinkPublications = pgTable(
       .notNull()
       .references(() => projects.id, { onDelete: "cascade" }),
     flowRefId: text("flow_ref_id").notNull(),
-    workspaceRoot: text("workspace_root").notNull(),
+    workspaceRoot: text("workspace_root"),
+    targetKind: text("target_kind", { enum: ["local_path", "host_managed"] }).notNull().default("local_path"),
+    parentOperationId: text("parent_operation_id"),
+    executionHostId: text("execution_host_id").references(() => executionHosts.id, { onDelete: "restrict" }),
+    hostStoreId: text("host_store_id"),
+    hostOperationId: uuid("host_operation_id").references(() => projectHostOperations.id, { onDelete: "restrict" }),
+    checkoutGeneration: integer("checkout_generation"),
+    projectionRevision: bigint("projection_revision", { mode: "bigint" }).notNull().default(sql`1`),
+    action: text("action", { enum: ["publish", "detach"] }),
+    pinDigest: text("pin_digest"),
+    settledAt: timestamp("settled_at", { withTimezone: true }),
     dueAt: timestamp("due_at", { withTimezone: true }).notNull().defaultNow(),
     reason: text("reason"),
   },
   (t) => ({
     pk: primaryKey({ columns: [t.operationId, t.flowRefId] }),
-    due: index("project_flow_link_publication_due_idx").on(t.dueAt),
+    due: index("project_flow_link_publication_due_idx").on(t.dueAt).where(sql`${t.settledAt} IS NULL`),
+    hostOperation: uniqueIndex("flow_link_host_operation").on(t.hostOperationId).where(sql`${t.hostOperationId} IS NOT NULL`),
+    target: uniqueIndex("flow_link_projection_revision").on(t.projectId, t.flowRefId, t.executionHostId, t.hostStoreId, t.projectionRevision),
+    intent: uniqueIndex("flow_link_parent_target").on(t.parentOperationId, t.flowRefId, t.executionHostId, t.hostStoreId),
+    shape: check("flow_link_projection_scope", sql`(${t.projectionRevision} > 0 AND (
+      (${t.targetKind} = 'local_path' AND ${t.workspaceRoot} <> '' AND
+        num_nonnulls(${t.executionHostId}, ${t.hostStoreId}, ${t.hostOperationId}, ${t.checkoutGeneration},
+          ${t.action}, ${t.pinDigest}, ${t.parentOperationId}, ${t.settledAt}) = 0)
+      OR (${t.targetKind} = 'host_managed' AND ${t.workspaceRoot} IS NULL AND
+        ${t.executionHostId} IS NOT NULL AND ${t.hostStoreId} <> '' AND ${t.parentOperationId} <> '' AND
+        ${t.action} IN ('publish','detach') AND ${t.pinDigest} ~ '^[a-f0-9]{64}$' AND
+        ((${t.hostOperationId} IS NULL AND ${t.checkoutGeneration} IS NULL)
+          OR (${t.hostOperationId} IS NOT NULL AND ${t.checkoutGeneration} > 0)))
+    )) IS TRUE`),
   }),
 );
 

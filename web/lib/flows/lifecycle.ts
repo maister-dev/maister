@@ -2,6 +2,7 @@ import "server-only";
 
 import type { FlowYamlV1 } from "@/lib/config.schema";
 
+import { randomUUID } from "node:crypto";
 import { readdir, readFile, rm } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -36,8 +37,12 @@ import {
   parseExecutableStoredFlowManifest,
   type FlowManifestIncompatibility,
 } from "@/lib/flows/manifest-parser";
-import { ensureSymlink, installRevision, runRevisionSetup } from "@/lib/flows";
-import { projectFlowSymlinkPath } from "@/lib/flow-paths";
+import { installRevision, runRevisionSetup } from "@/lib/flows";
+import {
+  finishFlowLinkPublication,
+  queueProjectFlowLinks,
+} from "@/lib/project-dependencies/flow-links";
+import { lockDependencyProject } from "@/lib/project-dependencies/package-writes";
 
 // FIXME(any): dual drizzle-orm peer-dep variants (see schema.integration.test.ts).
 const {
@@ -45,7 +50,6 @@ const {
   agentSchedules,
   flows,
   flowRevisions,
-  projects,
   runs,
 } = schemaModule as unknown as Record<string, any>;
 
@@ -199,33 +203,6 @@ function assertEnableable(
   });
 }
 
-async function repointSymlink(
-  db: Db,
-  projectId: string,
-  flowRefId: string,
-  target: string,
-): Promise<void> {
-  const rows = await db
-    .select({ slug: projects.slug })
-    .from(projects)
-    .where(eq(projects.id, projectId));
-  const slug = rows[0]?.slug;
-
-  if (!slug) return;
-
-  try {
-    await ensureSymlink({
-      target,
-      linkPath: projectFlowSymlinkPath(process.cwd(), slug, flowRefId),
-    });
-  } catch (err) {
-    log.warn(
-      { projectId, flowRefId, err: (err as Error).message },
-      "symlink repoint failed (non-fatal; runtime uses pinned installed_path)",
-    );
-  }
-}
-
 // Switch a project's enabled revision to `revisionId` and refresh the
 // denormalized flows cache from the revision's manifest.
 /**
@@ -339,7 +316,9 @@ export async function enableRevision(args: {
   // Atomic switch (Codex finding #2): lock the revision row and re-verify it is
   // still Installed under the lock, so a concurrent removeRevision (which also
   // locks the row) cannot leave the project enabled to a Removed revision.
+  const intent = randomUUID();
   await db.transaction(async (tx: Db) => {
+    const root = await lockDependencyProject(tx, args.projectId);
     await lockCurrentFlowSetup(tx, flow, actor?.id);
     const locked = await tx
       .select({ packageStatus: flowRevisions.packageStatus })
@@ -377,9 +356,11 @@ export async function enableRevision(args: {
       .update(flowRevisions)
       .set({ execTrust: "trusted" })
       .where(eq(flowRevisions.id, rev.id));
+    await queueProjectFlowLinks(tx, intent, args.projectId, root, [
+      args.flowRefId,
+    ]);
   });
-
-  await repointSymlink(db, args.projectId, args.flowRefId, rev.installedPath);
+  await finishFlowLinkPublication(db, intent);
 
   log.info(
     {
@@ -422,10 +403,19 @@ export async function disableFlow(args: {
   const db = args.db ?? getDb();
   const flow = await loadFlow(db, args.projectId, args.flowRefId);
 
-  await db
-    .update(flows)
-    .set({ enablementState: "Disabled", updatedAt: new Date() })
-    .where(eq(flows.id, flow.id));
+  const intent = randomUUID();
+  await db.transaction(async (tx: Db) => {
+    const root = await lockDependencyProject(tx, args.projectId);
+    await tx
+      .update(flows)
+      .set({ enablementState: "Disabled", updatedAt: new Date() })
+      .where(eq(flows.id, flow.id));
+    if (root === null)
+      await queueProjectFlowLinks(tx, intent, args.projectId, root, [
+        args.flowRefId,
+      ]);
+  });
+  await finishFlowLinkPublication(db, intent);
 
   log.info(
     {

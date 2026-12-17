@@ -1,4 +1,5 @@
 import "server-only";
+import { refreshBoundFlowProjections } from "@/lib/project-dependencies/host-flow-projections";
 
 import type { Db } from "./db";
 import type { ProjectDefaultRunnerReadiness } from "../../../runtime/execution-host-project-binding";
@@ -504,6 +505,8 @@ export async function changeProjectBinding(
             isNull(executionHostProjectGrants.revokedAt),
           ),
         );
+      if (project.sourceKind === "remote")
+        await refreshBoundFlowProjections(tx, projectId);
       return previous.revision;
     }
 
@@ -554,6 +557,8 @@ export async function changeProjectBinding(
       sourceRevision: source.sourceRevision,
       bindingDigest: digest,
     });
+    if (project.sourceKind === "remote")
+      await refreshBoundFlowProjections(tx, projectId);
     return newRevision;
   });
   log.info(
