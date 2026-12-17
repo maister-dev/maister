@@ -176,6 +176,7 @@ import {
 import { finalizeClassifiedFlowFailure } from "@/lib/auto-promotion/classified-failure";
 import { redactQueryError } from "@/lib/db/pg-error";
 import { isProjectionTransactionUnavailable } from "@/lib/execution-host/events/projection-transaction";
+import { restoreInterruptedWorkspace } from "@/lib/runs/interrupt-workspace";
 import { applyNodeRestartCheckpoint } from "@/lib/runs/node-restart-checkpoint";
 import { taskLaunchClarificationsForRun } from "@/lib/tasks/launch-execution-input";
 import { resolveNodeResumeSessionId } from "@/lib/runs/node-resume-session";
@@ -3605,6 +3606,8 @@ export async function runGraph(
     if (isCompanyFlowRun(loaded)) await prepareCompanyFlowWorkspace(db, runId);
     if (!isCompanyFlowRun(loaded))
       await assertTaskAdmissionForDispatch(rootDb, runId);
+    if (addressedProject && opts.driver)
+      await restoreInterruptedWorkspace(rootDb, opts.driver, currentNodeId);
     if (
       isFailedNodeRestart &&
       opts.crashResume?.checkpoint &&

@@ -768,6 +768,127 @@ it("IT-RPW-08 IT-EDGE-RPW-05 previews a released failed attempt on its owner and
   expect((await launch()).status).toBe(409);
 }, 60_000);
 
+it.each(["fresh-attempt", "rewind-to-node-checkpoint"] as const)(
+  "IT-RPW-08 IT-EDGE-RPW-05 applies %s on the assigned host before appending an interrupt restart",
+  async (workspacePolicy) => {
+    const {
+      db,
+      initial,
+      runId,
+      readWorkspace,
+      settle,
+      supervisor: owner,
+    } = await prepareWorkspaceFixture();
+    await db
+      .update(runs)
+      .set({ status: "Running", currentStepId: "validate" })
+      .where(eq(runs.id, runId));
+    const workspace = await readWorkspace();
+    if (!workspace.executionWorkspaceId)
+      throw new Error("Missing retained workspace");
+    const path = privateCheckoutPath(owner, workspace.executionWorkspaceId);
+    const file = join(path, "README.md");
+    await writeFile(file, "prior work\n");
+    const attemptId = randomUUID();
+    const checkpoint = await reserveWorkspaceGitOperation(db, {
+      runId,
+      assignmentId: initial.id,
+      kind: "workspace.checkpoint",
+      operationKey: attemptCheckpointKey(attemptId),
+    });
+    await settle(checkpoint.id);
+    await writeFile(file, "interrupted work\n");
+    const hitlRequestId = randomUUID();
+    await db.insert(nodeAttempts).values([
+      {
+        id: attemptId,
+        runId,
+        nodeId: "validate",
+        nodeType: "cli",
+        attempt: 1,
+        status: "Succeeded",
+        startedAt: new Date(Date.now() - 10_000),
+        endedAt: new Date(Date.now() - 5_000),
+        executionAssignmentId: initial.id,
+        checkpointRef: WORKSPACE_GIT_CHECKPOINT_PREFIX + checkpoint.id,
+      },
+      {
+        id: randomUUID(),
+        runId,
+        nodeId: "work",
+        nodeType: "ai_coding",
+        attempt: 1,
+        status: "NeedsInput",
+        executionAssignmentId: initial.id,
+      },
+    ]);
+    await db
+      .update(runs)
+      .set({ status: "NeedsInput", currentStepId: "work" })
+      .where(eq(runs.id, runId));
+    await db.insert(hitlRequests).values({
+      id: hitlRequestId,
+      runId,
+      stepId: "work",
+      kind: "node_interrupt",
+      prompt: "Continue?",
+      schema: {
+        kind: "node_interrupt",
+        nodeId: "work",
+        decisions: ["restart_from", "resume", "stop"],
+      },
+    });
+    startCanonicalProjectionWorker();
+    const { respondToHitl } = await import("@/lib/services/hitl");
+    const respond = () =>
+      respondToHitl(
+        {
+          runId,
+          hitlRequestId,
+          body: {
+            optionId: "restart_from",
+            targetNodeId: "validate",
+            workspacePolicy,
+          },
+        },
+        { kind: "user", userId: session.userId, label: "Operator" },
+        { db },
+      );
+    const response = await respond();
+    expect(response.status, await response.clone().text()).toBe(202);
+    await vi.waitFor(
+      async () => {
+        const [restore] = (await listCommandsForRun(db, runId)).filter(
+          (row) => row.kind === "workspace.restore",
+        );
+        expect(restore).toMatchObject({
+          state: "succeeded",
+          payload: { checkpointId: checkpoint.id },
+        });
+      },
+      { timeout: 20_000 },
+    );
+    expect(await readFile(file, "utf8")).toBe(
+      workspacePolicy === "fresh-attempt" ? "captured base\n" : "prior work\n",
+    );
+    await Promise.all(drivers);
+    const attempts = await db
+      .select()
+      .from(nodeAttempts)
+      .where(eq(nodeAttempts.runId, runId));
+    expect(attempts.filter((row) => row.nodeId === "validate")).toHaveLength(2);
+    await writeFile(file, "later work");
+    expect((await respond()).status).toBe(200);
+    expect(
+      (await listCommandsForRun(db, runId)).filter(
+        (row) => row.kind === "workspace.restore",
+      ),
+    ).toHaveLength(1);
+    expect(await readFile(file, "utf8")).toBe("later work");
+  },
+  60_000,
+);
+
 it("C-09 rejects stale rework feedback after an addressed checkout changes and accepts its refreshed preview", async () => {
   const {
     db,

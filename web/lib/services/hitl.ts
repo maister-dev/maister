@@ -6538,6 +6538,7 @@ async function handleNodeInterruptResponse(args: {
   let effectiveWorkspacePolicy = workspacePolicy;
   let resolvedCheckpointRef: string | null = null;
   let resolvedWorktreePath: string | null = null;
+  let addressedCheckpoint: string | null = null;
 
   if (workspacePolicy !== "keep") {
     const targetCheckpointRef = (
@@ -6557,23 +6558,20 @@ async function handleNodeInterruptResponse(args: {
       .from(workspaces)
       .where(eq(workspaces.runId, runId));
 
-    if (workspaceRows[0]?.ownershipKind === "host_owned") {
-      throw new MaisterError(
-        "PRECONDITION",
-        "This restart cannot restore a selected-host workspace. Choose Keep changes to restart.",
-        {
-          details: {
-            reason: "workspace_protocol_unsupported",
-            runId,
-            targetNodeId,
-          },
-        },
-      );
-    }
     const worktreePath = workspaceRows[0]?.worktreePath as
       string | null | undefined;
 
-    if (!targetCheckpointRef || !worktreePath) {
+    if (workspaceRows[0]?.ownershipKind === "host_owned") {
+      if (!targetCheckpointRef || !targetNodeId)
+        throw new MaisterError(
+          "CHECKPOINT",
+          "The interrupted target has no retained checkpoint",
+          {
+            details: { reason: "workspace_checkpoint_unknown" },
+          },
+        );
+      addressedCheckpoint = targetCheckpointRef;
+    } else if (!targetCheckpointRef || !worktreePath) {
       log.warn(
         { runId, targetNodeId, workspacePolicy },
         "[node-interrupt] no checkpoint_ref for the target — degrading workspace policy to keep",
@@ -6721,6 +6719,35 @@ async function handleNodeInterruptResponse(args: {
       );
     }
 
+    let addressedRestore:
+      { checkpointId: string; actorId: string; attemptId: string } | undefined;
+    if (addressedCheckpoint) {
+      if (actor.kind !== "user" || !targetNodeId)
+        throw new MaisterError(
+          "UNAUTHORIZED",
+          "A human restart decision is required",
+        );
+      const { verifiedAttemptCheckpoint } =
+        await import("@/lib/execution-host/workspace-checkpoint");
+      const checkpoint = await verifiedAttemptCheckpoint(
+        tx,
+        runId,
+        targetNodeId,
+      );
+      if (checkpoint.ref !== addressedCheckpoint)
+        throw new MaisterError(
+          "CHECKPOINT",
+          "The interrupted target checkpoint changed",
+          {
+            details: { reason: "workspace_checkpoint_unknown" },
+          },
+        );
+      addressedRestore = {
+        checkpointId: checkpoint.id,
+        actorId: actor.userId,
+        attemptId: parked.id,
+      };
+    }
     // The operator's correction is persisted as the HITL RESPONSE — its natural
     // home — and read back at prompt-build time by the runner. It is never a
     // template variable and never touches `commentsVar`.
@@ -6732,6 +6759,7 @@ async function handleNodeInterruptResponse(args: {
           optionId,
           workspacePolicy: effectiveWorkspacePolicy,
           targetNodeId,
+          ...(addressedRestore ? { addressedRestore } : {}),
           ...(typeof body.correction === "string" && body.correction.length > 0
             ? { correction: body.correction.slice(0, OPERATOR_CORRECTION_MAX) }
             : {}),
