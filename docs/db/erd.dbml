@@ -2307,6 +2307,7 @@ table execution_host_read_relays {
     (host_id, expires_at) [name: 'execution_host_read_relays_host_idx']
     (host_id, expires_at) [name: 'execution_host_read_relays_active_slots_idx']
     (owner_gateway_id, window_expires_at) [name: 'execution_host_read_relays_window_dispatch_idx']
+    request [name: 'execution_host_read_relays_mw_transfer_uq', unique]
 
 
   }
@@ -5221,6 +5222,7 @@ table scratch_runs {
 
 
 
+
     (branch_source_run_id, branch_source_message_id) [name: 'scratch_runs_branch_source_idx']
 
 
@@ -5251,6 +5253,12 @@ table scratch_turn_input_bytes {
   bytes bytea [not null]
   sha256 text [not null]
   created_at "timestamp with time zone" [not null, default: `now()`]
+
+  indexes {
+
+    run_id [name: 'scratch_turn_input_bytes_run_idx']
+
+  }
 }
 
 table scratch_turn_input_captures {
@@ -5284,6 +5292,12 @@ table scratch_turn_input_captures {
 
     (run_id, actor_user_id, request_id) [name: 'scratch_turn_input_captures_request_uq', unique]
     (next_attempt_at, id) [name: 'scratch_turn_input_captures_due_idx']
+    message_id [name: 'scratch_turn_input_captures_message_idx']
+    execution_assignment_id [name: 'scratch_turn_input_captures_execution_assignment_idx']
+    workspace_id [name: 'scratch_turn_input_captures_workspace_idx']
+    actor_user_id [name: 'scratch_turn_input_captures_actor_user_idx']
+
+
 
 
   }
@@ -5313,6 +5327,10 @@ table scratch_turn_input_items {
     (capture_id, ordinal) [name: 'scratch_turn_input_items_capture_ordinal_uq', unique]
 
     runtime_object_id [name: 'scratch_turn_input_items_runtime_object_idx']
+    run_id [name: 'scratch_turn_input_items_run_idx']
+
+
+
 
 
 

@@ -48,6 +48,7 @@ const {
   projects,
   runs,
   scratchRuns,
+  scratchTurnInputCaptures,
   tasks,
   users,
   workspaces,
@@ -777,6 +778,10 @@ export async function hardDeleteAdminUser(
       { table: schema.executionHostBrowserAuthorizations, column: schema.executionHostBrowserAuthorizations.approvedByUserId },
       { table: runs, column: runs.createdByUserId },
       { table: scratchRuns, column: scratchRuns.createdByUserId },
+      {
+        table: scratchTurnInputCaptures,
+        column: scratchTurnInputCaptures.actorUserId,
+      },
       { table: nodeAttempts, column: nodeAttempts.ownerUserId },
       { table: actorIdentities, column: actorIdentities.userId },
       { table: projectTokens, column: projectTokens.created_by },

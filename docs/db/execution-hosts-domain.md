@@ -64,6 +64,11 @@ declared size/hash match and no command or reference still holds it. Deleting
 and deleted rows preserve the original declaration and any ACK seal. An
 unsealed reservation retains null size, hash and seal time throughout cleanup.
 
+Migration `0523_scratch_input_writer_guards` requires the Scratch delivery
+writer capability for protected mutations. Ownership checks cover parent
+updates, and foreign-key cleanup clears paired generation or epoch values.
+A transfer ID belongs to at most one queued or running multi-window relay.
+
 ```mermaid
 erDiagram
     EXECUTION_HOSTS ||--o{ EXECUTION_ASSIGNMENTS : "placed on (RESTRICT)"

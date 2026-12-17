@@ -3792,11 +3792,21 @@ export const executionHostReadRelays = pgTable(
       .where(sql`${t.state} IN ('queued', 'running')`),
     windowDispatch: index("execution_host_read_relays_window_dispatch_idx").on(t.ownerGatewayId, t.windowExpiresAt)
       .where(sql`${t.state} = 'running' AND ${t.windowState} = 'window_ready'`),
+    mwTransferUnique: uniqueIndex("execution_host_read_relays_mw_transfer_uq")
+      .on(sql`(${t.request}->'multiWindow'->'windowOffer'->>'transferId')`)
+      .where(
+        sql`${t.state} IN ('queued', 'running') AND ${t.windowState} <> 'single' AND (${t.request}->'multiWindow'->'windowOffer'->>'transferId') IS NOT NULL`,
+      ),
     transferShape: check("execution_host_read_relays_transfer_ck", sql`(
       ${t.windowState} IN ('single', 'awaiting_producer', 'window_ready', 'window_claimed', 'awaiting_final_reply')
       AND ${t.windowIndex} BETWEEN 0 AND 3
-      AND ${t.windowOffset} >= 0
-      AND (${t.windowLength} IS NULL OR ${t.windowLength} BETWEEN 0 AND 8388608)
+      AND ${t.windowOffset} = ${t.windowIndex}::bigint * 8388608
+      AND (${t.windowLength} IS NULL OR (
+        ${t.windowLength} BETWEEN 0 AND 8388608
+        AND ${t.windowOffset} + ${t.windowLength} <= 26214400
+        AND (${t.windowIndex} = 0 OR ${t.windowLength} > 0)
+      ))
+      AND (${t.transferBytes} IS NOT NULL OR ${t.windowLength} IS NULL)
       AND (${t.windowLength} IS NULL) = (${t.windowSha256} IS NULL)
       AND (${t.windowSha256} IS NULL OR ${t.windowSha256} ~ '^[a-f0-9]{64}$')
       AND (${t.windowExpiresAt} IS NULL OR ${t.windowExpiresAt} <= ${t.expiresAt})
@@ -3830,6 +3840,8 @@ export const executionHostReadRelays = pgTable(
           AND (
             (
               ${t.state} IN ('queued', 'running')
+              AND (${t.state} = 'running' OR (${t.windowState} = 'window_ready' AND ${t.windowIndex} = 0))
+              AND ${t.windowExpiresAt} IS NOT NULL
               AND (
                 (${t.windowState} IN ('window_ready', 'window_claimed')
                   AND ${t.transferBytes} IS NOT NULL
@@ -8025,6 +8037,12 @@ export const scratchRuns = pgTable(
       "scratch_runs_pre_create_stage_check",
       sql`${t.preCreateStage} IS NULL OR ${t.preCreateStage} IN ('pending_workspace', 'pending_inputs', 'ready_for_create', 'claimed_for_create', 'create_issued', 'blocked')`,
     ),
+    preCreateLeaseCheck: check(
+      "scratch_runs_pre_create_lease_check",
+      sql`${t.preCreateAttempts} >= 0
+        AND (${t.preCreateLeaseToken} IS NULL) = (${t.preCreateLeaseExpiresAt} IS NULL)
+        AND (${t.preCreateStage} IS DISTINCT FROM 'claimed_for_create' OR ${t.preCreateLeaseToken} IS NOT NULL)`,
+    ),
     preCreateIntentCheck: check(
       "scratch_runs_pre_create_intent_check",
       sql`${t.preCreateIntent} IS NULL OR coalesce((
@@ -8399,6 +8417,20 @@ export const scratchTurnInputCaptures = pgTable(
     idxDue: index("scratch_turn_input_captures_due_idx")
       .on(t.nextAttemptAt, t.id)
       .where(sql`${t.state} IN ('staged', 'publishing')`),
+    idxMessage: index("scratch_turn_input_captures_message_idx")
+      .on(t.messageId)
+      .where(sql`${t.messageId} IS NOT NULL`),
+    idxExecutionAssignment: index(
+      "scratch_turn_input_captures_execution_assignment_idx",
+    )
+      .on(t.executionAssignmentId)
+      .where(sql`${t.executionAssignmentId} IS NOT NULL`),
+    idxWorkspace: index("scratch_turn_input_captures_workspace_idx")
+      .on(t.workspaceId)
+      .where(sql`${t.workspaceId} IS NOT NULL`),
+    idxActorUser: index("scratch_turn_input_captures_actor_user_idx").on(
+      t.actorUserId,
+    ),
     stateCheck: check(
       "scratch_turn_input_captures_state_check",
       sql`${t.state} IN ('staged', 'publishing', 'published', 'abandoned', 'blocked')`,
@@ -8408,6 +8440,19 @@ export const scratchTurnInputCaptures = pgTable(
       sql`${t.manifestDigest} ~ '^[a-f0-9]{64}$'
         AND (${t.requestId} IS NULL) = (${t.requestDigest} IS NULL)
         AND (${t.requestDigest} IS NULL OR ${t.requestDigest} ~ '^[a-f0-9]{64}$')`,
+    ),
+    shapeCheck: check(
+      "scratch_turn_input_captures_shape_check",
+      sql`${t.captureVersion} >= 1
+        AND ${t.attemptCount} >= 0
+        AND char_length(${t.turnScopeKey}) >= 1
+        AND (${t.assignmentEpoch} IS NULL OR ${t.executionAssignmentId} IS NOT NULL)
+        AND (${t.workspaceGeneration} IS NULL OR ${t.workspaceId} IS NOT NULL)`,
+    ),
+    leaseCheck: check(
+      "scratch_turn_input_captures_lease_check",
+      sql`(${t.leaseToken} IS NULL) = (${t.leaseExpiresAt} IS NULL)
+        AND (${t.state} <> 'publishing' OR ${t.leaseToken} IS NOT NULL)`,
     ),
   }),
 );
@@ -8468,13 +8513,28 @@ export const scratchTurnInputItems = pgTable(
     idxRuntimeObject: index("scratch_turn_input_items_runtime_object_idx")
       .on(t.runtimeObjectId)
       .where(sql`${t.runtimeObjectId} IS NOT NULL`),
+    idxRun: index("scratch_turn_input_items_run_idx").on(t.runId),
     ordinalCheck: check(
       "scratch_turn_input_items_ordinal_check",
       sql`${t.ordinal} >= 0 AND ${t.ordinal} <= 29`,
     ),
+    kindCheck: check(
+      "scratch_turn_input_items_kind_check",
+      sql`${t.kind} IN ('issue_url', 'file_path', 'text_note', 'uploaded_file')`,
+    ),
     byteSizeCheck: check(
       "scratch_turn_input_items_byte_size_check",
       sql`${t.byteSize} IS NULL OR (${t.byteSize} >= 0 AND ${t.byteSize} <= 26214400)`,
+    ),
+    fileMetadataCheck: check(
+      "scratch_turn_input_items_file_metadata_check",
+      sql`(${t.sha256} IS NULL OR ${t.sha256} ~ '^[a-f0-9]{64}$')
+        AND ((${t.kind} = 'uploaded_file' AND ${t.byteSize} IS NOT NULL AND ${t.sha256} IS NOT NULL)
+          OR (${t.kind} <> 'uploaded_file' AND ${t.byteSize} IS NULL AND ${t.sha256} IS NULL))`,
+    ),
+    runtimeObjectCheck: check(
+      "scratch_turn_input_items_runtime_object_check",
+      sql`${t.runtimeObjectGeneration} IS NULL OR (${t.runtimeObjectId} IS NOT NULL AND ${t.runtimeObjectGeneration} >= 1)`,
     ),
     publicationStateCheck: check(
       "scratch_turn_input_items_pub_state_check",
@@ -8505,6 +8565,7 @@ export const scratchTurnInputBytes = pgTable(
       columns: [t.itemId, t.runId],
       foreignColumns: [scratchTurnInputItems.id, scratchTurnInputItems.runId],
     }).onDelete("cascade"),
+    idxRun: index("scratch_turn_input_bytes_run_idx").on(t.runId),
     bytesLimitCheck: check(
       "scratch_turn_input_bytes_limit_check",
       sql`octet_length(${t.bytes}) <= 26214400 AND ${t.sha256} ~ '^[a-f0-9]{64}$'`,

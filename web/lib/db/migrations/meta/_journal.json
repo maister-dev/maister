@@ -3634,6 +3634,13 @@
       "when": 1797505449400,
       "tag": "0522_workspace_review_recovery",
       "breakpoints": true
+    },
+    {
+      "idx": 523,
+      "version": "7",
+      "when": 1797505900354,
+      "tag": "0523_scratch_input_writer_guards",
+      "breakpoints": true
     }
   ]
 }

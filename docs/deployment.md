@@ -425,10 +425,11 @@ launch SSE streams work without raising limits on `/api/execution-host/v1/transf
 (which stays bounded at `8m`) or other routes. (Caddy: `reverse_proxy 127.0.0.1:3000`
 with `flush_interval -1` for `/api/runs/` and `/api/scratch-runs`.)
 
-This lineage reserves `0508` for execution command requests and `0509` for Scratch composite ownership. A database that applied the separate Scratch branch's `0508` or `0509` requires a reviewed lineage migration before using this build. Preserve the original migration journal.
+This lineage reserves `0508` for execution command requests and `0509` for Scratch composite ownership. Preserve the original migration journal and compare the applied SQL hashes before upgrading. Databases that used the separate Scratch branch's consolidated `0506` or `0507` at `451031d81` (same timestamps, different SQL), or its independent `0508` or `0509`, require a reviewed lineage migration. Do not upgrade those databases directly using this journal.
 
 For [ADR-245](decisions/adr-245.md), drain older Web writers before applying
-migrations `0506` through `0520`. Upgrade all Web replicas before accepting
+migrations `0506` through `0523`. Upgrade all Web replicas and verify that
+writers declare `maister.scratch_input_delivery_writer=v1` before accepting
 new work, then upgrade workload and connector pairs together. Direct Web
 requests use `x-maister-capability-profile: 2`. Enrolled peers negotiate
 `capabilities.profile.v2` for WSS and HTTPS. Verify the observed flags for

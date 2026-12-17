@@ -2,20 +2,24 @@ import { createHash, randomUUID } from "node:crypto";
 import { rm } from "node:fs/promises";
 import { resolve } from "node:path";
 
-import { sql } from "drizzle-orm";
+import { sql, TransactionRollbackError } from "drizzle-orm";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
+import { Client } from "pg";
 import { expect, it } from "vitest";
 
+import { addProjectMember } from "@/test-support/librarian-seed";
 import { createMigrationRootBefore } from "@/lib/db/m43-cutover-migration-root";
 import { pgErrorOf } from "@/lib/db/pg-error";
 import {
   declareStageDHostRegistryWriter,
   declareStageDPlacementWriter,
 } from "@/lib/db/stage-d-writer-capability";
+import { declareWriterCapability } from "@/lib/db/writer-capability";
 import {
   declareCurrentTestDatabaseWriter,
   startBarePostgresTestDb,
 } from "@/test-support/pg-container";
+import type { Db } from "@/lib/execution-host/db";
 import { reconcileLegacyPendingScratchRuns } from "@/lib/scratch-runs/pending-recovery";
 import { stopScratchWorkbench } from "@/lib/scratch-runs/service";
 import { assertScratchCapacityAvailableInTransaction } from "@/lib/scheduler";
@@ -24,7 +28,7 @@ function sha256Hex(input: string | Buffer): string {
   return createHash("sha256").update(input).digest("hex");
 }
 
-it("DB-SID-05 upgrades populated pre-0507 scratch_runs and scratch_attachments cleanly and enforces 0507 invariants", async () => {
+it("DB-SID-05 upgrades populated pre-0507 scratch_runs and scratch_attachments cleanly and enforces current delivery invariants", async () => {
   const fixture = await startBarePostgresTestDb({
     databaseName: "scratch_input_delivery_upgrade",
   });
@@ -128,8 +132,37 @@ it("DB-SID-05 upgrades populated pre-0507 scratch_runs and scratch_attachments c
       [legacyAttA, legacyAttB, runningRunId, sha256Hex("legacy"), tiedAt],
     );
 
-    // Apply 0507_scratch_input_delivery
+    // Apply the full Scratch and remote execution migration sequence.
     await migrate(fixture.db, { migrationsFolder });
+
+    // Confirm scratch_attachments_message_run_fk was validated and all consolidated indexes exist
+    const fkValidated = await fixture.pool.query<{ convalidated: boolean }>(
+      `SELECT convalidated FROM pg_constraint
+        WHERE conname = 'scratch_attachments_message_run_fk'`,
+    );
+    expect(fkValidated.rows).toEqual([{ convalidated: true }]);
+
+    const newIndexes = await fixture.pool.query<{ indexname: string }>(
+      `SELECT indexname FROM pg_indexes
+        WHERE indexname IN (
+          'execution_runtime_objects_pending_attachments_idx',
+          'scratch_turn_input_captures_message_idx',
+          'scratch_turn_input_captures_execution_assignment_idx',
+          'scratch_turn_input_captures_workspace_idx',
+          'scratch_turn_input_captures_actor_user_idx',
+          'scratch_turn_input_items_run_idx',
+          'scratch_turn_input_bytes_run_idx'
+        )`,
+    );
+    expect(newIndexes.rows.map((r) => r.indexname).sort()).toEqual([
+      "execution_runtime_objects_pending_attachments_idx",
+      "scratch_turn_input_bytes_run_idx",
+      "scratch_turn_input_captures_actor_user_idx",
+      "scratch_turn_input_captures_execution_assignment_idx",
+      "scratch_turn_input_captures_message_idx",
+      "scratch_turn_input_captures_workspace_idx",
+      "scratch_turn_input_items_run_idx",
+    ]);
 
     // 1. Pre-0507 rows survive intact with NULL ordinal / launch_request_id and preserved storage_path / launch_key
     const legacyAtts = await fixture.pool.query<{
@@ -195,26 +228,30 @@ it("DB-SID-05 upgrades populated pre-0507 scratch_runs and scratch_attachments c
       [randomUUID(), projectId, sha256Hex("tok-legit"), keyedRunId, userId, tokenExpiresAt],
     );
 
-    // 4. guard_addressed_stop_owner now permits Scratch host_owned stop, and guard_addressed_stop_before_execution blocks runtime_object.{reserve,upload}!
-    await fixture.pool.query(
-      `UPDATE execution_assignments
-          SET addressed_stop_requested_at = $1,
-              addressed_stop_requested_by = $2
-        WHERE id = $3`,
-      [now, userId, keyedAssignmentId],
-    );
-    for (const kind of ["runtime_object.reserve", "runtime_object.upload"] as const) {
-      await expect(
-        fixture.pool.query(
-          `INSERT INTO execution_commands
-             (id, run_id, execution_host_id, execution_assignment_id, assignment_epoch, kind, state, attempts, max_attempts, payload)
-           VALUES ($1, $2, $3, $4, 1, $5, 'queued', 0, 3, '{}'::jsonb)`,
-          [randomUUID(), keyedRunId, hostId, keyedAssignmentId, kind],
-        ),
-      ).rejects.toSatisfy(
-        (err: unknown) => pgErrorOf(err)?.constraint === "addressed_stop_pending",
-      );
-    }
+    // Exercise Stop and upgrade recovery as independent outcomes of the same
+    // populated predecessor. Recovery cannot take a Run already owned by Stop.
+    const db: Db = fixture.db;
+    await expect(db.transaction(async (tx) => {
+      await tx.execute(sql`UPDATE execution_assignments
+        SET addressed_stop_requested_at = ${now}, addressed_stop_requested_by = ${userId}
+        WHERE id = ${keyedAssignmentId}`);
+      expect(await reconcileLegacyPendingScratchRuns(tx, { runId:keyedRunId, now })).toBe(0);
+      for (const kind of [
+        "runtime_object.reserve",
+        "runtime_object.upload",
+        "workspace.checkpoint",
+        "workspace.restore",
+      ] as const) {
+        await expect(tx.transaction(async (nested) => {
+          await nested.execute(sql`INSERT INTO execution_commands
+            (id, run_id, execution_host_id, execution_assignment_id, assignment_epoch, kind, state, attempts, max_attempts, payload)
+            VALUES (${randomUUID()}, ${keyedRunId}, ${hostId}, ${keyedAssignmentId}, 1, ${kind}, 'queued', 0, 3, '{}'::jsonb)`);
+        })).rejects.toSatisfy(
+          (err: unknown) => pgErrorOf(err)?.constraint === "addressed_stop_pending",
+        );
+      }
+      tx.rollback();
+    })).rejects.toBeInstanceOf(TransactionRollbackError);
 
     // 5. scratch_turn_input_captures / items / bytes + execution_runtime_objects FK + runs ON DELETE CASCADE cleanliness
     const objId = randomUUID();
@@ -265,11 +302,12 @@ it("DB-SID-05 upgrades populated pre-0507 scratch_runs and scratch_attachments c
        VALUES ($1, $2, $3, $4)`,
       [itemId, ordinaryRunId, payloadBytes, payloadSha],
     );
+    const ordinaryAttachmentId = randomUUID();
     await fixture.pool.query(
       `INSERT INTO scratch_attachments
          (id, run_id, message_id, ordinal, kind, value, file_name, mime_type, byte_size, sha256, runtime_object_id)
        VALUES ($1, $2, NULL, 0, 'uploaded_file', $3, 'doc.txt', 'text/plain', $4, $5, $3)`,
-      [randomUUID(), ordinaryRunId, objId, payloadBytes.byteLength, payloadSha],
+      [ordinaryAttachmentId, ordinaryRunId, objId, payloadBytes.byteLength, payloadSha],
     );
 
     // Duplicate (run_id, ordinal) when message_id IS NULL MUST fail split partial unique index
@@ -282,7 +320,7 @@ it("DB-SID-05 upgrades populated pre-0507 scratch_runs and scratch_attachments c
       ),
     ).rejects.toSatisfy((err: unknown) => pgErrorOf(err)?.code === "23505");
 
-    // 6. M2 cross-Run ownership constraints (migration 0509):
+    // 6. Cross-Run ownership constraints (0509 and 0523).
     //    PostgreSQL MUST reject cross-Run references on message_id, capture_id,
     //    item_id, runtime_object_id, execution_assignment_id, and workspace_id.
     const otherMsgId = randomUUID();
@@ -361,9 +399,9 @@ it("DB-SID-05 upgrades populated pre-0507 scratch_runs and scratch_attachments c
     await expect(
       fixture.pool.query(
         `INSERT INTO scratch_turn_input_items
-           (id, capture_id, run_id, ordinal, kind, value, runtime_object_id)
-         VALUES ($1, $2, $3, 0, 'uploaded_file', $4, $4)`,
-        [randomUUID(), runningCaptureId, runningRunId, objId],
+           (id, capture_id, run_id, ordinal, kind, value, byte_size, sha256, runtime_object_id)
+         VALUES ($1, $2, $3, 0, 'uploaded_file', $4, $5, $6, $4)`,
+        [randomUUID(), runningCaptureId, runningRunId, objId, payloadBytes.byteLength, payloadSha],
       ),
     ).rejects.toSatisfy(
       (err: unknown) =>
@@ -425,13 +463,601 @@ it("DB-SID-05 upgrades populated pre-0507 scratch_runs and scratch_attachments c
         "scratch_turn_input_captures_workspace_run_check",
     );
 
+    // 6b. UPDATE-path cross-Run ownership & parent immutability
+    const runningAssignmentId = randomUUID();
+    const runningObjId = randomUUID();
+    await fixture.db.transaction(async (tx) => {
+      await declareStageDHostRegistryWriter(tx);
+      await declareStageDPlacementWriter(tx);
+      await tx.execute(
+        sql`INSERT INTO execution_assignments
+              (id, run_id, execution_host_id, epoch, state, placement_reason, created_at)
+            VALUES (${runningAssignmentId}, ${runningRunId}, ${hostId}, 1, 'active', 'launch', ${now})`,
+      );
+    });
+    await fixture.pool.query(
+      `INSERT INTO execution_runtime_objects
+         (id, run_id, execution_host_id, execution_assignment_id, assignment_epoch, kind, logical_name, mime_type, retention_class, generation, state, declared_size_bytes, declared_sha256)
+       VALUES ($1, $2, $3, $4, 1, 'attachment', 'other.txt', 'text/plain', 'run', 1, 'pending', $5, $6)`,
+      [runningObjId, runningRunId, hostId, runningAssignmentId, payloadBytes.byteLength, payloadSha],
+    );
+    await expect(
+      fixture.pool.query(
+        `UPDATE scratch_turn_input_captures SET execution_assignment_id = $1 WHERE id = $2`,
+        [runningAssignmentId, captureId],
+      ),
+    ).rejects.toSatisfy(
+      (err: unknown) =>
+        pgErrorOf(err)?.constraint ===
+        "scratch_turn_input_captures_assignment_run_check",
+    );
+    await expect(
+      fixture.pool.query(
+        `UPDATE scratch_turn_input_captures SET workspace_id = $1 WHERE id = $2`,
+        [keyedWorkspaceId, captureId],
+      ),
+    ).rejects.toSatisfy(
+      (err: unknown) =>
+        pgErrorOf(err)?.constraint ===
+        "scratch_turn_input_captures_workspace_run_check",
+    );
+    await expect(
+      fixture.pool.query(
+        `UPDATE scratch_turn_input_items SET runtime_object_id = $1 WHERE id = $2`,
+        [runningObjId, itemId],
+      ),
+    ).rejects.toSatisfy(
+      (err: unknown) =>
+        pgErrorOf(err)?.constraint ===
+        "scratch_turn_input_items_runtime_object_run_check",
+    );
+    await expect(
+      fixture.pool.query(
+        `UPDATE scratch_turn_input_items SET runtime_object_generation = 2 WHERE id = $1`,
+        [itemId],
+      ),
+    ).rejects.toSatisfy(
+      (err: unknown) =>
+        pgErrorOf(err)?.constraint ===
+        "scratch_turn_input_items_runtime_object_run_check",
+    );
+    await expect(
+      fixture.pool.query(
+        `UPDATE scratch_attachments SET runtime_object_id = $1 WHERE id = $2`,
+        [runningObjId, ordinaryAttachmentId],
+      ),
+    ).rejects.toSatisfy(
+      (err: unknown) =>
+        pgErrorOf(err)?.constraint ===
+        "scratch_attachments_runtime_object_run_check",
+    );
+    await expect(
+      fixture.pool.query(
+        `UPDATE execution_assignments SET run_id = $1 WHERE id = $2`,
+        [runningRunId, ordinaryAssignmentId],
+      ),
+    ).rejects.toSatisfy(
+      (err: unknown) =>
+        pgErrorOf(err)?.constraint === "execution_assignments_run_id_immutable",
+    );
+    await expect(
+      fixture.pool.query(
+        `UPDATE workspaces SET run_id = $1 WHERE id = $2`,
+        [runningRunId, keyedWorkspaceId],
+      ),
+    ).rejects.toSatisfy(
+      (err: unknown) =>
+        pgErrorOf(err)?.constraint === "workspaces_run_id_immutable",
+    );
+    await expect(
+      fixture.pool.query(
+        `UPDATE execution_runtime_objects SET run_id = $1 WHERE id = $2`,
+        [runningRunId, objId],
+      ),
+    ).rejects.toSatisfy(
+      (err: unknown) =>
+        pgErrorOf(err)?.constraint === "execution_runtime_objects_run_id_immutable",
+    );
+    await expect(
+      fixture.pool.query(
+        `UPDATE execution_runtime_objects SET generation = 2 WHERE id = $1`,
+        [objId],
+      ),
+    ).rejects.toSatisfy(
+      (err: unknown) =>
+        pgErrorOf(err)?.constraint ===
+        "execution_runtime_objects_generation_immutable",
+    );
+    // Unreferenced runtime object generation update remains allowed
+    await fixture.pool.query(
+      `UPDATE execution_runtime_objects SET generation = 2 WHERE id = $1`,
+      [runningObjId],
+    );
+
+    // 6c. Unsealed provisional tombstone CHECK (0520)
+    const tombstoneObjId = randomUUID();
+    await fixture.pool.query(
+      `INSERT INTO execution_runtime_objects
+         (id, run_id, execution_host_id, execution_assignment_id, assignment_epoch, kind, logical_name, mime_type, retention_class, generation, state, declared_size_bytes, declared_sha256)
+       VALUES ($1, $2, $3, $4, 1, 'attachment', 'prov.bin', 'application/octet-stream', 'run', 1, 'pending', 16, $5)`,
+      [tombstoneObjId, ordinaryRunId, hostId, ordinaryAssignmentId, payloadSha],
+    );
+    await fixture.pool.query(
+      `UPDATE execution_runtime_objects SET state = 'deleting' WHERE id = $1`,
+      [tombstoneObjId],
+    );
+    await fixture.pool.query(
+      `UPDATE execution_runtime_objects SET state = 'deleted', deleted_at = now() WHERE id = $1`,
+      [tombstoneObjId],
+    );
+    await expect(
+      fixture.pool.query(
+        `INSERT INTO execution_runtime_objects
+           (id, run_id, execution_host_id, kind, logical_name, mime_type, retention_class, generation, state, declared_size_bytes, declared_sha256)
+         VALUES ($1, $2, $3, 'attachment', 'ephem.bin', 'application/octet-stream', 'ephemeral', 1, 'deleting', 16, $4)`,
+        [randomUUID(), ordinaryRunId, hostId, payloadSha],
+      ),
+    ).rejects.toSatisfy((err: unknown) => pgErrorOf(err)?.code === "23514");
+    await expect(
+      fixture.pool.query(
+        `INSERT INTO execution_runtime_objects
+           (id, run_id, execution_host_id, kind, logical_name, mime_type, retention_class, generation, state)
+         VALUES ($1, $2, $3, 'attachment', 'nodecl.bin', 'application/octet-stream', 'run', 1, 'deleted')`,
+        [randomUUID(), ordinaryRunId, hostId],
+      ),
+    ).rejects.toSatisfy(
+      (err: unknown) =>
+        pgErrorOf(err)?.constraint ===
+        "execution_runtime_objects_metadata_state_check",
+    );
+
+    // 6d. Tightened 0523 CHECK constraints (plus valid launch capture with non-null message_id)
+    const deadline = new Date(now.getTime() + 600_000);
+    await expect(
+      fixture.pool.query(
+        `INSERT INTO scratch_turn_input_captures
+           (id, run_id, message_id, turn_scope_key, actor_user_id, manifest_digest, state, deadline_at)
+         VALUES ($1, $2, NULL, 'launch', $3, $4, 'staged', $5)`,
+        [randomUUID(), runningRunId, userId, sha256Hex("ok"), deadline],
+      ),
+    ).resolves.toBeDefined();
+    // Launching with an initial prompt legitimately links turn_scope_key = 'launch' to message_id
+    await fixture.pool.query(
+      `UPDATE scratch_turn_input_captures SET message_id = $1 WHERE run_id = $2 AND turn_scope_key = 'launch'`,
+      [otherMsgId, runningRunId],
+    );
+    await expect(
+      fixture.pool.query(
+        `INSERT INTO scratch_turn_input_captures
+           (id, run_id, turn_scope_key, actor_user_id, capture_version, manifest_digest, state, deadline_at)
+         VALUES ($1, $2, 'bad-ver', $3, 0, $4, 'staged', $5)`,
+        [randomUUID(), runningRunId, userId, sha256Hex("bad-ver"), deadline],
+      ),
+    ).rejects.toSatisfy(
+      (err: unknown) =>
+        pgErrorOf(err)?.constraint === "scratch_turn_input_captures_shape_check",
+    );
+    await expect(
+      fixture.pool.query(
+        `INSERT INTO scratch_turn_input_captures
+           (id, run_id, turn_scope_key, actor_user_id, attempt_count, manifest_digest, state, deadline_at)
+         VALUES ($1, $2, 'bad-att', $3, -1, $4, 'staged', $5)`,
+        [randomUUID(), runningRunId, userId, sha256Hex("bad-att"), deadline],
+      ),
+    ).rejects.toSatisfy(
+      (err: unknown) =>
+        pgErrorOf(err)?.constraint === "scratch_turn_input_captures_shape_check",
+    );
+    await expect(
+      fixture.pool.query(
+        `INSERT INTO scratch_turn_input_captures
+           (id, run_id, turn_scope_key, actor_user_id, manifest_digest, state, deadline_at)
+         VALUES ($1, $2, '', $3, $4, 'staged', $5)`,
+        [randomUUID(), runningRunId, userId, sha256Hex("empty-scope"), deadline],
+      ),
+    ).rejects.toSatisfy(
+      (err: unknown) =>
+        pgErrorOf(err)?.constraint === "scratch_turn_input_captures_shape_check",
+    );
+    await expect(
+      fixture.pool.query(
+        `INSERT INTO scratch_turn_input_captures
+           (id, run_id, turn_scope_key, actor_user_id, assignment_epoch, manifest_digest, state, deadline_at)
+         VALUES ($1, $2, 'orphan-epoch', $3, 1, $4, 'staged', $5)`,
+        [randomUUID(), runningRunId, userId, sha256Hex("orphan-epoch"), deadline],
+      ),
+    ).rejects.toSatisfy(
+      (err: unknown) =>
+        pgErrorOf(err)?.constraint === "scratch_turn_input_captures_shape_check",
+    );
+    await expect(
+      fixture.pool.query(
+        `INSERT INTO scratch_turn_input_captures
+           (id, run_id, turn_scope_key, actor_user_id, workspace_generation, manifest_digest, state, deadline_at)
+         VALUES ($1, $2, 'orphan-wsgen', $3, 1, $4, 'staged', $5)`,
+        [randomUUID(), runningRunId, userId, sha256Hex("orphan-wsgen"), deadline],
+      ),
+    ).rejects.toSatisfy(
+      (err: unknown) =>
+        pgErrorOf(err)?.constraint === "scratch_turn_input_captures_shape_check",
+    );
+    await expect(
+      fixture.pool.query(
+        `INSERT INTO scratch_turn_input_captures
+           (id, run_id, turn_scope_key, actor_user_id, manifest_digest, state, deadline_at)
+         VALUES ($1, $2, 'pub-nolease', $3, $4, 'publishing', $5)`,
+        [randomUUID(), runningRunId, userId, sha256Hex("pub-nolease"), deadline],
+      ),
+    ).rejects.toSatisfy(
+      (err: unknown) =>
+        pgErrorOf(err)?.constraint === "scratch_turn_input_captures_lease_check",
+    );
+    await expect(
+      fixture.pool.query(
+        `INSERT INTO scratch_turn_input_captures
+           (id, run_id, turn_scope_key, actor_user_id, lease_token, manifest_digest, state, deadline_at)
+         VALUES ($1, $2, 'half-lease', $3, $4, $5, 'staged', $6)`,
+        [randomUUID(), runningRunId, userId, randomUUID(), sha256Hex("half-lease"), deadline],
+      ),
+    ).rejects.toSatisfy(
+      (err: unknown) =>
+        pgErrorOf(err)?.constraint === "scratch_turn_input_captures_lease_check",
+    );
+    await expect(
+      fixture.pool.query(
+        `INSERT INTO scratch_turn_input_items
+           (id, capture_id, run_id, ordinal, kind, value)
+         VALUES ($1, $2, $3, 2, 'bogus_kind', 'x')`,
+        [randomUUID(), captureId, ordinaryRunId],
+      ),
+    ).rejects.toSatisfy(
+      (err: unknown) =>
+        pgErrorOf(err)?.constraint === "scratch_turn_input_items_kind_check",
+    );
+    await expect(
+      fixture.pool.query(
+        `INSERT INTO scratch_turn_input_items
+           (id, capture_id, run_id, ordinal, kind, value)
+         VALUES ($1, $2, $3, 2, 'uploaded_file', 'missing-meta')`,
+        [randomUUID(), captureId, ordinaryRunId],
+      ),
+    ).rejects.toSatisfy(
+      (err: unknown) =>
+        pgErrorOf(err)?.constraint ===
+        "scratch_turn_input_items_file_metadata_check",
+    );
+    await expect(
+      fixture.pool.query(
+        `INSERT INTO scratch_turn_input_items
+           (id, capture_id, run_id, ordinal, kind, value, byte_size, sha256)
+         VALUES ($1, $2, $3, 2, 'text_note', 'has-meta', 4, $4)`,
+        [randomUUID(), captureId, ordinaryRunId, payloadSha],
+      ),
+    ).rejects.toSatisfy(
+      (err: unknown) =>
+        pgErrorOf(err)?.constraint ===
+        "scratch_turn_input_items_file_metadata_check",
+    );
+    await expect(
+      fixture.pool.query(
+        `INSERT INTO scratch_turn_input_items
+           (id, capture_id, run_id, ordinal, kind, value, byte_size, sha256)
+         VALUES ($1, $2, $3, 2, 'uploaded_file', 'bad-sha', 4, 'NOTHEX')`,
+        [randomUUID(), captureId, ordinaryRunId],
+      ),
+    ).rejects.toSatisfy(
+      (err: unknown) =>
+        pgErrorOf(err)?.constraint ===
+        "scratch_turn_input_items_file_metadata_check",
+    );
+    await expect(
+      fixture.pool.query(
+        `INSERT INTO scratch_turn_input_items
+           (id, capture_id, run_id, ordinal, kind, value, runtime_object_generation)
+         VALUES ($1, $2, $3, 2, 'text_note', 'orphan-gen', 1)`,
+        [randomUUID(), captureId, ordinaryRunId],
+      ),
+    ).rejects.toSatisfy(
+      (err: unknown) =>
+        pgErrorOf(err)?.constraint ===
+        "scratch_turn_input_items_runtime_object_check",
+    );
+    await expect(
+      fixture.pool.query(
+        `UPDATE scratch_turn_input_items SET runtime_object_generation = 0 WHERE id = $1`,
+        [itemId],
+      ),
+    ).rejects.toSatisfy((err: unknown) => pgErrorOf(err)?.code === "23514");
+    await expect(
+      fixture.pool.query(
+        `UPDATE scratch_runs SET pre_create_attempts = -1 WHERE run_id = $1`,
+        [ordinaryRunId],
+      ),
+    ).rejects.toSatisfy(
+      (err: unknown) =>
+        pgErrorOf(err)?.constraint === "scratch_runs_pre_create_lease_check",
+    );
+    await expect(
+      fixture.pool.query(
+        `UPDATE scratch_runs SET pre_create_stage = 'claimed_for_create' WHERE run_id = $1`,
+        [ordinaryRunId],
+      ),
+    ).rejects.toSatisfy(
+      (err: unknown) =>
+        pgErrorOf(err)?.constraint === "scratch_runs_pre_create_lease_check",
+    );
+    await expect(
+      fixture.pool.query(
+        `UPDATE scratch_runs SET pre_create_lease_token = $1 WHERE run_id = $2`,
+        [randomUUID(), ordinaryRunId],
+      ),
+    ).rejects.toSatisfy(
+      (err: unknown) =>
+        pgErrorOf(err)?.constraint === "scratch_runs_pre_create_lease_check",
+    );
+
+    // 6e. C16 writer-capability gate: fresh connection without maister.scratch_input_delivery_writer = 'v1'
+    const enrollmentHostId = hostId;
+    await fixture.db.transaction(async (tx) => {
+      await declareStageDHostRegistryWriter(tx);
+      await tx.execute(
+        sql`INSERT INTO execution_host_enrollments (host_id, instance_id, store_id)
+            VALUES (${enrollmentHostId}, 'inst-scratch-upg', 'store-scratch-upg')`,
+      );
+    });
+    const uncapable = new Client({ connectionString: fixture.databaseUrl });
+    await uncapable.connect();
+    try {
+      await uncapable.query(
+        "SET maister.task_launch_writer = 'v3'; SET maister.agent_preparation_writer = 'v2'",
+      );
+      const expectWriterRefusal = async (p: Promise<unknown>) => {
+        await expect(p).rejects.toSatisfy(
+          (err: unknown) =>
+            pgErrorOf(err)?.code === "23514" &&
+            pgErrorOf(err)?.constraint ===
+              "scratch_input_delivery_writer_capability",
+        );
+      };
+      // Legacy writes succeed without v1
+      const legacyOnlyRunId = randomUUID();
+      await uncapable.query(
+        `INSERT INTO runs (id, run_kind, project_id, status, flow_version, flow_revision, created_by_user_id)
+         VALUES ($1, 'scratch', $2, 'Running', 'scratch', 'scratch', $3)`,
+        [legacyOnlyRunId, projectId, userId],
+      );
+      await uncapable.query(
+        `INSERT INTO scratch_runs (run_id, project_id, initial_prompt, base_branch, base_commit, dialog_status, created_by_user_id, visibility)
+         VALUES ($1, $2, 'legacy', 'main', $3, 'Running', $4, 'private')`,
+        [legacyOnlyRunId, projectId, "b".repeat(40), userId],
+      );
+      await uncapable.query(
+        `UPDATE scratch_runs SET dialog_status = 'WaitingForUser' WHERE run_id = $1`,
+        [legacyOnlyRunId],
+      );
+      await uncapable.query(
+        `INSERT INTO scratch_attachments (id, run_id, message_id, kind, value)
+         VALUES ($1, $2, NULL, 'text_note', 'legacy-note')`,
+        [randomUUID(), legacyOnlyRunId],
+      );
+      const legacyPendingObjId = randomUUID();
+      await uncapable.query(
+        `INSERT INTO execution_runtime_objects
+           (id, run_id, execution_host_id, kind, logical_name, mime_type, retention_class, generation, state, declared_size_bytes, declared_sha256)
+         VALUES ($1, $2, $3, 'attachment', 'legacy.txt', 'text/plain', 'run', 1, 'pending', 8, $4)`,
+        [legacyPendingObjId, legacyOnlyRunId, hostId, payloadSha],
+      );
+      const legacyRelayId = randomUUID();
+      await uncapable.query(
+        `INSERT INTO execution_host_read_relays
+           (id, host_id, generation, session_id, owner_gateway_id, requester_gateway_id,
+            state, request, created_at, expires_at)
+         VALUES ($1, $2, 1, $3, 'gw-a', 'gw-b', 'queued', '{"operation":"capabilities"}'::jsonb, $4, $5)`,
+        [legacyRelayId, hostId, randomUUID(), now, new Date(now.getTime() + 15_000)],
+      );
+      await uncapable.query(
+        `UPDATE execution_host_read_relays SET state = 'failed' WHERE id = $1`,
+        [legacyRelayId],
+      );
+
+      // New-contract writes across all 7 guarded tables are refused
+      await expectWriterRefusal(
+        uncapable.query(
+          `INSERT INTO scratch_turn_input_captures
+             (id, run_id, turn_scope_key, actor_user_id, manifest_digest, state, deadline_at)
+           VALUES ($1, $2, 'uncap', $3, $4, 'staged', $5)`,
+          [randomUUID(), legacyOnlyRunId, userId, payloadSha, deadline],
+        ),
+      );
+      await expectWriterRefusal(
+        uncapable.query(
+          `UPDATE scratch_turn_input_captures SET state = 'abandoned' WHERE id = $1`,
+          [captureId],
+        ),
+      );
+      await expectWriterRefusal(
+        uncapable.query(
+          `INSERT INTO scratch_turn_input_items
+             (id, capture_id, run_id, ordinal, kind, value)
+           VALUES ($1, $2, $3, 3, 'text_note', 'uncap')`,
+          [randomUUID(), captureId, ordinaryRunId],
+        ),
+      );
+      await expectWriterRefusal(
+        uncapable.query(
+          `UPDATE scratch_turn_input_items SET publication_state = 'failed' WHERE id = $1`,
+          [itemId],
+        ),
+      );
+      await expectWriterRefusal(
+        uncapable.query(
+          `INSERT INTO scratch_turn_input_bytes (item_id, run_id, bytes, sha256)
+           VALUES ($1, $2, $3, $4)`,
+          [itemIdNoBytes, ordinaryRunId, payloadBytes, payloadSha],
+        ),
+      );
+      await expectWriterRefusal(
+        uncapable.query(
+          `UPDATE scratch_turn_input_bytes SET sha256 = $1 WHERE item_id = $2`,
+          [payloadSha, itemId],
+        ),
+      );
+      await expectWriterRefusal(
+        uncapable.query(
+          `UPDATE scratch_runs SET pre_create_stage = 'pending_workspace' WHERE run_id = $1`,
+          [legacyOnlyRunId],
+        ),
+      );
+      await expectWriterRefusal(
+        uncapable.query(
+          `UPDATE scratch_runs SET dialog_status = 'Crashed' WHERE run_id = $1`,
+          [ordinaryRunId],
+        ),
+      );
+      await expectWriterRefusal(
+        uncapable.query(
+          `INSERT INTO scratch_attachments (id, run_id, message_id, ordinal, kind, value)
+           VALUES ($1, $2, NULL, 0, 'text_note', 'ord-uncap')`,
+          [randomUUID(), legacyOnlyRunId],
+        ),
+      );
+      await expectWriterRefusal(
+        uncapable.query(
+          `UPDATE scratch_attachments SET label = 'changed' WHERE id = $1`,
+          [ordinaryAttachmentId],
+        ),
+      );
+      await expectWriterRefusal(
+        uncapable.query(
+          `UPDATE execution_runtime_objects SET state = 'deleting' WHERE id = $1`,
+          [legacyPendingObjId],
+        ),
+      );
+      await expectWriterRefusal(
+        uncapable.query(
+          `INSERT INTO execution_host_read_relays
+             (id, host_id, generation, session_id, owner_gateway_id, requester_gateway_id,
+              state, request, attempt_id, window_state, window_expires_at, created_at, expires_at)
+           VALUES ($1, $2, 1, $3, 'gw-a', 'gw-b', 'running',
+                   '{"operation":"uploadRuntimeObject","arguments":["c1"]}'::jsonb,
+                   $4, 'awaiting_producer', $5, $6, $7)`,
+          [
+            randomUUID(),
+            hostId,
+            randomUUID(),
+            randomUUID(),
+            new Date(now.getTime() + 10_000),
+            now,
+            new Date(now.getTime() + 15_000),
+          ],
+        ),
+      );
+
+      // ON DELETE SET NULL from an un-capable connection MUST succeed and clear paired generation/epoch columns
+      const setNullRunId = randomUUID();
+      const setNullAssignId = randomUUID();
+      const setNullWsId = randomUUID();
+      const setNullObjId = randomUUID();
+      const setNullCapId = randomUUID();
+      const setNullItemId = randomUUID();
+      const setNullAttId = randomUUID();
+      await fixture.pool.query(
+        `INSERT INTO runs (id, run_kind, project_id, status, flow_version, flow_revision, created_by_user_id)
+         VALUES ($1, 'scratch', $2, 'Running', 'scratch', 'scratch', $3)`,
+        [setNullRunId, projectId, userId],
+      );
+      await fixture.pool.query(
+        `INSERT INTO scratch_runs (run_id, project_id, initial_prompt, base_branch, base_commit, dialog_status, created_by_user_id, visibility)
+         VALUES ($1, $2, 'setnull', 'main', $3, 'Running', $4, 'private')`,
+        [setNullRunId, projectId, "c".repeat(40), userId],
+      );
+      await fixture.db.transaction(async (tx) => {
+        await declareStageDHostRegistryWriter(tx);
+        await declareStageDPlacementWriter(tx);
+        await tx.execute(
+          sql`INSERT INTO execution_assignments (id, run_id, execution_host_id, epoch, state, placement_reason, created_at)
+              VALUES (${setNullAssignId}, ${setNullRunId}, ${hostId}, 1, 'active', 'launch', ${now})`,
+        );
+        await tx.execute(
+          sql`INSERT INTO workspaces (id, run_id, project_id, execution_host_id, preparation_assignment_id, ownership_kind, branch, workspace_generation, workspace_input_digest, created_at)
+              VALUES (${setNullWsId}, ${setNullRunId}, ${projectId}, ${hostId}, ${setNullAssignId}, 'host_owned', 'setnull-br', 1, ${sha256Hex("sn-ws")}, ${now})`,
+        );
+      });
+      await fixture.pool.query(
+        `INSERT INTO execution_runtime_objects
+           (id, run_id, execution_host_id, kind, logical_name, mime_type, retention_class, generation, state, declared_size_bytes, declared_sha256)
+         VALUES ($1, $2, $3, 'attachment', 'sn.txt', 'text/plain', 'run', 1, 'pending', 8, $4)`,
+        [setNullObjId, setNullRunId, hostId, payloadSha],
+      );
+      await fixture.pool.query(
+        `INSERT INTO scratch_turn_input_captures
+           (id, run_id, turn_scope_key, actor_user_id, execution_assignment_id, assignment_epoch, workspace_id, workspace_generation, manifest_digest, state, deadline_at)
+         VALUES ($1, $2, 'launch', $3, $4, 1, $5, 1, $6, 'staged', $7)`,
+        [setNullCapId, setNullRunId, userId, setNullAssignId, setNullWsId, payloadSha, deadline],
+      );
+      await fixture.pool.query(
+        `INSERT INTO scratch_turn_input_items
+           (id, capture_id, run_id, ordinal, kind, value, byte_size, sha256, runtime_object_id, runtime_object_generation)
+         VALUES ($1, $2, $3, 0, 'uploaded_file', $4, 8, $5, $4, 1)`,
+        [setNullItemId, setNullCapId, setNullRunId, setNullObjId, payloadSha],
+      );
+      await fixture.pool.query(
+        `INSERT INTO scratch_attachments
+           (id, run_id, ordinal, kind, value, runtime_object_id)
+         VALUES ($1, $2, 0, 'uploaded_file', $3, $3)`,
+        [setNullAttId, setNullRunId, setNullObjId],
+      );
+      await uncapable.query(`DELETE FROM execution_runtime_objects WHERE id = $1`, [setNullObjId]);
+      await uncapable.query(`DELETE FROM workspaces WHERE id = $1`, [setNullWsId]);
+      await uncapable.query(`DELETE FROM execution_assignments WHERE id = $1`, [setNullAssignId]);
+      const clearedCap = await fixture.pool.query(
+        `SELECT execution_assignment_id, assignment_epoch, workspace_id, workspace_generation
+           FROM scratch_turn_input_captures WHERE id = $1`,
+        [setNullCapId],
+      );
+      expect(clearedCap.rows).toEqual([
+        {
+          execution_assignment_id: null,
+          assignment_epoch: null,
+          workspace_id: null,
+          workspace_generation: null,
+        },
+      ]);
+      const clearedItem = await fixture.pool.query(
+        `SELECT runtime_object_id, runtime_object_generation
+           FROM scratch_turn_input_items WHERE id = $1`,
+        [setNullItemId],
+      );
+      expect(clearedItem.rows).toEqual([
+        { runtime_object_id: null, runtime_object_generation: null },
+      ]);
+      const clearedAtt = await fixture.pool.query(
+        `SELECT runtime_object_id FROM scratch_attachments WHERE id = $1`,
+        [setNullAttId],
+      );
+      expect(clearedAtt.rows).toEqual([{ runtime_object_id: null }]);
+
+      // Declaring writer capability on the same connection allows the write immediately
+      await declareWriterCapability(uncapable);
+      await uncapable.query(
+        `UPDATE execution_runtime_objects SET state = 'deleting' WHERE id = $1`,
+        [legacyPendingObjId],
+      );
+      await uncapable.query(`DELETE FROM runs WHERE id IN ($1, $2)`, [
+        legacyOnlyRunId,
+        setNullRunId,
+      ]);
+    } finally {
+      await uncapable.end();
+    }
+
     // 7. M1 legacy pre-0507 Pending host-owned Scratch Run (`keyedRunId`) reconciliation:
     //    `keyedRunId` upgraded with `pre_create_stage = NULL`, `pre_create_intent = NULL`.
     //    `reconcileLegacyPendingScratchRuns` classifies it as explicit `blocked`,
     //    excludes it from active Scratch capacity, and `stopScratchWorkbench` safely
     //    transitions it to `Abandoned` (never `Review`) and releases its assignment.
     const classified = await reconcileLegacyPendingScratchRuns(
-      fixture.db as never,
+      db,
       { runId: keyedRunId, now },
     );
     expect(classified).toBe(1);
@@ -460,8 +1086,8 @@ it("DB-SID-05 upgrades populated pre-0507 scratch_runs and scratch_attachments c
     const priorCap = process.env.MAISTER_MAX_CONCURRENT_RUNS;
     process.env.MAISTER_MAX_CONCURRENT_RUNS = "1";
     try {
-      const capDecision = await fixture.db.transaction((tx) =>
-        assertScratchCapacityAvailableInTransaction(tx as never),
+      const capDecision = await db.transaction((tx) =>
+        assertScratchCapacityAvailableInTransaction(tx),
       );
       expect(capDecision.allowed).toBe(true);
       expect(capDecision.liveCount).toBe(0);
@@ -470,9 +1096,13 @@ it("DB-SID-05 upgrades populated pre-0507 scratch_runs and scratch_attachments c
       else process.env.MAISTER_MAX_CONCURRENT_RUNS = priorCap;
     }
 
-    const stopped = await stopScratchWorkbench(keyedRunId, {
-      db: fixture.db as never,
+    const stop = () => stopScratchWorkbench(keyedRunId, {
+      db: fixture.db,
+      requestedBy: userId,
     });
+    await expect(stop()).rejects.toMatchObject({ code: "UNAUTHORIZED" });
+    await addProjectMember(fixture.db, { projectId, userId, role: "member" });
+    const stopped = await stop();
     expect(stopped).toMatchObject({
       runId: keyedRunId,
       runStatus: "Abandoned",

@@ -3513,6 +3513,7 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
         ["qualifyBetweenReplicas", "node:fs/promises.rename", "write"],
         ["<module>", "node:fs/promises.rm", "remove"],
         ["verifyProjectEffect", "scripts/stage-d-run-proof.ts#observeInstalledRun", "wrapper"],
+        ["qualifyBetweenReplicas", "scripts/stage-d-installed-run.ts#seedInstalledSkill", "wrapper"],
         ["qualifyBetweenReplicas", "scripts/stage-d-installed-run.ts#observeEntryCheckpoint", "wrapper"],
         ["qualifyBetweenReplicas", "scripts/stage-d-installed-run.ts#observeMutationGates", "wrapper"],
         ["qualifyBetweenReplicas", "scripts/stage-d-installed-run.ts#prepareInstalledRun", "wrapper"],
@@ -3525,6 +3526,8 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
         ["sampleControl", "scripts/stage-d-control-qualification.ts#measureInstalledControl", "wrapper"],
         ["runInstalledQuestion", "scripts/stage-d-run-proof.ts#observeInstalledCheckpoint", "wrapper"],
         ["runInstalledQuestion", "scripts/stage-d-run-proof.ts#observeInstalledRun", "wrapper"],
+        ["connectScratchHost", "node:fs/promises.writeFile", "write"],
+        ["qualifyBetweenReplicas", "scripts/stage-d-scratch.ts#qualifyInstalledScratch", "wrapper"],
       ],
     ),
     ...classified(
@@ -3572,6 +3575,9 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
         ["refuseInstalledRunnerAccess", "node:child_process.execFile", "spawn", "process.execPath"],
         ["restoreInstalledRunnerAccess", "node:fs/promises.rm", "remove"],
         ["restoreInstalledRunnerAccess", "node:child_process.execFile", "spawn", "process.execPath"],
+        ["seedInstalledSkill", "node:fs/promises.mkdir", "write"],
+        ["seedInstalledSkill", "node:fs/promises.writeFile", "write"],
+        ["seedInstalledSkill", "lib/packages/attach.ts#attachPackage", "wrapper"],
         ["seedControlQualificationTasks", "node:fs/promises.mkdir", "write"],
         ["seedControlQualificationTasks", "node:fs/promises.writeFile", "write"],
       ],
@@ -3582,6 +3588,15 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
       "Read the signed supervisor's native receipt from the disposable production proxy fixture; the Web server only projects events received through authenticated transport.",
       [
         ["openReceiptLedger", "node:sqlite.DatabaseSync", "sqlite"],
+      ],
+    ),
+    ...classified(
+      "scripts/stage-d-scratch.ts",
+      "build-tooling",
+      "Exercise installed Scratch input flows against disposable qualification fixtures by reading the fixture repository file and releasing the image barrier file.",
+      [
+        ["queueWhileBusy", "node:fs/promises.writeFile", "write"],
+        ["checkScratchPeer", "node:fs/promises.readFile", "read"],
       ],
     ),
     ...classified(
@@ -3647,10 +3662,14 @@ export const filesystemWrapperInventory: readonly FilesystemWrapperEntry[] = [
     ["refuseInstalledRunnerAccess", true],
     ["restoreInstalledRunnerAccess", true],
     ["seedControlQualificationTasks", true],
+    ["seedInstalledSkill", true],
   ]),
   ...wrappers("scripts/stage-d-run-proof.ts", "build-tooling", [
     ["observeInstalledCheckpoint", true],
     ["observeInstalledRun", true],
+  ]),
+  ...wrappers("scripts/stage-d-scratch.ts", "build-tooling", [
+    ["qualifyInstalledScratch", true],
   ]),
   ...wrappers("lib/media-review/pdf-page.ts", "manager-response-spool", [
     ["renderPdfPage", false],
