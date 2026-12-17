@@ -43,6 +43,7 @@ type OutboundGateway = Pick<
   | "observeWaitWorkspaceHead"
   | "workspacePublication"
   | "prepareMcp"
+  | "steer"
   | "checkpointSession"
   | "deliverInput"
   | "deleteSession"
@@ -417,6 +418,6 @@ export function createOutboundExecutionHostTransport(
       gateway.observeWaitWorkspaceHead(hostId, envelope.command.id),
     workspacePublication: (_handle, envelope) =>
       gateway.workspacePublication(hostId, envelope.command.id),
-    steer: unsupported("steer"),
+    steer: (_sessionId, envelope) => gateway.steer(hostId, envelope.command.id),
   };
 }

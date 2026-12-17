@@ -133,6 +133,7 @@ const ENROLL_ORIGIN = "https://maister.example.test";
 type TransportMode = "L" | "D" | "W" | "H";
 
 type InvocationRecord = {
+  pid?: number;
   method: string;
   sessionId?: string;
   requestSha256?: string;
@@ -1555,6 +1556,123 @@ describe.each<TransportMode>(["L", "D", "W", "H"])(
         await writeFile(wrapper, original);
       }
     }, 180_000);
+
+    it.runIf(mode === "W" || mode === "H")(
+      "IT-RPW-10 IT-EDGE-RPW-07 steers a busy Scratch turn with a file on its owning supervisor",
+      async () => {
+        const { db, projectId, runnerId, userId, supervisorRuntimeRoot, hostId } =
+          harness;
+        const wrapper = join(supervisorRuntimeRoot, "bin", "claude-agent-acp");
+        const original = await readFile(wrapper, "utf8");
+        const fixture = join(
+          SUPERVISOR_DIR,
+          "test",
+          "fixtures",
+          "mock-acp-lifecycle.mjs",
+        );
+        const logPath = join(supervisorRuntimeRoot, "busy-steer.jsonl");
+        let runId: string | undefined;
+        try {
+          await writeFile(
+            wrapper,
+            `#!/bin/sh\nexec '${process.execPath}' '${fixture}' --steering --controlled-prompt --lines 1 --invocation-log '${logPath}' "$@"\n`,
+          );
+          const current = await consumeLaunchGenerator(
+            launchScratchRunStaged({
+              body: {
+                projectId,
+                runnerId,
+                prompt: fixturePrompt("BUSY-" + mode),
+                baseBranch: "main",
+                visibility: "private",
+                reasoningEffort: "high",
+                attachments: [],
+              },
+              userId,
+            }),
+          );
+          runId = current;
+          await vi.waitFor(
+            async () => {
+              await advancePendingScratchWorkPass(db);
+              expect(
+                (await readScratchState(db, current)).scratch?.preCreateStage,
+              ).toBe("ready_for_create");
+            },
+            { timeout: 25000, interval: 150 },
+          );
+          await promoteNextPending({ db, pool: "flow" });
+          const adapter = await vi.waitFor(
+            async () => {
+              const call = (await readInvocations(logPath)).find(
+                (row) => row.method === "session/prompt",
+              );
+              if (!call?.pid)
+                throw new Error("Waiting for the fixture adapter's prompt");
+              expect(
+                (await listCommandsForRun(db, current)).find(
+                  (c) => c.kind === "session.prompt",
+                )?.state,
+              ).toBe("accepted");
+              return call.pid;
+            },
+            { timeout: 30000, interval: 200 },
+          );
+          const text = "Please check the attached file on the same turn.";
+          const reply = await sendScratchUserMessage({
+            runId: current,
+            body: {
+              content: text,
+              attachments: [{ kind: "file_path", value: "scratch-idle.txt" }],
+            },
+            operatorUserId: userId,
+          });
+          expect(reply.delivery).toBe("steered");
+          const commands = await listCommandsForRun(db, current);
+          const parent = commands.find((c) => c.kind === "session.prompt");
+          const steer = commands.find((c) => c.kind === "session.steer");
+          if (!parent || !steer) throw new Error("Missing steering turn");
+          expect(steer).toMatchObject({
+            state: "succeeded",
+            executionHostId: hostId,
+            executionAssignmentId: parent.executionAssignmentId,
+            assignmentEpoch: parent.assignmentEpoch,
+            targetSessionId: parent.targetSessionId,
+          });
+          expect(JSON.stringify(steer.payload)).not.toContain(text);
+          const { readPrivateLedgerRequest } =
+            await import("@/lib/execution-host/private-command-request");
+          const request = await readPrivateLedgerRequest(db, steer);
+          expect(request).toMatchObject({
+            parentCommandId: parent.id,
+            contentBlocks: expect.arrayContaining([
+              expect.objectContaining({
+                type: "text",
+                text: expect.stringContaining(text),
+              }),
+              expect.objectContaining({
+                type: "workspace_file_ref",
+                relativePath: "scratch-idle.txt",
+                ordinal: 0,
+              }),
+            ]),
+          });
+          process.kill(adapter, "SIGUSR1");
+          await harness.waitForWaitingForUser(current);
+          const calls = await readInvocations(logPath);
+          expect(
+            calls.filter((row) => row.method === "_session/steering/received"),
+          ).toHaveLength(1);
+          expect(calls.filter((row) => row.method === "steer/read")).toHaveLength(
+            1,
+          );
+        } finally {
+          await writeFile(wrapper, original);
+          if (runId) await stopScratchWorkbench(runId, { db, requestedBy: userId });
+        }
+      },
+      120_000,
+    );
 
     it("Scenarios 1–5: launch-options, initial turn, empty launch + 1st & 2nd subsequent text turns, Web restart restore, and supervisor restart restore", async () => {
       const { db, projectId, userId, runnerId, featureBranch, privateBranch } =

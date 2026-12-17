@@ -1,3 +1,4 @@
+import { normalizeWorkspaceRelativeFilePath } from "./repository-path";
 import { readProjectChecks, readProjectObservation } from "./project-checks";
 import { readDiscovery, readDiscoveryPreview } from "./execution-host-registration";
 import { readTransferWindow } from "./project-transfer";
@@ -113,6 +114,7 @@ type FencedCommandKind =
   | "session.delete"
   | "session.input"
   | "session.prompt"
+  | "session.steer"
   | "session.checkpoint";
 type FencedCommandEnvelope<Kind extends FencedCommandKind, Payload> = Readonly<{
   command: Readonly<{ id: string; kind: Kind; issuedAt: string }>;
@@ -311,6 +313,80 @@ type CheckpointSessionControl = Readonly<{
   operation: "checkpointSession";
   arguments: [target: string, envelope: FencedCommandEnvelope<"session.checkpoint", Record<string, never>>];
 }>;
+type SteerControl = Readonly<{
+  operation: "steer";
+  arguments: [
+    target: string,
+    envelope: FencedCommandEnvelope<
+      "session.steer",
+      ReturnType<typeof parseSteerPayload>
+    >,
+  ];
+}>;
+
+function validSteerBlock(block: unknown): boolean {
+  if (!block || typeof block !== "object" || !("type" in block)) return false;
+  if (block.type === "text")
+    return typeof exactRecord(block, ["type", "text"])?.text === "string";
+  const meta = ["name", "mimeType", "description"];
+  if (block.type !== "workspace_file_ref" && block.type !== "runtime_object")
+    return false;
+  const keys =
+    block.type === "workspace_file_ref"
+      ? ["relativePath", "ordinal"]
+      : ["objectId"];
+  if (
+    Object.keys(block).some((key) => !["type", ...keys, ...meta].includes(key))
+  )
+    return false;
+  for (const [key, value] of Object.entries(block)) {
+    if (
+      meta.includes(key) &&
+      (typeof value !== "string" ||
+        value.length > (key === "description" ? 4000 : 255) ||
+        (key !== "description" && !value))
+    )
+      return false;
+  }
+  if (block.type === "runtime_object")
+    return (
+      "name" in block &&
+      "objectId" in block &&
+      typeof block.objectId === "string" &&
+      executionHostCommandIdPattern.test(block.objectId)
+    );
+  return (
+    "relativePath" in block &&
+    typeof block.relativePath === "string" &&
+    normalizeWorkspaceRelativeFilePath(block.relativePath) !== null &&
+    "ordinal" in block &&
+    typeof block.ordinal === "number" &&
+    Number.isInteger(block.ordinal) &&
+    block.ordinal >= 0 &&
+    block.ordinal < 30
+  );
+}
+
+export function parseSteerPayload(
+  value: unknown,
+): Readonly<{ parentCommandId: string; contentBlocks: readonly unknown[] }> {
+  const body = exactRecord(value, ["parentCommandId", "contentBlocks"]);
+  if (
+    !body ||
+    typeof body.parentCommandId !== "string" ||
+    !executionHostCommandIdPattern.test(body.parentCommandId) ||
+    !Array.isArray(body.contentBlocks) ||
+    !body.contentBlocks.length ||
+    body.contentBlocks.length > 64 ||
+    !body.contentBlocks.every(validSteerBlock)
+  )
+    throw new Error("Invalid execution-host steering payload");
+  return {
+    parentCommandId: body.parentCommandId,
+    contentBlocks: body.contentBlocks,
+  };
+}
+
 type StartPromptControl = Readonly<{
   operation: "startPrompt";
   arguments: [
@@ -603,6 +679,7 @@ function readWorkspaceCancellation(
 export const executionHostLedgerOperations = [
   "cancelPrompt",
   "checkpointSession",
+  "steer",
   "workspacePublication",
   "observeWaitWorkspaceHead",
   "prepareMcp",
@@ -651,6 +728,7 @@ export type ExecutionHostControl =
   | ExecutionHostRead
   | ExecutionHostBindingControl
   | CancelPromptControl
+  | SteerControl
   | CheckpointSessionControl
   | Readonly<{
       operation: "workspacePublication";
@@ -849,6 +927,7 @@ export function permitsExecutionHostControl(
       workloadVariants.sendRetainedWorkspaceCommand.token,
     );
   if (
+    request.operation === "steer" ||
     request.operation === "workspacePublication" ||
     request.operation === "observeWaitWorkspaceHead"
   )
@@ -917,7 +996,11 @@ export function executionHostControlTimeoutMs(
     operation === "observeWaitWorkspaceHead"
   )
     return 30_000;
-  if (operation === "deleteSession" || operation === "checkpointSession")
+  if (
+    operation === "steer" ||
+    operation === "deleteSession" ||
+    operation === "checkpointSession"
+  )
     return 30_000;
   if (operation === "diagnostics") return 15_000;
   if (operation === "probeProjectFacade") return 15_000;
@@ -1425,6 +1508,7 @@ export function readWssCommand(value: unknown): ExecutionHostControlCommand {
   if (
     payload?.operation !== "cancelPrompt" &&
     payload?.operation !== "checkpointSession" &&
+    payload?.operation !== "steer" &&
     payload?.operation !== "deleteSession" &&
     payload?.operation !== "startPrompt" &&
     payload?.operation !== "deliverInput"
@@ -1438,6 +1522,20 @@ export function readWssCommand(value: unknown): ExecutionHostControlCommand {
     !/^[A-Za-z0-9_-]{1,128}$/u.test(args[0])
   )
     throw new Error("Invalid execution-host session control arguments");
+  if (payload.operation === "steer") {
+    const envelope = parseFencedCommand(args[1], "session.steer");
+    return {
+      ...context,
+      kind: "command",
+      payload: {
+        operation: "steer",
+        arguments: [
+          args[0],
+          { ...envelope, payload: parseSteerPayload(envelope.payload) },
+        ],
+      },
+    };
+  }
   if (payload.operation === "deliverInput") {
     const envelope = parseFencedCommand(args[1], "session.input");
     return {
@@ -1515,6 +1613,7 @@ export function ledgerCommandId(request: ExecutionHostControl): string | undefin
       return request.arguments[2].command.id;
     case "cancelPrompt":
     case "checkpointSession":
+    case "steer":
     case "deleteSession":
     case "startPrompt":
     case "deliverInput":

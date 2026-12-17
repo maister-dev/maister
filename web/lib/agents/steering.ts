@@ -23,9 +23,9 @@ import {
   agentTurns,
   executionAssignments,
   executionCommands,
-  runSessionIncarnations,
   runs,
 } from "@/lib/db/schema";
+import { canSteerPrompt } from "@/lib/execution-host/steer-admission";
 import { appendRunMessage } from "@/lib/execution-host/events/run-message-store";
 import {
   steerRequeueKey,
@@ -153,10 +153,6 @@ export async function acceptAgentSteer(
       .select()
       .from(executionCommands)
       .where(eq(executionCommands.id, parent.commandId));
-    const [incarnation] = await tx
-      .select()
-      .from(runSessionIncarnations)
-      .where(eq(runSessionIncarnations.id, parent.incarnationId));
 
     if (
       assignment?.state !== "active" ||
@@ -166,7 +162,10 @@ export async function acceptAgentSteer(
       !command.targetSessionId
     )
       return queue("no_active_turn");
-    if (incarnation?.steeringSupported !== true) return queue("unsupported");
+    if (
+      !(await canSteerPrompt(txDb, client.host, command, parent.incarnationId))
+    )
+      return queue("unsupported");
 
     const prepared = await client.prepareSteer(txDb, command.targetSessionId, {
       contentBlocks: [{ type: "text", text: prompt }],

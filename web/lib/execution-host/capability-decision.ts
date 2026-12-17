@@ -10,6 +10,7 @@ import {
   parseCapabilityEvidenceEnvelope,
   parseStructuredAskTuple,
 } from "../../../runtime/structured-ask-capability";
+import { workloadVariants } from "../../../runtime/execution-host-profile";
 import { MULTI_WINDOW_OBJECT_UPLOAD_CAPABILITY } from "../../../runtime/object-transfer-windows";
 import { executionAssignments, executionHosts } from "@/lib/db/schema";
 
@@ -184,7 +185,8 @@ export function evaluateHostCapability(
   // Step 2 & 4: transport / consumer-class separation.
   if (request.kind === "steer") {
     if (host.kind === "outbound") {
-      return lease!.effectiveOperations.includes("steer")
+      return lease!.effectiveOperations.includes("steer") &&
+        lease!.effectiveOperations.includes(workloadVariants.steer.token)
         ? { allowed: true, reason: "allowed" }
         : { allowed: false, reason: "steer_unsupported" };
     }

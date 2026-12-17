@@ -78,6 +78,7 @@ import { readActiveDeliveryLease } from "@/lib/execution-host/enrollment/session
 import { requireScratchFileSupport } from "./workspace-files";
 
 import { pgErrorOf } from "@/lib/db/pg-error";
+import { canSteerPrompt } from "@/lib/execution-host/steer-admission";
 import { evaluateHostCapability } from "@/lib/execution-host/capability-decision";
 import {
   resolveAmbientMemoryEnabled,
@@ -4408,22 +4409,8 @@ async function prepareBusyScratchSteer(
     ?.incarnationId;
 
   if (!parent || typeof incarnationId !== "string") return null;
-  const [incarnation] = await tx
-    .select({ steeringSupported: runSessionIncarnations.steeringSupported })
-    .from(runSessionIncarnations)
-    .where(eq(runSessionIncarnations.id, incarnationId));
-
-  if (incarnation?.steeringSupported !== true) return null;
-  if (input.client.host.kind === "outbound") {
-    const lease = await readActiveDeliveryLease(tx, input.client.host.id);
-
-    if (
-      !evaluateHostCapability(input.client.host, lease, { kind: "steer" })
-        .allowed
-    ) {
-      return null;
-    }
-  }
+  if (!(await canSteerPrompt(tx, input.client.host, parent, incarnationId)))
+    return null;
   const prepared = await input.client.prepareSteer(tx, input.hostSessionId, {
     contentBlocks: input.contentBlocks,
     parentCommandId: parent.id,

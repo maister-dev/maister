@@ -350,7 +350,7 @@ export async function executeWorkloadControl(
               });
               return;
             }
-            if (request.operation === "deliverInput" && status === 200) {
+            if ((request.operation === "deliverInput" || request.operation === "steer") && status === 200) {
               resolve({
                 status,
                 body: {
@@ -587,11 +587,13 @@ function workloadRequest(request: Exclude<JsonControl, { operation: "transferPro
     }
     case "cancelPrompt":
     case "checkpointSession":
+    case "steer":
     case "deliverInput": {
       const [target, envelope] = request.arguments;
       const action = {
         cancelPrompt: "cancel",
         checkpointSession: "checkpoint",
+        steer: "steer",
         deliverInput: "input",
       }[request.operation];
 

@@ -102,6 +102,21 @@ afterEach(() => {
 });
 
 describe("evaluateHostCapability (Decision A — 5-step evaluator)", () => {
+  it("IT-RPW-10 IT-EDGE-RPW-07 admits steering only for the negotiated method and version together", () => {
+    for (const operations of [
+      [],
+      ["steer"],
+      ["session.steer.v1"],
+      ["steer", "session.steer.v1"],
+    ]) {
+      const { host, lease } = outboundFixture({}, operations);
+      expect(
+        evaluateHostCapability(host, lease, { kind: "steer" }).allowed,
+        operations.join(","),
+      ).toBe(operations.length === 2);
+    }
+  });
+
   it("UT-SID-03 separates data_plane_media from ai_file_question so host-only publication and CLI/check forms work without MAISTER_STRUCTURED_ASK_FILE_RUNNERS", () => {
     const direct = directHost({
       dataPlane: DATA_PLANE,

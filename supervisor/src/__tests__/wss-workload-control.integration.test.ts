@@ -186,7 +186,7 @@ async function verifyPollFaultRecovery(
   }
 }
 
-it("IT-RPW-06 IT-EDGE-RPW-04 IT-RPW-03 IT-EDGE-RPW-02 IT-RPC-03 IT-EDGE-RPC-02 recovers a discarded WSS acceptance on reconnect and emits one completion", async () => {
+it("IT-RPW-10 IT-EDGE-RPW-07 IT-RPW-06 IT-EDGE-RPW-04 IT-RPW-03 IT-EDGE-RPW-02 IT-RPC-03 IT-EDGE-RPC-02 recovers a discarded WSS acceptance on reconnect and emits one completion", async () => {
   const root = await mkdtemp(join(tmpdir(), "eh-wss-"));
   const repository = join(root, "fixture-repository");
   await exec("git", ["init", "-b", "main", repository]);
@@ -214,7 +214,15 @@ it("IT-RPW-06 IT-EDGE-RPW-04 IT-RPW-03 IT-EDGE-RPW-02 IT-RPC-03 IT-EDGE-RPC-02 r
   );
   const host = await bootHost({
     runtimeRoot: root,
-    fixtureArgs: ["--hang", "--hang-permission", "--lines", "1"],
+    fixtureArgs: [
+      "--hang",
+      "--hang-permission",
+      "--lines",
+      "1",
+      "--steering",
+      "--invocation-log",
+      join(root, "steers.log"),
+    ],
   });
   const privateSocket = join(root, "workload.sock");
   const connectorState = join(root, "connector");
@@ -249,6 +257,8 @@ it("IT-RPW-06 IT-EDGE-RPW-04 IT-RPW-03 IT-EDGE-RPW-02 IT-RPC-03 IT-EDGE-RPC-02 r
       "capabilities",
       "createSession",
       "startPrompt",
+      "steer",
+      "session.steer.v1",
       "deliverInput",
       "deleteSession",
       "listSessionsForRun",
@@ -983,6 +993,52 @@ it("IT-RPW-06 IT-EDGE-RPW-04 IT-RPW-03 IT-EDGE-RPW-02 IT-RPC-03 IT-EDGE-RPC-02 r
       status: 200,
       body: { ok: true, replayed: true },
     });
+    // Each lost acknowledgment must replay from the other transport without
+    // injecting into a later turn, even on a single-slot supervisor.
+    for (const [send, replay] of [
+      [invoke, poll],
+      [poll, invoke],
+    ] as const) {
+      const request = envelope("session.steer", prompt.fence, {
+        parentCommandId: prompt.command.id,
+        contentBlocks: [
+          { type: "text", text: "Check the scope." },
+          { type: "text", text: "Keep the current branch." },
+        ],
+      });
+      const steer = { operation: "steer", arguments: [sessionId, request] };
+      expect(await send(steer)).toMatchObject({
+        status: 200,
+        body: {
+          outcome: "injected",
+          parentCommandId: prompt.command.id,
+          replayed: false,
+        },
+      });
+      expect(await replay(steer)).toMatchObject({
+        status: 200,
+        body: {
+          outcome: "injected",
+          parentCommandId: prompt.command.id,
+          replayed: true,
+        },
+      });
+    }
+    const wrong = envelope("session.steer", prompt.fence, {
+      parentCommandId: randomUUID(),
+      contentBlocks: [{ type: "text", text: "Refuse this stale steer." }],
+    });
+    expect(
+      await invoke({ operation: "steer", arguments: [sessionId, wrong] }),
+    ).toMatchObject({
+      status: 409,
+      body: { details: { reason: "steer_no_active_turn" } },
+    });
+    expect(
+      (await readFile(join(root, "steers.log"), "utf8"))
+        .split("\n")
+        .filter((line) => line.includes("_session/steering/received")),
+    ).toHaveLength(2);
     const streamId = host.hostState.getRuntimeEventStreamId();
     const firstPage = await invoke({
       operation: "streamRuntimeEvents",

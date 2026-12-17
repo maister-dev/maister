@@ -152,11 +152,32 @@ export async function issueCommand<TPayload>(
     driverless: input.driverless ?? false,
     now: input.now,
   };
-  const lease = input.host.kind === "outbound" && isPrivateCommandKind(input.kind)
-    ? await readActiveDeliveryLease(db, input.host.id) : undefined;
-  const row = lease && isPrivateCommandKind(input.kind) && acceptsPrivateRequest(input.kind, lease.effectiveOperations)
-    ? await insertPrivateCommand(db, { ...request, kind: input.kind })
-    : await insertCommand(db, request);
+  const lease =
+    input.host.kind === "outbound" && isPrivateCommandKind(input.kind)
+      ? await readActiveDeliveryLease(db, input.host.id)
+      : undefined;
+  if (
+    input.host.kind === "outbound" &&
+    input.kind === "session.steer" &&
+    (!lease || !acceptsPrivateRequest(input.kind, lease.effectiveOperations))
+  )
+    throw new MaisterError(
+      "EXECUTOR_UNAVAILABLE",
+      "The assigned supervisor no longer accepts steering",
+      {
+        details: {
+          reason: "steer_unsupported",
+          transport: "not_sent",
+          hostId: input.host.id,
+        },
+      },
+    );
+  const row =
+    lease &&
+    isPrivateCommandKind(input.kind) &&
+    acceptsPrivateRequest(input.kind, lease.effectiveOperations)
+      ? await insertPrivateCommand(db, { ...request, kind: input.kind })
+      : await insertCommand(db, request);
 
   logger.debug(
     {

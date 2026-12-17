@@ -19,6 +19,7 @@ import { z } from "zod";
 import {
   executionHostLedgerOperations,
   parsePermissionInput,
+  parseSteerPayload,
 } from "../../../../runtime/execution-host-control";
 import { canReconcileWorkspaceCommand } from "../../../../runtime/workspace-prepare";
 
@@ -48,7 +49,13 @@ import { assertSyncResolverOwner, assertSyncResolverRunner } from "../project-pl
 import { RetainedWorkspaceSyncSchema } from "../workspace-prepare-schema";
 import { assertOutboundGitAuthority } from "../workspace-checkpoint";
 import { assertWorkspaceRunAuthority } from "../workspace-input-authority";
-import { admitsCommandEffect, admitsPreparationStop, isAddressedRetainedWorkspaceCommand } from "../command-authority";
+import {
+  admitsCommandEffect,
+  admitsPreparationStop,
+  isAddressedRetainedWorkspaceCommand,
+  requiresOrdinaryReceipt,
+} from "../command-authority";
+import { evaluateAssignmentCapability } from "../capability-decision";
 import { isPrivateCommandKind, readPrivateLedgerRequest } from "../private-command-request";
 import { requireAppliedProjectBinding } from "../project-binding-delivery";
 
@@ -72,6 +79,7 @@ const ledgerCommandKinds = {
   workspacePublication: "workspace.publication",
   observeWaitWorkspaceHead: "workspace.observe_head",
   prepareMcp: "mcp.prepare",
+  steer: "session.steer",
   checkpointSession: "session.checkpoint",
   createSession: "session.create",
   deleteSession: "session.delete",
@@ -358,6 +366,60 @@ export async function readLedgerCommand(
       );
   }
 
+  if (
+    request.operation === "steer" &&
+    !requiresOrdinaryReceipt(owner.command)
+  ) {
+    const steer = parseSteerPayload(payload);
+    const [parent] = await db
+      .select({ id: executionCommands.id })
+      .from(executionCommands)
+      .where(
+        and(
+          eq(executionCommands.id, steer.parentCommandId),
+          eq(executionCommands.kind, "session.prompt"),
+          eq(executionCommands.runId, owner.command.runId),
+          eq(executionCommands.executionAssignmentId, owner.assignment.id),
+          eq(executionCommands.assignmentEpoch, owner.assignment.epoch),
+          eq(executionCommands.executionHostId, hostId),
+          eq(executionCommands.targetSessionId, target!),
+          eq(executionCommands.state, "accepted"),
+        ),
+      );
+    if (!parent)
+      throw unavailable(
+        "steer_no_active_turn",
+        "The steering turn is no longer active",
+      );
+    const media = steer.contentBlocks.filter(
+      (block) =>
+        block &&
+        typeof block === "object" &&
+        "type" in block &&
+        block.type !== "text",
+    );
+    if (media.length) {
+      const decision = await evaluateAssignmentCapability(
+        db,
+        owner.assignment.id,
+        {
+          kind: "data_plane_media",
+          requireWorkspaceFileRef: media.some(
+            (block) =>
+              block &&
+              typeof block === "object" &&
+              "type" in block &&
+              block.type === "workspace_file_ref",
+          ),
+        },
+      );
+      if (!decision.allowed)
+        throw unavailable(
+          decision.reason,
+          "The active supervisor cannot deliver these steering attachments",
+        );
+    }
+  }
   const command: typeof owner.command = { ...owner.command, payload };
   return { owner: { ...owner, command }, target };
 }
@@ -568,6 +630,19 @@ export function renderLedgerControl(
           command: { ...identity, kind: "runtime_object.delete" },
           fence,
           payload: { generation },
+        },
+      ],
+    };
+  }
+  if (request.operation === "steer") {
+    return {
+      operation: "steer",
+      arguments: [
+        target,
+        {
+          command: { ...identity, kind: "session.steer" },
+          fence,
+          payload: parseSteerPayload(command.payload),
         },
       ],
     };

@@ -137,6 +137,7 @@ components:
                 - retireProjectOperation
                 - cancelPrompt
                 - checkpointSession
+                - steer
                 - prepareMcp
                 - workspacePublication
                 - observeWaitWorkspaceHead
@@ -237,6 +238,7 @@ components:
                 - retireProjectOperation
                 - cancelPrompt
                 - checkpointSession
+                - steer
                 - prepareMcp
                 - workspacePublication
                 - observeWaitWorkspaceHead

@@ -727,6 +727,13 @@ export function createExecutionHostWssGateway(
           request.operation,
           "command_receipt_pending",
         );
+      if (
+        request.operation === "steer" &&
+        receipt.httpStatus === 200 &&
+        receipt.body &&
+        typeof receipt.body === "object"
+      )
+        return { status: 200, body: { ...receipt.body, replayed: true } };
       return {
         status: receipt.httpStatus,
         body: receipt.httpStatus === 204 ? null : receipt.body,
@@ -912,6 +919,28 @@ export function createExecutionHostWssGateway(
     if (!receipt.success)
       throw unknownCommandOutcome("prepareMcp", "invalid_mcp_receipt");
     return receipt.data;
+  }
+
+  async function steer(hostId: string, commandId: string) {
+    const { result, control } = await sendLedgerCommand(hostId, {
+      operation: "steer",
+      arguments: [commandId],
+    });
+    if (control?.operation !== "steer" || result.status !== 200)
+      throw unknownCommandOutcome("steer", "invalid_steer_receipt");
+    const reply = z
+      .strictObject({
+        outcome: z.literal("injected"),
+        parentCommandId: z.literal(
+          control.arguments[1].payload.parentCommandId,
+        ),
+        latencyMs: z.int().nonnegative(),
+        replayed: z.boolean(),
+      })
+      .safeParse(result.body);
+    if (!reply.success)
+      throw unknownCommandOutcome("steer", "invalid_steer_receipt");
+    return reply.data;
   }
 
   async function checkpointSession(hostId: string, commandId: string) {
@@ -2130,6 +2159,7 @@ export function createExecutionHostWssGateway(
     prepareMcp,
     workspacePublication,
     observeWaitWorkspaceHead,
+    steer,
     checkpointSession,
     retireCommand,
     reserveRuntimeObject,
