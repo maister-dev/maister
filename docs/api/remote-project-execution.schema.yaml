@@ -729,7 +729,7 @@ definitions:
     required: [variant, action, actorId, claimId, fence, runId, assignmentId, assignmentEpoch, hostId, storeId, checkpointId, expectedTree]
     properties:
       variant: {"const":"workspace.git.recovery.v1"}
-      action: {"enum":["restart","rework","gate_chat_rollback","takeover_return","gate_chat_baseline"]}
+      action: {"enum":["restart","rework","gate_chat_rollback","takeover_return","gate_chat_baseline","dirty_resolution"]}
       actorId: {"$ref":"#/definitions/Id"}
       claimId: {"$ref":"#/definitions/Id"}
       fence: {"$ref":"#/definitions/Positive"}
@@ -740,6 +740,17 @@ definitions:
       storeId: {"$ref":"#/definitions/Id"}
       checkpointId: {"$ref":"#/definitions/Uuid"}
       expectedTree: {"$ref":"#/definitions/Sha"}
+      choice: { enum: [commit, discard, proceed] }
+      expectedHead: { $ref: "#/definitions/Sha" }
+      indexDigest: { type: string, pattern: '^[0-9a-f]{64}$' }
+    if: { required: [action], properties: { action: { const: dirty_resolution } } }
+    then: { required: [choice, expectedHead, indexDigest] }
+    else:
+      not:
+        anyOf:
+          - { required: [choice] }
+          - { required: [expectedHead] }
+          - { required: [indexDigest] }
   Workspace:
     type: object
     additionalProperties: false
@@ -747,8 +758,9 @@ definitions:
     properties:
       handle: {"$ref":"#/definitions/Id"}
       generation: {"$ref":"#/definitions/Positive"}
-      recovery: {"allOf":[{"$ref":"#/definitions/Recovery"},{"properties":{"action":{"not":{"const":"gate_chat_rollback"}}}}]}
+      recovery: {"allOf":[{"$ref":"#/definitions/Recovery"},{"properties":{"action":{"enum":["gate_chat_baseline","dirty_resolution"]}}}]}
   Restore:
+    not: { required: [policy, recovery] }
     type: object
     additionalProperties: false
     required: [handle, generation, checkpointId]
@@ -757,7 +769,7 @@ definitions:
       generation: {"$ref":"#/definitions/Positive"}
       checkpointId: {"$ref":"#/definitions/Uuid"}
       policy: {"const":"fresh-attempt"}
-      recovery: {"allOf":[{"$ref":"#/definitions/Recovery"},{"properties":{"action":{"not":{"const":"gate_chat_baseline"}}}}]}
+      recovery: {"allOf":[{"$ref":"#/definitions/Recovery"},{"properties":{"action":{"enum":["restart","rework","takeover_return","gate_chat_rollback"]}}}]}
   Publish:
     type: object
     additionalProperties: false

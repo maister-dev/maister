@@ -72,10 +72,21 @@ test("remote project design keeps one closed profile separate from live Stage D 
     assert.equal(check("Browse", { ...examples.Browse, sourceRevision }), false);
   }
   assert.equal(check("Browse", { ...examples.Browse, grantRevision: "0" }), false);
-  const recovery = examples.Recovery;
+  const dirty = { ...examples.Recovery, action: "dirty_resolution", choice: "discard",
+    expectedHead: "a".repeat(40), indexDigest: "b".repeat(64) };
+  assert.equal(check("Workspace", { ...examples.Workspace, recovery: dirty }), true);
+  assert.equal(check("Workspace", { ...examples.Workspace, recovery: { ...dirty, choice: "unknown" } }), false);
+  assert.equal(check("Workspace", { ...examples.Workspace, recovery: examples.Recovery }), false);
+  assert.equal(check("Restore", { ...examples.Restore, recovery: examples.Recovery }), false);
   for (const schema of ["Workspace", "Restore"]) {
+    const recovery = schema === "Workspace" ? { ...examples.Recovery, action: "gate_chat_baseline" } : examples.Recovery;
     const command = { ...examples[schema], recovery };
+    delete command.policy;
+    assert.equal(check(schema, { ...command, recovery: { ...recovery, action:
+      schema === "Workspace" ? "gate_chat_rollback" : "gate_chat_baseline" } }), false);
     assert.equal(check(schema, command), true);
+    if (schema === "Restore")
+      assert.ok(check(schema, { ...command, recovery: { ...recovery, action: "gate_chat_rollback" } }));
     assert.equal(check(schema, { ...command, recovery: { ...recovery, fence: 0 } }), false);
     assert.equal(check(schema, { ...command, recovery: { ...recovery, expectedTree: undefined } }), false);
     assert.equal(check(schema, { ...command, recovery: { ...recovery, action: "unclaimed" } }), false);
@@ -140,12 +151,6 @@ test("remote project design keeps one closed profile separate from live Stage D 
   assert.equal(check("EnvRefProbe", { ...examples.EnvRefProbe, envRefNames: ["FOO", "FOO"] }), false);
   assert.equal(check("Presence", { ...examples.Presence, present: { FOO: "value" } }), false);
   assert.equal(check("McpProbe", { ...examples.McpProbe, bindingId: undefined }), false);
-  for (const [kind, action] of [["Workspace", "gate_chat_baseline"], ["Restore", "gate_chat_rollback"]]) {
-    const claim = { ...recovery, action };
-    assert.ok(check(kind, { ...examples[kind], recovery: claim }));
-    const other = kind === "Workspace" ? "Restore" : "Workspace";
-    assert.equal(check(other, { ...examples[other], recovery: claim }), false);
-  }
   for (const ordinal of [0, 29, -1, 30]) {
     assert.equal(check("Block", { type: "workspace_file_ref", relativePath: "file", ordinal }), ordinal >= 0 && ordinal <= 29);
   }

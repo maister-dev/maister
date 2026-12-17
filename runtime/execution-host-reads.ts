@@ -255,6 +255,8 @@ function readWorkspaceSummaryQuery(value: unknown): WorkspaceChangeSummaryQuery 
   const { fingerprint, ...range } = value as Record<string, unknown>;
   const query = readWorkspaceDiffQuery(range);
   if (fingerprint === undefined) return query;
+  if (fingerprint === "current" && !query.base && !query.checkpointId)
+    return { ...query, fingerprint };
   if (fingerprint === "restart" && query.checkpointId)
     return { ...query, fingerprint };
   if (fingerprint !== "review" || query.base === undefined)

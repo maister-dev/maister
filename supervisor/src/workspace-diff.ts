@@ -22,6 +22,7 @@ import { SupervisorError } from "./types";
 import { sealWorkspaceOutput } from "./workspace-output-object";
 import {
   inspectOwnedRestart,
+  inspectOwnedGitState,
   resolveOwnedCheckpoint,
 } from "./workspace-git-checkpoint";
 import { withPreparedGitIndex } from "./workspace-git-index";
@@ -207,9 +208,13 @@ export async function readWorkspaceChangeSummary(
     state,
     query,
     async (workspace, git, baseCommit) => {
+      const inspect = () =>
+        query.fingerprint === "current"
+          ? inspectOwnedGitState({ workspace, git }, baseCommit, baseCommit)
+          : inspectOwnedRestart({ workspace, git }, baseCommit);
       const restart =
-        query.fingerprint === "restart"
-          ? await inspectOwnedRestart({ workspace, git }, baseCommit)
+        query.fingerprint === "restart" || query.fingerprint === "current"
+          ? await inspect()
           : null;
       const { files, review } = await inspectWorkspaceReview(
         workspace,
@@ -218,10 +223,7 @@ export async function readWorkspaceChangeSummary(
         query.fingerprint === "review" ? "review" : undefined,
       );
       if (restart) {
-        const verified = await inspectOwnedRestart(
-          { workspace, git },
-          baseCommit,
-        );
+        const verified = await inspect();
         if (
           verified.head !== restart.head ||
           verified.tree !== restart.tree ||

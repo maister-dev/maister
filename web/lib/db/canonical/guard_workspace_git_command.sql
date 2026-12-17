@@ -45,15 +45,38 @@ BEGIN
         AND NEW.payload->'recovery'->>'claimId'<>''
         AND NEW.payload->'recovery'->>'expectedTree' ~ '^([0-9a-f]{40}|[0-9a-f]{64})$'
         AND NOT (NEW.payload ? 'policy')
-        AND NEW.kind='workspace.restore'
-        AND NEW.payload->'recovery'->>'checkpointId'=NEW.payload->>'checkpointId'
-        AND NEW.payload->'recovery'->>'action'='restart'
-        AND r.status IN ('Failed','Crashed') AND a.state='released'
-        AND EXISTS (
-          SELECT 1 FROM node_attempts n
-          WHERE n.id=w.git_recovery_claim->>'attemptId' AND n.run_id=r.id
-            AND n.node_id=r.current_step_id AND n.checkpoint_ref='host-checkpoint:'||(NEW.payload->>'checkpointId')
-            AND (n.status='Failed' OR (n.status='Running' AND n.ended_at IS NULL))
+        AND (
+          (
+            NEW.kind='workspace.restore'
+            AND NEW.payload->'recovery'->>'checkpointId'=NEW.payload->>'checkpointId'
+            AND NEW.payload->'recovery'->>'action'='restart'
+            AND r.status IN ('Failed','Crashed') AND a.state='released'
+            AND EXISTS (
+              SELECT 1 FROM node_attempts n
+              WHERE n.id=w.git_recovery_claim->>'attemptId' AND n.run_id=r.id
+                AND n.node_id=r.current_step_id AND n.checkpoint_ref='host-checkpoint:'||(NEW.payload->>'checkpointId')
+                AND (n.status='Failed' OR (n.status='Running' AND n.ended_at IS NULL))
+            )
+          ) OR (
+            NEW.kind='workspace.checkpoint'
+            AND NEW.payload->'recovery'->>'checkpointId'=NEW.id
+            AND NEW.payload->'recovery'->>'action'='dirty_resolution'
+            AND NEW.payload->'recovery'->>'choice' IN ('commit','discard','proceed')
+            AND NEW.payload->'recovery'->>'expectedHead' ~ '^([0-9a-f]{40}|[0-9a-f]{64})$'
+            AND NEW.payload->'recovery'->>'indexDigest' ~ '^[0-9a-f]{64}$'
+            AND r.status IN ('NeedsInput','NeedsInputIdle') AND a.state IN ('active','released')
+            AND EXISTS (
+              SELECT 1 FROM hitl_requests pause
+              JOIN node_attempts n ON n.run_id=pause.run_id AND n.node_id=pause.step_id
+              WHERE pause.id=NEW.payload->'recovery'->>'claimId' AND pause.run_id=r.id
+                AND pause.kind='human' AND pause.responded_at IS NULL AND pause.response IS NULL
+                AND pause.dirty_resolution IS NULL AND pause.step_id=r.current_step_id
+                AND n.id=w.git_recovery_claim->>'attemptId' AND n.status='NeedsInput'
+                AND NOT EXISTS (
+                  SELECT 1 FROM gate_chat_turns chat WHERE chat.hitl_request_id=pause.id AND chat.state='pending'
+                )
+            )
+          )
         )
     ) THEN
       RAISE EXCEPTION 'Workspace recovery requires the current retained Git claim'

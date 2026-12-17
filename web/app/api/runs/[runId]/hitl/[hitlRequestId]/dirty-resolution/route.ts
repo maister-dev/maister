@@ -100,6 +100,7 @@ export async function POST(
     }
 
     const result = await resolveDirtyWorktree({
+      actorId: user.id,
       runId,
       hitlRequestId,
       choice: parsed.data.choice,

@@ -631,6 +631,15 @@ describe("session.steer through the bound client (ADR-182)", () => {
 
   it("marks a fenced steer fenced through the same hook", async () => {
     const held = await heldPrompt("steer-fenced");
+    // Commit the command while the assignment is current, then lose ownership
+    // in the delivery window. New commands must fail before transport.
+    const prepared = await db.transaction((tx) =>
+      held.client.prepareSteer(
+        tx as unknown as Db,
+        held.hostSessionId,
+        steerPayload(held.parentCommandId),
+      ),
+    );
     const successor = await db.transaction((tx) =>
       mintAssignment(tx as unknown as Db, {
         runId: held.runId,
@@ -642,13 +651,18 @@ describe("session.steer through the bound client (ADR-182)", () => {
 
     // Any epoch-2 command advances the host's fence for the run.
     await clientTwo.createSession({ ...CREATE_PAYLOAD, sessionName: "epoch2" });
-    const prepared = await db.transaction((tx) =>
-      held.client.prepareSteer(
-        tx as unknown as Db,
-        held.hostSessionId,
-        steerPayload(held.parentCommandId),
+    await expect(
+      db.transaction((tx) =>
+        held.client.prepareSteer(
+          tx as unknown as Db,
+          held.hostSessionId,
+          steerPayload(held.parentCommandId),
+        ),
       ),
-    );
+    ).rejects.toMatchObject({
+      code: "CONFLICT",
+      details: { reason: "assignment_fenced" },
+    });
     const seenInReject: Array<string | undefined> = [];
 
     await expect(

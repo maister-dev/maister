@@ -20,39 +20,44 @@ const identity = {
   checkpointId,
   expectedTree: sha,
 };
-export const recoveryClaimSchema = z.strictObject({
+const checkpointRecovery = z.strictObject({
+  ...identity,
+  action: z.literal("gate_chat_baseline"),
+});
+export const dirtyRecoverySchema = z.strictObject({
+  ...identity,
+  action: z.literal("dirty_resolution"),
+  choice: z.enum(["commit", "discard", "proceed"]),
+  expectedHead: sha,
+  indexDigest: z.string().regex(/^[0-9a-f]{64}$/u),
+});
+export type DirtyRecovery = z.infer<typeof dirtyRecoverySchema>;
+const restoreRecovery = z.strictObject({
   ...identity,
   action: z.enum([
     "restart",
     "rework",
     "takeover_return",
-    "gate_chat_baseline",
     "gate_chat_rollback",
   ]),
 });
+export const recoveryClaimSchema = z.union([
+  restoreRecovery,
+  checkpointRecovery,
+  dirtyRecoverySchema,
+]);
 export type RecoveryClaim = z.infer<typeof recoveryClaimSchema>;
 
 export const checkpointPayloadSchema = z.strictObject({
   generation,
-  recovery: recoveryClaimSchema
-    .extend({ action: z.literal("gate_chat_baseline") })
-    .optional(),
+  recovery: z.union([checkpointRecovery, dirtyRecoverySchema]).optional(),
 });
 export const restorePayloadSchema = z
   .strictObject({
     generation,
     checkpointId,
     policy: z.literal("fresh-attempt").optional(),
-    recovery: recoveryClaimSchema
-      .extend({
-        action: z.enum([
-          "restart",
-          "rework",
-          "takeover_return",
-          "gate_chat_rollback",
-        ]),
-      })
-      .optional(),
+    recovery: restoreRecovery.optional(),
   })
   .refine(
     (value) =>

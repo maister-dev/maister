@@ -139,16 +139,38 @@ export async function admitsRecovery(
     claim.hostId !== command.executionHostId ||
     claim.storeId !== storeId ||
     w.workspaceGeneration !== command.payload.generation ||
-    w.executionWorkspaceId !== command.targetSessionId ||
-    claim.checkpointId !== command.payload.checkpointId ||
-    command.kind !== "workspace.restore" ||
-    claim.action !== "restart" ||
-    a.state !== "released" ||
-    (status !== "Failed" && status !== "Crashed")
+    w.executionWorkspaceId !== command.targetSessionId
   )
     return false;
-  const current =
-    await db.execute(sql`SELECT 1 FROM node_attempts n WHERE n.run_id=${command.runId} AND n.id=${recorded.attemptId}
+  if (claim.action === "dirty_resolution") {
+    if (
+      claim.checkpointId !== command.id ||
+      command.kind !== "workspace.checkpoint" ||
+      (status !== "NeedsInput" && status !== "NeedsInputIdle") ||
+      (a.state !== "active" && a.state !== "released")
+    )
+      return false;
+    const current = await db.execute(sql`SELECT 1 FROM hitl_requests pause
+      JOIN node_attempts n ON n.run_id=pause.run_id AND n.node_id=pause.step_id
+      WHERE pause.run_id=${command.runId} AND pause.id=${claim.claimId} AND pause.step_id=${step}
+        AND pause.kind='human' AND pause.responded_at IS NULL AND pause.response IS NULL
+        AND pause.dirty_resolution IS NULL AND n.id=${recorded.attemptId} AND n.status='NeedsInput'
+        AND NOT EXISTS (SELECT 1 FROM gate_chat_turns chat WHERE chat.hitl_request_id=pause.id AND chat.state='pending')`);
+    if (!current.rowCount) return false;
+    await assertTaskLaunchUserAuthority(db, w.projectId, claim.actorId, [
+      "answerHitl",
+    ]);
+  } else {
+    if (
+      claim.checkpointId !== command.payload.checkpointId ||
+      command.kind !== "workspace.restore" ||
+      claim.action !== "restart" ||
+      a.state !== "released" ||
+      (status !== "Failed" && status !== "Crashed")
+    )
+      return false;
+    const current =
+      await db.execute(sql`SELECT 1 FROM node_attempts n WHERE n.run_id=${command.runId} AND n.id=${recorded.attemptId}
     AND n.node_id=${step} AND n.checkpoint_ref=${WORKSPACE_GIT_CHECKPOINT_PREFIX + claim.checkpointId}
     AND (n.status='Failed' OR (n.status='Running' AND n.ended_at IS NULL))`);
   if (!current.rowCount) return false;
@@ -156,6 +178,7 @@ export async function admitsRecovery(
     "recoverRun",
     "readRepoFiles",
   ]);
+  }
   // Resolving the launch principal loads the host client, which itself imports command authority.
   const { assertRecoveryPrincipal } =
     await import("./workspace-input-authority");

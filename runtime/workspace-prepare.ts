@@ -85,7 +85,7 @@ export type WorkspaceChangeSummaryQuery = Readonly<{
   generation: number;
   base?: string;
   checkpointId?: string;
-  fingerprint?: "review" | "restart";
+  fingerprint?: "review" | "restart" | "current";
 }>;
 export type WorkspaceChangeSummary = Readonly<{
   handle: string;

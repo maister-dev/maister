@@ -191,7 +191,8 @@ export async function validateWorkspaceRead(
         result.data.checkpointId === range.checkpointId &&
         (range.base === undefined || result.data.baseCommit === range.base) &&
         (result.data.restart !== undefined) ===
-          (range.fingerprint === "restart") &&
+          (range.fingerprint === "restart" ||
+            range.fingerprint === "current") &&
         (result.data.sha256 !== undefined) === (range.fingerprint === "review")
       )
         return;

@@ -5,10 +5,15 @@ import type { ExecutionCommand } from "@/lib/db/schema";
 
 import { randomUUID } from "node:crypto";
 import pino from "pino";
-import { eq } from "drizzle-orm";
+import { and, eq, isNull } from "drizzle-orm";
 import { WORKSPACE_GIT_RECOVERY } from "../../../runtime/execution-host-profile";
-import { recoveryClaimSchema } from "../../../runtime/workspace-recovery";
-import { runs, workspaces } from "@/lib/db/schema";
+import {
+  recoveryClaimSchema,
+  dirtyRecoverySchema,
+  type DirtyRecovery,
+} from "../../../runtime/workspace-recovery";
+import { runs, workspaces, hitlRequests, nodeAttempts } from "@/lib/db/schema";
+import { readAddressedWorkspaceChangeSummary } from "./workspace-preparation";
 import { loadNodeRestartCheckpointPreview } from "@/lib/runs/node-restart-checkpoint";
 import { loadFailedNodeRestartTarget } from "@/lib/runs/failed-node-restart";
 import { assertTaskLaunchUserAuthority } from "@/lib/tasks/launch-authority";
@@ -188,4 +193,145 @@ export async function consumeRestartSettlement(
     "Verified workspace recovery",
   );
   return true;
+}
+
+type ReviewDecision = Readonly<{
+  runId: string;
+  hitlRequestId: string;
+  actorId: string;
+  choice: DirtyRecovery["choice"];
+}>;
+
+/** Keep the pause unanswered until terminal evidence arrives. A retry can
+ * join an existing decision but cannot change it under a pending writer. */
+export async function reserveDirtyDecision(
+  db: Db,
+  input: ReviewDecision,
+): Promise<ExecutionCommand> {
+  const { runId, actorId, hitlRequestId, choice } = input;
+  const original = await recoveryOwner(db, runId);
+  const summary = original.workspace.gitRecoveryClaim
+    ? null
+    : await readAddressedWorkspaceChangeSummary(
+        db,
+        original.workspace,
+        { fingerprint: "current" },
+        AbortSignal.timeout(20_000),
+      );
+  return db.transaction(async (tx) => {
+    await tx
+      .select({ id: runs.id })
+      .from(runs)
+      .where(eq(runs.id, runId))
+      .for("no key update");
+    const [pause] = await tx
+      .select()
+      .from(hitlRequests)
+      .where(
+        and(
+          eq(hitlRequests.runId, runId),
+          eq(hitlRequests.id, hitlRequestId),
+          eq(hitlRequests.kind, "human"),
+          isNull(hitlRequests.respondedAt),
+          isNull(hitlRequests.response),
+          isNull(hitlRequests.dirtyResolution),
+        ),
+      )
+      .for("update");
+    if (!pause) staleRecovery();
+    await tx
+      .select({ id: workspaces.id })
+      .from(workspaces)
+      .where(eq(workspaces.runId, runId))
+      .for("update");
+    const {
+      workspace: w,
+      assignment,
+      host,
+      storeId,
+      step,
+    } = await recoveryOwner(tx, runId);
+    if (
+      !w.executionWorkspaceId ||
+      !w.workspaceGeneration ||
+      step !== pause.stepId
+    )
+      staleRecovery();
+    const prior = w.gitRecoveryClaim;
+    if (prior) {
+      const command = await getCommand(tx, prior.commandId);
+      if (
+        !command ||
+        prior.recovery.action !== "dirty_resolution" ||
+        prior.recovery.claimId !== hitlRequestId ||
+        prior.recovery.actorId !== actorId ||
+        prior.recovery.choice !== choice ||
+        !(await admitsRecovery(tx, command))
+      )
+        staleRecovery();
+      return command;
+    }
+    const state = summary?.restart;
+    if (
+      !state ||
+      summary.generation !== w.workspaceGeneration ||
+      summary.handle !== w.executionWorkspaceId ||
+      original.assignment.id !== assignment.id ||
+      original.storeId !== storeId ||
+      original.workspace.retainedFence !== w.retainedFence
+    )
+      staleRecovery();
+    const [attempt, other] = await tx
+      .select({ id: nodeAttempts.id })
+      .from(nodeAttempts)
+      .where(
+        and(
+          eq(nodeAttempts.runId, runId),
+          eq(nodeAttempts.nodeId, step),
+          eq(nodeAttempts.status, "NeedsInput"),
+        ),
+      )
+      .limit(2);
+    if (!attempt || other) staleRecovery();
+    const commandId = randomUUID();
+    const recovery = dirtyRecoverySchema.parse({
+      variant: WORKSPACE_GIT_RECOVERY,
+      action: "dirty_resolution",
+      actorId,
+      claimId: hitlRequestId,
+      choice,
+      fence: w.retainedFence + 1,
+      runId,
+      assignmentId: assignment.id,
+      assignmentEpoch: assignment.epoch,
+      hostId: host.id,
+      storeId,
+      checkpointId: commandId,
+      expectedTree: state.tree,
+      expectedHead: state.head,
+      indexDigest: state.indexDigest,
+    });
+    await tx
+      .update(workspaces)
+      .set({
+        retainedFence: recovery.fence,
+        gitRecoveryClaim: { commandId, attemptId: attempt.id, recovery },
+      })
+      .where(eq(workspaces.id, w.id));
+    const { row } = await issueCommand(tx, {
+      id: commandId,
+      host,
+      assignment,
+      kind: "workspace.checkpoint",
+      targetSessionId: w.executionWorkspaceId,
+      maxAttempts: COMMAND_POLICY["workspace.checkpoint"].maxAttempts,
+      driverless: true,
+      payload: { generation: w.workspaceGeneration, recovery },
+    });
+    log.info(
+      { runId, hitlRequestId, choice, commandId },
+      "Reserved a review workspace decision",
+    );
+    return row;
+  });
 }

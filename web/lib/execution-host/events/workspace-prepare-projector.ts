@@ -3,6 +3,7 @@ import "server-only";
 import type { Db } from "../db";
 import type { ExecutionCommand, ExecutionEvent } from "@/lib/db/schema";
 
+import { dirtyRecoverySchema } from "../../../../runtime/workspace-recovery";
 import { and, eq, inArray, isNull, lte } from "drizzle-orm";
 import pino from "pino";
 
@@ -53,6 +54,7 @@ import {
   executionAssignments,
   executionCommands,
   executionEventStreams,
+  hitlRequests,
   runSyncAttempts,
   runs,
   scratchRuns,
@@ -373,6 +375,46 @@ export async function applyWorkspaceEvidence(
         workspaceEvidenceDigest(command.payload.recovery)
     )
       return;
+    const recovery = claim.recovery;
+    if (
+      recovery.action === "dirty_resolution" &&
+      receipt.phase !== "indeterminate"
+    ) {
+      if (
+        receipt.operationId !== "stageCCheckpoint" ||
+        command.id !== recovery.checkpointId
+      )
+        throw inconsistent();
+      if (receipt.phase === "completed") {
+        const { result } = receipt;
+        if (
+          !result.baseTree ||
+          result.tree !== recovery.expectedTree ||
+          result.resultingTree !==
+            (recovery.choice === "discard" ? result.baseTree : result.tree)
+        )
+          throw inconsistent();
+        const [saved] = await tx
+          .update(hitlRequests)
+          .set({ dirtyResolution: recovery.choice })
+          .where(
+            and(
+              eq(hitlRequests.id, recovery.claimId),
+              eq(hitlRequests.runId, run.id),
+              eq(hitlRequests.kind, "human"),
+              isNull(hitlRequests.respondedAt),
+              isNull(hitlRequests.response),
+              isNull(hitlRequests.dirtyResolution),
+            ),
+          )
+          .returning({ id: hitlRequests.id });
+        if (!saved) throw inconsistent();
+      }
+      await tx
+        .update(workspaces)
+        .set({ gitRecoveryClaim: null })
+        .where(eq(workspaces.runId, run.id));
+    }
     // This records the host fact. New attempts must independently reauthorize.
   }
 
@@ -475,7 +517,12 @@ export async function applyWorkspaceEvidence(
     if (!workspace || target.handle !== assignment.executionWorkspaceId || result.generation !== target.generation ||
         result.checkpointId !== (receipt.operationId === "stageCCheckpoint" ? command.id : command.payload.checkpointId))
       throw inconsistent();
-    if (receipt.operationId === "stageCCheckpoint" && result.resultingTree !== undefined) throw inconsistent();
+    if (
+      receipt.operationId === "stageCCheckpoint" &&
+      result.resultingTree !== undefined &&
+      !dirtyRecoverySchema.safeParse(command.payload.recovery).success
+    )
+      throw inconsistent();
     if (receipt.operationId === "stageCRestore") {
       const [original] = await tx.select({ result: executionCommands.result }).from(executionCommands)
         .where(and(eq(executionCommands.id, result.checkpointId), eq(executionCommands.kind, "workspace.checkpoint"),

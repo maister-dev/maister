@@ -34,6 +34,9 @@ function recoveryFields(payload: Record<string, unknown>) {
       "storeId",
       "checkpointId",
       "expectedTree",
+      "choice",
+      "expectedHead",
+      "indexDigest",
     ]),
   };
 }

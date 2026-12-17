@@ -175,13 +175,17 @@ const summaryQuery = workspaceQuery
   .extend({
     base: z.string().regex(GIT_OBJECT_ID).optional(),
     checkpointId: z.uuid().optional(),
-    fingerprint: z.enum(["review", "restart"]).optional(),
+    fingerprint: z.enum(["review", "restart", "current"]).optional(),
   })
   .refine(
     ({ base, checkpointId, fingerprint }) =>
       !(base && checkpointId) &&
       (!fingerprint ||
-        (fingerprint === "restart" ? Boolean(checkpointId) : Boolean(base))),
+        (fingerprint === "current"
+          ? !base && !checkpointId
+          : fingerprint === "restart"
+            ? Boolean(checkpointId)
+            : Boolean(base))),
   );
 const reviewFingerprintQuery = workspaceQuery.extend({ base: z.string().regex(GIT_OBJECT_ID) });
 const workspaceFileMediaQuery = reviewFingerprintQuery.extend({

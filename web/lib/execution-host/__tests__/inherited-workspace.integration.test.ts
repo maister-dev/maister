@@ -768,6 +768,89 @@ it("IT-RPW-08 IT-EDGE-RPW-05 previews a released failed attempt on its owner and
   expect((await launch()).status).toBe(409);
 }, 60_000);
 
+it.each(["commit", "discard", "proceed"] as const)(
+  "IT-RPW-08 IT-EDGE-RPW-05 resolves dirty work only by explicit %s at the selected host",
+  async (choice) => {
+    const {
+      db,
+      initial,
+      runId,
+      readWorkspace,
+      supervisor: owner,
+    } = await prepareWorkspaceFixture();
+    const workspace = await readWorkspace();
+    if (!workspace.executionWorkspaceId)
+      throw new Error("Missing retained workspace");
+    const path = privateCheckoutPath(owner, workspace.executionWorkspaceId);
+    const file = join(path, "README.md");
+    await writeFile(file, "review changes\n");
+    const hitlRequestId = randomUUID();
+    await db
+      .update(runs)
+      .set({ status: "NeedsInput", currentStepId: "review" })
+      .where(eq(runs.id, runId));
+    await db
+      .insert(nodeAttempts)
+      .values({
+        id: randomUUID(),
+        runId,
+        nodeId: "review",
+        nodeType: "human",
+        attempt: 1,
+        status: "NeedsInput",
+        executionAssignmentId: initial.id,
+      });
+    await db.insert(hitlRequests).values({
+      id: hitlRequestId,
+      runId,
+      stepId: "review",
+      kind: "human",
+      prompt: "Review the change",
+      schema: { kind: "human" },
+    });
+    startCanonicalProjectionWorker();
+    const { POST } =
+      await import("@/app/api/runs/[runId]/hitl/[hitlRequestId]/dirty-resolution/route");
+    const submit = () =>
+      POST(
+        new NextRequest(
+          `http://localhost/api/runs/${runId}/hitl/${hitlRequestId}/dirty-resolution`,
+          {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ choice }),
+          },
+        ),
+        { params: Promise.resolve({ runId, hitlRequestId }) },
+      );
+    const response = await submit();
+    expect(response.status, await response.clone().text()).toBe(200);
+    expect(await response.json()).toMatchObject({
+      choice,
+      committed: choice === "commit",
+    });
+    expect(await readFile(file, "utf8")).toBe(
+      choice === "discard" ? "captured base\n" : "review changes\n",
+    );
+    expect(
+      (await git(path, "rev-parse", "HEAD")) === workspace.baseCommit,
+    ).toBe(choice !== "commit");
+    expect((await git(path, "status", "--porcelain")) === "").toBe(
+      choice !== "proceed",
+    );
+    const [pause] = await db
+      .select()
+      .from(hitlRequests)
+      .where(eq(hitlRequests.id, hitlRequestId));
+    expect(pause).toMatchObject({ dirtyResolution: choice, respondedAt: null });
+    expect((await readWorkspace()).gitRecoveryClaim).toBeNull();
+    await writeFile(file, "later changes");
+    expect((await submit()).status).toBe(409);
+    expect(await readFile(file, "utf8")).toBe("later changes");
+  },
+  60_000,
+);
+
 it.each(["fresh-attempt", "rewind-to-node-checkpoint"] as const)(
   "IT-RPW-08 IT-EDGE-RPW-05 applies %s on the assigned host before appending an interrupt restart",
   async (workspacePolicy) => {

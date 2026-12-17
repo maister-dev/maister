@@ -2222,7 +2222,8 @@ export async function getWorkspaceChangeSummary(
     parsed.data.generation !== input.generation ||
     parsed.data.checkpointId !== input.checkpointId ||
     (input.base !== undefined && parsed.data.baseCommit !== input.base) ||
-    (parsed.data.restart !== undefined) !== (input.fingerprint === "restart") ||
+    (parsed.data.restart !== undefined) !==
+      (input.fingerprint === "restart" || input.fingerprint === "current") ||
     (parsed.data.sha256 !== undefined) !== (input.fingerprint === "review")
   )
     throw new MaisterError(

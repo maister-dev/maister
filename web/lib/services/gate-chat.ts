@@ -249,6 +249,22 @@ export async function requireNoLiveGateChatTurn(
   tx: Db,
   hitlRequestId: string,
 ): Promise<void> {
+  const [workspaceDecision] = await tx
+    .select({ id: workspaces.id })
+    .from(workspaces)
+    .innerJoin(hitlRequests, eq(hitlRequests.runId, workspaces.runId))
+    .where(
+      and(
+        eq(hitlRequests.id, hitlRequestId),
+        sql`${workspaces.gitRecoveryClaim}->'recovery'->>'claimId'=${hitlRequestId}`,
+      ),
+    )
+    .limit(1);
+  if (workspaceDecision)
+    throw new MaisterError(
+      "CONFLICT",
+      "A review workspace operation is still pending",
+    );
   const rows = (await tx
     .select({
       id: gateChatTurns.id,

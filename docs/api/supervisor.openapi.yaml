@@ -633,7 +633,7 @@ paths:
         - { name: generation, in: query, required: true, schema: { type: integer, minimum: 1 } }
         - { name: base, in: query, schema: { type: string, pattern: '^(?:[0-9a-f]{40}|[0-9a-f]{64})$' } }
         - { name: checkpointId, in: query, schema: { type: string, format: uuid }, description: Exclusive of base. }
-        - { name: fingerprint, in: query, schema: { type: string, enum: [review] }, description: Requires an explicit base. The canonical review must fit the 64 KiB evidence limit. }
+        - { name: fingerprint, in: query, schema: { type: string, enum: [review, restart, current] }, description: Review requires an explicit base and fits the 64 KiB evidence limit. Restart requires a checkpointId. Current captures HEAD and index evidence without a range. }
       responses:
         "200":
           description: Run, workspace, generation, verified base and per-file statistics. Fingerprinted reads include sha256 and checkpoint reads include the checkpoint ID.

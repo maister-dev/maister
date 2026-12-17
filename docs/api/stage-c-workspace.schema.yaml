@@ -381,13 +381,15 @@ definitions:
       generation: *a1
       base: { $ref: "#/definitions/GitObjectId" }
       checkpointId: { type: string, format: uuid }
-      fingerprint: { enum: [review, restart] }
+      fingerprint: { enum: [review, restart, current] }
     not: { required: [base, checkpointId] }
     allOf:
       - if: { required: [fingerprint], properties: { fingerprint: {const: review} } }
         then: { required: [base] }
       - if: { required: [fingerprint], properties: { fingerprint: {const: restart} } }
         then: { required: [checkpointId] }
+      - if: { required: [fingerprint], properties: { fingerprint: {const: current} } }
+        then: { not: { anyOf: [{required: [base]}, {required: [checkpointId]}] } }
   WorkspaceChangeSummary:
     type: object
     additionalProperties: false
@@ -782,7 +784,7 @@ definitions:
     required: [variant, action, actorId, claimId, fence, runId, assignmentId, assignmentEpoch, hostId, storeId, checkpointId, expectedTree]
     properties:
       variant: {"const":"workspace.git.recovery.v1"}
-      action: {"enum":["restart","rework","gate_chat_rollback","takeover_return","gate_chat_baseline"]}
+      action: {"enum":["restart","rework","gate_chat_rollback","takeover_return","gate_chat_baseline","dirty_resolution"]}
       actorId: {"$ref":"#/definitions/OpaqueId"}
       claimId: {"$ref":"#/definitions/OpaqueId"}
       fence: {"$ref":"#/definitions/Positive"}
@@ -793,6 +795,17 @@ definitions:
       storeId: {"$ref":"#/definitions/OpaqueId"}
       checkpointId: {"$ref":"#/definitions/Uuid"}
       expectedTree: {"$ref":"#/definitions/GitObjectId"}
+      choice: { enum: [commit, discard, proceed] }
+      expectedHead: { $ref: "#/definitions/GitObjectId" }
+      indexDigest: { type: string, pattern: '^[0-9a-f]{64}$' }
+    if: { required: [action], properties: { action: { const: dirty_resolution } } }
+    then: { required: [choice, expectedHead, indexDigest] }
+    else:
+      not:
+        anyOf:
+          - { required: [choice] }
+          - { required: [expectedHead] }
+          - { required: [indexDigest] }
   CheckpointPayload:
     type: object
     additionalProperties: false
@@ -802,7 +815,7 @@ definitions:
       recovery:
         allOf:
           - { $ref: "#/definitions/Recovery" }
-          - properties: { action: { const: gate_chat_baseline } }
+          - properties: { action: { enum: [gate_chat_baseline, dirty_resolution] } }
   RestorePayload:
     not: { required: [ policy, recovery ] }
     type: object

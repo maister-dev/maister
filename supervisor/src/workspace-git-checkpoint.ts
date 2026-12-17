@@ -4,6 +4,7 @@ import type {
   WorkspaceGitCheckpointResult,
   WorkspaceRestoreRequest,
 } from "../../runtime/workspace-prepare";
+import type { DirtyRecovery } from "../../runtime/workspace-recovery";
 import type { HostState, WorkspaceRow } from "./host-state";
 
 import { createHash } from "node:crypto";
@@ -72,7 +73,8 @@ async function claimGitOperation(
       recovery.assignmentId !== request.owner.assignmentId ||
       recovery.assignmentEpoch !== request.owner.assignmentEpoch ||
       (request.command.kind === "workspace.checkpoint"
-        ? recovery.action !== "gate_chat_baseline" ||
+        ? (recovery.action !== "gate_chat_baseline" &&
+            recovery.action !== "dirty_resolution") ||
           recovery.checkpointId !== request.command.id
         : recovery.action !== "restart"))
   )
@@ -149,18 +151,27 @@ export async function inspectOwnedRestart(
   owned: Pick<OwnedGit, "workspace" | "git">,
   snapshot: string,
 ): Promise<WorkspaceRestartState> {
+  const checkpointHead = await executeWorkspaceGit([
+    ...owned.git,
+    "rev-parse",
+    "--verify",
+    snapshot + "^",
+  ]);
+  return inspectOwnedGitState(owned, checkpointHead, snapshot);
+}
+
+export async function inspectOwnedGitState(
+  owned: Pick<OwnedGit, "workspace" | "git">,
+  checkpointHead: string,
+  snapshot: string,
+): Promise<WorkspaceRestartState> {
+  if (!GIT_OBJECT_ID.test(checkpointHead) || !GIT_OBJECT_ID.test(snapshot))
+    throw invalidCheckpoint();
   const { git, workspace } = owned;
   const readPaths = async (args: string[]) =>
     new TextDecoder("utf-8", { fatal: true }).decode(
       await executeWorkspaceGitBytes([...git, ...args]),
     );
-  const checkpointHead = await executeWorkspaceGit([
-    ...git,
-    "rev-parse",
-    "--verify",
-    snapshot + "^",
-  ]);
-  if (!GIT_OBJECT_ID.test(checkpointHead)) throw invalidCheckpoint();
   const [head, tree, index, ignored, baseline, target] = await Promise.all([
     observePreparedGitHead(workspace),
     captureOwnedTree(owned),
@@ -223,9 +234,25 @@ export async function checkpointOwnedWorkspace(
   request: WorkspaceCheckpointRequest,
 ): Promise<WorkspaceGitCheckpointResult> {
   const owned = await claimGitOperation(input, request);
-  const { git, workspace } = owned;
-  const { generation } = request.payload;
+  const { recovery, generation } = request.payload;
   const checkpointId = request.command.id;
+  const result = await pinWorkspaceSnapshot(
+    input,
+    owned,
+    checkpointId,
+    generation,
+  );
+  if (recovery?.action !== "dirty_resolution") return result;
+  return resolveOwnedDirt(input, owned, recovery, result);
+}
+
+async function pinWorkspaceSnapshot(
+  input: OwnedGitOperation,
+  owned: OwnedGit,
+  checkpointId: string,
+  generation: number,
+): Promise<WorkspaceGitCheckpointResult> {
+  const { git, workspace } = owned;
   const ref = checkpointRef(input.handle, generation, checkpointId);
   const existing = await readCheckpointCommit(git, ref);
   const receipt = input.state.getReceipt(checkpointId)?.body as { checkpointCommit?: string } | undefined;
@@ -281,6 +308,99 @@ export async function checkpointOwnedWorkspace(
   await publishCheckpoint(input, git, ref, snapshot);
 
   return { generation, checkpointId, tree, baseTree };
+}
+
+/** The retained snapshot rescues a discard and supplies the exact commit object
+ * on retries. Only the explicit commit decision can ever move the branch. */
+async function resolveOwnedDirt(
+  input: OwnedGitOperation,
+  owned: OwnedGit,
+  proof: DirtyRecovery,
+  result: WorkspaceGitCheckpointResult,
+): Promise<WorkspaceGitCheckpointResult> {
+  const { git, workspace } = owned;
+  const { choice, expectedTree, expectedHead, checkpointId } = proof;
+  const snapshot = await readCheckpointCommit(
+    git,
+    checkpointRef(input.handle, result.generation, checkpointId),
+  );
+  if (
+    !snapshot ||
+    result.tree !== expectedTree ||
+    !result.baseTree ||
+    (await executeWorkspaceGit([
+      ...git,
+      "rev-parse",
+      "--verify",
+      snapshot + "^",
+    ])) !== expectedHead
+  )
+    throw invalidCheckpoint();
+  const targetTree = choice === "discard" ? result.baseTree : expectedTree;
+  const targetHead =
+    choice === "commit" && expectedTree !== result.baseTree
+      ? snapshot
+      : expectedHead;
+  const state = await inspectOwnedGitState(owned, expectedHead, expectedHead);
+  const clean = async () =>
+    (await executeWorkspaceGit([
+      ...git,
+      "status",
+      "--porcelain",
+      "--untracked-files=all",
+    ])) === "";
+  const verified = { ...result, resultingTree: targetTree };
+  if (
+    owned.replayingClaim &&
+    choice !== "proceed" &&
+    state.head === targetHead &&
+    state.tree === targetTree &&
+    (await clean())
+  )
+    return verified;
+  const moved =
+    owned.replayingClaim && choice === "commit" && state.head === snapshot;
+  if (
+    (state.head !== expectedHead && !moved) ||
+    state.tree !== expectedTree ||
+    state.indexDigest !== proof.indexDigest
+  )
+    throw invalidCheckpoint();
+  if (choice === "proceed") return verified;
+  input.assertOwner();
+  try {
+    if (choice === "discard") {
+      await executeWorkspaceGit([...git, "reset", "--hard", expectedHead]);
+      input.assertOwner();
+      await executeWorkspaceGit([...git, "clean", "-fd", "--", "."]);
+    } else {
+      if (targetHead !== expectedHead && !moved)
+        await executeWorkspaceGit([
+          ...git,
+          "update-ref",
+          "HEAD",
+          targetHead,
+          expectedHead,
+        ]);
+      input.assertOwner();
+      await executeWorkspaceGit([...git, "reset", "--mixed", targetHead]);
+    }
+    input.assertOwner();
+    if (
+      (await observePreparedGitHead(workspace)).commit === targetHead &&
+      (await captureOwnedTree(owned)) === targetTree &&
+      (await clean())
+    )
+      return verified;
+  } catch (cause) {
+    throw new WorkspaceGitEffectUnconfirmed(
+      "Workspace resolution needs reconciliation",
+      { cause },
+    );
+  }
+  throw new WorkspaceGitEffectUnconfirmed(
+    "The selected dirty resolution could not be verified",
+  );
 }
 
 async function matchesRewoundTree(
