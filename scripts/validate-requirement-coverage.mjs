@@ -327,6 +327,8 @@ function suiteTestIds(roots, prefixes) {
       if (
         entry.name === "node_modules" ||
         entry.name === ".next" ||
+        entry.name === "test-results" ||
+        entry.name === "playwright-report" ||
         entry.name === "dist"
       ) {
         continue;
