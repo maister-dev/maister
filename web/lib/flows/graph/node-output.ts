@@ -307,7 +307,10 @@ export function readEngineVars(
 
 export type ValidateNodeStructuredOutputArgs = {
   node: Pick<CompiledNode, "id" | "nodeType" | "output">;
-  result: Pick<StepResult, "stdout" | "vars" | "originalOutput">;
+  result: Pick<
+    StepResult,
+    "stdout" | "vars" | "originalOutput" | "acpSessionId"
+  >;
   attempt: number;
   nodeAttemptId: string;
   runId: string;
@@ -536,6 +539,8 @@ async function failAttempt(
     args.nodeAttemptId,
     {
       errorCode: "CONFIG",
+      // A self-retry resolves resume from this attempt, even after it becomes Reworked.
+      acpSessionId: args.result.acpSessionId,
       stdout,
       ...(contract ? { outputContract: contract } : {}),
     },
