@@ -942,6 +942,20 @@ export async function runConnectorChannel(): Promise<void> {
         if (isTerminalChannelError(error) || (!state.rotation && isCredentialRefusal(error))) {
           const reason = error instanceof ConnectorTlsError ? "tls_certificate_refused"
             : error instanceof ConnectorRequestError ? error.reason ?? "web_connection_refused" : "web_connection_refused";
+          log.error(
+            {
+              hostId: scope.hostId,
+              reason,
+              ...(error instanceof ConnectorRequestError
+                ? {
+                    status: error.status,
+                    operation: error.operation,
+                    errorReason: error.reason,
+                  }
+                : { errorType: error instanceof Error ? error.name : "unknown" }),
+            },
+            "connector channel refused; operator action required",
+          );
           await saveConnectorLeaseStatus(directory, {
             ...witness, connection: "refused", checkedAt: Date.now(), reason,
           });

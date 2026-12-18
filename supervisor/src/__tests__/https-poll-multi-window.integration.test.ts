@@ -1901,6 +1901,14 @@ describe("HTTPS-poll multi-window upload connector", () => {
               return;
             }
             if (attempt === 2) {
+              res.writeHead(400, { connection: "close" }).end();
+              return;
+            }
+            if (attempt === 3) {
+              res.writeHead(204).end();
+              return;
+            }
+            if (attempt === 4) {
               res.writeHead(502, { "content-type": "text/plain" }).end("bad gateway");
               return;
             }
@@ -1943,7 +1951,57 @@ describe("HTTPS-poll multi-window upload connector", () => {
       server.closeAllConnections();
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
-    expect(receivedPolls.length).toBeGreaterThanOrEqual(3);
+    expect(receivedPolls.length).toBeGreaterThanOrEqual(4);
     expect(channelError).toBeUndefined();
+  });
+
+  it("still fails runHttpsControlChannel on structured 403 refusal", async () => {
+    const scope = { sessionId: randomUUID(), generation: "1" };
+    const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+    const hostKey = `eh_${randomUUID().replaceAll("-", "")}`;
+
+    const server = createHttpsServer(
+      { cert: tlsCert, key: tlsKey },
+      (req, res) => {
+        void (async () => {
+          await readJsonBody(req);
+          res
+            .writeHead(403, { "content-type": "application/json" })
+            .end(JSON.stringify({ reason: "credential_revoked", message: "revoked" }));
+        })();
+      },
+    );
+
+    await new Promise<void>((resolve) =>
+      server.listen(0, "127.0.0.1", () => resolve()),
+    );
+    const addr = server.address();
+    if (!addr || typeof addr === "string") throw new Error("unexpected address");
+    const origin = `https://127.0.0.1:${addr.port}`;
+    const abort = new AbortController();
+
+    try {
+      await expect(
+        runHttpsControlChannel({
+          origin,
+          hostKey,
+          scope,
+          privateKey,
+          serverTime: new Date().toISOString(),
+          heartbeatInterval: 60_000,
+          effectiveOperations: DEFAULT_OPERATIONS,
+          signal: abort.signal,
+          admitLocalSlot: async () => {},
+        }),
+      ).rejects.toMatchObject({
+        status: 403,
+        reason: "credential_revoked",
+      });
+    } finally {
+      abort.abort();
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+    expect(publicKey).toBeDefined();
   });
 });

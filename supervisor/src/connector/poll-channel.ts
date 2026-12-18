@@ -141,24 +141,40 @@ export async function runHttpsControlChannel(
       }
       const status = response.statusCode ?? 502;
       const raw = await readBodyWithinLimit(response);
+      if (raw.length === 0) {
+        log.warn(
+          { request, status, sessionId: scope.sessionId },
+          "HTTPS delivery returned an empty non-204 response",
+        );
+        throw new PollNetworkError(
+          `HTTPS delivery ${request} returned an empty response (HTTP ${status})`,
+        );
+      }
       if (status >= 200 && status < 300) {
-        if (raw.length === 0) {
+        try {
+          return JSON.parse(raw);
+        } catch {
+          log.warn(
+            { request, status, sessionId: scope.sessionId },
+            "HTTPS delivery returned invalid JSON",
+          );
           throw new PollNetworkError(
-            `HTTPS delivery ${request} returned an empty response`,
+            `HTTPS delivery ${request} returned invalid JSON`,
           );
         }
-        return JSON.parse(raw);
       }
       let parsed: unknown;
-      if (raw.length > 0) {
-        try {
-          parsed = JSON.parse(raw);
-        } catch {
-          parsed = undefined;
-        }
+      try {
+        parsed = JSON.parse(raw);
+      } catch {
+        parsed = undefined;
       }
       const problem = errorSchema.safeParse(parsed);
       if (status >= 500 && !problem.success) {
+        log.warn(
+          { request, status, sessionId: scope.sessionId },
+          "HTTPS delivery received transient gateway response",
+        );
         throw new PollNetworkError(
           `HTTPS delivery ${request} received transient gateway status ${status}`,
         );
