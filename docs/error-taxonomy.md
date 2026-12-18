@@ -1189,6 +1189,10 @@ The [remote project profile](api/remote-project-execution.schema.yaml) enumerate
 | --- | --- | --- | --- |
 | 400 | `PRECONDITION` | `invalid_project_request` | Invalid closed request or malformed cursor. |
 | 401 | `UNAUTHENTICATED` | `session_required` | Sign in again before retry. |
+| 403 | `UNAUTHORIZED` | `interactive_origin_required` | Open registration on the signed-in Web origin. |
+| 403 | `UNAUTHORIZED` | `registration_forbidden` | Use an account with the required registration role. |
+| 403 | `PASSWORD_CHANGE_REQUIRED` | `password_change_required` | Change the local password before continuing. |
+| 403 | `ACCOUNT_INACTIVE` | `account_inactive` | Ask an administrator to activate the account. |
 | 403 | `UNAUTHORIZED` | `registration_consent_required` | Ask the personal owner to approve the exact origin. |
 | 403 | `UNAUTHORIZED` | `source_access_revoked` | Stop access and discard the in-flight result. |
 | 404 | `PRECONDITION` | `source_not_visible` | Do not disclose whether the hidden ref or project exists. |
@@ -1199,10 +1203,12 @@ The [remote project profile](api/remote-project-execution.schema.yaml) enumerate
 | 409 | `PRECONDITION` | `project_binding_required` | Complete approval and binding acknowledgement. |
 | 409 | `PRECONDITION` | `mcp_probe_failed` | Check the selected host's MCP configuration, environment references and connectivity. |
 | 409 | `PRECONDITION` | `host_setup_unverified` | Verify setup for this store and material. |
+| 413 | `CONFIG` | `json_body_too_large` | Reduce the registration request body. |
 | 413 | `PRECONDITION` | `source_limit_exceeded` | Request a bounded range or reduce manifest size. |
 | 422 | `CONFIG` | `source_locator_unapproved` | Review the approved credential-free Git destination. |
 | 422 | `CONFIG` | `source_manifest_invalid` | Correct the invalid manifest before confirmation. |
 | 426 | `PRECONDITION` | `workspace_git_command_unsupported` | Upgrade the peer or explicitly select an eligible host. |
 | 429 | `EXECUTOR_UNAVAILABLE` | `project_operation_busy` | Wait for the owning slot or lease. |
+| 503 | `EXECUTOR_UNAVAILABLE` | `project_binding_pending` | Retry the read after the current connection acknowledges the existing grant. |
 | 503 | `EXECUTOR_UNAVAILABLE` | `source_unavailable` | Preserve last known identity and retry a safe read. |
 | 503 | `EXECUTOR_UNAVAILABLE` | `effect_unconfirmed` | Reconcile the original receipt before any retry. |

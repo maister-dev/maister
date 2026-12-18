@@ -112,6 +112,10 @@ x-events:
 x-errors: &failures
   - {"status":400,"code":"PRECONDITION","reason":"invalid_project_request"}
   - {"status":401,"code":"UNAUTHENTICATED","reason":"session_required"}
+  - {"status":403,"code":"UNAUTHORIZED","reason":"interactive_origin_required"}
+  - {"status":403,"code":"UNAUTHORIZED","reason":"registration_forbidden"}
+  - {"status":403,"code":"PASSWORD_CHANGE_REQUIRED","reason":"password_change_required"}
+  - {"status":403,"code":"ACCOUNT_INACTIVE","reason":"account_inactive"}
   - {"status":403,"code":"UNAUTHORIZED","reason":"registration_consent_required"}
   - {"status":403,"code":"UNAUTHORIZED","reason":"source_access_revoked"}
   - {"status":404,"code":"PRECONDITION","reason":"source_not_visible"}
@@ -122,11 +126,13 @@ x-errors: &failures
   - {"status":409,"code":"PRECONDITION","reason":"project_binding_required"}
   - {"status":409,"code":"PRECONDITION","reason":"host_setup_unverified"}
   - {"status":409,"code":"PRECONDITION","reason":"mcp_probe_failed"}
+  - {"status":413,"code":"CONFIG","reason":"json_body_too_large"}
   - {"status":413,"code":"PRECONDITION","reason":"source_limit_exceeded"}
   - {"status":422,"code":"CONFIG","reason":"source_locator_unapproved"}
   - {"status":422,"code":"CONFIG","reason":"source_manifest_invalid"}
   - {"status":426,"code":"PRECONDITION","reason":"workspace_git_command_unsupported"}
   - {"status":429,"code":"EXECUTOR_UNAVAILABLE","reason":"project_operation_busy"}
+  - {"status":503,"code":"EXECUTOR_UNAVAILABLE","reason":"project_binding_pending"}
   - {"status":503,"code":"EXECUTOR_UNAVAILABLE","reason":"source_unavailable"}
   - {"status":503,"code":"EXECUTOR_UNAVAILABLE","reason":"effect_unconfirmed"}
 definitions:
@@ -167,12 +173,23 @@ definitions:
     properties:
       previewRevision: {"$ref":"#/definitions/Positive"}
   ConsentReview:
+    oneOf:
+      - {"$ref":"#/definitions/ConsentScope"}
+      - type: object
+        additionalProperties: false
+        required: [decision]
+        properties:
+          decision: {"enum":["expired","cancelled","committed","revoked","declined"]}
+  ConsentScope:
     type: object
     additionalProperties: false
-    required: [intentId, actorId, hostId, storeId, locator, locatorDigest, scope, expiresAt, previewRevision, consentEpoch, decision]
+    required: [intentId, actorId, actorName, actorEmail, hostId, hostLabel, storeId, locator, locatorDigest, scope, expiresAt, previewRevision, consentEpoch, decision]
     properties:
       intentId: {"$ref":"#/definitions/Id"}
       actorId: {"$ref":"#/definitions/Id"}
+      actorName: {"type":["string","null"]}
+      actorEmail: {"type":"string","minLength":1}
+      hostLabel: {"type":"string","minLength":1}
       hostId: {"$ref":"#/definitions/Id"}
       storeId: {"$ref":"#/definitions/Id"}
       locator: {"$ref":"#/definitions/Locator"}
@@ -1045,7 +1062,7 @@ definitions:
 x-examples:
   Inspection: {"hostId":"fixture","locator":"ssh://git@example.invalid/team/repo.git","idempotencyKey":"11111111-1111-4111-8111-111111111111"}
   Revision: {"previewRevision":1}
-  ConsentReview: {"intentId":"fixture","actorId":"admin","hostId":"fixture","storeId":"fixture","locator":"ssh://git@example.invalid/team/repo.git","locatorDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","scope":"registration_inspect","expiresAt":"2026-12-15T18:00:00Z","previewRevision":1,"consentEpoch":0,"decision":"pending"}
+  ConsentReview: {"intentId":"fixture","actorId":"admin","actorName":"Administrator","actorEmail":"admin@example.invalid","hostLabel":"Personal host","hostId":"fixture","storeId":"fixture","locator":"ssh://git@example.invalid/team/repo.git","locatorDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","scope":"registration_inspect","expiresAt":"2026-12-15T18:00:00Z","previewRevision":1,"consentEpoch":0,"decision":"pending"}
   Consent: {"intentId":"fixture","previewRevision":1,"decision":"grant","locatorDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","consentEpoch":0}
   Register: {"mode":"remote","intentId":"fixture","previewRevision":1,"previewDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","slug":"fixture","taskKey":"RPE","manifestDecision":"import"}
   Registration: {"projectId":"fixture","binding":"pending"}

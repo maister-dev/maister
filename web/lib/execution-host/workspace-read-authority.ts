@@ -11,7 +11,7 @@ import pino from "pino";
 import { MAX_OBJECT_RESPONSE_BYTES } from "../../../runtime/object-integrity";
 import { executionCommands, executionHostEnrollments, executionHosts, projects, runs, workspaces } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
-import { requireAppliedProjectBinding } from "./project-binding-authority";
+import { readWorkspaceProjectBinding } from "./project-binding-authority";
 import {
   WorkspaceChangePreviewSchema,
   WorkspaceMediaEvidenceSchema,
@@ -112,7 +112,11 @@ async function findOwner(db: Db, hostId: string, request: WorkspaceRead) {
        request.operation === "getWorkspaceFileMedia") && request.arguments[1].base !== owner.baseCommit)
     throw revoked();
   if (owner.kind !== "outbound") return { ...owner, grant: null };
-  const binding = await requireAppliedProjectBinding(db, hostId, owner.projectId);
+  const binding = await readWorkspaceProjectBinding(db, hostId, owner.projectId);
+  if (!binding)
+    throw new MaisterError("EXECUTOR_UNAVAILABLE", "Waiting for the host to confirm repository access. Retry shortly.", {
+      details: { reason: "project_binding_pending" },
+    });
   if (binding.projectId !== owner.projectId || binding.sourceRevision !== owner.sourceRevision.toString())
     throw revoked();
   return { ...owner, grant: binding.revision, digest: binding.digest };

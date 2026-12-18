@@ -6,6 +6,7 @@ import Ajv from "ajv";
 import addFormats from "ajv-formats";
 import YAML from "yaml";
 import { connectorCapabilities, intersectOperations, MAX_HOST_OPERATIONS, workloadTokens } from "../runtime/execution-host-profile.ts";
+import { registrationRefusals } from "../web/lib/registration-refusal.ts";
 import { validateHostBrowserAuthContract } from "./validate-contracts.mjs";
 
 const read = (name) => readFileSync(new URL(`../${name}`, import.meta.url), "utf8");
@@ -38,6 +39,27 @@ test("remote project design keeps one closed profile separate from live Stage D 
   assert.equal(check("ConsentReview", { ...ownerView, scope: "execute" }), false);
   assert.equal(check("ConsentReview", { ...ownerView, previewRevision: 0 }), false);
   assert.equal(check("ConsentReview", { ...ownerView, locatorDigest: undefined }), false);
+  for (const field of ["actorName", "actorEmail", "hostLabel"])
+    assert.equal(check("ConsentReview", { ...ownerView, [field]: undefined }), false);
+  for (const decision of ["declined", "revoked", "expired", "committed", "cancelled"]) {
+    assert.ok(check("ConsentReview", { decision }));
+    assert.equal(check("ConsentReview", { decision, locator: ownerView.locator }), false);
+  }
+  const web = YAML.parse(read("docs/api/web.openapi.yaml"));
+  const refusal = web.components.schemas.RegistrationRefusal;
+  assert.deepEqual(refusal.properties.reason.enum.toSorted(), Object.keys(registrationRefusals).sort());
+  for (const [reason, { status }] of Object.entries(registrationRefusals)) {
+    assert.ok(spec["x-errors"].some(e => e.reason === reason && e.status === status), reason);
+    assert.ok(refusal.properties.status.enum.includes(status), reason);
+  }
+  for (const [path, resource] of Object.entries(web.paths)) {
+    if (!path.startsWith("/api/projects/registrations")) continue;
+    for (const [method, operation] of Object.entries(resource)) {
+      if (method === "parameters") continue;
+      for (const status of method === "post" ? [401, 403, 413, 429] : [401, 403])
+        assert.equal(operation.responses[status]?.$ref, "#/components/responses/RegistrationRefusal", path);
+    }
+  }
   const taxonomy = read("docs/error-taxonomy.md");
   for (const [name, operation] of Object.entries(spec["x-operations"])) {
     for (const field of ["request", "response"]) {

@@ -17,7 +17,7 @@ Connect a repository so your team can run agents and workflows against its code 
 Use **Remote host** when only an [enrolled host](/operations/execution-hosts) can reach the repository. The web service stores the Git address and reviewed revision. It needs no local directory or shared mount.
 
 1. In **Add project**, choose **Remote host**, select the host and enter its Git address without credentials.
-2. Choose **Inspect repository**. For a personal host, send the consent link to its owner. Wait for the owner to approve inspection, then choose **Refresh status**.
+2. Choose **Inspect repository**. For a personal host, send the consent link to its owner. The page updates automatically. Complete registration within 15 minutes of the initial request. Retrying requires fresh owner approval and keeps the original deadline.
 3. Check the branch and commit. Choose the project configuration, review the name and task key, then choose **Confirm and register**. Inspect again if the source has changed.
 4. Check that the host confirmed access. If setup is paused, open project settings and review the host binding. For a personal host, add its owner to the project so they can offer the host for approval.
 

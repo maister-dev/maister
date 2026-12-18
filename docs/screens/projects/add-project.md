@@ -48,11 +48,11 @@ flowchart TD
 
 ## Remote host
 
-Choose an enrolled machine and its approved Git address. The remote form has no Web path or token field. Personal machines require the owner to review the administrator, machine, locator, scope and expiry. Only the initiating administrator can review the resulting branch, commit and optional manifest name.
+Choose an enrolled machine and its approved Git address. The remote form has no Web path or token field. Personal machines require the owner to review the administrator’s name and email, machine label and ID, store, locator, scope, revision and local expiry. The owner can decline before granting or revoke permission afterwards. A closed link shows the outcome only to the current owner. Only the initiating administrator can review the resulting branch, commit and optional manifest name.
 
-Choose import or supply a name for defaults. Review the slug and task key, then confirm. Reload `/projects/new?registration={intentId}` or use **Refresh status** to recover the result. The page announces status changes. When an action removes the focused control, focus moves to the new status. A fresh inspection invalidates the previous revision. Cancelling after commitment keeps the project.
+Choose import or supply a name for defaults. Review the slug and task key, then confirm. The page automatically updates while awaiting consent or inspection and announces changes through a persistent status region. Reload `/projects/new?registration={intentId}` or use **Refresh status** after disconnection. When an action removes the focused control, focus moves to the new status. A fresh inspection invalidates the previous revision and requires new personal consent. The original 15-minute deadline remains in effect. Cancelling after commitment keeps the project.
 
-The registration receipt shows the project ID and current binding state. For a personal machine, open Members to add its owner. The owner offers the host from personal settings. Project settings handles approval for both shared machines and offered personal machines. Setup waits for the host to acknowledge the binding.
+The registration receipt links to the project by slug and shows the current binding state. For a personal machine, open Members to add its owner. The owner offers the host from personal settings. Project settings handles approval for both shared machines and offered personal machines. Setup waits for the host to acknowledge the binding.
 
 ## Local layout & regions
 

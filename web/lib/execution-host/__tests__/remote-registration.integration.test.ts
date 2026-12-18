@@ -33,6 +33,7 @@ import {
   cancelRegistration,
   retryRegistration,
   decideConsent,
+  reviewConsent,
 } from "@/lib/project-registration-intent";
 import { withEnrolledSupervisors } from "@/test-support/enrolled-supervisor";
 import { startMainPostgresTestDb } from "@/test-support/pg-container";
@@ -351,6 +352,7 @@ it("IT-RPS-05 IT-EDGE-RPS-05 confirms the current head once, hands off to the ow
           binding: "pending",
         });
         expect(await (await send(imported)).json()).toEqual(created);
+        expect(await reviewConsent(db, owner, imported.intentId)).toEqual({ decision: "committed" });
         const { projectId } = created;
         const [project] = await db
           .select()

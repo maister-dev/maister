@@ -483,14 +483,15 @@ test("a personal host owner offers and withdraws offline project access through 
 
 test("E2E-RPW-12 a personal owner can refuse inspection, while only the creator sees registration status after reload", async ({ page, browser }) => {
   const hostId = randomUUID();
-  const label = "Registration host " + hostId;
+  const label = "Registration host " + hostId.slice(0, 8);
+  const storeId = randomUUID();
   const owner = loadFixtures().users.member;
   const locator = "git@example.test:team/private.git";
   await withStageDHostFixtureTransaction(async (client) => {
     await client.query(`INSERT INTO execution_hosts (id,host_key,display_name,kind,transport)
       VALUES ($1,$2,$3,'outbound','{"kind":"outbound"}')`, [hostId, `eh_${hostId}`, label]);
     await client.query(`INSERT INTO execution_host_enrollments (host_id,instance_id,store_id,owner_user_id)
-      VALUES ($1,'fixture-instance',$2,$3)`, [hostId, randomUUID(), owner.id]);
+      VALUES ($1,'fixture-instance',$2,$3)`, [hostId, storeId, owner.id]);
   });
   const ownerPage = await loginAs(browser, owner);
   try {
@@ -501,19 +502,32 @@ test("E2E-RPW-12 a personal owner can refuse inspection, while only the creator 
     await page.getByRole("textbox", { name: "Git address on the host" }).fill(locator);
     await expect(page.locator("input[name=token],input[name=target]")).toHaveCount(0);
     const request = page.waitForRequest(req => req.url().endsWith("/api/projects/registrations") && req.method() === "POST");
+    const watch = page.waitForResponse(res => /\/registrations\/[^/]+\/stream\?/.test(res.url()));
     await page.getByRole("button", { name: "Inspect repository" }).press("Enter");
+    expect((await watch).status()).toBe(200);
     expect((await request).postDataJSON()).toEqual({ hostId, locator, idempotencyKey: expect.any(String) });
     await expect(page).toHaveURL(/\/projects\/new\?registration=/);
     const id = new URL(page.url()).searchParams.get("registration");
     const path = "/projects/new/consent/" + id;
     await expect(page.getByRole("link", { name: path })).toHaveAttribute("href", path);
     expect((await page.request.get(`/api/projects/registrations/${id}/consent`)).status()).toBe(404);
+    expect((await ownerPage.request.get(`/api/projects/registrations/${id}/stream`)).status()).toBe(403);
     await ownerPage.goto(path);
+    const review = ownerPage.locator("section").filter({ hasText: locator });
+    await expect(review).toContainText(loadFixtures().users.admin.email);
+    await expect(review).toContainText(label);
+    await expect(review).toContainText(storeId);
+    await expect(review).not.toContainText(loadFixtures().users.admin.id);
+    await expect(review.locator("time")).toHaveAttribute("datetime", /Z$/);
+    await expect(review.locator("time")).not.toHaveText(/T\d\d:\d\d:.*Z/);
+    await expect(ownerPage.getByRole("button", { name: "Revoke permission" })).toHaveCount(0);
     await expect(ownerPage.getByText(locator, { exact: true })).toBeVisible();
     await expect(ownerPage.getByRole("button", { name: "Allow inspection" })).toBeVisible();
-    await ownerPage.getByRole("button", { name: "Revoke permission" }).click();
-    await expect(ownerPage.getByText("Permission revoked")).toBeVisible();
-    await page.getByRole("button", { name: "Refresh status" }).click();
+    const decline = ownerPage.waitForRequest(req => req.method() === "POST" && req.url().endsWith(`/${id}/consent`));
+    await ownerPage.getByRole("button", { name: "Decline" }).click();
+    expect((await decline).postDataJSON()).toMatchObject({ intentId: id, decision: "revoke", previewRevision: 1 });
+    await expect(ownerPage.getByText("Inspection declined.")).toBeVisible();
+    await expect(ownerPage.getByText(locator, { exact: true })).toHaveCount(0);
     const cancelled = page.getByRole("status").filter({ hasText: "Registration cancelled." });
     await expect(cancelled).toBeVisible();
     await expect(cancelled).toBeFocused();

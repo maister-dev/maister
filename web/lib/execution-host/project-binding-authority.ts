@@ -122,7 +122,14 @@ export async function bindingControl(
   };
 }
 
-export async function requireAppliedProjectBinding(
+function bindingRequired(): never {
+  throw new MaisterError("UNAUTHORIZED", "The host needs an applied grant for this repository", {
+    details: { reason: "project_binding_required" },
+  });
+}
+
+// Only a verified, previously installed grant can be awaiting a new lease ACK.
+export async function readWorkspaceProjectBinding(
   db: Pick<Db, "select">,
   hostId: string,
   repositoryId: string,
@@ -142,15 +149,22 @@ export async function requireAppliedProjectBinding(
     ))
     .limit(1);
   const lease = grant ? await readActiveDeliveryLease(db, hostId) : undefined;
-  if (grant && lease?.generation === grant.generation) {
+  if (grant && lease && grant.generation !== null && grant.generation <= lease.generation) {
     const control = await bindingControl(db, hostId, {
       operation: "applyProjectBinding",
       arguments: [grant.projectId, grant.revision.toString()],
     });
     const [update] = control.arguments;
-    if (update.kind === "install") return update;
+    if (update.kind === "install")
+      return grant.generation === lease.generation ? update : null;
   }
-  throw new MaisterError("UNAUTHORIZED", "The host needs an applied grant for this repository", {
-    details: { reason: "project_binding_required" },
-  });
+  return bindingRequired();
+}
+
+export async function requireAppliedProjectBinding(
+  db: Pick<Db, "select">,
+  hostId: string,
+  repositoryId: string,
+) {
+  return (await readWorkspaceProjectBinding(db, hostId, repositoryId)) ?? bindingRequired();
 }

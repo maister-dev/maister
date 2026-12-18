@@ -5,6 +5,7 @@ import {
   readPrivateJson,
 } from "@/lib/api/private-json";
 import { isMaisterError, MaisterError } from "@/lib/errors";
+import { isRegistrationReason, registrationRefusals, type RegistrationReason } from "@/lib/registration-refusal";
 import { assertInteractiveLaunchOrigin } from "@/lib/tasks/launch-http";
 
 export type IntentContext = { params: Promise<{ intentId: string }> };
@@ -17,7 +18,7 @@ export function assertRegistrationOrigin(request: Request): void {
     throw new MaisterError(
       "UNAUTHORIZED",
       "Registration requires same-origin interaction",
-      { details: { reason: "source_access_revoked" } },
+      { details: { reason: "interactive_origin_required" } },
     );
 }
 
@@ -33,49 +34,25 @@ export async function registrationBody<T>(
   return input.data;
 }
 
-const codes = new Map<string, number>([
-  ["invalid_project_request", 400],
-  ["session_required", 401],
-  ["source_access_revoked", 403],
-  ["registration_consent_required", 403],
-  ["source_not_visible", 404],
-  ["registration_preview_stale", 409],
-  ["registration_intent_expired", 409],
-  ["idempotency_payload_mismatch", 409],
-  ["source_limit_exceeded", 413],
-  ["source_locator_unapproved", 422],
-  ["source_manifest_invalid", 422],
-  ["non_run_operation_conflict", 409],
-  ["project_operation_busy", 429],
-  ["source_unavailable", 503],
-]);
+function refusalReason(error: MaisterError): RegistrationReason | undefined {
+  const reason = error.details?.reason;
+  if (error.code === "UNAUTHENTICATED") return "session_required";
+  if (error.code === "PASSWORD_CHANGE_REQUIRED") return "password_change_required";
+  if (error.code === "ACCOUNT_INACTIVE") return "account_inactive";
+  if (reason === "launch_interactive_origin_required") return "interactive_origin_required";
+  if (isRegistrationReason(reason)) return reason;
+  if (error.code === "UNAUTHORIZED") return "registration_forbidden";
+  if (error.code === "CONFIG") return "invalid_project_request";
+}
+
 export function registrationError(error: unknown): ReturnType<typeof privateJson> {
   if (isMaisterError(error)) {
-    const reason =
-      error.code === "UNAUTHENTICATED"
-        ? "session_required"
-        : error.details?.reason;
-    if (typeof reason === "string" && codes.has(reason)) {
-      const status = codes.get(reason)!;
-      return privateJson({ status, code: error.code, reason }, status);
+    const reason = refusalReason(error);
+    if (reason) {
+      const { status } = registrationRefusals[reason];
+      const code = reason === "invalid_project_request" ? "PRECONDITION" : error.code;
+      return privateJson({ status, code, reason }, status);
     }
-    if (
-      error.code === "UNAUTHORIZED" ||
-      error.code === "PASSWORD_CHANGE_REQUIRED"
-    )
-      return privateJson(
-        { status: 403, code: "UNAUTHORIZED", reason: "source_access_revoked" },
-        403,
-      );
-    if (error.code === "CONFIG")
-      return privateJson(
-        {
-          status: 400,
-          code: "PRECONDITION",
-          reason: "invalid_project_request",
-        },
-        400,
-      );
   }
   return privateErrorResponse(error, "/api/projects/registrations");
 }

@@ -53,6 +53,7 @@ export const retryInput = z.strictObject({
 });
 type Inspection = z.infer<typeof inspectionInput>;
 type Consent = z.infer<typeof consentInput>;
+const registrationLifetimeMs = 15 * 60_000;
 const inspectionCapabilities = [
   "inspectRegistrationSource",
   "project.remote-source.v1",
@@ -201,8 +202,15 @@ async function status(db: Db, i: RegistrationIntent) {
       : {}),
   };
 }
-function review(i: RegistrationIntent) {
+async function review(db: Db, i: RegistrationIntent) {
+  const [identity] = await db
+    .select({ actorName: users.name, actorEmail: users.email, hostLabel: executionHosts.displayName })
+    .from(users)
+    .innerJoin(executionHosts, eq(executionHosts.id, i.executionHostId))
+    .where(eq(users.id, i.actorUserId));
+  if (!identity) invisible();
   return {
+    ...identity,
     intentId: i.id,
     actorId: i.actorUserId,
     hostId: i.executionHostId,
@@ -442,7 +450,7 @@ export async function beginRegistration(
         state: machine.owner ? "pending_consent" : "inspecting",
         consentRequired: machine.owner !== null,
         consentOwnerUserId: machine.owner,
-        expiresAt: new Date(now.getTime() + 15 * 60_000),
+        expiresAt: new Date(now.getTime() + registrationLifetimeMs),
       })
       .returning();
     if (!i) throw new Error("Could not reserve registration intent");
@@ -454,6 +462,24 @@ export async function beginRegistration(
     return status(tx, i);
   });
 }
+// Stream hints contain no preview. The next page read authorizes and resolves expiry under lock.
+export async function registrationStillWaiting(
+  db: Db,
+  actor: string,
+  id: string,
+  state: "pending_consent" | "inspecting",
+  revision: number,
+): Promise<boolean> {
+  const [waiting] = await db.select({ id: intents.id }).from(intents).where(and(
+    eq(intents.id, id),
+    eq(intents.actorUserId, actor),
+    eq(intents.state, state),
+    eq(intents.previewRevision, revision),
+    sql`${intents.expiresAt} > statement_timestamp()`,
+  ));
+  return Boolean(waiting);
+}
+
 export async function readRegistration(db: Db, actor: string, id: string) {
   return db.transaction(async (tx) => {
     const i = await lockRegistrationIntent(tx, id);
@@ -463,8 +489,7 @@ export async function readRegistration(db: Db, actor: string, id: string) {
 }
 async function ownerIntent(db: Db, ownerId: string, id: string) {
   const i = await lockRegistrationIntent(db, id);
-  if (i.consentOwnerUserId !== ownerId || (terminal(i) && !i.consentRevokedAt))
-    invisible();
+  if (i.consentOwnerUserId !== ownerId) invisible();
   await currentOwner(db, i);
   const [active] = await db
     .select({ id: users.id })
@@ -475,9 +500,14 @@ async function ownerIntent(db: Db, ownerId: string, id: string) {
   return i;
 }
 export async function reviewConsent(db: Db, ownerId: string, id: string) {
-  return db.transaction(async (tx) =>
-    review(await ownerIntent(tx, ownerId, id)),
-  );
+  return db.transaction(async (tx) => {
+    const i = await ownerIntent(tx, ownerId, id);
+    // Closed links explain the outcome only to the still-enrolled owner.
+    if (i.state === "expired" || i.state === "committed" || i.state === "cancelled")
+      return { decision: i.consentRevokedAt && !i.consentGrantedAt ? "declined" :
+        i.consentRevokedAt ? "revoked" : i.state } as const;
+    return review(tx, i);
+  });
 }
 export async function decideConsent(
   db: Db,
@@ -499,6 +529,7 @@ export async function decideConsent(
     const consentEpoch = i.consentEpoch + 1n;
     if (body.decision === "revoke")
       return review(
+        tx,
         await update(tx, i, {
           state: "cancelled",
           consentEpoch,
@@ -516,7 +547,7 @@ export async function decideConsent(
       consentGrantedAt: now,
     });
     await queueInspection(tx, inspecting, "preview");
-    return review(inspecting);
+    return review(tx, inspecting);
   });
 }
 export async function cancelRegistration(db: Db, actor: string, id: string) {

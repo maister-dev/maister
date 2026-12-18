@@ -35,6 +35,7 @@ import {
   registrationPreview,
   staleRegistration,
 } from "./project-registration-intent";
+import { PROJECT_NAME_MAX_LENGTH } from "./project-slug";
 import { registrationBinding } from "./registration-binding";
 import { withRegistrationLock } from "./registration-lock";
 import { TASK_KEY_REGEX } from "./social/task-key";
@@ -53,7 +54,7 @@ const confirmation = z.discriminatedUnion("manifestDecision", [
   z.strictObject({
     ...fields,
     manifestDecision: z.literal("defaults"),
-    name: z.string().max(200).trim().min(1),
+    name: z.string().max(PROJECT_NAME_MAX_LENGTH).trim().min(1),
   }),
 ]);
 type Confirmation = z.infer<typeof confirmation>;

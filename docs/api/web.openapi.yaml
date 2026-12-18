@@ -3982,12 +3982,15 @@ paths:
           content:
             application/json:
               schema: { type: object, x-json-schema: 'remote-project-execution.schema.yaml#/definitions/Intent' }
-        "403": { description: Interactive session or origin refused. }
-        "404": { description: Decision unavailable to this viewer. }
-        "409": { description: Stale revision or changed idempotency payload. }
-        "400": { description: Invalid input. }
-        "422": { description: Invalid source or manifest. }
-        "503": { description: Inspection unavailable on the selected host. }
+        "400": { $ref: "#/components/responses/RegistrationRefusal" }
+        "401": { $ref: "#/components/responses/RegistrationRefusal" }
+        "403": { $ref: "#/components/responses/RegistrationRefusal" }
+        "404": { $ref: "#/components/responses/RegistrationRefusal" }
+        "409": { $ref: "#/components/responses/RegistrationRefusal" }
+        "413": { $ref: "#/components/responses/RegistrationRefusal" }
+        "422": { $ref: "#/components/responses/RegistrationRefusal" }
+        "429": { $ref: "#/components/responses/RegistrationRefusal" }
+        "503": { $ref: "#/components/responses/RegistrationRefusal" }
   /api/projects/registrations/{intentId}:
     parameters:
       - { name: intentId, in: path, required: true, schema: { type: string, format: uuid } }
@@ -4002,9 +4005,10 @@ paths:
           content:
             application/json:
               schema: { type: object, x-json-schema: 'remote-project-execution.schema.yaml#/definitions/Intent' }
-        "403": { description: Interactive session or origin refused. }
-        "404": { description: Decision unavailable to this viewer. }
-        "409": { description: Stale revision or changed idempotency payload. }
+        "401": { $ref: "#/components/responses/RegistrationRefusal" }
+        "403": { $ref: "#/components/responses/RegistrationRefusal" }
+        "404": { $ref: "#/components/responses/RegistrationRefusal" }
+        "409": { $ref: "#/components/responses/RegistrationRefusal" }
     delete:
       tags: [projects]
       operationId: cancelProjectRegistration
@@ -4016,9 +4020,10 @@ paths:
           content:
             application/json:
               schema: { type: object, x-json-schema: 'remote-project-execution.schema.yaml#/definitions/Intent' }
-        "403": { description: Interactive session or origin refused. }
-        "404": { description: Decision unavailable to this viewer. }
-        "409": { description: Stale revision or changed idempotency payload. }
+        "401": { $ref: "#/components/responses/RegistrationRefusal" }
+        "403": { $ref: "#/components/responses/RegistrationRefusal" }
+        "404": { $ref: "#/components/responses/RegistrationRefusal" }
+        "409": { $ref: "#/components/responses/RegistrationRefusal" }
   /api/projects/registrations/{intentId}/consent:
     parameters:
       - { name: intentId, in: path, required: true, schema: { type: string, format: uuid } }
@@ -4033,9 +4038,10 @@ paths:
           content:
             application/json:
               schema: { type: object, x-json-schema: 'remote-project-execution.schema.yaml#/definitions/ConsentReview' }
-        "403": { description: Interactive session or origin refused. }
-        "404": { description: Decision unavailable to this viewer. }
-        "409": { description: Stale revision or changed idempotency payload. }
+        "401": { $ref: "#/components/responses/RegistrationRefusal" }
+        "403": { $ref: "#/components/responses/RegistrationRefusal" }
+        "404": { $ref: "#/components/responses/RegistrationRefusal" }
+        "409": { $ref: "#/components/responses/RegistrationRefusal" }
     post:
       tags: [projects]
       operationId: decideRegistrationConsent
@@ -4052,12 +4058,15 @@ paths:
           content:
             application/json:
               schema: { type: object, x-json-schema: 'remote-project-execution.schema.yaml#/definitions/ConsentReview' }
-        "403": { description: Interactive session or origin refused. }
-        "404": { description: Decision unavailable to this viewer. }
-        "409": { description: Stale revision or changed idempotency payload. }
-        "400": { description: Invalid input. }
-        "422": { description: Invalid source or manifest. }
-        "503": { description: Inspection unavailable on the selected host. }
+        "400": { $ref: "#/components/responses/RegistrationRefusal" }
+        "401": { $ref: "#/components/responses/RegistrationRefusal" }
+        "403": { $ref: "#/components/responses/RegistrationRefusal" }
+        "404": { $ref: "#/components/responses/RegistrationRefusal" }
+        "409": { $ref: "#/components/responses/RegistrationRefusal" }
+        "413": { $ref: "#/components/responses/RegistrationRefusal" }
+        "422": { $ref: "#/components/responses/RegistrationRefusal" }
+        "429": { $ref: "#/components/responses/RegistrationRefusal" }
+        "503": { $ref: "#/components/responses/RegistrationRefusal" }
   /api/projects/registrations/{intentId}/retry:
     parameters:
       - { name: intentId, in: path, required: true, schema: { type: string, format: uuid } }
@@ -4077,12 +4086,41 @@ paths:
           content:
             application/json:
               schema: { type: object, x-json-schema: 'remote-project-execution.schema.yaml#/definitions/Intent' }
-        "403": { description: Interactive session or origin refused. }
-        "404": { description: Decision unavailable to this viewer. }
-        "409": { description: Stale revision or changed idempotency payload. }
-        "400": { description: Invalid input. }
-        "422": { description: Invalid source or manifest. }
-        "503": { description: Inspection unavailable on the selected host. }
+        "400": { $ref: "#/components/responses/RegistrationRefusal" }
+        "401": { $ref: "#/components/responses/RegistrationRefusal" }
+        "403": { $ref: "#/components/responses/RegistrationRefusal" }
+        "404": { $ref: "#/components/responses/RegistrationRefusal" }
+        "409": { $ref: "#/components/responses/RegistrationRefusal" }
+        "413": { $ref: "#/components/responses/RegistrationRefusal" }
+        "422": { $ref: "#/components/responses/RegistrationRefusal" }
+        "429": { $ref: "#/components/responses/RegistrationRefusal" }
+        "503": { $ref: "#/components/responses/RegistrationRefusal" }
+  /api/projects/registrations/{intentId}/stream:
+    get:
+      tags: [projects]
+      operationId: watchProjectRegistration
+      summary: Watch a private registration for a state or preview change
+      description: |
+        Only the initiating administrator can watch. The server emits a
+        registrationChanged hint when the state, revision or eligibility changes,
+        or the reservation expires. Reload the authorized decision on receipt.
+        Connections renew after 60 seconds. No preview or locator is streamed.
+      parameters:
+        - { name: intentId, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: state, in: query, required: true, schema: { type: string, enum: [pending_consent, inspecting] } }
+        - { name: revision, in: query, required: true, schema: { type: integer, minimum: 1 } }
+      responses:
+        "200":
+          description: Private no-store invalidation stream.
+          content:
+            text/event-stream:
+              schema: { type: string }
+              example: 'data: {"type":"registrationChanged"}'
+        "400": { $ref: "#/components/responses/RegistrationRefusal" }
+        "401": { $ref: "#/components/responses/RegistrationRefusal" }
+        "403": { $ref: "#/components/responses/RegistrationRefusal" }
+        "404": { $ref: "#/components/responses/RegistrationRefusal" }
+        "409": { $ref: "#/components/responses/RegistrationRefusal" }
   /api/projects:
     post:
       tags: [projects]
@@ -4163,12 +4201,10 @@ paths:
                       projectId: { type: string }
                       binding: { type: string, enum: [pending, applied] }
                     x-json-schema: 'remote-project-execution.schema.yaml#/definitions/Registration'
-        "400":
-          description: Invalid remote confirmation or slug assertion.
-        "404":
-          description: The intent is unavailable to this administrator.
-        "429":
-          description: A host confirmation is still in progress. Retry the same decision.
+        "400": { $ref: "#/components/responses/RegistrationRefusal" }
+        "404": { $ref: "#/components/responses/RegistrationRefusal" }
+        "413": { $ref: "#/components/responses/RegistrationRefusal" }
+        "429": { $ref: "#/components/responses/RegistrationRefusal" }
         "401":
           description: No valid session (`UNAUTHENTICATED`).
           content:
@@ -4181,7 +4217,10 @@ paths:
             (`PASSWORD_CHANGE_REQUIRED`).
           content:
             application/json:
-              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
+              schema:
+                anyOf:
+                  - { $ref: "#/components/schemas/MaisterErrorBody" }
+                  - { $ref: "#/components/schemas/RegistrationRefusal" }
         "409":
           description: |
             Either `slug` / `repo_path` / `taskKey` already registered
@@ -4195,7 +4234,10 @@ paths:
             `reason` → a specific remediation and never string-matches stderr.
           content:
             application/json:
-              schema: { $ref: "#/components/schemas/CloneFailureBody" }
+              schema:
+                anyOf:
+                  - { $ref: "#/components/schemas/CloneFailureBody" }
+                  - { $ref: "#/components/schemas/RegistrationRefusal" }
               examples:
                 ssh-auth-failure:
                   summary: SSH key not loaded / rejected (clone PRECONDITION)
@@ -4216,7 +4258,10 @@ paths:
             A missing manifest uses validated in-memory defaults.
           content:
             application/json:
-              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
+              schema:
+                anyOf:
+                  - { $ref: "#/components/schemas/MaisterErrorBody" }
+                  - { $ref: "#/components/schemas/RegistrationRefusal" }
         "503":
           description: |
             Registration commit acknowledgement was lost or could not be
@@ -4226,7 +4271,10 @@ paths:
             retrying.
           content:
             application/json:
-              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
+              schema:
+                anyOf:
+                  - { $ref: "#/components/schemas/MaisterErrorBody" }
+                  - { $ref: "#/components/schemas/RegistrationRefusal" }
   /api/projects/{slug}/persist-config:
     get:
       tags:
@@ -10141,6 +10189,17 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
+        "503":
+          description: The host is unavailable or restoring the current grant. Retry a pending binding after the indicated delay.
+          headers:
+            Retry-After: { description: Seconds until retry for project_binding_pending., schema: { type: integer } }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
+              example:
+                code: EXECUTOR_UNAVAILABLE
+                message: Waiting for the host to acknowledge the project binding
+                details: { reason: project_binding_pending }
 
   /api/runs/{runId}/inbox-context:
     get:
@@ -34952,6 +35011,11 @@ components:
       description: Caller request key scoped by `(principal, operation, resource, canonicalPayloadDigest)`.
       schema: { type: string, minLength: 8, maxLength: 128, pattern: "^[A-Za-z0-9._:-]+$" }
   responses:
+    RegistrationRefusal:
+      description: Registration refused. The reason identifies the recovery action.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/RegistrationRefusal" }
     HostBrowser400:
       description: Authorization refused
       x-authorization-reasons:
@@ -35939,6 +36003,36 @@ components:
         application/json:
           schema: { $ref: "#/components/schemas/SpaceErrorBody" }
   schemas:
+    RegistrationRefusal:
+      type: object
+      additionalProperties: false
+      required: [status, code, reason]
+      properties:
+        status: { type: integer, enum: [400, 401, 403, 404, 409, 413, 422, 429, 503] }
+        code: { type: string }
+        reason:
+          type: string
+          enum:
+            - invalid_project_request
+            - session_required
+            - interactive_origin_required
+            - registration_forbidden
+            - password_change_required
+            - account_inactive
+            - source_access_revoked
+            - registration_consent_required
+            - source_not_visible
+            - registration_preview_stale
+            - registration_intent_expired
+            - idempotency_payload_mismatch
+            - non_run_operation_conflict
+            - json_body_too_large
+            - source_limit_exceeded
+            - source_locator_unapproved
+            - source_manifest_invalid
+            - project_operation_busy
+            - source_unavailable
+            - effect_unconfirmed
     ProjectHostOperationStatus:
       type: object
       additionalProperties: false

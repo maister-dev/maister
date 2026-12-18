@@ -21,6 +21,7 @@ import {
   executionCommands,
   executionHostEnrollments,
   executionHostProjectGrants,
+  executionHostDelivery,
   executionHostSlotReservations,
   executionHosts,
   projects,
@@ -38,6 +39,7 @@ import * as transports from "@/lib/execution-host/default-transport";
 import { workloadTokens } from "../../../../runtime/execution-host-profile";
 import { projectObservation } from "../../../../runtime/project-checks";
 import { projectChecksControl } from "@/lib/execution-host/project-checks";
+import { requireWorkspaceReadOwner } from "@/lib/execution-host/workspace-read-authority";
 import { seedReadyProjectSupervisor } from "@/test-support/retained-outbound-host";
 import { mintAssignment } from "@/lib/execution-host/assignments";
 import { reserveHostWorkspace } from "@/lib/execution-host/workspace-preparation";
@@ -77,6 +79,8 @@ import {
 const execFileAsync = promisify(execFile);
 let database: StartedPostgresTestDb;
 
+const session = vi.hoisted(() => ({ id: "" }));
+vi.mock("@/auth", () => ({ auth: async () => ({ user: { id: session.id } }) }));
 vi.mock("@/lib/db/client", () => ({ getDb: () => database.db }));
 
 beforeAll(async () => {
@@ -169,7 +173,7 @@ it("IT-RPW-09 admits both draft kinds on a one-slot remote host while the parent
   });
 });
 
-it("IT-RPW-11 IT-EDGE-RPW-07 queues a shared delivery child on the occupied parent supervisor", async () => {
+async function seedOccupiedRemoteWorkspace() {
   const { db } = database;
   const project = remoteProject();
   const adminId = randomUUID(),
@@ -215,6 +219,60 @@ it("IT-RPW-11 IT-EDGE-RPW-07 queues a shared delivery child on the occupied pare
     workspaceMaterializationGeneration: 2,
     workspaceInputDigest: digest(parent),
   });
+  return { db, hostId, parent, handle, project, runnerId, adminId };
+}
+
+it("distinguishes a retained diff awaiting a new lease acknowledgement from revoked access", async ({ onTestFinished }) => {
+  const { db, hostId, handle, parent, adminId } = await seedOccupiedRemoteWorkspace();
+  const { GET } = await import("@/app/api/runs/[runId]/diff/route");
+  await db.update(users).set({ accountStatus: "active", mustChangePassword: false }).where(eq(users.id, adminId));
+  session.id = adminId;
+  const send = vi.fn(async (): Promise<never> => {
+    throw new Error("An unacknowledged or revoked grant must not reach the supervisor");
+  });
+  const transport = vi.spyOn(transports, "transportForExecutionHost").mockImplementation(host => {
+    expect(host.id).toBe(hostId);
+    return { ...transports.defaultTransport(), getWorkspaceDiff: send };
+  });
+  onTestFinished(() => {
+    session.id = "";
+    transport.mockRestore();
+  });
+  const diff = () => GET(new Request(`https://example.test/api/runs/${parent}/diff?scope=run&raw=1`), {
+    params: Promise.resolve({ runId: parent }),
+  });
+  const read = () => requireWorkspaceReadOwner(db, hostId, {
+    operation: "getWorkspaceDiff", arguments: [handle, { generation: 1 }],
+  });
+  await expect(read()).resolves.toMatchObject({ grant: "1" });
+  await db.update(executionHostDelivery).set({ generation: 2n })
+    .where(eq(executionHostDelivery.hostId, hostId));
+  await expect(read()).rejects.toMatchObject({
+    code: "EXECUTOR_UNAVAILABLE", details: { reason: "project_binding_pending" },
+  });
+  const waiting = await diff();
+  expect(waiting.status).toBe(503);
+  expect(await waiting.json()).toEqual({
+    code: "EXECUTOR_UNAVAILABLE", message: expect.any(String), details: { reason: "project_binding_pending" },
+  });
+  expect(waiting.headers.get("Retry-After")).toBe("2");
+  expect(waiting.headers.get("cache-control")).toContain("no-store");
+  await db.update(executionHostProjectGrants).set({ bindingAckGeneration: 2n })
+    .where(eq(executionHostProjectGrants.hostId, hostId));
+  await expect(read()).resolves.toMatchObject({ grant: "1" });
+  await db.update(executionHostProjectGrants).set({ revokedAt: new Date() })
+    .where(eq(executionHostProjectGrants.hostId, hostId));
+  await expect(read()).rejects.toMatchObject({
+    code: "UNAUTHORIZED", details: { reason: "project_binding_required" },
+  });
+  const denied = await diff();
+  expect(denied.status).toBe(403);
+  expect(denied.headers.has("Retry-After")).toBe(false);
+  expect(send).not.toHaveBeenCalled();
+});
+
+it("IT-RPW-11 IT-EDGE-RPW-07 queues a shared delivery child on the occupied parent supervisor", async () => {
+  const { db, hostId, parent, handle, project, runnerId } = await seedOccupiedRemoteWorkspace();
   const root = await mkdtemp(join(tmpdir(), "delivery-child-"));
   const selected = vi
     .spyOn(transports, "transportForExecutionHost")

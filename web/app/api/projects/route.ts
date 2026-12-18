@@ -37,6 +37,7 @@ import {
   requireRegistrationRunner,
   writeRegistration,
 } from "@/lib/project-registration";
+import { PROJECT_NAME_MAX_LENGTH } from "@/lib/project-slug";
 import { registerRemoteProject } from "@/lib/remote-registration";
 import { privateJson } from "@/lib/api/private-json";
 import {
@@ -59,7 +60,7 @@ const postBodySchema = z
     target: z.string().min(1).max(4096).optional(),
     // The body name initializes runtime defaults only when the repo has no
     // maister.yaml; an existing manifest remains authoritative.
-    name: z.string().min(1).max(200).optional(),
+    name: z.string().min(1).max(PROJECT_NAME_MAX_LENGTH).optional(),
     // ADR-078 D2: body-controlled but regex allow-listed; names no path and
     // no cross-resource lookup — it becomes an attribute of the new project.
     taskKey: z

@@ -142,6 +142,10 @@ it("IT-RPS-04 IT-EDGE-RPS-04 binds private discovery to one administrator, one m
         expect(await readRegistration(second, admin, staleId)).toMatchObject({
           state: "expired",
         });
+        await expect(reviewConsent(db, admin, staleId)).rejects.toMatchObject({
+          details: { reason: "source_not_visible" },
+        });
+        expect(await reviewConsent(db, owner, staleId)).toEqual({ decision: "expired" });
         await expect(
           decideConsent(db, owner, staleId, {
             intentId: staleId,
@@ -183,6 +187,10 @@ it("IT-RPS-04 IT-EDGE-RPS-04 binds private discovery to one administrator, one m
             headers,
             body: JSON.stringify(body),
           });
+        session.id = "";
+        expect(await (await api.POST(post(input))).json()).toEqual({
+          status: 401, code: "UNAUTHENTICATED", reason: "session_required",
+        });
         session.id = admin;
         const viaRoute = await api.POST(post(input));
         expect(viaRoute.status).toBe(202);
@@ -193,13 +201,38 @@ it("IT-RPS-04 IT-EDGE-RPS-04 binds private discovery to one administrator, one m
         ).toBe(400);
         const foreign = post(input);
         foreign.headers.set("sec-fetch-site", "cross-site");
-        expect((await api.POST(foreign)).status).toBe(403);
+        const rejected = await api.POST(foreign);
+        expect(rejected.status).toBe(403);
+        expect(await rejected.json()).toEqual({
+          status: 403, code: "UNAUTHORIZED", reason: "interactive_origin_required",
+        });
+        const wrongOrigin = post(input);
+        wrongOrigin.headers.set("origin", "https://foreign.example.test");
+        expect(await (await api.POST(wrongOrigin)).json()).toMatchObject({
+          status: 403, reason: "interactive_origin_required",
+        });
+        expect(await (await api.POST(post({ locator: "x".repeat(262144) }))).json())
+          .toMatchObject({ status: 413, reason: "json_body_too_large" });
+        session.id = owner;
+        expect(await (await api.POST(post(input))).json()).toMatchObject({
+          status: 403, reason: "registration_forbidden",
+        });
+        session.id = admin;
         const ctx = { params: Promise.resolve({ intentId }) };
         const req = new Request(path + "/" + intentId + "/consent", {
           headers,
         });
         expect((await consent.GET(req, ctx)).status).toBe(404);
         session.id = owner;
+        await db.update(users).set({ mustChangePassword: true, passwordHash: "fixture" }).where(eq(users.id, owner));
+        expect(await (await consent.GET(req, ctx)).json()).toEqual({
+          status: 403, code: "PASSWORD_CHANGE_REQUIRED", reason: "password_change_required",
+        });
+        await db.update(users).set({ mustChangePassword: false, passwordHash: null, accountStatus: "disabled" }).where(eq(users.id, owner));
+        expect(await (await consent.GET(req, ctx)).json()).toEqual({
+          status: 403, code: "ACCOUNT_INACTIVE", reason: "account_inactive",
+        });
+        await db.update(users).set({ accountStatus: "active" }).where(eq(users.id, owner));
         const authorized = await consent.GET(req, ctx);
         expect(authorized.status).toBe(200);
         expect(await authorized.json()).toEqual(
@@ -218,6 +251,8 @@ it("IT-RPS-04 IT-EDGE-RPS-04 binds private discovery to one administrator, one m
         expect(review).toMatchObject({
           scope: "registration_inspect",
           actorId: admin,
+          actorEmail: admin + "@test.local",
+          hostLabel: expect.any(String),
           decision: "pending",
           locator: input.locator,
           storeId: target.storeId,

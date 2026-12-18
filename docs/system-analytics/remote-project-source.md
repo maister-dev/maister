@@ -20,11 +20,21 @@ stateDiagram-v2
     [*] --> Inspecting: approved shared host
     PendingConsent --> Inspecting: owner approves exact scope
     Inspecting --> Failed: unavailable or invalid
-    Failed --> Inspecting: authorized transient retry
+    Failed --> Inspecting: shared retry
+    Failed --> PendingConsent: personal retry
+    Reviewed --> Inspecting: shared retry
+    Reviewed --> PendingConsent: personal retry
+    Reviewed --> Failed: confirmation failed or HEAD changed
     Inspecting --> Reviewed: verified manifest or absence
     Reviewed --> Committed: fresh HEAD and locked decision
+    PendingConsent --> Cancelled: owner declines or creator cancels
+    Inspecting --> Cancelled: revoke or cancel
     Reviewed --> Cancelled: revoke or cancel
+    Failed --> Cancelled: revoke or cancel
+    PendingConsent --> Expired: deadline
+    Inspecting --> Expired: deadline
     Reviewed --> Expired: deadline
+    Failed --> Expired: deadline
     Committed --> Bound: normal grant ACK
     Bound --> PendingBinding: replacement
     PendingBinding --> Bound: new grant ACK
@@ -61,6 +71,10 @@ sequenceDiagram
 ### Authority and lifetime
 
 For a personal machine the requester can copy the same-origin consent link containing only the opaque intent ID. The link grants no authority. GET and POST on `/api/projects/registrations/{intentId}/consent` require the authenticated current machine owner named on the intent, even without administrator or project membership. Return only `ConsentReview`, never the manifest, project preview or credentials. A different viewer, including another administrator, gets `404 source_not_visible`. The first preview revision is 1. Under the intent lock, match path and body ID, actor, owner, host/store, locator digest, scope, expiry, epoch and revision. Reject stale decisions with `409 registration_preview_stale`. Grant increments the epoch and starts inspection. Revoke increments the epoch and cancels the uncommitted intent.
+
+The deadline is 15 minutes from reservation. Consent and retries preserve it. Each retry increments the preview revision and clears the old preview. On personal machines it also advances the consent epoch and clears the previous grant. The owner reviews the administrator's name and email, machine label and ID, store, exact locator, scope, local expiry and revision. Declining a pending request uses the same cancellation fence as revoking a grant. After closure, only the still-enrolled owner can read the consent outcome. The response contains just the decision (`expired`, `declined`, `revoked`, `cancelled` or `committed`).
+
+While waiting for consent or inspection the creator watches `GET /api/projects/registrations/{intentId}/stream` with the displayed state and revision. A bounded private SSE connection signals changes and expiry with a `registrationChanged` hint. The page reloads the authorized decision. Manual refresh remains available after a disconnect.
 
 On reload the creator sees host, locator digest, consent requirement and revision. Only a reviewed intent discloses its preview and an imported project name. A committed intent returns the project ID, slug and current binding status. Failure exposes a sanitized error pair. Import uses the verified manifest name. Defaults require a nonblank name. Derive the slug server-side and reject a different confirmation slug. Include the name decision in the replay digest.
 

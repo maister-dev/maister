@@ -106,6 +106,11 @@ function errorResponse(err: unknown, runId: string): NextResponse {
 
   if (unavailable) return unavailable;
   if (isMaisterError(err)) {
+    if (err.code === "EXECUTOR_UNAVAILABLE" && err.details?.reason === "project_binding_pending")
+      return NextResponse.json(
+        { code: err.code, message: err.message, details: { reason: "project_binding_pending" } },
+        { status: 503, headers: { "Retry-After": "2", "Cache-Control": "private, no-store" } },
+      );
     return NextResponse.json(
       { code: err.code, message: err.message },
       { status: httpStatusForCode(err.code) },
