@@ -110,9 +110,11 @@ try {
   if (windows) {
     // Simulate interruption between SCM starts. Stop must acquire private drain evidence.
     const helper = join(installedPath, "releases", buildId, "runtime", "maister-supervisor-native.exe");
+    delete env.MAISTER_CONFINED_READ_BIN;
     env.MAISTER_WINDOWS_NATIVE = helper;
     run(process.execPath, [manager, "--filter", "@maister/supervisor", "exec", "vitest", "run",
-      "--project", "integration", "src/__tests__/runtime-publication.integration.test.ts"]);
+      "--project", "integration", "src/__tests__/runtime-publication.integration.test.ts",
+      "src/__tests__/workspace-confined-read.integration.test.ts"]);
     delete env.MAISTER_WINDOWS_NATIVE;
     const { ConnectorState } = JSON.parse(run(helper, ["paths"]));
     run(helper, ["verify-state", ConnectorState], { expectError: /requires the connector service identity/u });

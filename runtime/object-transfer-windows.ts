@@ -162,11 +162,6 @@ export function computeWindowTicketExpiry(
   );
 }
 
-export function isLegacySingleWindowOffer(value: unknown): boolean {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
-  return (value as { kind?: unknown }).kind === "transfer";
-}
-
 export function readObjectWindowOffer(value: unknown): ObjectWindowOffer {
   const frame = exactRecord(value, [
     "sessionId",
@@ -225,6 +220,7 @@ export function readObjectWindowOffer(value: unknown): ObjectWindowOffer {
     typeof payload.expiresAt !== "string" ||
     payload.expiresAt.length > 35 ||
     !Number.isFinite(Date.parse(payload.expiresAt)) ||
+    new Date(payload.expiresAt).toISOString() !== payload.expiresAt ||
     typeof payload.nonce !== "string" ||
     !NONCE_PATTERN.test(payload.nonce)
   ) {
@@ -453,6 +449,8 @@ export function buildWindowDownloadHeaders(input: {
   objectSha256: string;
 }): WindowDownloadHeaders {
   if (
+    !Number.isSafeInteger(input.generation) || input.generation <= 0 ||
+    !SHA256_PATTERN.test(input.windowSha256) || !SHA256_PATTERN.test(input.objectSha256) ||
     !Number.isSafeInteger(input.offset) ||
     input.offset < 0 ||
     !Number.isSafeInteger(input.length) ||
@@ -500,6 +498,7 @@ export function verifyWindowDownloadHeaders(
   },
 ): boolean {
   if (
+    !SHA256_PATTERN.test(expected.windowSha256) || !SHA256_PATTERN.test(expected.objectSha256) ||
     (expected.totalLength > 0 && expected.length === 0) ||
     (expected.length === expected.totalLength &&
       expected.windowSha256 !== expected.objectSha256)

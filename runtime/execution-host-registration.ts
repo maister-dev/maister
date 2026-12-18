@@ -46,21 +46,8 @@ function integer(v: unknown, min: number): v is number {
 }
 
 export function registrationLocator(input: unknown): string | null {
-  if (typeof input !== "string" || /[\u0000-\u001f\u007f?#]/u.test(input))
-    return null;
-  const canonical = approvedGitLocator(input);
-  if (!canonical || canonical !== input) return null;
-  if (canonical.startsWith("https://") || canonical.startsWith("ssh://")) {
-    const parsed = new URL(canonical);
-    if (
-      parsed.port === "0" ||
-      !/^(?:[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?|\[[0-9A-Fa-f:]+\])$/u.test(
-        parsed.hostname,
-      )
-    )
-      return null;
-  }
-  return canonical;
+  if (typeof input !== "string") return null;
+  return approvedGitLocator(input) === input ? input : null;
 }
 
 export function discoveryDigest(input: Inspection): string {

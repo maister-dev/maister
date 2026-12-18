@@ -14,7 +14,6 @@ import {
   WindowProgressionTracker,
   buildWindowDownloadHeaders,
   computeWindowTicketExpiry,
-  isLegacySingleWindowOffer,
   objectWindowDownloadAuthorization,
   objectWindowWssAuthorization,
   planObjectUploadWindows,
@@ -346,9 +345,6 @@ test("UT-SID-04: Content-Digest (window) vs Repr-Digest/ETag (full object) separ
   assert.equal(parsedOffer.payload.windowSha256, windowSha);
   assert.equal(parsedOffer.payload.objectSha256, fullSha);
 
-  // Legacy v1 discriminator MUST NOT accept window_offer (clean OCP discrimination)
-  assert.equal(isLegacySingleWindowOffer(rawOffer), false);
-
   // Signed HTTPS download ticket verifies for exact window offer + range + etag
   const auth = objectWindowDownloadAuthorization(
     parsedOffer,
@@ -610,5 +606,61 @@ test("eob2 WSS authorization accepts case-insensitive UUIDs matching UUID_PATTER
   assert.equal(
     readObjectWindowWssAuthorization(`Bearer eob2.not-a-valid-uuid-at-all-000000000000.${parsed.signature}`),
     undefined,
+  );
+});
+
+test("window offer and header helpers reject non-canonical expiresAt, malformed SHA-256, and non-positive generation", () => {
+  const sha = sha256Hex("valid-window");
+  const baseOffer = {
+    sessionId: randomUUID(),
+    generation: "1",
+    correlationId: randomUUID(),
+    kind: "window_offer" as const,
+    payload: {
+      attemptId: randomUUID(),
+      transferId: randomUUID(),
+      operation: "uploadRuntimeObject" as const,
+      direction: "toHost" as const,
+      windowIndex: 0,
+      offset: "0",
+      length: 12,
+      windowSha256: sha,
+      totalLength: 12,
+      objectSha256: sha,
+      expiresAt: new Date(Date.now() + 15_000).toISOString(),
+      nonce: "nonce_0123456789abcdef",
+    },
+  };
+  for (const badExpiry of ["2026", "1", "2026-12-18T12:00:00Z"]) {
+    assert.throws(
+      () => readObjectWindowOffer({ ...baseOffer, payload: { ...baseOffer.payload, expiresAt: badExpiry } }),
+      /Invalid runtime object window offer/,
+    );
+  }
+  assert.throws(
+    () => buildWindowDownloadHeaders({ offset: 0, length: 12, totalLength: 12, generation: 0, windowSha256: sha, objectSha256: sha }),
+    /Invalid window download header bounds/,
+  );
+  assert.throws(
+    () => buildWindowDownloadHeaders({ offset: 0, length: 12, totalLength: 12, generation: 1, windowSha256: "not-hex", objectSha256: sha }),
+    /Invalid window download header bounds/,
+  );
+  const validHeaders = buildWindowDownloadHeaders({
+    offset: 0,
+    length: 12,
+    totalLength: 12,
+    generation: 1,
+    windowSha256: sha,
+    objectSha256: sha,
+  });
+  assert.equal(
+    verifyWindowDownloadHeaders(validHeaders, {
+      offset: 0,
+      length: 12,
+      totalLength: 12,
+      windowSha256: "not-hex",
+      objectSha256: sha,
+    }),
+    false,
   );
 });

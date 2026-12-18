@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import * as cap from "../structured-ask-capability.ts";
+import {
+  parseCapabilityEvidenceEnvelope,
+  parseExecutionHostCapabilities,
+  parseStructuredAskFileRunnersEnv,
+} from "../structured-ask-capability.ts";
 
 const VALID_BASE = {
   dataPlaneVersion: "execution-host-data-plane.v1",
@@ -16,20 +20,10 @@ const VALID_BASE = {
 };
 
 test("UT-SID-01 parses valid execution-host capabilities with consistent structured-ask tuple and identity correlation", () => {
-  const parseCapabilities = (
-    cap as unknown as {
-      parseExecutionHostCapabilities: (
-        raw: unknown,
-      ) => { ok: true; value: Record<string, unknown> } | { ok: false; reason: string };
-    }
-  ).parseExecutionHostCapabilities;
-
-  assert.equal(typeof parseCapabilities, "function");
-
-  const plain = parseCapabilities(VALID_BASE);
+  const plain = parseExecutionHostCapabilities(VALID_BASE);
   assert.equal(plain.ok, true);
 
-  const qualified = parseCapabilities({
+  const qualified = parseExecutionHostCapabilities({
     ...VALID_BASE,
     hostKey: "host-alpha-01",
     bootId: "11111111-1111-4111-8111-111111111111",
@@ -55,14 +49,6 @@ test("UT-SID-01 parses valid execution-host capabilities with consistent structu
 });
 
 test("UT-SID-01 rejects inconsistent structured-ask tuples, duplicates, >20 runners, and unknown fields", () => {
-  const parseCapabilities = (
-    cap as unknown as {
-      parseExecutionHostCapabilities: (
-        raw: unknown,
-      ) => { ok: true; value: Record<string, unknown> } | { ok: false; reason: string };
-    }
-  ).parseExecutionHostCapabilities;
-
   const invalidCases: Array<[string, unknown]> = [
     [
       "version-only without runners",
@@ -117,29 +103,27 @@ test("UT-SID-01 rejects inconsistent structured-ask tuples, duplicates, >20 runn
   ];
 
   for (const [label, payload] of invalidCases) {
-    const parsed = parseCapabilities(payload);
+    const parsed = parseExecutionHostCapabilities(payload);
     assert.equal(parsed.ok, false, `expected rejection for ${label}`);
   }
 });
 
 test("UT-SID-01 parses MAISTER_STRUCTURED_ASK_FILE_RUNNERS env fail-closed without throwing", () => {
-  const parseEnv = (
-    cap as unknown as {
-      parseStructuredAskFileRunnersEnv: (
-        raw: string | undefined,
-      ) =>
-        | { ok: true; runners: string[] | undefined }
-        | { ok: false; reason: string };
-    }
-  ).parseStructuredAskFileRunnersEnv;
-
-  assert.equal(typeof parseEnv, "function");
-  assert.deepEqual(parseEnv(undefined), { ok: true, runners: undefined });
-  assert.deepEqual(parseEnv("   "), { ok: true, runners: undefined });
-  assert.deepEqual(parseEnv(" claude:claude-sonnet-4-6 , codex:gpt-5 "), {
+  assert.deepEqual(parseStructuredAskFileRunnersEnv(undefined), {
     ok: true,
-    runners: ["claude:claude-sonnet-4-6", "codex:gpt-5"],
+    runners: undefined,
   });
+  assert.deepEqual(parseStructuredAskFileRunnersEnv("   "), {
+    ok: true,
+    runners: undefined,
+  });
+  assert.deepEqual(
+    parseStructuredAskFileRunnersEnv(" claude:claude-sonnet-4-6 , codex:gpt-5 "),
+    {
+      ok: true,
+      runners: ["claude:claude-sonnet-4-6", "codex:gpt-5"],
+    },
+  );
 
   for (const malformed of [
     "not-a-runner",
@@ -147,7 +131,7 @@ test("UT-SID-01 parses MAISTER_STRUCTURED_ASK_FILE_RUNNERS env fail-closed witho
     "claude:model-1,",
     Array.from({ length: 21 }, (_, i) => `codex:m-${i}`).join(","),
   ]) {
-    const res = parseEnv(malformed);
+    const res = parseStructuredAskFileRunnersEnv(malformed);
     assert.equal(res.ok, false, `expected fail-closed refusal for ${malformed}`);
   }
 });
@@ -161,7 +145,7 @@ test("parseExecutionHostCapabilities requires full identity tuple for profile-2 
 
   // v1 payload with structured-ask tuple and no profile-2 flags still parses.
   assert.equal(
-    cap.parseExecutionHostCapabilities({
+    parseExecutionHostCapabilities({
       ...VALID_BASE,
       structuredAskMediaVersion: 2,
       structuredAskFileRunners: ["claude:claude-sonnet-4-6"],
@@ -171,7 +155,7 @@ test("parseExecutionHostCapabilities requires full identity tuple for profile-2 
 
   // Full identity tuple with profile-2 flags parses.
   assert.equal(
-    cap.parseExecutionHostCapabilities({
+    parseExecutionHostCapabilities({
       ...VALID_BASE,
       ...identity,
       multiWindowUploadV2: false,
@@ -189,7 +173,7 @@ test("parseExecutionHostCapabilities requires full identity tuple for profile-2 
     ["workspaceGitRecovery without identity", { workspaceProtocol: [1], workspaceGitRecovery: 1 }],
   ];
   for (const [label, extra] of incompleteCases) {
-    const res = cap.parseExecutionHostCapabilities({ ...VALID_BASE, ...extra });
+    const res = parseExecutionHostCapabilities({ ...VALID_BASE, ...extra });
     assert.equal(res.ok, false, `expected rejection for ${label}`);
     if (!res.ok) {
       assert.equal(res.reason, "capabilities_identity_incomplete", label);
@@ -197,7 +181,7 @@ test("parseExecutionHostCapabilities requires full identity tuple for profile-2 
   }
 
   for (const badHostKey of ["short", "a".repeat(65), "bad.host.key"]) {
-    const res = cap.parseExecutionHostCapabilities({
+    const res = parseExecutionHostCapabilities({
       ...VALID_BASE,
       ...identity,
       hostKey: badHostKey,
@@ -224,18 +208,18 @@ test("parseCapabilityEvidenceEnvelope rejects unknown keys and non-safe integer 
     observedAt: "2026-01-01T00:00:00.000Z",
   };
 
-  assert.deepEqual(cap.parseCapabilityEvidenceEnvelope(valid), valid);
+  assert.deepEqual(parseCapabilityEvidenceEnvelope(valid), valid);
   assert.deepEqual(
-    cap.parseCapabilityEvidenceEnvelope({ ...valid, credentialGeneration: "12345678901234567890" }),
+    parseCapabilityEvidenceEnvelope({ ...valid, credentialGeneration: "12345678901234567890" }),
     { ...valid, credentialGeneration: "12345678901234567890" },
   );
   assert.equal(
-    cap.parseCapabilityEvidenceEnvelope({ ...valid, unexpected: true }),
+    parseCapabilityEvidenceEnvelope({ ...valid, unexpected: true }),
     null,
   );
   for (const badGen of [Number.MAX_SAFE_INTEGER + 1, 1e20, -1, 1.5, Number.NaN, "abc"]) {
     assert.equal(
-      cap.parseCapabilityEvidenceEnvelope({ ...valid, credentialGeneration: badGen }),
+      parseCapabilityEvidenceEnvelope({ ...valid, credentialGeneration: badGen }),
       null,
       `expected null for credentialGeneration=${String(badGen)}`,
     );

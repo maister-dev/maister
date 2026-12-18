@@ -5,6 +5,7 @@ import { dirname, join } from "node:path";
 
 const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const sha256 = /^[0-9a-f]{64}$/u;
+const gitId = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
 const modes = ["wss", "httpsPoll"];
 const journeys = [
   "registration", "configuration", "taskAdmission", "checkpoint", "humanInput",
@@ -25,7 +26,7 @@ function checkEnvironment(observed, record, candidate) {
   assert.equal(observed.verdict, "passed", "Journey has not passed");
   for (const key of ["observer", "projectId", "approvalRef", "observationId"]) required(observed[key], key);
   assert(Number.isFinite(Date.parse(observed.verifiedAt)), "Missing verification time");
-  assert.match(observed.sourceCommit, /^[0-9a-f]{40}$/u);
+  assert.match(observed.sourceCommit, gitId);
   assert.equal(observed.sourceKind, "remote");
   assert.equal(observed.repoPath, null, "Web has a checkout for a pathless project");
   for (const name of controls) {
@@ -95,7 +96,6 @@ async function readReceipts(path, record) {
   return receipts;
 }
 
-const gitId = /^[0-9a-f]{40}$/u;
 
 function checkJourneyFacts({ facts, effect, operation, sourceCommit }) {
   function matched(left, right, pattern) {

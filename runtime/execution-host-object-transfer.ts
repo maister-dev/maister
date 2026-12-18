@@ -26,7 +26,6 @@ export {
   WindowProgressionTracker,
   buildWindowDownloadHeaders,
   computeWindowTicketExpiry,
-  isLegacySingleWindowOffer,
   objectWindowDownloadAuthorization,
   objectWindowWssAuthorization,
   planObjectUploadWindows,

@@ -207,7 +207,7 @@ function verifyInstalledBuilds(stage, catalog) {
 
 // The Stage D fixture seeds its control project. Its two new registrations and
 // checkpoint recoveries qualify the transports independently of J01–J18.
-function verifyRemoteProjectProbe(log, stage) {
+function verifyRemoteProjectProbe(log, stage, catalog) {
   assert(log, "Missing the installed remote project probe");
   const entries = log.bytes.toString("utf8").split("\n")
     .filter((line) => line.startsWith('{"evidence":"stage-d-production-web-two-replicas"'));
@@ -217,6 +217,13 @@ function verifyRemoteProjectProbe(log, stage) {
   assert.equal(probe.artifactBuild, stage.candidateBuildId);
   assert.equal(probe.tls, true);
   assert.equal(probe.controlledWorkloadSocket, false);
+  assert(Array.isArray(probe.artifacts) && probe.artifacts.length, "Missing probe artifacts");
+  for (const artifact of probe.artifacts) {
+    const build = catalog.get(artifact.buildId);
+    assert(build && build.sha256 === artifact.sha256, "Unverified remote project probe artifact");
+    requireNonEmpty(artifact.hostId, "Missing probe host");
+    requireNonEmpty(artifact.storeId, "Missing probe store");
+  }
   const projects = new Set();
   const commands = new Set();
   for (const [mode, registration, entry] of [
@@ -225,14 +232,14 @@ function verifyRemoteProjectProbe(log, stage) {
   ]) {
     assert.equal(registration?.mode, mode);
     assert.equal(registration.binding, "applied");
-    assert.match(registration.commit, /^[a-f0-9]{40,64}$/u);
+    assert.match(registration.commit, /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u, "Invalid registration commit ID");
     requireNonEmpty(registration.projectId, "Missing registered project");
     projects.add(registration.projectId);
     assert(probe.artifacts.some((host) => host.hostId === registration.hostId &&
       host.buildId === stage.candidateBuildId && host.storeId), "Registration must use the installed candidate");
     assert.equal(entry?.mode, mode);
     assert.equal(entry.skillReads, 2);
-    assert.match(entry.tree, /^[a-f0-9]{40,64}$/u);
+    assert.match(entry.tree, /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u, "Invalid tree ID");
     for (const run of [entry.checkpoint, entry.restore]) {
       proveRun(run, probe.artifacts);
       assert.equal(run.hostId, registration.hostId);
@@ -521,7 +528,7 @@ async function validateScenarioQualification(file, expectedRevision, expectedAtt
   if (expected.requireRemoteProjectProbe || (expected.remoteProjectRecord && topology === "productionProxy")) {
     assert(contract === releaseEvidence && topology === "productionProxy", "The installed probe requires current production evidence");
     verifyInstalledBuilds(envelope, catalog);
-    verifyRemoteProjectProbe(sourceLog.get("remote-project-probe.log"), envelope);
+    verifyRemoteProjectProbe(sourceLog.get("remote-project-probe.log"), envelope, catalog);
     summary.remoteProjectProbe = "passed";
   }
   if (!expected.remoteProjectRecord) return summary;
@@ -550,6 +557,8 @@ if (import.meta.main) {
     } });
     assert(path && candidate && attempt, "Usage: node scripts/stage-d-qualification.mjs EVIDENCE_JSON CANDIDATE_SHA ATTEMPT --topology MODE --verification-key PATH");
     assert(!(values["archived-v1"] && values["archived-v2"]), "Choose one historical evidence format");
+    if (values["require-remote-project-probe"])
+      assert(!values["archived-v1"] && !values["archived-v2"], "Remote project probes require current evidence");
     const remoteProjectRecord = values["remote-project-record"];
     if (remoteProjectRecord !== undefined) assert(remoteProjectRecord && !values["archived-v1"] && !values["archived-v2"],
       "Supply a current remote project record");

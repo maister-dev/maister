@@ -29,8 +29,11 @@ export type WorkspacePublicationRequest = WorkspacePublicationTarget &
   );
 
 const headPrefix = "refs/heads/";
-export const PUBLICATION_REPO_IDENTITY =
-  /^[a-z0-9.-]+(?::[0-9]+)?\/[a-zA-Z0-9_.\/-]+$/u;
+const hostLabel = "[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?";
+const port = "(?:[1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])";
+export const PUBLICATION_REPO_IDENTITY = new RegExp(
+  "^" + hostLabel + "(?:\\." + hostLabel + ")*(?::" + port + ")?(?:/[a-zA-Z0-9_][a-zA-Z0-9_.-]*){2,}$", "u",
+);
 
 function validRef(ref: unknown): boolean {
   return (
@@ -106,7 +109,7 @@ export function matchesPublicationPullRequest(
   number: number,
 ): boolean {
   if (
-    !PUBLICATION_REPO_IDENTITY.test(repoIdentity) ||
+    repoIdentity.length > 512 || !PUBLICATION_REPO_IDENTITY.test(repoIdentity) ||
     !Number.isSafeInteger(number) ||
     number < 1 ||
     url.length > 2048
@@ -122,7 +125,8 @@ export function matchesPublicationPullRequest(
     !pr.hash &&
     pr.origin + pr.pathname === url &&
     ["/pull/", "/pulls/", "/-/merge_requests/"].some(
-      (path) => url === `https://${repoIdentity}${path}${number}`,
+      (path) => url.endsWith(path + number) &&
+        url.slice(0, -(path + number).length).toLowerCase() === `https://${repoIdentity.toLowerCase()}`,
     )
   );
 }

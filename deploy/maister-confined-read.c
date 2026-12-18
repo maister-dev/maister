@@ -225,7 +225,10 @@ static int open_leaf(int root_fd, const char *rel) {
     long res = syscall(SYS_openat2, root_fd, rel, &how, (size_t)sizeof(how));
     if (res >= 0) return (int)res;
     if (errno == EINTR) continue;
-    if (errno == ENOSYS) break;
+    /* Older/strict container seccomp policies reject openat2 with EPERM.
+       Degrade to per-segment openat(..., O_NOFOLLOW), which still fails
+       closed with access on actual permission denials. */
+    if (errno == ENOSYS || errno == EPERM) break;
     return -1;
   }
 #endif

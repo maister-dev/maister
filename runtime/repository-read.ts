@@ -237,6 +237,7 @@ export function readRepositoryRange(value: unknown): RepositoryRange {
   const p = pins(r);
   if (
     r.offset + r.length > p.byteLength ||
+    (r.length === p.byteLength && r.sha256 !== p.representation) ||
     (p.byteLength === 0
       ? "ticketId" in r || p.representation !== empty || r.sha256 !== empty
       : !r.length || !matches(r.ticketId, uuid))

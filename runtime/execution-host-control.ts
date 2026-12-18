@@ -67,6 +67,7 @@ import {
 import {
   connectorCapabilities,
   intersectOperations,
+  operationCatalog,
   WORKSPACE_ANSWER_FILES,
   WORKSPACE_GIT_RECOVERY,
   workloadTokens,
@@ -970,6 +971,8 @@ export function executionHostControlTimeoutMs(
   operation: ExecutionHostControl["operation"],
   options?: { multiWindowV2?: boolean },
 ): number {
+  if (operation === "settleProjectOperation" || operation === "probeProjectEnvRefs")
+    return operationCatalog[operation].deadlineMs;
   if (isRepositoryMethod(operation) || operation === "resolveProjectModels")
     return 60_000;
   if (

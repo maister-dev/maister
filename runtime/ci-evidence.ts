@@ -24,6 +24,11 @@ type CiResolution = {
   attempts?: { name: string; id: string; issuedAt: string }[];
 };
 
+// Provider events can be truncated to seconds. Preserve finer clocks when available.
+export function issuedAfterClaim(issued: number, claimed: number): boolean {
+  return issued >= claimed || (issued % 1000 === 0 && issued === Math.floor(claimed / 1000) * 1000);
+}
+
 /** Every required check must have a current success before a publication can pass. */
 export function evaluateCiObservation(
   target: CiTarget,
@@ -55,12 +60,13 @@ export function evaluateCiObservation(
   // Choose the latest attempt first. An undated rerun must mask an earlier success.
   const attempts: NonNullable<CiResolution["attempts"]> = [];
   if (target.claimedAt !== undefined) {
+    const latest = Date.now() + 5_000;
     for (const [name, check] of current) {
       const issued =
         check.issuedAt && /(?:Z|[+-]\d{2}:\d{2})$/u.test(check.issuedAt)
           ? Date.parse(check.issuedAt)
           : NaN;
-      if (!(issued >= target.claimedAt && issued <= Date.now())) {
+      if (!(issuedAfterClaim(issued, target.claimedAt) && issued <= latest)) {
         current.delete(name);
         continue;
       }

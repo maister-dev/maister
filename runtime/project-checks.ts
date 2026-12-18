@@ -1,6 +1,7 @@
 import { Buffer } from "node:buffer";
 import { z } from "zod";
 
+import { issuedAfterClaim } from "./ci-evidence";
 import { canonicalCommandJson } from "./command-json";
 import { branchNameViolation } from "./git-branch";
 import { GIT_OBJECT_ID } from "./wait-head";
@@ -102,7 +103,7 @@ const facts = z.strictObject({
     .strictObject({
       kind: z.literal("state"),
       state: z.enum(["open", "merged", "closed"]),
-      mergedAt: z.string().max(64).nullable(),
+      mergedAt: z.iso.datetime({ offset: true }).max(64).nullable(),
       mergeCommitSha: sha.nullable(),
       hasConflicts: z.boolean().nullable(),
       headSha: sha,
@@ -162,7 +163,7 @@ export function projectObservation(
     body.attempts.some(
       ({ name, issuedAt }) =>
         !checks.includes(name) ||
-        Date.parse(issuedAt) < Date.parse(request.claimedAt) ||
+        !issuedAfterClaim(Date.parse(issuedAt), Date.parse(request.claimedAt)) ||
         Date.parse(issuedAt) > Date.parse(request.deadline),
     ) ||
     body.nonPassingChecks.some((name) => !attested.has(name))

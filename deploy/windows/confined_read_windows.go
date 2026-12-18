@@ -7,6 +7,8 @@ import (
 	"io"
 	"math"
 	"path/filepath"
+	"strings"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
@@ -21,6 +23,8 @@ func winFileSize(info *windows.ByHandleFileInformation) uint64 {
 
 func classifyWinOpenError(err error) (int, string) {
 	switch {
+	case errors.Is(err, windows.ERROR_REPARSE_POINT_ENCOUNTERED):
+		return confinedExitSymlink, "symlink"
 	case errors.Is(err, windows.ERROR_FILE_NOT_FOUND),
 		errors.Is(err, windows.ERROR_PATH_NOT_FOUND),
 		errors.Is(err, windows.ERROR_INVALID_NAME),
@@ -35,7 +39,17 @@ func classifyWinOpenError(err error) (int, string) {
 	}
 }
 
+// Only the adopted root is opened by absolute name. The canonical path supplied
+// by the Supervisor can already exceed MAX_PATH before any child is opened.
 func openNoReparseDir(dirPath string) (windows.Handle, windows.ByHandleFileInformation, error) {
+	dirPath = filepath.FromSlash(dirPath)
+	if !strings.HasPrefix(dirPath, `\\?\`) {
+		if unc, ok := strings.CutPrefix(dirPath, `\\`); ok {
+			dirPath = `\\?\UNC\` + unc
+		} else {
+			dirPath = `\\?\` + dirPath
+		}
+	}
 	ptr, err := windows.UTF16PtrFromString(dirPath)
 	if err != nil {
 		return windows.InvalidHandle, windows.ByHandleFileInformation{}, err
@@ -43,7 +57,7 @@ func openNoReparseDir(dirPath string) (windows.Handle, windows.ByHandleFileInfor
 	handle, err := windows.CreateFile(
 		ptr,
 		windows.FILE_LIST_DIRECTORY|windows.FILE_READ_ATTRIBUTES,
-		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE,
 		nil,
 		windows.OPEN_EXISTING,
 		windows.FILE_FLAG_OPEN_REPARSE_POINT|windows.FILE_FLAG_BACKUP_SEMANTICS,
@@ -52,12 +66,57 @@ func openNoReparseDir(dirPath string) (windows.Handle, windows.ByHandleFileInfor
 	if err != nil {
 		return windows.InvalidHandle, windows.ByHandleFileInformation{}, err
 	}
+	return confinedHandleInfo(handle)
+}
+
+// FILE_OPEN_REPARSE_POINT protects the final component only. Always open a
+// single validated segment relative to the handle of its verified parent.
+func openConfinedChild(parent windows.Handle, segment string) (windows.Handle, windows.ByHandleFileInformation, error) {
+	name, err := windows.NewNTUnicodeString(segment)
+	if err != nil {
+		return windows.InvalidHandle, windows.ByHandleFileInformation{}, err
+	}
+	attrs := windows.OBJECT_ATTRIBUTES{
+		RootDirectory: parent,
+		ObjectName:    name,
+		Attributes:    windows.OBJ_CASE_INSENSITIVE | windows.OBJ_DONT_REPARSE,
+	}
+	attrs.Length = uint32(unsafe.Sizeof(attrs))
+	var handle windows.Handle
+	err = windows.NtCreateFile(
+		&handle, windows.FILE_READ_DATA|windows.FILE_READ_ATTRIBUTES|windows.SYNCHRONIZE,
+		&attrs, &windows.IO_STATUS_BLOCK{}, nil, windows.FILE_ATTRIBUTE_NORMAL,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, windows.FILE_OPEN,
+		windows.FILE_OPEN_REPARSE_POINT|windows.FILE_SYNCHRONOUS_IO_NONALERT, 0, 0,
+	)
+	if err != nil {
+		if status, ok := err.(windows.NTStatus); ok {
+			err = status.Errno()
+		}
+		return windows.InvalidHandle, windows.ByHandleFileInformation{}, err
+	}
+	return confinedHandleInfo(handle)
+}
+
+func confinedHandleInfo(handle windows.Handle) (windows.Handle, windows.ByHandleFileInformation, error) {
 	var info windows.ByHandleFileInformation
 	if err := windows.GetFileInformationByHandle(handle, &info); err != nil {
 		_ = windows.CloseHandle(handle)
 		return windows.InvalidHandle, windows.ByHandleFileInformation{}, err
 	}
 	return handle, info, nil
+}
+
+func winChangeTime(handle windows.Handle) (windows.Filetime, error) {
+	// FILE_BASIC_INFO exposes NTFS ChangeTime separately from LastWriteTime.
+	var basic struct {
+		CreationTime, LastAccessTime, LastWriteTime, ChangeTime windows.Filetime
+		FileAttributes                                          uint32
+		_                                                       uint32
+	}
+	err := windows.GetFileInformationByHandleEx(handle, windows.FileBasicInfo,
+		(*byte)(unsafe.Pointer(&basic)), uint32(unsafe.Sizeof(basic)))
+	return basic.ChangeTime, err
 }
 
 func matchesDirIdentity(info *windows.ByHandleFileInformation, expectedDev uint32, expectedIno uint64) bool {
@@ -68,9 +127,9 @@ func matchesDirIdentity(info *windows.ByHandleFileInformation, expectedDev uint3
 }
 
 type pinnedWinDir struct {
-	path string
-	dev  uint32
-	ino  uint64
+	handle windows.Handle
+	dev    uint32
+	ino    uint64
 }
 
 func runConfinedRead(rawArgs []string, stdout, stderr io.Writer) int {
@@ -89,69 +148,48 @@ func runConfinedRead(rawArgs []string, stdout, stderr io.Writer) int {
 		return writeConfinedToken(stderr, confinedExitRootChanged, "root_changed")
 	}
 
-	var parentHandles []windows.Handle
+	pinned := make([]pinnedWinDir, 0, len(args.segments)-1)
 	defer func() {
-		for i := len(parentHandles) - 1; i >= 0; i-- {
-			_ = windows.CloseHandle(parentHandles[i])
+		for i := len(pinned) - 1; i >= 0; i-- {
+			_ = windows.CloseHandle(pinned[i].handle)
 		}
 	}()
-	pinned := make([]pinnedWinDir, 0, len(args.segments))
-	pinned = append(pinned, pinnedWinDir{path: args.rootDir, dev: expectedDev, ino: args.expectedIno})
 
-	cursor := args.rootDir
+	parent := rootHandle
 	for _, seg := range args.segments[:len(args.segments)-1] {
-		cursor = filepath.Join(cursor, seg)
-		dirHandle, dirInfo, openErr := openNoReparseDir(cursor)
+		dirHandle, dirInfo, openErr := openConfinedChild(parent, seg)
 		if openErr != nil {
 			code, token := classifyWinOpenError(openErr)
 			return writeConfinedToken(stderr, code, token)
 		}
-		parentHandles = append(parentHandles, dirHandle)
+		pinned = append(pinned, pinnedWinDir{
+			handle: dirHandle,
+			dev:    dirInfo.VolumeSerialNumber,
+			ino:    winFileIndex(&dirInfo),
+		})
 		if dirInfo.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
 			return writeConfinedToken(stderr, confinedExitSymlink, "symlink")
 		}
 		if dirInfo.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY == 0 {
 			return writeConfinedToken(stderr, confinedExitNotFound, "not_found")
 		}
-		pinned = append(pinned, pinnedWinDir{
-			path: cursor,
-			dev:  dirInfo.VolumeSerialNumber,
-			ino:  winFileIndex(&dirInfo),
-		})
+		parent = dirHandle
 	}
 
-	leafPath := filepath.Join(cursor, args.segments[len(args.segments)-1])
-	leafPtr, err := windows.UTF16PtrFromString(leafPath)
-	if err != nil {
-		return writeConfinedToken(stderr, confinedExitInvalidArgs, "invalid_args")
-	}
-	leafHandle, err := windows.CreateFile(
-		leafPtr,
-		windows.GENERIC_READ,
-		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
-		nil,
-		windows.OPEN_EXISTING,
-		windows.FILE_FLAG_OPEN_REPARSE_POINT,
-		0,
-	)
+	leafHandle, before, err := openConfinedChild(parent, args.segments[len(args.segments)-1])
 	if err != nil {
 		code, token := classifyWinOpenError(err)
 		return writeConfinedToken(stderr, code, token)
 	}
 	defer windows.CloseHandle(leafHandle)
 
+	if before.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+		return writeConfinedToken(stderr, confinedExitSymlink, "symlink")
+	}
+
 	fileType, err := windows.GetFileType(leafHandle)
 	if err != nil || fileType != windows.FILE_TYPE_DISK {
 		return writeConfinedToken(stderr, confinedExitNotRegular, "not_regular")
-	}
-
-	var before windows.ByHandleFileInformation
-	if err := windows.GetFileInformationByHandle(leafHandle, &before); err != nil {
-		code, token := classifyWinOpenError(err)
-		return writeConfinedToken(stderr, code, token)
-	}
-	if before.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-		return writeConfinedToken(stderr, confinedExitSymlink, "symlink")
 	}
 	if before.FileAttributes&(windows.FILE_ATTRIBUTE_DIRECTORY|windows.FILE_ATTRIBUTE_DEVICE) != 0 {
 		return writeConfinedToken(stderr, confinedExitNotRegular, "not_regular")
@@ -162,6 +200,10 @@ func runConfinedRead(rawArgs []string, stdout, stderr io.Writer) int {
 	expectedSize := winFileSize(&before)
 	if expectedSize > args.maxBytes {
 		return writeConfinedToken(stderr, confinedExitTooLarge, "too_large")
+	}
+	changeTime, err := winChangeTime(leafHandle)
+	if err != nil {
+		return writeConfinedToken(stderr, confinedExitIO, "io")
 	}
 
 	buf := make([]byte, confinedReadChunkLen)
@@ -201,7 +243,9 @@ func runConfinedRead(rawArgs []string, stdout, stderr io.Writer) int {
 	if err := windows.GetFileInformationByHandle(leafHandle, &after); err != nil {
 		return writeConfinedToken(stderr, confinedExitFileChanged, "file_changed")
 	}
-	if after.FileAttributes&(windows.FILE_ATTRIBUTE_REPARSE_POINT|windows.FILE_ATTRIBUTE_DIRECTORY|windows.FILE_ATTRIBUTE_DEVICE) != 0 ||
+	finalChangeTime, err := winChangeTime(leafHandle)
+	if err != nil || finalChangeTime != changeTime ||
+		after.FileAttributes&(windows.FILE_ATTRIBUTE_REPARSE_POINT|windows.FILE_ATTRIBUTE_DIRECTORY|windows.FILE_ATTRIBUTE_DEVICE) != 0 ||
 		after.VolumeSerialNumber != before.VolumeSerialNumber ||
 		winFileIndex(&after) != winFileIndex(&before) ||
 		winFileSize(&after) != expectedSize ||
@@ -213,30 +257,33 @@ func runConfinedRead(rawArgs []string, stdout, stderr io.Writer) int {
 		return writeConfinedToken(stderr, confinedExitHardlink, "hardlink")
 	}
 
+	rootCheck, latestRoot, err := openNoReparseDir(args.rootDir)
+	if err != nil {
+		return writeConfinedToken(stderr, confinedExitRootChanged, "root_changed")
+	}
+	_ = windows.CloseHandle(rootCheck)
+	if !matchesDirIdentity(&latestRoot, expectedDev, args.expectedIno) {
+		return writeConfinedToken(stderr, confinedExitRootChanged, "root_changed")
+	}
+	parent = rootHandle
 	for i, dir := range pinned {
-		checkHandle, checkInfo, checkErr := openNoReparseDir(dir.path)
+		checkHandle, checkInfo, checkErr := openConfinedChild(parent, args.segments[i])
 		if checkErr != nil {
-			if i == 0 {
-				return writeConfinedToken(stderr, confinedExitRootChanged, "root_changed")
-			}
 			return writeConfinedToken(stderr, confinedExitFileChanged, "file_changed")
 		}
 		_ = windows.CloseHandle(checkHandle)
 		if !matchesDirIdentity(&checkInfo, dir.dev, dir.ino) {
-			if i == 0 {
-				return writeConfinedToken(stderr, confinedExitRootChanged, "root_changed")
-			}
 			return writeConfinedToken(stderr, confinedExitFileChanged, "file_changed")
 		}
+		parent = dir.handle
 	}
 
-	mtimeNs := after.LastWriteTime.Nanoseconds()
 	if _, err := io.WriteString(stderr, formatConfinedMeta(
 		uint64(after.VolumeSerialNumber),
 		winFileIndex(&after),
 		expectedSize,
-		mtimeNs,
-		mtimeNs,
+		after.LastWriteTime.Nanoseconds(),
+		finalChangeTime.Nanoseconds(),
 	)); err != nil {
 		return confinedExitIO
 	}

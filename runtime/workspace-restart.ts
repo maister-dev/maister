@@ -19,7 +19,7 @@ export function overwritesIgnoredPath(
     )
       parents.add(path.slice(0, end));
   }
-  for (const path of `${baseline}${target}`.split("\0").filter(Boolean)) {
+  for (const path of `${baseline}\0${target}`.split("\0").filter(Boolean)) {
     let blocked = files.has(path) || parents.has(path);
 
     for (

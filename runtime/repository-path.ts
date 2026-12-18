@@ -16,13 +16,18 @@ export function isLiteralRepositoryPath(path: string): boolean {
   );
 }
 
+// Web and the selected host can have different filesystem semantics. Keep
+// workspace checks consistent with the native Windows reader at admission.
+const windowsDevice = /^(?:con|prn|aux|nul|conin\$|conout\$|(?:com|lpt)[1-9¹²³]) *(?:\.|$)/iu;
+const gitDirectory = /^(?:\.git|git~[0-9]{1,4})$/iu;
+
 /**
  * Validate and return a strict workspace-relative file path suitable for
  * negotiated `workspace_file_ref` prompt blocks.
  *
  * Rejects empty/oversized paths, absolute paths, UNC/drive/ADS (`:` or `\`),
  * control/NUL/replacement characters, empty/`..`/`.` segments, trailing
- * slashes, and `.git` internal segments (case-insensitively).
+ * slashes, Windows device names, trailing dots/spaces and Git metadata aliases.
  */
 export function normalizeWorkspaceRelativeFilePath(raw: string): string | null {
   if (raw.length === 0 || raw.length > WORKSPACE_FILE_REF_MAX_LENGTH) {
@@ -33,7 +38,12 @@ export function normalizeWorkspaceRelativeFilePath(raw: string): string | null {
   }
   const segments = raw.split("/");
   for (const segment of segments) {
-    if (segment.toLowerCase() === ".git") {
+    if (
+      segment.endsWith(".") ||
+      segment.endsWith(" ") ||
+      windowsDevice.test(segment) ||
+      gitDirectory.test(segment)
+    ) {
       return null;
     }
   }

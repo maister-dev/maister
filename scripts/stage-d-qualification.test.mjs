@@ -5,10 +5,20 @@ import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 import {
   qualifyControlSamples, qualifyControlTranscripts, validateArchivedStageDQualification, validateArchivedStageDScenarioQualification,
   validateStageDQualification,
 } from "./stage-d-qualification.mjs";
+
+test("archived evidence cannot qualify the installed remote project probe", () => {
+  for (const archive of ["--archived-v1", "--archived-v2"]) {
+    assert.throws(() => execFileSync(process.execPath, [
+      fileURLToPath(new URL("./stage-d-qualification.mjs", import.meta.url)),
+      "historical.json", "a".repeat(40), "1", archive, "--require-remote-project-probe",
+    ], { stdio: "pipe" }), /Remote project probes require current evidence/u);
+  }
+});
 
 function measurements() {
   return ["wss", "httpsPoll"].flatMap((mode) =>
@@ -262,6 +272,15 @@ test("QL-RPW-12 QL-EDGE-RPW-08 release evidence checks each outcome against sign
     await publish();
     await assert.rejects(validateStageDQualification(evidence, revision, attempt, probeExpected), /independent registrations/u);
     probe.verifiedPollRegistration.projectId = "reg-h";
+    const originalArtifact = probe.artifacts[0];
+    probe.artifacts[0] = { ...originalArtifact, sha256: sha("different archive") };
+    await publish();
+    await assert.rejects(validateStageDQualification(evidence, revision, attempt, probeExpected), /probe artifact/u);
+    probe.artifacts[0] = originalArtifact;
+    probe.wssEntry.tree = "a".repeat(41);
+    await publish();
+    await assert.rejects(validateStageDQualification(evidence, revision, attempt, probeExpected), /tree ID/u);
+    probe.wssEntry.tree = "a".repeat(64);
     await publish();
     const checked = await validateStageDQualification(evidence, revision, attempt, probeExpected);
     assert.equal(checked.remoteProjectProbe, "passed");

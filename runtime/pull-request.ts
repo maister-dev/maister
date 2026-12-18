@@ -504,6 +504,9 @@ export class GiteaApiAdapter implements PrAdapter {
   async createOrUpdatePr(args: CreateOrUpdatePrArgs): Promise<PrResult> {
     assertSafeBranchRefs(args);
 
+    if (args.expectedHead && !args.draft && /^WIP: /iu.test(args.title))
+      throw new MaisterError("PRECONDITION", "A non-draft pull request cannot use the Gitea draft prefix");
+
     if (!this.remoteUrl) {
       throw new MaisterError("PRECONDITION", "remote not configured");
     }
@@ -573,7 +576,7 @@ export class GiteaApiAdapter implements PrAdapter {
           if (
             confirmed ||
             !repository ||
-            pr.head.repo?.full_name !== repository.pathname.slice(1) ||
+            pr.head.repo?.full_name?.toLowerCase() !== repository.pathname.slice(1).toLowerCase() ||
             pr.head.sha !== args.expectedHead ||
             typeof pr.title !== "string" ||
             /^WIP: /iu.test(pr.title) !== Boolean(args.draft)

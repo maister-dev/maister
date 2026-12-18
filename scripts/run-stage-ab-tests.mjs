@@ -18,6 +18,7 @@ export const laneSuites = {
     "runtime-storage", "runtime-file-budget", "runtime-event-pressure",
     "runtime-objects", "command-receipts", "lifecycle", "output-memory",
     "wss-workload-control", "workspace-preparation",
+    "https-poll-multi-window", "data-plane-capabilities", "workload-project-probes",
     "workspace-file-ref", "non-run-receipts", "local-slot-admission", "host-state-stage-d",
   ].map((name) => `src/__tests__/${name}.integration.test.ts`),
   web: [

@@ -2,7 +2,7 @@ import { CAPABILITY_PROFILE_V2 } from "./execution-host-address.ts";
 import catalog from "./execution-host-operations.json" with { type: "json" };
 
 export const MAX_HOST_OPERATIONS = 128;
-export const { workloadVariants, connectorCapabilities } = catalog;
+export const { workloadVariants, connectorCapabilities, operations: operationCatalog } = catalog;
 export const WORKSPACE_GIT_RECOVERY =
   catalog.additionalWorkloadVariants.gitRecovery.token;
 export const WORKSPACE_ANSWER_FILES =

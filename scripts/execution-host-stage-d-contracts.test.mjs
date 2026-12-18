@@ -508,6 +508,15 @@ test("IT-SID-12 & IT-EDGE-SID-10: nginx Scratch cutover, deploy separation, and 
     "site-docs/ru/operations/execution-hosts.md",
   ]) {
     const text = read(nginxFile);
+    for (const route of ["transfers", "project-transfers"]) {
+      const block = text.match(new RegExp(
+        String.raw`location\s+\^~\s+/api/execution-host/v1/${route}/\s*\{([^}]*)\}`,
+      ));
+      assert.ok(block, `${nginxFile} must route ${route}`);
+      assert.match(block[1], /client_max_body_size\s+8m;/);
+      assert.match(block[1], /proxy_request_buffering\s+off;/);
+      assert.match(block[1], /proxy_buffering\s+off;/);
+    }
     assert.doesNotMatch(
       text,
       /location\s+\^~\s+\/api\/scratch-runs\b/,
@@ -538,9 +547,6 @@ test("IT-SID-12 & IT-EDGE-SID-10: nginx Scratch cutover, deploy separation, and 
   assert.ok(deploymentDoc.includes("proxy_read_timeout 3600s;"));
 
   // Other routes MUST stay tightly bounded (transfers 8m, receive 4k, send 2m, root unbounded-101m absent)
-  const transfersMatch = nginx.match(/location\s+\^~\s+\/api\/execution-host\/v1\/transfers\/\s*\{([\s\S]*?)\}/);
-  assert.ok(transfersMatch);
-  assert.match(transfersMatch[1], /client_max_body_size\s+8m;/);
   const receiveMatch = nginx.match(/location\s+=\s+\/api\/execution-host\/v1\/receive\s*\{([\s\S]*?)\}/);
   assert.ok(receiveMatch);
   assert.match(receiveMatch[1], /client_max_body_size\s+4k;/);

@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"io"
+	"regexp"
 	"strconv"
 	"strings"
 )
@@ -48,6 +49,10 @@ func parseConfinedUint64(raw string) (uint64, bool) {
 	return v, true
 }
 
+// Keep the native boundary independent of the Web and Supervisor validators.
+var windowsDevice = regexp.MustCompile(`(?i)^(?:con|prn|aux|nul|conin\$|conout\$|(?:com|lpt)[1-9¹²³]) *(?:\.|$)`)
+var gitDirectory = regexp.MustCompile(`(?i)^(?:\.git|git~[0-9]{1,4})$`)
+
 func splitConfinedRelativePath(rel string) ([]string, bool) {
 	if rel == "" || len(rel) > confinedMaxRelPath || rel[0] == '/' {
 		return nil, false
@@ -60,7 +65,8 @@ func splitConfinedRelativePath(rel string) ([]string, bool) {
 	}
 	segments := strings.Split(rel, "/")
 	for _, seg := range segments {
-		if seg == "" || seg == "." || seg == ".." || len(seg) > 255 {
+		if seg == "" || len(seg) > 255 || strings.HasSuffix(seg, ".") || strings.HasSuffix(seg, " ") ||
+			windowsDevice.MatchString(seg) || gitDirectory.MatchString(seg) {
 			return nil, false
 		}
 	}

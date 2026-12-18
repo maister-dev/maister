@@ -39,8 +39,6 @@ const restoreRecovery = z.strictObject({
   ...identity,
   action: z.enum([
     "restart",
-    "rework",
-    "takeover_return",
     "gate_chat_rollback",
   ]),
 });

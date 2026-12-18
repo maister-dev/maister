@@ -172,7 +172,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter maister-web exec playwright install --with-deps chromium
       - if: matrix.suite == 'ProjectUI'
-        run: pnpm --filter maister-web test:e2e --project=authed e2e/project-registration.spec.ts e2e/project-onboarding.spec.ts e2e/admin-execution-host.spec.ts e2e/task-launch-gating.spec.ts e2e/project-automations.spec.ts e2e/package-management.spec.ts e2e/mcps.spec.ts e2e/scratch-launch.spec.ts e2e/scratch-detail.spec.ts
+        run: pnpm --filter maister-web test:e2e --project=authed e2e/project-registration.spec.ts e2e/project-onboarding.spec.ts e2e/product-workspace.spec.ts e2e/admin-execution-host.spec.ts e2e/task-launch-gating.spec.ts e2e/project-automations.spec.ts e2e/package-management.spec.ts e2e/mcps.spec.ts e2e/scratch-launch.spec.ts e2e/scratch-detail.spec.ts
       - if: matrix.suite == 'ReviewUI'
         run: pnpm --filter maister-web test:e2e --project=authed e2e/execution-host-contract.spec.ts e2e/gate-chat.spec.ts e2e/review-diff-scopes.spec.ts e2e/m11b-takeover.spec.ts e2e/flow-waits.spec.ts e2e/workbench-git.spec.ts e2e/consensus-resolution.spec.ts e2e/platform-agents-launch.spec.ts
 
@@ -776,9 +776,9 @@ jobs:
   execution-stage-d-artifacts:
     name: Stage D signed supervisor artifacts
     runs-on: ubuntu-latest
-    # Keep both control series serial on the signed build. The 60-minute
-    # envelope ended during the second series, before all 50 runs completed.
-    timeout-minutes: 75
+    # Keep both control series serial on the signed build and leave headroom for
+    # the installed Scratch input and remote-project production-proxy probes.
+    timeout-minutes: 95
     env:
       # PR #66 implements invitation onboarding and precedes browser enrollment.
       MAISTER_BROWSER_AUTH_PREDECESSOR_REVISION: 463493c303dbd252338c1a7f5f17c514cd3d55ce
@@ -979,7 +979,23 @@ jobs:
           set -euo pipefail
           mkdir -p stage-d-production-proxy
           pnpm exec tsx --import ./scripts/_register-shim.mjs scripts/smoke-stage-d-web-replicas.ts --release-dir /opt/maister-supervisor/current --scratch-inputs \
-            | grep '^{"evidence":"installed-scratch-inputs",' > stage-d-production-proxy/scratch-inputs.json
+            | tee stage-d-production-proxy/scratch-inputs.log
+          node --input-type=module -e '
+            import assert from "node:assert/strict";
+            import { readFileSync, writeFileSync } from "node:fs";
+            const lines = readFileSync("stage-d-production-proxy/scratch-inputs.log", "utf8")
+              .split("\n")
+              .filter((line) => line.startsWith("{\"evidence\":\"installed-scratch-inputs\","));
+            assert.equal(lines.length, 1, "Expected one installed-scratch-inputs receipt");
+            const observed = JSON.parse(lines[0]);
+            const manifest = JSON.parse(readFileSync("/opt/maister-supervisor/current/supervisor/release-manifest.json", "utf8"));
+            const webBuildId = readFileSync(".next/BUILD_ID", "utf8").trim();
+            assert.equal(observed.evidence, "installed-scratch-inputs");
+            assert.equal(observed.interruptedScratchWindow, true);
+            assert.equal(observed.artifactBuild, manifest.buildId);
+            assert.equal(observed.webBuildId, webBuildId);
+            writeFileSync("stage-d-production-proxy/scratch-inputs.json", lines[0] + "\n");
+          '
       - name: Qualify Stage D, browser enrollment and remote project transports through the production TLS proxy
         working-directory: web
         env:

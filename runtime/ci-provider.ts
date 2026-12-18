@@ -110,11 +110,11 @@ function normalizedState(value: string | null): CiCheck["state"] {
 }
 
 function providerOrigin(source: ProviderSource): URL {
-  const origin = new URL(source.apiBase);
+  const origin = URL.parse(source.apiBase);
   const segments = source.repository.split("/");
 
   if (
-    !["https:", "http:"].includes(origin.protocol) ||
+    !origin || !["https:", "http:"].includes(origin.protocol) ||
     origin.username ||
     origin.password ||
     origin.search ||
@@ -165,7 +165,7 @@ async function pageJson(response: Response): Promise<unknown> {
       chunks.push(chunk.value);
     }
   } finally {
-    await reader.cancel();
+    await reader.cancel().catch(() => {});
     reader.releaseLock();
   }
 
@@ -191,7 +191,7 @@ function hasNextPage(response: Response, rowCount: number): boolean {
   if (link !== null)
     return link
       .split(",")
-      .some((part) => /;\s*rel="?next"?(?:\s|$)/.test(part));
+      .some((part) => /;\s*rel="?next"?(?:\s|;|$)/.test(part));
 
   return rowCount === PAGE_SIZE;
 }
@@ -227,7 +227,8 @@ export async function readProviderCi(
         cache: "no-store",
       });
 
-      if (!response.ok)
+      if (!response.ok) {
+        await response.body?.cancel().catch(() => {});
         throw new MaisterError(
           "EXECUTOR_UNAVAILABLE",
           "CI provider refused the publication check read",
@@ -239,6 +240,7 @@ export async function readProviderCi(
             },
           },
         );
+      }
       const body = schema.safeParse(await pageJson(response));
 
       if (!body.success) return { complete: false, checks: [] };
@@ -383,7 +385,8 @@ export async function readProviderPublicationHead(
     cache: "no-store",
   });
 
-  if (!response.ok)
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => {});
     throw new MaisterError(
       "EXECUTOR_UNAVAILABLE",
       "Could not verify the publication branch",
@@ -395,6 +398,7 @@ export async function readProviderPublicationHead(
         },
       },
     );
+  }
   const shape = z.object({
     commit: z.object({ sha: z.string().optional(), id: z.string().optional() }),
   });

@@ -13,7 +13,7 @@ test("project registration, Scratch and review keep their integration and authen
   const job = workflow.jobs["remote-project-browser-acceptance"];
   assert.deepEqual(job.strategy.matrix.suite, ["ProjectUI", "ReviewUI"]);
   for (const [suite, expected] of Object.entries({
-    ProjectUI: ["project-registration","project-onboarding","admin-execution-host","task-launch-gating","project-automations","package-management","mcps","scratch-launch","scratch-detail"],
+    ProjectUI: ["project-registration","project-onboarding","product-workspace","admin-execution-host","task-launch-gating","project-automations","package-management","mcps","scratch-launch","scratch-detail"],
     ReviewUI: ["execution-host-contract","gate-chat","review-diff-scopes","m11b-takeover","flow-waits","workbench-git","consensus-resolution","platform-agents-launch"]
   })) {
     const steps = job.steps.filter(step => step.if === `matrix.suite == '${suite}'`);
@@ -31,6 +31,9 @@ test("Stage D runs Scratch inputs separately against the installed candidate aft
   assert.equal(steps[scratch]["working-directory"], "web");
   assert.equal(steps[scratch]["continue-on-error"], undefined);
   assert.match(steps[scratch].run, /smoke-stage-d-web-replicas\.ts --release-dir \/opt\/maister-supervisor\/current --scratch-inputs\b/u);
+  assert.match(steps[scratch].run, /\|\s*tee stage-d-production-proxy\/scratch-inputs\.log\b/u);
+  assert.match(steps[scratch].run, /observed\.artifactBuild,\s*manifest\.buildId/u);
+  assert.match(steps[scratch].run, /observed\.webBuildId,\s*webBuildId/u);
 });
 
 test("a host worker ceiling is opt-in and rejects ambiguous limits", () => {
