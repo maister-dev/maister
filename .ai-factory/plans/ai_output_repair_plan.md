@@ -946,7 +946,7 @@ This exact 47-row table seeds `docs/system-analytics/ai-output-repair-traceabili
 
 ### Phase 3: Durable Same-Session Corrective Interactions (`T12–T16`)
 
-- [ ] **T12 — Add FlowOutputRepairResume, authorizeOutputRepair CAS & pre-accept ordinal promotion** (depends on T04, T10)
+- [x] **T12 — Add FlowOutputRepairResume, authorizeOutputRepair CAS & pre-accept ordinal promotion** (depends on T04, T10)
   - Requirements: `AOR-06`, `EDGE-AOR-02`, `EDGE-AOR-03`, `EDGE-AOR-06`
   - Add `FlowOutputRepairResume` (`kind: "output_repair"`, `dispatchMode`, `promptSha256`, optional `fallbackPromptSha256`), `authorizeOutputRepair(tx, input)` (lock order Section 5.1, CAS, `addressedStopRequestedAt IS NULL` via `hasAddressedStop`, `companyCancellationIntent IS NULL`, `currentBudgetTermination === null`, compact `output_repair`, `pendingPrompt` in `output_repair_snapshot`, `assertFlowDriverCommit`), and `promoteRepairOrdinalOnPreAcceptSessionLoss(tx, input)` (advances `action_prompt_ordinal` without incrementing `usedTurns` only when prior command has `acceptedSequence IS NULL` and `session_not_found`/`session_exited`).
   - Add `output_repair` incarnation invariant (`live_reuse` / `session_resume` / `fresh_fallback`) to `admitNodePrompt` (`node-prompt-owner.ts:154-160`).
@@ -957,7 +957,7 @@ This exact 47-row table seeds `docs/system-analytics/ai-output-repair-traceabili
   - LOGGING REQUIREMENTS: `INFO` `output_repair.authorized` & `output_repair.ordinal_promoted`; `DEBUG` on `already_advanced`; `WARN` on `CHECKPOINT` refusal, `fresh_fallback`, or Stop abort; `ERROR` on `PromptOwnerInvariantError` (`LOG_LEVEL`).
   - Estimate: L
 
-- [ ] **T13 — Implement live-session keep-open (confirmed teardown) & Tier 1/2/3 dispatch** (depends on T12)
+- [x] **T13 — Implement live-session keep-open (confirmed teardown) & Tier 1/2/3 dispatch** (depends on T12)
   - Requirements: `AOR-07`, `EDGE-AOR-03`, `EDGE-AOR-04`
   - Defer eager `deleteSession` in `runNewSession` (`runner-agent.ts:2733-2765`) when `keepOpenForRepair` is true, returning `{ hostSessionId, incarnationId, acpSessionId, appliedCommandId, requireConfirmedTeardown }`. Implement `releaseKeptSession()` in `runner-graph.ts`'s `finally` preserving PR #77's `FlowPromptContinuationPending(appliedCommandId, err)` throw on `host_owned` `deleteSession` failure.
   - Dispatch `dispatchMode` (`live_reuse` / `session_resume` / `fresh_fallback`), locking `fallbackPromptSha256` before `createOwnedSession` on Tier 3.
@@ -968,7 +968,7 @@ This exact 47-row table seeds `docs/system-analytics/ai-output-repair-traceabili
   - LOGGING REQUIREMENTS: `INFO` `output_repair.dispatched` (`sessionMode`, `incarnationId`, `commandId`); `DEBUG` Tier 1 → Tier 2 fallthrough & `releaseKeptSession`; `WARN` `deleteSession` teardown yield & Tier 3 `session_unavailable` / `fresh_fallback` (`LOG_LEVEL`).
   - Estimate: L
 
-- [ ] **T14 — Reorder AI post-action validation, snapshot retention & terminal disposition** (depends on T09, T13)
+- [x] **T14 — Reorder AI post-action validation, snapshot retention & terminal disposition** (depends on T09, T13)
   - Requirements: `AOR-08`, `AOR-11`, `EDGE-AOR-05`
   - Run deterministic checks (Section 8.3) before `pre_finish.gates`, `recordFiles("current")`, and `run_results`. Retain `output_repair_snapshot.validStructuredOutput` across rounds; clear `pendingPrompt`/`pendingVerification` on terminal closure while preserving write-once `originalFailure` + `rounds[]`. Route `on_exhaustion: "on_mismatch"` to named non-self transition. Keep `context_exhausted` and `max_output_tokens` out of auto-repair per ADR-215.
   - Files: `web/lib/flows/graph/runner-graph.ts`, `web/lib/flows/graph/ledger.ts`, `web/lib/flows/graph/decide-eval.ts`.
@@ -977,7 +977,7 @@ This exact 47-row table seeds `docs/system-analytics/ai-output-repair-traceabili
   - LOGGING REQUIREMENTS: `INFO` `output_repair.{resolved,exhausted,non_recoverable,stopped}` (`usedTurns`, `durationMs`, `disposition`); `DEBUG` on retained structured output reuse (`LOG_LEVEL`).
   - Estimate: L
 
-- [ ] **T15 — Wire output.changes, Stop/budgets, continuation recovery, accounting & SSE events** (depends on T14)
+- [x] **T15 — Wire output.changes, Stop/budgets, continuation recovery, accounting & SSE events** (depends on T14)
   - Requirements: `AOR-09`, `AOR-10`, `EDGE-AOR-04`, `EDGE-AOR-06`
   - Wire `output.changes` to `readAddressedWorkspaceReviewSnapshot` + `verifiedAttemptCheckpoint` (`RPC-06`) on `host_owned`, and local read-only diff matcher (`gates-exec.ts`) on legacy local worktrees. Integrate `stop.ts`, `budget-termination.ts`/`budget-park-authority.ts`, `continuation-worker.ts`, `node_attempt_cost_rollups`, `terminal-cause.ts`, and `appendManagerRunStreamEvent` (`node.output_repair.*`).
   - Files: `web/lib/flows/graph/gates-exec.ts`, `web/lib/flows/graph/runner-graph.ts`, `web/lib/flows/graph/continuation-worker.ts`, `web/lib/runs/stop.ts`, `web/lib/runs/run-stream-event.ts`, `web/lib/runs/terminal-cause.ts`.
@@ -986,7 +986,7 @@ This exact 47-row table seeds `docs/system-analytics/ai-output-repair-traceabili
   - LOGGING REQUIREMENTS: `INFO` `output_repair.stopped` (`reason: "cancelled" | "budget_breached"`); `DEBUG` `continuation-worker` pickup & `output.changes` matched-path count (no diff bytes) (`LOG_LEVEL`).
   - Estimate: M
 
-- [ ] **T16 — Finalize deduplicated Phase 3 integration & crash-recovery suites** (depends on T13, T14, T15)
+- [x] **T16 — Finalize deduplicated Phase 3 integration & crash-recovery suites** (depends on T13, T14, T15)
   - Requirements: `AOR-07`, `AOR-08`, `AOR-09`, `AOR-10`, `AOR-11`, `EDGE-AOR-02`, `EDGE-AOR-03`, `EDGE-AOR-04`, `EDGE-AOR-05`, `EDGE-AOR-06`
   - Complete `output-repair.integration.test.ts` and `output-repair-recovery.integration.test.ts` (including pre-accept `404` ordinal promotion, `unknown` non-replay, `permission`/`node_question` + repair ordinal separation, `fallbackPromptSha256` crash-restart lock, `assertMemorySessionSources` revocation, and duplicate event replay). Flip `AOR-07..11` (keeping `AOR-07` `Planned` until `QL-AOR-07` or annotating local tests green per `validate-requirement-coverage.mjs` — note: since `validate-requirement-coverage.mjs` checks every test ID on `Implemented` rows, keep rows with `QL-*` as `Planned` until `T29` and flip all purely local rows `Implemented`!) and verify zero duplicate assertions.
   - Files: `web/lib/flows/graph/__tests__/output-repair.integration.test.ts`, `web/lib/flows/graph/__tests__/output-repair-recovery.integration.test.ts`, `docs/system-analytics/ai-output-repair-traceability.md`.

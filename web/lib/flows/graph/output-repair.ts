@@ -268,7 +268,7 @@ export function terminalErrorCodeForDeficiency(
 
 export function truncateSummary(
   text: string,
-  maxChars = OUTPUT_REPAIR_MAX_SUMMARY_CHARS,
+  maxChars: number = OUTPUT_REPAIR_MAX_SUMMARY_CHARS,
 ): string {
   const singleLine = text.replace(/[\r\n\t\u0000-\u001f\u007f]+/g, " ").trim();
 

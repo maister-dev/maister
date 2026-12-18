@@ -259,6 +259,17 @@ export type MutationReport = {
   evaluated: boolean;
 };
 
+/** Match repository-relative changed paths against optional picomatch globs (shared by must_touch and output.changes). */
+export function matchesChangePaths(
+  touched: readonly string[],
+  globs?: readonly string[],
+): string[] {
+  if (!globs || globs.length === 0) return [...touched];
+  const isMatch = picomatch([...globs], { dot: true });
+
+  return touched.filter((p) => isMatch(p));
+}
+
 // Bound the violating-path list inside the human-readable reason; the full
 // list stays in report.restrictions.checked[].violations.
 const REASON_PATH_CAP = 10;
@@ -297,8 +308,7 @@ export function evaluateMutationAssertions(args: {
   }
 
   if (args.mustTouch !== undefined) {
-    const isMatch = picomatch(globs, { dot: true });
-    const matched = args.nodeTouched.filter((p) => isMatch(p));
+    const matched = globs.length === 0 ? [] : matchesChangePaths(args.nodeTouched, globs);
 
     report.mustTouch.matched = matched.slice(0, TOUCHED_CAP);
     report.mustTouch.matchedTruncated = matched.length > TOUCHED_CAP;

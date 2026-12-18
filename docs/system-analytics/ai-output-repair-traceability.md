@@ -9,18 +9,18 @@
 | AOR-03 | [Post-Action Session Continuity & Degraded Policy](ai-output-repair.md#expectations) · J06 J07 (S17, S21) | T06, T08 | IT-AOR-03 | Implemented |
 | AOR-04 | [Multi-Issue Collector, Classifier & Routing](ai-output-repair.md#expectations) · J01 (S11, S12) | T09 | UT-AOR-04 | Implemented |
 | AOR-05 | [Redacted Prompt Builder & commentsVar Dedup](ai-output-repair.md#expectations) · J06 (S23) | T10, T11 | UT-AOR-05, IT-AOR-05 | Implemented |
-| AOR-06 | [authorizeOutputRepair CAS & Incarnation Invariant](ai-output-repair.md#expectations) · J08 | T12 | IT-AOR-06 | Planned |
+| AOR-06 | [authorizeOutputRepair CAS & Incarnation Invariant](ai-output-repair.md#expectations) · J08 | T12 | IT-AOR-06 | Implemented |
 | AOR-07 | [Same-Attempt Tier 1 Live Reuse & Tier 2 Resume](ai-output-repair.md#expectations) · J01 J09 (S01, S02, S03) | T13, T16, T29 | IT-AOR-07, QL-AOR-07 | Planned |
-| AOR-08 | [Pre-Gate Validation Order & Exhaustion Routing](ai-output-repair.md#expectations) · J04 J05 (S14, S15) | T14, T16 | IT-AOR-08 | Planned |
-| AOR-09 | [Read-Only No-Op & Explicit output.changes](ai-output-repair.md#expectations) · J03 (S09, S10) | T05, T15, T16 | IT-AOR-09 | Planned |
-| AOR-10 | [Execution Accounting & Canonical Repair SSE](ai-output-repair.md#expectations) · J10 (S30) | T15, T16 | IT-AOR-10 | Planned |
-| AOR-11 | [Single Downstream Execution & Publication](ai-output-repair.md#expectations) · J08 (S29) | T14, T16 | IT-AOR-11 | Planned |
+| AOR-08 | [Pre-Gate Validation Order & Exhaustion Routing](ai-output-repair.md#expectations) · J04 J05 (S14, S15) | T14, T16 | IT-AOR-08 | Implemented |
+| AOR-09 | [Read-Only No-Op & Explicit output.changes](ai-output-repair.md#expectations) · J03 (S09, S10) | T05, T15, T16 | IT-AOR-09 | Implemented |
+| AOR-10 | [Execution Accounting & Canonical Repair SSE](ai-output-repair.md#expectations) · J10 (S30) | T15, T16 | IT-AOR-10 | Implemented |
+| AOR-11 | [Single Downstream Execution & Publication](ai-output-repair.md#expectations) · J08 (S29) | T14, T16 | IT-AOR-11 | Implemented |
 | EDGE-AOR-01 | [Edge cases](ai-output-repair.md#edge-cases) · J04 J06 (S13) | T07, T08 | IT-EDGE-AOR-01 | Implemented |
-| EDGE-AOR-02 | [Edge cases](ai-output-repair.md#edge-cases) · J08 (S24) | T12, T16 | IT-EDGE-AOR-02 | Planned |
-| EDGE-AOR-03 | [Edge cases](ai-output-repair.md#edge-cases) · J05 (S19) | T12, T13, T16 | IT-EDGE-AOR-03 | Planned |
-| EDGE-AOR-04 | [Edge cases](ai-output-repair.md#edge-cases) · J08 (S24) | T13, T15, T16 | IT-EDGE-AOR-04 | Planned |
-| EDGE-AOR-05 | [Edge cases](ai-output-repair.md#edge-cases) · J07 (S22) | T14, T16 | IT-EDGE-AOR-05 | Planned |
-| EDGE-AOR-06 | [Edge cases](ai-output-repair.md#edge-cases) · J08 (S27, S28) | T12, T15, T16 | IT-EDGE-AOR-06 | Planned |
+| EDGE-AOR-02 | [Edge cases](ai-output-repair.md#edge-cases) · J08 (S24) | T12, T16 | IT-EDGE-AOR-02 | Implemented |
+| EDGE-AOR-03 | [Edge cases](ai-output-repair.md#edge-cases) · J05 (S19) | T12, T13, T16 | IT-EDGE-AOR-03 | Implemented |
+| EDGE-AOR-04 | [Edge cases](ai-output-repair.md#edge-cases) · J08 (S24) | T13, T15, T16 | IT-EDGE-AOR-04 | Implemented |
+| EDGE-AOR-05 | [Edge cases](ai-output-repair.md#edge-cases) · J07 (S22) | T14, T16 | IT-EDGE-AOR-05 | Implemented |
+| EDGE-AOR-06 | [Edge cases](ai-output-repair.md#edge-cases) · J08 (S27, S28) | T12, T15, T16 | IT-EDGE-AOR-06 | Implemented |
 | AOV-01 | [Operation Catalog & Capability Negotiation](ai-output-verification.md#expectations) · J09 | T17 | UT-AOV-01 | Planned |
 | AOV-02 | [Supervisor Confined Reader & Receipt Authority](ai-output-verification.md#expectations) · J09 | T18 | IT-AOV-02 | Planned |
 | AOV-03 | [Pinned Rehydration & Zero Web FS Across L/D/W/H](ai-output-verification.md#expectations) · J09 (S25) | T20, T21, T29 | IT-AOV-03, QL-AOV-03 | Planned |

@@ -430,11 +430,24 @@ async function createOwnedSessionFromIntent(
         if (
           ((attempt?.resume?.kind === "node_question" ||
             attempt?.resume?.kind === "permission" ||
-            attempt?.resume?.kind === "permission_continue") &&
+            attempt?.resume?.kind === "permission_continue" ||
+            attempt?.resume?.kind === "output_repair") &&
             attempt.resume.assignmentId === authority.assignmentId) ||
           evaluation?.resume?.assignmentId === authority.assignmentId
-        )
+        ) {
+          if (attempt?.resume?.kind === "output_repair") {
+            logger.warn(
+              {
+                runId: authority.runId,
+                nodeAttemptId: owner.nodeAttemptId,
+                assignmentId: authority.assignmentId,
+                reasonCode: "checkpoint_resume_refused",
+              },
+              "refusing silent fresh-session fallback for output_repair resume",
+            );
+          }
           throw failure;
+        }
         await assertCreateReplacementQuiescence(db, original, failure);
         const { resumeSessionId, ...fresh } = envelope.payload;
 

@@ -1007,6 +1007,34 @@ async function legacyMutationEvidence(
   };
 }
 
+/** ADR-247 (T15): read node-scoped changed paths for explicit `output.changes` evaluation. */
+export async function readNodeChangedPaths(args: {
+  node: CompiledNode;
+  loaded: LoadedRun;
+  ctx: GateRunContext;
+}): Promise<{ evaluated: boolean; nodeTouched: string[] }> {
+  const syntheticGate = { id: "output_changes" } as GateDef;
+  const evidence =
+    args.loaded.workspace.ownershipKind === "host_owned"
+      ? await addressedMutationEvidence(
+          syntheticGate,
+          args.node,
+          args.loaded,
+          args.ctx,
+        )
+      : await legacyMutationEvidence(
+          syntheticGate,
+          args.node,
+          args.loaded,
+          args.ctx,
+        );
+
+  return {
+    evaluated: evidence.evaluated,
+    nodeTouched: evidence.nodeTouched,
+  };
+}
+
 // Record the report before settling the existing gate so an interrupted write can resume.
 async function runMutationAssertionGate(
   gate: GateDef,
