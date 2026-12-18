@@ -1295,6 +1295,10 @@ it("IT-RPW-08 IT-EDGE-RPW-05 Gate Chat restores the sealed pause after each host
   await db.execute(sql`DROP TRIGGER pause_chat_restore ON execution_commands`);
   await db.execute(sql`UPDATE execution_commands SET application_claim_expires_at=now()-interval '1 second'
     WHERE run_id=${runId} AND owner_kind='gate_chat' AND application_state='applying'`);
+  // The SIGKILLed helper process also ran a projection worker; expire any
+  // consumer lease it held so the parent projector does not wait 30s.
+  await db.execute(sql`UPDATE execution_event_consumers SET claim_expires_at=now()-interval '1 second'
+    WHERE run_id=${runId} AND claim_expires_at IS NOT NULL`);
   expect(await readFile(join(checkout, "README.md"), "utf8")).toBe(
     "gate chat edit\n",
   );

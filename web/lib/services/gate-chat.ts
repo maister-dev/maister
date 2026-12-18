@@ -673,7 +673,13 @@ export async function recoverExpiredGateChatTurns(args: {
 
       // D2: reconcile this turn's own command evidence BEFORE treating an
       // expired lease as a failure. A completed turn lands its reply here.
-      if (await reconcileOwnedGateChatTurn(d, claim.id, recoverySignal)) {
+      const reconciled = await reconcileOwnedGateChatTurn(
+        d,
+        claim.id,
+        recoverySignal,
+      );
+
+      if (reconciled === "applied") {
         recovered += 1;
         log.info(
           {
@@ -682,6 +688,17 @@ export async function recoverExpiredGateChatTurns(args: {
             turnId: claim.id,
           },
           "[FIX:gate-chat-recovery] expired lease resolved from durable command evidence",
+        );
+        continue;
+      }
+      if (reconciled === "deferred_terminal") {
+        log.warn(
+          {
+            runId: claim.runId,
+            hitlRequestId: claim.hitlRequestId,
+            turnId: claim.id,
+          },
+          "[FIX:gate-chat-recovery] terminal prompt owner deferred; keeping turn pending for retry",
         );
         continue;
       }

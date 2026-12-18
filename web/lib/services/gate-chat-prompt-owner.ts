@@ -392,18 +392,27 @@ export const gateChatPromptOwners: PromptOwnerRegistry =
     ),
   ]);
 
+export type GateChatReconcileDisposition =
+  | "applied"
+  | "deferred_terminal"
+  | "fallthrough";
+
 /** Evidence first: an expired lease is not evidence that the turn failed. If
  * this turn's own command already carries a durable outcome, apply it — the
  * reply and its L3 restore land through the same owner path a live caller uses
  * — instead of aborting the turn with LEASE_EXPIRED. A command still in flight
- * is not claimable and defers, so the caller falls through to cancellation. */
+ * is not claimable and defers, so the caller falls through to cancellation.
+ * A command that ALREADY reached a terminal outcome (`succeeded` or `failed`)
+ * whose owner application transiently deferred (e.g. awaiting workspace
+ * rollback projection) must remain pending for the next recovery pass instead
+ * of being aborted with LEASE_EXPIRED. */
 export async function reconcileOwnedGateChatTurn(
   db: Db,
   turnId: string,
   signal: AbortSignal,
-): Promise<boolean> {
+): Promise<GateChatReconcileDisposition> {
   const [command] = await db
-    .select({ id: executionCommands.id })
+    .select({ id: executionCommands.id, state: executionCommands.state })
     .from(executionCommands)
     .where(
       and(
@@ -415,7 +424,7 @@ export async function reconcileOwnedGateChatTurn(
       ),
     );
 
-  if (!command) return false;
+  if (!command) return "fallthrough";
   const outcome = await applyPromptOwner({
     db,
     owners: gateChatPromptOwners,
@@ -424,11 +433,19 @@ export async function reconcileOwnedGateChatTurn(
   });
 
   log.info(
-    { turnId, commandId: command.id, outcome },
+    { turnId, commandId: command.id, commandState: command.state, outcome },
     "gate-chat-owner-reconciled",
   );
 
-  return outcome === "applied";
+  if (outcome === "applied") return "applied";
+  if (
+    outcome === "deferred" &&
+    (command.state === "succeeded" || command.state === "failed")
+  ) {
+    return "deferred_terminal";
+  }
+
+  return "fallthrough";
 }
 
 /** The reply the owner committed. Both the live caller and a later reader see
