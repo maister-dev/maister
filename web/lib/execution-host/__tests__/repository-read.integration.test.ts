@@ -493,7 +493,17 @@ it("IT-RPS-06 IT-EDGE-RPS-06 IT-RPS-09 IT-RPS-10 IT-EDGE-RPS-08 verifies the pri
         ] as const) {
           mutation = failure;
           const before = windows;
-          await expect(readProjectBlob(db, file)).rejects.toThrow();
+          await expect(readProjectBlob(db, file)).rejects.toMatchObject(
+            failure === "hash" || failure === "tamper"
+              ? {
+                  status: 409,
+                  reason: "project_transfer_expired",
+                }
+              : {
+                  name: "MaisterError",
+                  code: expect.stringMatching(/^(ACP_PROTOCOL|UNAUTHORIZED|CONFLICT)$/u),
+                },
+          );
           expect(windows - before).toBe(
             failure === "whole"
               ? 3
@@ -512,6 +522,11 @@ it("IT-RPS-06 IT-EDGE-RPS-06 IT-RPS-09 IT-RPS-10 IT-EDGE-RPS-08 verifies the pri
     );
   } finally {
     if (previous) registerApplicationLifecycle(previous);
+    else
+      Reflect.deleteProperty(
+        globalThis,
+        Symbol.for("maister.application-lifecycle.v1"),
+      );
     vi.unstubAllEnvs();
     await database.stop();
     await rm(root, { recursive: true, force: true });

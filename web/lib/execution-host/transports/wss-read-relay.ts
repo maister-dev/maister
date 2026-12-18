@@ -1,5 +1,6 @@
-import { isProjectRelay, type ProjectOperationRelay } from "../../../../runtime/execution-host-project-operation";
 import "server-only";
+
+import { isProjectRelay, type ProjectOperationRelay } from "../../../../runtime/execution-host-project-operation";
 
 import type { ProjectRunnerCheckRelay } from "../../../../runtime/execution-host-runner-check";
 import type { Client } from "pg";
@@ -1212,6 +1213,11 @@ export function createWssReadRelay(
           );
         await waitForWake(observedVersion);
       }
+      if (stopping)
+        throw refusal(
+          "execution_host_gateway_draining",
+          "The execution host gateway is shutting down",
+        );
       throw refusal(
         "execution_host_relay_timeout",
         "The execution host relay did not reply before its deadline",
@@ -1381,6 +1387,9 @@ export function createWssReadRelay(
       return expiresAt;
     });
 
+    const cumulativeHash = createHash("sha256");
+    let hashedWindows = 0;
+
     const produceNextWindow = async (
       windowIndex: number,
       windowExpiry: Date,
@@ -1415,6 +1424,15 @@ export function createWssReadRelay(
       if (bytes.byteLength !== planned.length)
         throw runtimeObjectResponseIntegrityError();
       const windowSha256 = createHash("sha256").update(bytes).digest("hex");
+      if (hashedWindows === windowIndex) {
+        cumulativeHash.update(bytes);
+        hashedWindows += 1;
+        if (
+          windowIndex === plan.length - 1 &&
+          cumulativeHash.digest("hex") !== source.objectSha256
+        )
+          throw runtimeObjectResponseIntegrityError();
+      }
 
       await db.transaction(async (tx) => {
         const now = await databaseNow(tx);
@@ -1547,6 +1565,11 @@ export function createWssReadRelay(
         }
         await waitForWake(observedVersion);
       }
+      if (stopping)
+        throw refusal(
+          "execution_host_gateway_draining",
+          "The execution host gateway is shutting down",
+        );
       throw refusal(
         "execution_host_relay_timeout",
         "The execution host multi-window upload did not reply before its deadline",

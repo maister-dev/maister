@@ -75,6 +75,7 @@ afterAll(async () => {
 beforeEach(async () => {
   await sharedDatabase.db.execute(sql`
     TRUNCATE
+      execution_host_delivery_nonces,
       execution_host_read_relays,
       execution_host_session_offers,
       execution_host_delivery,
@@ -1428,17 +1429,20 @@ it("IT-SID-05(d): real >60s throttled 25 MiB HTTPS-poll upload survives active r
           if (elapsedMs < 61_000) {
             await delay(61_500 - elapsedMs);
           }
+          const getCommandReceiptSpy = vi.fn(async () =>
+            inactiveUploadReceipt(commandId, runId, assignment.epoch),
+          );
           registerApplicationLifecycle({
             quiesce: () => undefined,
             drain: async () => undefined,
             outboundExecutionHostTransport: () =>
               ({
-                getCommandReceipt: async () =>
-                  inactiveUploadReceipt(commandId, runId, assignment.epoch),
+                getCommandReceipt: getCommandReceiptSpy,
               }) as never,
           });
+          let summary: Awaited<ReturnType<typeof recoverExecutionCommands>>;
           try {
-            await recoverExecutionCommands({
+            summary = await recoverExecutionCommands({
               db: db as never,
             });
           } finally {
@@ -1446,15 +1450,25 @@ it("IT-SID-05(d): real >60s throttled 25 MiB HTTPS-poll upload survives active r
               Symbol.for("maister.application-lifecycle.v1")
             ];
           }
+          expect(summary.errors).toEqual([]);
+          expect(summary.skippedInFlight).toBeGreaterThanOrEqual(1);
+          expect(getCommandReceiptSpy).not.toHaveBeenCalled();
           recoveryRanPast60s = true;
           const [cmdAfterRecovery] = await db
             .select({
               state: executionCommands.state,
               attempts: executionCommands.attempts,
+              updatedAt: executionCommands.updatedAt,
             })
             .from(executionCommands)
             .where(eq(executionCommands.id, commandId));
-          expect(cmdAfterRecovery).toEqual({ state: "delivering", attempts: 1 });
+          expect(cmdAfterRecovery).toMatchObject({
+            state: "delivering",
+            attempts: 1,
+          });
+          expect(cmdAfterRecovery!.updatedAt.getTime()).toBeGreaterThan(
+            startedAt.getTime(),
+          );
           break;
         }
 
@@ -2029,7 +2043,10 @@ it("IT-SID-05(i): WSS multi-window upload returns early connector error immediat
       ),
     ).rejects.toMatchObject({
       code: "EXECUTOR_UNAVAILABLE",
-      details: { transport: "unknown_outcome" },
+      details: {
+        reason: "runtime_object_upload_interrupted",
+        transport: "unknown_outcome",
+      },
     });
 
     // Case 2 (Blocking #2): missing final reply after final window_ack expires at 20s (not 120s!) and cleans up reader.pending.
@@ -2038,18 +2055,25 @@ it("IT-SID-05(i): WSS multi-window upload returns early connector error immediat
     const t1 = Date.now();
     await expect(
       gateway.uploadRuntimeObject(hostId, cmd2.commandId, Buffer.alloc(0)),
-    ).rejects.toMatchObject({ code: "EXECUTOR_UNAVAILABLE" });
+    ).rejects.toMatchObject({
+      code: "EXECUTOR_UNAVAILABLE",
+      details: { transport: "unknown_outcome" },
+    });
     const elapsedMs = Date.now() - t1;
     expect(elapsedMs).toBeGreaterThanOrEqual(19_000);
     expect(elapsedMs).toBeLessThan(28_000);
 
-    // Follow-up control read on the exact same WSS connection succeeds cleanly (no slot leak / socket still healthy).
+    // 16 concurrent follow-up control reads on the exact same WSS connection prove zero reader.pending slot leaks.
     mode = "capabilities";
-    const caps = await gateway.read(hostId, {
-      operation: "capabilities",
-      arguments: [],
-    });
-    expect(caps.status).toBe(200);
+    const batch = await Promise.all(
+      Array.from({ length: 16 }, () =>
+        gateway.read(hostId, {
+          operation: "capabilities",
+          arguments: [],
+        }),
+      ),
+    );
+    expect(batch.every((res) => res.status === 200)).toBe(true);
   } finally {
     clientWs?.close();
     await gateway.shutdown();
@@ -2320,32 +2344,45 @@ it("IT-SID-05(j): real >60s throttled 25 MiB WSS multi-window upload survives ac
     if (elapsedMs < 61_000) {
       await delay(61_500 - elapsedMs);
     }
+    const getCommandReceiptSpy = vi.fn(async () =>
+      inactiveUploadReceipt(commandId, runId, assignment.epoch),
+    );
     registerApplicationLifecycle({
       quiesce: () => undefined,
       drain: async () => undefined,
       outboundExecutionHostTransport: () =>
         ({
-          getCommandReceipt: async () =>
-            inactiveUploadReceipt(commandId, runId, assignment.epoch),
+          getCommandReceipt: getCommandReceiptSpy,
         }) as never,
     });
+    let summary: Awaited<ReturnType<typeof recoverExecutionCommands>>;
     try {
-      await recoverExecutionCommands({ db: db as never });
+      summary = await recoverExecutionCommands({ db: db as never });
     } finally {
       delete (globalThis as Record<symbol, unknown>)[
         Symbol.for("maister.application-lifecycle.v1")
       ];
     }
+    expect(summary.errors).toEqual([]);
+    expect(summary.skippedInFlight).toBeGreaterThanOrEqual(1);
+    expect(getCommandReceiptSpy).not.toHaveBeenCalled();
     recoveryRanPast60s = true;
 
     const [cmdAfterRecovery] = await db
       .select({
         state: executionCommands.state,
         attempts: executionCommands.attempts,
+        updatedAt: executionCommands.updatedAt,
       })
       .from(executionCommands)
       .where(eq(executionCommands.id, commandId));
-    expect(cmdAfterRecovery).toEqual({ state: "delivering", attempts: 1 });
+    expect(cmdAfterRecovery).toMatchObject({
+      state: "delivering",
+      attempts: 1,
+    });
+    expect(cmdAfterRecovery!.updatedAt.getTime()).toBeGreaterThan(
+      startedAt.getTime(),
+    );
 
     const nowIso = new Date().toISOString();
     clientWs.send(
@@ -3086,6 +3123,53 @@ it("GET /api/execution-host/v1/transfers/[id] serves 206 partial and 200 zero-by
     });
 
     expect(badRangeRes.status).toBe(416);
+    expect(await badRangeRes.json()).toMatchObject({
+      reason: "range_outside_transfer",
+    });
+
+    // Literal "Range: null" on a 0-byte object must also be rejected (not treated as absent).
+    const literalNullRangeReq = new Request(
+      `https://web.example.test/api/execution-host/v1/transfers/${emptyOffer.payload.transferId}`,
+      {
+        method: "GET",
+        headers: {
+          authorization: objectWindowDownloadAuthorization(
+            emptyOffer,
+            "null",
+            expectedEmpty.etag,
+            privateKey,
+          ),
+          "if-match": expectedEmpty.etag,
+          range: "null",
+        },
+      },
+    );
+    const literalNullRangeRes = await GET(literalNullRangeReq, {
+      params: Promise.resolve({ id: emptyOffer.payload.transferId }),
+    });
+    expect(literalNullRangeRes.status).toBe(416);
+
+    // Invalid ticket proof signature must be rejected with 401.
+    const validAuthHeader = objectWindowDownloadAuthorization(
+      emptyOffer,
+      null,
+      expectedEmpty.etag,
+      privateKey,
+    );
+    const badProofReq = new Request(
+      `https://web.example.test/api/execution-host/v1/transfers/${emptyOffer.payload.transferId}`,
+      {
+        method: "GET",
+        headers: {
+          authorization: `${validAuthHeader.slice(0, -1)}${validAuthHeader.endsWith("A") ? "B" : "A"}`,
+          "if-match": expectedEmpty.etag,
+        },
+      },
+    );
+    const badProofRes = await GET(badProofReq, {
+      params: Promise.resolve({ id: emptyOffer.payload.transferId }),
+    });
+    expect(badProofRes.status).toBe(401);
 
     const emptyReq = new Request(
       `https://web.example.test/api/execution-host/v1/transfers/${emptyOffer.payload.transferId}`,
@@ -3113,6 +3197,16 @@ it("GET /api/execution-host/v1/transfers/[id] serves 206 partial and 200 zero-by
     expect(emptyRes.headers.get("content-digest")).toBe(objectDigest(emptySha));
     expect(emptyRes.headers.get("repr-digest")).toBe(objectDigest(emptySha));
     expect((await emptyRes.arrayBuffer()).byteLength).toBe(0);
+
+    // Replaying the consumed single-use eot2 ticket must fail with 409 object_transfer_expired.
+    const replayEmptyRes = await GET(emptyReq, {
+      params: Promise.resolve({ id: emptyOffer.payload.transferId }),
+    });
+    expect(replayEmptyRes.status).toBe(409);
+    expect(await replayEmptyRes.json()).toMatchObject({
+      reason: "object_transfer_expired",
+    });
+
     await sendAck(emptyOffer, "failed", "transfer_interrupted");
     await expect(emptyUpload).rejects.toMatchObject({
       code: "EXECUTOR_UNAVAILABLE",
@@ -3400,12 +3494,13 @@ it("fails mid-window Replica A/B failover deterministically via barriers without
       });
 
       return await new Promise((_, reject) => {
-        void failoverCommitted.promise.then(() =>
+        void releaseOwner.promise.then(() =>
           reject(new Error("replica B yielded after failover")),
         );
       });
     },
   });
+  const releaseOwner = Promise.withResolvers<void>();
   const requesterRelay = makeIdleRelay(requesterGatewayId);
 
   try {
@@ -3441,7 +3536,7 @@ it("fails mid-window Replica A/B failover deterministically via barriers without
 
     await expect(upload).rejects.toMatchObject({
       code: "EXECUTOR_UNAVAILABLE",
-      details: { reason: expect.stringMatching(/^execution_host_(lease_changed|read_failed|relay_timeout)$/u) },
+      details: { reason: "execution_host_lease_changed" },
     });
     const remaining = await db
       .select({ id: executionHostReadRelays.id })
@@ -3451,6 +3546,7 @@ it("fails mid-window Replica A/B failover deterministically via barriers without
     expect(remaining).toEqual([]);
   } finally {
     failoverCommitted.resolve();
+    releaseOwner.resolve();
     await requesterRelay.shutdown();
     await ownerRelay.shutdown();
   }
@@ -3601,6 +3697,53 @@ it("WSS acknowledgeRelayWindow verifies active delivery lease and skips bumping 
     .set({ credentialRevokedAt: null })
     .where(eq(executionHostEnrollments.hostId, hostId));
 
+  // T26-6: personal-host owner suspended/disabled must fail hasActiveWssAckLease
+  await db
+    .update(users)
+    .set({ accountStatus: "disabled" })
+    .where(eq(users.id, ownerUserId));
+  expect(await tryAck(validWssLease)).toBe(false);
+  await db
+    .update(users)
+    .set({ accountStatus: "active" })
+    .where(eq(users.id, ownerUserId));
+
+  // T26-6: expired delivery lease must fail hasActiveWssAckLease
+  await db
+    .update(executionHostDelivery)
+    .set({
+      lastContactAt: new Date(Date.now() - 120_000),
+      expiresAt: new Date(Date.now() - 60_000),
+    })
+    .where(eq(executionHostDelivery.hostId, hostId));
+  expect(await tryAck(validWssLease)).toBe(false);
+  await db
+    .update(executionHostDelivery)
+    .set({
+      lastContactAt: new Date(),
+      expiresAt: new Date(Date.now() + 60_000),
+    })
+    .where(eq(executionHostDelivery.hostId, hostId));
+
+  // T26-6: missing MULTI_WINDOW_OBJECT_UPLOAD_CAPABILITY must fail hasActiveWssAckLease
+  const [savedDelivery] = await db
+    .select({ effectiveOperations: executionHostDelivery.effectiveOperations })
+    .from(executionHostDelivery)
+    .where(eq(executionHostDelivery.hostId, hostId));
+  await db
+    .update(executionHostDelivery)
+    .set({
+      effectiveOperations: (savedDelivery?.effectiveOperations ?? []).filter(
+        (op) => op !== MULTI_WINDOW_OBJECT_UPLOAD_CAPABILITY,
+      ),
+    })
+    .where(eq(executionHostDelivery.hostId, hostId));
+  expect(await tryAck(validWssLease)).toBe(false);
+  await db
+    .update(executionHostDelivery)
+    .set({ effectiveOperations: savedDelivery?.effectiveOperations ?? [] })
+    .where(eq(executionHostDelivery.hostId, hostId));
+
   // Inactive assignment -> window advances, but execution_commands.updated_at is NOT bumped
   await db
     .update(executionAssignments)
@@ -3693,25 +3836,20 @@ it("runs concurrent admitRelay and expireStaleWindowRelays without deadlock and 
   const unexpected = async (): Promise<never> => {
     throw new Error("unexpected");
   };
-  const ownerRelay = createWssReadRelay({
-    db: db as never,
-    gatewayId: ownerGatewayId,
-    createListener: () => new Client({ connectionString: sharedDatabase.databaseUrl }),
-    readLocal: async () => ({ status: 200, body: { ok: true } }),
-    dispatchLedgerCommandLocal: unexpected,
-    dispatchBindingLocal: unexpected,
-    dispatchObjectReadLocal: unexpected,
-    dispatchObjectUploadLocal: unexpected,
-  });
+  // Pause background relay 1s setInterval pumps so exact-count & SKIP LOCKED
+  // assertions never race against background claim() ticks.
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
   const reqRelay = makeIdleRelay(`exp-req-${randomUUID()}`);
+  let ownerRelay: ReturnType<typeof createWssReadRelay> | undefined;
 
   try {
-    // 1. Bounded LIMIT 64: 70 expired rows -> first call expires exactly 64
+    // 1. Bounded LIMIT 64: 70 expired rows -> first call expires exactly 64 (before ownerRelay starts)
     await seedExpiredRows(70);
     expect(await reqRelay.expireStaleWindowRelays()).toBe(64);
     expect(await reqRelay.expireStaleWindowRelays()).toBe(6);
 
     // 2. SKIP LOCKED + concurrent admitRelay & expireStaleWindowRelays without deadlock
+    vi.useRealTimers();
     const [pinnedId] = await seedExpiredRows(30);
     const holder = await sharedDatabase.pool.connect();
 
@@ -3721,6 +3859,17 @@ it("runs concurrent admitRelay and expireStaleWindowRelays without deadlock and 
         "SELECT id FROM execution_host_read_relays WHERE id = $1 FOR UPDATE",
         [pinnedId],
       );
+      ownerRelay = createWssReadRelay({
+        db: db as never,
+        gatewayId: ownerGatewayId,
+        createListener: () =>
+          new Client({ connectionString: sharedDatabase.databaseUrl }),
+        readLocal: async () => ({ status: 200, body: { ok: true } }),
+        dispatchLedgerCommandLocal: unexpected,
+        dispatchBindingLocal: unexpected,
+        dispatchObjectReadLocal: unexpected,
+        dispatchObjectUploadLocal: unexpected,
+      });
       const results = await Promise.all([
         reqRelay.expireStaleWindowRelays(),
         reqRelay.expireStaleWindowRelays(),
@@ -3736,6 +3885,9 @@ it("runs concurrent admitRelay and expireStaleWindowRelays without deadlock and 
         .where(eq(executionHostReadRelays.id, pinnedId!));
 
       expect(pinnedRow?.state).toBe("running");
+      // Shut down ownerRelay before unlocking pinnedId so no trailing pg_notify pump races the final count.
+      await ownerRelay.shutdown();
+      ownerRelay = undefined;
       await holder.query("ROLLBACK");
     } finally {
       await holder.query("ROLLBACK").catch(() => undefined);
@@ -3744,11 +3896,12 @@ it("runs concurrent admitRelay and expireStaleWindowRelays without deadlock and 
     expect(await reqRelay.expireStaleWindowRelays()).toBe(1);
   } finally {
     await reqRelay.shutdown();
-    await ownerRelay.shutdown();
+    await ownerRelay?.shutdown();
+    vi.useRealTimers();
   }
 }, 60_000);
 
-it("surfaces runtime_object_integrity_mismatch instead of unknownCommandOutcome for corrupt 1..8 MiB lazy readWindow", async () => {
+it("surfaces runtime_object_integrity_mismatch instead of unknownCommandOutcome for corrupt 0 B, 1..8 MiB, and >8 MiB lazy readWindow", async () => {
   const db = sharedDatabase.db;
   const gateway = createExecutionHostWssGateway(db as never);
 
@@ -3762,6 +3915,18 @@ it("surfaces runtime_object_integrity_mismatch instead of unknownCommandOutcome 
     const assignment = await db.transaction((tx) =>
       mintAssignment(tx as never, { runId, hostId, reason: "launch" }),
     );
+    const assertIntegrityRefusal = (error: unknown) => {
+      const err = error as {
+        code?: string;
+        details?: { reason?: string; transport?: string };
+      };
+      expect(["CONFLICT", "ACP_PROTOCOL"]).toContain(err.code);
+      expect(err.details?.reason).toBe("runtime_object_integrity_mismatch");
+      expect(err.details?.transport).toBeUndefined();
+      return true;
+    };
+
+    // 1. 1..8 MiB single-window lazy readWindow corruption
     const sizeBytes = 2 * 1024 * 1024;
     const expectedBytes = Buffer.alloc(sizeBytes, 0xaa);
     const corruptBytes = Buffer.alloc(sizeBytes, 0xbb);
@@ -3781,18 +3946,44 @@ it("surfaces runtime_object_integrity_mismatch instead of unknownCommandOutcome 
         undefined,
         async () => corruptBytes,
       ),
-    ).rejects.toSatisfy((error: unknown) => {
-      const err = error as {
-        code?: string;
-        details?: { reason?: string; transport?: string };
-      };
+    ).rejects.toSatisfy(assertIntegrityRefusal);
 
-      expect(err.code).toBe("CONFLICT");
-      expect(err.details?.reason).toBe("runtime_object_integrity_mismatch");
-      expect(err.details?.transport).toBeUndefined();
-
-      return true;
+    // 2. 0 B multi-window lazy readWindow corruption (wrong length & wrong sha256)
+    const { commandId: emptyCmdId } = await seedUploadCommandRow({
+      hostId,
+      runId,
+      assignmentId: assignment.id,
+      assignmentEpoch: assignment.epoch,
+      sizeBytes: 0,
+      sha256: sha256Hex(Buffer.alloc(0)),
     });
+    await expect(
+      gateway.uploadRuntimeObject(
+        hostId,
+        emptyCmdId,
+        undefined,
+        async () => Buffer.from("unexpected-non-empty"),
+      ),
+    ).rejects.toSatisfy(assertIntegrityRefusal);
+
+    // 3. >8 MiB multi-window lazy readWindow corruption (wrong length on window 0)
+    const largeSize = 9 * 1024 * 1024;
+    const { commandId: largeCmdId } = await seedUploadCommandRow({
+      hostId,
+      runId,
+      assignmentId: assignment.id,
+      assignmentEpoch: assignment.epoch,
+      sizeBytes: largeSize,
+      sha256: sha256Hex(Buffer.alloc(largeSize, 0xcc)),
+    });
+    await expect(
+      gateway.uploadRuntimeObject(
+        hostId,
+        largeCmdId,
+        undefined,
+        async () => Buffer.alloc(16, 0xdd),
+      ),
+    ).rejects.toSatisfy(assertIntegrityRefusal);
   } finally {
     await gateway.shutdown();
   }

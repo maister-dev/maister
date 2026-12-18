@@ -178,8 +178,8 @@ assert(!controlMode || samplesPerMode && (controlMode === "wss" || controlMode =
 assert(!values["control-samples"] || values["release-dir"] && !values["third-host"] &&
   Number.isSafeInteger(samplesPerMode) && samplesPerMode > 0 && samplesPerMode <= 50,
   "Control sampling requires an installed supervisor and 1 through 50 samples per mode");
-assert(!values["rpe-rewind"] || (values["release-dir"] && !values["third-host"] && !browserAuthorizationOnly),
-  "The RPE entry checkpoint requires a single installed workload");
+assert(!values["rpe-rewind"] || (values["release-dir"] && !values["third-host"] && !browserAuthorizationOnly && !values["blackhole-wss"]),
+  "The RPE entry checkpoint requires a single installed workload without --blackhole-wss");
 assert(!values["third-host"] || values["release-dir"], "The third-supervisor case requires an installed release");
 assert(!values["previous-release-dir"] || values["third-host"] || browserAuthorizationOnly, "An in-place upgrade requires the three-supervisor case");
 assert(!values["previous-web-directory"] || browserAuthorizationOnly, "The predecessor Web fixture requires browser authorization mode");
@@ -2682,7 +2682,14 @@ async function qualifyBetweenReplicas(): Promise<string> {
     runId,
     polledRunId,
     qualification: qualificationObservations,
-    artifacts: artifactObservations,
+    artifacts: values["rpe-rewind"] && values["rpe-registration"]
+      ? await Promise.all(artifactObservations.map(async (observation) => {
+          const host = peersByHost.get(observation.hostId);
+          assert(host && host.manifest.buildId === observation.buildId, "Missing remote project probe installation");
+          const sha256 = (await readFile(resolve(host.main, "../../../archive.sha256"), "utf8")).trim();
+          return { ...observation, sha256 };
+        }))
+      : artifactObservations,
     ...(busyOwners.length
       ? { occupiedPeers: busyOwners, releasedSlotRunId }
       : {}),

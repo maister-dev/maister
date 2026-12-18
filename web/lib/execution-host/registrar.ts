@@ -398,14 +398,29 @@ async function registerExecutionHost(
         observedRow &&
         !observedRow.retiredAt &&
         priorStoreId !== null &&
-        dataPlane?.storeId !== undefined &&
-        dataPlane.storeId !== priorStoreId
+        dataPlane?.storeId !== priorStoreId
       ) {
+        const at = now();
+        if (
+          observedRow.readiness !== "unavailable" ||
+          observedRow.readinessReason !== HOST_IDENTITY_MISMATCH_REASON ||
+          !withinMarkWindow(observedRow.id, at)
+        ) {
+          await markHostReadiness(
+            txDb,
+            observedRow.id,
+            "unavailable",
+            HOST_IDENTITY_MISMATCH_REASON,
+            at,
+          );
+          state.unavailableMarkedAt.set(observedRow.id, at.getTime());
+        }
         logger.warn(
           {
             hostId: observedRow.id,
             hostKey: observed.hostKey,
             storeIdMatched: false,
+            storeIdPresent: dataPlane?.storeId !== undefined,
           },
           "execution-host-capabilities-store-mismatch",
         );
@@ -413,7 +428,11 @@ async function registerExecutionHost(
         return {
           status: "unavailable",
           reason: HOST_IDENTITY_MISMATCH_REASON,
-          host: observedRow,
+          host: {
+            ...observedRow,
+            readiness: "unavailable",
+            readinessReason: HOST_IDENTITY_MISMATCH_REASON,
+          },
           message:
             "supervisor /capabilities store identity does not match prior evidence",
         };

@@ -32,8 +32,20 @@ export async function assertOutboundGitAuthority(
   db: Db, runId: string, assignmentId: string, hostId: string, handle: string, generation: number,
 ): Promise<void> {
   const lease = await readActiveDeliveryLease(db, hostId);
-  if (!lease?.effectiveOperations.includes("sendWorkspaceGitCommand") ||
-      !lease.effectiveOperations.includes(workloadVariants.sendWorkspaceGitCommand.token))
+  if (!lease)
+    throw new MaisterError(
+      "EXECUTOR_UNAVAILABLE",
+      "The execution host channel is unavailable",
+      {
+        details: { reason: "host_channel_unavailable", hostId },
+      },
+    );
+  if (
+    !lease.effectiveOperations.includes("sendWorkspaceGitCommand") ||
+    !lease.effectiveOperations.includes(
+      workloadVariants.sendWorkspaceGitCommand.token,
+    )
+  )
     throw new MaisterError("PRECONDITION", "The owner has no negotiated Git checkpoint channel", {
       details: { reason: "host_transport_operations_unavailable", hostId },
     });

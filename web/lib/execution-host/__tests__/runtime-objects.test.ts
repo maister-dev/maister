@@ -271,10 +271,19 @@ describe("openRuntimeObjectContent range clamping", () => {
     expect(sliceResult.content.contentRange).toBe(`bytes ${sliceStart}-${sliceEnd}/${total}`);
     expect(sliceResult.content.contentDigest).toBe(objectDigest(expectedSliceSha));
     expect(sliceResult.content.reprDigest).toBe(objectDigest(fullSha));
+    const spoolState = (
+      globalThis as typeof globalThis & {
+        [key: symbol]: { activeSpoolReads: number; activeSpoolBytes: number } | undefined;
+      }
+    )[Symbol.for("maister.runtimeObjectMultiRange.spoolState")];
+    expect(spoolState ?? { activeSpoolReads: 0, activeSpoolBytes: 0 }).toEqual({
+      activeSpoolReads: 0,
+      activeSpoolBytes: 0,
+    });
   });
 });
 
-describe("createVerifiedSpoolStream cleanup and early-EOF integrity (H3)", () => {
+describe("createVerifiedSpoolStream cleanup and early-EOF integrity", () => {
   const dummyMeta = {
     contentDigest: objectDigest("a".repeat(64)),
     reprDigest: objectDigest("a".repeat(64)),
@@ -421,5 +430,14 @@ describe("createVerifiedSpoolStream cleanup and early-EOF integrity (H3)", () =>
       details: { reason: "runtime_object_integrity_mismatch" },
     });
     expect(events).toEqual(["close", "unlink:ok"]);
+    const spoolState = (
+      globalThis as typeof globalThis & {
+        [key: symbol]: { activeSpoolReads: number; activeSpoolBytes: number } | undefined;
+      }
+    )[Symbol.for("maister.runtimeObjectMultiRange.spoolState")];
+    expect(spoolState ?? { activeSpoolReads: 0, activeSpoolBytes: 0 }).toEqual({
+      activeSpoolReads: 0,
+      activeSpoolBytes: 0,
+    });
   });
 });

@@ -19,7 +19,7 @@ import {
   workspaces,
   runs,
 } from "@/lib/db/schema";
-import { MaisterError } from "@/lib/errors";
+import { isMaisterError, MaisterError } from "@/lib/errors";
 import { assertTaskLaunchUserAuthority } from "@/lib/tasks/launch-authority";
 import { parseCapabilityEvidenceEnvelope } from "../../../runtime/structured-ask-capability";
 import { isDirectEvidenceFresh } from "./capability-decision";
@@ -91,8 +91,13 @@ export async function recoveryOwner(db: Db, runId: string) {
     staleRecovery();
   if (host.kind === "outbound") {
     const lease = await readActiveDeliveryLease(db, host.id);
+    if (!lease)
+      throw new MaisterError(
+        "EXECUTOR_UNAVAILABLE",
+        "The execution host channel is unavailable",
+        { details: { reason: "host_channel_unavailable", hostId: host.id } },
+      );
     if (
-      !lease ||
       !evidenceMatchesActiveLease(evidence, lease) ||
       ![
         "sendWorkspaceGitCommand",
@@ -105,10 +110,14 @@ export async function recoveryOwner(db: Db, runId: string) {
   }
   if (
     host.readiness !== "ready" ||
-    !isDirectEvidenceFresh(evidence, host) ||
-    !evidence.storeId
+    !isDirectEvidenceFresh(evidence, host)
   )
-    staleRecovery();
+    throw new MaisterError(
+      "EXECUTOR_UNAVAILABLE",
+      "The execution host is not ready",
+      { details: { reason: "host_not_ready", hostId: host.id } },
+    );
+  if (!evidence.storeId) staleRecovery();
   return { ...owner, storeId: evidence.storeId };
 }
 
@@ -119,13 +128,19 @@ export async function admitsRecovery(
   const parsed = recoveryClaimSchema.safeParse(command.payload.recovery);
   if (!parsed.success) return false;
   const claim = parsed.data;
-  const {
-    workspace: w,
-    assignment: a,
-    storeId,
-    status,
-    step,
-  } = await recoveryOwner(db, command.runId);
+  let owner: Awaited<ReturnType<typeof recoveryOwner>>;
+  try {
+    owner = await recoveryOwner(db, command.runId);
+  } catch (error) {
+    if (
+      isMaisterError(error) &&
+      error.code === "CONFLICT" &&
+      error.details?.reason === "restart_checkpoint_workspace_changed"
+    )
+      return false;
+    throw error;
+  }
+  const { workspace: w, assignment: a, storeId, status, step } = owner;
   const recorded = w.gitRecoveryClaim;
   if (
     !recorded ||
@@ -184,7 +199,17 @@ export async function admitsRecovery(
           AND base.payload->'generation'=to_jsonb(${w.workspaceGeneration}::integer)
           AND base.payload->'recovery'->>'action'='gate_chat_baseline'
           AND base.payload->'recovery'->>'claimId'=${claim.claimId}
-          AND base.payload->'recovery'->>'storeId'=${storeId} AND base.result->>'tree'=${claim.expectedTree}`);
+          AND base.payload->'recovery'->>'storeId'=${storeId} AND base.result->>'tree'=${claim.expectedTree}
+          AND NOT EXISTS (
+            SELECT 1 FROM execution_commands dirty
+            WHERE dirty.run_id=base.run_id AND dirty.kind='workspace.checkpoint' AND dirty.state='succeeded'
+              AND dirty.payload->'recovery'->>'action'='dirty_resolution'
+              AND dirty.payload->'recovery'->>'claimId'=${claim.claimId}
+              AND CASE WHEN dirty.payload->'recovery'->>'fence' ~ '^[0-9]+$'
+                       AND base.payload->'recovery'->>'fence' ~ '^[0-9]+$'
+                  THEN (dirty.payload->'recovery'->>'fence')::bigint > (base.payload->'recovery'->>'fence')::bigint
+                  ELSE false END
+          )`);
       if (!baseline.rowCount) return false;
     }
   } else if (claim.action === "dirty_resolution") {
@@ -199,7 +224,8 @@ export async function admitsRecovery(
       JOIN node_attempts n ON n.run_id=pause.run_id AND n.node_id=pause.step_id
       WHERE pause.run_id=${command.runId} AND pause.id=${claim.claimId} AND pause.step_id=${step}
         AND pause.kind='human' AND pause.responded_at IS NULL AND pause.response IS NULL
-        AND pause.dirty_resolution IS NULL AND n.id=${recorded.attemptId} AND n.status='NeedsInput'
+        AND pause.superseded_at IS NULL AND pause.dirty_resolution IS NULL
+        AND n.id=${recorded.attemptId} AND n.status='NeedsInput'
         AND NOT EXISTS (SELECT 1 FROM gate_chat_turns chat WHERE chat.hitl_request_id=pause.id AND chat.state='pending')`);
     if (!current.rowCount) return false;
     await assertTaskLaunchUserAuthority(db, w.projectId, claim.actorId, [
@@ -224,9 +250,11 @@ export async function admitsRecovery(
       "readRepoFiles",
     ]);
   }
-  // Resolving the launch principal loads the host client, which itself imports command authority.
-  const { assertRecoveryPrincipal } =
-    await import("./workspace-input-authority");
-  await assertRecoveryPrincipal(db, claim.runId, a.id);
+  if (claim.action !== "gate_chat_rollback") {
+    // Resolving the launch principal loads the host client, which itself imports command authority.
+    const { assertRecoveryPrincipal } =
+      await import("./workspace-input-authority");
+    await assertRecoveryPrincipal(db, claim.runId, a.id);
+  }
   return true;
 }

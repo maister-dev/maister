@@ -203,64 +203,74 @@ async function captureDuringEdit(
     const active = await source();
     assert(active);
     const { path, runId } = active;
-    const base = `/api/runs/${runId}`;
-    const witnessReply = await page.request.get(`${base}/changes/media?path=${proofFile}`);
-    assert.equal(witnessReply.status(), 200, "Read the active worktree");
-    const { workspaceId, witness } = await witnessReply.json();
-    const publish = (intentKey: string, currentWitness = witness) => page.request.post(base + "/attachments", {
-      headers: { origin: new URL(page.url()).origin },
-      data: { intentKey, name: "Proof", source: { kind: "workspace_capture", workspaceId, witness: currentWitness, path: proofFile, side: "worktree" } },
-    });
-    const intent = randomUUID();
-    const admitted = await publish(intent);
-    assert([201, 202].includes(admitted.status()), `Capture admission returned ${admitted.status()} ${await admitted.text()}`);
-    const { intentId } = await admitted.json();
-    await expect.poll(async () => (await page.request.get(`${base}/attachments/intents/${intent}`)).json(),
-      { timeout: 30_000 }).toMatchObject({ state: "sealed", attachmentId: intentId });
-    const replay = await publish(intent);
-    assert.equal(replay.status(), 200);
-    assert.equal((await replay.json()).attachmentId, intentId);
-    const receipts = native.prepare("SELECT command_id,phase FROM command_receipts WHERE run_id=? AND kind='workspace.attachment-capture'").all(runId);
-    assert.equal(receipts.length, 1);
-    assert.equal(receipts[0].phase, "completed");
-    const publication = (await database.pool.query(
-      "SELECT reserved_object_id,object_id FROM media_publications WHERE id=$1", [intentId],
-    )).rows[0];
-    assert.equal(publication.reserved_object_id, receipts[0].command_id);
-    assert.equal(publication.object_id, receipts[0].command_id);
-    await writeFile(join(path, ".capture-complete"), "", { flag: "wx" });
-    return async () => {
-      const prior = await publish(intent);
-      assert.equal(prior.status(), 200);
-      assert.equal((await prior.json()).attachmentId, intentId);
-      const retained = await page.request.get(`${base}/changes/media?path=${proofFile}`);
-      assert.equal(retained.status(), 200, "Read the retained worktree");
-      const current = await retained.json();
-      assert.equal(current.workspaceId, workspaceId);
-      const key = randomUUID();
-      const admitted = await publish(key, current.witness);
-      assert([201, 202].includes(admitted.status()), `Retained capture returned ${admitted.status()}`);
-      const { intentId: retainedId } = await admitted.json();
-      await expect.poll(async () => (await page.request.get(`${base}/attachments/intents/${key}`)).json(),
-        { timeout: 30_000 }).toMatchObject({ state: "sealed", attachmentId: retainedId });
-      const replay = await publish(key, current.witness);
+    let barrierReleased = false;
+    try {
+      const base = `/api/runs/${runId}`;
+      const witnessReply = await page.request.get(`${base}/changes/media?path=${proofFile}`);
+      assert.equal(witnessReply.status(), 200, "Read the active worktree");
+      const { workspaceId, witness } = await witnessReply.json();
+      const publish = (intentKey: string, currentWitness = witness) => page.request.post(base + "/attachments", {
+        headers: { origin: new URL(page.url()).origin },
+        data: { intentKey, name: "Proof", source: { kind: "workspace_capture", workspaceId, witness: currentWitness, path: proofFile, side: "worktree" } },
+      });
+      const intent = randomUUID();
+      const admitted = await publish(intent);
+      assert([201, 202].includes(admitted.status()), `Capture admission returned ${admitted.status()} ${await admitted.text()}`);
+      const { intentId } = await admitted.json();
+      await expect.poll(async () => (await page.request.get(`${base}/attachments/intents/${intent}`)).json(),
+        { timeout: 30_000 }).toMatchObject({ state: "sealed", attachmentId: intentId });
+      const replay = await publish(intent);
       assert.equal(replay.status(), 200);
-      assert.equal((await replay.json()).attachmentId, retainedId);
-      const claims = await database.pool.query(
-        `SELECT c.object_id,c.command_id,c.state,a.state AS assignment_state,p.object_id AS published
-           FROM retained_workspace_captures c JOIN execution_assignments a ON a.id=c.assignment_id
-           JOIN media_publications p ON p.id=c.publication_id
-          WHERE c.run_id=$1 AND c.workspace_id=$2 AND c.publication_id=$3`, [runId, workspaceId, retainedId],
-      );
-      assert.equal(claims.rowCount, 1);
-      const claim = claims.rows[0];
-      assert.equal(claim.assignment_state, "released");
-      assert.equal(claim.state, "sealed");
-      assert.equal(claim.object_id, claim.command_id);
-      assert.equal(claim.published, claim.command_id);
-      assert.notEqual(claim.object_id, publication.object_id);
-      return { objectId: publication.object_id, released: admitted.status(), retainedObjectId: claim.object_id };
-    };
+      assert.equal((await replay.json()).attachmentId, intentId);
+      const receipts = native.prepare("SELECT command_id,phase FROM command_receipts WHERE run_id=? AND kind='workspace.attachment-capture'").all(runId);
+      assert.equal(receipts.length, 1);
+      assert.equal(receipts[0].phase, "completed");
+      const publication = (await database.pool.query(
+        "SELECT reserved_object_id,object_id FROM media_publications WHERE id=$1", [intentId],
+      )).rows[0];
+      assert.equal(publication.reserved_object_id, receipts[0].command_id);
+      assert.equal(publication.object_id, receipts[0].command_id);
+      await writeFile(join(path, ".capture-complete"), "", { flag: "wx" });
+      barrierReleased = true;
+      return async () => {
+        const prior = await publish(intent);
+        assert.equal(prior.status(), 200);
+        assert.equal((await prior.json()).attachmentId, intentId);
+        const retained = await page.request.get(`${base}/changes/media?path=${proofFile}`);
+        assert.equal(retained.status(), 200, "Read the retained worktree");
+        const current = await retained.json();
+        assert.equal(current.workspaceId, workspaceId);
+        const key = randomUUID();
+        const admitted = await publish(key, current.witness);
+        assert([201, 202].includes(admitted.status()), `Retained capture returned ${admitted.status()}`);
+        const { intentId: retainedId } = await admitted.json();
+        await expect.poll(async () => (await page.request.get(`${base}/attachments/intents/${key}`)).json(),
+          { timeout: 30_000 }).toMatchObject({ state: "sealed", attachmentId: retainedId });
+        const replay = await publish(key, current.witness);
+        assert.equal(replay.status(), 200);
+        assert.equal((await replay.json()).attachmentId, retainedId);
+        const claims = await database.pool.query(
+          `SELECT c.object_id,c.command_id,c.state,a.state AS assignment_state,p.object_id AS published
+             FROM retained_workspace_captures c JOIN execution_assignments a ON a.id=c.assignment_id
+             JOIN media_publications p ON p.id=c.publication_id
+            WHERE c.run_id=$1 AND c.workspace_id=$2 AND c.publication_id=$3`, [runId, workspaceId, retainedId],
+        );
+        assert.equal(claims.rowCount, 1);
+        const claim = claims.rows[0];
+        assert.equal(claim.assignment_state, "released");
+        assert.equal(claim.state, "sealed");
+        assert.equal(claim.object_id, claim.command_id);
+        assert.equal(claim.published, claim.command_id);
+        assert.notEqual(claim.object_id, publication.object_id);
+        return { objectId: publication.object_id, released: admitted.status(), retainedObjectId: claim.object_id };
+      };
+    } finally {
+      if (!barrierReleased) {
+        await writeFile(join(path, ".capture-complete"), "", { flag: "wx" }).catch(
+          () => undefined,
+        );
+      }
+    }
   } finally {
     native.close();
   }

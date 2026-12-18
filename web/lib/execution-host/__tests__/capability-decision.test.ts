@@ -488,4 +488,186 @@ describe("evaluateHostCapability (Decision A — 5-step evaluator)", () => {
       ),
     ).toEqual({ allowed: false, reason: "evidence_stale_or_missing" });
   });
+
+  it("refuses null, retired, or unready direct hosts with host_unavailable and cross-host leases with outbound_lease_inactive", () => {
+    expect(
+      evaluateHostCapability(null, null, { kind: "data_plane_media" }),
+    ).toEqual({ allowed: false, reason: "host_unavailable" });
+
+    const retired = directHost(
+      { dataPlane: DATA_PLANE, capabilityEvidence: freshDirectEvidence() },
+      { retiredAt: new Date() },
+    );
+    expect(
+      evaluateHostCapability(retired, null, { kind: "data_plane_media" }),
+    ).toEqual({ allowed: false, reason: "host_unavailable" });
+
+    const unready = directHost(
+      { dataPlane: DATA_PLANE, capabilityEvidence: freshDirectEvidence() },
+      { readiness: "unavailable" },
+    );
+    expect(
+      evaluateHostCapability(unready, null, { kind: "data_plane_media" }),
+    ).toEqual({ allowed: false, reason: "host_unavailable" });
+
+    const { host, lease } = outboundFixture({});
+    expect(
+      evaluateHostCapability(host, { ...lease, hostId: "other-host-id" }, {
+        kind: "data_plane_media",
+      }),
+    ).toEqual({ allowed: false, reason: "outbound_lease_inactive" });
+  });
+
+  it("enforces workspace_file_ref_unsupported and positive workspaceFileRefV1 on direct and outbound hosts", () => {
+    const directWithout = directHost({
+      dataPlane: DATA_PLANE,
+      capabilityEvidence: freshDirectEvidence(),
+    });
+    expect(
+      evaluateHostCapability(directWithout, null, {
+        kind: "data_plane_media",
+        requireWorkspaceFileRef: true,
+      }),
+    ).toEqual({ allowed: false, reason: "workspace_file_ref_unsupported" });
+
+    const directWith = directHost({
+      dataPlane: DATA_PLANE,
+      capabilityEvidence: freshDirectEvidence(),
+      workspaceFileRefV1: true,
+    });
+    expect(
+      evaluateHostCapability(directWith, null, {
+        kind: "data_plane_media",
+        requireWorkspaceFileRef: true,
+      }),
+    ).toEqual({ allowed: true, reason: "allowed" });
+
+    const { host: outWithout, lease: outLease } = outboundFixture({});
+    expect(
+      evaluateHostCapability(outWithout, outLease, {
+        kind: "data_plane_media",
+        requireWorkspaceFileRef: true,
+      }),
+    ).toEqual({ allowed: false, reason: "workspace_file_ref_unsupported" });
+
+    const { host: outWith, lease: outWithLease } = outboundFixture({
+      workspaceFileRefV1: true,
+    });
+    expect(
+      evaluateHostCapability(outWith, outWithLease, {
+        kind: "data_plane_media",
+        requireWorkspaceFileRef: true,
+      }),
+    ).toEqual({ allowed: true, reason: "allowed" });
+  });
+
+  it("enforces data_plane_unsupported for direct/outbound media and outbound ai_file_question missing capabilities op", () => {
+    const directNoRuntimeObjects = directHost({
+      dataPlane: { ...DATA_PLANE, runtimeObjects: false },
+      capabilityEvidence: freshDirectEvidence(),
+    });
+    expect(
+      evaluateHostCapability(directNoRuntimeObjects, null, {
+        kind: "data_plane_media",
+      }),
+    ).toEqual({ allowed: false, reason: "data_plane_unsupported" });
+
+    const { host: outMissingUpload, lease: leaseMissingUpload } =
+      outboundFixture({}, ["health", "capabilities", "reserveRuntimeObject"]);
+    expect(
+      evaluateHostCapability(outMissingUpload, leaseMissingUpload, {
+        kind: "data_plane_media",
+      }),
+    ).toEqual({ allowed: false, reason: "data_plane_unsupported" });
+
+    const { host: outMissingCapsOp, lease: leaseMissingCapsOp } =
+      outboundFixture(
+        {
+          structuredAskMediaVersion: 2,
+          structuredAskFileRunners: ["claude:claude-sonnet-4-6"],
+        },
+        [
+          "health",
+          "reserveRuntimeObject",
+          "uploadRuntimeObject",
+          "openRuntimeObjectContent",
+        ],
+      );
+    expect(
+      evaluateHostCapability(outMissingCapsOp, leaseMissingCapsOp, {
+        kind: "ai_file_question",
+        runner: { adapter: "claude", model: "claude-sonnet-4-6" },
+        domain: "flow",
+      }),
+    ).toEqual({ allowed: false, reason: "data_plane_unsupported" });
+  });
+
+  it("rejects every individual evidenceMatchesActiveLease field mismatch and stale outbound data_plane_media", () => {
+    const { host, lease } = outboundFixture({ workspaceFileRefV1: true });
+    const baseEvidence = host.capabilities.capabilityEvidence as Record<
+      string,
+      unknown
+    >;
+    expect(evidenceMatchesActiveLease(baseEvidence, lease)).toBe(true);
+
+    const mutations: Array<[string, Record<string, unknown>]> = [
+      ["bootId", { bootId: "boot-other" }],
+      ["storeId", { storeId: "store-other" }],
+      ["observationId", { observationId: "obs-other" }],
+      ["deliveryGeneration", { deliveryGeneration: "999" }],
+      ["credentialGeneration", { credentialGeneration: "999" }],
+      ["sessionId", { sessionId: "sess-other" }],
+      ["mode", { mode: "httpsPoll" }],
+      ["effectiveProfileDigest", { effectiveProfileDigest: "0".repeat(64) }],
+    ];
+    for (const [field, patch] of mutations) {
+      const mismatched = { ...baseEvidence, ...patch };
+      expect(evidenceMatchesActiveLease(mismatched, lease), field).toBe(false);
+      expect(
+        evaluateHostCapability(
+          {
+            ...host,
+            capabilities: {
+              ...host.capabilities,
+              capabilityEvidence: mismatched,
+            },
+          },
+          lease,
+          { kind: "data_plane_media", requireWorkspaceFileRef: true },
+        ),
+        field,
+      ).toEqual({ allowed: false, reason: "evidence_stale_or_missing" });
+    }
+  });
+
+  it("applies default-unset domain feature flags for specialist, librarian, space, and task", () => {
+    const qualified = directHost({
+      dataPlane: DATA_PLANE,
+      capabilityEvidence: freshDirectEvidence(),
+      structuredAskMediaVersion: 2,
+      structuredAskFileRunners: ["claude:claude-sonnet-4-6"],
+    });
+    const runner = { adapter: "claude", model: "claude-sonnet-4-6" };
+
+    for (const domain of ["specialist", "librarian", "space", "task"] as const) {
+      expect(
+        evaluateHostCapability(qualified, null, {
+          kind: "ai_file_question",
+          runner,
+          domain,
+        }),
+        domain,
+      ).toEqual({ allowed: false, reason: "domain_flag_disabled" });
+    }
+    for (const domain of ["flow", "scratch"] as const) {
+      expect(
+        evaluateHostCapability(qualified, null, {
+          kind: "ai_file_question",
+          runner,
+          domain,
+        }),
+        domain,
+      ).toEqual({ allowed: true, reason: "allowed" });
+    }
+  });
 });

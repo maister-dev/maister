@@ -64,9 +64,7 @@ export async function dispatchQueuedWorkspaceCommand(
     .limit(1);
 
   if (!command) return false;
-  await recoverWorkspacePreparation(db, command, defaultTransport(), at);
-
-  return true;
+  return recoverWorkspacePreparation(db, command, defaultTransport(), at);
 }
 
 /** A board Run stays pending while the canonical receipt opens each preparation phase. */

@@ -245,7 +245,10 @@ describe("runtime object intent and seal reconciliation through a real host", ()
             return result;
           },
         }),
-      })).rejects.toMatchObject({ details: { reason: "source_access_revoked" } });
+      })).rejects.toMatchObject({
+        code: "UNAUTHORIZED",
+        details: { reason: "source_access_revoked" },
+      });
     },
   );
 
@@ -425,6 +428,7 @@ describe("runtime object intent and seal reconciliation through a real host", ()
   it("IT-SID-04(e): direct uploads reuse the command after interruption and wait beyond the 10s read timeout", async () => {
     const { client, reservation, input } = await fixture();
     const attempts: Array<string | string[] | undefined> = [];
+    const timers = new Set<ReturnType<typeof setTimeout>>();
     const server = createServer((request, response) => {
       request.resume();
       request.once("end", () => {
@@ -440,7 +444,9 @@ describe("runtime object intent and seal reconciliation through a real host", ()
           );
           return;
         }
-        setTimeout(() => {
+        const timer = setTimeout(() => {
+          timers.delete(timer);
+          if (response.destroyed) return;
           const now = new Date().toISOString();
           response.end(
             JSON.stringify({
@@ -453,6 +459,7 @@ describe("runtime object intent and seal reconciliation through a real host", ()
             }),
           );
         }, 10_500);
+        timers.add(timer);
       });
     });
     await new Promise<void>((resolve) =>
@@ -475,6 +482,9 @@ describe("runtime object intent and seal reconciliation through a real host", ()
         attempts: 2,
       });
     } finally {
+      for (const timer of timers) clearTimeout(timer);
+      timers.clear();
+      server.closeAllConnections();
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   }, 30_000);
@@ -1233,6 +1243,7 @@ describe("IT-SID-06 verified >8 MiB range reads and deadlock-free hold locking",
     const holdTxAfterLock = Promise.withResolvers<void>();
     const txAcquiredBoth = Promise.withResolvers<void>();
 
+    let pendingLo: Promise<void> | undefined;
     try {
       await holderLo.query("BEGIN");
       const { rows: [{ pid: holderLoPid }] } = await holderLo.query<{ pid: number }>(
@@ -1243,7 +1254,7 @@ describe("IT-SID-06 verified >8 MiB range reads and deadlock-free hold locking",
         "SELECT id FROM execution_runtime_objects WHERE id = $1 FOR UPDATE",
         [lo],
       );
-      const pending = db.transaction(async (tx) => {
+      pendingLo = db.transaction(async (tx) => {
         await assertRuntimeObjectsReferenceable(tx, [hi, lo]);
         txAcquiredBoth.resolve();
         await holdTxAfterLock.promise;
@@ -1256,10 +1267,11 @@ describe("IT-SID-06 verified >8 MiB range reads and deadlock-free hold locking",
       expect(await tryLockNowait(lo)).toBe(false);
       expect(await tryLockNowait(hi)).toBe(false);
       holdTxAfterLock.resolve();
-      await pending;
+      await pendingLo;
     } finally {
       holdTxAfterLock.resolve();
       await holderLo.query("ROLLBACK").catch(() => undefined);
+      await pendingLo?.catch(() => undefined);
       holderLo.release();
     }
 
@@ -1267,6 +1279,7 @@ describe("IT-SID-06 verified >8 MiB range reads and deadlock-free hold locking",
     // before blocking on `hi` in pg_locks.
     const holderHi = await database.pool.connect();
 
+    let pendingHi: Promise<void> | undefined;
     try {
       await holderHi.query("BEGIN");
       const { rows: [{ pid: holderHiPid }] } = await holderHi.query<{ pid: number }>(
@@ -1277,16 +1290,17 @@ describe("IT-SID-06 verified >8 MiB range reads and deadlock-free hold locking",
         "SELECT id FROM execution_runtime_objects WHERE id = $1 FOR UPDATE",
         [hi],
       );
-      const pending = db.transaction((tx) =>
+      pendingHi = db.transaction((tx) =>
         assertRuntimeObjectsReferenceable(tx, [hi, lo]),
       );
 
       await waitBlockedBy(holderHiPid);
       expect(await tryLockNowait(lo)).toBe(false);
       await holderHi.query("ROLLBACK");
-      await pending;
+      await pendingHi;
     } finally {
       await holderHi.query("ROLLBACK").catch(() => undefined);
+      await pendingHi?.catch(() => undefined);
       holderHi.release();
     }
   });

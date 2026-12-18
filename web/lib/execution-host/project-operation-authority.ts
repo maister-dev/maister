@@ -134,11 +134,19 @@ export async function activeFetch(
   return request;
 }
 
-export async function activeDisposal(db: Db, row: Operation) {
+export async function activeDisposal(
+  db: Db,
+  row: Operation,
+  options?: Readonly<{ settled?: boolean }>,
+) {
   const { projectId, actorUserId: actorId } = row;
   if (!projectId || !actorId || row.purpose !== "checkout_disposal") conflict();
   const claim = readProjectDisposal(row.requestPayload);
-  await assertTaskLaunchUserAuthority(db, projectId, actorId, ["editSettings"]);
+  if (!options?.settled) {
+    await assertTaskLaunchUserAuthority(db, projectId, actorId, [
+      "editSettings",
+    ]);
+  }
   const [current] = await db
     .select({
       generation: projects.managedCheckoutGeneration,
@@ -153,8 +161,8 @@ export async function activeDisposal(db: Db, row: Operation) {
     .where(eq(ops.id, claim.quiescenceId));
   if (
     !current ||
-    current.generation !== claim.checkoutGeneration + 1 ||
-    current.revision !== BigInt(claim.sourceRevision) + 1n ||
+    current.generation <= claim.checkoutGeneration ||
+    current.revision <= BigInt(claim.sourceRevision) ||
     claim.projectId !== projectId ||
     claim.hostId !== row.executionHostId ||
     claim.storeId !== row.hostStoreId ||

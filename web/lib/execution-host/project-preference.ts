@@ -3,7 +3,7 @@ import "server-only";
 import type { Db } from "./db";
 import type { ExecutionHost } from "@/lib/db/schema";
 
-import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, ne, sql } from "drizzle-orm";
 import pino from "pino";
 
 import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
@@ -80,6 +80,12 @@ function selectedEndpointHosts(db: Db) {
 }
 
 export async function eligibleDirectHostIds(db: Db, projectId: string): Promise<readonly string[]> {
+  const [project] = await db
+    .select({ sourceKind: projects.sourceKind })
+    .from(projects)
+    .where(eq(projects.id, projectId))
+    .limit(1);
+  if (project?.sourceKind === "remote") return [];
   const candidates = (await selectedEndpointHosts(db)?.for("share")) ?? [];
 
   return candidates.filter((host) => eligibleForProject(projectId, host)).map(({ id }) => id);
@@ -208,7 +214,13 @@ export async function isPinnedHostInProjectScope(
     const [activeProject] = await db
       .select({ id: projects.id })
       .from(projects)
-      .where(and(eq(projects.id, projectId), isNull(projects.archivedAt)))
+      .where(
+        and(
+          eq(projects.id, projectId),
+          isNull(projects.archivedAt),
+          ne(projects.sourceKind, "remote"),
+        ),
+      )
       .limit(1);
 
     return activeProject !== undefined;

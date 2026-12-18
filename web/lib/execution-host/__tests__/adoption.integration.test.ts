@@ -454,6 +454,7 @@ describe("workspace adoption (real supervisor)", () => {
     const state = new DatabaseSync(path.join(sup.stateDir, "state.sqlite"));
 
     try {
+      state.exec("PRAGMA busy_timeout = 5000");
       const removed = state
         .prepare("DELETE FROM workspaces WHERE id = ? AND run_id = ?")
         .run(before, runId);

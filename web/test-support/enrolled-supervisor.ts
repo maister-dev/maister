@@ -257,6 +257,9 @@ export async function withEnrolledSupervisors(
     return enrolled;
   };
 
+  let primaryError: unknown;
+  let failed = false;
+
   try {
     const primary = await start({});
     const target = await start({ [projectId]: repo }, options.targetOwnerId);
@@ -298,6 +301,10 @@ export async function withEnrolledSupervisors(
       404,
     );
     await check({ primary, target, peer, second });
+  } catch (error) {
+    failed = true;
+    primaryError = error;
+    throw error;
   } finally {
     const results = await Promise.allSettled([
       closeTestPool(pool),
@@ -307,7 +314,13 @@ export async function withEnrolledSupervisors(
       result.status === "rejected" ? [result.reason] : [],
     );
 
-    if (failures.length)
+    if (failures.length) {
+      if (failed)
+        throw new AggregateError(
+          [primaryError, ...failures],
+          "Enrolled fixture check and teardown failed",
+        );
       throw new AggregateError(failures, "Enrolled fixture teardown failed");
+    }
   }
 }

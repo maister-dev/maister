@@ -37,7 +37,7 @@ import { issueProductPublicationNodeToken } from "@/lib/agents/tokens";
 import { verifyToken } from "@/lib/tokens/verify";
 import { reserveMediaPublication } from "@/lib/execution-host/media-publication-evidence";
 import { workspaceCaptureControl } from "@/lib/execution-host/workspace-capture-control";
-import { capabilityImports,projectDependencySetupReceipts,platformAcpRunners,executionHostProjectReadiness,nodeAttempts, projectTokens, flowRevisions, runSessions, projects, executionCommands, executionRuntimeObjects, executionHosts, executionEventStreams, runs, tasks, taskLaunchIntents, workspaces } from "@/lib/db/schema";
+import { capabilityImports,projectDependencySetupReceipts,platformAcpRunners,executionHostProjectReadiness,nodeAttempts, projectTokens, flowRevisions, runSessions, projects, executionAssignments, executionCommands, executionRuntimeObjects, executionHosts, executionEventStreams, runs, tasks, taskLaunchIntents, workspaces } from "@/lib/db/schema";
 import { getActiveAssignment, mintAssignment, releaseAssignmentForRun } from "@/lib/execution-host/assignments";
 import { assertExecutionHostReadOwner, validateExecutionHostReadResult } from "@/lib/execution-host/transports/read-authority";
 import { createExecutionHosts } from "@/lib/execution-host/client";
@@ -442,9 +442,42 @@ it("IT-EDGE-RPC-01 RPS-04 only B resolves the approved source and both replicas 
         const { active } = delivery;
         const lease = await readActiveDeliveryLease(database.db, host.scope.hostId);
         expect(lease?.sessionId).toBe(active.sessionId);
-        expect.soft(offer.body.effectiveOperations).toEqual(["health"]);
-        expect.soft(active.effectiveOperations).toEqual(["health"]);
-        expect.soft(lease?.effectiveOperations).toEqual(["health"]);
+        expect(offer.body.effectiveOperations).toEqual(["health"]);
+        expect(active.effectiveOperations).toEqual(["health"]);
+        expect(lease?.effectiveOperations).toEqual(["health"]);
+
+        // EDGE-RPC-01: degraded lease fails required demand with PRECONDITION before allocation.
+        const [hostRow] = await database.db
+          .select()
+          .from(executionHosts)
+          .where(eq(executionHosts.id, host.scope.hostId));
+        if (!hostRow) throw new Error("Expected enrolled host row");
+        const demandResult = await evaluateOperationDemand(
+          database.db,
+          hostRow,
+          lease ?? null,
+          { projectId, runnerIds: [runnerId], readOnlyCheckout: false },
+        );
+        expect(demandResult.reason).toBe(
+          "host_transport_operations_unavailable",
+        );
+        const { assertChildPlacement } = await import("../project-placement");
+        await expect(
+          assertChildPlacement(database.db, hostRow, {
+            projectId,
+            runnerIds: [runnerId],
+            readOnlyCheckout: true,
+          }),
+        ).rejects.toMatchObject({
+          code: "EXECUTOR_UNAVAILABLE",
+          details: { reason: "runner_check_unsupported" },
+        });
+        expect(
+          await database.db
+            .select({ id: executionAssignments.id })
+            .from(executionAssignments)
+            .where(eq(executionAssignments.executionHostId, hostRow.id)),
+        ).toEqual([]);
 
         // Cross-replica cutover is the barrier. A late close must never tear
         // down the successor, even when both generations use the same store.
@@ -621,7 +654,7 @@ it.each(["detached", "attached"])("IT-RPS-10 IT-RPW-04 IT-EDGE-RPW-03 IT-RPW-02 
         const independentId = randomUUID();
         await db.insert(platformAcpRunners).values(testPlatformRunnerRow(independentId, "codex"));
         const consensusDemand = { projectId, flowRevisionId: consensusId, runnerIds: [runnerId, independentId] };
-        expect(await assess(consensusDemand)).toBe("structured_ask_version_unavailable");
+        expect(await assess(consensusDemand)).toBe("host_transport_operations_unavailable");
         const boundConsensus = {
           ...consensusDemand,
           sessionRunners: {
@@ -921,6 +954,11 @@ it.each(["detached", "attached"])("IT-RPS-10 IT-RPW-04 IT-EDGE-RPW-03 IT-RPW-02 
     });
   } finally {
     if (previous) registerApplicationLifecycle(previous);
+    else
+      Reflect.deleteProperty(
+        globalThis,
+        Symbol.for("maister.application-lifecycle.v1"),
+      );
     await closeDb();
     vi.unstubAllEnvs();
     await database.stop();
@@ -1044,13 +1082,52 @@ it("IT-RPC-03 IT-RPC-07 IT-RPC-08 IT-EDGE-RPC-05 recovers B's inputs and preflig
       expect(await listCommandsForRun(db, runId)).toContainEqual(expect.objectContaining({
         kind: "workspace.run", state: "succeeded", executionHostId: hostId, attempts: 1,
       }));
-      // IT-EDGE-RPC-04. This offer deliberately lacks the Git variant and there is no live driver.
+      // IT-EDGE-RPC-04. Verify omitted assertDriver, missing workspace.git.v1, and missing live driver lease.
       const current = await getActiveAssignment(second, runId);
       if (!current) throw new Error("Expected B to retain the assignment");
       await db.update(runs).set({ status: "Running" }).where(eq(runs.id, runId));
       await expect(reserveWorkspaceGitOperation(second, {
         runId, assignmentId: current.id, operationKey: "no-driver", kind: "workspace.checkpoint",
       })).rejects.toMatchObject({ code: "PRECONDITION" });
+      await expect(reserveWorkspaceGitOperation(second, {
+        runId,
+        assignmentId: current.id,
+        operationKey: "missing-git-variant",
+        kind: "workspace.checkpoint",
+        assertDriver: async () => {},
+      })).rejects.toMatchObject({
+        code: "PRECONDITION",
+        details: { reason: "host_transport_operations_unavailable" },
+      });
+      const leaseBeforeGit = await readActiveDeliveryLease(second, hostId);
+      if (!leaseBeforeGit) throw new Error("Expected active delivery lease");
+      await second.execute(
+        sql`UPDATE execution_host_delivery SET effective_operations = ${JSON.stringify([
+          ...new Set([
+            ...leaseBeforeGit.effectiveOperations,
+            "sendWorkspaceGitCommand",
+            "workspace.git.v1",
+          ]),
+        ])}::jsonb WHERE host_id = ${hostId} AND closed_at IS NULL`,
+      );
+      try {
+        await expect(reserveWorkspaceGitOperation(second, {
+          runId,
+          assignmentId: current.id,
+          operationKey: "no-live-driver-lease",
+          kind: "workspace.checkpoint",
+          assertDriver: async () => {},
+        })).rejects.toMatchObject({
+          code: "CHECKPOINT",
+          details: { reason: "workspace_checkpoint_unknown" },
+        });
+      } finally {
+        await second.execute(
+          sql`UPDATE execution_host_delivery SET effective_operations = ${JSON.stringify(
+            leaseBeforeGit.effectiveOperations,
+          )}::jsonb WHERE host_id = ${hostId} AND closed_at IS NULL`,
+        );
+      }
       expect((await listCommandsForRun(db, runId)).some((item) => item.kind === "workspace.checkpoint")).toBe(false);
       // IT-RPC-07 and IT-EDGE-RPC-05. The preparation assignment survives release.
       const [workspace] = await db.select().from(workspaces).where(eq(workspaces.runId, runId));

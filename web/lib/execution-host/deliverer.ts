@@ -332,13 +332,19 @@ async function terminalWithRejection<TResult>(
   err: unknown,
   transition: { logger: Logger; now: Date },
 ): Promise<void> {
+  const transportState =
+    attempts === 1 &&
+    isMaisterError(err) &&
+    err.details?.transport === "not_sent"
+      ? "not_sent"
+      : "acknowledged";
   const write = (db: Db) =>
     (state === "fenced" ? markFenced : markFailed)(
       db,
       opts.command.id,
       attempts,
       errorRecord(err),
-      { ...transition, transportState: "acknowledged" },
+      { ...transition, transportState },
     );
 
   if (!opts.onReject) {
@@ -686,11 +692,16 @@ export async function deliverCommand<TResult>(
         (err.details?.reason === "runtime_object_upload_interrupted" ||
           err.details?.reason === "command_in_progress");
       if (isUnknownOutcome(err) || interruptedUpload) {
-        if (kind === "runtime_object.upload" && attempts >= opts.command.maxAttempts) {
+        if (
+          kind === "runtime_object.upload" &&
+          (attempts >= opts.command.maxAttempts ||
+            (isMaisterError(err) && err.details?.sourceRevoked === true))
+        ) {
           const at = now();
           await casTransition(opts.db, opts.command.id, ["delivering"], attempts, {
             state: "queued", deliveringSince: null, transportState: "reconciliation_required",
-            maxAttempts: attempts + 1, nextAttemptAt: new Date(at.getTime() + 30_000),
+            maxAttempts: Math.max(opts.command.maxAttempts, attempts + 1),
+            nextAttemptAt: new Date(at.getTime() + 30_000),
             lastError: errorRecord(err),
           }, { logger, now: at });
           throw new MaisterError("EXECUTOR_UNAVAILABLE", "The immutable upload awaits its original receipt or bytes", {
@@ -1025,19 +1036,25 @@ export async function startAsyncPrompt(
         current.attempts === 0 &&
         current.transportState === "not_sent"
       ) {
+        const record = errorRecord(error);
+        const existingDetails =
+          record.details &&
+          typeof record.details === "object" &&
+          !Array.isArray(record.details)
+            ? (record.details as Record<string, unknown>)
+            : {};
         await markFailed(
           opts.db,
           commandId,
           attempts,
           {
-            code: "PRECONDITION",
-            message: "prompt request was refused before dispatch",
+            ...record,
             details: {
+              ...existingDetails,
               transport: "not_sent",
-              reason: "transport_request_invalid",
             },
           },
-          { logger, now: now() },
+          { logger, now: now(), transportState: "not_sent" },
         );
         commandSignals.wake(commandId);
         throw error;

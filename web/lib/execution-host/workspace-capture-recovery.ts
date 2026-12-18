@@ -3,9 +3,15 @@ import "server-only";
 import type { ExecutionHostTransport } from "./contracts";
 import type { Db, ExecutionDbTransaction } from "./db";
 
-import { and, asc, eq, isNull, lte } from "drizzle-orm";
+import { and, asc, eq, isNull, lte, sql } from "drizzle-orm";
 
-import { executionRuntimeObjects, mediaPublications, retainedWorkspaceCaptures, workspaces } from "@/lib/db/schema";
+import {
+  executionHosts,
+  executionRuntimeObjects,
+  mediaPublications,
+  retainedWorkspaceCaptures,
+  workspaces,
+} from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import { workspaceCaptureControl } from "./workspace-capture-control";
 import { settleWorkspaceMedia } from "./workspace-media-publication";
@@ -13,6 +19,10 @@ import { captureAddressedWorkspaceAttachment } from "./workspace-preparation";
 import { confirmCaptureReceiptIdentity, confirmRetainedCaptureOwner, retireUndisclosableCapture } from "./workspace-retained-capture";
 
 const claims = retainedWorkspaceCaptures;
+const RETAINED_CAPTURE_SWEEP_BATCH = 20;
+
+type CaptureSweepCursor = Readonly<{ expiresAt: string; commandId: string }>;
+const captureSweepPositions = new WeakMap<Db, CaptureSweepCursor>();
 
 /** Close dispatch before contacting the owner. Expiry alone never releases a workspace. */
 export async function recoverRetainedCaptures(
@@ -21,14 +31,64 @@ export async function recoverRetainedCaptures(
   now: Date,
   report: (runId: string, error: unknown) => void,
 ): Promise<void> {
-  const due = await db.select({
-    claim: claims, publication: mediaPublications, workspace: workspaces, objectState: executionRuntimeObjects.state,
-  }).from(claims)
-    .innerJoin(mediaPublications, eq(mediaPublications.id, claims.publicationId))
-    .innerJoin(workspaces, eq(workspaces.id, claims.workspaceId))
-    .innerJoin(executionRuntimeObjects, eq(executionRuntimeObjects.id, claims.objectId))
-    .where(and(isNull(claims.settledAt), lte(claims.expiresAt, now)))
-    .orderBy(asc(claims.expiresAt), asc(claims.commandId));
+  const cursor = captureSweepPositions.get(db);
+  const hostAvailable = sql`(
+    ${executionHosts.retiredAt} IS NULL
+    AND (
+      (${executionHosts.kind} = 'local_direct' AND ${executionHosts.readiness} = 'ready')
+      OR (
+        ${executionHosts.kind} = 'outbound'
+        AND EXISTS (
+          SELECT 1 FROM execution_host_delivery d
+          WHERE d.host_id = ${executionHosts.id}
+            AND d.closed_at IS NULL
+            AND d.expires_at > statement_timestamp()
+        )
+      )
+    )
+  )`;
+  const queryBatch = (after?: CaptureSweepCursor) =>
+    db
+      .select({
+        claim: claims,
+        publication: mediaPublications,
+        workspace: workspaces,
+        objectState: executionRuntimeObjects.state,
+      })
+      .from(claims)
+      .innerJoin(mediaPublications, eq(mediaPublications.id, claims.publicationId))
+      .innerJoin(workspaces, eq(workspaces.id, claims.workspaceId))
+      .innerJoin(executionHosts, eq(executionHosts.id, claims.executionHostId))
+      .innerJoin(executionRuntimeObjects, eq(executionRuntimeObjects.id, claims.objectId))
+      .where(
+        and(
+          isNull(claims.settledAt),
+          lte(claims.expiresAt, now),
+          hostAvailable,
+          ...(after
+            ? [
+                sql`(${claims.expiresAt}, ${claims.commandId}) > (${after.expiresAt}::timestamptz, ${after.commandId})`,
+              ]
+            : []),
+        ),
+      )
+      .orderBy(asc(claims.expiresAt), asc(claims.commandId))
+      .limit(RETAINED_CAPTURE_SWEEP_BATCH);
+
+  let due = await queryBatch(cursor);
+  if (due.length === 0 && cursor) {
+    captureSweepPositions.delete(db);
+    due = await queryBatch(undefined);
+  }
+  if (due.length === RETAINED_CAPTURE_SWEEP_BATCH) {
+    const last = due[due.length - 1]!.claim;
+    captureSweepPositions.set(db, {
+      expiresAt: last.expiresAt.toISOString(),
+      commandId: last.commandId,
+    });
+  } else {
+    captureSweepPositions.delete(db);
+  }
 
   for (const { claim, publication, workspace, objectState } of due) {
     const { commandId, runId } = claim;

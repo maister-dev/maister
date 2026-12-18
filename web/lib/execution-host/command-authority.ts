@@ -653,7 +653,7 @@ export async function admitsCommandEffect(
       if (kind === "workspace.preserve" || kind === "workspace.release")
         return admitsBudgetPreservation(db, command);
     }
-    if (kind === "workspace.publish" && command.payload.reviewDigest)
+    if (kind === "workspace.publish")
       return (
         !!claim?.actor &&
         !!claim.projectId &&

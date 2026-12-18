@@ -507,6 +507,7 @@ describe("S3 sharedPrimary single-pass streaming, catalogue recheck, and concurr
 
         held.push(res.content.body);
       }
+      expect(getSharedReadGate()?.downloads.used).toBe(MAX_ACTIVE_OBJECT_READS);
 
       await expect(
         openRuntimeObjectContent({
@@ -522,5 +523,214 @@ describe("S3 sharedPrimary single-pass streaming, catalogue recheck, and concurr
       await Promise.all(held.map((stream) => stream.cancel()));
     }
     expect(getSharedReadGate()?.downloads.used).toBe(0);
+
+    // Also exercise >8 MiB sharedPrimary reads through the spooled path.
+    const largeChunk = new Uint8Array(1024 * 1024).fill(0x55);
+    const largeSize = MAX_OBJECT_RESPONSE_BYTES + 1024;
+    const largeHash = createHash("sha256");
+    let remaining = largeSize;
+    while (remaining > 0) {
+      const slice = largeChunk.subarray(0, Math.min(remaining, largeChunk.byteLength));
+      largeHash.update(slice);
+      remaining -= slice.byteLength;
+    }
+    const largeSha = largeHash.digest("hex");
+    sharedMocks.s3MediaStore.mockImplementation(() => ({
+      readInto: async (
+        _receipt: unknown,
+        onChunk: (chunk: Uint8Array, offset: number) => Promise<void>,
+      ) => {
+        let offset = 0;
+        while (offset < largeSize) {
+          const slice = largeChunk.subarray(
+            0,
+            Math.min(largeSize - offset, largeChunk.byteLength),
+          );
+          await onChunk(slice, offset);
+          offset += slice.byteLength;
+        }
+      },
+      close: vi.fn(),
+    }));
+    const largeDb = makeSharedDb({
+      sizeBytes: largeSize,
+      sha256: largeSha,
+      initialState: "available",
+    }).db;
+    const heldLarge: ReadableStream<Uint8Array>[] = [];
+    try {
+      for (let i = 0; i < MAX_ACTIVE_OBJECT_READS; i += 1) {
+        const res = await openRuntimeObjectContent({
+          db: largeDb as never,
+          runId: RUN_ID,
+          objectId: OBJECT_ID,
+        });
+        heldLarge.push(res.content.body);
+      }
+      expect(getSharedReadGate()?.downloads.used).toBe(MAX_ACTIVE_OBJECT_READS);
+      await expect(
+        openRuntimeObjectContent({
+          db: largeDb as never,
+          runId: RUN_ID,
+          objectId: OBJECT_ID,
+        }),
+      ).rejects.toMatchObject({
+        code: "EXECUTOR_UNAVAILABLE",
+        details: { reason: "command_in_progress" },
+      });
+    } finally {
+      await Promise.all(heldLarge.map((stream) => stream.cancel()));
+    }
+    expect(getSharedReadGate()?.downloads.used).toBe(0);
+    expect(getSpoolState()).toEqual({ activeSpoolReads: 0, activeSpoolBytes: 0 });
+  });
+
+  it("enforces spool concurrency/byte pressure caps, write-failure, underflow, and multi-window integrity cleanup", async () => {
+    const events: string[] = [];
+    const data = new Uint8Array(64).fill(0x11);
+    const makeDeps = (handle: FileHandle) => ({
+      open: vi.fn(async () => handle),
+      unlink: vi.fn(async () => {}),
+    });
+
+    // 1. Zero-progress spool write -> runtime_object_spool_failed
+    const zeroWriteHandle = {
+      ...makeFakeHandle(events, data),
+      write: async (chunk: Uint8Array) => ({ bytesWritten: 0, buffer: chunk }),
+    } as unknown as FileHandle;
+    await expect(
+      createVerifiedSpoolStream({
+        totalBytes: data.byteLength,
+        writeInto: async (writeChunk) => {
+          await writeChunk(data);
+          return dummyMeta;
+        },
+        _fs: makeDeps(zeroWriteHandle),
+      }),
+    ).rejects.toMatchObject({
+      code: "EXECUTOR_UNAVAILABLE",
+      details: { reason: "runtime_object_spool_failed" },
+    });
+    expect(getSpoolState()).toEqual({ activeSpoolReads: 0, activeSpoolBytes: 0 });
+
+    // 2. Underflow (written < totalBytes) -> runtime_object_integrity_mismatch
+    await expect(
+      createVerifiedSpoolStream({
+        totalBytes: data.byteLength,
+        writeInto: async (writeChunk) => {
+          await writeChunk(data.subarray(0, 16));
+          return dummyMeta;
+        },
+        _fs: makeDeps(makeFakeHandle(events, data)),
+      }),
+    ).rejects.toMatchObject({
+      code: "CONFLICT",
+      details: { reason: "runtime_object_integrity_mismatch" },
+    });
+    expect(getSpoolState()).toEqual({ activeSpoolReads: 0, activeSpoolBytes: 0 });
+
+    // 3. Concurrency cap (>4 concurrent spools) & total-bytes cap (>128 MiB) -> runtime_object_read_pressure
+    await expect(
+      createVerifiedSpoolStream({
+        totalBytes: 129 * 1024 * 1024,
+        writeInto: async () => dummyMeta,
+        _fs: makeDeps(makeFakeHandle(events, data)),
+      }),
+    ).rejects.toMatchObject({
+      code: "EXECUTOR_UNAVAILABLE",
+      details: { reason: "runtime_object_read_pressure" },
+    });
+    const openSpools: ReadableStream<Uint8Array>[] = [];
+    try {
+      for (let i = 0; i < 4; i += 1) {
+        const res = await createVerifiedSpoolStream({
+          totalBytes: data.byteLength,
+          writeInto: async (writeChunk) => {
+            await writeChunk(data);
+            return dummyMeta;
+          },
+          _fs: makeDeps(makeFakeHandle(events, data)),
+        });
+        openSpools.push(res.body);
+      }
+      await expect(
+        createVerifiedSpoolStream({
+          totalBytes: data.byteLength,
+          writeInto: async () => dummyMeta,
+          _fs: makeDeps(makeFakeHandle(events, data)),
+        }),
+      ).rejects.toMatchObject({
+        code: "EXECUTOR_UNAVAILABLE",
+        details: { reason: "runtime_object_read_pressure" },
+      });
+    } finally {
+      await Promise.all(openSpools.map((s) => s.cancel()));
+    }
+    expect(getSpoolState()).toEqual({ activeSpoolReads: 0, activeSpoolBytes: 0 });
+
+    // 4. openVerifiedMultiRangeStream window mismatch cancels reader and releases spool state; recheckAfter failure releases too.
+    const whole = new Uint8Array(MAX_OBJECT_RESPONSE_BYTES + 128).fill(0x33);
+    const wholeSha = createHash("sha256").update(whole).digest("hex");
+    let cancelled = false;
+    await expect(
+      openVerifiedMultiRangeStream({
+        runId: RUN_ID,
+        totalSize: whole.byteLength,
+        generation: 1,
+        sha256: wholeSha,
+        openWindow: async (winRange) => ({
+          body: new ReadableStream({
+            start(controller) {
+              controller.enqueue(whole.subarray(winRange.start, winRange.end + 1));
+              controller.close();
+            },
+            cancel() {
+              cancelled = true;
+            },
+          }),
+          contentLength: winRange.end - winRange.start + 1,
+          contentDigest: objectDigest("0".repeat(64)), // bad window hash!
+          reprDigest: objectDigest(wholeSha),
+          etag: objectEtag(1, wholeSha),
+          contentRange: `bytes ${winRange.start}-${winRange.end}/${whole.byteLength}`,
+        }),
+        recheckAfter: async () => {},
+      }),
+    ).rejects.toMatchObject({
+      code: "CONFLICT",
+      details: { reason: "runtime_object_integrity_mismatch" },
+    });
+    expect(getSpoolState()).toEqual({ activeSpoolReads: 0, activeSpoolBytes: 0 });
+    void cancelled;
+
+    await expect(
+      openVerifiedMultiRangeStream({
+        runId: RUN_ID,
+        totalSize: whole.byteLength,
+        generation: 1,
+        sha256: wholeSha,
+        openWindow: async (winRange) => {
+          const slice = whole.subarray(winRange.start, winRange.end + 1);
+          const sliceSha = createHash("sha256").update(slice).digest("hex");
+          return {
+            body: new ReadableStream({
+              start(controller) {
+                controller.enqueue(slice);
+                controller.close();
+              },
+            }),
+            contentLength: slice.byteLength,
+            contentDigest: objectDigest(sliceSha),
+            reprDigest: objectDigest(wholeSha),
+            etag: objectEtag(1, wholeSha),
+            contentRange: `bytes ${winRange.start}-${winRange.end}/${whole.byteLength}`,
+          };
+        },
+        recheckAfter: async () => {
+          throw new Error("recheck-revoked");
+        },
+      }),
+    ).rejects.toThrow("recheck-revoked");
+    expect(getSpoolState()).toEqual({ activeSpoolReads: 0, activeSpoolBytes: 0 });
   });
 });

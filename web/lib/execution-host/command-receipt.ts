@@ -82,9 +82,9 @@ export function assertCommandReceipt(
     (expectedDigest && evidence?.requestSha256 !== expectedDigest) ||
     (evidence &&
       (evidence.hostKey !== hostKey ||
-        evidence.assignmentId !== command.executionAssignmentId)) ||
-    (command.kind === "session.prompt" &&
-      evidence?.hostSessionId !== command.targetSessionId)
+        evidence.assignmentId !== command.executionAssignmentId ||
+        (command.kind === "session.prompt" &&
+          evidence.hostSessionId !== command.targetSessionId)))
   )
     throw new Error(
       "The retained command receipt identifies a different request or owner",

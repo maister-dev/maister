@@ -5,7 +5,7 @@ import type {
   RunnerProbeScope,
 } from "../../../runtime/project-runner-probe";
 import type { ExecutionHostReadResult } from "../../../runtime/execution-host-reads";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, isNull, sql } from "drizzle-orm";
 import {
   providerEnvironmentNames,
   readRunnerProbe,
@@ -15,11 +15,15 @@ import {
 import { runnerSupervisorInput } from "@/lib/acp-runners/spawn-intent";
 import { projectRunnerRevision } from "@/lib/acp-runners/readiness";
 import {
+  capabilityRecords,
   executionHostRunnerCheckLocks as checks,
+  platformMcpServers,
   platformAcpRunners as runners,
+  projectMcpBindings,
 } from "@/lib/db/schema";
 import { assertTaskLaunchUserAuthority } from "@/lib/tasks/launch-authority";
 import { MaisterError } from "@/lib/errors";
+import { referencedEnvNames } from "@/lib/mcp/value-grammar";
 import { projectRunnerSmokeDigest } from "./project-readiness-predicate";
 import { requireAppliedProjectBinding } from "./project-binding-authority";
 import { readActiveDeliveryLease } from "./enrollment/session-lease";
@@ -30,6 +34,80 @@ export function runnerEnvironmentRefs(runner: Runner): string[] {
     snapshot: { ...runner, providerKind: runner.provider.kind },
   });
   return providerEnvironmentNames(profile.provider);
+}
+
+function extractMcpEnvRefs(source: unknown): string[] {
+  if (!source || typeof source !== "object" || Array.isArray(source)) return [];
+  const record = source as Record<string, unknown>;
+  const env =
+    record.env && typeof record.env === "object" && !Array.isArray(record.env)
+      ? (record.env as Record<string, string>)
+      : undefined;
+  const headers =
+    record.headers &&
+    typeof record.headers === "object" &&
+    !Array.isArray(record.headers)
+      ? (record.headers as Record<string, string>)
+      : undefined;
+  const bearerTokenEnv =
+    typeof record.bearerTokenEnv === "string"
+      ? record.bearerTokenEnv
+      : undefined;
+  return referencedEnvNames({ env, headers, bearerTokenEnv });
+}
+
+export async function projectMcpEnvironmentRefs(
+  db: Db,
+  projectId: string,
+): Promise<string[]> {
+  const names = new Set<string>();
+  const projectRecords = await db
+    .select({ material: capabilityRecords.material })
+    .from(capabilityRecords)
+    .where(
+      and(
+        eq(capabilityRecords.projectId, projectId),
+        eq(capabilityRecords.kind, "mcp"),
+        isNull(capabilityRecords.disabledAt),
+      ),
+    );
+  for (const row of projectRecords) {
+    for (const name of extractMcpEnvRefs(row.material)) names.add(name);
+  }
+  const boundRows = await db
+    .select({
+      configOverlay: projectMcpBindings.configOverlay,
+      targetKind: projectMcpBindings.targetKind,
+      platformEnv: platformMcpServers.env,
+      platformHeaders: platformMcpServers.headers,
+      platformBearer: platformMcpServers.bearerTokenEnv,
+    })
+    .from(projectMcpBindings)
+    .leftJoin(
+      platformMcpServers,
+      and(
+        eq(projectMcpBindings.targetKind, "platform"),
+        eq(platformMcpServers.id, projectMcpBindings.targetId),
+      ),
+    )
+    .where(
+      and(
+        eq(projectMcpBindings.projectId, projectId),
+        eq(projectMcpBindings.enabled, true),
+      ),
+    );
+  for (const row of boundRows) {
+    for (const name of extractMcpEnvRefs(row.configOverlay)) names.add(name);
+    if (row.targetKind === "platform") {
+      for (const name of referencedEnvNames({
+        env: row.platformEnv,
+        headers: row.platformHeaders,
+        bearerTokenEnv: row.platformBearer,
+      }))
+        names.add(name);
+    }
+  }
+  return [...names];
 }
 function unavailable(): never {
   throw new MaisterError(
@@ -119,10 +197,11 @@ export async function requireRunnerProbe(
     if (!lease.effectiveOperations.includes("transferProjectWindow"))
       unavailable();
   } else {
-    const allowed = runnerEnvironmentRefs(runner);
-    if (
-      !request.arguments[1].envRefNames.every((name) => allowed.includes(name))
-    )
+    const allowed = new Set([
+      ...runnerEnvironmentRefs(runner),
+      ...(await projectMcpEnvironmentRefs(db, q.projectId)),
+    ]);
+    if (!request.arguments[1].envRefNames.every((name) => allowed.has(name)))
       unavailable();
   }
   return lease;
@@ -132,7 +211,15 @@ export function validateRunnerReply(
   result: ExecutionHostReadResult,
 ): void {
   if (result.status !== 200) unavailable();
-  if (request.operation === "resolveProjectModels")
-    readModels(request, result.body);
-  else readPresence(request, result.body);
+  try {
+    if (request.operation === "resolveProjectModels")
+      readModels(request, result.body);
+    else readPresence(request, result.body);
+  } catch (error) {
+    throw new MaisterError(
+      "ACP_PROTOCOL",
+      "The execution host returned an invalid runner probe reply",
+      { cause: error },
+    );
+  }
 }

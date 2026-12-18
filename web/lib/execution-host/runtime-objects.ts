@@ -651,10 +651,7 @@ async function openCatalogueObject(
 
         return opened;
       };
-      const content =
-        reqLength <= MAX_OBJECT_RESPONSE_BYTES
-          ? await verify(openShared, { range, signal: input.signal })
-          : await openShared();
+      const content = await openShared();
 
       return await release(content);
     }

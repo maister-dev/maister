@@ -24,6 +24,7 @@ import { compiledRunnerSlots } from "@/lib/acp-runners/runner-slots";
 import { normalizeNodeMcps } from "@/lib/config.schema";
 import {
   agentProjectLinks,
+  agents,
   capabilityRecords,
   flowRevisions,
   platformAcpRunners,
@@ -66,17 +67,53 @@ const sessionOperations = [
 
 async function needsDistribution(db: Reader, projectId: string, refs: readonly string[]): Promise<boolean> {
   if (!refs.length) return false;
-  const [distribution] = await db.select({ id: capabilityRecords.id }).from(capabilityRecords)
-    .leftJoin(projectMcpBindings, and(
-      eq(projectMcpBindings.projectId, capabilityRecords.projectId),
-      eq(projectMcpBindings.refId, capabilityRecords.capabilityRefId),
-    )).where(and(
-      eq(capabilityRecords.projectId, projectId), eq(capabilityRecords.kind, "mcp"),
-      inArray(capabilityRecords.capabilityRefId, [...refs]), isNull(capabilityRecords.disabledAt),
-      sql`${capabilityRecords.material} ? 'distribution'`,
-      sql`(${projectMcpBindings.id} IS NULL OR
-        (${projectMcpBindings.enabled} AND ${projectMcpBindings.targetKind} = 'package'))`,
-    )).limit(1);
+  const bound = await db
+    .select({
+      refId: projectMcpBindings.refId,
+      enabled: projectMcpBindings.enabled,
+      targetKind: projectMcpBindings.targetKind,
+      targetId: projectMcpBindings.targetId,
+    })
+    .from(projectMcpBindings)
+    .where(
+      and(
+        eq(projectMcpBindings.projectId, projectId),
+        inArray(projectMcpBindings.refId, [...refs]),
+      ),
+    );
+  const boundByRef = new Map(bound.map((row) => [row.refId, row]));
+  const boundTargetIds: string[] = [];
+  const unboundRefs: string[] = [];
+  for (const ref of refs) {
+    const row = boundByRef.get(ref);
+    if (!row) {
+      unboundRefs.push(ref);
+    } else if (row.enabled && row.targetKind === "package") {
+      boundTargetIds.push(row.targetId);
+    }
+  }
+  if (!boundTargetIds.length && !unboundRefs.length) return false;
+  const targetMatch =
+    boundTargetIds.length && unboundRefs.length
+      ? sql`(${inArray(capabilityRecords.id, boundTargetIds)} OR ${inArray(capabilityRecords.capabilityRefId, unboundRefs)})`
+      : boundTargetIds.length
+        ? inArray(capabilityRecords.id, boundTargetIds)
+        : inArray(capabilityRecords.capabilityRefId, unboundRefs);
+  const [distribution] = await db
+    .select({ id: capabilityRecords.id })
+    .from(capabilityRecords)
+    .where(
+      and(
+        eq(capabilityRecords.projectId, projectId),
+        eq(capabilityRecords.kind, "mcp"),
+        eq(capabilityRecords.source, "flow-package"),
+        eq(capabilityRecords.selectable, true),
+        isNull(capabilityRecords.disabledAt),
+        sql`${capabilityRecords.material} ? 'distribution'`,
+        targetMatch,
+      ),
+    )
+    .limit(1);
   return Boolean(distribution);
 }
 
@@ -141,8 +178,29 @@ export async function compileOperationDemand(db: Reader, input: PlacementDemand)
   )
     operations.add("observeProjectChecks");
   const settings = nodes.map((node) => capabilityBearingSettings(node.nodeType, node.settings));
-  const requiredMcps = [...new Set([...(manifest?.mcps ?? []),
-    ...settings.flatMap((entry) => normalizeNodeMcps(entry?.mcps).required)])].sort();
+  const agentMcps: string[] = [];
+  if (input.agentId) {
+    const [agentRow] = await db
+      .select({ capabilityProfile: agents.capabilityProfile })
+      .from(agents)
+      .where(eq(agents.id, input.agentId));
+    const declared = agentRow?.capabilityProfile?.mcps;
+    if (Array.isArray(declared)) {
+      for (const ref of declared) {
+        if (typeof ref === "string" && ref.length > 0) agentMcps.push(ref);
+      }
+    }
+  }
+  const requiredMcps = [
+    ...new Set([
+      ...(manifest?.mcps ?? []),
+      ...settings.flatMap((entry) => {
+        const normalized = normalizeNodeMcps(entry?.mcps);
+        return [...normalized.required, ...normalized.additional];
+      }),
+      ...agentMcps,
+    ]),
+  ].sort();
   if (await needsDistribution(db, input.projectId, requiredMcps))
     requireAll(["prepareMcp", "mcp.prepare.v1"]);
   if (forms.hasCliCheckFormAnswers) operations.add(WORKSPACE_ANSWER_FILES);
@@ -192,8 +250,8 @@ async function formRefusal(
   const { hasCliCheckFormAnswers, aiFormConsumerSessions } = compiled.forms;
   if (hasCliCheckFormAnswers && !evaluateHostCapability(host, lease, { kind: "data_plane_media" }).allowed)
     return "host_transport_operations_unavailable";
-  if (compiled.missingRole) return "structured_ask_version_unavailable";
   if (!aiFormConsumerSessions.length) return null;
+  if (compiled.missingRole) return "structured_ask_version_unavailable";
   const ids = [...new Set(aiFormConsumerSessions.map((name) => compiled.roles[name]))];
   if (ids.some((id) => !id)) return "structured_ask_version_unavailable";
   const runners = await db.select({
@@ -223,7 +281,8 @@ export async function evaluateOperationDemand(
     !compiled || missing || unsupportedDirectSetup
       ? "host_transport_operations_unavailable"
       : (placementUploadCapabilityRefusal(host, lease, demand) ??
-        (await formRefusal(db, host, lease, compiled)));
+        (await formRefusal(db, host, lease, compiled)) ??
+        (compiled.missingRole ? "host_transport_operations_unavailable" : null));
   const digest = compiled?.digest;
   log.debug({ hostId: host.id, digest, missing, reason }, "project operation demand evaluated");
   return { reason, digest, missing };

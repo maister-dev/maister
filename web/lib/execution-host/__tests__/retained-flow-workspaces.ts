@@ -300,11 +300,12 @@ export async function verifyRetainedFlowSync(harness: RetainedFlowHarness, super
     schedule: () => { /* Simulate loss of the worker before the ACP turn. */ } };
   await db.transaction(async (tx) => {
     // Keep the automatic lease refresher from repairing the old direct-only advertisement during the Git probe.
-    await tx.execute(sql`CREATE FUNCTION fixture_stale_resolver() RETURNS trigger LANGUAGE plpgsql AS $$
+    await tx.execute(sql`CREATE OR REPLACE FUNCTION fixture_stale_resolver() RETURNS trigger LANGUAGE plpgsql AS $$
       BEGIN
         NEW.capabilities := (NEW.capabilities - 'capabilityEvidence') || '{"workspaceSyncResolver":1}'::jsonb;
         RETURN NEW;
       END $$`);
+    await tx.execute(sql`DROP TRIGGER IF EXISTS fixture_stale_resolver ON execution_hosts`);
     await tx.execute(sql`CREATE TRIGGER fixture_stale_resolver BEFORE UPDATE OF capabilities ON execution_hosts
       FOR EACH ROW EXECUTE FUNCTION fixture_stale_resolver()`);
     await declareStageDHostRegistryWriter(tx);
@@ -315,8 +316,8 @@ export async function verifyRetainedFlowSync(harness: RetainedFlowHarness, super
   try {
     await expect(syncRunTarget(resolver)).rejects.toMatchObject({ details: { reason: "workspace_protocol_unsupported" } });
   } finally {
-    await db.execute(sql`DROP TRIGGER fixture_stale_resolver ON execution_hosts`);
-    await db.execute(sql`DROP FUNCTION fixture_stale_resolver()`);
+    await db.execute(sql`DROP TRIGGER IF EXISTS fixture_stale_resolver ON execution_hosts`);
+    await db.execute(sql`DROP FUNCTION IF EXISTS fixture_stale_resolver()`);
   }
   expect(await git(checkout, "rev-parse", "HEAD")).toBe(local);
   expect(await git(checkout, "status", "--porcelain")).toBe("");

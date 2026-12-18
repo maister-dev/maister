@@ -12,7 +12,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import {
@@ -631,59 +631,74 @@ describe("session.steer through the bound client (ADR-182)", () => {
 
   it("marks a fenced steer fenced through the same hook", async () => {
     const held = await heldPrompt("steer-fenced");
-    // Commit the command while the assignment is current, then lose ownership
-    // in the delivery window. New commands must fail before transport.
-    const prepared = await db.transaction((tx) =>
-      held.client.prepareSteer(
-        tx as unknown as Db,
-        held.hostSessionId,
-        steerPayload(held.parentCommandId),
-      ),
-    );
-    const successor = await db.transaction((tx) =>
-      mintAssignment(tx as unknown as Db, {
-        runId: held.runId,
-        hostId: held.client.host.id,
-        reason: "resume",
-      }),
-    );
-    const clientTwo = await hosts.forAssignment(successor);
-
-    // Any epoch-2 command advances the host's fence for the run.
-    await clientTwo.createSession({ ...CREATE_PAYLOAD, sessionName: "epoch2" });
-    await expect(
-      db.transaction((tx) =>
+    try {
+      // Commit the command while the assignment is current, then lose ownership
+      // in the delivery window. New commands must fail before transport.
+      const prepared = await db.transaction((tx) =>
         held.client.prepareSteer(
           tx as unknown as Db,
           held.hostSessionId,
           steerPayload(held.parentCommandId),
         ),
-      ),
-    ).rejects.toMatchObject({
-      code: "CONFLICT",
-      details: { reason: "assignment_fenced" },
-    });
-    const seenInReject: Array<string | undefined> = [];
+      );
+      const successor = await db.transaction((tx) =>
+        mintAssignment(tx as unknown as Db, {
+          runId: held.runId,
+          hostId: held.client.host.id,
+          reason: "resume",
+        }),
+      );
+      const clientTwo = await hosts.forAssignment(successor);
 
-    await expect(
-      prepared.deliver({
-        onReject: async (tx) => {
-          const [row] = await tx
-            .select({ state: executionCommands.state })
-            .from(executionCommands)
-            .where(eq(executionCommands.id, prepared.commandId));
+      // Any epoch-2 command advances the host's fence for the run.
+      await clientTwo.createSession({ ...CREATE_PAYLOAD, sessionName: "epoch2" });
+      await expect(
+        db.transaction((tx) =>
+          held.client.prepareSteer(
+            tx as unknown as Db,
+            held.hostSessionId,
+            steerPayload(held.parentCommandId),
+          ),
+        ),
+      ).rejects.toMatchObject({
+        code: "CONFLICT",
+        details: { reason: "assignment_fenced" },
+      });
+      const seenInReject: Array<string | undefined> = [];
 
-          seenInReject.push(row?.state);
-        },
-      }),
-    ).rejects.toSatisfy(
-      (err: unknown) =>
-        isMaisterError(err) &&
-        err.code === "CONFLICT" &&
-        err.details?.reason === "assignment_fenced",
-    );
-    expect(seenInReject).toEqual(["fenced"]);
-    expect(await ledgerState(prepared.commandId)).toBe("fenced");
+      await expect(
+        prepared.deliver({
+          onReject: async (tx) => {
+            const [row] = await tx
+              .select({ state: executionCommands.state })
+              .from(executionCommands)
+              .where(eq(executionCommands.id, prepared.commandId));
+
+            seenInReject.push(row?.state);
+          },
+        }),
+      ).rejects.toSatisfy(
+        (err: unknown) =>
+          isMaisterError(err) &&
+          err.code === "CONFLICT" &&
+          err.details?.reason === "assignment_fenced",
+      );
+      expect(seenInReject).toEqual(["fenced"]);
+      expect(await ledgerState(prepared.commandId)).toBe("fenced");
+      expect(steersFor(await invocations(), held.acpSessionId)).toHaveLength(0);
+      const steerCommands = await db
+        .select({ id: executionCommands.id })
+        .from(executionCommands)
+        .where(
+          and(
+            eq(executionCommands.runId, held.runId),
+            eq(executionCommands.kind, "session.steer"),
+          ),
+        );
+      expect(steerCommands.map((row) => row.id)).toEqual([prepared.commandId]);
+    } finally {
+      await held.release().catch(() => undefined);
+    }
   }, 120_000);
 
   it("retries the same id after a lost response and never reaches the adapter twice", async () => {

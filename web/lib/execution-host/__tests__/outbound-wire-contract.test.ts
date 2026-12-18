@@ -6,6 +6,7 @@ import { expect, test } from "vitest";
 
 import schema from "../../../../runtime/execution-host-channel.schema.json";
 import {
+  executionHostControlTimeoutMs,
   executionHostWssOperations,
   effectiveExecutionHostOperations,
   ledgerCommandId,
@@ -16,6 +17,7 @@ import {
   readLedgerFault,
 } from "../../../../runtime/execution-host-control";
 import { readObjectTransferOffer } from "../../../../runtime/execution-host-object-transfer";
+import { WORKSPACE_GIT_RECOVERY } from "../../../../runtime/execution-host-profile";
 
 import { WorkspaceWorkloadPayloadSchema } from "@/lib/execution-host/workspace-prepare-schema";
 
@@ -162,8 +164,16 @@ test("EDGE-HCH-05 codec and published schema agree on commands, replies and sepa
         ),
       ).toBe(true);
     }
+    expect(
+      effectiveExecutionHostOperations("httpsPoll", [operation, token]),
+    ).not.toContain(operation);
     expect(() => frame({ ...payload, credential: "private" })).toThrow();
-    expect(() => frame({ ...payload, remote: "other" })).toThrow();
+    if (operation === "workspacePublication") {
+      expect(() => frame({ ...payload, remote: "other" })).toThrow();
+    } else {
+      expect(() => frame({ ...payload, workspaceGeneration: 0 })).toThrow();
+      expect(() => frame({ ...payload, register: false })).toThrow();
+    }
   }
 
   const frameForPreparation = (...args: unknown[]) =>
@@ -190,6 +200,12 @@ test("EDGE-HCH-05 codec and published schema agree on commands, replies and sepa
       ),
     ).toBe(true);
   }
+  expect(
+    effectiveExecutionHostOperations("httpsPoll", [
+      "prepareMcp",
+      "mcp.prepare.v1",
+    ]),
+  ).not.toContain("prepareMcp");
   expect(() => frameForPreparation("session", prepare)).toThrow();
   expect(() =>
     frameForPreparation({
@@ -226,11 +242,18 @@ test("IT-RPW-04 IT-EDGE-RPW-03 negotiates separate named runner reads without a 
     kind: "command",
     payload: { operation, arguments: [scope.projectId, query] },
   });
+  const ajv = addFormats(new Ajv({ strict: false }));
+  const toHost = ajv.compile({
+    $ref: "#/components/schemas/ToHostFrame",
+    components: { schemas: schema },
+  });
   for (const [name, query] of [
     ["probeProjectEnvRefs", { ...scope, envRefNames: ["CLOUD_TOKEN"] }],
     ["resolveProjectModels", scope],
   ] as const) {
-    const command = readWssCommand(frame(name, query)).payload;
+    const parsed = readWssCommand(frame(name, query));
+    expect(toHost(parsed), ajv.errorsText(toHost.errors)).toBe(true);
+    const command = parsed.payload;
     for (const channel of ["wss", "httpsPoll"] as const) {
       const effective = effectiveExecutionHostOperations(channel, [
         name,
@@ -239,6 +262,24 @@ test("IT-RPW-04 IT-EDGE-RPW-03 negotiates separate named runner reads without a 
         HTTPS_POLL_LEDGER_CAPABILITY,
       ]);
       expect(permitsExecutionHostControl(effective, command)).toBe(true);
+      if (name === "resolveProjectModels") {
+        const missingTransfer = effectiveExecutionHostOperations(channel, [
+          name,
+          "project.remote-source.v1",
+          HTTPS_POLL_LEDGER_CAPABILITY,
+        ]);
+        expect(permitsExecutionHostControl(missingTransfer, command)).toBe(
+          false,
+        );
+        const missingSourceToken = effectiveExecutionHostOperations(channel, [
+          name,
+          "transferProjectWindow",
+          HTTPS_POLL_LEDGER_CAPABILITY,
+        ]);
+        expect(permitsExecutionHostControl(missingSourceToken, command)).toBe(
+          false,
+        );
+      }
     }
     expect(() =>
       readWssCommand(frame(name, { ...query, operationId: randomUUID() })),
@@ -344,11 +385,25 @@ test("IT-RPC-08 negotiates owner-scoped file inspection and attachment capture w
     kind: "command", sessionId: id, generation: "1", correlationId: id,
     payload: { operation, arguments: [handle, query] },
   });
+  const ajv = addFormats(new Ajv({ strict: false }));
+  const toHost = ajv.compile({
+    $ref: "#/components/schemas/ToHostFrame",
+    components: { schemas: schema },
+  });
   for (const mode of ["wss", "httpsPoll"] as const) {
     const advertised = [HTTPS_POLL_LEDGER_CAPABILITY, ...methods];
     expect(effectiveExecutionHostOperations(mode, advertised)).toEqual(expect.arrayContaining(methods));
-    expect(effectiveExecutionHostOperations(mode, [HTTPS_POLL_LEDGER_CAPABILITY]))
-      .not.toEqual(expect.arrayContaining(methods));
+    const withoutMethods = effectiveExecutionHostOperations(mode, [
+      HTTPS_POLL_LEDGER_CAPABILITY,
+    ]);
+    for (const method of methods) {
+      expect(withoutMethods).not.toContain(method);
+    }
+  }
+  for (const method of methods) {
+    expect(
+      effectiveExecutionHostOperations("httpsPoll", [method]),
+    ).not.toContain(method);
   }
   const range = { generation: 2, base };
   const selected = { ...range, sourceWitness, path: "docs/page.md" };
@@ -356,11 +411,59 @@ test("IT-RPC-08 negotiates owner-scoped file inspection and attachment capture w
     commandId: id, assignmentId: randomUUID(), assignmentEpoch: 3, runId: randomUUID(),
     payload: { intentKey: "fixture", workspaceGeneration: 2, base, witness: sourceWitness, path: selected.path, side: "worktree" },
   };
+  const retainedCapture = {
+    ...capture,
+    retained: {
+      fence: 1,
+      claimId: randomUUID(),
+      storeId: randomUUID(),
+      expiresAt: "2026-12-04T12:00:00.000Z",
+    },
+  };
+  const retainedReceiptOnlyCapture = {
+    ...retainedCapture,
+    receiptOnly: true as const,
+  };
+  const declaredCapture = {
+    ...capture,
+    payload: { ...capture.payload, declaredOutput: true as const },
+  };
+  const baseEffective = effectiveExecutionHostOperations("wss", methods);
+  const retainedEffective = effectiveExecutionHostOperations("wss", [
+    ...methods,
+    "sendRetainedWorkspaceCommand",
+    "workspace.retained.v1",
+  ]);
   for (const request of [
     frame(methods[0], range), frame(methods[1], { ...range, mode: "changes", includeIndexWitness: true }),
     frame(methods[1], { ...selected, mode: "file" }), frame(methods[2], { ...selected, side: "base" }),
     frame(methods[3], capture),
-  ]) expect(readWssCommand(request)).toEqual(request);
+    frame(methods[3], declaredCapture),
+  ]) {
+    const parsed = readWssCommand(request);
+    expect(parsed).toEqual(request);
+    expect(toHost(parsed), ajv.errorsText(toHost.errors)).toBe(true);
+    expect(permitsExecutionHostControl(baseEffective, parsed.payload)).toBe(
+      true,
+    );
+    if (request.payload.operation === "captureWorkspaceAttachment") {
+      expect(ledgerCommandId(parsed.payload)).toBe(id);
+    }
+  }
+  for (const retainedReq of [
+    frame(methods[3], retainedCapture),
+    frame(methods[3], retainedReceiptOnlyCapture),
+  ]) {
+    const parsedRetained = readWssCommand(retainedReq);
+    expect(toHost(parsedRetained), ajv.errorsText(toHost.errors)).toBe(true);
+    expect(ledgerCommandId(parsedRetained.payload)).toBe(id);
+    expect(
+      permitsExecutionHostControl(baseEffective, parsedRetained.payload),
+    ).toBe(false);
+    expect(
+      permitsExecutionHostControl(retainedEffective, parsedRetained.payload),
+    ).toBe(true);
+  }
   for (const request of [
     frame(methods[0], { ...range, base: "main" }), frame(methods[1], { ...range, mode: "file" }),
     frame(methods[1], { ...selected, mode: "literal", cursor: "x" }),
@@ -368,6 +471,15 @@ test("IT-RPC-08 negotiates owner-scoped file inspection and attachment capture w
     frame(methods[2], { ...selected, side: "index" }), frame(methods[2], { ...selected, side: "base", path: ".env" }),
     frame(methods[3], { ...capture, assignmentEpoch: 0 }),
     frame(methods[3], { ...capture, payload: { ...capture.payload, path: "../secret" } }),
+    frame(methods[3], {
+      ...retainedCapture,
+      payload: { ...retainedCapture.payload, declaredOutput: true },
+    }),
+    frame(methods[3], {
+      ...capture,
+      payload: { ...capture.payload, declaredOutput: true, side: "base" },
+    }),
+    frame(methods[3], { ...retainedCapture, receiptOnly: false }),
   ]) expect(() => readWssCommand(request)).toThrow();
 });
 
@@ -393,6 +505,20 @@ test("IT-RPW-06 IT-EDGE-RPW-04 IT-RPC-07 IT-RPC-12 accepts scoped reviews and ex
   const validate = addFormats(new Ajv({ strict: false })).compile({
     $ref: "#/components/schemas/ToHostFrame", components: { schemas: schema },
   });
+  const validCommands = [
+    frame(pull, pr),
+    frame(publication, { generation: 2, remoteId: id, targetRef: "refs/heads/main" }),
+    frame(summary, { generation: 2 }),
+    frame(summary, { generation: 2, checkpointId: id }),
+    frame(summary, { generation: 2, fingerprint: "current" }),
+    frame(summary, { generation: 2, checkpointId: id, fingerprint: "restart" }),
+    frame(summary, { generation: 2, base, fingerprint: "review" }),
+    frame(fingerprint, { generation: 2, base }),
+  ];
+  for (const command of validCommands) {
+    expect(readWssCommand(command)).toEqual(command);
+    expect(validate(command)).toBe(true);
+  }
   for (const mode of ["wss", "httpsPoll"] as const) {
     const profile = mode === "wss" ? [] : [HTTPS_POLL_LEDGER_CAPABILITY];
     const negotiated = effectiveExecutionHostOperations(mode, [
@@ -405,15 +531,16 @@ test("IT-RPW-06 IT-EDGE-RPW-04 IT-RPC-07 IT-RPC-12 accepts scoped reviews and ex
     expect(negotiated).toEqual(
       expect.arrayContaining([summary, fingerprint, publication, pull]),
     );
-    for (const command of [
-      frame(pull, pr),
-      frame(publication, { generation: 2, remoteId: id, targetRef: "refs/heads/main" }),
-      frame(summary, { generation: 2 }), frame(summary, { generation: 2, checkpointId: id }),
-      frame(summary, { generation: 2, base, fingerprint: "review" }), frame(fingerprint, { generation: 2, base }),
-    ]) {
-      expect(readWssCommand(command)).toEqual(command);
-      expect(validate(command)).toBe(true);
+    for (const command of validCommands) {
+      expect(
+        permitsExecutionHostControl(negotiated, readWssCommand(command).payload),
+      ).toBe(true);
     }
+  }
+  for (const op of [summary, fingerprint, publication, pull]) {
+    expect(effectiveExecutionHostOperations("httpsPoll", [op])).not.toContain(
+      op,
+    );
   }
   for (const command of [
     frame(publication, { generation: 2, remoteId: id, targetRef: "HEAD" }),
@@ -422,6 +549,8 @@ test("IT-RPW-06 IT-EDGE-RPW-04 IT-RPC-07 IT-RPC-12 accepts scoped reviews and ex
     frame(summary, { generation: 2, base, checkpointId: id }),
     frame(summary, { generation: 2, checkpointId: id, fingerprint: "review" }),
     frame(summary, { generation: 2, fingerprint: "review" }),
+    frame(summary, { generation: 2, fingerprint: "restart" }),
+    frame(summary, { generation: 2, base, fingerprint: "current" }),
     frame(summary, { generation: 2, base, head: base }),
     frame(summary, { generation: -1, base }),
     frame(pull, {
@@ -488,6 +617,12 @@ test("IT-RPC-11 IT-EDGE-RPC-07 W and H require an exact retained claim and negot
   ]) expect(() => readWssCommand(invalid)).toThrow();
 });
 
+test("project settlement and environment probes retain their negotiated control budgets", () => {
+  expect(executionHostControlTimeoutMs("settleProjectOperation")).toBe(30_000);
+  expect(executionHostControlTimeoutMs("probeProjectEnvRefs")).toBe(10_000);
+  expect(effectiveExecutionHostOperations("wss", ["resolveProjectModels"])).not.toContain("resolveProjectModels");
+});
+
 test("IT-RPC-05 requires both Git capabilities and accepts only addressed checkpoint and restore requests on W and H", () => {
   const operation = "sendWorkspaceGitCommand";
   const token = "workspace.git.v1";
@@ -522,6 +657,57 @@ test("IT-RPC-05 requires both Git capabilities and accepts only addressed checkp
       expect(permitsExecutionHostControl(effective, parsed.payload)).toBe(true);
       expect(permitsExecutionHostControl([operation], parsed.payload)).toBe(false);
     }
+    const effectiveWithRecovery = effectiveExecutionHostOperations(mode, [
+      ...capabilities,
+      operation,
+      token,
+      WORKSPACE_GIT_RECOVERY,
+    ]);
+    const recoveryIdentity = {
+      variant: WORKSPACE_GIT_RECOVERY,
+      actorId: randomUUID(),
+      claimId: randomUUID(),
+      fence: 1,
+      runId: owner.runId,
+      assignmentId: owner.assignmentId,
+      assignmentEpoch: owner.assignmentEpoch,
+      hostId: randomUUID(),
+      storeId: randomUUID(),
+      checkpointId,
+      expectedTree: "a".repeat(40),
+    };
+    const recoveryObserved = {
+      ...recoveryIdentity,
+      expectedHead: "b".repeat(40),
+      indexDigest: "c".repeat(64),
+    };
+    for (const recoveryCmd of [
+      frame("workspace.checkpoint", {
+        generation: 1,
+        recovery: { ...recoveryObserved, action: "dirty_resolution", choice: "commit" },
+      }),
+      frame("workspace.checkpoint", {
+        generation: 1,
+        recovery: { ...recoveryObserved, action: "gate_chat_baseline" },
+      }),
+      frame("workspace.restore", {
+        generation: 1,
+        checkpointId,
+        recovery: { ...recoveryIdentity, action: "restart" },
+      }),
+      frame("workspace.restore", {
+        generation: 1,
+        checkpointId,
+        recovery: { ...recoveryIdentity, action: "gate_chat_rollback" },
+      }),
+    ]) {
+      const parsed = readWssCommand(recoveryCmd);
+      expect(toHost(parsed), ajv.errorsText(toHost.errors)).toBe(true);
+      expect(permitsExecutionHostControl(effective, parsed.payload)).toBe(false);
+      expect(
+        permitsExecutionHostControl(effectiveWithRecovery, parsed.payload),
+      ).toBe(true);
+    }
     for (const invalid of [
       frame("workspace.checkpoint", { generation: 1, checkpointId }),
       frame("workspace.restore", { generation: 1, checkpointId, recovery: {} }),
@@ -539,12 +725,36 @@ test("IT-RPC-03 accepts a command disposition only for the negotiated delivery a
   const correlationId = randomUUID();
   const effective = ["sendWorkspacePreparation", "delivery.command-outcome.v1"];
   const body = { commandId, correlationId, outcome: "unknown", reason: "effect_unconfirmed" };
+  const notSentBody = {
+    commandId,
+    correlationId,
+    outcome: "not_sent",
+    reason: "workload_admission_refused",
+  };
   const result = { status: 503, body };
 
   expect(readLedgerFault(result, effective, correlationId, commandId)).toEqual(body);
+  expect(
+    readLedgerFault(
+      { status: 503, body: notSentBody },
+      effective,
+      correlationId,
+      commandId,
+    ),
+  ).toEqual(notSentBody);
+  expect(
+    effectiveExecutionHostOperations("wss", ["delivery.command-outcome.v1"]),
+  ).not.toContain("delivery.command-outcome.v1");
+  expect(
+    effectiveExecutionHostOperations("wss", [
+      "sendWorkspacePreparation",
+      "delivery.command-outcome.v1",
+    ]),
+  ).toContain("delivery.command-outcome.v1");
   expect(() => readLedgerFault(result, [], correlationId, commandId)).toThrow();
   expect(() => readLedgerFault(result, effective, randomUUID(), commandId)).toThrow();
   expect(() => readLedgerFault(result, effective, correlationId, randomUUID())).toThrow();
+  expect(() => readLedgerFault(result, effective, correlationId, undefined)).toThrow();
   expect(() => readLedgerFault({ status: 200, body }, effective, correlationId, commandId)).toThrow();
   expect(readLedgerFault({ status: 200, body: { outcome: "unknown" } }, effective, correlationId, undefined)).toBeNull();
   for (const patch of [{ outcome: "not_sent" }, { message: "private" }, { reason: "workload_admission_refused" }]) {

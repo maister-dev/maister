@@ -2,7 +2,7 @@ import "server-only";
 
 import type { ProbeTargetInput } from "./probe-service";
 
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import pino from "pino";
 import { getDb } from "@/lib/db/client";
 import { projectHostOperations as ops } from "@/lib/db/schema";
@@ -14,7 +14,7 @@ import {
 } from "@/lib/execution-host/project-mcp-authority";
 import { projectMcpPlacement } from "@/lib/execution-host/project-mcp-placement";
 import { reconcileProjectOperation } from "@/lib/execution-host/project-operation-recovery";
-import { probeAndCache } from "./probe-service";
+import { probeAndCache, resolveProbeTarget } from "./probe-service";
 
 const log = pino({ name: "project-mcp-probe" });
 
@@ -63,6 +63,25 @@ export async function probeProjectMcp(
         { details: { reason: "effect_unconfirmed", operationId: id } },
       );
     const { command } = await activeMcpProbe(tx, row);
+    const ok = row.state === "succeeded";
+    const resolved = await resolveProbeTarget(projectId, input, tx).catch(
+      () => null,
+    );
+    // Persist project/package probe cache on capability_records (never secrets
+    // and never mutating global platform_mcp_servers from a per-project host).
+    if (resolved?.cache.kind === "capability") {
+      const cached = JSON.stringify({
+        status: ok ? "Ok" : "Failed",
+        at: (row.appliedAt ?? new Date()).toISOString(),
+        reason: ok ? null : "mcp_probe_failed",
+      });
+      await tx.execute(sql`
+        UPDATE capability_records
+        SET material = jsonb_set(coalesce(material, '{}'::jsonb), '{lastProbe}', ${cached}::jsonb),
+            updated_at = now()
+        WHERE id = ${resolved.cache.id} AND project_id = ${projectId}
+      `);
+    }
     log.info(
       {
         operationId: id,
@@ -73,8 +92,6 @@ export async function probeProjectMcp(
       },
       "MCP probe receipt confirmed",
     );
-    return row.state === "succeeded"
-      ? { ok: true }
-      : { ok: false, reason: "mcp_probe_failed" };
+    return ok ? { ok: true } : { ok: false, reason: "mcp_probe_failed" };
   });
 }

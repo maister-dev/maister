@@ -47,6 +47,18 @@ async function pauseBaseline(db: Db, turn: Turn) {
         eq(executionCommands.state, "succeeded"),
         sql`${executionCommands.payload}->'recovery'->>'action'='gate_chat_baseline'`,
         sql`${executionCommands.payload}->'recovery'->>'claimId'=${turn.hitlRequestId}`,
+        sql`NOT EXISTS (
+          SELECT 1 FROM execution_commands dirty
+          WHERE dirty.run_id = ${executionCommands.runId}
+            AND dirty.kind = 'workspace.checkpoint'
+            AND dirty.state = 'succeeded'
+            AND dirty.payload->'recovery'->>'action' = 'dirty_resolution'
+            AND dirty.payload->'recovery'->>'claimId' = ${turn.hitlRequestId}
+            AND CASE WHEN dirty.payload->'recovery'->>'fence' ~ '^[0-9]+$'
+                     AND ${executionCommands.payload}->'recovery'->>'fence' ~ '^[0-9]+$'
+                THEN (dirty.payload->'recovery'->>'fence')::bigint > (${executionCommands.payload}->'recovery'->>'fence')::bigint
+                ELSE false END
+        )`,
       ),
     )
     .limit(2);
@@ -337,7 +349,12 @@ export async function rollbackHostGateChat(db: Db, turn: Turn) {
   if (workspace?.claim?.recovery.action === "gate_chat_baseline") {
     const command = await getCommand(db, workspace.claim.commandId);
     if (workspace.claim.turnId !== turn.turnId || !command) staleRecovery();
-    if (command.state !== "failed") await prepareHostGateChat(db, turn);
+    const settledBaselineMismatch =
+      command.state === "succeeded" &&
+      (command.result?.checkpointId !== workspace.claim.recovery.checkpointId ||
+        command.result?.tree !== workspace.claim.recovery.expectedTree);
+    if (command.state !== "failed" && !settledBaselineMismatch)
+      await prepareHostGateChat(db, turn);
     return { reverted: false };
   }
   const [created] = await db
@@ -377,8 +394,11 @@ export async function releaseGateChatRollback(
   const command = await getCommand(tx, claim.commandId);
   const refusedBaseline =
     claim.recovery.action === "gate_chat_baseline" &&
-    command?.state === "failed" &&
-    command.transportState !== "reconciliation_required";
+    ((command?.state === "failed" &&
+      command.transportState !== "reconciliation_required") ||
+      (command?.state === "succeeded" &&
+        (command.result?.checkpointId !== claim.recovery.checkpointId ||
+          command.result?.tree !== claim.recovery.expectedTree)));
   const restored =
     claim.recovery.action === "gate_chat_rollback" &&
     command?.state === "succeeded" &&

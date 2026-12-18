@@ -147,12 +147,12 @@ export async function validateExecutionHostReadResult(
     request.operation === "resolveProjectModels"
   ) {
     await db.transaction((tx) => requireRunnerProbe(tx, hostId, request));
-    validateRunnerReply(request, result);
+    if (result.status === 200) validateRunnerReply(request, result);
     return;
   }
   if (isRepositoryRead(request)) {
     await db.transaction((tx) => requireRepositoryRead(tx, hostId, request));
-    checkRepositoryReply(request, result);
+    if (result.status === 200) checkRepositoryReply(request, result);
     return;
   }
   if (request.operation === "capabilities" && result.status === 200) {

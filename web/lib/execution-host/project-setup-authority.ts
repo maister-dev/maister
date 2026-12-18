@@ -30,7 +30,6 @@ import {
   executionAssignments,
 } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
-import { localDirectoryContentDigest } from "@/lib/project-dependencies/content-digest";
 import { readActiveDeliveryLease } from "./enrollment/session-lease";
 import { assertProjectLaunchFirstEffect } from "./project-placement";
 import { databaseNow } from "./enrollment/invitations";
@@ -40,6 +39,28 @@ import { assertWorkspaceRunAuthority } from "./workspace-input-authority";
 
 const log = pino({ name: "project-setup-authority" });
 type Operation = typeof ops.$inferSelect;
+
+function capturedDirectoryContentDigest(
+  files: readonly { path: string; bytes: Uint8Array }[],
+): string {
+  const prefix = WORKSPACE_FLOW_ASSET_DIRECTORY + "/";
+  const entries = files
+    .map((file) => ({
+      relativePath: file.path.slice(prefix.length),
+      content: Buffer.from(file.bytes).toString("base64"),
+    }))
+    .sort((a, b) => a.relativePath.localeCompare(b.relativePath));
+  const hash = createHash("sha256");
+  for (const entry of entries) {
+    hash.update("file");
+    hash.update("\0");
+    hash.update(entry.relativePath);
+    hash.update("\0");
+    hash.update(entry.content);
+    hash.update("\0");
+  }
+  return hash.digest("hex");
+}
 
 function unavailable(): never {
   throw new MaisterError(
@@ -111,14 +132,7 @@ async function setupCandidate(
   const script = files.find(
     (f) => f.path === WORKSPACE_FLOW_ASSET_DIRECTORY + "/setup.sh",
   );
-  if (
-    !script ||
-    owner.witness !==
-      (await localDirectoryContentDigest(
-        owner.installed_path,
-        new Set([".git"]),
-      ))
-  )
+  if (!script || owner.witness !== capturedDirectoryContentDigest(files))
     unavailable();
   const bytes = Buffer.from(
     JSON.stringify(
@@ -231,24 +245,54 @@ export async function reserveDependencySetups(
       )
     )
       unavailable();
-    const prior = history.find(
-      ({ receipt }) => receipt.hostStoreId === storeId,
-    );
     keys.push(materialKey);
+    const sameMaterial = history.find(
+      ({ receipt }) =>
+        receipt.hostStoreId === storeId && receipt.materialKey === materialKey,
+    );
     if (
-      prior?.receipt.materialKey === materialKey &&
-      prior.receipt.status !== "failed" &&
-      !["cancelled", "failed"].includes(prior.state)
+      sameMaterial &&
+      sameMaterial.receipt.status !== "failed" &&
+      !["cancelled", "failed"].includes(sameMaterial.state)
     ) {
       log.info(
-        { ...fields, status: prior.receipt.status },
+        { ...fields, status: sameMaterial.receipt.status },
         "retained dependency setup owner",
       );
       continue;
     }
-    if (prior) {
-      if (!["succeeded", "failed", "cancelled"].includes(prior.state))
-        unavailable();
+    const sameStore = history.filter(
+      ({ receipt }) => receipt.hostStoreId === storeId,
+    );
+    if (
+      sameStore.some(
+        ({ receipt, state }) =>
+          receipt.status === "running" ||
+          !["succeeded", "failed", "cancelled"].includes(state),
+      )
+    )
+      unavailable();
+    for (const prior of sameStore) {
+      if (prior.receipt.status === "succeeded") {
+        // Keep a succeeded receipt while any unremoved workspace still references
+        // it so another Run with a different runnerDigest cannot flip
+        // workspace_dependency_setup_pending back to TRUE.
+        const [referenced] = await db
+          .select({ id: workspaces.id })
+          .from(workspaces)
+          .innerJoin(
+            workspaceInputCaptures,
+            eq(workspaceInputCaptures.workspaceId, workspaces.id),
+          )
+          .where(
+            and(
+              isNull(workspaces.removedAt),
+              sql`${prior.receipt.materialKey}=ANY(${workspaceInputCaptures.dependencySetupKeys})`,
+            ),
+          )
+          .limit(1);
+        if (referenced) continue;
+      }
       await db
         .delete(receipts)
         .where(eq(receipts.materialKey, prior.receipt.materialKey));
@@ -305,9 +349,10 @@ export async function activeSetup(
     request.requestDigest !== row.requestDigest
   )
     unavailable();
-  const [owner] = await db
-    .select({ runId: workspaces.runId })
+  const owners = await db
+    .select({ runId: workspaces.runId, workspaceId: workspaces.id })
     .from(workspaces)
+    .innerJoin(runs, eq(runs.id, workspaces.runId))
     .innerJoin(
       workspaceInputCaptures,
       eq(workspaceInputCaptures.workspaceId, workspaces.id),
@@ -319,8 +364,9 @@ export async function activeSetup(
     .innerJoin(receipts, eq(receipts.hostOperationId, row.id))
     .where(
       and(
-        eq(workspaces.id, row.serviceOwnerRef),
         eq(workspaces.executionHostId, row.executionHostId),
+        eq(runs.projectId, request.projectId),
+        eq(runs.status, "Pending"),
         eq(receipts.materialKey, request.materialKey),
         eq(receipts.status, "running"),
         sql`${request.materialKey}=ANY(${workspaceInputCaptures.dependencySetupKeys})`,
@@ -328,20 +374,34 @@ export async function activeSetup(
         isNull(executionAssignments.addressedStopRequestedAt),
         eq(executionAssignments.state, "active"),
       ),
+    )
+    .orderBy(
+      sql`${workspaces.id} = ${row.serviceOwnerRef} DESC`,
+      asc(workspaces.createdAt),
+      asc(workspaces.id),
     );
-  if (!owner?.runId) unavailable();
-  await assertProjectLaunchFirstEffect(db, owner.runId, row.executionHostId);
-  await assertWorkspaceRunAuthority(db, owner.runId);
-  const candidate = await setupCandidate(
-    db,
-    owner.runId,
-    row.executionHostId,
-    request.memberId,
-    row.id,
-    request.deadline,
-  );
-  if (candidate.command.requestDigest !== row.requestDigest) unavailable();
-  return candidate;
+  if (!owners.length) unavailable();
+  let lastError: unknown;
+  for (const owner of owners) {
+    try {
+      await assertProjectLaunchFirstEffect(db, owner.runId, row.executionHostId);
+      await assertWorkspaceRunAuthority(db, owner.runId);
+      const candidate = await setupCandidate(
+        db,
+        owner.runId,
+        row.executionHostId,
+        request.memberId,
+        row.id,
+        request.deadline,
+      );
+      if (candidate.command.requestDigest === row.requestDigest)
+        return candidate;
+    } catch (error) {
+      lastError = error;
+    }
+  }
+  if (lastError) throw lastError;
+  unavailable();
 }
 
 export async function settleDependencySetup(

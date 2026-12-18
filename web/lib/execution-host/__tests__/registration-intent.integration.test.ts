@@ -26,9 +26,12 @@ import {
 import { closeDb } from "@/lib/db/client";
 import {
   projectRegistrationIntents,
+  projectRegistrationTombstones,
   projectHostOperations,
   users,
 } from "@/lib/db/schema";
+import { workspaceEvidenceDigest } from "../../../../runtime/workspace-prepare";
+import { registerRemoteProject } from "@/lib/remote-registration";
 import { readActiveDeliveryLease } from "@/lib/execution-host/enrollment/session-lease";
 import {
   claimProjectOperation,
@@ -54,10 +57,11 @@ it("IT-RPS-04 IT-EDGE-RPS-04 binds private discovery to one administrator, one m
   const database = await startMainPostgresTestDb({
     databaseName: "remote_registration",
   });
-  const root = await mkdtemp(join(tmpdir(), "remote-registration-"));
+  let root: string | undefined;
   vi.stubEnv("DB_URL", database.databaseUrl);
   vi.stubEnv("AUTH_URL", "https://maister.example.test");
   try {
+    root = await mkdtemp(join(tmpdir(), "remote-registration-"));
     const fixture = await seedTaskLaunchFixture(database, root);
     const { userId: admin } = fixture;
     const owner = randomUUID();
@@ -127,6 +131,108 @@ it("IT-RPS-04 IT-EDGE-RPS-04 binds private discovery to one administrator, one m
             .from(projectHostOperations)
             .where(eq(projectHostOperations.registrationIntentId, intentId));
         expect(await operations()).toHaveLength(0);
+        // IT-EDGE-RPS-04: confirming a pending_consent intent fails with registration_consent_required.
+        await expect(
+          registerRemoteProject(db, admin, {
+            mode: "remote",
+            intentId,
+            previewRevision: 1,
+            previewDigest: "0".repeat(64),
+            slug: "consent-blocked",
+            taskKey: "CBK",
+            manifestDecision: "defaults",
+            name: "Consent Blocked",
+          }),
+        ).rejects.toMatchObject({
+          code: "UNAUTHORIZED",
+          details: { reason: "registration_consent_required" },
+        });
+        // Shared-host registration skips personal consent and queues inspection immediately.
+        const peerOffer = await peer.offer(db, "wss", [
+          ...executionHostWssOperations,
+          ...workloadTokens,
+          connectorCapabilities.slots,
+        ]);
+        if (!("offerId" in peerOffer.body))
+          throw new Error("Missing shared peer registration offer");
+        await peer.activate(second, "wss", peerOffer.body.offerId);
+        const shared = await beginRegistration(db, admin, {
+          hostId: peer.scope.hostId,
+          locator: input.locator,
+          idempotencyKey: randomUUID(),
+        });
+        expect(shared).toMatchObject({
+          hostId: peer.scope.hostId,
+          consentRequired: false,
+          state: "inspecting",
+        });
+        const sharedOps = await db
+          .select()
+          .from(projectHostOperations)
+          .where(
+            eq(projectHostOperations.registrationIntentId, shared.intentId),
+          );
+        expect(sharedOps).toHaveLength(1);
+        expect(sharedOps[0]?.purpose).toBe("registration_inspect");
+
+        // Owner decline closes a pending intent cleanly and reviewConsent reports "declined".
+        const toDecline = await beginRegistration(db, admin, {
+          ...input,
+          idempotencyKey: randomUUID(),
+        });
+        expect(
+          await decideConsent(db, owner, toDecline.intentId, {
+            intentId: toDecline.intentId,
+            locatorDigest: toDecline.locatorDigest,
+            consentEpoch: 0,
+            previewRevision: 1,
+            decision: "revoke",
+          }),
+        ).toMatchObject({ decision: "declined" });
+        expect(await reviewConsent(db, owner, toDecline.intentId)).toMatchObject(
+          { decision: "declined" },
+        );
+
+        // Expired tombstone replay: same payload -> registration_intent_expired, different payload -> idempotency_payload_mismatch.
+        const tombstoneKey = randomUUID();
+        const actorKeyDigest = workspaceEvidenceDigest([
+          "registration-key.v1",
+          admin,
+          tombstoneKey,
+        ]);
+        const actorIntentDigest = workspaceEvidenceDigest([
+          "registration-intent.v1",
+          admin,
+          randomUUID(),
+        ]);
+        const canonicalDigest = workspaceEvidenceDigest([
+          "inspection.v1",
+          admin,
+          hostId,
+          input.locator,
+        ]);
+        await db.insert(projectRegistrationTombstones).values({
+          actorKeyDigest,
+          actorIntentDigest,
+          canonicalDigest,
+          replayUntil: new Date(Date.now() + 60_000),
+        });
+        await expect(
+          beginRegistration(db, admin, { ...input, idempotencyKey: tombstoneKey }),
+        ).rejects.toMatchObject({
+          code: "CONFLICT",
+          details: { reason: "registration_intent_expired" },
+        });
+        await expect(
+          beginRegistration(db, admin, {
+            ...input,
+            hostId: peer.scope.hostId,
+            idempotencyKey: tombstoneKey,
+          }),
+        ).rejects.toMatchObject({
+          code: "CONFLICT",
+          details: { reason: "idempotency_payload_mismatch" },
+        });
         const [stored] = await db
           .select()
           .from(projectRegistrationIntents)
@@ -188,7 +294,10 @@ it("IT-RPS-04 IT-EDGE-RPS-04 binds private discovery to one administrator, one m
             body: JSON.stringify(body),
           });
         session.id = "";
-        expect(await (await api.POST(post(input))).json()).toEqual({
+        const unauthRes = await api.POST(post(input));
+        expect(unauthRes.status).toBe(401);
+        expect(unauthRes.headers.get("cache-control")).toContain("no-store");
+        expect(await unauthRes.json()).toEqual({
           status: 401, code: "UNAUTHENTICATED", reason: "session_required",
         });
         session.id = admin;
@@ -203,18 +312,28 @@ it("IT-RPS-04 IT-EDGE-RPS-04 binds private discovery to one administrator, one m
         foreign.headers.set("sec-fetch-site", "cross-site");
         const rejected = await api.POST(foreign);
         expect(rejected.status).toBe(403);
+        expect(rejected.headers.get("cache-control")).toContain("no-store");
         expect(await rejected.json()).toEqual({
           status: 403, code: "UNAUTHORIZED", reason: "interactive_origin_required",
         });
         const wrongOrigin = post(input);
         wrongOrigin.headers.set("origin", "https://foreign.example.test");
-        expect(await (await api.POST(wrongOrigin)).json()).toMatchObject({
+        const wrongOriginRes = await api.POST(wrongOrigin);
+        expect(wrongOriginRes.status).toBe(403);
+        expect(wrongOriginRes.headers.get("cache-control")).toContain("no-store");
+        expect(await wrongOriginRes.json()).toMatchObject({
           status: 403, reason: "interactive_origin_required",
         });
-        expect(await (await api.POST(post({ locator: "x".repeat(262144) }))).json())
+        const tooLargeRes = await api.POST(post({ locator: "x".repeat(262144) }));
+        expect(tooLargeRes.status).toBe(413);
+        expect(tooLargeRes.headers.get("cache-control")).toContain("no-store");
+        expect(await tooLargeRes.json())
           .toMatchObject({ status: 413, reason: "json_body_too_large" });
         session.id = owner;
-        expect(await (await api.POST(post(input))).json()).toMatchObject({
+        const forbiddenRes = await api.POST(post(input));
+        expect(forbiddenRes.status).toBe(403);
+        expect(forbiddenRes.headers.get("cache-control")).toContain("no-store");
+        expect(await forbiddenRes.json()).toMatchObject({
           status: 403, reason: "registration_forbidden",
         });
         session.id = admin;
@@ -225,11 +344,17 @@ it("IT-RPS-04 IT-EDGE-RPS-04 binds private discovery to one administrator, one m
         expect((await consent.GET(req, ctx)).status).toBe(404);
         session.id = owner;
         await db.update(users).set({ mustChangePassword: true, passwordHash: "fixture" }).where(eq(users.id, owner));
-        expect(await (await consent.GET(req, ctx)).json()).toEqual({
+        const pwChangeRes = await consent.GET(req, ctx);
+        expect(pwChangeRes.status).toBe(403);
+        expect(pwChangeRes.headers.get("cache-control")).toContain("no-store");
+        expect(await pwChangeRes.json()).toEqual({
           status: 403, code: "PASSWORD_CHANGE_REQUIRED", reason: "password_change_required",
         });
         await db.update(users).set({ mustChangePassword: false, passwordHash: null, accountStatus: "disabled" }).where(eq(users.id, owner));
-        expect(await (await consent.GET(req, ctx)).json()).toEqual({
+        const disabledRes = await consent.GET(req, ctx);
+        expect(disabledRes.status).toBe(403);
+        expect(disabledRes.headers.get("cache-control")).toContain("no-store");
+        expect(await disabledRes.json()).toEqual({
           status: 403, code: "ACCOUNT_INACTIVE", reason: "account_inactive",
         });
         await db.update(users).set({ accountStatus: "active" }).where(eq(users.id, owner));
@@ -317,6 +442,9 @@ it("IT-RPS-04 IT-EDGE-RPS-04 binds private discovery to one administrator, one m
             consentEpoch: 1,
           }),
         ).toMatchObject({ decision: "revoked", consentEpoch: 2 });
+        expect(await reviewConsent(second, owner, intentId)).toMatchObject({
+          decision: "revoked",
+        });
         await expect(
           projectWorkloadControl(db, lease, reference),
         ).rejects.toThrow();
@@ -346,7 +474,13 @@ it("IT-RPS-04 IT-EDGE-RPS-04 binds private discovery to one administrator, one m
           errorReason: "source_access_revoked",
         });
 
-        for (const kind of ["absent", "malformed", "present"] as const) {
+        for (const kind of [
+          "absent",
+          "malformed",
+          "invalidUtf8",
+          "emptyPresent",
+          "present",
+        ] as const) {
           const staged = await beginRegistration(db, admin, {
             ...input,
             idempotencyKey: randomUUID(),
@@ -359,11 +493,16 @@ it("IT-RPS-04 IT-EDGE-RPS-04 binds private discovery to one administrator, one m
             .where(eq(projectHostOperations.registrationIntentId, id));
           const delivery = await claimProjectOperation(db, op.id);
           if (!delivery) throw new Error("Missing discovery delivery");
-          const bytes = Buffer.from(
-            kind === "malformed"
-              ? "[malformed"
-              : "schemaVersion: 2\nproject:\n  name: Private fixture\n  repo_path: /only-on-b\n  main_branch: main\n  branch_prefix: maister/\nflows: []\n",
-          );
+          const bytes =
+            kind === "invalidUtf8"
+              ? Buffer.from([0xff, 0xfe, 0x00, 0x80])
+              : kind === "emptyPresent"
+                ? Buffer.from("   \n")
+                : Buffer.from(
+                    kind === "malformed"
+                      ? "[malformed"
+                      : "schemaVersion: 2\nproject:\n  name: Private fixture\n  repo_path: /only-on-b\n  main_branch: main\n  branch_prefix: maister/\nflows: []\n",
+                  );
           const object =
             kind === "absent"
               ? undefined
@@ -399,7 +538,7 @@ it("IT-RPS-04 IT-EDGE-RPS-04 binds private discovery to one administrator, one m
           });
           const transfer = await claimProjectOperation(second, op.id);
           if (!transfer) throw new Error("Missing transfer");
-          if (object) {
+          if (object && bytes.length > 0) {
             const send = await projectWorkloadControl(db, lease, transfer);
             if (send.operation !== "transferProjectWindow")
               throw new Error("Missing discovery ticket");
@@ -428,7 +567,11 @@ it("IT-RPS-04 IT-EDGE-RPS-04 binds private discovery to one administrator, one m
           expect(await reviewConsent(second, owner, id)).not.toHaveProperty(
             "preview",
           );
-          if (kind === "malformed") {
+          if (
+            kind === "malformed" ||
+            kind === "invalidUtf8" ||
+            kind === "emptyPresent"
+          ) {
             expect(view).toMatchObject({
               state: "failed",
               errorReason: "source_manifest_invalid",
@@ -446,6 +589,6 @@ it("IT-RPS-04 IT-EDGE-RPS-04 binds private discovery to one administrator, one m
     await closeDb();
     vi.unstubAllEnvs();
     await database.stop();
-    await rm(root, { recursive: true, force: true });
+    if (root) await rm(root, { recursive: true, force: true });
   }
 }, 120000);

@@ -145,17 +145,52 @@ afterAll(async () => {
 });
 
 afterEach(async () => {
+  const errors: unknown[] = [];
+  const runCleanup = async (step: () => Promise<unknown> | void) => {
+    try {
+      await step();
+    } catch (error) {
+      errors.push(error);
+    }
+  };
   const results = await Promise.allSettled(drivers.splice(0));
-  await stopCanonicalProjectionWorker();
-  await stopRuntimeEventConsumers();
-  await supervisor?.kill();
-  await closeDb();
-  vi.unstubAllEnvs();
-  await database?.stop();
-  if (root) await rm(root, { recursive: true, force: true });
+  const currentSupervisor = supervisor;
+  const currentDatabase = database;
+  const currentRoot = root;
+  supervisor = undefined;
+  database = undefined;
+  root = undefined;
+
+  await runCleanup(() => stopCanonicalProjectionWorker());
+  await runCleanup(() => stopRuntimeEventConsumers());
+  await runCleanup(() => currentSupervisor?.kill());
+  await runCleanup(() => closeDb());
+  await runCleanup(() => {
+    vi.unstubAllEnvs();
+  });
+  await runCleanup(() => currentDatabase?.stop());
+  if (currentRoot)
+    await runCleanup(() => rm(currentRoot, { recursive: true, force: true }));
   for (const result of results)
-    if (result.status === "rejected") throw result.reason;
+    if (result.status === "rejected") errors.push(result.reason);
+  if (errors.length === 1) throw errors[0];
+  if (errors.length > 1)
+    throw new AggregateError(errors, "inherited-workspace teardown failed");
 });
+
+async function waitForBlockedPeer(tx: {
+  execute: (query: ReturnType<typeof sql>) => Promise<{ rowCount: number | null }>;
+}): Promise<void> {
+  await vi.waitFor(
+    async () => {
+      await tx.execute(sql`SELECT pg_stat_clear_snapshot()`);
+      const locks = await tx.execute(sql`SELECT 1 FROM pg_stat_activity
+        WHERE datname=current_database() AND pg_backend_pid() = ANY(pg_blocking_pids(pid))`);
+      expect(locks.rowCount).toBeGreaterThan(0);
+    },
+    { timeout: 5_000 },
+  );
+}
 
 async function reserveWorkspaceFixture(options?: {
   usePullRequestProvider?: true;
@@ -500,7 +535,7 @@ it("IT-RPC-11 IT-EDGE-RPC-07 settles a late stopped checkout without resuming pr
   expect(claim.assignmentId).toBe(initial.id);
   const assignment = await getLatestAssignment(db, runId);
   expect(assignment?.addressedStopRequestedAt).toBeInstanceOf(Date);
-  expect.soft(await admitsCommandEffect(db, prepare, assignment ?? undefined)).toBe(false);
+  expect(await admitsCommandEffect(db, prepare, assignment ?? undefined)).toBe(false);
   // Simulate another replica winning the terminal transition before outbox replay.
   await db.transaction(async (tx) => {
     await tx.update(runs).set({ status: "Review" }).where(eq(runs.id, runId));
@@ -562,7 +597,7 @@ it("IT-RPC-11 Scratch Stop owns pending settlement across worker restart", async
   expect(await reconcileExpiredPendingScratchDeadlines(db, { runId })).toBe(0);
   expect(await settlePendingScratchPreCreateTerminal({
     db, runId, errorCode: "PRECONDITION", reason: "workspace_preparation_refused",
-  })).toEqual({ settled: false, reason: "uncertain_external_effect" });
+  })).toEqual({ settled: false, reason: "stop_requested" });
   expect(await getLatestAssignment(db, runId)).toMatchObject({ id: initial.id, state: "active" });
   await recoverAddressedFlowStop(db);
   expect(await getLatestAssignment(db, runId)).toMatchObject({ id: initial.id, state: "active" });
@@ -1547,7 +1582,8 @@ it("IT-RPW-08 IT-EDGE-RPW-05 previews a released failed attempt on its owner and
     .set({ lastBootId: randomUUID() })
     .where(eq(executionHosts.id, host.id));
   await expect(restore()).rejects.toMatchObject({
-    details: { reason: "restart_checkpoint_workspace_changed" },
+    code: "EXECUTOR_UNAVAILABLE",
+    details: { reason: "host_not_ready" },
   });
   expect((await readWorkspace()).gitRecoveryClaim).toBeNull();
   await db
@@ -3112,16 +3148,18 @@ it("IT-RPC-08 IT-EDGE-RPC-07 retained capture has an expiring exclusive fence ev
     lifecycleOperationLeaseExpiresAt: new Date(Date.now() + 60_000),
   }).where(eq(workspaces.id, id));
   let competing: Promise<unknown> | undefined;
-  const claim = await db.transaction(async (tx) => {
-    const reserved = await reserveRetainedCapture(tx, publication, session.userId);
-    competing = expect(archive()).rejects.toMatchObject(blocked);
-    await vi.waitFor(async () => {
-      const locks = await tx.execute(sql`SELECT 1 FROM pg_stat_activity
-        WHERE datname=current_database() AND pg_backend_pid() = ANY(pg_blocking_pids(pid))`);
-      expect(locks.rowCount).toBeGreaterThan(0);
-    }, { timeout: 5_000 });
-    return reserved;
-  });
+  let claim: Awaited<ReturnType<typeof reserveRetainedCapture>>;
+  try {
+    claim = await db.transaction(async (tx) => {
+      const reserved = await reserveRetainedCapture(tx, publication, session.userId);
+      competing = expect(archive()).rejects.toMatchObject(blocked);
+      await waitForBlockedPeer(tx);
+      return reserved;
+    });
+  } catch (error) {
+    await competing?.catch(() => undefined);
+    throw error;
+  }
   await competing;
   expect(await readClaim()).toEqual(claim);
   await expect(capture(other.id, 2, 60)).rejects.toMatchObject(denied);
@@ -3190,6 +3228,7 @@ it("C-10 projects a publication from the historical owner and holds removal unti
         promotionState: "claiming",
         promotionAttemptId: claimId,
         promotionClaimedAt: new Date(),
+        promotionOwnerUserId: session.userId,
       })
       .where(eq(workspaces.id, id));
   });
@@ -3220,20 +3259,21 @@ it("C-10 projects a publication from the historical owner and holds removal unti
   });
   const { claimLifecycleOperation } = await import("@/lib/workbench-lifecycle/service");
   let competing: Promise<unknown> | undefined;
-  const command = await db.transaction(async (tx) => {
-    const reserved = await insertCommand(tx, pending);
-    competing = expect(claimLifecycleOperation({
-      database: db, workspaceId: id, runId, operation: "archive",
-      expectedRunStatus: "Review", actorUserId: session.userId,
-    })).rejects.toMatchObject({ code: "CONFLICT", details: { reason: "busy" } });
-    await vi.waitFor(async () => {
-      await tx.execute(sql`SELECT pg_stat_clear_snapshot()`);
-      const locks = await tx.execute(sql`SELECT 1 FROM pg_stat_activity
-        WHERE datname=current_database() AND pg_backend_pid() = ANY(pg_blocking_pids(pid))`);
-      expect(locks.rowCount).toBeGreaterThan(0);
-    }, { timeout: 5_000 });
-    return reserved;
-  });
+  let command: Awaited<ReturnType<typeof insertCommand>>;
+  try {
+    command = await db.transaction(async (tx) => {
+      const reserved = await insertCommand(tx, pending);
+      competing = expect(claimLifecycleOperation({
+        database: db, workspaceId: id, runId, operation: "archive",
+        expectedRunStatus: "Review", actorUserId: session.userId,
+      })).rejects.toMatchObject({ code: "CONFLICT", details: { reason: "busy" } });
+      await waitForBlockedPeer(tx);
+      return reserved;
+    });
+  } catch (error) {
+    await competing?.catch(() => undefined);
+    throw error;
+  }
   await competing;
   expect(await git(privateCheckout, "cat-file", "-t", head)).toBe("commit");
   expect((await readWorkspace()).removedAt).toBeNull();
@@ -3424,7 +3464,10 @@ it("IT-RPW-10 IT-EDGE-RPW-07 reworks a failed CLI on its retained owner with exp
       produces: [{ id: "notes", kind: "file", path }],
       summary: null,
     });
-  await expect(seal("missing.txt")).rejects.toThrow();
+  await expect(seal("missing.txt")).rejects.toMatchObject({
+    name: "MaisterError",
+    code: expect.stringMatching(/^(NOT_FOUND|PRECONDITION|CONFLICT)$/u),
+  });
   const output = await seal("README.md");
   expect(output.files).toMatchObject([
     {

@@ -547,7 +547,7 @@ export async function openSharedMediaContent(
   range?: { start: number; end?: number }, signal?: AbortSignal,
   opts?: { queued?: boolean },
 ): Promise<RuntimeObjectContentStream> {
-  signal?.throwIfAborted();
+  if (signal?.aborted) throw sharedReadAbortError(signal.reason);
   const reservation = await acquireSharedMediaRead(opts?.queued === true, signal);
   let handedOff = false;
   try {
@@ -590,7 +590,7 @@ export async function openSharedMediaContent(
           throw new MaisterError("CONFLICT", "Shared publication failed integrity verification",
             { details: { reason: "runtime_object_integrity_mismatch" } });
         if (error instanceof MaisterError) throw error;
-        signal?.throwIfAborted();
+        if (signal?.aborted) throw sharedReadAbortError(signal.reason);
         throw unavailable();
       } finally {
         store.close();

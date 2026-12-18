@@ -140,9 +140,20 @@ it("IT-RPW-09 admits both draft kinds on a one-slot remote host while the parent
     runKind: "flow",
     status: "Running",
   });
-  await db.transaction((tx) =>
+  const parentAssignment = await db.transaction((tx) =>
     mintAssignment(tx, { runId: parent, hostId, reason: "launch" }),
   );
+  await db.insert(executionHostSlotReservations).values({
+    assignmentId: parentAssignment.id,
+    reservedAt: new Date(),
+  });
+  const { reservedHostOccupancy } = await import("../host-capacity-evidence");
+  const {
+    rows: [{ occupied }],
+  } = await db.execute<{ occupied: string }>(
+    sql`SELECT ${reservedHostOccupancy(hostId)}::text AS occupied`,
+  );
+  expect(Number(occupied)).toBe(1);
   const { assertChildPlacement } = await import("../project-placement");
   const placement = {
     projectId: project.id,
@@ -154,19 +165,30 @@ it("IT-RPW-09 admits both draft kinds on a one-slot remote host while the parent
   await assertChildPlacement(db, host, placement);
   const { PROTECTED_WORKSPACE_INPUTS } =
     await import("../../../../runtime/execution-host-control");
+  const degradedOps = lease.effectiveOperations.filter(
+    (op) => op !== PROTECTED_WORKSPACE_INPUTS,
+  );
   expect(
     await evaluateOperationDemand(
       db,
       host,
-      {
-        ...lease,
-        effectiveOperations: lease.effectiveOperations.filter(
-          (op) => op !== PROTECTED_WORKSPACE_INPUTS,
-        ),
-      },
+      { ...lease, effectiveOperations: degradedOps },
       placement,
     ),
   ).toMatchObject({ missing: PROTECTED_WORKSPACE_INPUTS });
+  await db.execute(
+    sql`UPDATE execution_host_delivery SET effective_operations = ${JSON.stringify(degradedOps)}::jsonb WHERE host_id = ${hostId} AND closed_at IS NULL`,
+  );
+  try {
+    await expect(assertChildPlacement(db, host, placement)).rejects.toMatchObject({
+      code: "EXECUTOR_UNAVAILABLE",
+      details: { reason: "host_transport_operations_unavailable" },
+    });
+  } finally {
+    await db.execute(
+      sql`UPDATE execution_host_delivery SET effective_operations = ${JSON.stringify(lease.effectiveOperations)}::jsonb WHERE host_id = ${hostId} AND closed_at IS NULL`,
+    );
+  }
   await assertChildPlacement(db, host, {
     ...placement,
     agentId: "consensus-fixture:writer",
@@ -278,8 +300,20 @@ it("IT-RPW-11 IT-EDGE-RPW-07 queues a shared delivery child on the occupied pare
     .spyOn(transports, "transportForExecutionHost")
     .mockImplementation((host) => {
       expect(host.id).toBe(hostId);
-      return transports.defaultTransport();
+      return new Proxy({} as ReturnType<typeof transports.defaultTransport>, {
+        get(_target, prop) {
+          return () => {
+            throw new Error(
+              `Unexpected direct transport call in IT-RPW-11: ${String(prop)}`,
+            );
+          };
+        },
+      });
     });
+  const [previousRuntimeSettings] = await db
+    .select()
+    .from(platformRuntimeSettings)
+    .where(eq(platformRuntimeSettings.id, "singleton"));
   try {
     const { installConsensusWriter } =
       await import("@/test-support/consensus-draft");
@@ -342,6 +376,19 @@ it("IT-RPW-11 IT-EDGE-RPW-07 queues a shared delivery child on the occupied pare
     });
   } finally {
     selected.mockRestore();
+    if (previousRuntimeSettings) {
+      await db
+        .insert(platformRuntimeSettings)
+        .values(previousRuntimeSettings)
+        .onConflictDoUpdate({
+          target: platformRuntimeSettings.id,
+          set: { defaultRunnerId: previousRuntimeSettings.defaultRunnerId },
+        });
+    } else {
+      await db
+        .delete(platformRuntimeSettings)
+        .where(eq(platformRuntimeSettings.id, "singleton"));
+    }
     await rm(root, { recursive: true, force: true });
   }
 }, 60000);
@@ -470,6 +517,7 @@ it("IT-RPW-07 IT-EDGE-RPW-04 reconstructs checks from the bound wait and refuses
     });
   await expect(observe(Date.now() - 1)).rejects.toMatchObject({
     code: "PRECONDITION",
+    details: { reason: "publication_observation_stale" },
   });
   await expect(observe(Date.now() + 20_000)).resolves.toMatchObject({
     waitId,
@@ -502,6 +550,7 @@ it("IT-RPW-07 IT-EDGE-RPW-04 reconstructs checks from the bound wait and refuses
     });
   await expect(observe(Date.now() + 20_000)).rejects.toMatchObject({
     code: "PRECONDITION",
+    details: { reason: "publication_observation_stale" },
   });
   const flowRevisionId = randomUUID();
   await db.insert(flowRevisions).values({
@@ -614,15 +663,16 @@ it("IT-RPW-07 IT-EDGE-RPW-04 reconstructs checks from the bound wait and refuses
   } as const;
   const budget = { workspaceCandidates: 1, waitCandidates: 0 };
   try {
+    // T24-1: Remote projects must never bypass host B using Web's GH_TOKEN.
     vi.stubEnv("GH_TOKEN", "web-provider");
-    const scan = (headSha: string) =>
-      runPrStateScanJob({
-        projectId,
-        budget,
-        getPrState: async () => ({ ...pr, headSha }),
-      });
-    expect((await scan("d".repeat(40))).updated).toBe(0);
-    expect.soft((await scan(sourceHead)).updated).toBe(1);
+    const getPrState = vi.fn(async () => ({ ...pr, headSha: sourceHead }));
+    const remoteScan = await runPrStateScanJob({
+      projectId,
+      budget,
+      getPrState,
+    });
+    expect(getPrState).not.toHaveBeenCalled();
+    expect(remoteScan.updated).toBe(0);
     await db
       .update(workspaces)
       .set({ prState: "closed" })
@@ -849,7 +899,14 @@ it("IT-EDGE-RPS-03 an unrelated checkout on a historical workspace is not a sour
         agentWorkspace: "worktree",
         resultContract: null,
       }),
-    ).rejects.toMatchObject({ code: "PRECONDITION" });
+    ).rejects.toMatchObject({
+      code: "PRECONDITION",
+      details: {
+        reason: expect.stringMatching(
+          /^(project_binding_required|autonomy_reversal_unverified)$/u,
+        ),
+      },
+    });
   } finally {
     await rm(parent, { recursive: true, force: true });
   }
@@ -899,7 +956,14 @@ it("IT-EDGE-RPS-03 remote reversal never consults Web provider credentials", asy
         },
         request,
       ),
-    ).rejects.toMatchObject({ code: "PRECONDITION" });
+    ).rejects.toMatchObject({
+      code: "PRECONDITION",
+      details: {
+        reason: expect.stringMatching(
+          /^(project_binding_required|autonomy_reversal_unverified)$/u,
+        ),
+      },
+    });
     expect(request).not.toHaveBeenCalled();
   } finally {
     vi.unstubAllEnvs();

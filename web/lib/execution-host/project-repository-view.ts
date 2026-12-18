@@ -48,9 +48,7 @@ function unavailable(): never {
 export function repositoryUnavailable(error: unknown): boolean {
   return (
     isMaisterError(error) &&
-    (["EXECUTOR_UNAVAILABLE", "ACP_PROTOCOL", "UNAUTHORIZED"].includes(
-      error.code,
-    ) ||
+    (["EXECUTOR_UNAVAILABLE", "ACP_PROTOCOL"].includes(error.code) ||
       [
         "project_binding_changed",
         "project_binding_required",
@@ -87,6 +85,7 @@ export async function browseProjectBranches(
       viewerUserId: actorId,
     });
   } catch (error) {
+    if (isMaisterError(error) && error.code === "UNAUTHORIZED") throw error;
     if (repoPath === null && !repositoryUnavailable(error)) throw error;
     log.warn(
       {
@@ -129,11 +128,24 @@ async function projectRepositoryHost(
   if (!project) revoked();
   let hostId = view.hostId ?? project.preferred;
   if (!hostId && project.automatic) {
-    const [candidate] = await launchSourceHostIds(db, projectId, {
+    const candidates = await launchSourceHostIds(db, projectId, {
       kind: "anyEligible",
     });
-    if (!candidate) unavailable();
-    hostId = candidate;
+    if (prior) {
+      if (!candidates.includes(prior.hostId)) unavailable();
+      await assertLaunchSourceHostCurrent(db, projectId, prior);
+      return prior;
+    }
+    for (const candidate of candidates) {
+      try {
+        const source = await readLaunchSourceHost(db, projectId, candidate);
+        if (project.kind === "remote" && !source.binding) continue;
+        return source;
+      } catch (error) {
+        if (!repositoryUnavailable(error)) throw error;
+      }
+    }
+    unavailable();
   }
   if (!hostId) {
     const bound = await db
@@ -353,6 +365,7 @@ export async function remoteDirectoryPage(
       });
     }
     cursor = advance(seen, page.cursor);
+    if (cursor && seen.size >= 50) unavailable();
   } while (cursor);
   entries.sort((a, b) =>
     a.type === b.type

@@ -2,6 +2,10 @@ import type { BoundClient } from "@/lib/execution-host/client";
 import type { PublishedTurnInputItem } from "@/lib/scratch-runs/input-publication";
 
 import { deterministicRuntimeObjectId } from "@/lib/execution-host/runtime-objects";
+import {
+  safeUploadFileName,
+  scratchUploadLogicalName,
+} from "@/lib/scratch-runs/attachments";
 
 /** Multipart route fixtures keep the real upload calls and use their in-memory staging rows. */
 export async function publishRouteUploads(
@@ -9,6 +13,7 @@ export async function publishRouteUploads(
   captureId: string,
   items: readonly Record<string, unknown>[],
   staged: ReadonlyMap<string, Buffer>,
+  turnScopeKey = "launch",
 ) {
   const { id: assignmentId, epoch: assignmentEpoch, runId } = client.assignment;
   const uploaded: PublishedTurnInputItem[] = [];
@@ -18,21 +23,47 @@ export async function publishRouteUploads(
     const bytes = staged.get(itemId);
     if (!bytes) throw new Error("Missing staged multipart bytes");
     const sha256 = String(item.sha256);
-    const objectId = deterministicRuntimeObjectId({
-      runId, sourceKey: `scratch-turn:${captureId}:${String(item.ordinal)}`, sha256,
-    });
     const fileName = String(item.fileName);
+    const safeName = safeUploadFileName(fileName);
+    const ordinal = Number(item.ordinal);
+    const objectId = deterministicRuntimeObjectId({
+      runId,
+      sourceKey: `scratch-upload:${assignmentId}:e${assignmentEpoch}:${turnScopeKey}:${ordinal}:${safeName}`,
+      sha256,
+    });
     const mimeType = String(item.mimeType);
     const byteSize = Number(item.byteSize);
     await client.reserveRuntimeObject({
-      objectId, kind: "attachment", logicalName: fileName, mimeType,
-      generation: 1, retentionClass: "run", sizeBytes: byteSize, sha256,
+      objectId,
+      kind: "attachment",
+      logicalName: scratchUploadLogicalName({
+        scope: `${turnScopeKey}-${ordinal}`,
+        fileName: safeName,
+      }),
+      mimeType,
+      generation: 1,
+      retentionClass: "run",
+      sizeBytes: byteSize,
+      sha256,
     });
-    await client.uploadRuntimeObject({ objectId, generation: 1, sha256, sizeBytes: byteSize, bytes });
+    await client.uploadRuntimeObject({
+      objectId,
+      generation: 1,
+      sha256,
+      sizeBytes: byteSize,
+      bytes,
+    });
     uploaded.push({
-      itemId, ordinal: Number(item.ordinal), objectId, generation: 1,
-      fileName, label: typeof item.label === "string" ? item.label : null, mimeType,
-      byteSize, sha256, sourceProvenance: null,
+      itemId,
+      ordinal,
+      objectId,
+      generation: 1,
+      fileName: safeName,
+      label: typeof item.label === "string" ? item.label : null,
+      mimeType,
+      byteSize,
+      sha256,
+      sourceProvenance: null,
     });
   }
   return {

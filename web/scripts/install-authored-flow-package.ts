@@ -1,4 +1,3 @@
-import { requireLocalProjectPath } from "@/lib/project-source";
 import { pathToFileURL } from "node:url";
 
 import { eq } from "drizzle-orm";
@@ -89,14 +88,13 @@ async function main(): Promise<void> {
     );
   }
 
-  const repoPath = requireLocalProjectPath(project.repoPath, "web/scripts/install-authored-flow-package");
   const result = await installAuthoredFlowPackageBridge({
     source: args.sourceDir,
     version: args.version,
     projectId: project.id,
     projectSlug: project.slug,
     flowId: args.flowId,
-    workspaceRoot: args.workspaceRoot ?? repoPath,
+    workspaceRoot: args.workspaceRoot ?? project.repoPath,
     db,
   });
 

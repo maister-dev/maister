@@ -63,7 +63,7 @@ export async function installConsensusWriter(
     ],
   );
   await database.pool.query(
-    "INSERT INTO agents(id,package_name,version_label,origin,name,description,workspace,mode,triggers,risk_tier,source_path,enabled) VALUES('consensus-fixture:writer','consensus-fixture','v1','authored','Writer','owned consensus participant','repo_read','session','[\"flow\"]','read_only',$1,true)",
+    "INSERT INTO agents(id,package_name,version_label,origin,name,description,workspace,mode,triggers,risk_tier,source_path,enabled) VALUES('consensus-fixture:writer','consensus-fixture','v1','authored','Writer','owned consensus participant','repo_read','session','[\"flow\"]','read_only',$1,true) ON CONFLICT (id) DO UPDATE SET source_path = EXCLUDED.source_path",
     [source],
   );
   await database.pool.query(

@@ -19,6 +19,7 @@ export function retainedExecutionRisk(
       AND NOT (c.kind='workspace.run' AND (
         (c.state='succeeded' AND coalesce(c.result->>'quiescence' = 'proved' AND c.result ? 'eventId', false)) OR
         (c.state='failed' AND coalesce(c.last_error ? 'eventId', false)) OR
+        (c.state='fenced' AND c.transport_state IN ('acknowledged','not_sent')) OR
         EXISTS (SELECT 1 FROM execution_commands stop
           WHERE stop.kind='workspace.cancel' AND stop.state='succeeded'
             AND stop.run_id=c.run_id AND stop.execution_host_id=c.execution_host_id
@@ -27,7 +28,8 @@ export function retainedExecutionRisk(
             AND stop.result->>'targetCommandId'=c.id AND stop.result->>'quiescence'='proved'
             AND nullif(stop.result->>'eventId', '') IS NOT NULL)
       ))
-      AND (c.state IN ('queued','delivering','accepted','fenced')
+      AND (c.state IN ('queued','delivering','accepted')
+        OR (c.state = 'fenced' AND c.transport_state NOT IN ('acknowledged','not_sent'))
         OR c.transport_state IN ('unknown','reconciliation_required')
         OR c.kind='workspace.run'
       )

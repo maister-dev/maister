@@ -115,14 +115,47 @@ vi.mock("@/auth", () => ({
 }));
 
 afterEach(async () => {
-  await stopRuntimeEventConsumers();
-  await supervisor?.kill();
-  if (webServer)
-    await new Promise<void>((resolve) => webServer!.close(() => resolve()));
-  await closeDb();
-  vi.unstubAllEnvs();
-  await database?.stop();
-  if (root) await rm(root, { recursive: true, force: true });
+  const errors: unknown[] = [];
+  const runCleanup = async (step: () => Promise<unknown> | void) => {
+    try {
+      await step();
+    } catch (error) {
+      errors.push(error);
+    }
+  };
+  const currentSupervisor = supervisor;
+  const currentWebServer = webServer;
+  const currentDatabase = database;
+  const currentRoot = root;
+  supervisor = undefined;
+  webServer = undefined;
+  database = undefined;
+  root = undefined;
+
+  await runCleanup(() => stopRuntimeEventConsumers());
+  await runCleanup(() => currentSupervisor?.kill());
+  if (currentWebServer) {
+    await runCleanup(
+      () =>
+        new Promise<void>((resolve) => {
+          currentWebServer.closeAllConnections?.();
+          currentWebServer.close(() => resolve());
+        }),
+    );
+  }
+  await runCleanup(() => closeDb());
+  await runCleanup(() => {
+    vi.unstubAllEnvs();
+  });
+  await runCleanup(() => currentDatabase?.stop());
+  if (currentRoot)
+    await runCleanup(() => rm(currentRoot, { recursive: true, force: true }));
+  if (errors.length === 1) throw errors[0];
+  if (errors.length > 1)
+    throw new AggregateError(
+      errors,
+      "workspace-prepare-recovery teardown failed",
+    );
 });
 
 async function startVaultRoute(): Promise<{
@@ -802,6 +835,14 @@ async function assertAddressedGraph({ refusedRoot, output }: {
         const { readExternalArtifact } = await import("@/lib/runs/external-artifacts");
         expect(await readExternalArtifact(db, runId, log.id, AbortSignal.timeout(5_000)))
           .toMatchObject({ preview: { text: "check log" } });
+        if (!archive) throw new Error("Expected the sealed archive for this attempt");
+        expect(archive.visibility).toBe("internal");
+        await expect(
+          readExternalArtifact(db, runId, archive.id, AbortSignal.timeout(5_000)),
+        ).rejects.toMatchObject({
+          code: "PRECONDITION",
+          details: { reason: "resource_unavailable" },
+        });
       }
     }
     if (missingVisual || unsafe) {

@@ -126,7 +126,6 @@ import { runEventWakeBus } from "./events/run-wake";
 import {
   defaultTransport,
   transportForExecutionHost,
-  transportForSelectedHostId,
 } from "./default-transport";
 import { streamCanonicalSessionEvents } from "./events/session-stream";
 import { asExecutionWorkspaceId, asHostSessionId } from "./types";
@@ -404,23 +403,34 @@ export type ExecutionHostsDeps = {
 
 type UploadReader = (offset: number, length: number) => Promise<Uint8Array>;
 
-function guardUploadSource(readWindow: UploadReader): UploadReader {
+function guardUploadSource(
+  readWindow: UploadReader,
+  hadPriorAttempt: () => boolean,
+): UploadReader {
   return async (offset, length) => {
     try {
       return await readWindow(offset, length);
     } catch (error) {
-      // Revocation after an earlier window cannot prove the host fenced its writer.
       if (
-        !isMaisterError(error) ||
-        error.details?.reason !== "assignment_fenced"
+        isMaisterError(error) &&
+        error.details?.reason === "runtime_object_integrity_mismatch"
       )
+        throw error;
+      const isAssignmentFenced =
+        isMaisterError(error) && error.details?.reason === "assignment_fenced";
+      // Revocation or abort after window 0 (or on a retry attempt) cannot prove
+      // the host fenced its upload writer; hold for receipt reconciliation.
+      if (!isAssignmentFenced && offset === 0 && !hadPriorAttempt())
         throw error;
       throw new MaisterError(
         "EXECUTOR_UNAVAILABLE",
         "Upload source ownership changed",
         {
           cause: error,
-          details: { reason: "runtime_object_upload_interrupted" },
+          details: {
+            reason: "runtime_object_upload_interrupted",
+            sourceRevoked: true,
+          },
         },
       );
     }
@@ -1601,12 +1611,17 @@ export function createExecutionHosts(
           return existing;
         });
 
-        const readWindow = input.readWindow && guardUploadSource(input.readWindow);
+        let priorUploadAttempts = original.attempts;
         const metadata = await deliverRetained({
           kind,
           original,
           payload,
           send: async (env) => {
+            const isRetry = priorUploadAttempts > 0;
+            priorUploadAttempts += 1;
+            const readWindow =
+              input.readWindow &&
+              guardUploadSource(input.readWindow, () => isRetry);
             const directBytes =
               input.bytes !== undefined
                 ? input.bytes
@@ -1935,11 +1950,9 @@ export { asExecutionWorkspaceId };
 
 /** Send a durable reference. The delivering replica loads and authorizes the private payload. */
 export async function dispatchProjectOperation(
-  db: Db,
-  hostId: string,
+  transport: ExecutionHostTransport,
   request: ProjectOperationRelay,
 ): Promise<ExecutionHostReadResult> {
-  const transport = await transportForSelectedHostId(db, hostId);
   const method = request.operation;
   if (method === "inspectRegistrationSource" && transport.inspectRegistrationSource)
     return transport.inspectRegistrationSource({ ...request, operation: method });

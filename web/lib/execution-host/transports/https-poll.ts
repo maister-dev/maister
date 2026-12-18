@@ -1,7 +1,9 @@
+import "server-only";
+
 import { isProjectControl, isProjectRelay } from "../../../../runtime/execution-host-project-operation";
 import { currentProjectLease } from "../project-operation-authority";
 import { projectWorkloadControl, checkedProjectRelayReply } from "../project-operations";
-import "server-only";
+import type { ActiveDeliveryLease } from "../enrollment/session-lease";
 
 import type { ExecutionHostControlCommand } from "../../../../runtime/execution-host-control";
 import type {
@@ -669,11 +671,38 @@ export async function acceptHttpsFrames(
         relay.request,
       );
       let result = reply.payload.result;
-      const ledger = executionHostLedgerRelaySchema.safeParse(relay.request);
+      const relayIdentity = {
+        id: reply.correlationId,
+        sessionId: lease.sessionId,
+        generation: lease.generation,
+        request: relay.request,
+      };
+      const inputTransfer = readHttpsInputOffer(relayIdentity);
+      const multiWindowTransfer = readHttpsMultiWindowOffer(relayIdentity);
+      const ledger = executionHostLedgerRelaySchema.safeParse(
+        inputTransfer?.relay ?? multiWindowTransfer?.relay ?? relay.request,
+      );
+      const faultCommandId = ledger.success
+        ? ledger.data.arguments[0]
+        : (relay.request.operation === "uploadRuntimeObject" ||
+              relay.request.operation === "captureWorkspaceAttachment") &&
+            Array.isArray(relay.request.arguments) &&
+            typeof relay.request.arguments[0] === "string"
+          ? relay.request.arguments[0]
+          : undefined;
       try {
-        readLedgerFault(result, lease.effectiveOperations, reply.correlationId, ledger.data?.arguments[0]);
+        readLedgerFault(
+          result,
+          lease.effectiveOperations,
+          reply.correlationId,
+          faultCommandId,
+        );
       } catch {
-        throw new EnrollmentProblem(400, "invalid_delivery_reply", "The ledger disposition does not match its command");
+        throw new EnrollmentProblem(
+          400,
+          "invalid_delivery_reply",
+          "The ledger disposition does not match its command",
+        );
       }
       if (relay.request.operation === "checkProjectRunner") {
         try {
@@ -686,7 +715,33 @@ export async function acceptHttpsFrames(
         }
       }
       if (isProjectRelay(relay.request)) {
-        result = checkedProjectRelayReply(await currentProjectLease(tx, lease), relay.request, result);
+        let projectLease: ActiveDeliveryLease;
+        try {
+          projectLease = await currentProjectLease(tx, lease);
+        } catch (error) {
+          if (isMaisterError(error) && error.code === "CONFLICT")
+            throw new EnrollmentProblem(
+              409,
+              "stale_delivery_generation",
+              "The delivery lease changed before recording the project reply",
+            );
+          throw error;
+        }
+        try {
+          result = checkedProjectRelayReply(
+            projectLease,
+            relay.request,
+            result,
+          );
+        } catch (error) {
+          if (isMaisterError(error) || error instanceof Error)
+            throw new EnrollmentProblem(
+              400,
+              "invalid_delivery_reply",
+              "The project operation reply does not match its request",
+            );
+          throw error;
+        }
       } else if (relay.request.operation === "openRuntimeObjectContent") {
         if (
           relay.transferClaimed ||

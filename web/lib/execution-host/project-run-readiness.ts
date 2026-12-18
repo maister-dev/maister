@@ -138,11 +138,22 @@ async function observeCandidate(
   if (!runner.enabled) return "runner_disabled";
   const expectedDigest = projectRunnerSmokeDigest(runner);
   const checks = executionHostRunnerCheckLocks;
-  const [check] = await db.select({ reason: checks.lastReason }).from(checks).where(and(
-    eq(checks.hostId, lease.hostId), eq(checks.projectId, projectId),
-    eq(checks.grantRevision, BigInt(binding.revision)), eq(checks.runnerId, runner.id),
-    eq(checks.profileDigest, expectedDigest),
-  ));
+  const [check] = await db
+    .select({
+      reason: checks.lastReason,
+      checkedAt: checks.lastCheckedAt,
+      inFlightToken: checks.inFlightToken,
+    })
+    .from(checks)
+    .where(
+      and(
+        eq(checks.hostId, lease.hostId),
+        eq(checks.projectId, projectId),
+        eq(checks.grantRevision, BigInt(binding.revision)),
+        eq(checks.runnerId, runner.id),
+        eq(checks.profileDigest, expectedDigest),
+      ),
+    );
   // The host can still report a cached success when a newer request failed before acquiring its lock.
   if (check && check.reason !== "ready") {
     if (check.reason === "runner_adapter_unavailable" || check.reason === "runner_configuration_unavailable")
@@ -156,9 +167,25 @@ async function observeCandidate(
   const adapter = diagnostic.data.adapters.find(({ id }) => id === runner.adapter);
   if (!adapter?.available)
     return adapter?.version && adapter.smoke.status === "error" ? "runner_configuration_unavailable" : "runner_adapter_unavailable";
+  const observation = adapter.smoke.attestedRunnerProfiles?.find(
+    ({ profileDigest }) => profileDigest === expectedDigest,
+  );
+  const checked = Date.parse(observation?.checkedAt ?? "");
+  if (
+    !Number.isFinite(checked) ||
+    Math.abs(Date.now() - checked) > smokeLifetimeMs
+  )
+    return "runner_smoke_required";
   const names = runnerEnvironmentRefs(runner);
   const envRefs = [];
   if (names.length) {
+    if (
+      check?.reason !== "ready" ||
+      check.inFlightToken !== null ||
+      !check.checkedAt ||
+      Math.abs(Date.now() - check.checkedAt.getTime()) > smokeLifetimeMs
+    )
+      return "runner_smoke_required";
     if (!lease.effectiveOperations.includes("probeProjectEnvRefs"))
       return "runner_diagnostics_unavailable";
     const probe: EnvironmentProbe = {
@@ -189,10 +216,6 @@ async function observeCandidate(
     }).status !== "Ready"
   )
     return "runner_configuration_unavailable";
-  const observation = adapter.smoke.attestedRunnerProfiles?.find(({ profileDigest }) => profileDigest === expectedDigest);
-  const checked = Date.parse(observation?.checkedAt ?? "");
-  if (!Number.isFinite(checked) || Math.abs(Date.now() - checked) > smokeLifetimeMs)
-    return "runner_smoke_required";
   const challenge = randomUUID();
   const [git, facade] = await Promise.all([
     read({

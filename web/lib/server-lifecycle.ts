@@ -107,3 +107,9 @@ export function waitForApplicationLifecycle(
 export function applicationLifecycle(): ApplicationLifecycle | undefined {
   return (globalThis as LifecycleGlobal)[KEY];
 }
+
+export function resetApplicationLifecycleForTests(): void {
+  delete (globalThis as LifecycleGlobal)[KEY];
+  delete (globalThis as ReadyGlobal)[READY_KEY];
+  delete (globalThis as StoppingGlobal)[STOPPING_KEY];
+}

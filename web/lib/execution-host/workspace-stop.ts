@@ -102,13 +102,13 @@ function isWorkspaceRunProved(
   command: ExecutionCommand,
   provedRunIds?: ReadonlySet<string>,
 ): boolean {
+  if (provedRunIds?.has(command.id)) return true;
   if (
     command.transportState === "unknown" ||
     command.transportState === "reconciliation_required"
   ) {
     return false;
   }
-  if (provedRunIds?.has(command.id)) return true;
   if (command.state === "failed" && command.attempts === 0) return true;
   if (
     command.state === "succeeded" &&
@@ -201,7 +201,9 @@ export async function claimAddressedRunStop(
       requestedBy: assignment.addressedStopRequestedBy ?? userId,
     };
     if (
-      (run.status === "Review" || (run.runKind === "scratch" && run.status === "Abandoned")) &&
+      (run.status === "Review" ||
+        ((run.runKind === "scratch" || run.runKind === "agent") &&
+          run.status === "Abandoned")) &&
       assignment.state === "released" &&
       assignment.releasedReason === "stopped" &&
       assignment.addressedStopRequestedAt
@@ -314,11 +316,7 @@ export async function claimAddressedRunStop(
         pending.push(previous.id);
         continue;
       }
-      if (
-        target.state === "succeeded" &&
-        target.result?.quiescence === "proved"
-      )
-        continue;
+      if (isWorkspaceRunProved(target)) continue;
       const id = deterministicRuntimeObjectId({
         runId,
         sourceKey: `workspace-stop:${assignment.id}:${target.id}`,

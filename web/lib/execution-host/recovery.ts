@@ -410,6 +410,7 @@ async function foldReceipt(
       } else {
         const succeeded = await markSucceeded(txDb, row.id, null, receipt.body, { logger, now });
 
+        // Live deliverer ACK effects (`onAck`) commit in the same transaction as `markSucceeded`.
         if (!succeeded.changed) return false;
       }
 
@@ -1231,7 +1232,18 @@ export async function executionCommandReconcilePass(
   opts: RecoveryOptions = {},
 ): Promise<ExecutionHostSweepSummary> {
   const commands = await recoverExecutionCommands(opts);
-  await recoverProjectOperations(opts.db ?? getDb());
+  const logger = opts.logger ?? defaultLog;
+  try {
+    await recoverProjectOperations(opts.db ?? getDb());
+  } catch (error) {
+    logger.warn(
+      {
+        errorType: error instanceof Error ? error.name : "unknown",
+        message: error instanceof Error ? error.message : String(error),
+      },
+      "recover-project-operations-failed",
+    );
+  }
   const legacy = await reportLegacyActiveRuns({
     db: opts.db,
     logger: opts.logger,

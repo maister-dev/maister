@@ -126,7 +126,10 @@ export async function authorizeRuntimeObjectActor(
   userId: string,
 ): Promise<void> {
   assertNativeObjectVisibility(loaded);
-  if (loaded.object.logicalName === WORKSPACE_CAPTURE_OBJECT_NAME)
+  if (
+    loaded.object.logicalName === WORKSPACE_CAPTURE_OBJECT_NAME &&
+    loaded.object.kind === "diagnostic"
+  )
     return authorizeCapturedObject(loaded, userId);
 
   if (loaded.companyId) {
@@ -193,7 +196,10 @@ export async function authorizeRuntimeObjectContentActor(
   userId: string,
 ): Promise<void> {
   assertNativeObjectVisibility(loaded);
-  if (loaded.object.logicalName === WORKSPACE_CAPTURE_OBJECT_NAME)
+  if (
+    loaded.object.logicalName === WORKSPACE_CAPTURE_OBJECT_NAME &&
+    loaded.object.kind === "diagnostic"
+  )
     return authorizeCapturedObject(loaded, userId);
 
   if (loaded.projectId) {

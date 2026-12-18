@@ -1921,7 +1921,6 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
       "Verify and seal the reviewed capability in the manager package cache for execution by its assigned host.",
       [
         ["setupCandidate", "lib/execution-host/workspace-input-capture.ts#captureWorkspaceFlowAssets", "wrapper"],
-        ["setupCandidate", "lib/project-dependencies/content-digest.ts#localDirectoryContentDigest", "wrapper"],
       ],
     ),
     ...classified(

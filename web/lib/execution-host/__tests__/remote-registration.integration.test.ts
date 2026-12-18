@@ -23,6 +23,7 @@ import {
   projects,
   projectMembers,
   projectDependencyAttempts,
+  projectRegistrationIntents,
   users,
 } from "@/lib/db/schema";
 import { readActiveDeliveryLease } from "@/lib/execution-host/enrollment/session-lease";
@@ -296,21 +297,35 @@ it("IT-RPS-05 IT-EDGE-RPS-05 confirms the current head once, hands off to the ow
           committedProjectId: accepted.projectId,
         });
         const collision = { ...defaults, ...(await preview()) };
-        expect((await send({ ...collision, taskKey: "RC" })).status).toBe(409);
-        expect(
-          (await send({ ...collision, slug: "other", name: "Other" })).status,
-        ).toBe(409);
+        const slugCollision = await send({ ...collision, taskKey: "RC" });
+        expect(slugCollision.status).toBe(409);
+        expect(await slugCollision.json()).toMatchObject({
+          status: 409,
+          code: "CONFLICT",
+        });
+        const taskKeyCollision = await send({
+          ...collision,
+          slug: "other",
+          name: "Other",
+        });
+        expect(taskKeyCollision.status).toBe(409);
+        expect(await taskKeyCollision.json()).toMatchObject({
+          status: 409,
+          code: "CONFLICT",
+        });
         await cancelRegistration(second, admin, collision.intentId);
-        expect(
-          (
-            await send({
-              ...collision,
-              slug: "other",
-              name: "Other",
-              taskKey: "RC",
-            })
-          ).status,
-        ).toBe(409);
+        const cancelledRes = await send({
+          ...collision,
+          slug: "other",
+          name: "Other",
+          taskKey: "RC",
+        });
+        expect(cancelledRes.status).toBe(409);
+        expect(await cancelledRes.json()).toMatchObject({
+          status: 409,
+          code: "CONFLICT",
+          reason: "registration_preview_stale",
+        });
         const old = await preview();
         expect(
           await retryRegistration(
@@ -323,7 +338,13 @@ it("IT-RPS-05 IT-EDGE-RPS-05 confirms the current head once, hands off to the ow
           state: "pending_consent",
           previewRevision: 2,
         });
-        expect((await send({ ...defaults, ...old })).status).toBe(403);
+        const unconsentedRes = await send({ ...defaults, ...old });
+        expect(unconsentedRes.status).toBe(403);
+        expect(await unconsentedRes.json()).toMatchObject({
+          status: 403,
+          code: "UNAUTHORIZED",
+          reason: "registration_consent_required",
+        });
         present = true;
         const imported = {
           ...(await preview()),
@@ -367,6 +388,11 @@ it("IT-RPS-05 IT-EDGE-RPS-05 confirms the current head once, hands off to the ow
           defaultExecutionHostId: null,
           executionHostAutoPlacement: false,
         });
+        const [committedIntent] = await db
+          .select({ manifestSnapshot: projectRegistrationIntents.manifestSnapshot })
+          .from(projectRegistrationIntents)
+          .where(eq(projectRegistrationIntents.id, imported.intentId));
+        expect(committedIntent?.manifestSnapshot).toBeNull();
         const [attempt] = await db
           .select()
           .from(projectDependencyAttempts)
@@ -430,7 +456,13 @@ it("IT-RPS-05 IT-EDGE-RPS-05 confirms the current head once, hands off to the ow
       { targetOwnerId: owner },
     );
   } finally {
+    session.id = "";
     if (previous) registerApplicationLifecycle(previous);
+    else
+      Reflect.deleteProperty(
+        globalThis,
+        Symbol.for("maister.application-lifecycle.v1"),
+      );
     await closeDb();
     vi.unstubAllEnvs();
     await database.stop();

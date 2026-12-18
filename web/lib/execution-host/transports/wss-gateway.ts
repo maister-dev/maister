@@ -81,6 +81,10 @@ import {
   readWssReply,
 } from "../../../../runtime/execution-host-control";
 import {
+  connectorCapabilities,
+  workloadVariants,
+} from "../../../../runtime/execution-host-profile";
+import {
   MULTI_WINDOW_FINAL_REPLY_DEADLINE_MS,
   MULTI_WINDOW_OBJECT_UPLOAD_CAPABILITY,
   OBJECT_DATA_PROTOCOL,
@@ -220,6 +224,7 @@ export function createExecutionHostWssGateway(
   });
 
   function release(attachment: WssAttachment): void {
+    capabilityRefresher.forget(attachment.hostId);
     const cleanup = closeWssAttachment(db, attachment).catch(
       (error: unknown) => {
         log.error(
@@ -594,10 +599,84 @@ export function createExecutionHostWssGateway(
     );
   }
 
+  async function handleLedgerFaultReply(
+    result: ExecutionHostReadResult,
+    effectiveOperations: readonly string[],
+    operation: ExecutionHostLedgerOperation,
+    commandId: string,
+    attempt?: ExecutionCommand,
+  ): Promise<void> {
+    // Both relay owners have already bound the disposition to their exact frame.
+    if (
+      result.status !== 503 ||
+      !result.body ||
+      typeof result.body !== "object" ||
+      !("correlationId" in result.body) ||
+      typeof result.body.correlationId !== "string"
+    )
+      return;
+    const fault = readLedgerFault(
+      result,
+      effectiveOperations,
+      result.body.correlationId,
+      commandId,
+    );
+    if (fault?.outcome === "unknown")
+      throw unknownCommandOutcome(operation, fault.reason);
+    if (fault?.outcome === "not_sent") {
+      const refusal = new MaisterError(
+        "EXECUTOR_UNAVAILABLE",
+        "The connector refused local admission before dispatch",
+        {
+          details: {
+            reason: fault.reason,
+            operation,
+            transport: "not_sent",
+          },
+        },
+      );
+      await recordOutboundPreflightRefusal(db, attempt, refusal);
+      throw refusal;
+    }
+  }
+
+  function permitsProjectRelayOperation(
+    effective: readonly string[],
+    operation: ProjectOperationRelay["operation"],
+  ): boolean {
+    if (!effective.includes(operation)) return false;
+    if (operation === "transferProjectWindow")
+      return effective.includes(workloadVariants.transferProjectWindow.token);
+    if (operation === "inspectRegistrationSource")
+      return (
+        effective.includes(workloadVariants.inspectRegistrationSource.token) &&
+        effective.includes(connectorCapabilities.slots)
+      );
+    if (operation === "probeProjectMcp")
+      return effective.includes(connectorCapabilities.slots);
+    if (operation === "runProjectSetup")
+      return (
+        effective.includes(workloadVariants.runProjectSetup.token) &&
+        effective.includes(connectorCapabilities.slots)
+      );
+    if (
+      operation === "manageProjectRemotes" ||
+      operation === "disposeProjectCheckout" ||
+      operation === "persistProjectConfig" ||
+      operation === "pushProjectConfig"
+    )
+      return (
+        effective.includes(workloadVariants.manageProjectRemotes.token) &&
+        effective.includes(connectorCapabilities.slots)
+      );
+    return true;
+  }
+
   async function deliverLedgerCommand(
     hostId: string,
     request: ExecutionHostLedgerRelay,
     attempt?: ExecutionCommand,
+    control?: ExecutionHostControl,
   ): Promise<ExecutionHostReadResult> {
     const lease = await readActiveDeliveryLease(db, hostId);
 
@@ -608,7 +687,10 @@ export function createExecutionHostWssGateway(
       await recordOutboundPreflightRefusal(db, attempt, refusal);
       throw refusal;
     }
-    if (!lease.effectiveOperations.includes(request.operation)) {
+    const permitted = control
+      ? permitsExecutionHostControl(lease.effectiveOperations, control)
+      : lease.effectiveOperations.includes(request.operation);
+    if (!permitted) {
       const refusal = new MaisterError("EXECUTOR_UNAVAILABLE", "The original execution host is waiting for a capable transport", {
         details: { reason: "waiting_for_transport_capability", transport: "not_sent", hostId, operation: request.operation, mode: lease.mode },
       });
@@ -623,19 +705,13 @@ export function createExecutionHostWssGateway(
     const result = await delivery.catch((cause: unknown) => {
       throw unknownCommandOutcome(request.operation, "network", cause);
     });
-    // Both relay owners have already bound the disposition to their exact frame.
-    if (result.status === 503 && result.body && typeof result.body === "object" &&
-        "correlationId" in result.body && typeof result.body.correlationId === "string") {
-      const fault = readLedgerFault(result, lease.effectiveOperations, result.body.correlationId, request.arguments[0]);
-      if (fault?.outcome === "unknown") throw unknownCommandOutcome(request.operation, fault.reason);
-      if (fault?.outcome === "not_sent") {
-        const refusal = new MaisterError("EXECUTOR_UNAVAILABLE", "The connector refused local admission before dispatch", {
-          details: { reason: fault.reason, operation: request.operation, transport: "not_sent" },
-        });
-        await recordOutboundPreflightRefusal(db, attempt, refusal);
-        throw refusal;
-      }
-    }
+    await handleLedgerFaultReply(
+      result,
+      lease.effectiveOperations,
+      request.operation,
+      request.arguments[0],
+      attempt,
+    );
     return result;
   }
 
@@ -649,7 +725,7 @@ export function createExecutionHostWssGateway(
     const { target } = witness;
     const result =
       (await recoverLedgerReply(hostId, request, witness)) ??
-      (await deliverLedgerCommand(hostId, request, witness.owner.command));
+      (await deliverLedgerCommand(hostId, request, witness.owner.command, control));
 
     if (request.operation === "deleteSession" && result.status === 404)
       return { result, target };
@@ -1433,20 +1509,30 @@ export function createExecutionHostWssGateway(
     const useMultiWindow =
       supportsMultiWindow &&
       (sizeBytes > MAX_OBJECT_RESPONSE_BYTES || sizeBytes === 0);
+    const baseReadWindow =
+      readWindow ??
+      (async (offset: number, length: number) =>
+        bytes!.subarray(offset, offset + length));
+    let preSendReadError: MaisterError | null = null;
     const source: MultiWindowUploadSource = {
       totalLength: sizeBytes,
       objectSha256: sha256,
       generation,
       assignmentId: witness.owner.command.executionAssignmentId,
       commandAttempts: witness.owner.command.attempts,
-      readWindow:
-        readWindow ??
-        (async (offset, length) => {
-          if (offset > 0) {
-            await assertUploadWitnessCurrent(hostId, upload, witness);
+      readWindow: async (offset, length) => {
+        if (offset > 0) {
+          await assertUploadWitnessCurrent(hostId, upload, witness);
+        }
+        try {
+          return await baseReadWindow(offset, length);
+        } catch (error) {
+          if (offset === 0 && error instanceof MaisterError) {
+            preSendReadError = error;
           }
-          return bytes!.subarray(offset, offset + length);
-        }),
+          throw error;
+        }
+      },
     };
     const runUploadTransport = async <T>(
       step: () => Promise<T>,
@@ -1456,7 +1542,10 @@ export function createExecutionHostWssGateway(
       } catch (error) {
         if (
           error instanceof MaisterError &&
-          error.details?.reason === OUTBOUND_RECEIPT_UNPROVEN
+          (error.details?.reason === OUTBOUND_RECEIPT_UNPROVEN ||
+            error.details?.reason === "runtime_object_integrity_mismatch" ||
+            error.details?.reason === "runtime_object_upload_interrupted" ||
+            error === preSendReadError)
         )
           throw error;
         throw unknownCommandOutcome("uploadRuntimeObject", "network", error);
@@ -1484,6 +1573,13 @@ export function createExecutionHostWssGateway(
         relay.requestObjectUpload(hostId, lease, upload, sha256, uploadBytes),
       );
     }
+    await handleLedgerFaultReply(
+      result,
+      lease.effectiveOperations,
+      "uploadRuntimeObject",
+      commandId,
+      witness.owner.command,
+    );
     if (result.status >= 400) {
       const error = supervisorErrorToMaister(
         result.status,
@@ -1669,7 +1765,10 @@ export function createExecutionHostWssGateway(
     request: ProjectOperationRelay,
   ): Promise<ExecutionHostReadResult> {
     const lease = await readActiveDeliveryLease(db, hostId);
-    if (!lease || !lease.effectiveOperations.includes(request.operation))
+    if (
+      !lease ||
+      !permitsProjectRelayOperation(lease.effectiveOperations, request.operation)
+    )
       throw unavailable(
         "execution_host_operation_unavailable",
         "Project operation unavailable on this host",

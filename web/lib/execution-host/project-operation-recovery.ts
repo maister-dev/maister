@@ -19,6 +19,7 @@ import {
 } from "@/lib/db/schema";
 import { isMaisterError } from "@/lib/errors";
 import { dispatchProjectOperation } from "./client";
+import { transportForSelectedHostId } from "./default-transport";
 import { databaseNow } from "./enrollment/invitations";
 import {
   hasActiveDeliveryLease,
@@ -102,6 +103,8 @@ async function deferDelivery(
       withdrawn &&
       row.purpose !== "config_commit" &&
       row.purpose !== "config_push" &&
+      row.purpose !== "checkout_disposal" &&
+      row.purpose !== "dependency_setup" &&
       stage === "before_send" &&
       request.operation === "transferProjectWindow" &&
       row.completedAt &&
@@ -116,6 +119,9 @@ async function deferDelivery(
       : unsent
         ? "queued"
         : "reconciliation_required";
+    if (state === "failed" && row.purpose === "dependency_setup") {
+      await settleDependencySetup(tx, row, "failed", now);
+    }
     await tx
       .update(ops)
       .set({
@@ -136,9 +142,13 @@ async function deferDelivery(
   });
 }
 
-async function deliver(db: Db, hostId: string, request: ProjectOperationRelay) {
+async function deliver(
+  db: Db,
+  transport: Parameters<typeof dispatchProjectOperation>[0],
+  request: ProjectOperationRelay,
+) {
   if (request.operation === "retireProjectOperation")
-    return dispatchProjectOperation(db, hostId, request);
+    return dispatchProjectOperation(transport, request);
   const timer = setInterval(() => {
     void renewProjectClaim(db, request)
       .then((renewed) => {
@@ -157,7 +167,7 @@ async function deliver(db: Db, hostId: string, request: ProjectOperationRelay) {
   }, 25_000);
   timer.unref();
   try {
-    return await dispatchProjectOperation(db, hostId, request);
+    return await dispatchProjectOperation(transport, request);
   } finally {
     clearInterval(timer);
   }
@@ -181,6 +191,7 @@ export async function reconcileProjectOperation(
     let stage: "before_send" | "possibly_sent" = "before_send";
     try {
       if (await applyStoredResult(db, request)) continue;
+      const transport = await transportForSelectedHostId(db, row.executionHostId);
       if (
         request.operation === "manageProjectRemotes" ||
         request.operation === "probeProjectMcp" ||
@@ -198,7 +209,7 @@ export async function reconcileProjectOperation(
         request.operation === "probeProjectMcp" ||
         request.operation === "runProjectSetup"
       ) {
-        const input = await deliver(db, row.executionHostId, {
+        const input = await deliver(db, transport, {
           operation: "transferProjectWindow",
           arguments: request.arguments,
         });
@@ -206,7 +217,7 @@ export async function reconcileProjectOperation(
           throw new Error("Sealed project input was not delivered");
       }
       stage = "possibly_sent";
-      const result = await deliver(db, row.executionHostId, request);
+      const result = await deliver(db, transport, request);
       if (
         request.operation === "getProjectOperationReceipt" &&
         result.status === 404 &&
@@ -220,7 +231,7 @@ export async function reconcileProjectOperation(
         await recordProjectReply(
           db,
           settle,
-          await deliver(db, row.executionHostId, settle),
+          await deliver(db, transport, settle),
         );
         continue;
       }

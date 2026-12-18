@@ -130,20 +130,6 @@ export async function registerNodeRuntime(): Promise<void> {
     throw err;
   }
 
-  // Accepted configuration intents recover independently of execution-host readiness.
-  try {
-    const { getDb } = await import("@/lib/db/client");
-    const { recoverProjectConfigurations } =
-      await import("@/lib/project-config-persistence/reconcile");
-
-    await recoverProjectConfigurations(getDb());
-  } catch (error) {
-    configurationRecoveryLog.error(
-      { errorType: error instanceof Error ? error.name : typeof error },
-      "configuration startup recovery requires attention",
-    );
-  }
-
   // ADR-166 D8: register the local execution host FIRST (identity-change
   // policy under the active row's lock; unreachable → readiness
   // `unavailable`, never a boot failure), then close the command crash
@@ -320,7 +306,7 @@ export async function registerNodeRuntime(): Promise<void> {
     drain: async () => {
       const results = await draining;
 
-      await packageBootstrap;
+      await Promise.all([packageBootstrap, projectRecovery]);
       const failures =
         results?.filter((result) => result.status === "rejected") ?? [];
 
@@ -333,17 +319,6 @@ export async function registerNodeRuntime(): Promise<void> {
       await closeDb();
     },
   });
-
-  // Delivery recovery needs the outbound transport installed above.
-  try {
-    const { recoverProjectOperations } = await import("@/lib/execution-host/project-operation-recovery");
-    await recoverProjectOperations(getGatewayDb());
-  } catch (error) {
-    configurationRecoveryLog.error(
-      { errorType: error instanceof Error ? error.name : typeof error },
-      "project operation startup recovery requires attention",
-    );
-  }
 
   // ADR-088: fire-and-forget package bootstrap — first ensure the env-driven
   // default package source row(s) exist (insert-only, idempotent, honors admin
@@ -364,4 +339,32 @@ export async function registerNodeRuntime(): Promise<void> {
         err instanceof Error ? err.message : String(err),
       );
     });
+
+  // Both recovery passes can dispatch a host operation. Install the outbound
+  // lifecycle first and give shutdown a barrier before yielding control.
+  const projectRecovery = (async () => {
+    try {
+      const { recoverProjectConfigurations } =
+        await import("@/lib/project-config-persistence/reconcile");
+
+      await recoverProjectConfigurations(getGatewayDb());
+    } catch (error) {
+      configurationRecoveryLog.error(
+        { errorType: error instanceof Error ? error.name : typeof error },
+        "configuration startup recovery requires attention",
+      );
+    }
+
+    try {
+      const { recoverProjectOperations } = await import("@/lib/execution-host/project-operation-recovery");
+      await recoverProjectOperations(getGatewayDb());
+    } catch (error) {
+      configurationRecoveryLog.error(
+        { errorType: error instanceof Error ? error.name : typeof error },
+        "project operation startup recovery requires attention",
+      );
+    }
+  })();
+
+  await projectRecovery;
 }

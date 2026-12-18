@@ -241,19 +241,28 @@ export async function readyInteractiveProjectRunnerIds(
     .select()
     .from(executionHosts)
     .where(inArray(executionHosts.id, hostIds));
+  const [project] = hosts.some((host) => host.kind === "local_direct")
+    ? await db
+        .select({ sourceKind: projects.sourceKind })
+        .from(projects)
+        .where(eq(projects.id, projectId))
+        .limit(1)
+    : [];
+  const directAllowed = project?.sourceKind !== "remote";
   if (hosts.some((host) => host.kind === "outbound"))
     await noteInteractiveRunnerDemand(db, projectId, runnerIds);
-  const enabled = hosts.some((host) => host.kind === "local_direct")
-    ? await db
-        .select()
-        .from(platformAcpRunners)
-        .where(
-          and(
-            eq(platformAcpRunners.enabled, true),
-            inArray(platformAcpRunners.id, runnerIds),
-          ),
-        )
-    : [];
+  const enabled =
+    directAllowed && hosts.some((host) => host.kind === "local_direct")
+      ? await db
+          .select()
+          .from(platformAcpRunners)
+          .where(
+            and(
+              eq(platformAcpRunners.enabled, true),
+              inArray(platformAcpRunners.id, runnerIds),
+            ),
+          )
+      : [];
   for (const host of hosts) {
     if (host.retiredAt) continue;
     if (host.kind === "outbound") {
@@ -269,6 +278,7 @@ export async function readyInteractiveProjectRunnerIds(
       if (!evidence.current) continue;
       for (const [id, reason] of evidence.current) if (!reason) ids.add(id);
     } else {
+      if (!directAllowed) continue;
       const direct = configuredExecutionEndpointForHost(host.hostKey);
       if (
         !direct ||

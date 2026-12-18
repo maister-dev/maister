@@ -177,7 +177,7 @@ async function checkManagedAuthority(
         if (scenario === "config") {
           // Leave room for a complete command exchange before testing actual expiry on immutable reviews.
           await db.execute(sql`CREATE FUNCTION shorten_review() RETURNS trigger LANGUAGE plpgsql AS $$
-          BEGIN NEW.expires_at=clock_timestamp()+interval '10 seconds'; RETURN NEW; END $$`);
+          BEGIN NEW.expires_at=clock_timestamp()+interval '8 seconds'; RETURN NEW; END $$`);
           await db.execute(
             sql`CREATE TRIGGER short_review BEFORE INSERT ON project_config_persist_operations FOR EACH ROW EXECUTE FUNCTION shorten_review()`,
           );
@@ -616,9 +616,19 @@ async function checkManagedAuthority(
             ).toEqual(lastOperation);
             // This fixture substitutes the gateway, so heartbeat the real WSS lease across review expiry.
             await renewWssAttachment(second, attachment);
-            await db.execute(
-              sql`SELECT pg_sleep(greatest(0,extract(epoch from (expires_at-clock_timestamp())))) FROM project_config_push_intents WHERE id=${push.pushPreviewId}`,
-            );
+            for (;;) {
+              const {
+                rows: [wait],
+              } = await db.execute<{ remaining: number }>(
+                sql`SELECT greatest(0, extract(epoch from (expires_at - clock_timestamp())) + 0.05)::float8 AS remaining FROM project_config_push_intents WHERE id=${push.pushPreviewId}`,
+              );
+              const remaining = wait?.remaining ?? 0;
+              if (remaining <= 0) break;
+              await db.execute(
+                sql`SELECT pg_sleep(${Math.min(remaining, 3)})`,
+              );
+              await renewWssAttachment(second, attachment);
+            }
             await renewWssAttachment(second, attachment);
             await recoverProjectOperations(second);
             const terminal = {
@@ -664,7 +674,10 @@ async function checkManagedAuthority(
             ).toMatchObject({ state: "failed" });
             await expect(
               projectWorkloadControl(db, lease, lost),
-            ).rejects.toThrow();
+            ).rejects.toMatchObject({
+              code: "CONFLICT",
+              details: { reason: "non_run_operation_conflict" },
+            });
             expect(
               await queueProjectFetch(second, {
                 ...request,
@@ -674,6 +687,11 @@ async function checkManagedAuthority(
             ).not.toBe(missing);
           } finally {
             if (previous) registerApplicationLifecycle(previous);
+            else
+              Reflect.deleteProperty(
+                globalThis,
+                Symbol.for("maister.application-lifecycle.v1"),
+              );
           }
           return;
         }
@@ -776,14 +794,20 @@ async function checkManagedAuthority(
         }
         await expect(
           projectWorkloadControl(db, { ...lease, storeId: "changed" }, active),
-        ).rejects.toThrow();
+        ).rejects.toMatchObject({
+          code: "CONFLICT",
+          details: { reason: "non_run_operation_conflict" },
+        });
         await expect(
           readProjectStatus(
             second,
-            { ...authority, projectId: randomUUID() },
+            { ...authority, projectId: fixture.projectId },
             id,
           ),
-        ).rejects.toThrow();
+        ).rejects.toMatchObject({
+          code: "CONFLICT",
+          details: { reason: "non_run_operation_conflict" },
+        });
         await db
           .update(projectHostOperations)
           .set({
@@ -922,10 +946,16 @@ async function checkManagedAuthority(
           .from(projectTransferWindows)
           .where(eq(projectTransferWindows.ticketId, window.ticketId));
         if (!issued) throw new Error("Missing transfer ticket");
+        const {
+          rows: [expRow],
+        } = await db.execute<{ exp: Date | string }>(
+          sql`SELECT clock_timestamp() + interval '250 milliseconds' AS exp`,
+        );
+        const expiredAt = new Date(expRow.exp);
         const expired = {
           ...window,
           ticketId: randomUUID(),
-          expiresAt: new Date(Date.now() - 10000).toISOString(),
+          expiresAt: expiredAt.toISOString(),
         };
         await db
           .delete(projectTransferWindows)
@@ -933,8 +963,9 @@ async function checkManagedAuthority(
         await db.insert(projectTransferWindows).values({
           ...issued,
           ticketId: expired.ticketId,
-          expiresAt: new Date(expired.expiresAt),
+          expiresAt: expiredAt,
         });
+        await db.execute(sql`SELECT pg_sleep(0.35)`);
         await expect(
           redeemProjectWindow(db, redemption(data, expired), expired.ticketId),
         ).rejects.toThrow();
@@ -1266,9 +1297,92 @@ async function checkManagedAuthority(
             ).toMatchObject({ state: "succeeded" });
           } finally {
             if (previous) registerApplicationLifecycle(previous);
+            else
+              Reflect.deleteProperty(
+                globalThis,
+                Symbol.for("maister.application-lifecycle.v1"),
+              );
           }
           return;
         }
+        const sealedUnapplied = await queueProjectFetch(db, {
+          ...request,
+          decisionId: randomUUID(),
+        });
+        const sealedClaim = await claimProjectOperation(
+          second,
+          sealedUnapplied,
+        );
+        if (!sealedClaim) throw new Error("Missing sealed unapplied claim");
+        const sealedControl = await projectWorkloadControl(
+          db,
+          lease,
+          sealedClaim,
+        );
+        if (sealedControl.operation !== "manageProjectRemotes")
+          throw new Error("Missing sealed unapplied fetch");
+        const sealedData = Buffer.from(
+          JSON.stringify({
+            operationId: sealedUnapplied,
+            projectId,
+            checkoutGeneration: 1,
+            branch: "refs/heads/" + project.mainBranch,
+            fence: sealedControl.arguments[0].fence,
+            head: request.expectedHead,
+            observed: request.expectedHead,
+          }),
+        );
+        const sealedResult = {
+          objectId: randomUUID(),
+          byteLength: sealedData.length,
+          sha256: createHash("sha256").update(sealedData).digest("hex"),
+        };
+        await recordProjectReply(db, sealedClaim, {
+          status: 202,
+          body: {
+            ...receipt,
+            operationId: sealedUnapplied,
+            requestDigest: sealedControl.arguments[0].requestDigest,
+            phase: "completed",
+            result: sealedResult,
+          },
+        });
+        const sealedWindowClaim = await claimProjectOperation(
+          second,
+          sealedUnapplied,
+        );
+        if (!sealedWindowClaim)
+          throw new Error("Missing sealed unapplied transfer claim");
+        const sealedTicket = await projectWorkloadControl(
+          db,
+          lease,
+          sealedWindowClaim,
+        );
+        if (sealedTicket.operation !== "transferProjectWindow")
+          throw new Error("Missing sealed unapplied window");
+        expect(
+          (
+            await redeemProjectWindow(
+              second,
+              redemption(sealedData, sealedTicket.arguments[0]),
+              sealedTicket.arguments[0].ticketId,
+            )
+          ).status,
+        ).toBe(204);
+        // Verify an unapplied sealed object cannot be read once actor authority is revoked.
+        await db.execute(
+          sql`UPDATE users SET role='viewer' WHERE id=${actorId}`,
+        );
+        await expect(
+          readSealedProjectObject(second, sealedUnapplied, sealedResult),
+        ).rejects.toMatchObject({
+          code: "UNAUTHORIZED",
+        });
+        await db.execute(
+          sql`UPDATE users SET role='admin' WHERE id=${actorId}`,
+        );
+        expect(await applyStoredResult(second, sealedWindowClaim)).toBe(true);
+
         const withheld = await queueProjectFetch(db, {
           ...request,
           decisionId: randomUUID(),
@@ -1309,7 +1423,10 @@ async function checkManagedAuthority(
             redemption(data, denied),
             denied.ticketId,
           ),
-        ).rejects.toThrow();
+        ).rejects.toMatchObject({
+          code: "CONFLICT",
+          details: { reason: "non_run_operation_conflict" },
+        });
         await db
           .update(projectHostOperations)
           .set({
@@ -1324,10 +1441,16 @@ async function checkManagedAuthority(
         });
         await expect(
           queueProjectFetch(db, { ...request, decisionId: randomUUID() }),
-        ).rejects.toThrow();
+        ).rejects.toMatchObject({
+          code: "UNAUTHORIZED",
+          details: { reason: "project_binding_required" },
+        });
         await expect(
           readSealedProjectObject(second, id, result),
-        ).rejects.toThrow();
+        ).rejects.toMatchObject({
+          status: 409,
+          reason: "project_transfer_expired",
+        });
         expect(
           (await projectWorkloadControl(second, lease, retirement)).operation,
         ).toBe("retireProjectOperation");

@@ -42,6 +42,7 @@ import { WorkspaceCommandReceiptSchema } from "../workspace-prepare-schema";
 
 import { ExecutionEventProjectionError } from "./projector";
 import { abandonActiveScratchCapturesInTx } from "@/lib/scratch-runs/pending-settlement";
+import { closeOpenScratchPermissions } from "@/lib/scratch-runs/open-permissions";
 import { RELEASED_LIFECYCLE_CLAIM } from "@/lib/runs/lifecycle-claim";
 
 import {
@@ -59,10 +60,59 @@ import {
   runs,
   scratchRuns,
   scratchTurnInputCaptures,
+  scratchTurnInputItems,
   workspaces,
 } from "@/lib/db/schema";
 
 const gitLog = pino({ name: "workspace-git-projection" });
+
+async function canSettlePendingScratchInline(
+  tx: Db,
+  runId: string,
+  assignmentId: string,
+): Promise<boolean> {
+  const [activePublisher] = await tx
+    .select({ id: scratchTurnInputCaptures.id })
+    .from(scratchTurnInputCaptures)
+    .where(
+      and(
+        eq(scratchTurnInputCaptures.runId, runId),
+        eq(scratchTurnInputCaptures.state, "publishing"),
+        sql`${scratchTurnInputCaptures.leaseExpiresAt} > clock_timestamp()`,
+      ),
+    )
+    .limit(1);
+  if (activePublisher) return false;
+
+  const [reservedItem] = await tx
+    .select({ id: scratchTurnInputItems.id })
+    .from(scratchTurnInputItems)
+    .where(
+      and(
+        eq(scratchTurnInputItems.runId, runId),
+        sql`${scratchTurnInputItems.runtimeObjectId} IS NOT NULL`,
+      ),
+    )
+    .limit(1);
+  if (reservedItem) return false;
+
+  const [inflightUpload] = await tx
+    .select({ id: executionCommands.id })
+    .from(executionCommands)
+    .where(
+      and(
+        eq(executionCommands.runId, runId),
+        eq(executionCommands.executionAssignmentId, assignmentId),
+        inArray(executionCommands.kind, [
+          "runtime_object.reserve",
+          "runtime_object.upload",
+        ]),
+        sql`(${executionCommands.state} IN ('queued','delivering','accepted') OR ${executionCommands.transportState} IN ('unknown','reconciliation_required'))`,
+      ),
+    )
+    .limit(1);
+  return !inflightUpload;
+}
 
 function inconsistent(): ExecutionEventProjectionError {
   return new ExecutionEventProjectionError(
@@ -433,6 +483,16 @@ export async function applyWorkspaceEvidence(
         .set({ gitRecoveryClaim: null })
         .where(eq(workspaces.runId, run.id));
     }
+    if (
+      recovery.action === "restart" &&
+      receipt.operationId === "stageCRestore" &&
+      receipt.phase === "rejected"
+    ) {
+      await tx
+        .update(workspaces)
+        .set({ gitRecoveryClaim: null })
+        .where(eq(workspaces.runId, run.id));
+    }
     // This records the host fact. New attempts must independently reauthorize.
   }
 
@@ -471,53 +531,66 @@ export async function applyWorkspaceEvidence(
     if (isPendingScratchPrepFailure) {
       const occurredAt = new Date(event.occurredAt);
       const reason = "workspace_preparation_refused";
-      await tx
-        .update(runs)
-        .set({ status: "Failed", endedAt: occurredAt })
-        .where(eq(runs.id, run.id));
-      await tx
-        .update(scratchRuns)
-        .set({
-          dialogStatus: "Crashed",
-          preCreateStage: "blocked",
-          preCreateLeaseToken: null,
-          preCreateLeaseExpiresAt: null,
-          errorCode: "PRECONDITION",
-          errorMessage: reason,
-          updatedAt: occurredAt,
-        })
-        .where(eq(scratchRuns.runId, run.id));
-      await abandonActiveScratchCapturesInTx(tx, run.id, reason, occurredAt);
-      await releaseAssignmentForRun(tx, run.id, reason);
-      if (run.projectId) {
-        await emitWebhookEvent({
-          db: tx,
-          type: "run.failed",
-          projectId: run.projectId,
-          runId: run.id,
-          data: { errorCode: "PRECONDITION" },
-        });
-        await emitDomainEvent({
-          db: tx,
-          kind: "run.failed",
-          ...runDomainEventScope(run),
-          runId: run.id,
-          taskId: run.taskId,
-          actor: { type: "system", id: null },
-          parentRunId: run.parentRunId,
-          cause: {
-            code: "PRECONDITION",
-            reason,
-            source: "reconcile",
-          },
-          payload: {
+      if (await canSettlePendingScratchInline(tx, run.id, assignment.id)) {
+        await tx
+          .update(runs)
+          .set({ status: "Failed", endedAt: occurredAt })
+          .where(eq(runs.id, run.id));
+        await tx
+          .update(scratchRuns)
+          .set({
+            dialogStatus: "Crashed",
+            preCreateStage: "blocked",
+            preCreateLeaseToken: null,
+            preCreateLeaseExpiresAt: null,
+            preCreateNextAttemptAt: null,
+            errorCode: "PRECONDITION",
+            errorMessage: reason,
+            errorMetadata: { reason, stage: "pending_workspace" },
+            updatedAt: occurredAt,
+          })
+          .where(eq(scratchRuns.runId, run.id));
+        await closeOpenScratchPermissions(tx, run.id, occurredAt);
+        await abandonActiveScratchCapturesInTx(tx, run.id, reason, occurredAt);
+        await releaseAssignmentForRun(tx, run.id, reason);
+        if (run.projectId) {
+          await emitWebhookEvent({
+            db: tx,
+            type: "run.failed",
+            projectId: run.projectId,
+            runId: run.id,
+            data: { errorCode: "PRECONDITION" },
+          });
+          await emitDomainEvent({
+            db: tx,
+            kind: "run.failed",
+            ...runDomainEventScope(run),
             runId: run.id,
             taskId: run.taskId,
-            flowId: run.flowId,
-            runKind: run.runKind,
-            reason: "PRECONDITION",
-          },
-        });
+            actor: { type: "system", id: null },
+            parentRunId: run.parentRunId,
+            cause: {
+              code: "PRECONDITION",
+              reason,
+              source: "reconcile",
+            },
+            payload: {
+              runId: run.id,
+              taskId: run.taskId,
+              flowId: run.flowId,
+              runKind: run.runKind,
+              reason: "PRECONDITION",
+            },
+          });
+        }
+      } else {
+        await tx
+          .update(scratchRuns)
+          .set({
+            preCreateNextAttemptAt: sql`clock_timestamp()`,
+            updatedAt: occurredAt,
+          })
+          .where(eq(scratchRuns.runId, run.id));
       }
     }
     return;
@@ -609,9 +682,23 @@ export async function applyWorkspaceEvidence(
       const reason = command.payload.workload === "setup"
         ? "workspace_setup_failed"
         : "workspace_requirement_failed";
+      const occurredAt = new Date(event.occurredAt);
+      if (
+        run.runKind === "scratch" &&
+        !(await canSettlePendingScratchInline(tx, run.id, assignment.id))
+      ) {
+        await tx
+          .update(scratchRuns)
+          .set({
+            preCreateNextAttemptAt: sql`clock_timestamp()`,
+            updatedAt: occurredAt,
+          })
+          .where(eq(scratchRuns.runId, run.id));
+        return;
+      }
       await tx
         .update(runs)
-        .set({ status: "Failed", endedAt: new Date(event.occurredAt) })
+        .set({ status: "Failed", endedAt: occurredAt })
         .where(eq(runs.id, run.id));
       if (run.runKind === "scratch") {
         await tx
@@ -621,12 +708,15 @@ export async function applyWorkspaceEvidence(
             preCreateStage: "blocked",
             preCreateLeaseToken: null,
             preCreateLeaseExpiresAt: null,
+            preCreateNextAttemptAt: null,
             errorCode: "PRECONDITION",
             errorMessage: reason,
-            updatedAt: new Date(event.occurredAt),
+            errorMetadata: { reason, stage: "pending_workspace" },
+            updatedAt: occurredAt,
           })
           .where(eq(scratchRuns.runId, run.id));
-        await abandonActiveScratchCapturesInTx(tx, run.id, reason, new Date(event.occurredAt));
+        await closeOpenScratchPermissions(tx, run.id, occurredAt);
+        await abandonActiveScratchCapturesInTx(tx, run.id, reason, occurredAt);
       }
       await releaseAssignmentForRun(tx, run.id, reason);
       await emitWebhookEvent({

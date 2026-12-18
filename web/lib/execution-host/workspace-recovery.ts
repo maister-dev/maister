@@ -12,7 +12,13 @@ import {
   dirtyRecoverySchema,
   type DirtyRecovery,
 } from "../../../runtime/workspace-recovery";
-import { runs, workspaces, hitlRequests, nodeAttempts } from "@/lib/db/schema";
+import {
+  gateChatTurns,
+  hitlRequests,
+  nodeAttempts,
+  runs,
+  workspaces,
+} from "@/lib/db/schema";
 import { readAddressedWorkspaceChangeSummary } from "./workspace-preparation";
 import { loadNodeRestartCheckpointPreview } from "@/lib/runs/node-restart-checkpoint";
 import { loadFailedNodeRestartTarget } from "@/lib/runs/failed-node-restart";
@@ -53,6 +59,11 @@ async function priorRecovery(
     prior.recovery.claimId === input.previewToken &&
     prior.recovery.fence === workspace.retainedFence
   ) {
+    if (
+      (command.state === "failed" || command.state === "fenced") &&
+      command.transportState !== "reconciliation_required"
+    )
+      return null;
     await assertTaskLaunchUserAuthority(
       db,
       workspace.projectId,
@@ -234,11 +245,23 @@ export async function reserveDirtyDecision(
           eq(hitlRequests.kind, "human"),
           isNull(hitlRequests.respondedAt),
           isNull(hitlRequests.response),
+          isNull(hitlRequests.supersededAt),
           isNull(hitlRequests.dirtyResolution),
         ),
       )
       .for("update");
     if (!pause) staleRecovery();
+    const [pendingChat] = await tx
+      .select({ id: gateChatTurns.id })
+      .from(gateChatTurns)
+      .where(
+        and(
+          eq(gateChatTurns.hitlRequestId, pause.id),
+          eq(gateChatTurns.state, "pending"),
+        ),
+      )
+      .limit(1);
+    if (pendingChat) staleRecovery();
     await tx
       .select({ id: workspaces.id })
       .from(workspaces)
@@ -281,6 +304,9 @@ export async function reserveDirtyDecision(
       original.workspace.retainedFence !== w.retainedFence
     )
       staleRecovery();
+    await assertTaskLaunchUserAuthority(tx, w.projectId, actorId, [
+      "answerHitl",
+    ]);
     const [attempt, other] = await tx
       .select({ id: nodeAttempts.id })
       .from(nodeAttempts)

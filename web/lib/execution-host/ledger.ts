@@ -158,15 +158,22 @@ export async function issueCommand<TPayload>(
       : undefined;
   if (
     input.host.kind === "outbound" &&
-    input.kind === "session.steer" &&
+    isPrivateCommandKind(input.kind) &&
     (!lease || !acceptsPrivateRequest(input.kind, lease.effectiveOperations))
   )
     throw new MaisterError(
       "EXECUTOR_UNAVAILABLE",
-      "The assigned supervisor no longer accepts steering",
+      input.kind === "session.steer"
+        ? "The assigned supervisor no longer accepts steering"
+        : "The execution host channel is unavailable for this private command",
       {
         details: {
-          reason: "steer_unsupported",
+          reason:
+            input.kind === "session.steer"
+              ? "steer_unsupported"
+              : !lease
+                ? "host_channel_unavailable"
+                : "host_transport_operations_unavailable",
           transport: "not_sent",
           hostId: input.host.id,
         },

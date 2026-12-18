@@ -343,7 +343,7 @@ function receiptStatus(operation: ProjectOperationRelay["operation"]): number {
     : 200;
 }
 
-function resumableWriter(row: Operation, now: Date): boolean {
+function isResumableWriterRow(row: Operation): boolean {
   return (
     [
       "remote_mutation",
@@ -353,12 +353,15 @@ function resumableWriter(row: Operation, now: Date): boolean {
     ].includes(row.purpose) &&
     row.acceptedAt !== null &&
     !row.completedAt &&
-    row.deadlineAt > now &&
     row.receiptRef !== null &&
     ["accepted", "indeterminate"].includes(
       readProjectReceipt(row.receiptRef).phase,
     )
   );
+}
+
+function resumableWriter(row: Operation, now: Date): boolean {
+  return row.deadlineAt > now && isResumableWriterRow(row);
 }
 
 export async function claimProjectOperation(
@@ -485,7 +488,7 @@ function matchesClaim(
             relay.operation === "transferProjectWindow")) &&
         (row.state === "delivering" ||
           (row.state === "reconciliation_required" &&
-            resumableWriter(row, now))))
+            isResumableWriterRow(row))))
   );
 }
 
@@ -612,7 +615,9 @@ function matchingReply(
   )
     conflict();
   if (
-    row.purpose === "mcp_probe" &&
+    (row.purpose === "mcp_probe" ||
+      row.purpose === "dependency_setup" ||
+      row.purpose === "checkout_disposal") &&
     receipt.phase === "completed" &&
     (receipt.result.objectId !== row.id ||
       receipt.result.byteLength !== 0 ||
@@ -638,7 +643,7 @@ async function applyProjectResult(
   } else if (row.purpose === "checkout_disposal") {
     if (receipt.result.byteLength !== 0 || receipt.result.objectId !== row.id)
       conflict();
-    await activeDisposal(tx, row);
+    await activeDisposal(tx, row, { settled: true });
   } else {
     const bytes = await readSealedProjectObject(tx, row.id, receipt.result);
     if (row.purpose === "registration_inspect") {
@@ -684,6 +689,12 @@ export async function applyStoredResult(
         AND operation_id=${row.id} AND sealed_at IS NOT NULL`);
     if (!sealed.rows.length && receipt.result.byteLength) {
       // Recheck before forwarding a ticket request, even if no gateway is reachable.
+      if (
+        row.purpose === "mcp_probe" ||
+        row.purpose === "dependency_setup" ||
+        row.purpose === "checkout_disposal"
+      )
+        conflict();
       if (row.purpose === "registration_inspect")
         await activeInspection(tx, row);
       else if (row.purpose === "config_commit" || row.purpose === "config_push")
@@ -951,7 +962,10 @@ export async function retryProjectOperation(
     const now = await databaseNow(tx);
     if (
       row?.purpose === "checkout_disposal" &&
-      (row.state === "cancelled" || (row.state === "failed" && row.retiredAt))
+      (row.state === "cancelled" ||
+        (row.state === "failed" &&
+          row.errorReason === "source_unavailable" &&
+          row.retiredAt))
     )
       return renewCancelledDisposal(tx, row);
     if (

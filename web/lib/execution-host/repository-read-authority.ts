@@ -119,6 +119,22 @@ export async function requireRepositoryRead(
   return lease;
 }
 
+export function parseRepositoryPage(body: unknown) {
+  try {
+    return readRepositoryPage(body);
+  } catch {
+    invalidRepositoryReply();
+  }
+}
+
+export function parseRepositoryRange(body: unknown) {
+  try {
+    return readRepositoryRange(body);
+  } catch {
+    invalidRepositoryReply();
+  }
+}
+
 export function checkRepositoryReply(
   request: RepositoryRead,
   result: ExecutionHostReadResult,
@@ -138,7 +154,7 @@ export function checkRepositoryReply(
     );
   }
   if (request.operation !== "readRepositoryBlob") {
-    const page = readRepositoryPage(result.body);
+    const page = parseRepositoryPage(result.body);
     if (
       page.commit !== request.arguments[1].commit ||
       (page.cursor && page.cursor === request.arguments[1].cursor)
@@ -146,7 +162,7 @@ export function checkRepositoryReply(
       invalidRepositoryReply();
     return;
   }
-  const range = readRepositoryRange(result.body);
+  const range = parseRepositoryRange(result.body);
   const q = request.arguments[1];
   if (
     range.offset !== q.offset ||

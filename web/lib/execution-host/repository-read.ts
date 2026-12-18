@@ -16,8 +16,6 @@ import { isSafeWorkspaceRelativeFilePath } from "../../../runtime/repository-pat
 import { GIT_OBJECT_ID } from "../../../runtime/wait-head";
 import { isWorkspaceSourceRef } from "../../../runtime/workspace-prepare";
 import {
-  readRepositoryPage,
-  readRepositoryRange,
   readRepositoryRequest,
   repositoryRequestDigest,
 } from "../../../runtime/repository-read";
@@ -27,6 +25,8 @@ import { transportForSelectedHostId } from "./default-transport";
 import {
   checkRepositoryReply,
   invalidRepositoryReply,
+  parseRepositoryPage,
+  parseRepositoryRange,
   repositorySelection,
   requireRepositoryRead,
 } from "./repository-read-authority";
@@ -55,7 +55,7 @@ async function dispatch(db: Db, request: RepositoryRead, maxBytes?: number) {
     const page =
       request.operation === "readRepositoryBlob"
         ? undefined
-        : readRepositoryPage(result.body);
+        : parseRepositoryPage(result.body);
     const range: RepositoryRange = page
       ? {
           objectId: page.entries.objectId,
@@ -68,7 +68,7 @@ async function dispatch(db: Db, request: RepositoryRead, maxBytes?: number) {
           sha256: page.entries.sha256,
           ...(page.entries.byteLength ? { ticketId: randomUUID() } : {}),
         }
-      : readRepositoryRange(result.body);
+      : parseRepositoryRange(result.body);
 
     if (
       maxBytes !== undefined &&
@@ -194,15 +194,22 @@ export async function readProjectPage(db: Db, owner: PageRead) {
   if (!page) invalidRepositoryReply();
   return db.transaction(async (tx) => {
     const bytes = await readRepositoryObject(tx, request, range.objectId);
-    const raw: unknown = bytes.length
-      ? JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes))
-      : [];
+    let raw: unknown;
+    try {
+      raw = bytes.length
+        ? JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes))
+        : [];
+    } catch {
+      invalidRepositoryReply();
+    }
     const meta = {
       commit: page.commit,
       ...(page.cursor ? { cursor: page.cursor } : {}),
     };
     if (options.view === "tags") {
-      const tags = tag.array().max(100).parse(raw);
+      const parsed = tag.array().max(100).safeParse(raw);
+      if (!parsed.success) invalidRepositoryReply();
+      const tags = parsed.data;
       const visible = new Set(
         await filterVisibleProjectBranchNames({
           db: tx,
@@ -213,13 +220,24 @@ export async function readProjectPage(db: Db, owner: PageRead) {
       );
       return { ...meta, entries: tags.filter((t) => visible.has(t.name)) };
     }
-    if (operation === "listRepositoryTree")
-      return { ...meta, entries: tree.array().max(100).parse(raw) };
-    if (operation === "readRepositoryHistory")
-      return { ...meta, entries: history.array().max(100).parse(raw) };
-    if (!options.path)
-      return { ...meta, entries: change.array().max(100).parse(raw) };
-    const entries = patch.array().max(1).parse(raw);
+    if (operation === "listRepositoryTree") {
+      const parsed = tree.array().max(100).safeParse(raw);
+      if (!parsed.success) invalidRepositoryReply();
+      return { ...meta, entries: parsed.data };
+    }
+    if (operation === "readRepositoryHistory") {
+      const parsed = history.array().max(100).safeParse(raw);
+      if (!parsed.success) invalidRepositoryReply();
+      return { ...meta, entries: parsed.data };
+    }
+    if (!options.path) {
+      const parsed = change.array().max(100).safeParse(raw);
+      if (!parsed.success) invalidRepositoryReply();
+      return { ...meta, entries: parsed.data };
+    }
+    const parsed = patch.array().max(1).safeParse(raw);
+    if (!parsed.success) invalidRepositoryReply();
+    const entries = parsed.data;
     if (entries.some((entry) => entry.path !== options.path))
       invalidRepositoryReply();
     return { ...meta, entries };
@@ -231,7 +249,8 @@ export async function projectPathExists(
   owner: RepositoryReader & { path: string },
 ): Promise<boolean> {
   const { path, ...scope } = owner;
-  filePath.parse(path);
+  if (!filePath.safeParse(path).success)
+    throw new MaisterError("CONFIG", "Invalid repository file path");
   const at = path.lastIndexOf("/");
   const name = path.slice(at + 1);
   const seen = new Set<string>();
@@ -246,7 +265,8 @@ export async function projectPathExists(
     if (page.entries.some((entry) => "name" in entry && entry.name === name))
       return true;
     cursor = page.cursor;
-    if (cursor && seen.has(cursor)) invalidRepositoryReply();
+    if (cursor && (seen.has(cursor) || seen.size >= 50))
+      invalidRepositoryReply();
     if (cursor) seen.add(cursor);
   } while (cursor);
   return false;

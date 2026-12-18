@@ -32,7 +32,11 @@ import { EnrollmentProblem } from "@/lib/execution-host/enrollment/problem";
 import { isApplicationStopping } from "@/lib/server-lifecycle";
 import { findAvailableRuntimeObjectSeal } from "../runtime-object-metadata";
 import { isMaisterError } from "@/lib/errors";
-import { readLedgerControl } from "./ledger-control";
+import {
+  readLedgerCommand,
+  readLedgerControl,
+  renderLedgerControl,
+} from "./ledger-control";
 
 type RelayIdentity = Pick<
   typeof executionHostReadRelays.$inferSelect,
@@ -426,7 +430,7 @@ export async function downloadHttpsInputRange(
         throw invalidTicket();
       if (Date.parse(offer.payload.expiresAt) <= now.getTime())
         throw staleTicket();
-      const control = await readLedgerControl(tx, lease.hostId, relay).catch(
+      const witness = await readLedgerCommand(tx, lease.hostId, relay).catch(
         (error: unknown) => {
           if (!isMaisterError(error)) throw error;
           throw new EnrollmentProblem(
@@ -436,6 +440,27 @@ export async function downloadHttpsInputRange(
           );
         },
       );
+      const mwMeta =
+        "multiWindow" in row.request &&
+        row.request.multiWindow &&
+        typeof row.request.multiWindow === "object"
+          ? (row.request.multiWindow as {
+              assignmentId?: string;
+              commandAttempts?: number;
+            })
+          : null;
+      if (
+        (mwMeta?.commandAttempts !== undefined &&
+          witness.owner.command.attempts !== mwMeta.commandAttempts) ||
+        (mwMeta?.assignmentId !== undefined &&
+          witness.owner.command.executionAssignmentId !== mwMeta.assignmentId)
+      )
+        throw new EnrollmentProblem(
+          403,
+          "resource_forbidden",
+          "The upload command attempt or assignment changed before delivery",
+        );
+      const control = renderLedgerControl(relay, witness);
       if (control.operation !== "uploadRuntimeObject")
         throw new Error("The HTTPS input relay identifies another operation");
       const { sha256, sizeBytes, generation } = control.arguments[0].payload;

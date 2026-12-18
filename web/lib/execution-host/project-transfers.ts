@@ -70,6 +70,7 @@ async function projectInput(tx: Db, operationId: string) {
     .from(ops)
     .where(eq(ops.id, operationId))
     .for("share");
+  const now = await databaseNow(tx);
   if (
     !owner ||
     (owner.purpose !== "config_commit" &&
@@ -78,8 +79,8 @@ async function projectInput(tx: Db, operationId: string) {
     owner.completedAt ||
     !owner.claimToken ||
     !owner.leaseExpiresAt ||
-    owner.leaseExpiresAt <= (await databaseNow(tx)) ||
-    owner.deadlineAt <= (await databaseNow(tx))
+    owner.leaseExpiresAt <= now ||
+    owner.deadlineAt <= now
   )
     invalid();
   if (owner.purpose === "mcp_probe") return activeMcpProbe(tx, owner);
@@ -344,26 +345,11 @@ export async function redeemProjectWindow(
   request: Request,
   ticketId: string,
 ): Promise<Response> {
-  const { offer } = await db.transaction((tx) =>
-    authorizedWindow(tx, request, ticketId),
-  );
-  let upload: Buffer | undefined;
-  if (offer.direction === "fromHost") {
-    if (
-      parseObjectContentLength(request.headers.get("content-length")) !==
-        offer.length ||
-      parseObjectDigest(request.headers.get("content-digest")) !==
-        offer.sha256 ||
-      request.headers.get("content-type") !== "application/octet-stream" ||
-      request.headers.has("content-encoding")
-    )
-      invalid();
-    const incoming = await readRange(request, offer.length, 15_000);
-    if (incoming.sha256 !== offer.sha256) invalid();
-    upload = incoming.bytes;
-  }
-  return db.transaction(async (tx) => {
-    const { ticket, object, now } = await authorizedWindow(
+  const settle = async (
+    tx: Db,
+    upload?: Buffer,
+  ): Promise<Response> => {
+    const { ticket, object, offer, now } = await authorizedWindow(
       tx,
       request,
       ticketId,
@@ -397,7 +383,24 @@ export async function redeemProjectWindow(
             "content-length": String(bytes.length),
           },
         });
-  });
+  };
+  if (request.method !== "PUT") {
+    return db.transaction((tx) => settle(tx));
+  }
+  const { offer } = await db.transaction((tx) =>
+    authorizedWindow(tx, request, ticketId),
+  );
+  if (
+    parseObjectContentLength(request.headers.get("content-length")) !==
+      offer.length ||
+    parseObjectDigest(request.headers.get("content-digest")) !== offer.sha256 ||
+    request.headers.get("content-type") !== "application/octet-stream" ||
+    request.headers.has("content-encoding")
+  )
+    invalid();
+  const incoming = await readRange(request, offer.length, 15_000);
+  if (incoming.sha256 !== offer.sha256) invalid();
+  return db.transaction((tx) => settle(tx, incoming.bytes));
 }
 
 export async function readSealedProjectObject(

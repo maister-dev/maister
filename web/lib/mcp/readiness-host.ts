@@ -72,31 +72,49 @@ export async function mcpAdminForProject(
           "EXECUTOR_UNAVAILABLE",
           "Environment observation unsupported",
         );
-      const request = await db.transaction(async (tx) => {
-        const { scope } = await currentRunnerProbe(
-          tx,
-          hostId,
-          projectId,
-          runnerId,
-        );
-        const probe: EnvironmentProbe = {
-          operation: "probeProjectEnvRefs",
-          arguments: [
+      const distinct = [...new Set(names)];
+      const presentByName = new Map<string, boolean>();
+      const MAX_PER_PROBE = 128;
+      for (let i = 0; i < distinct.length; i += MAX_PER_PROBE) {
+        const chunk = distinct.slice(i, i + MAX_PER_PROBE);
+        const request = await db.transaction(async (tx) => {
+          const { scope } = await currentRunnerProbe(
+            tx,
+            hostId,
             projectId,
-            { ...scope, envRefNames: [...new Set(names)] },
-          ],
-        };
-        await requireRunnerProbe(tx, hostId, probe);
-        return probe;
-      });
-      const result = await transport.probeProjectEnvRefs(request);
-      await db.transaction((tx) => requireRunnerProbe(tx, hostId, request));
-      if (result.status !== 200)
-        throw new MaisterError(
-          "EXECUTOR_UNAVAILABLE",
-          "Environment observation unavailable",
-        );
-      return readPresence(request, result.body);
+            runnerId,
+          );
+          const probe: EnvironmentProbe = {
+            operation: "probeProjectEnvRefs",
+            arguments: [projectId, { ...scope, envRefNames: chunk }],
+          };
+          await requireRunnerProbe(tx, hostId, probe);
+          return probe;
+        });
+        const result = await transport.probeProjectEnvRefs(request);
+        await db.transaction((tx) => requireRunnerProbe(tx, hostId, request));
+        if (result.status !== 200)
+          throw new MaisterError(
+            "EXECUTOR_UNAVAILABLE",
+            "Environment observation unavailable",
+          );
+        try {
+          const observed = readPresence(request, result.body);
+          for (const entry of observed) {
+            presentByName.set(entry.name, entry.present);
+          }
+        } catch (error) {
+          throw new MaisterError(
+            "ACP_PROTOCOL",
+            "The execution host returned an invalid environment observation",
+            { cause: error },
+          );
+        }
+      }
+      return distinct.map((name) => ({
+        name,
+        present: presentByName.get(name) ?? false,
+      }));
     },
   };
 }

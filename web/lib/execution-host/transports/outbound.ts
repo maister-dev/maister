@@ -296,6 +296,28 @@ export function createOutboundExecutionHostTransport(
       const result = await gateway.captureWorkspaceAttachment(hostId, {
         operation: "captureWorkspaceAttachment", arguments: [handle, input],
       });
+      if (
+        result.status === 503 &&
+        result.body &&
+        typeof result.body === "object" &&
+        "outcome" in result.body &&
+        (result.body.outcome === "unknown" || result.body.outcome === "not_sent") &&
+        "reason" in result.body &&
+        typeof result.body.reason === "string"
+      )
+        throw new MaisterError(
+          "EXECUTOR_UNAVAILABLE",
+          "Workspace capture could not be confirmed by the connector",
+          {
+            details: {
+              reason: result.body.reason,
+              operation: "captureWorkspaceAttachment",
+              ...(result.body.outcome === "not_sent"
+                ? { transport: "not_sent" }
+                : {}),
+            },
+          },
+        );
       if (result.status !== 200) throw supervisorErrorToMaister(result.status, result.body, "ACP_PROTOCOL");
       const seal = WorkspaceAttachmentSealSchema.safeParse(result.body);
       if (!seal.success || seal.data.objectId !== input.commandId)

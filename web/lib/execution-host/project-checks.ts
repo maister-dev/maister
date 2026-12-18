@@ -321,8 +321,13 @@ export async function observeTrackedPr(
       reason: "provider_rate_limited",
       rateLimited: true,
     } as const;
-  if (!observation.facts.pr || observation.facts.headSha !== observation.commit)
-    refused();
+  if (!observation.facts.pr) refused();
+  if (observation.facts.headSha !== observation.commit)
+    return {
+      kind: "skip",
+      transient: false,
+      reason: "pr_head_changed",
+    } as const;
   return observation.facts.pr;
 }
 

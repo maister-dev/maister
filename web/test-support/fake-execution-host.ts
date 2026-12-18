@@ -1455,18 +1455,20 @@ export function createFakeExecutionHost(
       });
     },
     async uploadRuntimeObject(input) {
-      const resolvedBytes =
-        input.bytes ??
-        (input.readWindow
-          ? await input.readWindow(0, input.envelope.payload.sizeBytes)
-          : new Uint8Array(0));
-
       return runCommand<RuntimeObjectMetadata>({
         method: "uploadRuntimeObject",
         envelope: input.envelope,
-        args: [input.objectId, resolvedBytes],
+        args: [
+          input.objectId,
+          input.bytes ?? { sizeBytes: input.envelope.payload.sizeBytes },
+        ],
         guard: () => runtimeObjects.get(input.objectId)?.runId,
         execute: async () => {
+          const resolvedBytes =
+            input.bytes ??
+            (input.readWindow
+              ? await input.readWindow(0, input.envelope.payload.sizeBytes)
+              : new Uint8Array(0));
           const object = runtimeObjects.get(input.objectId);
 
           if (!object) {

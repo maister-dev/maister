@@ -37,7 +37,10 @@ import {
 } from "../../../../runtime/structured-ask-capability";
 
 import * as fullSchema from "@/lib/db/schema";
-import { declareStageDHostRegistryWriter } from "@/lib/db/stage-d-writer-capability";
+import {
+  declareStageDHostRegistryWriter,
+  declareStageDPlacementWriter,
+} from "@/lib/db/stage-d-writer-capability";
 import { isMaisterError } from "@/lib/errors";
 import { createExecutionHosts } from "@/lib/execution-host";
 import {
@@ -64,12 +67,11 @@ import { projectRunnerSmokeDigest } from "@/lib/execution-host/project-readiness
 import { projectRunnerRevision } from "@/lib/acp-runners/readiness";
 import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
 import { takeSchedulerLock } from "@/lib/scheduler";
-import { declareStageDPlacementWriter } from "@/lib/db/stage-d-writer-capability";
 import {
   executionHostWssOperations,
   PROTECTED_WORKSPACE_INPUTS,
 } from "../../../../runtime/execution-host-control";
-import { evaluateOperationDemand } from "../operation-demand";
+import { evaluateOperationDemand } from "@/lib/execution-host/operation-demand";
 import { WORKSPACE_ANSWER_FILES } from "../../../../runtime/execution-host-profile";
 import { PROJECT_RUNNER_CHECK_CAPABILITY } from "../../../../runtime/execution-host-runner-check";
 import { facadeHttpsProbeCapability } from "../../../../runtime/execution-host-facade-probe";
@@ -1227,7 +1229,8 @@ it("IT-SID-02: outbound WSS/HTTPS-only capability refresh works without applyPro
   vi.stubEnv("AUTH_URL", origin);
   vi.stubEnv("MAISTER_PUBLIC_ORIGIN", origin);
   vi.stubEnv("NEXT_PUBLIC_APP_URL", origin);
-  const instanceId = `inst_${randomUUID().replaceAll("-", "")}`;
+  const singleton = await ensureSingletonInstance(origin);
+  const instanceId = singleton.instanceId;
   const hostKey = `eh_outbound_${randomUUID().slice(0, 12)}`;
   const storeId = `store_${randomUUID().slice(0, 12)}`;
   const adminId = randomUUID();
@@ -1284,6 +1287,8 @@ it("IT-SID-02: outbound WSS/HTTPS-only capability refresh works without applyPro
   };
 
   try {
+    const singleton = await ensureSingletonInstance(origin);
+    const activeInstanceId = singleton.instanceId;
     await db.transaction(async (tx) => {
       await tx.insert(fullSchema.users).values({
         id: adminId,
@@ -1292,13 +1297,8 @@ it("IT-SID-02: outbound WSS/HTTPS-only capability refresh works without applyPro
         role: "admin",
         accountStatus: "active",
       });
-      await tx.insert(fullSchema.executionHostInstances).values({
-        id: "singleton",
-        instanceId,
-        origin,
-      });
       const enrolled = await writeOutboundEnrollment(tx as never, {
-        instanceId,
+        instanceId: activeInstanceId,
         hostKey,
         storeId,
         publicKey: key1Pub,
@@ -1407,16 +1407,24 @@ it("IT-SID-02: outbound WSS/HTTPS-only capability refresh works without applyPro
 
     // Triggering HTTPS reconcile without applyProjectBinding MUST enqueue a "capabilities" read relay!
     await gateway.reconcileHttpsBindings(hostId, active1.sessionId);
-    let queuedRelays: (typeof fullSchema.executionHostReadRelays.$inferSelect)[] = [];
-    for (let i = 0; i < 30; i++) {
-      queuedRelays = await db
-        .select()
-        .from(fullSchema.executionHostReadRelays)
-        .where(eq(fullSchema.executionHostReadRelays.hostId, hostId));
-      if (queuedRelays.some((r) => r.request.operation === "capabilities")) break;
-      await new Promise((r) => setTimeout(r, 25));
-    }
-    const capRelay = queuedRelays.find((r) => r.request.operation === "capabilities");
+    let capRelay:
+      | typeof fullSchema.executionHostReadRelays.$inferSelect
+      | undefined;
+    await expect
+      .poll(
+        async () => {
+          const queuedRelays = await db
+            .select()
+            .from(fullSchema.executionHostReadRelays)
+            .where(eq(fullSchema.executionHostReadRelays.hostId, hostId));
+          capRelay = queuedRelays.find(
+            (r) => r.request.operation === "capabilities",
+          );
+          return Boolean(capRelay);
+        },
+        { timeout: 5_000 },
+      )
+      .toBe(true);
     expect(capRelay).toBeDefined();
 
     // Fulfill the queued capabilities relay as the HTTPS connector would.
@@ -1443,14 +1451,18 @@ it("IT-SID-02: outbound WSS/HTTPS-only capability refresh works without applyPro
       .where(eq(fullSchema.executionHostReadRelays.id, capRelay!.id));
 
     let refreshed: typeof fullSchema.executionHosts.$inferSelect | undefined;
-    for (let i = 0; i < 40; i++) {
-      [refreshed] = await db
-        .select()
-        .from(fullSchema.executionHosts)
-        .where(eq(fullSchema.executionHosts.id, hostId));
-      if (refreshed?.capabilities.structuredAskMediaVersion === 2) break;
-      await new Promise((r) => setTimeout(r, 25));
-    }
+    await expect
+      .poll(
+        async () => {
+          [refreshed] = await db
+            .select()
+            .from(fullSchema.executionHosts)
+            .where(eq(fullSchema.executionHosts.id, hostId));
+          return refreshed?.capabilities.structuredAskMediaVersion;
+        },
+        { timeout: 5_000 },
+      )
+      .toBe(2);
     expect(refreshed?.capabilities.structuredAskMediaVersion).toBe(2);
     expect(refreshed?.capabilities.structuredAskFileRunners).toEqual([
       "codex:gpt-5.4",
@@ -1669,7 +1681,8 @@ it("IT-RPC-04 IT-SID-03: placement filters Flow v2 AI vs CLI/check form consumer
   const origin = "https://maister.example.test";
   vi.stubEnv("AUTH_URL", origin);
   vi.stubEnv("MAISTER_PUBLIC_ORIGIN", origin);
-  const instanceId = `inst_${randomUUID().replaceAll("-", "")}`;
+  const singleton = await ensureSingletonInstance(origin);
+  const instanceId = singleton.instanceId;
   const runnerId = `runner-${randomUUID().slice(0, 8)}`;
   const runnerRow = testPlatformRunnerRow(runnerId, "claude");
   const unqualRunnerId = `runner-${randomUUID().slice(0, 8)}`;
@@ -1736,10 +1749,6 @@ it("IT-RPC-04 IT-SID-03: placement filters Flow v2 AI vs CLI/check form consumer
         .where(eq(fullSchema.projects.id, projId))
         .returning();
       const sourceInfo = projectSource(boundProject!);
-      await tx
-        .insert(fullSchema.executionHostInstances)
-        .values({ id: "singleton", instanceId, origin })
-        .onConflictDoNothing();
 
       await tx.insert(fullSchema.flowRevisions).values([
         {
@@ -2032,9 +2041,9 @@ it("IT-RPC-04 IT-SID-03: placement filters Flow v2 AI vs CLI/check form consumer
       [runnerId],
       flowPlacement(rewindFlowRevId, defaultSession),
     );
-    expect
-      .soft(checkpoint?.readiness)
-      .toBe("host_transport_operations_unavailable");
+    expect(checkpoint?.readiness).toBe(
+      "host_transport_operations_unavailable",
+    );
     const missingRole = await enrolledLaunchRunnerPreview(
       db,
       projId,
@@ -2042,7 +2051,9 @@ it("IT-RPC-04 IT-SID-03: placement filters Flow v2 AI vs CLI/check form consumer
       [runnerId, unqualRunnerId],
       flowPlacement(multiSessionFlowRevId, defaultSession),
     );
-    expect.soft(missingRole?.readiness).not.toBe("ready");
+    expect(missingRole?.readiness).toBe(
+      "host_transport_operations_unavailable",
+    );
 
     // 1. CLI/check-only Flow v2 form MUST succeed on hostUnqualId (no MAISTER_STRUCTURED_ASK_FILE_RUNNERS needed!).
     const cliCandidate = await selectInteractiveProjectHost(
@@ -2175,22 +2186,35 @@ it("IT-RPC-04 IT-SID-03: placement filters Flow v2 AI vs CLI/check form consumer
       await expect(admit(ineligible)).rejects.toMatchObject(refusal);
     }
 
+    const [savedReadiness] = await db
+      .select({
+        smoke: fullSchema.executionHostProjectReadiness.runnerSmokeProfileDigest,
+      })
+      .from(fullSchema.executionHostProjectReadiness)
+      .where(eq(fullSchema.executionHostProjectReadiness.hostId, hostQualId))
+      .limit(1);
     await db.transaction(async (tx) => {
       await declareStageDHostRegistryWriter(tx);
       await tx.update(fullSchema.executionHostProjectReadiness).set({ runnerSmokeProfileDigest: "f".repeat(64) })
         .where(eq(fullSchema.executionHostProjectReadiness.hostId, hostQualId));
     });
-    expect
-      .soft(
-        await enrolledLaunchRunnerPreview(
-          db,
-          projId,
-          hostQualId,
-          [runnerId],
-          aiFlow,
-        ),
-      )
-      .toMatchObject({ readiness: "probe_pending" });
+    expect(
+      await enrolledLaunchRunnerPreview(
+        db,
+        projId,
+        hostQualId,
+        [runnerId],
+        aiFlow,
+      ),
+    ).toMatchObject({ readiness: "probe_pending" });
+    // Restore clean smoke digest so Step 4 isolates the competing downgrade as the sole refusal cause.
+    await db.transaction(async (tx) => {
+      await declareStageDHostRegistryWriter(tx);
+      await tx
+        .update(fullSchema.executionHostProjectReadiness)
+        .set({ runnerSmokeProfileDigest: savedReadiness?.smoke ?? null })
+        .where(eq(fullSchema.executionHostProjectReadiness.hostId, hostQualId));
+    });
 
     // A Run without a task reservation must also recheck its pinned Flow before the first delivery.
     const runId = await seedRun(testDatabase.db, { projectId: projId, runKind: "flow", status: "Pending" });
@@ -2200,6 +2224,19 @@ it("IT-RPC-04 IT-SID-03: placement filters Flow v2 AI vs CLI/check form consumer
       await assertProjectLaunchFirstEffect(tx, runId, hostQualId);
     })).rejects.toMatchObject({
       code: "EXECUTOR_UNAVAILABLE", details: { operation: "sendWorkspaceGitCommand" },
+    });
+
+    // Positive admission check immediately prior to competing downgrade in Step 4.
+    await db.transaction(async (tx) => {
+      await takeSchedulerLock(tx);
+      await assertInteractiveProjectPlacement(
+        tx as unknown as Db,
+        projRow!,
+        [runnerId],
+        aiCandidate,
+        { kind: "anyEligible" },
+        aiFlow,
+      );
     });
 
     // 4. Competing refresh downgrade before locked admission MUST refuse admission!
@@ -2236,6 +2273,34 @@ it("IT-RPC-04 IT-SID-03: placement filters Flow v2 AI vs CLI/check form consumer
       code: "EXECUTOR_UNAVAILABLE",
       details: { reason: "structured_ask_version_unavailable" },
     });
+    // RPC-04: mintAssignment re-entry also refuses retained demand after downgrade.
+    const reEntryRunId = await seedRun(testDatabase.db, {
+      projectId: projId,
+      runKind: "flow",
+      status: "Pending",
+    });
+    await db
+      .update(fullSchema.runs)
+      .set({ flowRevisionId: aiFlowRevId })
+      .where(eq(fullSchema.runs.id, reEntryRunId));
+    await db.insert(fullSchema.runSessions).values({
+      id: randomUUID(),
+      runId: reEntryRunId,
+      sessionName: "default",
+      runnerId,
+    });
+    await expect(
+      db.transaction((tx) =>
+        mintAssignment(tx as unknown as Db, {
+          runId: reEntryRunId,
+          hostId: hostQualId,
+          reason: "recover",
+        }),
+      ),
+    ).rejects.toMatchObject({
+      code: "PRECONDITION",
+      details: { exclusion: "structured_ask_version_unavailable" },
+    });
   } finally {
     vi.unstubAllEnvs();
   }
@@ -2254,7 +2319,8 @@ async function ensureSingletonInstance(fallbackOrigin: string): Promise<{
     .where(eq(fullSchema.executionHostInstances.id, "singleton"));
 
   if (existing) return existing;
-  const instanceId = `inst_${randomUUID().replaceAll("-", "")}`;
+  const singleton = await ensureSingletonInstance(origin);
+  const instanceId = singleton.instanceId;
 
   await db
     .insert(fullSchema.executionHostInstances)
@@ -2976,9 +3042,10 @@ it("IT-SID-01/02: covers per-field 9-field CAS, WSS refresher caching, lease exp
     // 3. WSS refresher commits, clears stale workspaceProtocol/workspaceSyncResolver when omitted, and caches fence
     expect(await needsOutboundCapabilityRefresh(db, lease)).toBe(true);
     let readCount = 0;
+    let draining = false;
     const refresher = createOutboundCapabilityRefresher({
       db,
-      isDraining: () => false,
+      isDraining: () => draining,
       readCapabilities: async () => {
         readCount += 1;
 
@@ -2993,9 +3060,34 @@ it("IT-SID-01/02: covers per-field 9-field CAS, WSS refresher caching, lease exp
       })
       .toBe(false);
     expect(readCount).toBe(1);
+    // Strip DB capabilityEvidence so only the in-memory verifiedFence cache prevents a second read.
+    await db.transaction(async (tx) => {
+      await declareStageDHostRegistryWriter(tx as never);
+      await tx
+        .update(fullSchema.executionHosts)
+        .set({ capabilities: { dataPlane: validCaps } as never })
+        .where(eq(fullSchema.executionHosts.id, hostId));
+    });
+    expect(await needsOutboundCapabilityRefresh(db, lease)).toBe(true);
     refresher.trigger(lease);
-    await new Promise((r) => setTimeout(r, 50));
+    await new Promise((r) => setTimeout(r, 30));
     expect(readCount).toBe(1);
+    // forget(hostId) invalidates verifiedFence; draining suppresses triggers until resumed.
+    refresher.forget(hostId);
+    draining = true;
+    refresher.trigger(lease);
+    await new Promise((r) => setTimeout(r, 30));
+    expect(readCount).toBe(1);
+    draining = false;
+    refresher.trigger(lease);
+    await expect
+      .poll(async () => readCount, { timeout: 5_000 })
+      .toBe(2);
+    await expect
+      .poll(async () => needsOutboundCapabilityRefresh(db, lease), {
+        timeout: 5_000,
+      })
+      .toBe(false);
     const [afterWss] = await db
       .select()
       .from(fullSchema.executionHosts)
