@@ -1079,7 +1079,11 @@ nodes:
   `structuredOutput.reason` in `commentsVar`. Requires a `rework` block **with
   `commentsVar`** (compile-enforced — the error injects there; the block also carries
   `maxLoops`/workspace/session policy) but **not** the node's own id in
-  `transitions`/`rework.allowedTargets`.
+  `transitions`/`rework.allowedTargets`. Each retry creates a new attempt.
+  For an AI node, the runner saves the rejected attempt's ACP session ID and
+  requests the same conversation by default. The usual
+  [rework session policy](#rework-session_policy-implemented) applies, including
+  explicit `new_session` and fallback when the conversation is unavailable.
 - **`on_mismatch: <outcome>`** — routes via `transitions[<outcome>]` to another node
   that MUST be ∈ `rework.allowedTargets`; requires a `rework` block.
 - **Absent (default)** — today's hard `CONFIG` fail, unchanged.

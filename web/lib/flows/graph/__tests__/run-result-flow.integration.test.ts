@@ -91,7 +91,8 @@ async function getAttempts(runId: string): Promise<NodeAttempt[]> {
   return (await db
     .select()
     .from(schema.nodeAttempts)
-    .where(eq(schema.nodeAttempts.runId, runId))) as unknown as NodeAttempt[];
+    .where(eq(schema.nodeAttempts.runId, runId))
+    .orderBy(asc(schema.nodeAttempts.attempt))) as unknown as NodeAttempt[];
 }
 
 async function getResults(runId: string): Promise<RunResultRow[]> {
@@ -289,81 +290,113 @@ describe("flow-run public result — publish at the seam (AC-13)", () => {
 });
 
 describe("flow-run public result — supersession and staleness (AC-14)", () => {
-  it("a re-run of the producer supersedes revision 1 with revision 2", async () => {
-    const manifest = {
-      schemaVersion: 1,
-      name: "m26-output",
-      compat: { engine_min: "3.7.0" },
-      nodes: [
+  it.each(["resume", "new_session"] as const)(
+    "repairs a missing field with %s and publishes only the corrected result",
+    async (policy) => {
+      const manifest = {
+        schemaVersion: 1,
+        name: "m26-output",
+        compat: { engine_min: "3.7.0" },
+        nodes: [
+          {
+            id: "plan",
+            type: "ai_coding",
+            action: { prompt: "plan {{ review_comments }}" },
+            output: {
+              result: { schema: "./schemas/result.json", on_mismatch: "retry" },
+            },
+            rework: {
+              allowedTargets: ["plan"],
+              workspacePolicies: ["keep"],
+              maxLoops: 2,
+              commentsVar: "review_comments",
+              ...(policy === "new_session" ? { session_policy: policy } : {}),
+            },
+            transitions: { success: "done", retry: "plan" },
+          },
+        ],
+      };
+      const seeded = await seedGraphRun(manifest);
+
+      const prompts: string[] = [];
+      const fake = createFakeExecutionHost();
+      const { hosts } = await fakeExecutionHosts(db, {
+        fake,
+        runId: seeded.runId,
+      });
+
+      // ADR-166: no shared stream script — each prompt turn pushes ITS OWN chunk
+      // + exit into that session's queue, so attempt 2 streams a different text.
+      fake.setPromptBehavior(async (ctx) => {
+        prompts.push(ctx.envelope.payload.prompt);
+        const text =
+          prompts.length === 1
+            ? `${OPEN}\n{"score":1}\n${CLOSE}\n`
+            : `${OPEN}\n{"verdict":"second"}\n${CLOSE}\n`;
+
+        fake.pushEvent(ctx.sessionId, {
+          type: "session.update",
+          sessionId: ctx.sessionId,
+          monotonicId: 1,
+          update: {
+            sessionUpdate: "agent_message_chunk",
+            content: { type: "text", text },
+          },
+        } as SupervisorEvent);
+        fake.pushEvent(ctx.sessionId, {
+          type: "session.exited",
+          sessionId: ctx.sessionId,
+          monotonicId: 2,
+          exitCode: 0,
+        } as SupervisorEvent);
+
+        return { stopReason: "end_turn", meta: null };
+      });
+
+      await runFlow(seeded.runId, {
+        db,
+        runtimeRoot: seeded.runtimeRoot,
+        executionHosts: hosts,
+      });
+
+      const rows = await getResults(seeded.runId);
+      const attempts = await getAttempts(seeded.runId);
+      const creates = fake.callsOf("createSession");
+
+      expect(attempts.map((a) => a.status)).toEqual(["Reworked", "Succeeded"]);
+      expect(prompts).toHaveLength(2);
+      expect(prompts[1]).toMatch(
+        /structured output schema mismatch: .*verdict/,
+      );
+      expect(creates).toHaveLength(2);
+      expect(attempts[0].acpSessionId).toBeTruthy();
+      expect(attempts[1].acpSessionId).toBeTruthy();
+      expect(attempts[1]).toMatchObject({
+        sessionPolicy: policy,
+        sessionFallback: false,
+      });
+      if (policy === "resume") {
+        expect(creates[1].envelope?.payload).toHaveProperty(
+          "resumeSessionId",
+          attempts[0].acpSessionId,
+        );
+        expect(attempts[1].acpSessionId).toEqual(attempts[0].acpSessionId);
+      } else {
+        expect(creates[1].envelope?.payload).not.toHaveProperty(
+          "resumeSessionId",
+        );
+        expect(attempts[1].acpSessionId).not.toEqual(attempts[0].acpSessionId);
+      }
+      expect(rows).toMatchObject([
         {
-          id: "plan",
-          type: "ai_coding",
-          action: { prompt: "plan" },
-          output: {
-            result: { schema: "./schemas/result.json", on_mismatch: "retry" },
-          },
-          rework: {
-            allowedTargets: ["plan"],
-            workspacePolicies: ["keep"],
-            maxLoops: 2,
-            commentsVar: "review_comments",
-          },
-          transitions: { success: "done", retry: "plan" },
+          nodeAttemptId: attempts[1].id,
+          validity: "valid",
+          value: { verdict: "second" },
         },
-      ],
-    };
-    const seeded = await seedGraphRun(manifest);
-
-    // First a malformed payload (drives the on_mismatch retry), then a valid
-    // one — two attempts of the SAME producer, so the second publish supersedes.
-    let call = 0;
-    const fake = createFakeExecutionHost();
-    const { hosts } = await fakeExecutionHosts(db, {
-      fake,
-      runId: seeded.runId,
-    });
-
-    // ADR-166: no shared stream script — each prompt turn pushes ITS OWN chunk
-    // + exit into that session's queue, so attempt 2 streams a different text.
-    fake.setPromptBehavior(async (ctx) => {
-      call += 1;
-      const text =
-        call === 1
-          ? `${OPEN}\n{"verdict":"pass"}\n${CLOSE}\n`
-          : `${OPEN}\n{"verdict":"second"}\n${CLOSE}\n`;
-
-      fake.pushEvent(ctx.sessionId, {
-        type: "session.update",
-        sessionId: ctx.sessionId,
-        monotonicId: 1,
-        update: {
-          sessionUpdate: "agent_message_chunk",
-          content: { type: "text", text },
-        },
-      } as SupervisorEvent);
-      fake.pushEvent(ctx.sessionId, {
-        type: "session.exited",
-        sessionId: ctx.sessionId,
-        monotonicId: 2,
-        exitCode: 0,
-      } as SupervisorEvent);
-
-      return { stopReason: "end_turn", meta: null };
-    });
-
-    await runFlow(seeded.runId, {
-      db,
-      runtimeRoot: seeded.runtimeRoot,
-      executionHosts: hosts,
-    });
-
-    const rows = await getResults(seeded.runId);
-
-    expect(rows.length).toBeGreaterThanOrEqual(1);
-    expect(rows.at(-1)?.validity).toBe("valid");
-    // Whatever the loop count, at most ONE row is valid at a time.
-    expect(rows.filter((r) => r.validity === "valid")).toHaveLength(1);
-  }, 60_000);
+      ]);
+    },
+    60_000,
+  );
 
   it("only the EXECUTED branch of two alternative producers publishes", async () => {
     const manifest = {
