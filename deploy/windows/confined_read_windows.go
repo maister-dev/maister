@@ -107,16 +107,26 @@ func confinedHandleInfo(handle windows.Handle) (windows.Handle, windows.ByHandle
 	return handle, info, nil
 }
 
+type winBasicFileInfo struct {
+	CreationTime   int64
+	LastAccessTime int64
+	LastWriteTime  int64
+	ChangeTime     int64
+	FileAttributes uint32
+	_              uint32
+}
+
 func winChangeTime(handle windows.Handle) (windows.Filetime, error) {
-	// FILE_BASIC_INFO exposes NTFS ChangeTime separately from LastWriteTime.
-	var basic struct {
-		CreationTime, LastAccessTime, LastWriteTime, ChangeTime windows.Filetime
-		FileAttributes                                          uint32
-		_                                                       uint32
-	}
+	// FILE_BASIC_INFO exposes NTFS ChangeTime separately from LastWriteTime and
+	// uses LARGE_INTEGER (8-byte aligned) fields; windows.Filetime is only 4-byte
+	// aligned and fails alignment validation on Windows ARM64.
+	var basic winBasicFileInfo
 	err := windows.GetFileInformationByHandleEx(handle, windows.FileBasicInfo,
 		(*byte)(unsafe.Pointer(&basic)), uint32(unsafe.Sizeof(basic)))
-	return basic.ChangeTime, err
+	return windows.Filetime{
+		LowDateTime:  uint32(basic.ChangeTime),
+		HighDateTime: uint32(uint64(basic.ChangeTime) >> 32),
+	}, err
 }
 
 func matchesDirIdentity(info *windows.ByHandleFileInformation, expectedDev uint32, expectedIno uint64) bool {

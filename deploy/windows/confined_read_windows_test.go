@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
@@ -23,6 +24,9 @@ func (w confinedWriter) Write(p []byte) (int, error) {
 }
 
 func TestRunConfinedReadWindows(t *testing.T) {
+	if align := unsafe.Alignof(winBasicFileInfo{}); align < 8 {
+		t.Fatalf("winBasicFileInfo alignment must be at least 8 bytes for FILE_BASIC_INFO, got %d", align)
+	}
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
