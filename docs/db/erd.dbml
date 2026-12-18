@@ -3968,7 +3968,9 @@ table project_host_operations {
   indexes {
     (project_id, purpose, scoped_key) [name: 'project_operation_once', unique]
     (registration_intent_id, purpose, scoped_key) [name: 'registration_operation_once', unique]
-    (next_attempt_at, id) [name: 'project_operation_due']
+    (next_attempt_at, updated_at, id) [name: 'project_operation_due']
+    actor_user_id [name: 'project_operation_actor']
+    execution_host_id [name: 'project_operation_host']
 
   }
 }
@@ -4070,6 +4072,9 @@ table project_registration_intents {
   indexes {
     (actor_user_id, idempotency_key) [name: 'project_registration_intents_actor_user_id_idempotency_key_unique', unique]
     (expires_at, id) [name: 'project_registration_expiry']
+    execution_host_id [name: 'project_registration_intent_host']
+    consent_owner_user_id [name: 'project_registration_intent_consent_owner']
+    committed_project_id [name: 'project_registration_intent_committed_project']
 
   }
 }
@@ -4159,6 +4164,9 @@ table project_transfer_objects {
   indexes {
     operation_id [name: 'project_transfer_operation']
     expires_at [name: 'project_transfer_expiry']
+    project_id [name: 'project_transfer_project']
+    registration_intent_id [name: 'project_transfer_registration_intent']
+    execution_host_id [name: 'project_transfer_host']
 
 
   }
@@ -4309,6 +4317,12 @@ table retained_workspace_captures {
 
     (workspace_id, generation, fence) [name: 'retained_workspace_capture_fence', unique]
     workspace_id [name: 'retained_capture_active', unique]
+    (execution_host_id, workspace_handle) [name: 'retained_capture_physical_pending']
+    run_id [name: 'retained_capture_run']
+    object_id [name: 'retained_capture_object']
+    assignment_id [name: 'retained_capture_assignment']
+    actor_user_id [name: 'retained_capture_actor']
+    execution_host_id [name: 'retained_capture_host']
 
   }
 }
@@ -7289,6 +7303,7 @@ table workspaces {
 
   indexes {
 
+
     (id, execution_host_id) [name: 'workspaces_host_scoped_identity_uq', unique]
     (execution_host_id, execution_workspace_id) [name: 'workspaces_active_host_handle_uq', unique]
     run_id [name: 'workspaces_active_host_run_uq', unique]
@@ -8653,15 +8668,15 @@ ref repo_delivery_rollups_project_id_projects_id_fk: repo_delivery_rollups.proje
 
 ref retained_workspace_captures_actor_user_id_users_id_fk: retained_workspace_captures.actor_user_id > users.id [delete: restrict, update: no action]
 
-ref retained_workspace_captures_assignment_id_execution_assignments_id_fk: retained_workspace_captures.assignment_id > execution_assignments.id [delete: restrict, update: no action]
+ref retained_workspace_captures_assignment_id_execution_assignments_id_fk: retained_workspace_captures.assignment_id > execution_assignments.id [delete: cascade, update: no action]
 
-ref retained_workspace_captures_object_id_execution_runtime_objects_id_fk: retained_workspace_captures.object_id > execution_runtime_objects.id [delete: restrict, update: no action]
+ref retained_workspace_captures_object_id_execution_runtime_objects_id_fk: retained_workspace_captures.object_id > execution_runtime_objects.id [delete: cascade, update: no action]
 
-ref retained_workspace_captures_workspace_id_workspaces_id_fk: retained_workspace_captures.workspace_id > workspaces.id [delete: restrict, update: no action]
+ref retained_workspace_captures_workspace_id_workspaces_id_fk: retained_workspace_captures.workspace_id > workspaces.id [delete: cascade, update: no action]
 
 ref retained_workspace_captures_run_id_runs_id_fk: retained_workspace_captures.run_id > runs.id [delete: cascade, update: no action]
 
-ref retained_workspace_captures_execution_host_id_execution_hosts_id_fk: retained_workspace_captures.execution_host_id > execution_hosts.id [delete: no action, update: no action]
+ref retained_workspace_captures_execution_host_id_execution_hosts_id_fk: retained_workspace_captures.execution_host_id > execution_hosts.id [delete: restrict, update: no action]
 
 ref retained_workspace_capture_publication_fk: retained_workspace_captures.(run_id, publication_id) > media_publications.(run_id, id) [delete: cascade, update: no action]
 
@@ -8821,8 +8836,6 @@ ref scheduler_jobs_project_id_projects_id_fk: scheduler_jobs.project_id > projec
 
 ref scratch_attachments_run_id_scratch_runs_run_id_fk: scratch_attachments.run_id > scratch_runs.run_id [delete: cascade, update: no action]
 
-ref scratch_attachments_message_id_run_messages_id_fk: scratch_attachments.message_id > run_messages.id [delete: cascade, update: no action]
-
 ref scratch_attachments_runtime_object_id_execution_runtime_objects_id_fk: scratch_attachments.runtime_object_id > execution_runtime_objects.id [delete: set null, update: no action]
 
 ref scratch_attachments_message_run_fk: scratch_attachments.(message_id, run_id) > run_messages.(id, run_id) [delete: cascade, update: no action]
@@ -8851,15 +8864,11 @@ ref scratch_turn_checkpoints_run_id_runs_id_fk: scratch_turn_checkpoints.run_id 
 
 ref scratch_turn_checkpoints_source_message_id_run_messages_id_fk: scratch_turn_checkpoints.source_message_id > run_messages.id [delete: cascade, update: no action]
 
-ref scratch_turn_input_bytes_item_id_scratch_turn_input_items_id_fk: scratch_turn_input_bytes.item_id > scratch_turn_input_items.id [delete: cascade, update: no action]
-
 ref scratch_turn_input_bytes_run_id_scratch_runs_run_id_fk: scratch_turn_input_bytes.run_id > scratch_runs.run_id [delete: cascade, update: no action]
 
 ref scratch_turn_input_bytes_item_run_fk: scratch_turn_input_bytes.(item_id, run_id) > scratch_turn_input_items.(id, run_id) [delete: cascade, update: no action]
 
 ref scratch_turn_input_captures_run_id_scratch_runs_run_id_fk: scratch_turn_input_captures.run_id > scratch_runs.run_id [delete: cascade, update: no action]
-
-ref scratch_turn_input_captures_message_id_run_messages_id_fk: scratch_turn_input_captures.message_id > run_messages.id [delete: cascade, update: no action]
 
 ref scratch_turn_input_captures_actor_user_id_users_id_fk: scratch_turn_input_captures.actor_user_id > users.id [delete: no action, update: no action]
 
@@ -8868,8 +8877,6 @@ ref scratch_turn_input_captures_execution_assignment_id_execution_assignments_id
 ref scratch_turn_input_captures_workspace_id_workspaces_id_fk: scratch_turn_input_captures.workspace_id > workspaces.id [delete: set null, update: no action]
 
 ref scratch_turn_input_captures_message_run_fk: scratch_turn_input_captures.(message_id, run_id) > run_messages.(id, run_id) [delete: cascade, update: no action]
-
-ref scratch_turn_input_items_capture_id_scratch_turn_input_captures_id_fk: scratch_turn_input_items.capture_id > scratch_turn_input_captures.id [delete: cascade, update: no action]
 
 ref scratch_turn_input_items_run_id_scratch_runs_run_id_fk: scratch_turn_input_items.run_id > scratch_runs.run_id [delete: cascade, update: no action]
 

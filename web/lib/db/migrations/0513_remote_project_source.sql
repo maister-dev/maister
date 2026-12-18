@@ -168,10 +168,14 @@ CREATE UNIQUE INDEX "registration_operation_once" ON "project_host_operations" U
 CREATE INDEX "project_operation_due" ON "project_host_operations" USING btree ("next_attempt_at","id") WHERE "project_host_operations"."next_attempt_at" IS NOT NULL;--> statement-breakpoint
 CREATE INDEX "project_registration_expiry" ON "project_registration_intents" USING btree ("expires_at","id") WHERE "project_registration_intents"."state" IN ('pending_consent','inspecting','reviewed','failed');--> statement-breakpoint
 CREATE INDEX "project_registration_tombstone_expiry" ON "project_registration_tombstones" USING btree ("replay_until");--> statement-breakpoint
-ALTER TABLE "project_config_persist_operations" ADD CONSTRAINT "project_config_persist_operations_execution_host_id_execution_hosts_id_fk" FOREIGN KEY ("execution_host_id") REFERENCES "public"."execution_hosts"("id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "project_config_persist_operations" ADD CONSTRAINT "project_config_persist_operations_host_operation_id_project_host_operations_id_fk" FOREIGN KEY ("host_operation_id") REFERENCES "public"."project_host_operations"("id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "project_config_push_intents" ADD CONSTRAINT "project_config_push_intents_execution_host_id_execution_hosts_id_fk" FOREIGN KEY ("execution_host_id") REFERENCES "public"."execution_hosts"("id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "project_config_push_intents" ADD CONSTRAINT "project_config_push_intents_host_operation_id_project_host_operations_id_fk" FOREIGN KEY ("host_operation_id") REFERENCES "public"."project_host_operations"("id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "project_config_persist_operations" ADD CONSTRAINT "project_config_persist_operations_execution_host_id_execution_hosts_id_fk" FOREIGN KEY ("execution_host_id") REFERENCES "public"."execution_hosts"("id") ON DELETE restrict ON UPDATE no action NOT VALID;--> statement-breakpoint
+ALTER TABLE "project_config_persist_operations" VALIDATE CONSTRAINT "project_config_persist_operations_execution_host_id_execution_hosts_id_fk";--> statement-breakpoint
+ALTER TABLE "project_config_persist_operations" ADD CONSTRAINT "project_config_persist_operations_host_operation_id_project_host_operations_id_fk" FOREIGN KEY ("host_operation_id") REFERENCES "public"."project_host_operations"("id") ON DELETE restrict ON UPDATE no action NOT VALID;--> statement-breakpoint
+ALTER TABLE "project_config_persist_operations" VALIDATE CONSTRAINT "project_config_persist_operations_host_operation_id_project_host_operations_id_fk";--> statement-breakpoint
+ALTER TABLE "project_config_push_intents" ADD CONSTRAINT "project_config_push_intents_execution_host_id_execution_hosts_id_fk" FOREIGN KEY ("execution_host_id") REFERENCES "public"."execution_hosts"("id") ON DELETE restrict ON UPDATE no action NOT VALID;--> statement-breakpoint
+ALTER TABLE "project_config_push_intents" VALIDATE CONSTRAINT "project_config_push_intents_execution_host_id_execution_hosts_id_fk";--> statement-breakpoint
+ALTER TABLE "project_config_push_intents" ADD CONSTRAINT "project_config_push_intents_host_operation_id_project_host_operations_id_fk" FOREIGN KEY ("host_operation_id") REFERENCES "public"."project_host_operations"("id") ON DELETE restrict ON UPDATE no action NOT VALID;--> statement-breakpoint
+ALTER TABLE "project_config_push_intents" VALIDATE CONSTRAINT "project_config_push_intents_host_operation_id_project_host_operations_id_fk";--> statement-breakpoint
 CREATE INDEX "config_persist_host_operation" ON "project_config_persist_operations" USING btree ("host_operation_id") WHERE "project_config_persist_operations"."host_operation_id" IS NOT NULL;--> statement-breakpoint
 CREATE INDEX "config_push_host_operation" ON "project_config_push_intents" USING btree ("host_operation_id") WHERE "project_config_push_intents"."host_operation_id" IS NOT NULL;--> statement-breakpoint
 ALTER TABLE "project_config_persist_operations" ADD CONSTRAINT "config_persist_host_scope" CHECK ((((
@@ -185,7 +189,8 @@ ALTER TABLE "project_config_persist_operations" ADD CONSTRAINT "config_persist_h
              AND "project_config_persist_operations"."settled_operation_digest" IS NOT NULL))))
   )) IS TRUE))
       AND ("project_config_persist_operations"."checkout_generation" IS NULL OR "project_config_persist_operations"."checkout_generation">0)
-      AND ("project_config_persist_operations"."settled_operation_digest" IS NULL OR "project_config_persist_operations"."settled_operation_digest" ~ '^[a-f0-9]{64}$'));--> statement-breakpoint
+      AND ("project_config_persist_operations"."settled_operation_digest" IS NULL OR "project_config_persist_operations"."settled_operation_digest" ~ '^[a-f0-9]{64}$')) NOT VALID;--> statement-breakpoint
+ALTER TABLE "project_config_persist_operations" VALIDATE CONSTRAINT "config_persist_host_scope";--> statement-breakpoint
 ALTER TABLE "project_config_push_intents" ADD CONSTRAINT "config_push_host_scope" CHECK ((((
     num_nonnulls("project_config_push_intents"."execution_host_id","project_config_push_intents"."host_store_id","project_config_push_intents"."checkout_generation","project_config_push_intents"."host_operation_id","project_config_push_intents"."settled_operation_digest")=0
     OR ("project_config_push_intents"."execution_host_id" IS NOT NULL AND "project_config_push_intents"."host_store_id" IS NOT NULL AND "project_config_push_intents"."owner_process_id" IS NULL AND (
@@ -197,18 +202,21 @@ ALTER TABLE "project_config_push_intents" ADD CONSTRAINT "config_push_host_scope
              AND "project_config_push_intents"."settled_operation_digest" IS NOT NULL))))
   )) IS TRUE))
       AND ("project_config_push_intents"."checkout_generation" IS NULL OR "project_config_push_intents"."checkout_generation">0)
-      AND ("project_config_push_intents"."settled_operation_digest" IS NULL OR "project_config_push_intents"."settled_operation_digest" ~ '^[a-f0-9]{64}$'));--> statement-breakpoint
+      AND ("project_config_push_intents"."settled_operation_digest" IS NULL OR "project_config_push_intents"."settled_operation_digest" ~ '^[a-f0-9]{64}$')) NOT VALID;--> statement-breakpoint
+ALTER TABLE "project_config_push_intents" VALIDATE CONSTRAINT "config_push_host_scope";--> statement-breakpoint
 ALTER TABLE "project_config_push_intents" ADD CONSTRAINT "project_config_push_owner_check" CHECK ((
     ("project_config_push_intents"."execution_host_id" IS NULL AND ("project_config_push_intents"."process_group" IS NULL OR "project_config_push_intents"."process_group">0)
      AND ("project_config_push_intents"."state" NOT IN ('pending','unknown') OR
        ("project_config_push_intents"."owner_token" IS NOT NULL AND "project_config_push_intents"."owner_process_id" IS NOT NULL AND "project_config_push_intents"."owner_process_id">0)))
     OR ("project_config_push_intents"."execution_host_id" IS NOT NULL AND "project_config_push_intents"."owner_process_id" IS NULL AND "project_config_push_intents"."process_group" IS NULL
-      AND ("project_config_push_intents"."state" NOT IN ('pending','unknown') OR ("project_config_push_intents"."owner_token" IS NOT NULL AND "project_config_push_intents"."host_operation_id" IS NOT NULL)))));--> statement-breakpoint
+      AND ("project_config_push_intents"."state" NOT IN ('pending','unknown') OR ("project_config_push_intents"."owner_token" IS NOT NULL AND "project_config_push_intents"."host_operation_id" IS NOT NULL))))) NOT VALID;--> statement-breakpoint
+ALTER TABLE "project_config_push_intents" VALIDATE CONSTRAINT "project_config_push_owner_check";--> statement-breakpoint
 ALTER TABLE "projects" ADD CONSTRAINT "projects_source_kind_shape_ck" CHECK (((
       ("projects"."source_kind"='local' AND "projects"."repo_path" IS NOT NULL AND btrim("projects"."repo_path")<>'' AND "projects"."source_locator_digest" IS NULL)
       OR ("projects"."source_kind"='remote' AND "projects"."repo_path" IS NULL AND "projects"."maister_yaml_path" IS NULL AND
         btrim("projects"."repo_url")<>'' AND "projects"."source_locator_digest" ~ '^[a-f0-9]{64}$')
-    ) AND "projects"."managed_checkout_generation">=0) IS TRUE);
+    ) AND "projects"."managed_checkout_generation">=0) IS TRUE) NOT VALID;--> statement-breakpoint
+ALTER TABLE "projects" VALIDATE CONSTRAINT "projects_source_kind_shape_ck";
 --> statement-breakpoint
 CREATE FUNCTION public.require_remote_project_writer() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN

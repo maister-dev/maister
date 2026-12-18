@@ -8,11 +8,19 @@ DECLARE
   old_unsealed_tombstone boolean;
 BEGIN
   IF current_setting('maister.scratch_input_delivery_writer', true) IS NOT DISTINCT FROM 'v1' THEN
+    IF TG_OP = 'DELETE' THEN
+      RETURN OLD;
+    END IF;
     RETURN NEW;
   END IF;
 
   IF TG_TABLE_NAME = 'scratch_turn_input_captures' THEN
-    IF TG_OP = 'UPDATE' AND pg_trigger_depth() > 1
+    IF TG_OP = 'DELETE' THEN
+      IF pg_trigger_depth() > 1 THEN
+        RETURN OLD;
+      END IF;
+      guarded := true;
+    ELSIF TG_OP = 'UPDATE' AND pg_trigger_depth() > 1
        AND ((OLD.execution_assignment_id IS NOT NULL AND NEW.execution_assignment_id IS NULL)
             OR (OLD.workspace_id IS NOT NULL AND NEW.workspace_id IS NULL))
        AND (NEW.execution_assignment_id IS NOT DISTINCT FROM OLD.execution_assignment_id
@@ -21,37 +29,50 @@ BEGIN
        AND (NEW.workspace_id IS NOT DISTINCT FROM OLD.workspace_id
             OR (OLD.workspace_id IS NOT NULL AND NEW.workspace_id IS NULL AND NEW.workspace_generation IS NULL))
        AND (NEW.workspace_id IS NULL OR NEW.workspace_generation IS NOT DISTINCT FROM OLD.workspace_generation)
-       AND ROW(NEW.id, NEW.run_id, NEW.message_id, NEW.turn_scope_key, NEW.request_id, NEW.request_digest,
-               NEW.actor_user_id, NEW.capture_version, NEW.workspace_handle, NEW.manifest_digest, NEW.state,
-               NEW.lease_token, NEW.lease_expires_at, NEW.attempt_count, NEW.next_attempt_at, NEW.deadline_at,
-               NEW.last_error_code, NEW.created_at, NEW.updated_at)
+       AND (to_jsonb(NEW) - ARRAY['execution_assignment_id','assignment_epoch','workspace_id','workspace_generation'])
            IS NOT DISTINCT FROM
-           ROW(OLD.id, OLD.run_id, OLD.message_id, OLD.turn_scope_key, OLD.request_id, OLD.request_digest,
-               OLD.actor_user_id, OLD.capture_version, OLD.workspace_handle, OLD.manifest_digest, OLD.state,
-               OLD.lease_token, OLD.lease_expires_at, OLD.attempt_count, OLD.next_attempt_at, OLD.deadline_at,
-               OLD.last_error_code, OLD.created_at, OLD.updated_at) THEN
+           (to_jsonb(OLD) - ARRAY['execution_assignment_id','assignment_epoch','workspace_id','workspace_generation']) THEN
       RETURN NEW;
+    ELSE
+      guarded := true;
     END IF;
-    guarded := true;
   ELSIF TG_TABLE_NAME = 'scratch_turn_input_items' THEN
-    IF TG_OP = 'UPDATE' AND pg_trigger_depth() > 1
+    IF TG_OP = 'DELETE' THEN
+      IF pg_trigger_depth() > 1 THEN
+        RETURN OLD;
+      END IF;
+      guarded := true;
+    ELSIF TG_OP = 'UPDATE' AND pg_trigger_depth() > 1
        AND OLD.runtime_object_id IS NOT NULL
        AND NEW.runtime_object_id IS NULL
        AND NEW.runtime_object_generation IS NULL
-       AND ROW(NEW.id, NEW.capture_id, NEW.run_id, NEW.ordinal, NEW.kind, NEW.label, NEW.value, NEW.file_name,
-               NEW.mime_type, NEW.byte_size, NEW.sha256, NEW.source_provenance, NEW.publication_state,
-               NEW.created_at, NEW.updated_at)
+       AND (to_jsonb(NEW) - ARRAY['runtime_object_id','runtime_object_generation'])
            IS NOT DISTINCT FROM
-           ROW(OLD.id, OLD.capture_id, OLD.run_id, OLD.ordinal, OLD.kind, OLD.label, OLD.value, OLD.file_name,
-               OLD.mime_type, OLD.byte_size, OLD.sha256, OLD.source_provenance, OLD.publication_state,
-               OLD.created_at, OLD.updated_at) THEN
+           (to_jsonb(OLD) - ARRAY['runtime_object_id','runtime_object_generation']) THEN
       RETURN NEW;
+    ELSE
+      guarded := true;
+    END IF;
+  ELSIF TG_TABLE_NAME = 'scratch_turn_input_bytes' THEN
+    IF TG_OP = 'DELETE' AND pg_trigger_depth() > 1 THEN
+      RETURN OLD;
     END IF;
     guarded := true;
-  ELSIF TG_TABLE_NAME = 'scratch_turn_input_bytes' THEN
-    guarded := true;
   ELSIF TG_TABLE_NAME = 'scratch_runs' THEN
-    IF TG_OP = 'INSERT' THEN
+    IF TG_OP = 'DELETE' THEN
+      IF pg_trigger_depth() > 1 THEN
+        RETURN OLD;
+      END IF;
+      guarded := OLD.launch_request_id IS NOT NULL
+        OR OLD.launch_request_digest IS NOT NULL
+        OR OLD.pre_create_stage IS NOT NULL
+        OR OLD.pre_create_lease_token IS NOT NULL
+        OR OLD.pre_create_lease_expires_at IS NOT NULL
+        OR OLD.pre_create_attempts <> 0
+        OR OLD.pre_create_next_attempt_at IS NOT NULL
+        OR OLD.pre_create_deadline_at IS NOT NULL
+        OR OLD.pre_create_intent IS NOT NULL;
+    ELSIF TG_OP = 'INSERT' THEN
       guarded := NEW.launch_request_id IS NOT NULL
         OR NEW.launch_request_digest IS NOT NULL
         OR NEW.pre_create_stage IS NOT NULL
@@ -83,7 +104,12 @@ BEGIN
       guarded := true;
     END IF;
   ELSIF TG_TABLE_NAME = 'scratch_attachments' THEN
-    IF TG_OP = 'INSERT' THEN
+    IF TG_OP = 'DELETE' THEN
+      IF pg_trigger_depth() > 1 THEN
+        RETURN OLD;
+      END IF;
+      guarded := OLD.ordinal IS NOT NULL OR OLD.runtime_object_id IS NOT NULL;
+    ELSIF TG_OP = 'INSERT' THEN
       guarded := NEW.ordinal IS NOT NULL OR NEW.runtime_object_id IS NOT NULL;
     ELSIF pg_trigger_depth() > 1
           AND OLD.runtime_object_id IS NOT NULL
@@ -99,21 +125,41 @@ BEGIN
       guarded := true;
     END IF;
   ELSIF TG_TABLE_NAME = 'execution_runtime_objects' THEN
-    new_unsealed_tombstone := NEW.state IN ('deleting', 'deleted')
-      AND NEW.size_bytes IS NULL AND NEW.sha256 IS NULL AND NEW.sealed_at IS NULL;
-    IF TG_OP = 'INSERT' THEN
-      guarded := new_unsealed_tombstone;
-    ELSE
+    IF TG_OP = 'DELETE' THEN
+      IF pg_trigger_depth() > 1 THEN
+        RETURN OLD;
+      END IF;
       old_unsealed_tombstone := OLD.state IN ('deleting', 'deleted')
         AND OLD.size_bytes IS NULL AND OLD.sha256 IS NULL AND OLD.sealed_at IS NULL;
-      IF new_unsealed_tombstone <> old_unsealed_tombstone THEN
-        guarded := true;
-      ELSIF pg_trigger_depth() = 1 AND (new_unsealed_tombstone OR old_unsealed_tombstone) THEN
-        guarded := true;
+      guarded := old_unsealed_tombstone;
+    ELSE
+      new_unsealed_tombstone := NEW.state IN ('deleting', 'deleted')
+        AND NEW.size_bytes IS NULL AND NEW.sha256 IS NULL AND NEW.sealed_at IS NULL;
+      IF TG_OP = 'INSERT' THEN
+        guarded := new_unsealed_tombstone;
+      ELSE
+        old_unsealed_tombstone := OLD.state IN ('deleting', 'deleted')
+          AND OLD.size_bytes IS NULL AND OLD.sha256 IS NULL AND OLD.sealed_at IS NULL;
+        IF new_unsealed_tombstone <> old_unsealed_tombstone THEN
+          guarded := true;
+        ELSIF pg_trigger_depth() = 1 AND (new_unsealed_tombstone OR old_unsealed_tombstone) THEN
+          guarded := true;
+        END IF;
       END IF;
     END IF;
   ELSIF TG_TABLE_NAME = 'execution_host_read_relays' THEN
-    IF TG_OP = 'INSERT' THEN
+    IF TG_OP = 'DELETE' THEN
+      IF pg_trigger_depth() > 1 THEN
+        RETURN OLD;
+      END IF;
+      guarded := OLD.window_state <> 'single'
+        OR OLD.attempt_id IS NOT NULL
+        OR OLD.window_index <> 0
+        OR OLD.window_offset <> 0
+        OR OLD.window_length IS NOT NULL
+        OR OLD.window_sha256 IS NOT NULL
+        OR OLD.window_expires_at IS NOT NULL;
+    ELSIF TG_OP = 'INSERT' THEN
       guarded := NEW.window_state <> 'single'
         OR NEW.attempt_id IS NOT NULL
         OR NEW.window_index <> 0
@@ -137,6 +183,9 @@ BEGIN
   IF guarded THEN
     RAISE EXCEPTION 'Scratch input delivery writer v1 required; stop incompatible writers under upgrade maintenance'
       USING ERRCODE = '23514', CONSTRAINT = 'scratch_input_delivery_writer_capability';
+  END IF;
+  IF TG_OP = 'DELETE' THEN
+    RETURN OLD;
   END IF;
   RETURN NEW;
 END $function$;

@@ -20,7 +20,8 @@ BEGIN
            NEW.kind,NEW.target_session_id,NEW.created_at)
        OR (NEW.retired_at IS NULL AND NEW.payload IS DISTINCT FROM OLD.payload)
        OR (NEW.retired_at IS NOT NULL AND (OLD.state NOT IN ('succeeded','failed','fenced')
-           OR OLD.completed_at IS NULL OR NEW.state <> OLD.state)) THEN
+           OR OLD.completed_at IS NULL OR NEW.state <> OLD.state
+           OR NEW.payload ? 'privateRequestVersion')) THEN
       RAISE EXCEPTION USING ERRCODE = '23514', CONSTRAINT = 'private_command_identity',
         MESSAGE = 'The private request owner cannot be changed';
     END IF;

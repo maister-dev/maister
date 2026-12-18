@@ -86,23 +86,28 @@ ALTER TABLE "scratch_turn_input_items" ADD CONSTRAINT "scratch_turn_input_items_
 CREATE UNIQUE INDEX "scratch_turn_input_captures_request_uq" ON "scratch_turn_input_captures" USING btree ("run_id","actor_user_id","request_id") WHERE "scratch_turn_input_captures"."request_id" IS NOT NULL;--> statement-breakpoint
 CREATE INDEX "scratch_turn_input_captures_due_idx" ON "scratch_turn_input_captures" USING btree ("next_attempt_at","id") WHERE "scratch_turn_input_captures"."state" IN ('staged', 'publishing');--> statement-breakpoint
 CREATE INDEX "scratch_turn_input_items_runtime_object_idx" ON "scratch_turn_input_items" USING btree ("runtime_object_id") WHERE "scratch_turn_input_items"."runtime_object_id" IS NOT NULL;--> statement-breakpoint
-ALTER TABLE "scratch_attachments" ADD CONSTRAINT "scratch_attachments_runtime_object_id_execution_runtime_objects_id_fk" FOREIGN KEY ("runtime_object_id") REFERENCES "public"."execution_runtime_objects"("id") ON DELETE set null ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "scratch_attachments" ADD CONSTRAINT "scratch_attachments_runtime_object_id_execution_runtime_objects_id_fk" FOREIGN KEY ("runtime_object_id") REFERENCES "public"."execution_runtime_objects"("id") ON DELETE set null ON UPDATE no action NOT VALID;--> statement-breakpoint
+ALTER TABLE "scratch_attachments" VALIDATE CONSTRAINT "scratch_attachments_runtime_object_id_execution_runtime_objects_id_fk";--> statement-breakpoint
 CREATE INDEX "scratch_attachments_runtime_object_idx" ON "scratch_attachments" USING btree ("runtime_object_id") WHERE "scratch_attachments"."runtime_object_id" IS NOT NULL;--> statement-breakpoint
 CREATE UNIQUE INDEX "scratch_attachments_message_ordinal_uq" ON "scratch_attachments" USING btree ("run_id","message_id","ordinal") WHERE "scratch_attachments"."message_id" IS NOT NULL AND "scratch_attachments"."ordinal" IS NOT NULL;--> statement-breakpoint
 CREATE UNIQUE INDEX "scratch_attachments_launch_ordinal_uq" ON "scratch_attachments" USING btree ("run_id","ordinal") WHERE "scratch_attachments"."message_id" IS NULL AND "scratch_attachments"."ordinal" IS NOT NULL;--> statement-breakpoint
 CREATE UNIQUE INDEX "scratch_runs_launch_request_id_uq" ON "scratch_runs" USING btree ("project_id","created_by_user_id","launch_request_id") WHERE "scratch_runs"."launch_request_id" IS NOT NULL AND "scratch_runs"."project_id" IS NOT NULL;--> statement-breakpoint
 CREATE UNIQUE INDEX "scratch_runs_launch_request_local_pkg_uq" ON "scratch_runs" USING btree ("local_package_id","created_by_user_id","launch_request_id") WHERE "scratch_runs"."launch_request_id" IS NOT NULL AND "scratch_runs"."local_package_id" IS NOT NULL;--> statement-breakpoint
 CREATE INDEX "scratch_runs_pre_create_due_idx" ON "scratch_runs" USING btree ("pre_create_next_attempt_at","run_id") WHERE "scratch_runs"."pre_create_stage" IN ('pending_workspace', 'pending_inputs', 'ready_for_create', 'claimed_for_create');--> statement-breakpoint
-ALTER TABLE "scratch_attachments" ADD CONSTRAINT "scratch_attachments_ordinal_check" CHECK ("scratch_attachments"."ordinal" IS NULL OR "scratch_attachments"."ordinal" >= 0);--> statement-breakpoint
+ALTER TABLE "scratch_attachments" ADD CONSTRAINT "scratch_attachments_ordinal_check" CHECK ("scratch_attachments"."ordinal" IS NULL OR "scratch_attachments"."ordinal" >= 0) NOT VALID;--> statement-breakpoint
+ALTER TABLE "scratch_attachments" VALIDATE CONSTRAINT "scratch_attachments_ordinal_check";--> statement-breakpoint
 ALTER TABLE "scratch_runs" ADD CONSTRAINT "scratch_runs_launch_request_id_check" CHECK (("scratch_runs"."launch_request_id" IS NULL) = ("scratch_runs"."launch_request_digest" IS NULL)
         AND ("scratch_runs"."launch_request_digest" IS NULL OR "scratch_runs"."launch_request_digest" ~ '^[a-f0-9]{64}$')
-        AND NOT ("scratch_runs"."launch_key" IS NOT NULL AND "scratch_runs"."launch_request_id" IS NOT NULL));--> statement-breakpoint
-ALTER TABLE "scratch_runs" ADD CONSTRAINT "scratch_runs_pre_create_stage_check" CHECK ("scratch_runs"."pre_create_stage" IS NULL OR "scratch_runs"."pre_create_stage" IN ('pending_workspace', 'pending_inputs', 'ready_for_create', 'claimed_for_create', 'create_issued', 'blocked'));--> statement-breakpoint
+        AND NOT ("scratch_runs"."launch_key" IS NOT NULL AND "scratch_runs"."launch_request_id" IS NOT NULL)) NOT VALID;--> statement-breakpoint
+ALTER TABLE "scratch_runs" VALIDATE CONSTRAINT "scratch_runs_launch_request_id_check";--> statement-breakpoint
+ALTER TABLE "scratch_runs" ADD CONSTRAINT "scratch_runs_pre_create_stage_check" CHECK ("scratch_runs"."pre_create_stage" IS NULL OR "scratch_runs"."pre_create_stage" IN ('pending_workspace', 'pending_inputs', 'ready_for_create', 'claimed_for_create', 'create_issued', 'blocked')) NOT VALID;--> statement-breakpoint
+ALTER TABLE "scratch_runs" VALIDATE CONSTRAINT "scratch_runs_pre_create_stage_check";--> statement-breakpoint
 ALTER TABLE "scratch_runs" ADD CONSTRAINT "scratch_runs_pre_create_intent_check" CHECK ("scratch_runs"."pre_create_intent" IS NULL OR coalesce((
         jsonb_typeof("scratch_runs"."pre_create_intent") = 'object'
         AND "scratch_runs"."pre_create_intent"->'version' = '1'::jsonb
         AND octet_length("scratch_runs"."pre_create_intent"::text) <= 4194304
-      ), false));--> statement-breakpoint
+      ), false)) NOT VALID;--> statement-breakpoint
+ALTER TABLE "scratch_runs" VALIDATE CONSTRAINT "scratch_runs_pre_create_intent_check";--> statement-breakpoint
 CREATE OR REPLACE FUNCTION guard_addressed_stop_owner() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
   IF TG_OP = 'INSERT' THEN

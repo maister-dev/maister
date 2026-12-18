@@ -41,14 +41,16 @@ ALTER TABLE "retained_workspace_captures" ADD CONSTRAINT "retained_workspace_cap
 ALTER TABLE "retained_workspace_captures" ADD CONSTRAINT "retained_workspace_captures_execution_host_id_execution_hosts_id_fk" FOREIGN KEY ("execution_host_id") REFERENCES "public"."execution_hosts"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "retained_workspace_captures" ADD CONSTRAINT "retained_workspace_capture_publication_fk" FOREIGN KEY ("run_id","publication_id") REFERENCES "public"."media_publications"("run_id","id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 CREATE UNIQUE INDEX "retained_capture_active" ON "retained_workspace_captures" USING btree ("workspace_id") WHERE "retained_workspace_captures"."settled_at" IS NULL;--> statement-breakpoint
-ALTER TABLE "workspaces" ADD CONSTRAINT "workspaces_retained_fence_range" CHECK ("workspaces"."retained_fence" BETWEEN 0 AND 9007199254740991);
+ALTER TABLE "workspaces" ADD CONSTRAINT "workspaces_retained_fence_range" CHECK ("workspaces"."retained_fence" BETWEEN 0 AND 9007199254740991) NOT VALID;--> statement-breakpoint
+ALTER TABLE "workspaces" VALIDATE CONSTRAINT "workspaces_retained_fence_range";
 --> statement-breakpoint
 UPDATE workspaces w SET retained_fence=history.highest
 FROM (
   SELECT execution_host_id, target_session_id, max((payload->>'fence')::bigint) AS highest
   FROM execution_commands
   WHERE kind IN ('workspace.publish', 'workspace.sync', 'workspace.preserve')
-    AND payload->>'fence' ~ '^[1-9][0-9]{0,15}$'
+    AND CASE WHEN payload->>'fence' ~ '^[1-9][0-9]{0,15}$'
+      THEN (payload->>'fence')::bigint <= 9007199254740991 ELSE false END
   GROUP BY execution_host_id, target_session_id
 ) history
 WHERE w.execution_host_id=history.execution_host_id AND w.execution_workspace_id=history.target_session_id;

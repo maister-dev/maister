@@ -39,9 +39,12 @@ BEGIN
     OR (OLD.applied_at IS NOT NULL AND OLD.applied_at IS DISTINCT FROM NEW.applied_at)
     OR (OLD.retired_at IS NOT NULL AND OLD.retired_at IS DISTINCT FROM NEW.retired_at)
     OR (OLD.receipt_digest IS NOT NULL AND OLD.receipt_digest IS DISTINCT FROM NEW.receipt_digest)
-    OR (OLD.state IN ('succeeded','cancelled','failed') AND
-        (to_jsonb(OLD)-'retired_at'-'updated_at') IS DISTINCT FROM (to_jsonb(NEW)-'retired_at'-'updated_at'))
-    OR (NEW.state='cancelled' AND OLD.state<>'queued')
+    OR (OLD.state IN ('succeeded','cancelled','failed') AND (
+        (to_jsonb(OLD)-ARRAY['retired_at','updated_at','next_attempt_at'])
+          IS DISTINCT FROM (to_jsonb(NEW)-ARRAY['retired_at','updated_at','next_attempt_at'])
+        OR (NEW.next_attempt_at IS DISTINCT FROM OLD.next_attempt_at
+          AND NOT (OLD.retired_at IS NULL AND NEW.retired_at IS NOT NULL AND NEW.next_attempt_at IS NULL))))
+    OR (NEW.state='cancelled' AND OLD.state NOT IN ('queued','cancelled'))
     OR (NEW.state='queued' AND OLD.state NOT IN ('queued','delivering')) THEN
     RAISE EXCEPTION USING ERRCODE='23514', CONSTRAINT='project_operation_identity',
       MESSAGE='Project operation scope, request and original receipts are immutable';

@@ -10,9 +10,19 @@ import { createMigrationRootBefore } from "@/lib/db/m43-cutover-migration-root";
 import { pgErrorOf } from "@/lib/db/pg-error";
 import { declareStageDHostRegistryWriter } from "@/lib/db/stage-d-writer-capability";
 import {
+  AGENT_PREPARATION_WRITER_CAPABILITY,
+  EXECUTION_AB_WRITER_CAPABILITY,
+  TASK_LAUNCH_WRITER_CAPABILITY,
+  TASK_LAUNCH_WRITER_SETTING,
+  TASK_QUALIFICATION_WRITER_CAPABILITY,
+  TASK_QUALIFICATION_WRITER_SETTING,
+  WRITER_CAPABILITY_SETTING,
+} from "@/lib/db/writer-capability";
+import {
   declareCurrentTestDatabaseWriter,
   startBarePostgresTestDb,
 } from "@/test-support/pg-container";
+import { assertPredecessorCannotBoot } from "@/test-support/predecessor-boot";
 
 function sha256Hex(buf: Buffer): string {
   return createHash("sha256").update(buf).digest("hex");
@@ -31,7 +41,10 @@ it("DB-SID-04 upgrades populated v1 execution_host_read_relays cleanly and enfor
       "0506_stage_d_multi_window_relay",
     );
     await migrate(fixture.db, { migrationsFolder: predecessorRoot });
-    await declareCurrentTestDatabaseWriter(fixture);
+    // Seed historical rows strictly under the pre-0506 writer contract (without 0513/0523 GUCs).
+    await fixture.pool.query(
+      `SET ${WRITER_CAPABILITY_SETTING} = '${EXECUTION_AB_WRITER_CAPABILITY}'; SET ${TASK_QUALIFICATION_WRITER_SETTING} = '${TASK_QUALIFICATION_WRITER_CAPABILITY}'; SET maister.agent_preparation_writer = '${AGENT_PREPARATION_WRITER_CAPABILITY}'; SET ${TASK_LAUNCH_WRITER_SETTING} = '${TASK_LAUNCH_WRITER_CAPABILITY}'`,
+    );
 
     const hostId = randomUUID();
     const hostKey = `eh_${randomUUID().replace(/-/g, "").slice(0, 24)}`;
@@ -112,10 +125,37 @@ it("DB-SID-04 upgrades populated v1 execution_host_read_relays cleanly and enfor
       ],
     );
 
-    // Upgrade through the relay and Scratch writer guards.
-    await migrate(fixture.db, { migrationsFolder });
+    const v1SnapshotBefore = await fixture.pool.query<{
+      id: string;
+      row: Record<string, unknown>;
+    }>(
+      `SELECT id, to_jsonb(r) AS row
+         FROM execution_host_read_relays r
+        WHERE host_id = $1
+        ORDER BY id`,
+      [hostId],
+    );
+    expect(v1SnapshotBefore.rows).toHaveLength(4);
 
-    // 1. All 4 populated v1 rows survive with default window_state='single'
+    // Upgrade through the relay and Scratch writer guards, then verify idempotent replay and boot fencing.
+    await migrate(fixture.db, { migrationsFolder });
+    await migrate(fixture.db, { migrationsFolder });
+    await assertPredecessorCannotBoot(fixture.databaseUrl, predecessorRoot);
+    await declareCurrentTestDatabaseWriter(fixture);
+
+    // 1. All 4 populated v1 rows survive with unchanged pre-0506 columns and default window_state='single'
+    const v1SnapshotAfter = await fixture.pool.query<{
+      id: string;
+      row: Record<string, unknown>;
+    }>(
+      `SELECT id, (to_jsonb(r) - ARRAY['attempt_id','window_index','window_offset','window_length','window_sha256','window_state','window_expires_at']) AS row
+         FROM execution_host_read_relays r
+        WHERE host_id = $1
+        ORDER BY id`,
+      [hostId],
+    );
+    expect(v1SnapshotAfter.rows).toEqual(v1SnapshotBefore.rows);
+
     const upgraded = await fixture.pool.query<{
       id: string;
       attempt_id: string | null;
@@ -329,8 +369,15 @@ it("DB-SID-04 upgrades populated v1 execution_host_read_relays cleanly and enfor
     );
 
     // 4. DB-level CHECK rejects > 8 MiB window_length / transfer_bytes and invalid states
+    const expectTransferCheckRejection = async (queryPromise: Promise<unknown>) => {
+      await expect(queryPromise).rejects.toSatisfy(
+        (err) =>
+          pgErrorOf(err)?.code === "23514" &&
+          pgErrorOf(err)?.constraint === "execution_host_read_relays_transfer_ck",
+      );
+    };
     const tooLarge = Buffer.alloc(8_388_609);
-    await expect(
+    await expectTransferCheckRejection(
       fixture.pool.query(
         `UPDATE execution_host_read_relays
             SET window_state = 'window_ready',
@@ -343,10 +390,10 @@ it("DB-SID-04 upgrades populated v1 execution_host_read_relays cleanly and enfor
           WHERE id = $1`,
         [v2Id, tooLarge.byteLength, sha256Hex(tooLarge), tooLarge],
       ),
-    ).rejects.toSatisfy((err) => pgErrorOf(err)?.code === "23514");
+    );
 
     // window_ready with transfer_claimed = true MUST be rejected
-    await expect(
+    await expectTransferCheckRejection(
       fixture.pool.query(
         `UPDATE execution_host_read_relays
             SET window_state = 'window_ready',
@@ -359,10 +406,10 @@ it("DB-SID-04 upgrades populated v1 execution_host_read_relays cleanly and enfor
           WHERE id = $1`,
         [v2Id, windowBytes.byteLength, windowSha, windowBytes],
       ),
-    ).rejects.toSatisfy((err) => pgErrorOf(err)?.code === "23514");
+    );
 
     // window_index > 3 MUST be rejected
-    await expect(
+    await expectTransferCheckRejection(
       fixture.pool.query(
         `UPDATE execution_host_read_relays
             SET window_index = 4,
@@ -370,10 +417,10 @@ it("DB-SID-04 upgrades populated v1 execution_host_read_relays cleanly and enfor
           WHERE id = $1`,
         [v2Id],
       ),
-    ).rejects.toSatisfy((err) => pgErrorOf(err)?.code === "23514");
+    );
 
     // queued + awaiting_producer MUST be rejected
-    await expect(
+    await expectTransferCheckRejection(
       fixture.pool.query(
         `UPDATE execution_host_read_relays
             SET state = 'queued',
@@ -383,10 +430,10 @@ it("DB-SID-04 upgrades populated v1 execution_host_read_relays cleanly and enfor
           WHERE id = $1`,
         [v2Id],
       ),
-    ).rejects.toSatisfy((err) => pgErrorOf(err)?.code === "23514");
+    );
 
     // queued + window_ready on window_index > 0 MUST be rejected
-    await expect(
+    await expectTransferCheckRejection(
       fixture.pool.query(
         `UPDATE execution_host_read_relays
             SET state = 'queued',
@@ -400,20 +447,30 @@ it("DB-SID-04 upgrades populated v1 execution_host_read_relays cleanly and enfor
           WHERE id = $1`,
         [v2Id, windowBytes.byteLength, windowSha, windowBytes],
       ),
-    ).rejects.toSatisfy((err) => pgErrorOf(err)?.code === "23514");
+    );
 
     // active multi-window with NULL window_expires_at MUST be rejected
-    await expect(
+    await expectTransferCheckRejection(
       fixture.pool.query(
         `UPDATE execution_host_read_relays
             SET window_expires_at = NULL
           WHERE id = $1`,
         [v2Id],
       ),
-    ).rejects.toSatisfy((err) => pgErrorOf(err)?.code === "23514");
+    );
+
+    // window_expires_at > expires_at MUST be rejected
+    await expectTransferCheckRejection(
+      fixture.pool.query(
+        `UPDATE execution_host_read_relays
+            SET window_expires_at = expires_at + interval '1 second'
+          WHERE id = $1`,
+        [v2Id],
+      ),
+    );
 
     // window_offset != window_index * 8388608 MUST be rejected
-    await expect(
+    await expectTransferCheckRejection(
       fixture.pool.query(
         `UPDATE execution_host_read_relays
             SET window_index = 1,
@@ -421,10 +478,10 @@ it("DB-SID-04 upgrades populated v1 execution_host_read_relays cleanly and enfor
           WHERE id = $1`,
         [v2Id],
       ),
-    ).rejects.toSatisfy((err) => pgErrorOf(err)?.code === "23514");
+    );
 
     // window_index > 0 with window_length = 0 MUST be rejected
-    await expect(
+    await expectTransferCheckRejection(
       fixture.pool.query(
         `UPDATE execution_host_read_relays
             SET window_state = 'window_ready',
@@ -437,11 +494,11 @@ it("DB-SID-04 upgrades populated v1 execution_host_read_relays cleanly and enfor
           WHERE id = $1`,
         [v2Id, sha256Hex(zeroBytes), zeroBytes],
       ),
-    ).rejects.toSatisfy((err) => pgErrorOf(err)?.code === "23514");
+    );
 
     // window_offset + window_length > 26214400 (25 MiB) MUST be rejected
     const over25MiB = Buffer.alloc(1_048_577, 9);
-    await expect(
+    await expectTransferCheckRejection(
       fixture.pool.query(
         `UPDATE execution_host_read_relays
             SET window_state = 'window_ready',
@@ -454,10 +511,10 @@ it("DB-SID-04 upgrades populated v1 execution_host_read_relays cleanly and enfor
           WHERE id = $1`,
         [v2Id, over25MiB.byteLength, sha256Hex(over25MiB), over25MiB],
       ),
-    ).rejects.toSatisfy((err) => pgErrorOf(err)?.code === "23514");
+    );
 
     // window_length IS NOT NULL when transfer_bytes IS NULL MUST be rejected (active and terminal)
-    await expect(
+    await expectTransferCheckRejection(
       fixture.pool.query(
         `UPDATE execution_host_read_relays
             SET window_length = $2,
@@ -465,8 +522,8 @@ it("DB-SID-04 upgrades populated v1 execution_host_read_relays cleanly and enfor
           WHERE id = $1`,
         [v2Id, windowBytes.byteLength, windowSha],
       ),
-    ).rejects.toSatisfy((err) => pgErrorOf(err)?.code === "23514");
-    await expect(
+    );
+    await expectTransferCheckRejection(
       fixture.pool.query(
         `UPDATE execution_host_read_relays
             SET state = 'failed',
@@ -477,9 +534,9 @@ it("DB-SID-04 upgrades populated v1 execution_host_read_relays cleanly and enfor
           WHERE id = $1`,
         [v2Id, windowBytes.byteLength, windowSha],
       ),
-    ).rejects.toSatisfy((err) => pgErrorOf(err)?.code === "23514");
+    );
   } finally {
     if (predecessorRoot) await rm(predecessorRoot, { recursive: true, force: true });
     await fixture.stop();
   }
-}, 90_000);
+}, 180_000);

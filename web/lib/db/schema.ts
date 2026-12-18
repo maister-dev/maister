@@ -7370,6 +7370,10 @@ export const workspaces = pgTable(
   },
   (t) => ({
     retainedFenceRange: check("workspaces_retained_fence_range", sql`${t.retainedFence} BETWEEN 0 AND 9007199254740991`),
+    gitRecoveryClaimExclusive: check(
+      "workspaces_git_recovery_claim_exclusive",
+      sql`${t.gitRecoveryClaim} IS NULL OR (${t.promotionState} <> 'claiming' AND ${t.lifecycleOperationState} <> 'claiming')`,
+    ),
     hostScopedIdentity: unique("workspaces_host_scoped_identity_uq").on(
       t.id,
       t.executionHostId,
@@ -8298,9 +8302,7 @@ export const scratchAttachments = pgTable(
     runId: text("run_id")
       .notNull()
       .references(() => scratchRuns.runId, { onDelete: "cascade" }),
-    messageId: text("message_id").references(() => scratchMessages.id, {
-      onDelete: "cascade",
-    }),
+    messageId: text("message_id"),
     kind: text("kind", {
       enum: ["issue_url", "file_path", "text_note", "uploaded_file"],
     }).notNull(),
@@ -8354,9 +8356,7 @@ export const scratchTurnInputCaptures = pgTable(
     runId: text("run_id")
       .notNull()
       .references(() => scratchRuns.runId, { onDelete: "cascade" }),
-    messageId: text("message_id").references(() => scratchMessages.id, {
-      onDelete: "cascade",
-    }),
+    messageId: text("message_id"),
     turnScopeKey: text("turn_scope_key").notNull(),
     requestId: uuid("request_id"),
     requestDigest: text("request_digest"),
@@ -8464,9 +8464,7 @@ export const scratchTurnInputItems = pgTable(
   "scratch_turn_input_items",
   {
     id: text("id").primaryKey(),
-    captureId: text("capture_id")
-      .notNull()
-      .references(() => scratchTurnInputCaptures.id, { onDelete: "cascade" }),
+    captureId: text("capture_id").notNull(),
     runId: text("run_id")
       .notNull()
       .references(() => scratchRuns.runId, { onDelete: "cascade" }),
@@ -8549,9 +8547,7 @@ export const scratchTurnInputItems = pgTable(
 export const scratchTurnInputBytes = pgTable(
   "scratch_turn_input_bytes",
   {
-    itemId: text("item_id")
-      .primaryKey()
-      .references(() => scratchTurnInputItems.id, { onDelete: "cascade" }),
+    itemId: text("item_id").primaryKey(),
     runId: text("run_id")
       .notNull()
       .references(() => scratchRuns.runId, { onDelete: "cascade" }),
@@ -11272,8 +11268,12 @@ export const projectFlowLinkPublications = pgTable(
     pk: primaryKey({ columns: [t.operationId, t.flowRefId] }),
     due: index("project_flow_link_publication_due_idx").on(t.dueAt).where(sql`${t.settledAt} IS NULL`),
     hostOperation: uniqueIndex("flow_link_host_operation").on(t.hostOperationId).where(sql`${t.hostOperationId} IS NOT NULL`),
-    target: uniqueIndex("flow_link_projection_revision").on(t.projectId, t.flowRefId, t.executionHostId, t.hostStoreId, t.projectionRevision),
-    intent: uniqueIndex("flow_link_parent_target").on(t.parentOperationId, t.flowRefId, t.executionHostId, t.hostStoreId),
+    target: uniqueIndex("flow_link_projection_revision")
+      .on(t.projectId, t.flowRefId, t.executionHostId, t.hostStoreId, t.projectionRevision)
+      .where(sql`${t.targetKind} = 'host_managed'`),
+    intent: uniqueIndex("flow_link_parent_target")
+      .on(t.parentOperationId, t.flowRefId, t.executionHostId, t.hostStoreId)
+      .where(sql`${t.targetKind} = 'host_managed'`),
     shape: check("flow_link_projection_scope", sql`(${t.projectionRevision} > 0 AND (
       (${t.targetKind} = 'local_path' AND ${t.workspaceRoot} <> '' AND
         num_nonnulls(${t.executionHostId}, ${t.hostStoreId}, ${t.hostOperationId}, ${t.checkoutGeneration},
@@ -11310,7 +11310,9 @@ export const projectDependencySetupReceipts = pgTable(
   },
   (t) => ({
     localResource: uniqueIndex("setup_local_resource").on(t.physicalKey).where(sql`${t.executionHostId} IS NULL`),
-    hostResource: uniqueIndex("setup_host_resource").on(t.executionHostId, t.hostStoreId, t.physicalKey).where(sql`${t.executionHostId} IS NOT NULL`),
+    hostResource: uniqueIndex("setup_host_resource")
+      .on(t.executionHostId, t.hostStoreId, t.physicalKey)
+      .where(sql`${t.executionHostId} IS NOT NULL AND ${t.status} = 'running'`),
     hostOperation: uniqueIndex("setup_host_operation").on(t.hostOperationId).where(sql`${t.hostOperationId} IS NOT NULL`),
     owner: check("dependency_setup_owner", sql`(
       num_nonnulls(${t.executionHostId}, ${t.hostStoreId}, ${t.hostOperationId}, ${t.installGeneration}) = 0
@@ -13922,14 +13924,21 @@ export const projectRegistrationIntents = pgTable(
   (t) => [
     unique().on(t.actorUserId, t.idempotencyKey),
     index("project_registration_expiry").on(t.expiresAt, t.id).where(sql`${t.state} IN ('pending_consent','inspecting','reviewed','failed')`),
+    index("project_registration_intent_host").on(t.executionHostId),
+    index("project_registration_intent_consent_owner")
+      .on(t.consentOwnerUserId)
+      .where(sql`${t.consentOwnerUserId} IS NOT NULL`),
+    index("project_registration_intent_committed_project")
+      .on(t.committedProjectId)
+      .where(sql`${t.committedProjectId} IS NOT NULL`),
     check("project_registration_intents_shape", sql`(${t.locatorDigest} ~ '^[a-f0-9]{64}$')
       AND (${t.canonicalDigest} ~ '^[a-f0-9]{64}$')
-      AND (${t.confirmationDigest} ~ '^[a-f0-9]{64}$')
+      AND (${t.confirmationDigest} IS NULL OR ${t.confirmationDigest} ~ '^[a-f0-9]{64}$')
       AND (${t.state} IN ('pending_consent','inspecting','reviewed','committed','cancelled','expired','failed'))
       AND (${t.consentEpoch} >= 0)
       AND (${t.previewRevision} > 0)
-      AND (${t.manifestState} IN ('present','absent'))
-      AND (${t.manifestDigest} ~ '^[a-f0-9]{64}$')
+      AND (${t.manifestState} IS NULL OR ${t.manifestState} IN ('present','absent'))
+      AND (${t.manifestDigest} IS NULL OR ${t.manifestDigest} ~ '^[a-f0-9]{64}$')
       AND (${t.manifestSnapshot} IS NULL OR
     (jsonb_typeof(${t.manifestSnapshot})='object' AND octet_length(${t.manifestSnapshot}::text)<=1048576) IS TRUE)
       AND ((${t.state}='committed') = (${t.committedProjectId} IS NOT NULL))
@@ -13962,7 +13971,7 @@ export const projectRegistrationTombstones = pgTable(
     check("project_registration_tombstones_shape", sql`(${t.actorKeyDigest} ~ '^[a-f0-9]{64}$')
       AND (${t.actorIntentDigest} ~ '^[a-f0-9]{64}$')
       AND (${t.canonicalDigest} ~ '^[a-f0-9]{64}$')
-      AND (${t.confirmationDigest} ~ '^[a-f0-9]{64}$')`),
+      AND (${t.confirmationDigest} IS NULL OR ${t.confirmationDigest} ~ '^[a-f0-9]{64}$')`),
   ],
 );
 
@@ -14006,19 +14015,25 @@ export const projectHostOperations = pgTable(
   (t) => [
     uniqueIndex("project_operation_once").on(t.projectId, t.purpose, t.scopedKey).where(sql`${t.projectId} IS NOT NULL`),
     uniqueIndex("registration_operation_once").on(t.registrationIntentId, t.purpose, t.scopedKey).where(sql`${t.registrationIntentId} IS NOT NULL`),
-    index("project_operation_due").on(t.nextAttemptAt, t.id).where(sql`${t.nextAttemptAt} IS NOT NULL`),
+    index("project_operation_due")
+      .on(sql`greatest(${t.nextAttemptAt}, ${t.updatedAt})`, t.id)
+      .where(sql`${t.retiredAt} IS NULL AND ${t.nextAttemptAt} IS NOT NULL`),
+    index("project_operation_actor")
+      .on(t.actorUserId)
+      .where(sql`${t.actorUserId} IS NOT NULL`),
+    index("project_operation_host").on(t.executionHostId),
     check("project_host_operations_shape", sql`(${t.purpose} IN
     ('registration_inspect','remote_mutation','config_commit','config_push','flow_link_sync',
      'dependency_setup','mcp_probe','provider_observation','checkout_disposal'))
-      AND (${t.consentEpoch}>=0)
-      AND (${t.grantRevision}>=1)
-      AND (${t.sourceRevision}>=0)
-      AND (${t.checkoutGeneration} > 0)
+      AND (${t.consentEpoch} IS NULL OR ${t.consentEpoch}>=0)
+      AND (${t.grantRevision} IS NULL OR ${t.grantRevision}>=1)
+      AND (${t.sourceRevision} IS NULL OR ${t.sourceRevision}>=0)
+      AND (${t.checkoutGeneration} IS NULL OR ${t.checkoutGeneration} > 0)
       AND (${t.requestDigest} ~ '^[a-f0-9]{64}$')
       AND (jsonb_typeof(${t.requestPayload})='object' AND octet_length(${t.requestPayload}::text)<=1048576)
       AND (${t.state} IN ('queued','delivering','accepted','succeeded','failed','reconciliation_required','cancelled'))
       AND (${t.maxAttempts} > 0)
-      AND (${t.receiptDigest} ~ '^[a-f0-9]{64}$')
+      AND (${t.receiptDigest} IS NULL OR ${t.receiptDigest} ~ '^[a-f0-9]{64}$')
       AND (num_nonnulls(${t.projectId}, ${t.registrationIntentId})=1 AND num_nonnulls(${t.actorUserId},${t.serviceOwnerRef})=1)
       AND ((${t.purpose}='registration_inspect')=(${t.registrationIntentId} IS NOT NULL))
       AND (((${t.registrationIntentId} IS NOT NULL AND ${t.actorUserId} IS NOT NULL AND ${t.consentEpoch} IS NOT NULL
@@ -14060,6 +14075,13 @@ export const projectTransferObjects = pgTable(
   (t) => [
     index("project_transfer_operation").on(t.operationId).where(sql`${t.operationId} IS NOT NULL`),
     index("project_transfer_expiry").on(t.expiresAt),
+    index("project_transfer_project")
+      .on(t.projectId)
+      .where(sql`${t.projectId} IS NOT NULL`),
+    index("project_transfer_registration_intent")
+      .on(t.registrationIntentId)
+      .where(sql`${t.registrationIntentId} IS NOT NULL`),
+    index("project_transfer_host").on(t.executionHostId),
     check("project_transfer_read_scope", sql`${t.readScope} IS NULL OR (
       ${t.operationId} IS NULL AND ${t.projectId} IS NOT NULL AND ${t.direction}='fromHost'
       AND jsonb_typeof(${t.readScope})='object' AND octet_length(${t.readScope}::text)<=8192
@@ -18670,14 +18692,14 @@ export const retainedWorkspaceCaptures = pgTable(
     commandId: uuid("command_id").primaryKey(),
     claimId: text("claim_id").notNull().unique(),
     actorUserId: text("actor_user_id").notNull().references(() => users.id, { onDelete: "restrict" }),
-    assignmentId: text("assignment_id").notNull().references(() => executionAssignments.id, { onDelete: "restrict" }),
+    assignmentId: text("assignment_id").notNull().references(() => executionAssignments.id, { onDelete: "cascade" }),
     assignmentEpoch: integer("assignment_epoch").notNull(),
     hostStoreId: text("host_store_id").notNull(),
     requestDigest: text("request_digest").notNull(),
-    objectId: text("object_id").notNull().references(() => executionRuntimeObjects.id, { onDelete: "restrict" }),
-    workspaceId: text("workspace_id").notNull().references(() => workspaces.id, { onDelete: "restrict" }),
+    objectId: text("object_id").notNull().references(() => executionRuntimeObjects.id, { onDelete: "cascade" }),
+    workspaceId: text("workspace_id").notNull().references(() => workspaces.id, { onDelete: "cascade" }),
     runId: text("run_id").notNull().references(() => runs.id, { onDelete: "cascade" }),
-    executionHostId: text("execution_host_id").notNull().references(() => executionHosts.id),
+    executionHostId: text("execution_host_id").notNull().references(() => executionHosts.id, { onDelete: "restrict" }),
     workspaceHandle: text("workspace_handle").notNull(),
     generation: integer("generation").notNull(),
     fence: bigint("fence", { mode: "number" }).notNull(),
@@ -18697,6 +18719,14 @@ export const retainedWorkspaceCaptures = pgTable(
     exclusive: uniqueIndex("retained_capture_active")
       .on(t.workspaceId)
       .where(sql`${t.settledAt} IS NULL`),
+    pending: index("retained_capture_physical_pending")
+      .on(t.executionHostId, t.workspaceHandle)
+      .where(sql`${t.settledAt} IS NULL`),
+    run: index("retained_capture_run").on(t.runId),
+    object: index("retained_capture_object").on(t.objectId),
+    assignment: index("retained_capture_assignment").on(t.assignmentId),
+    actor: index("retained_capture_actor").on(t.actorUserId),
+    host: index("retained_capture_host").on(t.executionHostId),
     shape: check("retained_workspace_capture_shape", sql`
       ${t.commandId}::text = ${t.objectId} AND ${t.assignmentEpoch} > 0
       AND ${t.requestDigest} ~ '^[a-f0-9]{64}$' AND length(${t.hostStoreId}) > 0

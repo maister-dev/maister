@@ -69,22 +69,29 @@ ALTER TABLE "execution_host_read_relays" ADD CONSTRAINT "execution_host_read_rel
           )
         )
       )
-    ) IS TRUE);--> statement-breakpoint
+    ) IS TRUE) NOT VALID;--> statement-breakpoint
+ALTER TABLE "execution_host_read_relays" VALIDATE CONSTRAINT "execution_host_read_relays_transfer_ck";--> statement-breakpoint
 ALTER TABLE "scratch_runs" ADD CONSTRAINT "scratch_runs_pre_create_lease_check" CHECK ("scratch_runs"."pre_create_attempts" >= 0
         AND ("scratch_runs"."pre_create_lease_token" IS NULL) = ("scratch_runs"."pre_create_lease_expires_at" IS NULL)
-        AND ("scratch_runs"."pre_create_stage" IS DISTINCT FROM 'claimed_for_create' OR "scratch_runs"."pre_create_lease_token" IS NOT NULL));--> statement-breakpoint
+        AND ("scratch_runs"."pre_create_stage" IS DISTINCT FROM 'claimed_for_create' OR "scratch_runs"."pre_create_lease_token" IS NOT NULL)) NOT VALID;--> statement-breakpoint
+ALTER TABLE "scratch_runs" VALIDATE CONSTRAINT "scratch_runs_pre_create_lease_check";--> statement-breakpoint
 ALTER TABLE "scratch_turn_input_captures" ADD CONSTRAINT "scratch_turn_input_captures_shape_check" CHECK ("scratch_turn_input_captures"."capture_version" >= 1
         AND "scratch_turn_input_captures"."attempt_count" >= 0
         AND char_length("scratch_turn_input_captures"."turn_scope_key") >= 1
         AND ("scratch_turn_input_captures"."assignment_epoch" IS NULL OR "scratch_turn_input_captures"."execution_assignment_id" IS NOT NULL)
-        AND ("scratch_turn_input_captures"."workspace_generation" IS NULL OR "scratch_turn_input_captures"."workspace_id" IS NOT NULL));--> statement-breakpoint
+        AND ("scratch_turn_input_captures"."workspace_generation" IS NULL OR "scratch_turn_input_captures"."workspace_id" IS NOT NULL)) NOT VALID;--> statement-breakpoint
+ALTER TABLE "scratch_turn_input_captures" VALIDATE CONSTRAINT "scratch_turn_input_captures_shape_check";--> statement-breakpoint
 ALTER TABLE "scratch_turn_input_captures" ADD CONSTRAINT "scratch_turn_input_captures_lease_check" CHECK (("scratch_turn_input_captures"."lease_token" IS NULL) = ("scratch_turn_input_captures"."lease_expires_at" IS NULL)
-        AND ("scratch_turn_input_captures"."state" <> 'publishing' OR "scratch_turn_input_captures"."lease_token" IS NOT NULL));--> statement-breakpoint
-ALTER TABLE "scratch_turn_input_items" ADD CONSTRAINT "scratch_turn_input_items_kind_check" CHECK ("scratch_turn_input_items"."kind" IN ('issue_url', 'file_path', 'text_note', 'uploaded_file'));--> statement-breakpoint
+        AND ("scratch_turn_input_captures"."state" <> 'publishing' OR "scratch_turn_input_captures"."lease_token" IS NOT NULL)) NOT VALID;--> statement-breakpoint
+ALTER TABLE "scratch_turn_input_captures" VALIDATE CONSTRAINT "scratch_turn_input_captures_lease_check";--> statement-breakpoint
+ALTER TABLE "scratch_turn_input_items" ADD CONSTRAINT "scratch_turn_input_items_kind_check" CHECK ("scratch_turn_input_items"."kind" IN ('issue_url', 'file_path', 'text_note', 'uploaded_file')) NOT VALID;--> statement-breakpoint
+ALTER TABLE "scratch_turn_input_items" VALIDATE CONSTRAINT "scratch_turn_input_items_kind_check";--> statement-breakpoint
 ALTER TABLE "scratch_turn_input_items" ADD CONSTRAINT "scratch_turn_input_items_file_metadata_check" CHECK (("scratch_turn_input_items"."sha256" IS NULL OR "scratch_turn_input_items"."sha256" ~ '^[a-f0-9]{64}$')
         AND (("scratch_turn_input_items"."kind" = 'uploaded_file' AND "scratch_turn_input_items"."byte_size" IS NOT NULL AND "scratch_turn_input_items"."sha256" IS NOT NULL)
-          OR ("scratch_turn_input_items"."kind" <> 'uploaded_file' AND "scratch_turn_input_items"."byte_size" IS NULL AND "scratch_turn_input_items"."sha256" IS NULL)));--> statement-breakpoint
-ALTER TABLE "scratch_turn_input_items" ADD CONSTRAINT "scratch_turn_input_items_runtime_object_check" CHECK ("scratch_turn_input_items"."runtime_object_generation" IS NULL OR ("scratch_turn_input_items"."runtime_object_id" IS NOT NULL AND "scratch_turn_input_items"."runtime_object_generation" >= 1));--> statement-breakpoint
+          OR ("scratch_turn_input_items"."kind" <> 'uploaded_file' AND "scratch_turn_input_items"."byte_size" IS NULL AND "scratch_turn_input_items"."sha256" IS NULL))) NOT VALID;--> statement-breakpoint
+ALTER TABLE "scratch_turn_input_items" VALIDATE CONSTRAINT "scratch_turn_input_items_file_metadata_check";--> statement-breakpoint
+ALTER TABLE "scratch_turn_input_items" ADD CONSTRAINT "scratch_turn_input_items_runtime_object_check" CHECK ("scratch_turn_input_items"."runtime_object_generation" IS NULL OR ("scratch_turn_input_items"."runtime_object_id" IS NOT NULL AND "scratch_turn_input_items"."runtime_object_generation" >= 1)) NOT VALID;--> statement-breakpoint
+ALTER TABLE "scratch_turn_input_items" VALIDATE CONSTRAINT "scratch_turn_input_items_runtime_object_check";--> statement-breakpoint
 CREATE OR REPLACE FUNCTION public.clear_scratch_input_null_fk_pairs()
  RETURNS trigger
  LANGUAGE plpgsql

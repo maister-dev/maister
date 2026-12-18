@@ -55,6 +55,7 @@ BEGIN
           WHERE current_claim.workspace_id=w.id AND current_claim.settled_at IS NULL
         )
         AND w.promotion_state<>'claiming' AND w.lifecycle_operation_state<>'claiming'
+        AND w.git_recovery_claim IS NULL
         AND r.company_cancellation_intent IS NULL
       FOR UPDATE OF w, o, p
     ) OR EXISTS (

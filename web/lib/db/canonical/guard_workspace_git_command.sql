@@ -23,7 +23,7 @@ BEGIN
       JOIN execution_assignments a ON a.run_id=r.id AND a.id=r.execution_assignment_id
       JOIN workspaces w ON w.run_id=r.id AND w.project_id=r.project_id
       JOIN execution_hosts h ON h.id=w.execution_host_id
-      LEFT JOIN execution_host_enrollments e ON e.host_id=h.id
+      LEFT JOIN execution_host_enrollments e ON e.host_id=h.id AND e.credential_revoked_at IS NULL
       WHERE r.id=NEW.run_id AND r.run_kind='flow' AND r.company_cancellation_intent IS NULL
         AND a.id=NEW.execution_assignment_id AND a.epoch=NEW.assignment_epoch
         AND a.execution_host_id=NEW.execution_host_id AND a.addressed_stop_requested_at IS NULL
@@ -62,16 +62,40 @@ BEGIN
             )
             AND (
               (NEW.kind='workspace.checkpoint' AND NEW.payload->'recovery'->>'action'='gate_chat_baseline'
-               AND NEW.payload->'recovery'->>'checkpointId'=NEW.id)
+               AND NEW.payload->'recovery'->>'checkpointId'=NEW.id
+               AND NEW.payload->'recovery'->>'expectedHead' ~ '^([0-9a-f]{40}|[0-9a-f]{64})$'
+               AND NEW.payload->'recovery'->>'indexDigest' ~ '^[0-9a-f]{64}$'
+               AND NOT EXISTS (
+                 SELECT 1 FROM execution_commands prior
+                 WHERE prior.run_id=r.id AND prior.kind='workspace.checkpoint'
+                   AND prior.state <> 'failed'
+                   AND prior.payload->'recovery'->>'action'='gate_chat_baseline'
+                   AND prior.payload->'recovery'->>'claimId'=NEW.payload->'recovery'->>'claimId'
+                   AND NOT EXISTS (
+                     SELECT 1 FROM execution_commands dirty
+                     WHERE dirty.run_id=r.id AND dirty.kind='workspace.checkpoint' AND dirty.state='succeeded'
+                       AND dirty.payload->'recovery'->>'action'='dirty_resolution'
+                       AND dirty.payload->'recovery'->>'claimId'=NEW.payload->'recovery'->>'claimId'
+                       AND (dirty.payload->'recovery'->>'fence')::bigint > (prior.payload->'recovery'->>'fence')::bigint
+                   )
+               ))
               OR (NEW.kind='workspace.restore' AND NEW.payload->'recovery'->>'action'='gate_chat_rollback'
                 AND NEW.payload->'recovery'->>'checkpointId'=NEW.payload->>'checkpointId'
                 AND EXISTS (
                   SELECT 1 FROM execution_commands base
                   WHERE base.id=NEW.payload->>'checkpointId'
+                    AND base.run_id=r.id AND base.kind='workspace.checkpoint' AND base.state='succeeded'
                     AND base.payload->'recovery'->>'action'='gate_chat_baseline'
                     AND base.payload->'recovery'->>'claimId'=NEW.payload->'recovery'->>'claimId'
                     AND base.payload->'recovery'->>'storeId'=NEW.payload->'recovery'->>'storeId'
                     AND base.result->>'tree'=NEW.payload->'recovery'->>'expectedTree'
+                    AND NOT EXISTS (
+                      SELECT 1 FROM execution_commands dirty
+                      WHERE dirty.run_id=r.id AND dirty.kind='workspace.checkpoint' AND dirty.state='succeeded'
+                        AND dirty.payload->'recovery'->>'action'='dirty_resolution'
+                        AND dirty.payload->'recovery'->>'claimId'=NEW.payload->'recovery'->>'claimId'
+                        AND (dirty.payload->'recovery'->>'fence')::bigint > (base.payload->'recovery'->>'fence')::bigint
+                    )
                 ))
             )
           ) OR (
@@ -98,7 +122,8 @@ BEGIN
               JOIN node_attempts n ON n.run_id=pause.run_id AND n.node_id=pause.step_id
               WHERE pause.id=NEW.payload->'recovery'->>'claimId' AND pause.run_id=r.id
                 AND pause.kind='human' AND pause.responded_at IS NULL AND pause.response IS NULL
-                AND pause.dirty_resolution IS NULL AND pause.step_id=r.current_step_id
+                AND pause.superseded_at IS NULL AND pause.dirty_resolution IS NULL
+                AND pause.step_id=r.current_step_id
                 AND n.id=w.git_recovery_claim->>'attemptId' AND n.status='NeedsInput'
                 AND NOT EXISTS (
                   SELECT 1 FROM gate_chat_turns chat WHERE chat.hitl_request_id=pause.id AND chat.state='pending'
@@ -106,6 +131,7 @@ BEGIN
             )
           )
         )
+      FOR SHARE OF w
     ) THEN
       RAISE EXCEPTION 'Workspace recovery requires the current retained Git claim'
         USING ERRCODE = '23514', CONSTRAINT = 'workspace_git_recovery_owner_required';
@@ -122,6 +148,7 @@ BEGIN
       AND workspace.execution_host_id = assignment.execution_host_id
       AND workspace.execution_workspace_id = assignment.execution_workspace_id AND workspace.execution_workspace_id = NEW.target_session_id
       AND to_jsonb(workspace.workspace_generation) = NEW.payload->'generation'
+    FOR SHARE OF workspace
   ) THEN
     RAISE EXCEPTION 'Workspace Git command requires the current assignment and generation'
       USING ERRCODE = '23514', CONSTRAINT = 'workspace_git_command_owner_required';

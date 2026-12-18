@@ -10,8 +10,10 @@ ALTER TABLE "project_flow_link_publications" ADD COLUMN "projection_revision" bi
 ALTER TABLE "project_flow_link_publications" ADD COLUMN "action" text;--> statement-breakpoint
 ALTER TABLE "project_flow_link_publications" ADD COLUMN "pin_digest" text;--> statement-breakpoint
 ALTER TABLE "project_flow_link_publications" ADD COLUMN "settled_at" timestamp with time zone;--> statement-breakpoint
-ALTER TABLE "project_flow_link_publications" ADD CONSTRAINT "project_flow_link_publications_execution_host_id_execution_hosts_id_fk" FOREIGN KEY ("execution_host_id") REFERENCES "public"."execution_hosts"("id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "project_flow_link_publications" ADD CONSTRAINT "project_flow_link_publications_host_operation_id_project_host_operations_id_fk" FOREIGN KEY ("host_operation_id") REFERENCES "public"."project_host_operations"("id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "project_flow_link_publications" ADD CONSTRAINT "project_flow_link_publications_execution_host_id_execution_hosts_id_fk" FOREIGN KEY ("execution_host_id") REFERENCES "public"."execution_hosts"("id") ON DELETE restrict ON UPDATE no action NOT VALID;--> statement-breakpoint
+ALTER TABLE "project_flow_link_publications" VALIDATE CONSTRAINT "project_flow_link_publications_execution_host_id_execution_hosts_id_fk";--> statement-breakpoint
+ALTER TABLE "project_flow_link_publications" ADD CONSTRAINT "project_flow_link_publications_host_operation_id_project_host_operations_id_fk" FOREIGN KEY ("host_operation_id") REFERENCES "public"."project_host_operations"("id") ON DELETE restrict ON UPDATE no action NOT VALID;--> statement-breakpoint
+ALTER TABLE "project_flow_link_publications" VALIDATE CONSTRAINT "project_flow_link_publications_host_operation_id_project_host_operations_id_fk";--> statement-breakpoint
 CREATE UNIQUE INDEX "flow_link_host_operation" ON "project_flow_link_publications" USING btree ("host_operation_id") WHERE "project_flow_link_publications"."host_operation_id" IS NOT NULL;--> statement-breakpoint
 CREATE UNIQUE INDEX "flow_link_projection_revision" ON "project_flow_link_publications" USING btree ("project_id","flow_ref_id","execution_host_id","host_store_id","projection_revision");--> statement-breakpoint
 CREATE UNIQUE INDEX "flow_link_parent_target" ON "project_flow_link_publications" USING btree ("parent_operation_id","flow_ref_id","execution_host_id","host_store_id");--> statement-breakpoint
@@ -25,7 +27,8 @@ ALTER TABLE "project_flow_link_publications" ADD CONSTRAINT "flow_link_projectio
         "project_flow_link_publications"."action" IN ('publish','detach') AND "project_flow_link_publications"."pin_digest" ~ '^[a-f0-9]{64}$' AND
         (("project_flow_link_publications"."host_operation_id" IS NULL AND "project_flow_link_publications"."checkout_generation" IS NULL)
           OR ("project_flow_link_publications"."host_operation_id" IS NOT NULL AND "project_flow_link_publications"."checkout_generation" > 0)))
-    )) IS TRUE);--> statement-breakpoint
+    )) IS TRUE) NOT VALID;--> statement-breakpoint
+ALTER TABLE "project_flow_link_publications" VALIDATE CONSTRAINT "flow_link_projection_scope";--> statement-breakpoint
 CREATE FUNCTION public.guard_flow_link_projection() RETURNS trigger LANGUAGE plpgsql AS $function$
 BEGIN
   IF TG_OP = 'DELETE' THEN

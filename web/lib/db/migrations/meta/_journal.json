@@ -3648,6 +3648,13 @@
       "when": 1797510050869,
       "tag": "0524_workspace_gate_chat_recovery",
       "breakpoints": true
+    },
+    {
+      "idx": 525,
+      "version": "7",
+      "when": 1797587601583,
+      "tag": "0525_remote_project_guard_parity",
+      "breakpoints": true
     }
   ]
 }

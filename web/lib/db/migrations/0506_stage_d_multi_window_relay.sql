@@ -64,4 +64,5 @@ ALTER TABLE "execution_host_read_relays" ADD CONSTRAINT "execution_host_read_rel
           )
         )
       )
-    ) IS TRUE);
+    ) IS TRUE) NOT VALID;--> statement-breakpoint
+ALTER TABLE "execution_host_read_relays" VALIDATE CONSTRAINT "execution_host_read_relays_transfer_ck";

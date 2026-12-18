@@ -3,8 +3,10 @@ ALTER TABLE "project_dependency_setup_receipts" ADD COLUMN "execution_host_id" t
 ALTER TABLE "project_dependency_setup_receipts" ADD COLUMN "host_store_id" text;--> statement-breakpoint
 ALTER TABLE "project_dependency_setup_receipts" ADD COLUMN "host_operation_id" uuid;--> statement-breakpoint
 ALTER TABLE "project_dependency_setup_receipts" ADD COLUMN "install_generation" integer;--> statement-breakpoint
-ALTER TABLE "project_dependency_setup_receipts" ADD CONSTRAINT "project_dependency_setup_receipts_execution_host_id_execution_hosts_id_fk" FOREIGN KEY ("execution_host_id") REFERENCES "public"."execution_hosts"("id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "project_dependency_setup_receipts" ADD CONSTRAINT "project_dependency_setup_receipts_host_operation_id_project_host_operations_id_fk" FOREIGN KEY ("host_operation_id") REFERENCES "public"."project_host_operations"("id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "project_dependency_setup_receipts" ADD CONSTRAINT "project_dependency_setup_receipts_execution_host_id_execution_hosts_id_fk" FOREIGN KEY ("execution_host_id") REFERENCES "public"."execution_hosts"("id") ON DELETE restrict ON UPDATE no action NOT VALID;--> statement-breakpoint
+ALTER TABLE "project_dependency_setup_receipts" VALIDATE CONSTRAINT "project_dependency_setup_receipts_execution_host_id_execution_hosts_id_fk";--> statement-breakpoint
+ALTER TABLE "project_dependency_setup_receipts" ADD CONSTRAINT "project_dependency_setup_receipts_host_operation_id_project_host_operations_id_fk" FOREIGN KEY ("host_operation_id") REFERENCES "public"."project_host_operations"("id") ON DELETE restrict ON UPDATE no action NOT VALID;--> statement-breakpoint
+ALTER TABLE "project_dependency_setup_receipts" VALIDATE CONSTRAINT "project_dependency_setup_receipts_host_operation_id_project_host_operations_id_fk";--> statement-breakpoint
 CREATE UNIQUE INDEX "setup_local_resource" ON "project_dependency_setup_receipts" USING btree ("physical_key") WHERE "project_dependency_setup_receipts"."execution_host_id" IS NULL;--> statement-breakpoint
 CREATE UNIQUE INDEX "setup_host_resource" ON "project_dependency_setup_receipts" USING btree ("execution_host_id","host_store_id","physical_key") WHERE "project_dependency_setup_receipts"."execution_host_id" IS NOT NULL;--> statement-breakpoint
 CREATE UNIQUE INDEX "setup_host_operation" ON "project_dependency_setup_receipts" USING btree ("host_operation_id") WHERE "project_dependency_setup_receipts"."host_operation_id" IS NOT NULL;--> statement-breakpoint
@@ -14,7 +16,8 @@ ALTER TABLE "project_dependency_setup_receipts" ADD CONSTRAINT "dependency_setup
         AND "project_dependency_setup_receipts"."install_generation" > 0 AND "project_dependency_setup_receipts"."physical_key" ~ '^[a-f0-9]{64}$'
         AND "project_dependency_setup_receipts"."script_digest" ~ '^[a-f0-9]{64}$' AND "project_dependency_setup_receipts"."content_witness" ~ '^[a-f0-9]{64}$'
         AND "project_dependency_setup_receipts"."owner_host" IS NULL AND "project_dependency_setup_receipts"."owner_pid" IS NULL)
-    ) IS TRUE);--> statement-breakpoint
+    ) IS TRUE) NOT VALID;--> statement-breakpoint
+ALTER TABLE "project_dependency_setup_receipts" VALIDATE CONSTRAINT "dependency_setup_owner";--> statement-breakpoint
 CREATE OR REPLACE FUNCTION public.guard_workspace_requirements_before_effect()
  RETURNS trigger
  LANGUAGE plpgsql

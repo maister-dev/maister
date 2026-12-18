@@ -27,9 +27,8 @@ BEGIN
       AND w.execution_workspace_id = NEW.target_session_id AND w.ownership_kind = 'host_owned'
       AND w.removed_at IS NULL AND w.workspace_generation::text = NEW.payload->>'generation'
       AND w.promotion_state = 'claiming' AND w.promotion_attempt_id = NEW.payload->>'claimId'
-      AND w.lifecycle_operation_state <> 'claiming'
-      AND w.retained_fence < (NEW.payload->>'fence')::numeric
-      AND NEW.payload->>'fence' ~ '^[1-9][0-9]{0,15}$'
+      AND w.lifecycle_operation_state <> 'claiming' AND w.git_recovery_claim IS NULL
+      AND w.retained_fence < (CASE WHEN NEW.payload->>'fence' ~ '^[1-9][0-9]{0,15}$' THEN (NEW.payload->>'fence')::numeric END)
     FOR UPDATE OF w
   ) OR EXISTS (
     SELECT 1 FROM execution_commands c
@@ -37,7 +36,8 @@ BEGIN
       AND c.target_session_id = NEW.target_session_id AND (
         c.payload->>'claimId' = NEW.payload->>'claimId' OR
         (c.kind='workspace.preserve' AND c.state='succeeded') OR
-        (c.payload->>'fence')::numeric >= (NEW.payload->>'fence')::numeric OR
+        (CASE WHEN c.payload->>'fence' ~ '^[1-9][0-9]{0,15}$' THEN (c.payload->>'fence')::numeric END)
+          >= (CASE WHEN NEW.payload->>'fence' ~ '^[1-9][0-9]{0,15}$' THEN (NEW.payload->>'fence')::numeric END) OR
         c.state NOT IN ('succeeded', 'failed')
       )
   ) THEN

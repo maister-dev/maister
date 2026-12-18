@@ -24,7 +24,9 @@ BEGIN
       AND o.checkout_generation = NEW.checkout_generation
       AND o.request_payload->>'flowRefId' = NEW.flow_ref_id AND o.request_payload->>'action' = NEW.action
       AND o.request_payload->>'revision' = NEW.projection_revision::text
-      AND o.request_payload->>'pinDigest' = NEW.pin_digest FOR SHARE
+      AND o.request_payload->>'pinDigest' = NEW.pin_digest
+      AND (NEW.settled_at IS NULL OR o.state = 'cancelled' OR (o.state = 'succeeded' AND o.applied_at IS NOT NULL))
+    FOR SHARE
   ) THEN
     RAISE EXCEPTION USING ERRCODE = '23514', MESSAGE = 'Missing scoped Flow projection operation';
   END IF;

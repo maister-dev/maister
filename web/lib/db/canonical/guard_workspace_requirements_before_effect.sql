@@ -12,6 +12,9 @@ BEGIN
       'workspace.checkpoint', 'workspace.restore', 'mcp.prepare') THEN
     RETURN NEW;
   END IF;
+  IF NEW.kind = 'workspace.restore' AND NEW.payload ? 'recovery' THEN
+    RETURN NEW;
+  END IF;
   IF NEW.kind = 'workspace.run' AND NEW.payload->>'workload' IN ('setup', 'requirementProbe') THEN
     PERFORM 1 FROM runs WHERE id = NEW.run_id FOR UPDATE;
   END IF;

@@ -1,10 +1,14 @@
 ALTER TABLE "run_messages" ADD CONSTRAINT "run_messages_id_run_uq" UNIQUE("id","run_id");--> statement-breakpoint
 ALTER TABLE "scratch_turn_input_captures" ADD CONSTRAINT "scratch_turn_input_captures_id_run_uq" UNIQUE("id","run_id");--> statement-breakpoint
 ALTER TABLE "scratch_turn_input_items" ADD CONSTRAINT "scratch_turn_input_items_id_run_uq" UNIQUE("id","run_id");--> statement-breakpoint
-ALTER TABLE "scratch_attachments" ADD CONSTRAINT "scratch_attachments_message_run_fk" FOREIGN KEY ("message_id","run_id") REFERENCES "public"."run_messages"("id","run_id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "scratch_turn_input_captures" ADD CONSTRAINT "scratch_turn_input_captures_message_run_fk" FOREIGN KEY ("message_id","run_id") REFERENCES "public"."run_messages"("id","run_id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "scratch_turn_input_items" ADD CONSTRAINT "scratch_turn_input_items_capture_run_fk" FOREIGN KEY ("capture_id","run_id") REFERENCES "public"."scratch_turn_input_captures"("id","run_id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "scratch_turn_input_bytes" ADD CONSTRAINT "scratch_turn_input_bytes_item_run_fk" FOREIGN KEY ("item_id","run_id") REFERENCES "public"."scratch_turn_input_items"("id","run_id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "scratch_attachments" ADD CONSTRAINT "scratch_attachments_message_run_fk" FOREIGN KEY ("message_id","run_id") REFERENCES "public"."run_messages"("id","run_id") ON DELETE cascade ON UPDATE no action NOT VALID;--> statement-breakpoint
+ALTER TABLE "scratch_attachments" VALIDATE CONSTRAINT "scratch_attachments_message_run_fk";--> statement-breakpoint
+ALTER TABLE "scratch_turn_input_captures" ADD CONSTRAINT "scratch_turn_input_captures_message_run_fk" FOREIGN KEY ("message_id","run_id") REFERENCES "public"."run_messages"("id","run_id") ON DELETE cascade ON UPDATE no action NOT VALID;--> statement-breakpoint
+ALTER TABLE "scratch_turn_input_captures" VALIDATE CONSTRAINT "scratch_turn_input_captures_message_run_fk";--> statement-breakpoint
+ALTER TABLE "scratch_turn_input_items" ADD CONSTRAINT "scratch_turn_input_items_capture_run_fk" FOREIGN KEY ("capture_id","run_id") REFERENCES "public"."scratch_turn_input_captures"("id","run_id") ON DELETE cascade ON UPDATE no action NOT VALID;--> statement-breakpoint
+ALTER TABLE "scratch_turn_input_items" VALIDATE CONSTRAINT "scratch_turn_input_items_capture_run_fk";--> statement-breakpoint
+ALTER TABLE "scratch_turn_input_bytes" ADD CONSTRAINT "scratch_turn_input_bytes_item_run_fk" FOREIGN KEY ("item_id","run_id") REFERENCES "public"."scratch_turn_input_items"("id","run_id") ON DELETE cascade ON UPDATE no action NOT VALID;--> statement-breakpoint
+ALTER TABLE "scratch_turn_input_bytes" VALIDATE CONSTRAINT "scratch_turn_input_bytes_item_run_fk";--> statement-breakpoint
 CREATE OR REPLACE FUNCTION guard_scratch_input_run_ownership() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
   IF TG_TABLE_NAME = 'scratch_turn_input_captures' THEN

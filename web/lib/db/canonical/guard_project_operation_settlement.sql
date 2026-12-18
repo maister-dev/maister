@@ -5,9 +5,7 @@ AS $function$
 BEGIN
   IF TG_OP='DELETE' THEN
     IF (OLD.retired_at IS NULL AND OLD.state<>'cancelled')
-       OR OLD.deadline_at>=clock_timestamp()
-       OR (OLD.project_id IS NOT NULL AND EXISTS (
-         SELECT FROM projects WHERE id=OLD.project_id AND archived_at IS NULL FOR SHARE)) THEN
+       OR OLD.deadline_at>=clock_timestamp() THEN
       RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Project operation still required for settlement or replay';
     END IF;
     RETURN OLD;
