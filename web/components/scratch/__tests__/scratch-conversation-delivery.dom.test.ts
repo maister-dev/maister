@@ -276,10 +276,6 @@ describe("scratch host pause (ADR-183)", () => {
     expect(paused()).toBeNull();
     // A plain retryable failure carries no host cause.
     errorMetadata = null;
-  preCreateStage = null;
-  errorCode = null;
-  detailAttachments = [];
-  transcriptProps.running = undefined;
     await refresh("WaitingForUser");
     expect(paused()).toBeNull();
   });
@@ -902,8 +898,34 @@ describe("T29 ScratchConversation localized error reasons (EN & RU)", () => {
 
     expect(banner).not.toBeNull();
     expect(banner?.getAttribute("role")).toBe("alert");
+    expect(banner?.className).toContain("bg-danger-soft");
     expect(banner?.textContent).toContain(en.scratch.startupBlockedNotice);
     expect(transcriptProps.running).toBe(false);
+  });
+
+  it("propagates errorMetadata.reason on blocked startup for host_ineligible and pre_create_deadline_exceeded (X03-3 / T15-8)", async () => {
+    dialogStatus = "Starting";
+    runStatus = "Pending";
+    preCreateStage = "blocked";
+    errorCode = "PRECONDITION";
+    errorMetadata = { reason: "host_ineligible" };
+    await render();
+    await act(async () => {});
+
+    let banner = container.querySelector(
+      '[data-testid="scratch-startup-blocked"]',
+    );
+    expect(banner?.textContent).toContain(en.scratch.errors.host_ineligible);
+    expect(banner?.textContent).not.toContain(en.apiErrors.PRECONDITION);
+
+    errorCode = "EXECUTOR_UNAVAILABLE";
+    errorMetadata = { reason: "pre_create_deadline_exceeded" };
+    await refresh("Starting", "Pending");
+
+    banner = container.querySelector('[data-testid="scratch-startup-blocked"]');
+    expect(banner?.textContent).toContain(
+      en.scratch.errors.pre_create_deadline_exceeded,
+    );
   });
 
   it("falls back >8 MiB images to a ?view=original download link while keeping exact 8 MiB images inline", async () => {

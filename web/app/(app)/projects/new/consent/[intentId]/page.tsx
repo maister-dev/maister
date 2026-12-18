@@ -1,10 +1,14 @@
 import type { Metadata } from "next";
 
-import { notFound } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
 import { getTranslations } from "next-intl/server";
 
 import { OwnerConsent } from "@/components/projects/remote-registration";
-import { requireActiveSession } from "@/lib/authz";
+import {
+  getSessionUser,
+  isPasswordChangeEnforced,
+  requireActiveSession,
+} from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
 import { isMaisterError } from "@/lib/errors";
 import { reviewConsent } from "@/lib/project-registration-intent";
@@ -21,6 +25,15 @@ export default async function ConsentPage({
   params: Promise<{ intentId: string }>;
 }) {
   const { intentId } = await params;
+  const sessionUser = await getSessionUser();
+
+  if (!sessionUser || sessionUser.accountStatus !== "active") {
+    redirect("/login");
+  }
+  if (isPasswordChangeEnforced(sessionUser)) {
+    redirect("/change-password");
+  }
+
   const actor = await requireActiveSession();
   const review = await reviewConsent(getDb(), actor.id, intentId).catch(
     (error: unknown) => {

@@ -155,7 +155,8 @@ vi.mock("@/lib/execution-host/runtime-objects", () => ({
       content: { bytes: objectBytesRef.value },
     };
   },
-  openRuntimeObjectContent: async () => {
+  openRuntimeObjectContent: async ({ authorizeWindow }: { authorizeWindow: () => Promise<void> }) => {
+    await authorizeWindow();
     openRuntimeObjectCallsRef.value += 1;
     if (readRuntimeObjectErrorRef.value) {
       throw readRuntimeObjectErrorRef.value;
@@ -252,6 +253,22 @@ describe("IT-CLIP-05 & IT-EDGE-CLIP-02 Scratch attachment preview route", () => 
     readRuntimeObjectErrorRef.value = null;
     readRuntimeObjectCallsRef.value = 0;
     openRuntimeObjectCallsRef.value = 0;
+  });
+
+  it("cloaks revocation in the object download window", async () => {
+    authorizeMediaRef.value = vi.fn(async (): Promise<void> => {
+      throw new MaisterError("PRECONDITION", "private details", {
+        details: { reason: "resource_unavailable" },
+      });
+    }).mockResolvedValueOnce(undefined);
+    const res = await GET(
+      new Request(`http://localhost/api/scratch-runs/${runId}/attachments/${attachmentId}/preview?view=original`),
+      { params: Promise.resolve({ runId, attachmentId }) },
+    );
+
+    expect(authorizeMediaRef.value).toHaveBeenCalledTimes(2);
+    expect(res.status).toBe(404);
+    expect(await res.json()).toEqual({ message: "Attachment unavailable" });
   });
 
   it("IT-CLIP-05 serves authorized PNG previews with sandboxed CSP headers and supports ?view=original download", async () => {

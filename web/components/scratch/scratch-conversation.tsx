@@ -13,7 +13,10 @@ import type { HitlErrorMessage } from "@/lib/ui-error-message";
 import type { ScratchFlowActionResultPayload } from "@/lib/scratch-runs/transcript";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowUturnLeftIcon } from "@heroicons/react/24/outline";
+import {
+  ArrowUturnLeftIcon,
+  ExclamationTriangleIcon,
+} from "@heroicons/react/24/outline";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 import clsx from "clsx";
@@ -884,17 +887,24 @@ function ScratchConversationView({
     errorCode: detail.scratch.errorCode,
   });
   const startupBlocked = startupStage === "blocked";
-  const blockedReasonKey = detail.scratch.errorCode
-    ? errorText({ reason: detail.scratch.errorCode })
-    : "errorGeneric";
+  const blockedMetadataReason = detail.scratch.errorMetadata?.reason;
+  const blockedReasonKey =
+    blockedMetadataReason === "pre_create_deadline_exceeded"
+      ? "errors.pre_create_deadline_exceeded"
+      : blockedMetadataReason || detail.scratch.errorCode
+        ? errorText({
+            code: detail.scratch.errorCode ?? undefined,
+            reason: blockedMetadataReason ?? detail.scratch.errorCode ?? undefined,
+          })
+        : "errorGeneric";
   const blockedDetail =
     blockedReasonKey !== "errorGeneric"
       ? t(blockedReasonKey)
-      : detail.scratch.errorCode
+      : blockedMetadataReason || detail.scratch.errorCode
         ? apiErrorText(
             {
-              code: detail.scratch.errorCode,
-              reason: detail.scratch.errorMetadata?.reason,
+              code: detail.scratch.errorCode ?? undefined,
+              reason: blockedMetadataReason,
             },
             tApiErrors,
           )
@@ -1180,14 +1190,20 @@ function ScratchConversationView({
 
       {status === "Starting" && startupBlocked ? (
         <div
-          className="mx-4 mt-3 min-w-0 rounded-lg border border-amber-line bg-amber-soft px-3 py-2 text-[12px] leading-[1.5] text-ink"
+          className="mx-4 mt-3 flex min-w-0 items-start gap-2 rounded-lg border border-danger/40 bg-danger-soft px-3 py-2 text-[12px] leading-[1.5] text-danger"
           data-testid="scratch-startup-blocked"
           role="alert"
         >
-          <p>{t("startupBlockedNotice")}</p>
-          {blockedDetail ? (
-            <p className="mt-1 text-mute">{blockedDetail}</p>
-          ) : null}
+          <ExclamationTriangleIcon
+            aria-hidden="true"
+            className="mt-0.5 h-4 w-4 shrink-0"
+          />
+          <div className="min-w-0">
+            <p className="font-medium">{t("startupBlockedNotice")}</p>
+            {blockedDetail ? (
+              <p className="mt-1 text-ink-2">{blockedDetail}</p>
+            ) : null}
+          </div>
         </div>
       ) : null}
 

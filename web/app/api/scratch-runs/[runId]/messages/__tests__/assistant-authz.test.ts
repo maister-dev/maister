@@ -17,7 +17,8 @@ const mocks = vi.hoisted(() => ({
 const state: {
   run: Record<string, unknown> | null;
   lockHeld: boolean;
-} = { run: null, lockHeld: true };
+  userRole: "admin" | "member" | "viewer";
+} = { run: null, lockHeld: true, userRole: "member" };
 
 const tableNameSymbol = Symbol.for("drizzle:Name");
 
@@ -47,6 +48,16 @@ const fakeDb: FakeDb = {
         const name = tableName(table);
 
         if (name === "runs") return state.run ? [state.run] : [];
+        if (name === "users") {
+          return [
+            {
+              id: "owner",
+              role: state.userRole,
+              accountStatus: "active",
+              mustChangePassword: false,
+            },
+          ];
+        }
         if (name === "local_packages") {
           return state.lockHeld ? [{ id: "lp1" }] : [];
         }
@@ -103,6 +114,7 @@ beforeEach(() => {
     status: "Running",
   };
   state.lockHeld = true;
+  state.userRole = "member";
   mocks.runtimeRoot.mockReturnValue("/tmp");
   mocks.sendScratchPromptAndProjectEvents.mockResolvedValue({
     stopReason: "end_turn",
@@ -141,6 +153,7 @@ describe("assertLocalPackageAssistantActor", () => {
 
   it("allows the owner to drive while holding a live lock", async () => {
     state.lockHeld = true;
+  state.userRole = "member";
     await expect(
       assertLocalPackageAssistantActor(run, "owner", { requireLock: true }),
     ).resolves.toBeUndefined();
@@ -151,5 +164,16 @@ describe("assertLocalPackageAssistantActor", () => {
     await expect(
       assertLocalPackageAssistantActor(run, "owner", { requireLock: true }),
     ).rejects.toMatchObject({ code: "CONFLICT" });
+  });
+
+  it("denies a demoted viewer driving even while holding a live lock (UNAUTHORIZED)", async () => {
+    state.lockHeld = true;
+    state.userRole = "viewer";
+    await expect(
+      assertLocalPackageAssistantActor(run, "owner", { requireLock: true }),
+    ).rejects.toMatchObject({
+      code: "UNAUTHORIZED",
+      details: { reason: "launch_authority_revoked" },
+    });
   });
 });

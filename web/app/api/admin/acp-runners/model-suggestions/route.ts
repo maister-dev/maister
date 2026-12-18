@@ -113,7 +113,13 @@ function statusForCode(code: string): number {
 function errorResponse(err: unknown): NextResponse {
   if (isMaisterError(err)) {
     return NextResponse.json(
-      { code: err.code, message: err.message },
+      {
+        code: err.code,
+        message: err.message,
+        ...(err.details?.reason === "host_readiness_probe_unavailable"
+          ? { details: { reason: err.details.reason } }
+          : {}),
+      },
       { status: statusForCode(err.code) },
     );
   }

@@ -866,25 +866,41 @@ export function TaskCardEditModal({
             ) : null}
           </div>
           {options?.branchesUnavailable ? (
-            <p role="status">
-              {tLaunch("branchesUnavailable")}{" "}
-              <Button
-                size="sm"
-                type="button"
-                variant="ghost"
-                onClick={() => setOptions(null)}
-              >
-                {tLaunch("retryPreview")}
-              </Button>
-            </p>
-          ) : null}
-          {optionsError ? (
-            <p
-              className="m-0 rounded-md border border-[color-mix(in_oklab,var(--attention)_45%,var(--line))] bg-[color-mix(in_oklab,var(--attention)_14%,var(--paper))] px-2 py-1.5 text-[11px] font-medium text-attention"
+            <div
+              className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[color-mix(in_oklab,var(--attention)_45%,var(--line))] bg-[color-mix(in_oklab,var(--attention)_14%,var(--paper))] px-2 py-1.5 text-[11px] font-medium text-attention"
               role="status"
             >
-              {tBoard("editOptionsUnavailable")}
-            </p>
+              <span>{tLaunch("branchesUnavailable")}</span>
+              <Button
+                disabled={loadingOptions}
+                size="sm"
+                type="button"
+                variant="secondary"
+                onClick={() => setOptions(null)}
+              >
+                {tLaunch("retryBranches")}
+              </Button>
+            </div>
+          ) : null}
+          {optionsError ? (
+            <div
+              className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[color-mix(in_oklab,var(--attention)_45%,var(--line))] bg-[color-mix(in_oklab,var(--attention)_14%,var(--paper))] px-2 py-1.5 text-[11px] font-medium text-attention"
+              role="alert"
+            >
+              <span>{tBoard("editOptionsUnavailable")}</span>
+              <Button
+                disabled={loadingOptions}
+                size="sm"
+                type="button"
+                variant="secondary"
+                onClick={() => {
+                  setOptionsError(false);
+                  setOptions(null);
+                }}
+              >
+                {tLaunch("retryOptions")}
+              </Button>
+            </div>
           ) : null}
           <div className="grid gap-3">
             <div className="flex min-w-0 flex-col gap-1">

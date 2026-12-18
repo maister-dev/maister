@@ -39,7 +39,7 @@ import {
 } from "@/lib/project-registration";
 import { PROJECT_NAME_MAX_LENGTH } from "@/lib/project-slug";
 import { registerRemoteProject } from "@/lib/remote-registration";
-import { privateJson } from "@/lib/api/private-json";
+import { privateJson, readPrivateJson } from "@/lib/api/private-json";
 import {
   assertRegistrationOrigin,
   registrationError,
@@ -76,20 +76,42 @@ const postBodySchema = z
   })
   .refine((b) => Boolean(b.repoUrl || b.target), "provide repoUrl or target");
 
+function authRefusalReason(code: string): string | undefined {
+  switch (code) {
+    case "UNAUTHENTICATED":
+      return "session_required";
+    case "UNAUTHORIZED":
+      return "registration_forbidden";
+    case "PASSWORD_CHANGE_REQUIRED":
+      return "password_change_required";
+    case "ACCOUNT_INACTIVE":
+      return "account_inactive";
+    default:
+      return undefined;
+  }
+}
+
 function errorResponse(err: unknown): NextResponse {
   if (isMaisterError(err)) {
     // ADR-093: surface the advisory clone { reason, detail } (when present) so
     // the UI can map reason -> a specific remediation. UI still branches on code.
     const details = err.details ?? {};
+    const status =
+      details.reason === "json_body_too_large"
+        ? 413
+        : httpStatusForCode(err.code);
+    const reason =
+      "reason" in details ? details.reason : authRefusalReason(err.code);
 
     return NextResponse.json(
       {
+        status,
         code: err.code,
         message: err.message,
-        ...("reason" in details ? { reason: details.reason } : {}),
+        ...(reason !== undefined ? { reason } : {}),
         ...("detail" in details ? { detail: details.detail } : {}),
       },
-      { status: httpStatusForCode(err.code) },
+      { status },
     );
   }
   log.error(
@@ -109,6 +131,7 @@ function httpStatusForCode(code: string): number {
       return 401;
     case "UNAUTHORIZED":
     case "PASSWORD_CHANGE_REQUIRED":
+    case "ACCOUNT_INACTIVE":
       return 403;
     case "PRECONDITION":
     case "CONFLICT":
@@ -151,26 +174,53 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     // 422 that leaks the route contract before the auth gate.
     const admin = await requireGlobalRole("admin");
 
+    // Reject cross-origin browser requests before parsing any body bytes.
+    const secFetchSite = req.headers.get("sec-fetch-site");
+    if (
+      req.headers.has("origin") ||
+      (secFetchSite && secFetchSite !== "same-origin" && secFetchSite !== "none")
+    ) {
+      try {
+        assertRegistrationOrigin(req);
+      } catch (error) {
+        return registrationError(error);
+      }
+    }
+
     let body: z.infer<typeof postBodySchema>;
 
+    let raw: unknown;
+
     try {
-      const raw: unknown = await req.json();
-      if (
-        raw &&
-        typeof raw === "object" &&
-        "mode" in raw &&
-        raw.mode === "remote"
-      ) {
-        try {
-          assertRegistrationOrigin(req);
-          return privateJson(
-            await registerRemoteProject(getDb(), admin.id, raw),
-            201,
-          );
-        } catch (error) {
-          return registrationError(error);
-        }
+      raw = await readPrivateJson(req);
+    } catch (err) {
+      if (isMaisterError(err) && err.details?.reason === "json_body_too_large") {
+        return errorResponse(err);
       }
+      throw new MaisterError(
+        "CONFIG",
+        `invalid POST body: ${(err as Error).message}`,
+      );
+    }
+
+    if (
+      raw &&
+      typeof raw === "object" &&
+      "mode" in raw &&
+      raw.mode === "remote"
+    ) {
+      try {
+        assertRegistrationOrigin(req);
+        return privateJson(
+          await registerRemoteProject(getDb(), admin.id, raw),
+          201,
+        );
+      } catch (error) {
+        return registrationError(error);
+      }
+    }
+
+    try {
       body = postBodySchema.parse(raw);
     } catch (err) {
       throw new MaisterError(

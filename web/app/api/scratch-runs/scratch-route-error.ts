@@ -57,6 +57,7 @@ const FORWARDED_DETAILS: Readonly<Record<string, readonly string[]>> = {
   workspace_input_changed: [],
   addressed_stop_pending: [],
   multi_window_upload_unsupported: [],
+  workspace_file_ref_unsupported: [],
   data_plane_unsupported: [],
   evidence_stale_or_missing: [],
   outbound_lease_inactive: [],

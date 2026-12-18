@@ -372,7 +372,11 @@ export default async function ProjectBoardPage({
         })
       : [];
   const requestedRef = one(rawRef) ?? project.mainBranch;
-  const currentRef = branchOptions.includes(requestedRef) ? requestedRef : "";
+  const currentRef = branchOptions.includes(requestedRef)
+    ? requestedRef
+    : branchOptions.includes(project.mainBranch)
+      ? project.mainBranch
+      : (branchOptions[0] ?? "");
   const brainPanelData =
     tab === "brain"
       ? await (async () => {

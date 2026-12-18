@@ -98,7 +98,13 @@ export async function GET(
           branch: ref,
           commit: url.searchParams.get("commit") ?? undefined,
         });
-        return NextResponse.json(await remoteDirectoryPage(db, pin, path));
+        const tree = await remoteDirectoryPage(db, pin, path).catch((error: unknown) => {
+          if (isMaisterError(error) && error.details?.status === 404) return null;
+          throw error;
+        });
+        return tree
+          ? NextResponse.json(tree)
+          : NextResponse.json({ message: "not found" }, { status: 404 });
       } catch (error) {
         if (
           !repositoryUnavailable(error) ||

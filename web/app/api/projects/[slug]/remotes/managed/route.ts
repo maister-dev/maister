@@ -79,7 +79,7 @@ export async function POST(
     );
     if (!parsed.success)
       throw new MaisterError(
-        "CONFIG",
+        "PRECONDITION",
         "Provide a reviewed managed checkout decision",
         { details: { reason: "invalid_project_request" } },
       );

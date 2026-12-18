@@ -363,9 +363,13 @@ vi.mock(import("@/lib/execution-host/resolver"), async (importOriginal) => {
 // cannot model; record the rows instead. Recover persists its own text (A4).
 vi.mock("@/lib/scratch-runs/question-facade", () => ({
   scratchQuestionFacade: async () => null,
+  prepareScratchQuestionFacade: async () => null,
+  issueScratchQuestionFacadeInTx: async () => null,
 }));
 vi.mock("@/lib/scratch-runs/knowledge-credential", () => ({
   issueScratchKnowledgeFacade: async () => null,
+  prepareScratchKnowledgeFacade: async () => null,
+  issueScratchKnowledgeFacadeInTx: async () => null,
 }));
 
 vi.mock("@/lib/scratch-runs/messages", () => ({
@@ -551,6 +555,12 @@ function seedAssistantRun(
   });
   // Present row ⇒ assertUserHoldsLock sees the live lock (the fake ignores the
   // predicate); loadScratchRecoveryRows reads working_dir + slug from it.
+  dbState.tables.users.push({
+    id: overrides.createdByUserId ?? "user-1",
+    role: "member",
+    accountStatus: "active",
+    mustChangePassword: false,
+  });
   dbState.tables.local_packages.push({
     id: "lp1",
     slug: "my-package",

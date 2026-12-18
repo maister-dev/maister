@@ -5,19 +5,25 @@ import type { ReactElement } from "react";
 import { useRouter } from "next/navigation";
 import { useTransition } from "react";
 
+import { Button } from "@/components/ui/button";
+
 export function RepositoryRetry({ label }: { label: string }): ReactElement {
   const router = useRouter();
   const [pending, start] = useTransition();
+
   return (
-    <button
+    <Button
+      aria-busy={pending}
+      className="ml-2"
+      disabled={pending}
+      size="sm"
       type="button"
-      className="ml-2 underline"
-      aria-disabled={pending}
+      variant="secondary"
       onClick={() => {
         if (!pending) start(() => router.refresh());
       }}
     >
       {label}
-    </button>
+    </Button>
   );
 }

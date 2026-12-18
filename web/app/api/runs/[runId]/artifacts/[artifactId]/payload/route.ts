@@ -131,6 +131,12 @@ function errorResponse(
       { status: 409 },
     );
   if (isMaisterError(err)) {
+    const reason = err.details?.reason;
+    if (reason === "resource_unavailable" || reason === "source_access_revoked")
+      return NextResponse.json(
+        { message: "not found" },
+        { status: 404, headers: { "cache-control": "private, no-store" } },
+      );
     const status = httpStatusForAuthz(err.code);
 
     if (status !== null) {
@@ -139,8 +145,6 @@ function errorResponse(
         { status },
       );
     }
-
-    const reason = err.details?.reason;
 
     if (reason === "runtime_object_range_invalid") {
       return NextResponse.json(

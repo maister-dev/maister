@@ -1651,8 +1651,30 @@ function LaunchPopoverContent({
   const runnerResolutionWarnings = options
     ? launchRunnerResolutionWarnings(options, runnerId)
     : [];
-  const branchOptions: Array<SelectOption<string>> =
-    options?.branches.map((branch) => ({ id: branch, label: branch })) ?? [];
+  const branchOptions: Array<SelectOption<string>> = (() => {
+    const seen = new Set<string>();
+    const list: Array<SelectOption<string>> = [];
+    for (const branch of options?.branches ?? []) {
+      if (!seen.has(branch)) {
+        seen.add(branch);
+        list.push({ id: branch, label: branch });
+      }
+    }
+    if (options?.branchesUnavailable) {
+      for (const fallback of [
+        baseBranch,
+        targetBranch,
+        options.defaultBaseBranch,
+        options.defaultTargetBranch,
+      ]) {
+        if (fallback && !seen.has(fallback)) {
+          seen.add(fallback);
+          list.push({ id: fallback, label: fallback });
+        }
+      }
+    }
+    return list;
+  })();
   const enrolledChoices = [...new Map([...(options?.enrolledChoices ?? []), ...(extraHosts?.hosts ?? [])]
     .map((host) => [host.id, host])).values()];
   const assignedId = intent.versionedReceipt?.kind === "bound" ? intent.versionedReceipt.actualExecutionHostId : null;
@@ -2054,8 +2076,15 @@ function LaunchPopoverContent({
               <p role="status">{t("loading")}</p>
             ) : null}
             {optionsError || options.branchesUnavailable ? (
-              <div>
-                <p role="alert">
+              <div
+                className={
+                  optionsError
+                    ? "flex flex-wrap items-center justify-between gap-2 rounded-[8px] border border-danger/40 bg-danger-soft px-3 py-2 text-[12px] text-danger"
+                    : "flex flex-wrap items-center justify-between gap-2 rounded-[8px] border border-attention/40 bg-attention-soft px-3 py-2 text-[12px] text-ink"
+                }
+                role={!optionsError && waitForSource ? "status" : "alert"}
+              >
+                <p className="m-0">
                   {t(
                     optionsError
                       ? "optionsError"
@@ -2072,7 +2101,7 @@ function LaunchPopoverContent({
                   onClick={retryPreview}
                 >
                   <ArrowPathIcon aria-hidden="true" className="size-4" />
-                  {t("retryPreview")}
+                  {t(optionsError ? "retryOptions" : "retryBranches")}
                 </Button>
               </div>
             ) : null}
@@ -2446,7 +2475,9 @@ function LaunchPopoverContent({
                     options={branchOptions}
                     disabled={options.branchesUnavailable}
                     value={
-                      options.branches.includes(baseBranch) ? baseBranch : ""
+                      options.branches.includes(baseBranch) || waitForSource
+                        ? baseBranch
+                        : ""
                     }
                     onChange={setBaseBranch}
                   />
@@ -2466,7 +2497,7 @@ function LaunchPopoverContent({
                       options={branchOptions}
                       disabled={options.branchesUnavailable}
                       value={
-                        options.branches.includes(targetBranch)
+                        options.branches.includes(targetBranch) || waitForSource
                           ? targetBranch
                           : ""
                       }

@@ -48,10 +48,13 @@ function httpStatusForCode(code: string): number {
     case "PASSWORD_CHANGE_REQUIRED":
     case "ACCOUNT_INACTIVE":
       return 403;
+    case "EXECUTOR_UNAVAILABLE":
+      return 503;
     case "CONFIG":
       return 400;
     case "PRECONDITION":
     case "CONFLICT":
+    case "CHECKPOINT":
       return 409;
     default:
       return 500;

@@ -429,6 +429,7 @@ export function ScratchLauncher({
   );
   const [stoppingAccepted, setStoppingAccepted] = useState(false);
   const launchAbortRef = useRef<AbortController | null>(null);
+  const mountedRef = useRef(true);
   const submittingRef = useRef(false);
   const openedRunIdRef = useRef<string | null>(null);
   const lastLoadedProjectIdRef = useRef<string | null>(null);
@@ -439,6 +440,15 @@ export function ScratchLauncher({
   const tApiErrorsRef = useLatestRef(tApiErrors);
   const onBusyChangeRef = useLatestRef(onBusyChange);
   const busy = pending || stoppingAccepted;
+
+  useEffect(() => {
+    mountedRef.current = true;
+
+    return () => {
+      mountedRef.current = false;
+      launchAbortRef.current?.abort();
+    };
+  }, []);
 
   useEffect(() => {
     onBusyChangeRef.current?.(busy);
@@ -740,7 +750,7 @@ export function ScratchLauncher({
         : currentMachine.label;
 
   function openRun(result: ScratchLaunchResponse): void {
-    if (openedRunIdRef.current === result.runId) return;
+    if (!mountedRef.current || openedRunIdRef.current === result.runId) return;
     openedRunIdRef.current = result.runId;
     launchIntent.current = null;
     setAcceptedRun(null);
@@ -765,6 +775,7 @@ export function ScratchLauncher({
         { method: "POST" },
       );
 
+      if (!mountedRef.current) return;
       if (!response.ok) {
         setError(formatLauncherError(await readApiErrorBody(response)));
       } else {
@@ -772,9 +783,9 @@ export function ScratchLauncher({
         openRun(target);
       }
     } catch {
-      setError(t("errorGeneric"));
+      if (mountedRef.current) setError(t("errorGeneric"));
     } finally {
-      setStoppingAccepted(false);
+      if (mountedRef.current) setStoppingAccepted(false);
     }
   }
 
@@ -865,12 +876,14 @@ export function ScratchLauncher({
 
       // A pre-stream precondition failure short-circuits to a JSON error with
       // its HTTP status; only the staged launch is `text/event-stream`.
+      if (!mountedRef.current) return;
       if (
         !(response.headers.get("content-type") ?? "").includes(
           "text/event-stream",
         )
       ) {
         const body = await readApiErrorBody(response);
+        if (!mountedRef.current) return;
         const reason = body?.details?.reason ?? body?.reason;
 
         if (
@@ -891,6 +904,7 @@ export function ScratchLauncher({
       const streamed = await readLaunchStream<ScratchLaunchResponse>(
         response,
         (stage, event) => {
+          if (!mountedRef.current) return;
           setLaunchStage(stage);
           if (event.runId) {
             const committed: ScratchLaunchResponse = {
@@ -906,7 +920,7 @@ export function ScratchLauncher({
         },
       );
 
-      if (openedRunIdRef.current !== null) return;
+      if (!mountedRef.current || openedRunIdRef.current !== null) return;
       if (streamed.error) {
         setError(formatLauncherError(streamed.error));
 
@@ -921,14 +935,16 @@ export function ScratchLauncher({
       openRun(streamed.result);
     } catch {
       // A pre-commit user cancel (abort) GCs server-side; surface nothing.
-      if (!launchAbortRef.current?.signal.aborted) {
+      if (mountedRef.current && !launchAbortRef.current?.signal.aborted) {
         setError(t("errorGeneric"));
       }
     } finally {
       submittingRef.current = false;
       launchAbortRef.current = null;
-      setLaunchStage(null);
-      setPending(false);
+      if (mountedRef.current) {
+        setLaunchStage(null);
+        setPending(false);
+      }
     }
   }
 
@@ -1359,14 +1375,19 @@ export function ScratchLauncher({
               }
               onChange={setBaseBranch}
             />
-            {options?.branchesUnavailable ? (
-              <span role="status">
-                {t("branchesUnavailable")}{" "}
+            {optionsReady && options.branchesUnavailable ? (
+              <span
+                className="inline-flex items-center gap-1.5 rounded-md border border-attention/40 bg-attention-soft px-2 py-0.5 text-[11.5px] text-ink"
+                role="status"
+              >
+                <span>{t("branchesUnavailable")}</span>
                 <Button
+                  disabled={pending}
                   size="sm"
                   type="button"
                   variant="ghost"
                   onClick={() => {
+                    if (pending) return;
                     setOptionsState("loading");
                     setReloadOptions((value) => value + 1);
                   }}
@@ -1549,6 +1570,7 @@ export function ScratchLauncher({
           </span>
           <div className="flex items-center gap-2">
             <Button
+              disabled={stoppingAccepted}
               size="sm"
               type="button"
               variant="secondary"
@@ -1568,7 +1590,7 @@ export function ScratchLauncher({
               variant="danger-soft"
               onClick={() => void stopAcceptedLaunch()}
             >
-              {t("stop")}
+              {stoppingAccepted ? t("stopping") : t("stop")}
             </Button>
             {!launchStage ? (
               <Button

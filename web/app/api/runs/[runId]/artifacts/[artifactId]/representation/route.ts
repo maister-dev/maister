@@ -120,9 +120,12 @@ export async function GET(
       );
     if (
       isMaisterError(error) &&
-      ["runtime_object_not_found", "runtime_object_missing"].includes(
-        String(error.details?.reason),
-      )
+      [
+        "runtime_object_not_found",
+        "runtime_object_missing",
+        "source_access_revoked",
+        "resource_unavailable",
+      ].includes(String(error.details?.reason))
     )
       return privateJson({ message: "not found" }, 404);
     if (

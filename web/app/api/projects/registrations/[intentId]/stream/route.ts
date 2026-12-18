@@ -40,9 +40,11 @@ export async function GET(request: Request, context: IntentContext): Promise<Res
         let heartbeat = start;
         try {
           controller.enqueue(encoder.encode(": connected\n\n"));
+          let changed = false;
           while (!signal.aborted && Date.now() - start < 60_000) {
             if (!(await hasActiveGlobalRoleById(actor.id, "admin")) ||
                 !(await registrationStillWaiting(db, actor.id, intentId, state, revision))) {
+              changed = true;
               if (!signal.aborted)
                 controller.enqueue(encoder.encode(sseFrame({ data: { type: "registrationChanged" } })));
               break;
@@ -53,11 +55,22 @@ export async function GET(request: Request, context: IntentContext): Promise<Res
             }
             await wait(2_000, undefined, { signal });
           }
+          if (!changed && !signal.aborted) {
+            controller.enqueue(
+              encoder.encode(sseFrame({ event: "rotate", data: { type: "rotate" } })),
+            );
+          }
         } catch (error) {
           if (!signal.aborted)
             log.warn(queryErrorDiagnostics(error), "Registration stream interrupted");
         } finally {
-          if (!close.signal.aborted) controller.close();
+          if (!close.signal.aborted) {
+            try {
+              controller.close();
+            } catch {
+              // Controller already closed or errored on abrupt disconnect.
+            }
+          }
         }
       },
       cancel() { close.abort(); },

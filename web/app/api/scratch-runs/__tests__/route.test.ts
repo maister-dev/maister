@@ -286,6 +286,10 @@ vi.mock("@/lib/authz", () => ({
   requireActiveSession: mocks.requireActiveSession,
   requireProjectAction: mocks.requireProjectAction,
 }));
+vi.mock("@/lib/project-action-authority", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/project-action-authority")>()),
+  lockProjectWriteGrant: async () => true,
+}));
 vi.mock("@/lib/scratch-runs/prompt-intent", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("@/lib/scratch-runs/prompt-intent")>();

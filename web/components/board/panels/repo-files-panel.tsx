@@ -181,9 +181,13 @@ export async function RepoFilesPanel({
           (the page scrolls, not the panes). min-h floors short repos; the
           viewer fills the stretched column via !h-full (overriding CodeView's
           own max-h cap). */}
-      <div className="grid grid-cols-1 items-stretch gap-3 md:grid-cols-[minmax(220px,300px)_1fr]">
-        <div className="min-h-[560px] [&>[data-testid=file-tree]]:h-full">
-          {revision ? (
+      {!revision ? (
+        <div className="min-h-[240px]" data-testid="repo-files-unavailable">
+          {loadError}
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 items-stretch gap-3 md:grid-cols-[minmax(220px,300px)_1fr]">
+          <div className="min-h-[560px] [&>[data-testid=file-tree]]:h-full">
             <FileTree
               key={revision}
               filesApiBase={`/api/projects/${slug}/files`}
@@ -191,14 +195,12 @@ export async function RepoFilesPanel({
               gitCommit={remote?.commit}
               labels={labels}
             />
-          ) : file && !revision ? null : (
-            loadError
-          )}
+          </div>
+          <div className="min-h-[560px] [&_.markdown-rich-view]:!h-full [&_.markdown-rich-view]:!max-h-full [&_[data-testid=code-view]]:!h-full [&_[data-testid=code-view]]:!max-h-full">
+            {pane}
+          </div>
         </div>
-        <div className="min-h-[560px] [&_.markdown-rich-view]:!h-full [&_.markdown-rich-view]:!max-h-full [&_[data-testid=code-view]]:!h-full [&_[data-testid=code-view]]:!max-h-full">
-          {pane}
-        </div>
-      </div>
+      )}
     </section>
   );
 }

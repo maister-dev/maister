@@ -771,6 +771,7 @@ export default async function RunDetailLayout({
   const tReadiness = await getTranslations("readiness");
   const tWorkbench = await getTranslations("workbench");
   const tLifecycle = await getTranslations("workbenchLifecycle");
+  const tCommon = await getTranslations("common");
 
   const evidenceLabels: EvidenceGraphLabels = {
     title: tEvidence("title"),
@@ -807,6 +808,7 @@ export default async function RunDetailLayout({
     empty: tWorkbench("files.empty"),
     loadError: tWorkbench("files.loadError"),
     treeLabel: tWorkbench("files.treeLabel"),
+    retry: tCommon("retry"),
   };
   const workbenchDiffLabels: RunDiffLabels = {
     title: tWorkbench("diff.title"),
@@ -1078,19 +1080,51 @@ export default async function RunDetailLayout({
   let dirtySummary: DirtySummary | null = null;
 
   if (
-    hasReviewGate && detail.worktreePath !== null && !detail.addressedCheckout &&
+    hasReviewGate &&
     (detail.status === "NeedsInput" || detail.status === "NeedsInputIdle")
   ) {
-    try {
-      const porcelain = await statusPorcelain({
-        worktreePath: detail.worktreePath,
-      });
-      const summary = computeDirtySummary(porcelain);
+    if (detail.worktreePath !== null && !detail.addressedCheckout) {
+      try {
+        const porcelain = await statusPorcelain({
+          worktreePath: detail.worktreePath,
+        });
+        const summary = computeDirtySummary(porcelain);
 
-      dirtySummary = summary.total > 0 ? summary : null;
-    } catch {
-      dirtySummary = null;
-      flowResultDegradations.push("dirty-summary-unavailable");
+        dirtySummary = summary.total > 0 ? summary : null;
+      } catch {
+        dirtySummary = null;
+        flowResultDegradations.push("dirty-summary-unavailable");
+      }
+    } else if (detail.addressedCheckout && canReadRepoFiles) {
+      try {
+        const uncommitted = await getRunChangeSummary({
+          runId: detail.runId,
+          scope: "uncommitted",
+        });
+
+        if (uncommitted && uncommitted.files.length > 0) {
+          const files = uncommitted.files.map((entry) => ({
+            path: entry.path,
+            states: [
+              entry.status === "added" ? "untracked" : "unstaged",
+            ] as DirtySummary["files"][number]["states"],
+          }));
+          const untracked = files.filter((file) =>
+            file.states.includes("untracked"),
+          ).length;
+
+          dirtySummary = {
+            files,
+            staged: 0,
+            unstaged: files.length - untracked,
+            untracked,
+            total: files.length,
+          };
+        }
+      } catch {
+        dirtySummary = null;
+        flowResultDegradations.push("dirty-summary-unavailable");
+      }
     }
   }
 
@@ -3138,10 +3172,20 @@ export default async function RunDetailLayout({
                 }
                 filesPane={children}
                 filesTree={
-                  <FileTree
-                    filesApiBase={`/api/runs/${detail.runId}/files`}
-                    labels={flowGraphData?.filesLabels ?? workbenchFilesLabels}
-                  />
+                  !detail.addressedCheckout && detail.worktreePath !== null ? (
+                    <FileTree
+                      filesApiBase={`/api/runs/${detail.runId}/files`}
+                      labels={flowGraphData?.filesLabels ?? workbenchFilesLabels}
+                    />
+                  ) : (
+                    <p
+                      className="rounded-[10px] border border-line bg-paper p-4 text-center font-mono text-[11px] text-mute"
+                      data-testid="file-tree-unavailable"
+                      role="status"
+                    >
+                      {tWorkbench("files.remoteUnavailable")}
+                    </p>
+                  )
                 }
                 runId={detail.runId}
                 tabLabels={flowGraphData?.tabLabels ?? workbenchTabLabels}

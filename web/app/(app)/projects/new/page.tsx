@@ -4,7 +4,11 @@ import type { ReactElement } from "react";
 import { getTranslations } from "next-intl/server";
 
 import { NewProjectForm } from "@/components/projects/new-project-form";
-import { getSessionUser, requireGlobalRole } from "@/lib/authz";
+import {
+  getSessionUser,
+  hasActiveGlobalRole,
+  requireGlobalRole,
+} from "@/lib/authz";
 import { notFound } from "next/navigation";
 import { getDb } from "@/lib/db/client";
 import { isMaisterError } from "@/lib/errors";
@@ -38,17 +42,20 @@ export async function generateMetadata(): Promise<Metadata> {
 export default async function NewProjectPage({
   searchParams,
 }: {
-  searchParams: Promise<{ registration?: string }>;
+  searchParams: Promise<{ registration?: string | string[] }>;
 }): Promise<ReactElement> {
   const t = await getTranslations("projects");
   const user = await getSessionUser();
-  const isAdmin = user?.role === "admin";
+  const isAdmin = user ? hasActiveGlobalRole(user, "admin") : false;
 
-  const registration = (await searchParams).registration;
+  const rawRegistration = (await searchParams).registration;
+  const registration = Array.isArray(rawRegistration)
+    ? rawRegistration[0]
+    : rawRegistration;
   const remote = isAdmin ? await remoteForm(registration) : undefined;
 
   return (
-    <div className="mx-auto w-full max-w-[520px]">
+    <div className="mx-auto w-full max-w-[680px]">
       <header className="mb-7">
         <div className="mb-2.5 inline-flex items-center gap-2 font-mono text-[11px] font-semibold uppercase tracking-[0.14em] text-mute before:h-px before:w-[18px] before:bg-amber before:content-['']">
           {t("addTitle")}

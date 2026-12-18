@@ -82,7 +82,7 @@ const selectChain = () => ({
   }),
 });
 
-const fakeDb = { select: selectChain };
+const fakeDb = { select: selectChain, transaction: vi.fn() };
 
 // These route fixtures represent legacy runs; native source policy is exercised with real Postgres in findings-disclosure.integration.test.ts.
 vi.mock("@/lib/brain/knowledge-run-disclosure", async (importOriginal) => ({
@@ -96,7 +96,11 @@ vi.mock("@/lib/brain/knowledge-run-disclosure", async (importOriginal) => ({
       _recipient: unknown,
       _runId: string,
       body: ReadableStream<Uint8Array>,
-    ) => body,
+      recheck?: () => Promise<void>,
+    ) => {
+      if (recheck) await recheck();
+      return body;
+    },
   ),
 }));
 
@@ -397,6 +401,27 @@ describe("GET /api/runs/[runId]/artifacts/[artifactId]/payload", () => {
     },
   );
 
+  it("cloaks a private run that becomes unavailable during object transfer", async () => {
+    const id = seedArtifact({
+      locator: { kind: "execution-object", objectId: "assigned-object" },
+    });
+    fakeDb.transaction.mockRejectedValueOnce(
+      new MaisterError("PRECONDITION", "private details", {
+        details: { reason: "resource_unavailable" },
+      }),
+    );
+    vi.mocked(openRuntimeObjectContent).mockImplementationOnce(async ({ authorizeWindow }) => {
+      await authorizeWindow?.();
+      throw new Error("Expected transfer authorization to refuse the window");
+    });
+
+    const res = await invokeGet(id);
+
+    expect(fakeDb.transaction).toHaveBeenCalledOnce();
+    expect(res.status).toBe(404);
+    expect(await res.json()).toEqual({ message: "not found" });
+  });
+
   it("returns a retryable refusal for an unavailable artifact host", async () => {
     const id = seedArtifact({
       locator: { kind: "execution-object", objectId: "assigned-object" },
@@ -601,6 +626,76 @@ describe("GET /api/runs/[runId]/artifacts/[artifactId]/payload", () => {
     });
     expect(openRuntimeObjectContent).not.toHaveBeenCalled();
   });
+
+  it("maps authorizeWindow resource_unavailable and source_access_revoked refusals to 404 (T14-2 / T14-11)", async () => {
+    const objectId = "d0b23d15-a3de-49e8-a73f-5e9e96c847cb";
+    seedArtifact({
+      id: "art-object-revoked",
+      locator: { kind: "execution-object", objectId },
+    });
+
+    vi.mocked(openRuntimeObjectContent).mockImplementationOnce(async (args) => {
+      await args.authorizeWindow?.();
+      throw new Error("should have refused inside authorizeWindow");
+    });
+    fakeDb.transaction.mockRejectedValueOnce(
+      new MaisterError("PRECONDITION", "Attachment source is unavailable", {
+        details: { reason: "resource_unavailable" },
+      }),
+    );
+
+    const res1 = await invokeGet("art-object-revoked");
+    expect(res1.status).toBe(404);
+    expect(res1.headers.get("cache-control")).toBe("private, no-store");
+
+    vi.mocked(openRuntimeObjectContent).mockImplementationOnce(async (args) => {
+      await args.authorizeWindow?.();
+      throw new Error("should have refused inside authorizeWindow");
+    });
+    fakeDb.transaction.mockRejectedValueOnce(
+      new MaisterError("UNAUTHORIZED", "Workspace access revoked", {
+        details: { reason: "source_access_revoked" },
+      }),
+    );
+
+    const res2 = await invokeGet("art-object-revoked");
+    expect(res2.status).toBe(404);
+  });
+
+  it.each([
+    { kind: "file" as const, path: "notes.txt" },
+    { kind: "git-range" as const, baseCommit: "base-sha", headRef: HEAD_SHA },
+    { kind: "git-log" as const, baseRef: "base-sha", headRef: HEAD_SHA },
+  ])(
+    "rejects readBoard-only viewers with 403 for $kind locators (T14-11)",
+    async (locator) => {
+      vi.mocked(requireProjectAction).mockImplementation(
+        async (_projectId, action) => {
+          if (action === "readRepoFiles")
+            throw new MaisterError(
+              "UNAUTHORIZED",
+              "repository content permission is required",
+            );
+
+          return { role: "viewer" } as never;
+        },
+      );
+      seedArtifact({
+        id: `art-${locator.kind}-viewer`,
+        locator,
+      });
+
+      const res = await invokeGet(`art-${locator.kind}-viewer`);
+
+      expect(res.status).toBe(403);
+      expect(requireProjectAction).toHaveBeenCalledWith(
+        PROJECT_ID,
+        "readRepoFiles",
+      );
+      expect(diffRange).not.toHaveBeenCalled();
+      expect(logRange).not.toHaveBeenCalled();
+    },
+  );
 
   it("execution-object locator forwards a single valid range to the manager contract", async () => {
     const objectId = "d0b23d15-a3de-49e8-a73f-5e9e96c847cb";

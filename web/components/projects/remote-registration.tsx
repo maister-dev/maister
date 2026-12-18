@@ -5,17 +5,36 @@ import type {
   registrationHosts,
   reviewConsent,
 } from "@/lib/project-registration-intent";
+import {
+  ArrowPathIcon,
+  CheckIcon,
+  TrashIcon,
+  XMarkIcon,
+} from "@heroicons/react/24/outline";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
-import { useEffect, useState, useRef, useTransition } from "react";
+import { useEffect, useId, useState, useRef, useTransition } from "react";
+import { ConfirmDialog } from "@/components/feedback/confirm-dialog";
 import { Button } from "@/components/ui/button";
 import { LocalTime } from "@/components/ui/local-time";
 import { TextField } from "@/components/ui/text-field";
 import { SelectField } from "@/components/ui/select-field";
-import { projectSlugCandidate, PROJECT_NAME_MAX_LENGTH, PROJECT_SLUG_MAX_LENGTH } from "@/lib/project-slug";
-import { isRegistrationReason, registrationRefusals } from "@/lib/registration-refusal";
-import { deriveTaskKey, TASK_KEY_MAX_LENGTH, TASK_KEY_REGEX } from "@/lib/social/task-key";
+import {
+  projectSlugCandidate,
+  PROJECT_NAME_MAX_LENGTH,
+  PROJECT_SLUG_MAX_LENGTH,
+} from "@/lib/project-slug";
+import {
+  isRegistrationReason,
+  registrationRefusals,
+} from "@/lib/registration-refusal";
+import { requestUuid } from "@/lib/scratch-runs/dialog";
+import {
+  deriveTaskKey,
+  TASK_KEY_MAX_LENGTH,
+  TASK_KEY_REGEX,
+} from "@/lib/social/task-key";
 
 type Intent = Awaited<ReturnType<typeof readRegistration>>;
 type Consent = Awaited<ReturnType<typeof reviewConsent>>;
@@ -25,11 +44,16 @@ export type RemoteOptions = {
 };
 const base = "/api/projects/registrations";
 const stack = "flex min-w-0 flex-col gap-3.5 break-words text-sm text-ink";
+const card =
+  stack + " mx-auto max-w-lg rounded-xl border border-line bg-paper p-6";
 const link = "font-medium text-ink underline underline-offset-4";
 const note = "text-[13px] leading-relaxed text-mute";
+const RECONNECT_DEBOUNCE_MS = 1500;
 
 function refusalMessage(reason: unknown) {
-  return isRegistrationReason(reason) ? registrationRefusals[reason].message : "unavailable";
+  return isRegistrationReason(reason)
+    ? registrationRefusals[reason].message
+    : "unavailable";
 }
 
 function useRegistrationRequest() {
@@ -37,43 +61,78 @@ function useRegistrationRequest() {
   const router = useRouter();
   const [pending, start] = useTransition();
   const [error, setError] = useState("");
-  function send(url: string, body?: object) {
+  const [errorReason, setErrorReason] = useState<string | null>(null);
+  const inFlightRef = useRef(false);
+
+  function send(
+    url: string,
+    body?: object,
+    options?: {
+      onError?: (reason: unknown, status: number) => void;
+      onSuccess?: () => void;
+    },
+  ) {
+    if (inFlightRef.current) return;
+    inFlightRef.current = true;
     setError("");
+    setErrorReason(null);
     start(async () => {
       try {
         const res = await fetch(url, {
-          method: body ? "POST" : "DELETE",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(body),
+          method: body !== undefined ? "POST" : "DELETE",
+          ...(body !== undefined
+            ? {
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify(body),
+              }
+            : {}),
           cache: "no-store",
         });
-        const data: unknown = res.headers.get("content-type")?.includes("application/json")
+        const data: unknown = res.headers
+          .get("content-type")
+          ?.includes("application/json")
           ? await res.json().catch((cause: unknown) => {
               if (cause instanceof SyntaxError) return null;
               throw cause;
             })
           : null;
         if (!res.ok) {
-          const reason = data && typeof data === "object" && "reason" in data ? data.reason : undefined;
+          const reason =
+            data && typeof data === "object" && "reason" in data
+              ? data.reason
+              : undefined;
+          setErrorReason(typeof reason === "string" ? reason : null);
           setError(t(refusalMessage(reason)));
+          options?.onError?.(reason, res.status);
           if (res.status === 409) router.refresh();
           return;
         }
+        options?.onSuccess?.();
         if (url === base) {
-          if (!data || typeof data !== "object" || !("intentId" in data) || typeof data.intentId !== "string") {
+          if (
+            !data ||
+            typeof data !== "object" ||
+            !("intentId" in data) ||
+            typeof data.intentId !== "string"
+          ) {
             setError(t("lost"));
             return;
           }
-          router.replace("/projects/new?registration=" + encodeURIComponent(data.intentId));
+          router.replace(
+            "/projects/new?registration=" + encodeURIComponent(data.intentId),
+          );
         } else router.refresh();
       } catch {
         setError(t("lost"));
+      } finally {
+        inFlightRef.current = false;
       }
     });
   }
   return {
     pending,
     send,
+    errorReason,
     error: error ? (
       <p role="alert" className="text-danger">
         {error}
@@ -86,45 +145,65 @@ function useRegistrationRequest() {
 export function OwnerConsent({ review }: { review: Consent }) {
   const t = useTranslations("projects.remote");
   const { send, pending, error } = useRegistrationRequest();
+  const [confirmingRevoke, setConfirmingRevoke] = useState(false);
+  const revokeTitleId = useId();
+
   if (!("intentId" in review)) {
-    const copy = { expired: "consentExpired", committed: "consentCommitted",
-      cancelled: "cancelled", revoked: "revoked", declined: "declined" } as const;
+    const copy = {
+      expired: "consentExpired",
+      committed: "consentCommitted",
+      cancelled: "cancelled",
+      revoked: "revoked",
+      declined: "declined",
+    } as const;
     return (
-      <section className={stack}>
+      <section className={card}>
         <h1 className="text-xl font-semibold">{t("consentTitle")}</h1>
         <p role="status">{t(copy[review.decision])}</p>
+        <Link className={link} href="/">
+          {t("backHome")}
+        </Link>
       </section>
     );
   }
   const { intentId, locatorDigest, consentEpoch, previewRevision } = review;
   const actor = review.actorName?.trim()
-    ? `${review.actorName} (${review.actorEmail})` : review.actorEmail;
+    ? `${review.actorName} (${review.actorEmail})`
+    : review.actorEmail;
   function decide(decision: "grant" | "revoke") {
-    send(base + "/" + encodeURIComponent(intentId) + "/consent", {
-      intentId,
-      locatorDigest,
-      previewRevision,
-      consentEpoch,
-      decision,
-    });
+    send(
+      base + "/" + encodeURIComponent(intentId) + "/consent",
+      {
+        intentId,
+        locatorDigest,
+        previewRevision,
+        consentEpoch,
+        decision,
+      },
+      {
+        onSuccess: () => setConfirmingRevoke(false),
+        onError: () => setConfirmingRevoke(false),
+      },
+    );
   }
   return (
-    <section
-      aria-busy={pending}
-      className={
-        stack + " mx-auto max-w-lg rounded-xl border border-line bg-paper p-6"
-      }
-    >
+    <section aria-busy={pending} className={card}>
       <h1 className="text-xl font-semibold">{t("consentTitle")}</h1>
       <p>{t("scope", { actor })}</p>
       <code className="break-all">{review.locator}</code>
-      <p>{t("host")} · <strong>{review.hostLabel}</strong></p>
+      <p>
+        {t("host")} · <strong>{review.hostLabel}</strong>
+      </p>
       <p className={note}>
-        <code>{review.hostId}</code><br />
-        {t("store")} · <code>{review.storeId}</code><br />
+        <code>{review.hostId}</code>
+        <br />
+        {t("store")} · <code>{review.storeId}</code>
+        <br />
         {t("revision", { revision: previewRevision })}
       </p>
-      <p className={note}>{t("expires")} <LocalTime iso={review.expiresAt} /></p>
+      <p className={note}>
+        {t("expires")} <LocalTime iso={review.expiresAt} />
+      </p>
       {error}
       {review.decision === "pending" ? (
         <Button
@@ -139,10 +218,57 @@ export function OwnerConsent({ review }: { review: Consent }) {
           {review.decision === "granted" ? t("granted") : t("revoked")}
         </p>
       )}
-      {review.decision !== "revoked" ? (
-        <Button disabled={pending} onPress={() => decide("revoke")}>
-          {review.decision === "pending" ? t("decline") : t("revoke")}
+      {review.decision === "pending" ? (
+        <Button
+          variant="danger-soft"
+          disabled={pending}
+          onPress={() => decide("revoke")}
+        >
+          <XMarkIcon aria-hidden="true" className="h-4 w-4 shrink-0" />
+          {t("decline")}
         </Button>
+      ) : review.decision === "granted" ? (
+        <Button
+          variant="danger-soft"
+          disabled={pending}
+          onPress={() => setConfirmingRevoke(true)}
+        >
+          <TrashIcon aria-hidden="true" className="h-4 w-4 shrink-0" />
+          {t("revoke")}
+        </Button>
+      ) : null}
+      {confirmingRevoke ? (
+        <ConfirmDialog
+          body={t("revokeConfirmBody")}
+          busy={pending}
+          cancelLabel={t("keepAction")}
+          testId="remote-consent-revoke-confirm"
+          title={t("revokeConfirmTitle")}
+          titleId={revokeTitleId}
+          onClose={() => setConfirmingRevoke(false)}
+        >
+          <div className="flex justify-end gap-2">
+            <Button
+              disabled={pending}
+              size="sm"
+              type="button"
+              variant="secondary"
+              onPress={() => setConfirmingRevoke(false)}
+            >
+              {t("keepAction")}
+            </Button>
+            <Button
+              disabled={pending}
+              size="sm"
+              type="button"
+              variant="danger-soft"
+              onPress={() => decide("revoke")}
+            >
+              <TrashIcon aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
+              {t("revoke")}
+            </Button>
+          </div>
+        </ConfirmDialog>
       ) : null}
     </section>
   );
@@ -159,6 +285,7 @@ function StartInspection({ hosts }: Pick<RemoteOptions, "hosts">) {
     idempotencyKey: string;
   } | null>(null);
   function inspect() {
+    if (pending || !hostId || !locator.trim()) return;
     if (
       reservation.current?.hostId !== hostId ||
       reservation.current.locator !== locator
@@ -166,9 +293,18 @@ function StartInspection({ hosts }: Pick<RemoteOptions, "hosts">) {
       reservation.current = {
         hostId,
         locator,
-        idempotencyKey: crypto.randomUUID(),
+        idempotencyKey: requestUuid(),
       };
-    send(base, reservation.current);
+    send(base, reservation.current, {
+      onError: (reason) => {
+        if (
+          reason === "registration_intent_expired" ||
+          reason === "idempotency_payload_mismatch"
+        ) {
+          reservation.current = null;
+        }
+      },
+    });
   }
   if (!hosts.length)
     return (
@@ -186,6 +322,7 @@ function StartInspection({ hosts }: Pick<RemoteOptions, "hosts">) {
       }}
     >
       <SelectField
+        disabled={pending}
         required
         label={t("host")}
         value={hostId}
@@ -195,7 +332,9 @@ function StartInspection({ hosts }: Pick<RemoteOptions, "hosts">) {
           value: h.id,
           label:
             h.label +
-            (hosts.some((other) => other.id !== h.id && other.label === h.label) ? " · " + h.id : "") +
+            (hosts.some((other) => other.id !== h.id && other.label === h.label)
+              ? " · " + h.id
+              : "") +
             (h.personal ? " · " + t("personal") : "") +
             (!h.available ? " · " + t("offline") : ""),
           disabled: !h.available && !h.personal,
@@ -204,6 +343,8 @@ function StartInspection({ hosts }: Pick<RemoteOptions, "hosts">) {
       {hostId ? <code className={note}>{hostId}</code> : null}
       <TextField
         autoComplete="off"
+        disabled={pending}
+        required
         spellCheck={false}
         label={t("source")}
         value={locator}
@@ -225,25 +366,54 @@ function StartInspection({ hosts }: Pick<RemoteOptions, "hosts">) {
 
 function PreviewForm({ view }: { view: Intent }) {
   const t = useTranslations("projects.remote");
-  const { send, pending, error } = useRegistrationRequest();
+  const { send, pending, error, errorReason } = useRegistrationRequest();
   const [decision, setDecision] = useState("");
   const [name, setName] = useState("");
   const [key, setKey] = useState<string>();
+  const [keyTouched, setKeyTouched] = useState(false);
   const preview = view.preview;
   if (!preview) return null;
   const importing = decision === "import";
   const selected = importing ? (view.manifestName ?? "") : name.trim();
   const slug = projectSlugCandidate(selected);
+  const slugTooLong = slug.length > PROJECT_SLUG_MAX_LENGTH;
+  const slugMissing = Boolean(selected) && !slug;
+  const slugInvalid = slugMissing || slugTooLong;
+  const slugErrorMessage = slugMissing
+    ? t("invalidSlugChars")
+    : slugTooLong
+      ? t("invalidSlugLength", { max: PROJECT_SLUG_MAX_LENGTH })
+      : null;
   const taskKey = key ?? (slug ? deriveTaskKey(selected, slug) : "");
+  const taskKeyErrorMessage =
+    taskKey && !TASK_KEY_REGEX.test(taskKey)
+      ? t("invalidKey")
+      : keyTouched && !taskKey
+        ? t("invalidKey")
+        : null;
   const valid =
-    decision && slug && slug.length <= PROJECT_SLUG_MAX_LENGTH && TASK_KEY_REGEX.test(taskKey);
+    Boolean(decision) &&
+    Boolean(slug) &&
+    !slugTooLong &&
+    TASK_KEY_REGEX.test(taskKey);
+  const showImportFallback =
+    importing &&
+    (slugInvalid || errorReason === "non_run_operation_conflict");
+
+  function switchToDefaults() {
+    setDecision("defaults");
+    setName((current) => current || view.manifestName || "");
+    setKey(undefined);
+    setKeyTouched(false);
+  }
+
   return (
     <form
       className={stack}
       aria-busy={pending}
       onSubmit={(event) => {
         event.preventDefault();
-        if (valid)
+        if (valid && !pending)
           send("/api/projects", {
             mode: "remote",
             intentId: view.intentId,
@@ -262,10 +432,15 @@ function PreviewForm({ view }: { view: Intent }) {
         {preview.commit}
       </code>
       <SelectField
+        disabled={pending}
         label={t("manifest")}
         value={decision}
         placeholder={t("choose")}
-        onChange={setDecision}
+        onChange={(next) => {
+          setDecision(next);
+          setKey(undefined);
+          setKeyTouched(false);
+        }}
         options={[
           ...(view.manifestName
             ? [
@@ -280,6 +455,8 @@ function PreviewForm({ view }: { view: Intent }) {
       />
       {decision === "defaults" ? (
         <TextField
+          disabled={pending}
+          errorMessage={slugErrorMessage}
           label={t("name")}
           value={name}
           onChange={setName}
@@ -292,15 +469,38 @@ function PreviewForm({ view }: { view: Intent }) {
           <p className={note}>
             {t("slug")} · <code>{slug || "—"}</code>
           </p>
+          {importing && slugErrorMessage ? (
+            <p className="text-[12.5px] text-danger" role="alert">
+              {slugErrorMessage}
+            </p>
+          ) : null}
+          {showImportFallback ? (
+            <div className="flex flex-col gap-2 rounded-lg border border-line bg-ivory p-3">
+              <p className={note}>{t("importSlugHint")}</p>
+              <Button
+                className="self-start"
+                disabled={pending}
+                size="sm"
+                type="button"
+                variant="secondary"
+                onPress={switchToDefaults}
+              >
+                {t("switchToDefaults")}
+              </Button>
+            </div>
+          ) : null}
           <TextField
+            disabled={pending}
             label={t("taskKey")}
             value={taskKey}
-            onChange={(v) => setKey(v.toUpperCase())}
+            onChange={(v) => {
+              const normalized = v.toUpperCase().replace(/[^A-Z0-9]/g, "");
+              setKeyTouched(true);
+              setKey(normalized);
+            }}
             maxLength={TASK_KEY_MAX_LENGTH}
             required
-            errorMessage={
-              taskKey && !TASK_KEY_REGEX.test(taskKey) ? t("invalidKey") : null
-            }
+            errorMessage={taskKeyErrorMessage}
           />
         </>
       ) : null}
@@ -315,34 +515,60 @@ function PreviewForm({ view }: { view: Intent }) {
 function ConsentLink({ id }: { id: string }) {
   const t = useTranslations("projects.remote");
   const path = "/projects/new/consent/" + encodeURIComponent(id);
+  const [origin, setOrigin] = useState("");
   const [copied, setCopied] = useState(false);
   const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setOrigin(window.location.origin);
+  }, []);
+
+  const displayUrl = origin ? new URL(path, origin).href : path;
+
   return (
     <>
       <p>{t("share")}</p>
       <Link className={link + " break-all"} href={path} prefetch={false}>
-        {path}
+        {displayUrl}
       </Link>
-      <Button
-        onPress={async () => {
-          try {
-            await navigator.clipboard.writeText(
-              new URL(path, window.location.origin).href,
-            );
-            setCopied(true);
-          } catch {
-            setFailed(true);
-          }
-        }}
-      >
-        {copied ? t("copied") : t("copy")}
-      </Button>
-      {failed ? <p role="alert">{t("manualCopy")}</p> : null}
+      <div className="flex flex-wrap items-center gap-2">
+        <Button
+          onPress={async () => {
+            setFailed(false);
+            try {
+              const fullUrl = new URL(path, window.location.origin).href;
+              await navigator.clipboard.writeText(fullUrl);
+              setCopied(true);
+            } catch {
+              setCopied(false);
+              setFailed(true);
+            }
+          }}
+        >
+          {copied ? (
+            <CheckIcon aria-hidden="true" className="h-4 w-4 shrink-0 text-good" />
+          ) : null}
+          {copied ? t("copied") : t("copy")}
+        </Button>
+        {copied ? (
+          <span className="sr-only" role="status">
+            {t("copied")}
+          </span>
+        ) : null}
+      </div>
+      {failed ? (
+        <p className="text-danger" role="alert">
+          {t("manualCopy")}
+        </p>
+      ) : null}
     </>
   );
 }
 
-function useRegistrationWatch(intent: Intent | undefined) {
+function useRegistrationWatch(
+  intent: Intent | undefined,
+  reconnectNonce: number,
+) {
   const router = useRouter();
   const [disconnected, setDisconnected] = useState(false);
   const id = intent?.intentId;
@@ -350,87 +576,253 @@ function useRegistrationWatch(intent: Intent | undefined) {
   const revision = intent?.previewRevision;
   const watching = state === "pending_consent" || state === "inspecting";
   useEffect(() => {
-    if (!id || !watching) return;
+    if (!id || !watching) {
+      setDisconnected(false);
+      return;
+    }
+    let rotating = false;
+    let disconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    const clearDisconnectTimer = () => {
+      if (disconnectTimer !== null) {
+        clearTimeout(disconnectTimer);
+        disconnectTimer = null;
+      }
+    };
     const stream = new EventSource(
       `${base}/${encodeURIComponent(id)}/stream?state=${state}&revision=${revision}`,
     );
-    stream.onopen = () => setDisconnected(false);
-    stream.onerror = () => setDisconnected(true);
+    stream.onopen = () => {
+      rotating = false;
+      clearDisconnectTimer();
+      setDisconnected(false);
+    };
+    stream.addEventListener("rotate", () => {
+      rotating = true;
+      clearDisconnectTimer();
+    });
+    stream.onerror = () => {
+      clearDisconnectTimer();
+      if (stream.readyState === EventSource.CLOSED) {
+        setDisconnected(true);
+        return;
+      }
+      if (rotating) {
+        disconnectTimer = setTimeout(() => {
+          setDisconnected(true);
+        }, RECONNECT_DEBOUNCE_MS);
+        return;
+      }
+      disconnectTimer = setTimeout(() => {
+        setDisconnected(true);
+      }, RECONNECT_DEBOUNCE_MS);
+    };
     stream.onmessage = () => {
+      clearDisconnectTimer();
       stream.close();
       router.refresh();
     };
-    return () => stream.close();
-  }, [id, state, revision, watching, router]);
+    return () => {
+      clearDisconnectTimer();
+      stream.close();
+    };
+  }, [id, state, revision, watching, reconnectNonce, router]);
   return watching && disconnected;
 }
 
 export function RemoteRegistration({ hosts, intent }: RemoteOptions) {
   const t = useTranslations("projects.remote");
   const { pending, send, error, refresh } = useRegistrationRequest();
-  const disconnected = useRegistrationWatch(intent);
+  const [reconnectNonce, setReconnectNonce] = useState(0);
+  const [confirmingCancel, setConfirmingCancel] = useState(false);
+  const cancelTitleId = useId();
+  const disconnected = useRegistrationWatch(intent, reconnectNonce);
   const lastState = useRef(intent?.state);
   const status = useRef<HTMLParagraphElement>(null);
   useEffect(() => {
     const changed = lastState.current !== intent?.state;
     lastState.current = intent?.state;
-    if (changed && document.activeElement === document.body) status.current?.focus();
+    if (changed && document.activeElement === document.body)
+      status.current?.focus();
   }, [intent?.state]);
   const state = intent?.state;
-  const statusText = () => {
+  const statusMessage = (() => {
     if (!intent) return "";
     switch (intent.state) {
-      case "pending_consent": return t("waitingConsent");
-      case "inspecting": return t("inspecting");
-      case "reviewed": return t("verified");
-      case "failed": return t("failed") + " " + t(refusalMessage(intent.errorReason));
-      case "committed": return t("created");
-      case "expired": return t("expired");
-      case "cancelled": return t("cancelled");
+      case "pending_consent":
+        return t("waitingConsent");
+      case "inspecting":
+        return t("inspecting");
+      case "reviewed":
+        return t("verified");
+      case "failed":
+        return t("failed") + " " + t(refusalMessage(intent.errorReason));
+      case "committed":
+        return t("created");
+      case "expired":
+        return t("expired");
+      case "cancelled":
+        return t("cancelled");
     }
-  };
-  const region = <p role="status" aria-atomic="true" ref={status} tabIndex={-1}>{statusText()}</p>;
-  if (!intent) return <>{region}<StartInspection hosts={hosts} /></>;
+  })();
+  const region = (
+    <p
+      aria-atomic="true"
+      className={statusMessage ? undefined : "sr-only"}
+      ref={status}
+      role="status"
+      tabIndex={-1}
+    >
+      {statusMessage}
+    </p>
+  );
+  if (!intent)
+    return (
+      <>
+        {region}
+        <StartInspection hosts={hosts} />
+      </>
+    );
   const { hostId, intentId } = intent;
   const url = base + "/" + encodeURIComponent(intentId);
   const host = hosts.find((h) => h.id === hostId);
-  const terminal = state === "committed" || state === "expired" || state === "cancelled";
+  const terminal =
+    state === "committed" || state === "expired" || state === "cancelled";
+
+  function handleRefreshAndReconnect() {
+    setReconnectNonce((n) => n + 1);
+    refresh();
+  }
+
   return (
     <>
       {region}
       <section className={stack} aria-busy={pending}>
-        <p>{t("host")} · <strong>{host?.label}</strong> <code className={note}>{hostId}</code></p>
-        {disconnected ? <p role="alert">{t("disconnected")}</p> : null}
+        <p>
+          {t("host")} · <strong>{host?.label}</strong>{" "}
+          <code className={note}>{hostId}</code>
+        </p>
+        {disconnected ? (
+          <div
+            className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-attention/40 bg-attention-soft px-3 py-2 text-[12.5px] text-ink"
+            role="alert"
+          >
+            <span>{t("disconnected")}</span>
+            <Button
+              disabled={pending}
+              size="sm"
+              type="button"
+              variant="secondary"
+              onPress={handleRefreshAndReconnect}
+            >
+              <ArrowPathIcon aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
+              {t("reconnect")}
+            </Button>
+          </div>
+        ) : null}
         {state === "pending_consent" ? <ConsentLink id={intentId} /> : null}
-        {state === "reviewed" ? <PreviewForm key={intent.previewRevision} view={intent} /> : null}
+        {state === "reviewed" ? (
+          <PreviewForm key={intent.previewRevision} view={intent} />
+        ) : null}
         {state === "failed" || state === "reviewed" ? (
-          <Button disabled={pending} onPress={() => send(url + "/retry", { previewRevision: intent.previewRevision })}>
+          <Button
+            disabled={pending}
+            onPress={() =>
+              send(url + "/retry", { previewRevision: intent.previewRevision })
+            }
+          >
             {t("retry")}
           </Button>
         ) : null}
         {state === "committed" && "projectSlug" in intent && intent.projectSlug ? (
           <>
-            <Link className={link} href={"/projects/" + intent.projectSlug}>{intent.projectSlug}</Link>
-            <p role="status">{intent.binding === "applied" ? t("applied") : t("pending")}</p>
+            <Link className={link} href={"/projects/" + intent.projectSlug}>
+              {t("openProject", { slug: intent.projectSlug })}
+            </Link>
+            <p role="status">
+              {intent.binding === "applied" ? t("applied") : t("pending")}
+            </p>
             {intent.consentRequired && intent.binding !== "applied" ? (
               <>
                 <p className={note}>{t("offer")}</p>
-                <Link href={"/projects/" + intent.projectSlug + "?tab=members"} className={link}>{t("members")}</Link>
+                <Link
+                  href={"/projects/" + intent.projectSlug + "?tab=members"}
+                  className={link}
+                >
+                  {t("members")}
+                </Link>
               </>
             ) : null}
-            <Link href={"/projects/" + intent.projectSlug + "?tab=settings"} className={link}>{t("settings")}</Link>
+            <Link
+              href={"/projects/" + intent.projectSlug + "?tab=settings"}
+              className={link}
+            >
+              {t("settings")}
+            </Link>
           </>
         ) : null}
         {error}
-        {!terminal ? <p className={note}>{t("expires")} <LocalTime iso={intent.expiresAt} /></p> : null}
+        {!terminal ? (
+          <p className={note}>
+            {t("expires")} <LocalTime iso={intent.expiresAt} />
+          </p>
+        ) : null}
         {!terminal || state === "committed" ? (
-          <Button disabled={pending} onPress={refresh}>{t("refresh")}</Button>
+          <Button disabled={pending} onPress={handleRefreshAndReconnect}>
+            {t("refresh")}
+          </Button>
         ) : null}
         {!terminal ? (
-          <Button disabled={pending} onPress={() => send(url)}>{t("cancel")}</Button>
+          <Button
+            disabled={pending}
+            variant="danger-soft"
+            onPress={() => setConfirmingCancel(true)}
+          >
+            <TrashIcon aria-hidden="true" className="h-4 w-4 shrink-0" />
+            {t("cancel")}
+          </Button>
         ) : (
-          <Link className={link} href="/projects/new">{t("again")}</Link>
+          <Link className={link} href="/projects/new">
+            {t("again")}
+          </Link>
         )}
+        {confirmingCancel ? (
+          <ConfirmDialog
+            body={t("cancelConfirmBody")}
+            busy={pending}
+            cancelLabel={t("keepAction")}
+            testId="remote-registration-cancel-confirm"
+            title={t("cancelConfirmTitle")}
+            titleId={cancelTitleId}
+            onClose={() => setConfirmingCancel(false)}
+          >
+            <div className="flex justify-end gap-2">
+              <Button
+                disabled={pending}
+                size="sm"
+                type="button"
+                variant="secondary"
+                onPress={() => setConfirmingCancel(false)}
+              >
+                {t("keepAction")}
+              </Button>
+              <Button
+                disabled={pending}
+                size="sm"
+                type="button"
+                variant="danger-soft"
+                onPress={() =>
+                  send(url, undefined, {
+                    onSuccess: () => setConfirmingCancel(false),
+                    onError: () => setConfirmingCancel(false),
+                  })
+                }
+              >
+                <TrashIcon aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
+                {t("cancel")}
+              </Button>
+            </div>
+          </ConfirmDialog>
+        ) : null}
       </section>
     </>
   );

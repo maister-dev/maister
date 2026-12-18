@@ -124,6 +124,18 @@ export async function renderRunFilePane({
     );
   }
 
+  if (detail.addressedCheckout || !detail.worktreePath) {
+    return (
+      <div
+        className="rounded-[8px] border border-dashed border-line bg-paper p-6 text-center font-mono text-[12px] text-mute"
+        data-testid="file-remote-unavailable"
+        role="status"
+      >
+        {tWorkbench("files.remoteUnavailable")}
+      </div>
+    );
+  }
+
   const blob = await readBlob({
     repo: requireLocalProjectPath(detail.worktreePath, "components/runs/run-file-pane"),
     ref: detail.branch,

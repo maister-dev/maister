@@ -628,7 +628,13 @@ it("retains scratch-accepted-run-receipt on post-commit stream drop and error, d
 
 it("handles machine selector precedence, duplicate anyEligible suppression, testId, 409 host_ineligible pin reset, and localized read-only labels", async () => {
   const host = document.createElement("div");
-  const root = createRoot(host);
+  const roots: ReturnType<typeof createRoot>[] = [];
+  const mountRoot = () => {
+    const next = createRoot(host);
+    roots.push(next);
+    return next;
+  };
+  const root = mountRoot();
   let placementConfig: Record<string, unknown> | undefined;
   let machineConfig = { id: "local", label: "Local machine", readOnly: true };
   let rejectPinnedHostA = false;
@@ -688,7 +694,7 @@ it("handles machine selector precedence, duplicate anyEligible suppression, test
 
     // Remount with matching projectId for read-only Auto.
     await act(async () => root.unmount());
-    const root2 = createRoot(host);
+    const root2 = mountRoot();
 
     fetcher.mockImplementation(async (url: string) => {
       if (url.startsWith("/api/scratch-runs/launch-options")) {
@@ -735,7 +741,7 @@ it("handles machine selector precedence, duplicate anyEligible suppression, test
       choices: [{ id: "host-a", displayName: "Host A" }],
     };
     await act(async () => root2.unmount());
-    const root3 = createRoot(host);
+    const root3 = mountRoot();
 
     await act(async () => {
       root3.render(
@@ -775,7 +781,7 @@ it("handles machine selector precedence, duplicate anyEligible suppression, test
       ],
     };
     await act(async () => root3.unmount());
-    const root4 = createRoot(host);
+    const root4 = mountRoot();
 
     await act(async () => {
       root4.render(
@@ -821,6 +827,103 @@ it("handles machine selector precedence, duplicate anyEligible suppression, test
     ).toBe(false);
 
     await act(async () => root4.unmount());
+  } finally {
+    for (const mounted of roots) {
+      act(() => mounted.unmount());
+    }
+    host.remove();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("gates branchesUnavailable Retry on optionsReady and pending, and aborts in-flight launch on unmount (X03-8 / T15-3 / T15-8)", async () => {
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  const onLaunched = vi.fn();
+  let launchSignal: AbortSignal | undefined;
+  let secondOptions = Promise.withResolvers<Response>();
+
+  const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url.includes("/api/scratch-runs/launch-options")) {
+      if (url.includes("projectId=proj-2")) {
+        return secondOptions.promise;
+      }
+      return Response.json(
+        makeOptions({
+          projects: [
+            { id: "proj-1", slug: "p1", name: "Proj 1", mainBranch: "main" },
+            { id: "proj-2", slug: "p2", name: "Proj 2", mainBranch: "main" },
+          ],
+          selectedProjectId: "proj-1",
+          branches: [],
+          branchesUnavailable: true,
+        }),
+      );
+    }
+    if (url === "/api/scratch-runs") {
+      launchSignal = init?.signal ?? undefined;
+      return new Promise<Response>(() => {
+        // Keep launch pending until unmount aborts it.
+      });
+    }
+    return Response.json({ capabilities: [] });
+  });
+
+  document.body.append(host);
+  vi.stubGlobal("fetch", fetchMock);
+  try {
+    await act(async () => {
+      root.render(
+        createElement<ScratchLauncherProps>(ScratchLauncher, {
+          initialProjectId: "proj-1",
+          initialPrompt: "hello",
+          onLaunched,
+        }),
+      );
+    });
+
+    expect(host.textContent).toContain("branchesUnavailable");
+
+    // Switching projects hides the stale proj-1 branchesUnavailable notice while proj-2 loads.
+    const projectTrigger = host.querySelector<HTMLButtonElement>(
+      'button[aria-haspopup="listbox"][aria-label="project"]',
+    )!;
+    await act(async () => projectTrigger.click());
+    const proj2Option = document.querySelector<HTMLElement>(
+      '[role="option"][data-key="v:proj-2"]',
+    )!;
+    await act(async () => proj2Option.click());
+    expect(host.textContent).not.toContain("branchesUnavailable");
+
+    // Resolving proj-2 with valid branches allows launching; unmounting mid-launch aborts the request.
+    await act(async () => {
+      secondOptions.resolve(
+        Response.json(
+          makeOptions({
+            projects: [
+              { id: "proj-1", slug: "p1", name: "Proj 1", mainBranch: "main" },
+              { id: "proj-2", slug: "p2", name: "Proj 2", mainBranch: "main" },
+            ],
+            selectedProjectId: "proj-2",
+            branches: ["main"],
+            branchesUnavailable: false,
+          }),
+        ),
+      );
+    });
+
+    const submitBtn = host.querySelector<HTMLButtonElement>(
+      'button[type="submit"]',
+    )!;
+    await act(async () => submitBtn.click());
+    expect(launchSignal).toBeDefined();
+    expect(launchSignal?.aborted).toBe(false);
+
+    // Unmounting aborts the in-flight launch fetch and prevents late navigation.
+    await act(async () => root.unmount());
+    expect(launchSignal?.aborted).toBe(true);
+    expect(onLaunched).not.toHaveBeenCalled();
   } finally {
     act(() => root.unmount());
     host.remove();

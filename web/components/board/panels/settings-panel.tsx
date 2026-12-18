@@ -61,7 +61,8 @@ export async function SettingsPanel({
   } = data;
 
   let remoteCommit: string | null = null;
-  let remotesUnavailable = project.repoPath === null;
+  const isRemoteProject = project.repoPath === null;
+  let remotesUnavailable = false;
   let gitRemotes: RemoteItem[] = [];
   let brainAutonomyDefaults: BrainAutonomyPolicy = {};
   let brainHomeResolution: BrainHomeResolution = {};
@@ -103,6 +104,7 @@ export async function SettingsPanel({
         remoteCommit = selection.commit;
       } catch (error) {
         if (!repositoryUnavailable(error)) throw error;
+        remotesUnavailable = true;
       }
     }
 
@@ -220,13 +222,14 @@ export async function SettingsPanel({
         <ProjectGitSettingsControl
           actorUserId={actorUserId}
           exportRevision={project.configExportRevision.toString()}
+          isRemoteProject={isRemoteProject}
           mainBranch={project.mainBranch}
           projectSlug={project.slug}
           remoteCommit={remoteCommit}
           remotes={gitRemotes}
           remotesUnavailable={remotesUnavailable}
           savedOrigin={
-            remotesUnavailable && project.repoUrl
+            (isRemoteProject || remotesUnavailable) && project.repoUrl
               ? redactUrl(project.repoUrl)
               : null
           }

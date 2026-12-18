@@ -178,13 +178,9 @@ export function ScratchComposer({
     attachments: [],
     files: [],
   });
-  // ADR-245 T29: track stable draft requestId UUID so unchanged retries reuse
-  // the exact same key without duplicating accepted bytes, while edits or a
-  // completed send rotate to a fresh UUID.
-  const retryRequestRef = useRef<{
-    fingerprint: string;
-    requestId: string;
-  } | null>(null);
+  // ADR-245 T29: track per-fingerprint retry requestId UUIDs so unchanged
+  // retries reuse the exact same key without clobbering overlapping busy sends.
+  const retryRequestsRef = useRef<Map<string, string>>(new Map());
 
   useLayoutEffect(() => {
     draftRef.current = {
@@ -225,11 +221,13 @@ export function ScratchComposer({
     [filePaste],
   );
 
-  // The editor stays editable while the agent is busy so the user can write
-  // the next message instead of waiting for the turn.
+  // The editor stays editable while the agent is busy or starting up (except
+  // when startup is blocked and can only be stopped or discarded).
   const composerEditable =
     disabledReason === null &&
-    (canUseComposer || agentBusy || startupStage !== null);
+    (canUseComposer ||
+      agentBusy ||
+      (startupStage !== null && startupStage !== "blocked"));
 
   async function attachCapture(file: File, receipt: string): Promise<void> {
     if (!canAttachFiles) return;
@@ -324,12 +322,16 @@ export function ScratchComposer({
       attachments: normalizedAttachments,
       files: stableScratchFilesFingerprint(draft.files),
     });
-    const requestId =
-      retryRequestRef.current?.fingerprint === fingerprint
-        ? retryRequestRef.current.requestId
-        : requestUuid();
+    const existingRequestId = retryRequestsRef.current.get(fingerprint);
+    const requestId = existingRequestId ?? requestUuid();
 
-    retryRequestRef.current = { fingerprint, requestId };
+    if (!existingRequestId) {
+      if (retryRequestsRef.current.size >= 32) {
+        const oldest = retryRequestsRef.current.keys().next().value;
+        if (oldest !== undefined) retryRequestsRef.current.delete(oldest);
+      }
+      retryRequestsRef.current.set(fingerprint, requestId);
+    }
     const sent = await onSend({
       content: trimmed,
       attachments: draft.attachments,
@@ -338,8 +340,8 @@ export function ScratchComposer({
     });
 
     if (sent) {
-      if (retryRequestRef.current?.requestId === requestId) {
-        retryRequestRef.current = null;
+      if (retryRequestsRef.current.get(fingerprint) === requestId) {
+        retryRequestsRef.current.delete(fingerprint);
       }
     } else {
       restoreDraftIfUntouched(draft);
@@ -375,16 +377,24 @@ export function ScratchComposer({
       ) : null}
       {startupStage !== null ? (
         <div
-          className="flex min-w-0 items-center gap-2 rounded-full border border-amber-line bg-amber-soft px-3 py-1.5 font-mono text-[11px] text-ink-2"
+          className={
+            startupStage === "blocked"
+              ? "flex min-w-0 items-center gap-2 rounded-full border border-danger/40 bg-danger-soft px-3 py-1.5 font-mono text-[11px] text-danger"
+              : "flex min-w-0 items-center gap-2 rounded-full border border-amber-line bg-amber-soft px-3 py-1.5 font-mono text-[11px] text-ink-2"
+          }
           data-testid="scratch-startup-stage"
-          role="status"
+          role={startupStage === "blocked" ? "alert" : "status"}
         >
           {startupStage !== "blocked" ? (
             <span
               aria-hidden="true"
               className="h-3 w-3 rounded-full border-2 border-amber/30 border-t-amber motion-safe:animate-spin"
             />
-          ) : null}
+          ) : (
+            <span aria-hidden="true" className="font-bold">
+              !
+            </span>
+          )}
           <span className="truncate">{t(`startupStage.${startupStage}`)}</span>
         </div>
       ) : agentBusy ? (
@@ -503,6 +513,7 @@ export function ScratchComposer({
             <Button
               key={`${index}-${reply.value}`}
               className="h-auto justify-start whitespace-normal text-left w-full"
+              disabled={sendPending}
               size="sm"
               type="button"
               variant="secondary"

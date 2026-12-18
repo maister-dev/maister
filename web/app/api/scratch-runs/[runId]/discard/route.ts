@@ -281,7 +281,10 @@ export async function POST(
         .where(eq(runs.id, runId))
         .for("update");
       const [locked] = await tx
-        .select({ dialogStatus: scratchRuns.dialogStatus })
+        .select({
+          dialogStatus: scratchRuns.dialogStatus,
+          preCreateStage: scratchRuns.preCreateStage,
+        })
         .from(scratchRuns)
         .where(eq(scratchRuns.runId, runId))
         .for("update");
@@ -316,6 +319,14 @@ export async function POST(
         .update(scratchRuns)
         .set({
           dialogStatus: "Abandoned",
+          ...(locked.preCreateStage &&
+          locked.preCreateStage !== "create_issued" &&
+          locked.preCreateStage !== "blocked"
+            ? { preCreateStage: "blocked" as const }
+            : {}),
+          preCreateLeaseToken: null,
+          preCreateLeaseExpiresAt: null,
+          preCreateNextAttemptAt: null,
           updatedAt: now,
         })
         .where(eq(scratchRuns.runId, runId));
